@@ -1528,9 +1528,10 @@ def dialled(ip):
     """The addresses frp tries for a target (as target_address spells it), or None for a name we can't place, which may
     be any of them. An address is itself. `localhost` and `::` are 127.0.0.1 and ::1: /etc/hosts gives `localhost` one
     loopback (hosts file A of tests/fixtures/tunnel-reach.json), both (B), the host's LAN address (C) or no line, when frp
-    reaches nothing (D). The pair is exact under B, one address too many under A, both too many under D, and misses C's
-    address. What frp reaches for `::` (both loopbacks) is measured (frp 0.72.0, 2026-11-12); that Go dials `::` and
-    then 0.0.0.0, and that frp resolves a name through /etc/hosts, then DNS, is read in Go's 1.27.4 source, not observed."""
+    reaches nothing (D). The pair is exact under B, one address too many under A, both too many under D, and under C both
+    too many and one short (it misses C's address). What frp reaches for `::` (both loopbacks) is measured (frp 0.72.0,
+    2026-11-12), and so is what /etc/hosts gives a name (hosts files A to E change what frp reached); that Go dials `::`
+    and then 0.0.0.0, and that a name goes on to DNS after /etc/hosts, is read in Go's 1.27.4 source, not observed."""
     if ip in (LOCALHOST, "::"):
         return BOTH_LOOPBACKS
     try:

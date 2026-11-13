@@ -1124,14 +1124,17 @@ def test_a_folder_of_big_included_files_is_never_held_whole():
     finally:
         tracemalloc.stop()
     assert got == APP and unknown == []
-    assert peak < 10 * size / 2**20, peak
+    assert peak < 10 * size / 2**20 + 0.25, peak
     #   10 times one file's size (10 MiB at the 1 MiB limit it was measured at, and it moves with the limit: the failure
-    #   is a multiple of the file size, not of a number of bytes): measured 2026-11-12 with tracemalloc, which counts this
-    #   process's Python allocations and so doesn't move with the host's load: 3.0 to 3.1 MiB with 20 files and with 100 on
-    #   each of Python 3.9.25, 3.11.18 and 3.13.18, and 3.06 to 3.39 MiB from 100 to 600 files (the results of empty
-    #   files). The one file being read is held as its bytes, its text and its parse, about three times its own size, and
-    #   let go before the next. Holding every file's bytes is 22 MiB at 20 files and 102 MiB at 100. So the bound is about
-    #   3 times the measurement and a tenth of what the failure it guards against costs.
+    #   is a multiple of the file size, not of a number of bytes), and 0.25 MiB besides, for the cost that does not follow
+    #   the size (the 100 names, their empty results, the parser's tables): 0.06 MiB at every size from 4 KiB to 1 MiB,
+    #   measured 2026-11-12 on Python 3.9.25, 3.11.18 and 3.13.5, so 0.25 is about four times it. Without it, correct code
+    #   fails with a limit under 16 KiB. The measurement is tracemalloc's, which counts this process's Python allocations
+    #   and so doesn't move with the host's load: 3.0 to 3.1 MiB with 20 files and with 100 on each of Python 3.9.25, 3.11.18
+    #   and 3.13.18, and 3.06 to 3.39 MiB from 100 to 600 files (the results of empty files). The one file being read is
+    #   held as its bytes, its text and its parse, about three times its own size, and let go before the next. Holding every
+    #   file's bytes is 22 MiB at 20 files and 102 MiB at 100. So the bound is about 3 times the measurement and a tenth of
+    #   what the failure it guards against costs.
 
 
 def test_an_include_keeps_no_includes_of_its_own_and_a_config_and_an_include_of_one_path_are_each_read_as_what_they_are():
@@ -1539,7 +1542,7 @@ def test_an_includes_that_matches_nothing_in_a_frp_config_publishes_nothing_and_
         assert got == set() and unknown == []
 
 
-# Every form the reviews and the design checks named is in test_hk_tunnel_forms.py, with what frp does with it.
+# Every form the review rounds and the checks against frpc named is in test_hk_tunnel_forms.py, with what frp does.
 
 
 def test_a_quoted_string_in_the_comment_after_includes_is_no_entry():
@@ -1745,8 +1748,7 @@ def test_one_programs_why_never_carries_to_the_next():
 
 # -- how a target names this host ------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("ip", ['"0.0.0.0"', "'127.0.0.1'", '"::"', '"::1"', '"127.0.1.1"', '"localhost"', "'localhost'",
-                                '"LOCALHOST"'])
+@pytest.mark.parametrize("ip", ['"0.0.0.0"', "'127.0.0.1'", '"::"', '"::1"', '"127.0.1.1"', '"localhost"', "'localhost'"])
 def test_every_spelling_of_this_host_reaches_a_loopback_listener(tool, world, monkeypatch, ip):
     world.put("run/t.toml", "[[proxies]]\nlocalIP = %s\nlocalPort = 41013\n" % ip)
     world.proc(340, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"])

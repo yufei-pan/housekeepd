@@ -38,8 +38,9 @@ LOCALHOSTS = ("localhost", "LOCALHOST")
 # Over-counts that are not an issue. Each is (why, which pairs, how many pairs under each hosts file; none is 0).
 NOT_AN_ISSUE = {
     "brackets": ("`[::1]` and `[::]` in brackets: frp can't dial either (\"missing port in address\"), so that config "
-                 "publishes a dead port and the tunnel itself is broken; the reader takes them as ::1 and ::, and the "
-                 "error is toward a push",
+                 "publishes a dead port and the tunnel itself is broken; the reader takes them as ::1 and ::, which are "
+                 "loopback, so a program listening there counts as exposed through the tunnel: the one false push this "
+                 "gives (one for a dead tunnel, toward a push)",
                  lambda f, target, listener: target in ("[::1]", "[::]"), {"A": 3, "B": 3, "C": 3, "D": 3, "E": 8}),
     "device lo": ("an any-address listener bound to device lo is counted for a LAN or tailnet target: nobody binds so",
                   lambda f, target, listener: listener == "0.0.0.0 on device lo" and target in ("192.0.2.50", "100.64.0.2"),

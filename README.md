@@ -132,16 +132,14 @@ more than it, or the program in a container), `security` raises one finding of i
 `cve` counts every listener as exposed through it until the config reads cleanly again; both runs stay whole. What a
 target reaches follows frp 0.72.0, measured for tcp: a listener at the address it dials, or at any address of the same
 IP version (`0.0.0.0` takes IPv4 only, `[::]` IPv6 only, `*` both). `0.0.0.0` dials 127.0.0.1; `localhost` and `::`
-count as 127.0.0.1 and ::1, so a service on 127.0.0.2 isn't counted for them. For udp frp tries one address, so a udp
-service on `localhost` or `::` can count a listener frp doesn't reach (toward a push). It was measured under five
-/etc/hosts files. Under four (`localhost` as 127.0.0.1 only, as both loopbacks, absent, and a file naming odd
-spellings) the rule names every listener frp reached, and may name more. Under the fifth, which maps `localhost` to
-the host's LAN address, frp reaches the service at that address and the rule doesn't name it for the tunnel (it is
-exposed on the LAN anyway). frp resolves a host name through /etc/hosts or DNS; the reader doesn't, so a target named
-by any other host name counts as reaching every listener on its port on this host. A target that is neither an address
-nor a name with a letter or digit (`localIP = "-"`) is a target the reader can't read. A script run by hand on the
-distro's own interpreter, with no unit, has no row of its own: a port it opens shows on the interpreter's package row
-(see Known limits).
+count as 127.0.0.1 and ::1, so a service on 127.0.0.2 isn't counted for them. It was measured under five /etc/hosts
+files. Under four (`localhost` as 127.0.0.1 only, as both loopbacks, absent, and a file naming odd spellings) the rule
+names every listener frp reached, and may name more. Under the fifth, which maps `localhost` to the host's LAN address,
+frp reaches the service at that address and the rule doesn't name it for the tunnel (it is exposed on the LAN anyway).
+frp resolves a host name through /etc/hosts or DNS; the reader doesn't, so a target named by any other host name counts
+as reaching every listener on its port on this host. A target that is neither an address nor a name with a letter or
+digit (`localIP = "-"`) is a target the reader can't read. A script run by hand on the distro's own interpreter, with no
+unit, has no row of its own: a port it opens shows on the interpreter's package row (see Known limits).
 
 ## The site layer
 

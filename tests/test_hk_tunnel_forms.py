@@ -1,9 +1,10 @@
-"""Every frp config form the reviews and the design checks named, read by hkinv's tunnel reader beside what frp 0.72.0
-does with it, and a seeded random run against frp's own rule on the parsed tree. Synthetic configs only.
+"""Every frp config form that the review rounds and the checks against frpc 0.72.0 turned up, read by hkinv's tunnel
+reader beside what frp 0.72.0 does with it, and a seeded random run against frp's own rule on the parsed tree. Synthetic
+configs only.
 
 A form's `truth` is what frp does with it: the targets it dials (ports on 127.0.0.1, or (address, port)), OPEN (it
 publishes something with no one target: a plugin with no address, a store), or REFUSED (frp won't load it). Accept or
-refuse was checked with frpc 0.72.0's own `verify` (2026-11-11, every form here). What frp dials is its rule, from the
+refuse was checked with frpc 0.72.0's own `verify` (2026-11-12: the 137 forms here). What frp dials is its rule, from the
 v0.72.0 source: the file is TOML (go-toml) unless go-ini finds a `[common]` section first (pkg/config/load.go); a name
 matches a field as Go's bytes.EqualFold does, the later one winning (encoding/json, pkg/util/jsonx); a service with a
 plugin dials only the plugin's `localAddr` (client/proxy/proxy.go).
@@ -234,7 +235,7 @@ form("empty-file", "", (), {"empty"})
 form("comments-only", "# nothing here\n\n# at all\n", (), {"empty"})
 form("not-utf8", (HEAD + P22).replace("ssh", "s\udcffh"), REFUSED, {"toml"})
 
-# --- design check 4: frp folds names as Go's bytes.EqualFold does (the long s and the Kelvin sign), and nothing more
+# --- frp folds names as Go's bytes.EqualFold does (the long s and the Kelvin sign), and nothing more
 form("long-s-proxies-alone", HEAD + '[["proxie\\u017f"]]\nname = "a"\ntype = "tcp"\nremotePort = 6000\nlocalPort = 22\n', [22])
 form("long-s-proxies-beside", HEAD + P22 + '[["proxie\\u017f"]]\nname = "b"\ntype = "tcp"\nremotePort = 6001\nlocalPort = 23\n', [23],
      {"twice"}, reads=[23])

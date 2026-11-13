@@ -33,7 +33,9 @@ rule, and a shape it doesn't know is "not answered", never "no vulnerabilities".
   - A parser does not make the reader frp's view: frp checks for INI first, renders a template, matches names without
     case and takes a plugin over `localPort`. Each stays one rule of ours on top of the tree.
   - If tomli and go-toml ever differ: tomli stricter means "targets not known"; tomli laxer means frp refuses a file the
-    reader read. Design check 4 found no such file in 55 edge documents through frp's binary and 183,483 random ones.
+    reader read. A check on 2026-11-11 found no such file in 55 edge documents (accept or refuse, through frpc 0.72.0's
+    own `verify`) and 183,483 random ones (compared as trees with go-toml used as a library, a build just before the
+    v2.4.3 that frp pins).
 - **How to update:** take the `py3-none-any` wheel from PyPI, check its sha256 against PyPI's, copy the four `.py`
   files and the licence unchanged, and run `tests/test_hk_tunnel_forms.py`. The copy can go when no watched host runs
   Python below 3.11 and `tomllib` takes what frp takes.

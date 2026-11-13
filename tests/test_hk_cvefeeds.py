@@ -894,6 +894,8 @@ def scored(*scores):
     (scored("CVSS:3.1/AV:N/AC:L"), None),    # cut short: not a low
     (scored("CVSS:9.9/AV:N/AC:L/PR:N/UI:N/C:H/I:H"), None),
     (scored("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/C:H/I:H"), None),    # 3's components in a 4
+    (scored("CVSS:3.\u0661/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"), None),    # an Arabic-Indic digit is no version digit
+    (scored("CVSS:4.\u0660/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N"), None),
     (feed_fixture("osv-record-no-severity.json"), None),
     (feed_fixture("osv-record-both-cvss.json"), "low"),
     (feed_fixture("osv-record-other-releases.json"), "low"),

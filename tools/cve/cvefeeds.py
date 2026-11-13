@@ -471,9 +471,9 @@ def _vector(score):
     (a word like `medium`, CVSS 2, one cut short): that must stay unrated, never read as low."""
     parts = score.split("/")
     version = parts[0]
-    if re.fullmatch(r"CVSS:3\.\d", version):
+    if re.fullmatch(r"CVSS:3\.[0-9]", version):    # ASCII digits, as for an ID above: `\d` takes other scripts' too
         impact = ("C", "I")
-    elif re.fullmatch(r"CVSS:4\.\d", version):
+    elif re.fullmatch(r"CVSS:4\.[0-9]", version):
         impact = ("VC", "VI")
     else:
         return None
