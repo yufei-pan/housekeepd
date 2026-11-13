@@ -55,7 +55,8 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
   run takes its one confirm and the run code (`Engine.tool_needs_code`). It isn't `changes`: `_mark_due` and `fix_tools`
   read `changes` alone, so a run refreshes no card and the tool is never offered as a fix.
 - `hk run` and `hk read` send `case` from `HK_CASE`, `/api/run` passes it on, and `_run` keeps it in `runs.case_id`, so
-  a run's row names the case it was for. Nothing counts by it.
+  a run's row names the case it was for. Nothing counts by it, except that a run which names a case is a Claude turn's and
+  is never `by_hand` (see One-tap fixes).
 - `events = true` (default false) says what the tool finds happened and stays in its window (`logins`: a login in the last
   24 h), so no fix clears it: its findings' cases get no Resolve check (`CaseBook.check_of`). Nothing else reads it.
 - `keep_detail = true` (default false): its scheduled runs pass `--detail`, so the output the store keeps is the whole
@@ -409,7 +410,7 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   (`Feeds.ubuntu_record`), for the subject's source package and the release's codename (`VERSION_CODENAME`, else
   `UBUNTU_CODENAME`, as written: it is only compared). The IDs of those CVEs leave the host for ubuntu.com, from the
   host's own address. A kept container on the same release shares the subject, so the answer; one on another release or
-  distribution is never asked. Four or five a run on the fleet (measured 2026-11-11), so nothing is kept: every run
+  distribution is never asked. A few a run on a fleet (measured 2026-11-11), so nothing is kept: every run
   asks again. `not-affected` takes the hit off both tiers; `released` does when the host's
   `dpkg --compare-versions <installed> ge <fixed>` says so (Ubuntu keeps the fixed version in `description`, and that
   version, for this release, is the fix a known-exploited line names in place of OSV's);
@@ -497,8 +498,10 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   out on the way through, between the inventory and the image filter and on every run, and leaves one dim line,
   `button dropped: unit-restart <unit> <why>`, where it stood. So no finding row, case, push, safe-list offer or
   auto-run, no card detail and no `hk read` has it. The rule is `triage.restart_refusal`, which triage's own fix check
-  asks too (see Triage). No tap on a button runs one either, even one drawn before the list named the unit (see One-tap
-  fixes); `hk run unit-restart` by hand, and unit-restart in the page's Tools list, still run one on the user's word.
+  asks too (see Triage). That is what a card shows, and no guard: whether a restart runs is asked at `Engine.run_now`,
+  so no tap on a button runs one either, even one drawn before the list named the unit, or one in a card's detail view
+  (see One-tap fixes); `hk run unit-restart` typed by hand, and unit-restart in the page's Tools list, still run one on
+  the user's word.
 - `image`: a PNG or JPEG in base64. `images.py` decodes it into the run's output folder and puts a markdown image
   in its place, so the base64 never reaches the store or the API.
 - `detail`: markdown for the detail view alone (`Report.detail`). A card leaves it out (`blocks.drop_detail`, in
@@ -1118,17 +1121,37 @@ keeps the deadline and puts a running triage back in the queue.
 **One-tap fixes.** A case's fix is its finding's own `action`, or one the model proposed. A model fix must name an
 installed `changes = true` tool, the case's own host, and arguments the tool's params accept; anything else is
 dropped. Neither is ever a `unit-restart` that is no fix (a unit that stops the host, one on the site's list): see
-Triage, and The markdown stream for the card's button. The list is read again wherever a stored fix is used, since a
-code or a button made before the list named the unit outlives it: `CaseBook.fix_of` skips a restart the list refuses
-(`triage.refused_restart`, which reads the unit as the run does), so a case offers none however it was proposed or
-when; `CaseBook.void_refused` voids such an unused code (`changed`, with a timeline line `fix dropped: unit-restart <unit>
-...`) at the card's next run, when the case's fix is made again, and at the tap, which answers 410 `not run: ...`; a
-finding's button tapped on the home page (`Engine.run_from_finding`) answers 400 the same words and runs nothing, so
-neither earns a safe-list offer. Until the card's next run (60 s on a healthy host) the page may still draw such a
-button; a tap on it is refused. A button the card's filter judged per line but `parse()` read as one document (no
-shipped tool prints one) reaches a row and a case and is refused at the same doors. A button inside a `detail` block,
-drawn only by a live detail view, names no finding, so a tap on it is a plain run, as by hand (no shipped tool prints
-one). The model proposes none on a look, a review or a security case: no fix tool ends a CVE or an unexpected
+Triage, and The markdown stream for the card's button. The list is asked, never stored: nothing is written for it, so a
+code, a verdict's fix and a safe-list offer stay as they were made, and a unit taken off the list, or a typo in it fixed,
+brings the same buttons back at once, with the same codes. It is asked by one rule, `triage.refused_restart` (which reads
+the unit as the run does), in two kinds of place.
+- **Where a stored restart is shown:** `CaseBook.detail` and `_ensure_fix` (the case's code, and the code a push gets),
+  `Engine._actions` (a finding row's buttons) and `SafeList.offers` and `case_offer` (the open offers). A listed restart
+  is not drawn there, however old, with no wait for the card's next run, and `refresh_actions` keeps a code the list
+  hides (the card's button is gone only because the list took it) unless a fix the list allows replaces it.
+  `CaseBook.fix_of` reads only what is stored.
+- **Where a restart runs:** `Engine.run_now`, the one door every run but a scheduled one passes: a button's tap
+  (`run_from_finding`, or a button in a card's detail view, which names no finding), a fix code (`run_fix`), an
+  auto-run, a turn's `hk run`, triage's reads, `hk run` and the Tools form. It refuses a restart the rule names with
+  `ValueError("not run: unit-restart <unit> ...")` unless the run is `by_hand`. `by_hand` is a required keyword, so no
+  caller can skip the question; `/api/run` takes it as a boolean field (absent is false), and only `hk run` and the page's
+  Tools form send it. A run that names a case is a Claude turn's (`hk` sends `HK_CASE`), and the server never takes it as
+  by hand, whatever it says: that turn's `hk run unit-restart` of a listed unit answers 400, exit 2, with the words.
+
+So a code or button stored before the list, a rule approved before it, a button in a detail view and a turn's `hk run`
+all end at the door. A finding's button tapped on the home page, or one in a detail view, answers 400 with those words
+and runs nothing, so it earns no offer. A tap on a fix code answers 202, the code is used, and the case's timeline and the
+result push say `Restart <unit> failed: not run: ...`: one place decides what runs, and the code has no check of its own.
+An auto-run that got past the card's filter ends `could not run`, and its entry pauses with the words. A button the
+card's filter missed (one `parse()` reads as the document it is, where the filter reads line by line; no shipped tool
+prints one) is hidden at the row and the case page and refused at the door. A restart that is only hidden leaves no
+timeline line: a card says why in its dim line, and a case says nothing. A safe-list rule approved before its unit was
+listed stays, and shows `can't run: unit-restart <unit> ...` where rules are shown (the page's safe list and `hk safe`,
+from `cant_run`), runs nothing while the unit is listed, and works again after a delist. Approving an offer for a listed
+unit (by its id with `hk safe`, or from a push sent before) is not refused: it makes such a rule. A page tab opened before
+`by_hand` existed can't restart a listed unit from the Tools form until it is reloaded.
+
+The model proposes none on a look, a review or a security case: no fix tool ends a CVE or an unexpected
 listener. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`). `POST
 /api/fix/<code>` from a page device runs it once. The code dies when its case closes or after 24 hours. An open case
 follows its card's current button: when the button changes, the old code is void and a tap on it is 410 "this fix has
@@ -1305,7 +1328,8 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   nothing to housekeepd: only the hosts know their units, and the site's test pins each entry it relies on. The card's
   own button gets the same rule where the run's text is made (`Engine._run`), not where each reader reads it: a finding's
   case takes its Restart from the card's button before the model's fix (`CaseBook.fix_of`), so a check on the model's fix
-  alone would leave that Restart standing. A reply that is not exactly one object is no answer. A reply whose `finish_reason` is `length` is a failure
+  alone would leave that Restart standing. A button or a code made before the list is asked again where it is shown and
+  at the one door every run passes (see One-tap fixes). A reply that is not exactly one object is no answer. A reply whose `finish_reason` is `length` is a failure
   of its own, whatever its content: `LLMError` names the cut, and that reason is the timeline's `triage failed:` line.
   A server that sends no `finish_reason` is read as before. Lines are never cut: a push carries the whole why, bounded
   only by `notify.BODY_MAX` (4000 bytes; ntfy takes 4096), and when the body is over it the why is cut and ends in `…`
@@ -2062,7 +2086,9 @@ taps share a row. A case's Resolve is not in that row: it is in `.taps-bar`, aft
 taps' words go to (`caseEls`; a reply's go under its own box). A case with no Resolve has no bar and its `say` stays last,
 except while a closed case's draw carries a message: a tap that closes the case (Resolve does) draws it again with no
 Resolve, and the answer would drop to the case's end, out of view, so the bar stays with just the words until the next
-plain draw. The words of a tap on an open case (Look into it, Stop, a fix's Started) stay under their buttons. At
+plain draw. On an open case with Resolve the words of any tap (Look into it, Noise's Done., a fix's Started) go in the bar,
+above Resolve (the user's pick, 2026-11-12: "Sticky bar above Resolve"); a case with no Resolve has no bar, and its taps' words
+are the panel's last line. At
 `max-width: 600px` the bar is `position: sticky` at the panel body's bottom edge (`bottom: -16px` and a -16px bottom
 margin take back the body's padding, which a sticky bottom otherwise keeps under it; measured), full width, 69 px with
 no words, so Resolve and what a tap said are on screen at every scroll position (the user's pick, 2026-11-12, after a

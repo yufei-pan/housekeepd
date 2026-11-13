@@ -1980,8 +1980,9 @@ function caseEls(c, now, message, view) {
   // sticks to the panel's bottom edge, so Resolve and what a tap said are on screen at every scroll position
   // (style.css). A tap that closes the case (Resolve does) draws it again with no Resolve, and its answer must not
   // drop to the case's end, out of view: while a closed case's draw carries a message the bar stays, with just the
-  // words. The words of a tap on an open case (Look into it, Stop, a fix's Started) stay where they were, under
-  // their buttons, and a case with no Resolve has no bar.
+  // words. A case with no Resolve has no bar, and its taps' words (Look into it, Stop, a fix's Started) are the
+  // case's last line, as before the bar; on an open case with Resolve the words of any tap go in the bar, above Resolve
+  // (the user's pick, "Sticky bar above Resolve").
   const bar = !idea && (main.length || (closed && message))
     ? el("div", { class: "taps-bar" }, say, main.length ? el("div", { class: "actions" }, main) : null) : null;
   const row = bar ? [] : main;
@@ -2387,7 +2388,7 @@ function toolEl(t) {
       if (v !== "") args[input.dataset.param] = v;    // empty: the tool's default applies
     }
     const host = hostSelect ? hostSelect.value : hosts[0];
-    const req = { tool: t.name, host, args, detail: true };
+    const req = { tool: t.name, host, args, detail: true, by_hand: true };    // the form: the user's own word
     if (t.changes || t.needs_confirm) {
       if (!window.confirm(confirmFor({ tool: t.name, host, args }))) return;
       req.confirm = true;

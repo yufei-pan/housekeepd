@@ -1151,14 +1151,35 @@ def test_a_tap_on_a_restart_the_list_refuses_answers_in_plain_words_and_by_hand_
             "(unit-restart/no-fix.txt)")
     tap = {"tool": "unit-restart", "host": "vps", "args": {"unit": "night.service"}, "confirm": True,
            "for": {"tool": "host", "host": "vps", "key": "unit:night.service"}}
+    plain = {k: v for k, v in tap.items() if k != "for"}
     assert post(srv, "/api/run", tap) == (400, {"error": cant})    # the home page's tap on the finding's button
-    assert post(srv, "/api/fix/" + code, code=False) == (410, {"error": cant})    # the case's, or a push's, button
+    assert post(srv, "/api/run", plain) == (400, {"error": cant})    # a button drawn from a detail's or a kept text
+    assert post(srv, "/api/run", {**plain, "by_hand": "maybe"})[0] == 400
+    assert get(srv, "/api/cases/%d" % case["id"])[1]["fix"] is None    # the case page shows none
+    assert post(srv, "/api/fix/" + code, code=False) == (202, {"case": case["id"]})    # an old push's button: the door
+    wait_until(lambda: srv.store.lines(case["id"])[-1]["text"] == "Restart night.service failed: " + cant)
     assert not [c for c in engine.runner.calls if c[0] == "unit-restart"]
-    assert post(srv, "/api/fix/" + code, code=False) == (410, {"error": "this fix has changed: open the case for the current one"})
+    # a Claude turn's `hk run` names its case (HK_CASE), and is never by hand, whatever it says
+    turn = {**plain, "by_hand": True, "case": case["id"], "code": srv.servers[0].run_code}
+    assert unix_request(srv.sock, "POST", "/api/run", json.dumps(turn).encode(), NTFY_LIKE)[0] == 400
+    assert not [c for c in engine.runner.calls if c[0] == "unit-restart"]
     status, _, body = unix_request(srv.sock, "POST", "/api/run", json.dumps(
-        {**{k: v for k, v in tap.items() if k != "for"}, "code": srv.servers[0].run_code}).encode(), NTFY_LIKE)
+        {**plain, "by_hand": True, "code": srv.servers[0].run_code}).encode(), NTFY_LIKE)
     assert status == 200 and json.loads(body.splitlines()[-1])["done"]["exit"] == 0    # `hk run` and the Tools form: by hand
     assert [c[2] for c in engine.runner.calls if c[0] == "unit-restart"] == [{"unit": "night.service"}]
+
+
+def test_a_rule_approved_before_its_unit_was_listed_says_so_where_rules_are_shown(listed_srv):
+    """The page's safe list and `hk safe` both draw `cant_run` from /api/safe: it names the list, and goes with the list."""
+    from test_hk_safelist import add_entry
+    srv, list_it = listed_srv
+    add_entry(srv.engine, key="unit:night.service", args={"unit": "night.service"})
+    entry = lambda: get(srv, "/api/safe")[1]["entries"][0]
+    assert entry()["cant_run"] is None
+    list_it()
+    assert entry()["cant_run"] == ("unit-restart night.service is on your site's list of units whose restart is no fix "
+                                   "(unit-restart/no-fix.txt)")
+    assert entry()["state"] == "active"    # the rule stays: nothing is written for the list
 
 
 def test_a_fix_code_whose_button_changed_is_410_saying_so(tool_srv):

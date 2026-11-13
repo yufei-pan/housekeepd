@@ -402,6 +402,7 @@ def test_run_changes_tool_sends_confirm(srv):
     code, out, _ = run_hk(["run", "unit-restart", "--host", "hub", "unit=smbd"], srv)
     assert code == 0 and out == "restarted\n"
     assert srv.engine.calls[-1] == ("run_now", "unit-restart", "hub", {"unit": "smbd"}, False, True)
+    assert srv.engine.by_hand[-1] is True    # typed: the user's own word, so a unit on the site's no-fix list restarts too
 
 
 def test_run_raw_when_not_a_tty(srv):
@@ -1290,6 +1291,7 @@ def test_read_runs_a_reading_tool_with_a_host_word(srv):
     code, out, _ = run_hk(["read", "disk", "hub", "path=/x", "--detail"], srv)
     assert code == 0 and out == "fine\n"
     assert srv.engine.calls[-1] == ("run_now", "disk", "hub", {"path": "/x"}, True, False)    # no confirm
+    assert srv.engine.by_hand[-1] is False
     assert run_hk(["read", "disk", "--host", "router"], srv)[0] == 0
     assert srv.engine.calls[-1] == ("run_now", "disk", "router", {}, False, False)
     assert run_hk(["read", "disk"], srv)[0] == 0
@@ -2693,6 +2695,7 @@ def test_hk_run_sends_the_case_from_hk_case(srv):
                       ({"HK_CASE": "-1"}, None), ({"HK_CASE": "1.5"}, None)):
         for verb in ("run", "read"):    # every hk run of a tool sends the case
             assert run_hk([verb, "t"], srv, env=env)[0] == 0, (verb, env)
+            assert srv.engine.by_hand[-1] is (verb == "run" and want is None), (verb, env)    # a turn's run is never by hand
             assert srv.engine.run_cases[-1] == want, (verb, env)
 
 

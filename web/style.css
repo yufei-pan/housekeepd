@@ -707,8 +707,9 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
   /* The bar grows with the words in it, up to 4 lines (147 px with Resolve, 17% of an 844 px screen, measured): the rest
      scrolls inside them, and a check's whole answer is in the case's timeline. 4 because a Resolve check answers "<tool>
      on <host> still shows it: <level> <finding text>.": the 95th percentile of the finding texts in one fleet's store was
-     192 characters, so about 227 with the rest, which is 4 lines at 390 px in Chromium and WebKit (measured; the longest
-     there, 310 characters, is 5 and scrolls). Uncapped, one long answer made the bar 235 px, 28% of a 390x844 screen. */
+     192 characters, so about 227 with the rest, which is 4 lines at 390 px and at 430 px in Chromium and WebKit
+     (measured; the longest there, 310 characters, is 5 and scrolls). Uncapped, one long answer made the bar 235 px, 28%
+     of a 390x844 screen. */
   .taps-bar .tap-say { max-height: 4lh; overflow-y: auto; }
   /* While a text field in the panel has focus (the reply box, a reason: the keyboard is up) the bar is hidden, so the box
      and its Send get its room, and it comes back when the field loses focus (the user's pick, 2026-11-12). A browser

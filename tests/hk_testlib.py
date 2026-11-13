@@ -282,6 +282,7 @@ class FakeEngine:
         self.last_tick = time.time()
         self.calls = []    # (method name, *arguments)
         self.run_cases = []    # run_now's `case`, call by call
+        self.by_hand = []    # and its `by_hand`
         self.events = []    # (client, payload, now)
         self.status_result = {"verdict": {"text": "All good", "need_you": 0, "notes": 0}, "generated": 0,
                               "findings": [], "cards": [], "hosts": [], "links": {"page": "", "zellij": ""},
@@ -467,9 +468,10 @@ class FakeEngine:
         run = self.runs.get(name)
         return bool(run is not None and (run.changes or run.needs_confirm))
 
-    def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, confirm=False, case=None):
+    def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, by_hand, confirm=False, case=None):
         from hkcore.runner import RunResult
         self._call("run_now", tool_name, host_name, dict(raw_args), detail, confirm)
+        self.by_hand.append(by_hand)
         self.run_cases.append(case)
         run = self.runs.get(tool_name)
         if run is None:

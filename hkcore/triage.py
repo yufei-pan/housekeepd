@@ -353,8 +353,9 @@ def stops_host(unit):
 # The site's units whose restart is no fix (a unit that runs a whole job when started, whose failed mark a restart only
 # trades for a new run): in unit-restart's folder, so the site's layer of that tool holds the file. Every word on a
 # line that is not a comment names a unit. The core ships none. `hk run unit-restart` and the page's Tools list still
-# run a restart on the user's own word; restart_refusal is the one rule for a restart offered or tapped as a fix, which
-# triage's fix check, Engine._run's door for a card's buttons, the case's fix and the taps (refused_restart) all ask.
+# run a restart on the user's own word (run_now's `by_hand`); restart_refusal is the one rule, asked each time and
+# stored nowhere: at the door every other run passes (Engine.run_now), and wherever a restart would be shown or sent as
+# a fix (triage's fix check, a card's buttons, a finding's row, a case's code, a safe-list offer).
 NO_FIX_FILE = "no-fix.txt"
 LIST_WORDS = "your site's list of units whose restart is no fix (unit-restart/%s)" % NO_FIX_FILE
 
@@ -426,9 +427,8 @@ def refused_restart(tools, tool_name, host, args):
     """"unit-restart <unit> <why>" when a run of `tool_name` with `args` on `host` restarts a unit that restart_refusal
     names, else None: another tool, no unit-restart installed (nothing could run), or arguments the run itself refuses
     (the tool says so). The unit is read as the run reads it (resolve_args: keys in any case, the last of two that read
-    alike wins) and shown as one line, so no outside text carries a line break into the words. A card's button
-    (button_note), the case's fix (cases.CaseBook) and the taps (Engine.run_fix, run_from_finding) all ask this one
-    rule."""
+    alike wins) and shown as one line, so no outside text carries a line break into the words. The run door
+    (Engine.run_now) and every place that shows a restart as a fix ask this one rule, each time."""
     tool = find_tool(tools, tool_name)
     if tool is None or tool.name != "unit-restart" or not isinstance(args, dict):
         return None
@@ -752,7 +752,7 @@ class Triage:
         # redacted like everything the model is sent, though it only ever read redacted text
         args = scrub.redact_tree(request["args"], self._known())
         try:
-            r = self.engine.run_now(tool.name, host, args, True, None, confirm=False)
+            r = self.engine.run_now(tool.name, host, args, True, None, by_hand=False, confirm=False)
         except (LookupError, ArgError, PermissionError) as e:
             text = "error: %s" % _line(e)
             return text, text, None

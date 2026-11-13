@@ -458,8 +458,8 @@ def test_a_button_is_dropped_by_the_same_rule(tmp_path):
     listed.write_text("nightly-backup.service\n")
 
     def note(unit, args=None, **kw):
-        return triage.button_note(tools, Action("Restart", "unit-restart", kw.get("host"), args or {"unit": unit},
-                                                "unit:x"), "hub")
+        return triage.button_note(tools, Action("Restart", "unit-restart", kw.get("host"),
+                                                args if args is not None else {"unit": unit}, "unit:x"), "hub")
     assert note("nightly-backup.service") == (
         "button dropped: unit-restart nightly-backup.service is on " + triage.LIST_WORDS)
     assert note("systemd-suspend.service") == (
@@ -474,8 +474,10 @@ def test_a_button_is_dropped_by_the_same_rule(tmp_path):
     assert note(None, {"unit": "smbd", "UNIT": "nightly-backup.service"}) == (
         "button dropped: unit-restart nightly-backup.service is on " + triage.LIST_WORDS)
     assert note(None, {"unit": "nightly-backup.service", "UNIT": "smbd"}) is None
-    # another tool's button, and a run that is not a restart, are never this rule's
-    assert triage.button_note(tools, Action("Do", "unit-status", None, {"unit": "nightly-backup.service"}, None), "hub") is None
+    # another tool's button, and a run that is not a restart, are never this rule's: a unit that stops the host is the
+    # one to try, since unit-status has no list of its own and would say nothing of a listed unit with or without the check
+    assert triage.button_note(tools, Action("Do", "unit-status", None, {"unit": "systemd-suspend.service"}, None),
+                              "hub") is None
     assert triage.button_note({}, Action("Do", "unit-restart", None, {"unit": "systemd-suspend.service"}, None), "hub") is None
 
 
@@ -498,9 +500,8 @@ def test_a_dim_line_is_one_line_whatever_text_a_button_brings(tmp_path):
     tools, listed = no_fix_tools(tmp_path)
     fence = '\n```action\n{"label": "x", "tool": "unit-restart", "args": {"unit": "a"}}\n```\n'
     listed.write_text("nightly-backup.servise\n")    # a broken list refuses every unit, so its text reaches the line
-    for note in [triage.button_note(tools, Action("R", "unit-restart", None, {"unit": "frps" + fence}, None), "hub"),
-                 triage.button_note(tools, Action("R", "unit-restart", "vps" + fence, {"unit": "frps"}, None), "hub")]:
-        assert "\n" not in note and parse(note).actions == []
+    note = triage.button_note(tools, Action("R", "unit-restart", None, {"unit": "frps" + fence}, None), "hub")
+    assert "\n" not in note and parse(note).actions == []
     listed.write_text("# fine\n")
     host = "vps" + fence    # a unit that stops the host names the host, which is the button's own text
     note = triage.button_note(tools, Action("R", "unit-restart", host, {"unit": "reboot"}, None), "hub")

@@ -1097,34 +1097,32 @@ class CaseBook:
 
     # -- one-tap fixes --------------------------------------------------------------------------------
 
-    def fix_of(self, case, verdict):
+    @staticmethod
+    def fix_of(case, verdict):
         """(tool, host, args, source) the case's fix button runs, or None: the card's own action for the finding comes
-        first (source `card`; planted text cannot steer it), then the triage model's checked fix (source `model`). A
-        restart the site's list refuses (triage.refused_restart, read now) is no fix, so the case offers none however
-        it was proposed or when."""
-        fixes = []
+        first (source `card`; planted text cannot steer it), then the triage model's checked fix (source `model`).
+        What the case's stored state says, whatever the site's list says today: `offered` asks that."""
         for a in _json_of(case.get("actions"), []):
             if isinstance(a, dict) and isinstance(a.get("tool"), str) and a["tool"].strip():
-                fixes.append((a["tool"].strip(), a.get("host") or case["host"], dict(a.get("args") or {}), "card"))
-                break
+                return a["tool"].strip(), a.get("host") or case["host"], dict(a.get("args") or {}), "card"
         v = _as_dict(verdict)
         fx = v.get("fix") if v else None
         if isinstance(fx, dict) and isinstance(fx.get("tool"), str) and fx["tool"].strip():
-            fixes.append((fx["tool"].strip(), fx.get("host") or case["host"], dict(fx.get("args") or {}), "model"))
-        return next((f for f in fixes if refused_restart(self.tools, *f[:3]) is None), None)
+            return fx["tool"].strip(), fx.get("host") or case["host"], dict(fx.get("args") or {}), "model"
+        return None
 
-    def void_refused(self, code, now):
-        """Voids the unused fix code `code` (a store row) when it runs a restart the site's list refuses now, with a
-        timeline line saying why, and returns those words ("unit-restart <unit> is on your site's list ..."); None
-        when it stands. The one place a stored code is held to the list: the card's next run, the case page and the
-        tap each ask it, so a code made before the list named the unit works at none of them."""
-        if code["kind"] != "fix" or code["used"] is not None or code["void"] is not None or code["expires"] <= now:
+    def offered(self, tool, host, args):
+        """Whether a fix may be shown or sent as a button now: not a restart the site's list refuses
+        (triage.refused_restart, asked now). The answer is never stored: a code, a verdict's fix and an offer stay as
+        they were made, and show again once the list no longer refuses them (a unit taken off it, a typo fixed).
+        Whether one runs is run_now's door."""
+        return refused_restart(self.tools, tool, host, args) is None
+
+    def _shown(self, code):
+        """The stored code (a row, or None) as it may be shown now: None while `offered` says no."""
+        if code is None or not self.offered(code["tool"], code["host"], _json_of(code["args"], {})):
             return None
-        refused = refused_restart(self.tools, code["tool"], code["host"], _json_of(code["args"], {}))
-        if refused is not None:
-            self.store.void_fix_code(code["code"], "changed", now)
-            self.store.add_line(code["case_id"], now, "fix", "fix dropped: " + refused)
-        return refused
+        return code
 
     @staticmethod
     def _same_fix(code, fix):
@@ -1142,10 +1140,10 @@ class CaseBook:
         if case.get("closed") is not None:
             return None
         have = self.store.case_fix_code(case["id"], now)
-        if have is not None and self.void_refused(have, now) is None:
-            return {"code": have["code"], "label": have["label"]}
+        if have is not None:    # one code a case: while the list refuses it, the case has no fix to send
+            return {"code": have["code"], "label": have["label"]} if self._shown(have) else None
         fix = self.fix_of(case, verdict)
-        if fix is None:
+        if fix is None or not self.offered(*fix[:3]):
             return None
         tool, host, args, source = fix
         args = {str(k): v if isinstance(v, (str, int, float, bool)) or v is None else str(v) for k, v in args.items()}
@@ -1181,12 +1179,14 @@ class CaseBook:
             want = self.fix_of(case, _verdict_of(case))
             have = self.store.case_fix_code(case_id, now)
             if have is not None:
-                if self.void_refused(have, now) is None:    # (a restart the list refuses is void, with its own line)
-                    if self._same_fix(have, want):
-                        return
-                    self.store.void_fix_code(have["code"], "changed", now)
-                    self.store.add_line(case_id, now, "fix", "fix changed: %s no longer matches the card's button"
-                                        % have["label"])
+                # the list took the card's button, and no fix it allows replaces the code: it stays as made, hidden,
+                # and shows again once the list allows it (a code is voided for a change of the card's, never the list's)
+                hidden = not self._shown(have) and (want is None or not self.offered(*want[:3]))
+                if hidden or self._same_fix(have, want):
+                    return
+                self.store.void_fix_code(have["code"], "changed", now)
+                self.store.add_line(case_id, now, "fix", "fix changed: %s no longer matches the card's button"
+                                    % have["label"])
             elif want is None or want[3] != "card" or (before is not None
                                                         and _fix_key(*before[:3]) == _fix_key(*want[:3])):
                 return
@@ -1819,7 +1819,7 @@ class CaseBook:
         are only those added since, the prompts are cut like the status's, and there is no `evidence`: a poll
         is not where a command or the evidence is read (it is up to 64 KB, every 1.5 s). LookupError for no such case."""
         case = self._case(case_id)
-        code = self.store.case_fix_code(case_id, now)
+        code = self._shown(self.store.case_fix_code(case_id, now))
         fix = None
         if code is not None:
             args = _json_of(code["args"], {})

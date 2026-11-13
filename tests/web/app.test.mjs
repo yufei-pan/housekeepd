@@ -2957,6 +2957,7 @@ test("a needs_confirm tool's Run asks once and sends confirm", async () => {
   assert.deepEqual(confirms, ["Run asker on hub?"]);
   assert.equal(posts.length, before + 1);
   assert.equal(posts.at(-1).confirm, true);
+  assert.equal(posts.at(-1).by_hand, true);    // the form is the user's own word; a button's tap never says so
   assert.equal(posts.at(-1).tool, "asker");
   assert.equal(typeof posts.at(-1).code, "string");
 });
@@ -3589,8 +3590,8 @@ test("a Resolve that closes the case keeps its answer in a bar of words, which t
   assert.equal(byClass(checked, "tap-say")[0].textContent, "app-check on hub no longer shows it. Closed: fixed.");
 });
 
-test("the tap words of an open case stay where they were: only a closing tap's answer is given the bar", async () => {
-  // Look into it, on a case with no Resolve (an ask case has none): its words sit under the taps, with no bar
+test("the tap words of an open case with no Resolve stay at its end, and with Resolve they go in the bar above it", async () => {
+  // Look into it, on a case with no Resolve (an ask case has none): its words are the case's last line, with no bar
   const c = talk(430, {}, { kind: "rule", source: "finding" });
   await showCase(c);
   calm();
@@ -4215,8 +4216,9 @@ test("the panel's body is its scroll box, and the page under an open panel is lo
   assert.match(phone, /button\.kept-run \{ min-height: 44px; \}/);
 });
 
-// iOS 26 Safari draws the document below the visible area under its glass (the status bar, the toolbar, the band of
-// controls above the keyboard): a fixed box, which a modal dialog and its backdrop are, stops at the visible edge, so
+// On an iPhone whose controls are iOS 26's (the exact version wasn't recorded), Safari appears to draw the document
+// below the visible area under its glass (the status bar, the toolbar, the band of controls above the keyboard): a
+// fixed box, which a modal dialog and its backdrop are, stops at the visible edge, so
 // the home page showed there, with its own Allow, Deny and reason fields (a real iPhone, 2026-11-12). On a phone the
 // panel is the whole screen and nothing of the page is wanted behind it: it is not drawn, and what is behind has the
 // panel's colour. A desktop's page stays, dimmed, around the panel.

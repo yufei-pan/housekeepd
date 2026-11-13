@@ -336,8 +336,9 @@ nothing, stand apart under "Tell <model>:". On a phone (600 px wide or less) Res
 edge, full width, on screen wherever you have scrolled to, with the line where the taps' words appear; the other taps stay
 at the end of the case. The bar is 69 px high with no words and grows with them, up to 4 lines of words (147 px): a longer
 answer scrolls inside the bar, and a check's whole answer is also in the case's timeline. A tap that closes the case
-(Resolve does) leaves the bar with just its answer, in view; the words of a tap on an open case (Look into it, Stop, a
-fix's Started) stay under their buttons, and a case with no Resolve has no bar. While a text field in the case has focus (the reply box, a
+(Resolve does) leaves the bar with just its answer, in view. An open case with Resolve shows the words of any tap (Look
+into it, Noise's Done., a fix's Started) in the bar, above Resolve; a case with no Resolve has no bar, and its taps' words
+are the last line of the case. While a text field in the case has focus (the reply box, a
 reason), the bar is hidden, so the box and its Send get its room; it comes back when the field loses focus. On a phone Send
 stands at the right of its box, on the box's row (the case's reply box and the home page's ask box alike), because the
 browser scrolls the focused box into view above the keyboard and takes what is on its row along; under the box it was cut off
@@ -381,10 +382,21 @@ dropped: unit-restart <unit> is on your site's list of units whose restart is no
 the host card's own button either, which housekeepd takes out of the card's output when the run arrives. So the finding,
 its case, its push, the safe list's offer and an approved auto-restart never have it, the card (on the home page and in
 its detail) and `hk read` show one dim line, `button dropped: unit-restart <unit> ...`, where the button stood, and a case
-offers Resolve only. A fix or button drawn before the list named the unit is not run either: until the host card's next
-run (about a minute) the page may still draw it, and a tap answers `not run: unit-restart <unit> is on your site's
-list ...` and runs nothing; a case's stored fix for it goes void, and the timeline says why. No tap on a button restarts a
-listed unit. Only `hk run unit-restart` by hand, or unit-restart in the page's Tools list, restarts it, on your word. A word that can't be a unit name
+offers Resolve only. The list is asked each time and nothing is stored for it: a restart stored before the list named
+the unit (a finding row's button, a case's fix, a safe-list offer) is hidden at once, with no wait for the card's next
+run, and the same button is back, with the same code, the moment the unit is off the list or a typo in it is fixed.
+Whether a restart runs is decided in one place, which every run but a scheduled one passes: a tap on a button, a fix code,
+an approved rule and a Claude turn's `hk run` all stop there with `not run: unit-restart <unit> is on your site's list
+...`, whenever the button, code or rule was made. On the page that answers where the tap was (a button already on screen,
+or one in a detail view, answers 400); the Restart button of a push sent before the list named the unit starts, and the case's
+timeline and a result push say `Restart <unit> failed: not run: ...`. Only a run typed by hand restarts a listed unit, on
+your word: `hk run unit-restart` at your own prompt, or unit-restart in the page's Tools list (a page tab opened before
+this update runs nothing there until it is reloaded). A Claude turn (a case's Look into it, a note it works on) is never
+by hand: its `hk run unit-restart` of a listed unit exits 2 with those words, and Claude tells you instead. A safe-list rule
+you approved before its unit was listed stays: it never runs while the unit is listed, the safe list says `can't run:
+unit-restart <unit> is on your site's list ...` beside it, and it works again if the unit is taken off the list. An offer
+for a listed unit is no longer shown; approving an old one by its id makes that same kind of rule. The list is about
+`unit-restart` only: a tool that starts its own unit (the updates' Retry) follows its own rules. A word that can't be a unit name
 (`nightly-backup.servise`: a name with a dot must end in one of systemd's unit types, `.service`, `.socket`, `.device`,
 `.mount`, `.automount`, `.swap`, `.target`, `.path`, `.timer`, `.slice` or `.scope`), or a list that can't be read, turns
 every Restart off until it is fixed, since it may name that unit; each card says so in its dim line, with the line number

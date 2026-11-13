@@ -136,8 +136,8 @@ def _core_ident(ident):
 FIX_REASON_MAX = 200    # UTF-8 bytes of the reason in a fix result, cut by scrub.cut: never into a secret
 FIXING = "a fix is already running for this problem"    # a second tap while a tapped fix runs for it (409)
 BUSY = "an auto-fix is running for this problem"    # a tap on a fix while the safe list fixes its problem (409)
-# A tap on a restart the site's list refuses, which says "unit-restart <unit> <why>" after it: a finding's button
-# answers 400, a fix's code 410 (and the code is void)
+# A run of a restart the site's list refuses that is not by hand (run_now's door), which says "unit-restart <unit>
+# <why>" after it: a button's tap answers 400, a fix code's run and an auto-run end "failed" with it as their reason
 NOT_RUN = "not run: %s"
 CUT_OFF = "its output was cut off"
 OFF_WHY_MAX = 200    # characters of the reason a tool is off
@@ -602,10 +602,10 @@ class Engine:
         rows leave the text ahead of that (inventory.InventoryFilter) for the result's `rows`: `on_output` and the
         returned output both carry the filtered text, never the base64 or a row. A `unit-restart` button that is no fix
         leaves the same way (buttons.ButtonFilter, `_button_note`), so no card, finding, case, push, offer or auto-run
-        is made with one from this run on; a button stored before the rule changed is held to it where it is used
-        (run_fix, run_from_finding). Only a local tool learns the folder. A `run_on = "local"` tool runs here for every
-        host, as that host (HK_HOST); a tool with an `expected` param gets the host's Expected item keys in it. An
-        agent tool that isn't as approved raises LookupError instead."""
+        is made with one from this run on: that is what a card shows, and no guard. The guard is run_now's door, which
+        every run for a button, a code or a rule passes. Only a local tool learns the folder. A `run_on = "local"` tool
+        runs here for every host, as that host (HK_HOST); a tool with an `expected` param gets the host's Expected item
+        keys in it. An agent tool that isn't as approved raises LookupError instead."""
         self._verify_agent_tool(tool)
         if tool.run_on == "local" and not host.local:    # every run of it, scheduled, manual or triage's
             here = next((h for h in self.hosts if h.local), None)
@@ -668,17 +668,8 @@ class Engine:
 
     def _button_note(self, action, host_name):
         """Why a card's button goes (buttons.ButtonFilter's `refuse`), or None: a restart that is no fix
-        (triage.restart_refusal), read at the run, so no later reader asks."""
+        (triage.restart_refusal), as the list reads at this run."""
         return button_note(self.tools, action, host_name)
-
-    def _refuse_restart(self, tool_name, host_name, raw_args):
-        """The taps' door (run_from_finding): a button's restart that triage.refused_restart names is not run, however
-        long ago the button was drawn: ValueError saying so, before anything runs or earns an offer. Only a button's
-        tap asks: `hk run unit-restart` and the Tools list's form (run_now) restart on the user's own word."""
-        tool, host = self._instance(tool_name, host_name)    # as run_now would: an unknown tool or host says so first
-        refused = refused_restart(self.tools, tool.name, host.name, raw_args)
-        if refused:
-            raise ValueError(NOT_RUN % refused)
 
     def _tool_named(self, tool_name):
         """The installed tool by name, case-insensitively, or None."""
@@ -740,8 +731,13 @@ class Engine:
         today = datetime.datetime.fromtimestamp(self.clock(), self.zone).date()
         return "From the run at %s" % when.strftime("%H:%M" if when.date() == today else "%Y-%m-%d %H:%M")
 
-    def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, confirm=False, case=None):
-        """A manual run: never touches findings or the card's latest output, except the scheduled run's twin: a
+    def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, by_hand, confirm=False, case=None):
+        """The one door every run that is not a scheduled one passes: a button's tap, a fix code, a safe-list rule,
+        triage's reads, `hk run` and the Tools form. A restart that triage.refused_restart names (asked here, now) runs
+        only `by_hand`: otherwise ValueError(NOT_RUN), whatever stored button, code, offer or rule asked for it and
+        whenever that was made. `by_hand` has no default, so a new caller has to say it: True only for the user's own
+        word, which only `hk run` and the Tools form send (`/api/run`'s `by_hand`), never a button, a code or a rule.
+        A manual run: never touches findings or the card's latest output, except the scheduled run's twin: a
         detail run, with no arguments, of a tool that keeps its detail (`keep_detail`) runs exactly as its scheduled run
         does, so it is applied as one, and the card, its findings and the stored detail all follow it (the page's Run
         now, `hk read --fresh`). The twin takes the instance's run slot as the scheduled run does, so no scheduled run
@@ -752,6 +748,9 @@ class Engine:
         args = toolspec.resolve_args(tool, raw_args, self._today())
         if (tool.changes or tool.needs_confirm) and not confirm:
             raise PermissionError(toolspec.CONFIRM_REQUIRED)
+        refused = None if by_hand else refused_restart(self.tools, tool.name, host.name, raw_args)
+        if refused:
+            raise ValueError(NOT_RUN % refused)
         key = (tool.name, host.name)
         twin = False
         if tool.keep_detail and detail and not raw_args:
@@ -869,7 +868,7 @@ class Engine:
         """An approved fix runs by itself, confirmed; its result goes back to the safe list. While housekeepd stops,
         the run is left as it is: the next start judges it by its finding."""
         try:
-            r = self.run_now(start["tool"], start["host"], start["args"], False, None, confirm=True)
+            r = self.run_now(start["tool"], start["host"], start["args"], False, None, by_hand=False, confirm=True)
             outcome = ("host down", r.reason or "unreachable") if r.unreachable else fix_result(r, self.config.secrets())
         except Exception as e:    # the tool went away, its args no longer pass, ...
             r, outcome = None, ("could not run", _reason_cut(e, self.config.secrets()) or type(e).__name__)
@@ -1203,16 +1202,13 @@ class Engine:
         """The tap on a fix button: uses the code (once) and runs exactly the fix it was issued for, confirmed, on a
         thread of its own; the result goes on the case and in a `fixresult` push. Returns the case id. LookupError
         for an unknown code (an offer's code is not a fix code), PermissionError for one used or expired (FIX_GONE)
-        or whose case's fix has changed since (FIX_CHANGED) or is a restart the site's list refuses now (NOT_RUN: the
-        code goes void, whenever it was made), RuntimeError(BUSY) while an auto-fix runs or is being checked for the
-        case's problem, RuntimeError(FIXING) while another tapped fix runs for it (the code is kept in both); nothing
-        runs."""
+        or whose case's fix has changed since (FIX_CHANGED), RuntimeError(BUSY) while an auto-fix runs or is being
+        checked for the case's problem, RuntimeError(FIXING) while another tapped fix runs for it (the code is kept
+        in both); nothing runs. A restart the site's list refuses is stopped where every run is (run_now): the code
+        is used, and the case and the result push say it failed, with NOT_RUN's words."""
         code = str(code)
         with self._lock:    # against an auto-fix starting in between: one problem, one fix
             known = self.store.fix_code(code)
-            refused = self.cases.void_refused(known, now) if known is not None else None
-            if refused:    # a code made before the list named the unit: void now, with its line on the case
-                raise PermissionError(NOT_RUN % refused)
             problem = self._problem(self.store.case(known["case_id"])) if known and known["kind"] == "fix" else None
             if problem is not None and self.store.safe_busy(*problem, now) is not None:
                 raise RuntimeError(BUSY)    # the code stays unused: it works once the auto-fix is judged
@@ -1239,7 +1235,7 @@ class Engine:
         try:
             args = json.loads(row["args"] or "{}")
             r = self.run_now(row["tool"], row["host"], args if isinstance(args, dict) else {}, False, None,
-                             confirm=True)
+                             by_hand=False, confirm=True)
             output = r.output
             state, reason = fix_result(r, self.config.secrets())
         except Exception as e:    # the tool went away, its args no longer pass, ...
@@ -1303,11 +1299,11 @@ class Engine:
         The run goes ahead as run_now's would (a `changes` tool needs `confirm`: `for` never implies it). It can lead
         to an offer only when the finding ({tool, host, key}) is open, one of its card's current buttons is this very
         fix (tool, host and canonical arguments), and the fix worked; SafeList.offer_for_fix decides the rest.
-        ValueError(NOT_RUN) for a restart the site's list refuses now, even if the button was drawn before the list
-        named the unit. RuntimeError(BUSY) while an auto-fix runs or is being checked for the finding,
-        RuntimeError(FIXING) while another tapped fix runs for it (as run_fix); nothing runs.
+        ValueError(NOT_RUN) from run_now's door for a restart the site's list refuses now, even if the button was drawn
+        before the list named the unit: nothing ran, so no offer follows. RuntimeError(BUSY) while an auto-fix runs or
+        is being checked for the finding, RuntimeError(FIXING) while another tapped fix runs for it (as run_fix);
+        nothing runs.
         While it runs, the finding's problem is in `_fixing`, so no auto-fix for it starts (as run_fix)."""
-        self._refuse_restart(tool_name, host_name, raw_args)    # nothing runs, and no offer follows
         fix = self._button_fix(tool_name, host_name, raw_args, finding)
         f_host = find_host(self.hosts, str(finding.get("host") or ""))
         problem = (f_host.name, str(finding.get("key"))) if f_host is not None else None
@@ -1319,7 +1315,8 @@ class Engine:
                     raise RuntimeError(FIXING)    # nothing runs: one tapped fix at a time per problem
                 self._fixing.add(problem)    # no auto-fix for the same problem starts while this one runs
         try:
-            r = self.run_now(tool_name, host_name, raw_args, detail, on_output, confirm=confirm, case=case)
+            r = self.run_now(tool_name, host_name, raw_args, detail, on_output, by_hand=False, confirm=confirm,
+                             case=case)
         finally:
             if problem is not None:
                 with self._lock:
@@ -1782,13 +1779,15 @@ class Engine:
         return drop_status_lines(text, hidden)
 
     def _actions(self, row, latest, cache):
-        """The fix buttons of the latest ok output whose `for` names this finding, less those of a tool that is off: a
-        tap on one could only fail, and it would shadow the fix that works (the model's, after a swap)."""
+        """The fix buttons of the latest ok output whose `for` names this finding, less those of a tool that is off (a
+        tap on one could only fail, and it would shadow the fix that works: the model's, after a swap) and less a
+        restart the site's list refuses now (triage.refused_restart): the output may be older than the list."""
         k = (row["tool"], row["host"])
         if k not in cache:
             output = (latest.get(k) or {}).get("output")
             cache[k] = parse(output).actions if output else []
-        return [b for b in buttons_for(cache[k], row["host"], row["ident"]) if not self._off(b["tool"])]
+        return [b for b in buttons_for(cache[k], row["host"], row["ident"]) if not self._off(b["tool"])
+                and refused_restart(self.tools, b["tool"], b["host"], b["args"]) is None]
 
     def _off(self, tool_name):
         tool = self.tools.get(tool_name)

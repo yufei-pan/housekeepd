@@ -25,6 +25,7 @@ import time
 from hkcore import scrub, toolspec
 from hkcore.blocks import buttons_for, one_line, parse
 from hkcore.cases import EXCERPT_MAX
+from hkcore.triage import refused_restart
 
 OFFER_TTL_S = 86400    # an offer lasts this long, whatever becomes of its case
 #   a day, like a fix code (the maintainer's pick, 2026-11-07: a push read the next morning still works); no offer
@@ -147,9 +148,14 @@ class SafeList:
             out["code"] = row["code"]
         return out
 
+    def _open_offers(self, now):
+        """The open offers as they may be shown now, oldest first: less one whose fix the site's list refuses
+        (CaseBook.offered, asked now; nothing is written, so it shows again once the list allows it)."""
+        return [r for r in self.store.offers(now) if self.cases.offered(r["tool"], r["host"], _args_of(r))]
+
     def offers(self, now, with_code=False):
         """The open offers, oldest first; the codes only `with_code` (page callers)."""
-        return [self._offer_json(r, with_code) for r in self.store.offers(now)]
+        return [self._offer_json(r, with_code) for r in self._open_offers(now)]
 
     def case_offer(self, case_id, now, with_code):
         """The open offer to show on a case: one it made, else one for the same finding (a later case of the same
@@ -157,7 +163,7 @@ class SafeList:
         case = self.store.case(case_id)
         if case is None:
             return None
-        rows = self.store.offers(now)
+        rows = self._open_offers(now)
         mine = [r for r in rows if r["case_id"] == case_id]
         if not mine and case["source"] == "finding":
             tool, _, key = (case["ident"] or "").partition("/")
@@ -221,6 +227,9 @@ class SafeList:
             return "the tool %s is broken: %s" % (row["fix_tool"], tool.error)
         if not tool.auto:
             return "the tool %s no longer has auto = true" % row["fix_tool"]
+        refused = refused_restart(self.tools, tool.name, row["host"], _args_of({"args": row["fix_args"]}))
+        if refused:    # the safe list says so beside the entry; run_now's door is what stops the run
+            return refused
         card = self.tools.get(row["tool"])
         if card is not None and card.off:
             return "the card %s is off: %s" % (row["tool"], card.off)

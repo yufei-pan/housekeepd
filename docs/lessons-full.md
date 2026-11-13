@@ -679,7 +679,7 @@ entries go last, in the same commit as the change:
   which alone decides that a tunnel's targets aren't known, and why. In that state the card raises one finding of its
   own per tunnel program, `tunnel:unknown:<program>`, naming the program and why, and the CVE watch counts every
   listener as exposed through it; both runs stay whole. A first build counted every loopback listener as published under the real
-  `listen:tunnel/...` key: 32 cases at once on the largest host, and a tap on a stand-in would have hidden a later real
+  `listen:tunnel/...` key: dozens of cases at once on the largest host, and a tap on a stand-in would have hidden a later real
   publication. Keying the state apart keeps the user's "Treat as published" (it pushes) as one push.
 - Why we had to change: a loopback service a tunnel published was never checked against the expected list, while the
   CVE watch already counted it as exposed; the triage model, reading the card, wrote that nothing listened there.
@@ -924,7 +924,8 @@ entries go last, in the same commit as the change:
   and an offer made before the rule changed kept working at the tap.
 - Lesson: a rule about what may be offered goes where the offers are made (here the run's text, which every reader
   takes its buttons from), decided from the record there, never at each reader, and is asked again where a stored offer
-  is used (the tap), since a code or a button made before the rule changed outlives it. When only the site knows which items
+  is used and shown, since a code or a button made before the rule changed outlives it (2026-11-13: at the one door every
+  run passes, and where a restart is drawn; nothing stored). When only the site knows which items
   the rule names, it names them in one small list, read through the same overlay as its other data files; every word is
   an item, a word that can't be one is an error that says so where the operator looks and turns the feature off, and
   a list that can't be read does the same. The person's own run still works.
@@ -953,3 +954,25 @@ entries go last, in the same commit as the change:
   let a bar that covers a field stand aside by CSS (`:has(:focus)`), never by a script at the focus event (that runs before
   the keyboard opens and loses to the browser's later scroll). A desktop browser can't show the glass or the keyboard: when
   a phone shows a fault a desktop check passed, find the cause on the device's screenshots before sizing anything.
+
+## 2026-11-13 The no-restart list is asked at the one door and where a restart is shown, never stored
+- Changed: `Engine.run_now` takes a required keyword `by_hand` and refuses a `unit-restart` that `triage.refused_restart`
+  names (a unit that stops the host, one on the site's list, any unit while that list can't be read) unless it is True:
+  `ValueError("not run: unit-restart <unit> ...")`, which `/api/run` answers 400. `POST /api/run` takes an optional boolean
+  `by_hand` (absent is false, read as the other flags are). `hk run` and the page's Tools form send it; a button's tap never
+  does, and a run that names a case (a Claude turn's: `hk` sends `HK_CASE`) is never by hand, whatever it says. The rule is
+  also asked where a stored restart is shown (a finding row's buttons, the case page's fix and the code a push gets, the
+  safe list's offers), and nothing is written for it. `CaseBook.void_refused`, `Engine._refuse_restart`, the checks in
+  `run_fix` and `run_from_finding`, and `fix_of`'s list logic are gone. A tap on a fix code made before the list answers 202
+  and then the case says `Restart <unit> failed: not run: ...`, where it answered 410 at once. A safe-list rule for a listed
+  unit stays and says `can't run: ...`.
+- Why we had to change: three review rounds on one list kept finding a place that did not ask it: the case page, a finding
+  row, the safe list's stored offers, and a button drawn from a card's detail view, which `/api/run` without `for` ran as
+  "by hand". The answer written into stored fix codes (a void) also went stale: a typo in the list voided a valid code for an
+  unlisted unit for good, and fixing the typo did not bring it back.
+- Original design was wrong because: it copied a rule into stored state, a void in each code, and put its check at each door
+  a stored thing could use, so every reader, tap or stored thing needed a check of its own and a forgotten one ran the
+  restart. It also made "by hand" whatever request lacked a `for`, so a detail view's button looked like the user's own word.
+- Lesson: ask a rule at the one place an action starts and again wherever the thing it forbids is drawn, and store no answer
+  to it: a stored answer outlives the rule and goes stale. "By hand" is said by the request that is the user's own word,
+  never read from what a request lacks, and an argument that carries a safety rule has no default.
