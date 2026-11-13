@@ -99,7 +99,8 @@ its card is grey, why no run since replaced it), with Run now for a fresh one; `
 it the same way.
 
 Some tools read site data from their folder: `host/hosts.txt` (each host's purpose and core units) and
-`security/expected/<host>.txt` (the listeners you expect). Without them the tools still run: `security` notes
+`security/expected/<host>.txt` (the listeners you expect); triage reads `unit-restart/no-fix.txt` (see Triage).
+Without them the tools still run: `security` notes
 that the host has no list, and the host card shows no purpose or core units. You add them through the site layer.
 `_lib/tunnel-programs.txt` names the programs that carry a tunnel to this host, one a line. A running one's config,
 named by `-c <file>`, `-c=<file>`, `--config <file>` or `--config=<file>` and nothing else on its command line (another
@@ -351,6 +352,14 @@ The model gets one case at a time and may run only read-only tools: the cards wi
 `unit-status`. Everything it reads is quoted as untrusted, and its answer is checked strictly: a fix must name an
 installed tool that changes something, on the case's own host, with arguments that tool accepts. Nothing is sent
 anywhere but `triage_url`.
+
+**Units whose restart is no fix.** A restart of a unit that stops the host (`reboot.target` and the like) is never
+offered. Your site can name more, in `unit-restart/no-fix.txt` in its tools folder: one unit a line (`.service` may be
+left off, any case), `#` comments; for example a unit that runs a whole nightly job when started, whose failed mark a
+restart would only trade for a new run. A restart the model proposes for a listed unit is dropped, so its case offers
+no Restart, and the timeline says `fix dropped: unit-restart <unit>: the site lists it as a unit whose restart is no
+fix`; `hk run unit-restart` still restarts it on your word. A list that can't be read, or holds a line that isn't one
+unit name, drops every restart the model proposes and says why, since it may name that unit. The core ships no list.
 
 Every triage thinks at `xhigh` and has 600 s and at most 8 tool runs. Each request asks for at most 32768 tokens,
 thinking included. A reply stopped at that limit fails the triage, and the case's timeline says `triage failed: reply

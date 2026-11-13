@@ -667,8 +667,8 @@ tools. Neither is touched by `make install`.
 - `toolspec.overlay_files()` maps each relative path to the last folder that has it. That is the file-by-file rule
   for `run`, data files and `_lib`. `__pycache__` and dot names are skipped at every level.
 - `tool.toml` merges top-level keys, later folders winning. A later `[params]` replaces the whole table.
-- Readers of a tool's data files (the host tool's `hosts.txt`, the scout's read of an expected list, `seeded_entries`) go
-  through `overlay_file()`, so they see the same winning file the run gets.
+- Readers of a tool's data files (the host tool's `hosts.txt`, the scout's read of an expected list, `seeded_entries`,
+  triage's `unit-restart/no-fix.txt`) go through `overlay_file()`, so they see the same winning file the run gets.
 - At start every listed folder must be a readable directory, or the start fails naming it. The `_lib` folders that
   exist at start are pinned, and a run walks them strictly: a folder that vanished fails the run rather than being
   skipped. A site folder half-way through an install therefore fails loudly, never quietly falls back.
@@ -1275,7 +1275,11 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
 - Everything it reads (logs, captures, tool output) may be written by an attacker. It is quoted between random
   markers, and the system message says never to follow it. Only the case header and the host's notes are trusted.
 - The verdict is checked strictly: the fields each case kind allows, a fix as above, and nothing that stops the
-  host. A reply that is not exactly one object is no answer. A reply whose `finish_reason` is `length` is a failure
+  host (`stops_host`) or that the site lists as a unit whose restart is no fix (`site_no_fix`: `unit-restart/no-fix.txt`,
+  the winning copy across the tool's layers, as other site data files are read; `fix dropped: unit-restart <unit>: the
+  site lists it ...`). A list that is there and can't be read, or has a line that is not one unit name, drops every
+  `unit-restart` fix and says why: it may list that unit, so it is never read as empty. A reply that is not exactly one
+  object is no answer. A reply whose `finish_reason` is `length` is a failure
   of its own, whatever its content: `LLMError` names the cut, and that reason is the timeline's `triage failed:` line.
   A server that sends no `finish_reason` is read as before. Lines are never cut: a push carries the whole why, bounded
   only by `notify.BODY_MAX` (4000 bytes; ntfy takes 4096), and when the body is over it the why is cut and ends in `…`

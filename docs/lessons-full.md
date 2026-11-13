@@ -896,3 +896,19 @@ entries go last, in the same commit as the change:
 - Lesson: a size cap on a file agents read in full is a budget for the reader, not a reason to drop a rule. When a merge
   would cut a rule, the cap goes up (the user's pick, "Raise its cap to 32 KB (Recommended)", an option that said the lost
   clauses go back and folds stop losing rules); at the cap, merge only lines whose rules all stay.
+
+## 2026-11-12 A restart is a fix only for a unit it resets
+- Changed: triage drops a `unit-restart` fix for a unit the site lists in `unit-restart/no-fix.txt` in its tools folder
+  (one unit a line, `.service` may be left off, any case, `#` comments), and the timeline says `fix dropped: unit-restart
+  <unit>: the site lists it as a unit whose restart is no fix (unit-restart/no-fix.txt)`. A list that is there and can't
+  be read, or holds a line that is not one unit name, drops every `unit-restart` fix and says why. The core ships no list.
+  `hk run` and the page still restart a listed unit on the user's word, as they do a host-stopping one.
+- Why we had to change: a nightly backup unit failed once and kept its failed mark after the user finished the night by
+  hand. Triage offered `Restart <unit>`, and for that unit a restart starts a whole night's run at once (an array's disks
+  spun up, every backup job, a scrub), not a reset. The core can't know which of a site's units behave so.
+- Original design was wrong because: the fix check treated a restart as a reset for every unit except those that stop
+  the host, a list the core can know. For a unit that is a job a timer starts, a restart starts the job; its cost
+  depends on the site's units, and the site had no way to say so.
+- Lesson: when a fix's harm depends on what it acts on and only the site knows which, the site names them in one small
+  list, read at the one place the fix is checked, through the same overlay as the site's other data files. A list that
+  may name the item and can't be read, or reads wrong, is never read as empty, and the person's own run still works.

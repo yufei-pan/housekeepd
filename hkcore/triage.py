@@ -19,7 +19,7 @@ from hkcore.blocks import one_line as _line
 from hkcore.config import find_host
 from hkcore.llm import LLMError
 from hkcore.notify import clean_text
-from hkcore.toolspec import ArgError, resolve_args
+from hkcore.toolspec import ArgError, overlay_file, resolve_args
 
 # The level, the time limits and the run count come from the 2026-11-07 replay of 32 real cases at each thinking level
 # (docs/design.md, Triage).
@@ -312,9 +312,18 @@ def _check_fix(fix, case, tools, hosts, today, seen="", known=()):
     if "unit" in resolved and not _unit_ok(resolved["unit"]):
         return None, "fix dropped: %s: unit %s is not a unit name" % (tool.name,
                                                                          _cut(_line(resolved["unit"]), 60, known))
-    if tool.name == "unit-restart" and stops_host(resolved.get("unit", "")):
-        return None, "fix dropped: unit-restart %s would stop or isolate %s" % (
-            _cut(_line(resolved["unit"]), 60, known), host)
+    if tool.name == "unit-restart":
+        unit = _cut(_line(resolved.get("unit", "")), 60, known)
+        if stops_host(resolved.get("unit", "")):
+            return None, "fix dropped: unit-restart %s would stop or isolate %s" % (unit, host)
+        try:
+            listed = site_no_fix(tool, resolved.get("unit", ""))
+        except ValueError as e:    # it may have listed this unit: no restart until it can be read
+            return None, "fix dropped: unit-restart %s: unit-restart/%s %s" % (unit, NO_FIX_FILE,
+                                                                             _cut(_line(e), 160, known))
+        if listed:
+            return None, "fix dropped: unit-restart %s: the site lists it as a unit whose restart is no fix " \
+                         "(unit-restart/%s)" % (unit, NO_FIX_FILE)
     if "unit" in resolved and not _unit_seen(resolved["unit"], (case.get("title"), case.get("evidence"), seen)):
         return None, "fix dropped: %s: unit %s is not named in the case or in what the tools returned" % (
             tool.name, _cut(_line(resolved["unit"]), 60, known))
@@ -344,6 +353,39 @@ _UNIT_SUFFIX = re.compile(r"\.(?:service|socket|timer|mount|automount|target|pat
 def stops_host(unit):
     """The unit (any case, with or without its type suffix) stops or isolates the host when restarted."""
     return _UNIT_SUFFIX.sub("", str(unit).strip().lower()) in HOST_STOPPING_UNITS
+
+
+# The site's units whose restart is no fix (a unit that runs a whole job when started, whose failed mark a restart only
+# trades for a new run): one name a line, `#` comments, in unit-restart's folder, so the site's layer of that tool
+# holds it. The core ships none. Triage drops the model's restart of one; `hk run` and the page still run it.
+NO_FIX_FILE = "no-fix.txt"
+
+
+def _service_name(unit):
+    """A unit's name for comparing: lower case, without `.service`, which systemd adds to a name with no suffix."""
+    unit = str(unit).strip().lower()
+    return unit[:-len(".service")] if unit.endswith(".service") else unit
+
+
+def site_no_fix(tool, unit):
+    """Whether the winning copy of NO_FIX_FILE across `tool`'s layers lists `unit` (any case, `.service` or not). No
+    file lists nothing. One that is there and can't be read, or has a line that is not one unit name, raises ValueError
+    saying so: a list that may name the unit is never read as one that doesn't."""
+    path = overlay_file(tool.layers or (tool.path,), NO_FIX_FILE)
+    if path is None:
+        return False
+    try:
+        with open(str(path), encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError as e:
+        raise ValueError("can't be read: %s" % e)
+    names = set()
+    for n, line in enumerate(text.splitlines(), 1):
+        name = line.split("#", 1)[0].strip()
+        if name and not _unit_ok(name):
+            raise ValueError("line %d is not one unit name: %s" % (n, name))
+        names.add(_service_name(name))
+    return _service_name(unit) in names - {""}
 
 
 def _bool(value):

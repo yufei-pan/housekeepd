@@ -7,13 +7,13 @@ import time
 
 import pytest
 
-from hk_testlib import FakeEngine, FakeRun
+from hk_testlib import HK, FakeEngine, FakeRun
 from hkcore import triage
 from hkcore.cases import WAIT_S, CaseBook
 from hkcore.config import Config, Host
 from hkcore.llm import LLM, LLMError
 from hkcore.store import Store
-from hkcore.toolspec import ArgError, Param, Tool, ToolOff
+from hkcore.toolspec import ArgError, Param, Tool, ToolOff, load_tools
 from hkcore.triage import (Triage, Verdict, belt, cap_output, check_verdict, fix_tools, messages_for, new_marker,
                            parse_reply, quote, request_of, review_keys)
 
@@ -348,6 +348,41 @@ def test_a_fix_that_stops_the_host_is_dropped():
         v, note = check_verdict({"why": "x", "fix": {"tool": "unit-restart", "args": {"unit": unit}}}, case, TOOLS,
                                 W_HOSTS, TODAY)
         assert v.fix is not None and note is None, unit
+
+
+def test_a_restart_the_site_lists_as_no_fix_is_dropped(tmp_path):
+    # unit-restart as installed, with a site layer whose unit-restart folder holds only the list
+    site = tmp_path / "site"
+    (site / "unit-restart").mkdir(parents=True)
+    listed = site / "unit-restart" / "no-fix.txt"
+    listed.write_text("# a restart of it runs a whole night's work\nNightly-Backup.service    # why\n\n"
+                      "  mirror.timer\n")
+    tools = load_tools([HK / "tools", site], HOSTS, local="hub")
+    assert tools["unit-restart"].error is None
+    case = dict(RULE, title="hub: nightly-backup.service mirror.timer mirror smbd failed")
+
+    def verdict(unit):
+        return check_verdict({"why": "x", "fix": {"tool": "unit-restart", "args": {"unit": unit}}}, case, tools,
+                             W_HOSTS, TODAY)
+
+    for unit in ["nightly-backup.service", "nightly-backup", "NIGHTLY-BACKUP.service", "mirror.timer"]:
+        v, note = verdict(unit)
+        assert v.fix is None and note == ("fix dropped: unit-restart %s: the site lists it as a unit whose restart is "
+                                          "no fix (unit-restart/no-fix.txt)" % unit), unit
+    for unit in ["smbd", "mirror"]:    # mirror is mirror.service, not the listed timer
+        v, note = verdict(unit)
+        assert v.fix == {"tool": "unit-restart", "host": "hub", "args": {"unit": unit}} and note is None, unit
+    # a list that may name the unit keeps no restart: a line that is not one unit name, or a list that can't be read
+    listed.write_text("smbd.service\nhub nightly-backup.service\n")
+    v, note = verdict("mirror")
+    assert v.fix is None and note == ("fix dropped: unit-restart mirror: unit-restart/no-fix.txt line 2 is not one "
+                                      "unit name: hub nightly-backup.service")
+    listed.unlink()
+    listed.mkdir()
+    v, note = verdict("smbd")
+    assert v.fix is None and note.startswith("fix dropped: unit-restart smbd: unit-restart/no-fix.txt can't be read: ")
+    listed.rmdir()
+    assert verdict("smbd")[0].fix is not None    # no list: no unit is listed
 
 
 def test_a_security_note_offers_no_push():
