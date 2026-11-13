@@ -18,7 +18,8 @@ Exposed: beyond loopback and the tailnet by the Security card's rule, or reached
 that card's are. Which programs are tunnels is the site's to say (hkinv.tunnel_programs). While a tunnel's targets
 aren't known, every listener here is flagged as exposed through it, as the CVE watch counts them (hkinv.read_exposure),
 a card line names the program (`Exposure not known`), and the run stays whole; its real flags come back when its config
-reads.
+reads. A container on a bridge of its own is exposed through a tunnel whose target is its own address
+(hkinv.container_flags). With no tunnel-programs list a card line says no tunnel is looked at (hkinv.TUNNEL_NO_LIST).
 
 Exit 3 when a source didn't answer, and a card line says which, so what it would have listed doesn't go gone. Without
 off-limits.txt the run fails. `root` prefixes every path read, for a test's temp tree."""
@@ -29,7 +30,7 @@ import sys
 
 import hkinv
 import hktool
-from hkinv import Sock, at
+from hkinv import at
 from hktool import FIELD_MAX, Report, cell, run_cmd
 
 PLACES = ("/usr/local/bin", "/usr/local/sbin", "/usr/local/lib", "/opt", "/root/bin")
@@ -203,9 +204,7 @@ def container_rows(rows, ctrs, procs, host_key, by_pid, targets, ips, root, take
             if main and hkinv.container_packages(at(root, "/proc/%d/root" % c.pid)) is None:
                 flags.append("no-pkgdb")
             if c.network.lower() != "host":
-                for proto, addr, port in c.ports:
-                    if port:
-                        flags += hkinv.sock_flags(Sock(proto, addr or "*", "", port, [], ()), targets, ips)
+                flags += hkinv.container_flags(c, targets, ips)
             elif main is None or main.root_key == host_key:
                 unknown.append(c.name)
             else:
@@ -240,8 +239,9 @@ def main(argv=None, root="/", run=run_cmd, out=None):
 
     procs, host_procs, host_key = hkinv.read_procs(at(root, "/proc"), silent)
     host_pids = {p.pid for p in host_procs}
-    socks, targets, ips, unknown_tunnels = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, silent)
-    unclear = {program for program, _ in unknown_tunnels}    # whatever the why: a state that lasts is not exit 3
+    socks, tunnels = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, silent)
+    targets, ips = tunnels.targets, tunnels.ips
+    unclear = {program for program, _ in tunnels.unknown}    # whatever the why: a state that lasts is not exit 3
     by_pid = hkinv.exposed_flags(socks, targets, ips)
     owned, owners_ok = hkinv.owners([p.exe for p in host_procs], info, run)
     if not owners_ok:
@@ -273,6 +273,8 @@ def main(argv=None, root="/", run=run_cmd, out=None):
     report.md("%d packages, %d containers, %d running from no package" % (packages, kept, running))
     if unknown:
         report.md("Exposure not known: " + ", ".join(cell(n, 60) for n in unknown))
+    if not tunnels.listed:
+        report.md(hkinv.TUNNEL_NO_LIST)
     if silent:
         report.md("Not answered: " + ", ".join(silent))
     flat = rows.flat()

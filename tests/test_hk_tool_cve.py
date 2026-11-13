@@ -775,6 +775,41 @@ def test_a_container_whose_file_lists_do_not_read_is_not_asked_for_its_programs(
     assert "programs of svc" in r and r.rc == 0
 
 
+def tunnel_to_bridge(host, monkeypatch, port=80):
+    """A tunnel whose target is the bridge address of the container `svc` (198.51.100.5), which publishes no port."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
+    host.put("etc/t.toml", '[[proxies]]\nlocalIP = "198.51.100.5"\nlocalPort = %d\n' % port)
+    host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
+    host.owned["/usr/bin/tunneld"] = "systemd"
+    item = json.loads(host.answers[("docker", "inspect")][1])
+    item[0]["NetworkSettings"]["Networks"] = {"bridge": {"IPAddress": "198.51.100.5", "GlobalIPv6Address": ""}}
+    host.answers[("docker", "inspect")] = (0, json.dumps(item), "")
+
+
+def test_a_tunnel_target_at_a_containers_bridge_address_puts_its_programs_in_net(tool, host, fake, monkeypatch):
+    container_with_programs(host, fake)
+    assert "cve:net:" + A not in go(tool, host, fake).findings    # no port published, no tunnel: not exposed
+    tunnel_to_bridge(host, monkeypatch)
+    r = go(tool, host, fake)
+    assert r.rc == 0 and "webd (exposed tunnel/80)" in r.findings["cve:net:" + A].text
+    assert "cve:net:" + B not in r.findings    # the image's other packages stay out, as for a published port
+
+
+def test_a_container_a_tunnel_reaches_whose_processes_are_not_seen_is_exposure_not_known(tool, host, fake, monkeypatch):
+    container_with_programs(host, fake)
+    tunnel_to_bridge(host, monkeypatch)
+    (host.root / "proc/70/exe").unlink()    # its root reads, its process isn't listed
+    assert "Exposure not known: svc" in go(tool, host, fake)
+
+
+def test_the_cve_card_says_there_is_no_tunnel_programs_list_and_stays_whole(tool, host, fake, monkeypatch):
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: None)
+    r = go(tool, host, fake)
+    assert r.rc == 0 and hkinv.TUNNEL_NO_LIST in r.text.splitlines()
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: set())
+    assert hkinv.TUNNEL_NO_LIST not in go(tool, host, fake).text
+
+
 def test_exposure_that_cannot_be_told_is_counted_not_clear(tool, host, fake):
     host.ss = "tcp LISTEN 0 64 0.0.0.0:41049 0.0.0.0:*\n"    # the kernel's: no process
     r = go(tool, host, fake)

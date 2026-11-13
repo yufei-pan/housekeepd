@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import time
 
 import hktool
 from hktool import run_cmd
@@ -30,8 +31,10 @@ OsInfo = namedtuple("OsInfo", "id version_id like pretty codename", defaults=(""
 # origin: the repository's name; "" in no repository; None when the host didn't say (always, for rpm)
 Pkg = namedtuple("Pkg", "name version source source_version origin")
 # ports: (proto, host address, host port) each, no repeats: "" is any address (the engine's 0.0.0.0, :: and unset), and
-# 0 a port the engine picks
-Ctr = namedtuple("Ctr", "engine name image digest built restart auto_remove ports network pid throwaway")
+# 0 a port the engine picks; addresses: a running one's own addresses on the engine's networks (a bridge's), as `_ip`
+# spells them, () for none
+Ctr = namedtuple("Ctr", "engine name image digest built restart auto_remove ports network pid throwaway addresses",
+                 defaults=((),))
 GoInfo = namedtuple("GoInfo", "module version go")
 Proc = namedtuple("Proc", "pid exe comm argv unit deleted root_key start tty", defaults=(0, 0))    # deleted: of the exe alone; start: since boot, 0 unknown; tty: its number, 0 none
 
@@ -837,6 +840,23 @@ def _ports(bindings):
     return ports
 
 
+def _addresses(settings):
+    """The container's own addresses from its NetworkSettings, as `_ip` spells them: each network's `IPAddress` and
+    `GlobalIPv6Address`, and podman's (and an older docker's) top-level pair. Only what reads as an address counts;
+    a stopped container has none ("")."""
+    found = []
+    for where in [settings] + [_dict(n) for n in _dict(settings.get("Networks")).values()]:
+        for key in ("IPAddress", "GlobalIPv6Address"):
+            text = _str(where.get(key))
+            try:
+                ipaddress.ip_address(text)
+            except ValueError:
+                continue
+            if _ip(text) not in found:
+                found.append(_ip(text))
+    return tuple(found)
+
+
 def _ctr(item, command, built):
     host, config, state = _dict(item.get("HostConfig")), _dict(item.get("Config")), _dict(item.get("State"))
     name = _str(item.get("Name"))
@@ -845,12 +865,14 @@ def _ctr(item, command, built):
     labels = _dict(config.get("Labels"))
     pid = state.get("Pid")
     # a running container's real ports (-P and -p 80 get theirs when it starts); a stopped one has only what was asked
-    live = _dict(_dict(item.get("NetworkSettings")).get("Ports"))
+    settings = _dict(item.get("NetworkSettings"))
+    live = _dict(settings.get("Ports"))
     bindings = live if state.get("Running") is True and live else host.get("PortBindings")
     return Ctr(command, name[1:] if name.startswith("/") else name, _str(config.get("Image")),
                _str(item.get("ImageDigest" if command == "podman" else "Image")), built.get(_image_id(item.get("Image")), ""),
                restart, auto_remove, _ports(bindings), _str(host.get("NetworkMode")),
-               pid if isinstance(pid, int) else 0, (auto_remove or restart in ("no", "")) and UNIT_LABEL not in labels)
+               pid if isinstance(pid, int) else 0, (auto_remove or restart in ("no", "")) and UNIT_LABEL not in labels,
+               _addresses(settings) if state.get("Running") is True else ())
 
 
 def containers(run=run_cmd, command="docker", dates=True):
@@ -1556,13 +1578,32 @@ def own_ips(run=run_cmd):
 
 def tunnel_programs(path=None):
     """The programs that carry a tunnel, from tunnel-programs.txt beside this file (or `path`): one name a line, `#`
-    comments, and a missing file means none. The core ships no such file: which program is the site's to say."""
+    comments. None when there is no such file, or it can't be read: then no one has said whether a tunnel runs here,
+    and nothing may read as "no tunnel" (TUNNEL_NO_LIST). A file with no name in it (comments only) is the site saying
+    none does. The core ships no such file: which program is the site's to say."""
     p = Path(path) if path is not None else Path(__file__).with_name(TUNNEL_PROGRAMS_FILE)
     try:
         text = p.read_text(encoding="utf-8", errors="replace")
-    except FileNotFoundError:
-        return set()
+    except OSError:
+        return None
     return {line.split("#", 1)[0].strip() for line in text.splitlines()} - {""}
+
+
+TUNNEL_NO_LIST = ("No tunnel-programs list (_lib/%s), so no tunnel here is looked at (an empty list says none runs)"
+                  % TUNNEL_PROGRAMS_FILE)    # the words every card gives the state, so the three say one thing
+
+
+def boot_moment():
+    """When this host booted, as a time.time() moment: now less the time since boot by CLOCK_BOOTTIME, the clock a
+    process's start in /proc/<pid>/stat counts in (field 22, in clock ticks). Not /proc/stat's `btime`, which is whole
+    seconds."""
+    return time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+CHANGED_SLACK_S = 1.0    # how much later than a program's start a file must have changed to count: the start is in
+#   clock ticks (10 ms) and a file's time in the kernel's coarse clock (a jiffy, 4 to 10 ms), and the boot moment is
+#   worked out now, so a clock step since the start moves it; a second covers all three, and a config written just
+#   before a restart (a deploy's write, then the start) stays before it
 
 
 def _config_file(argv):
@@ -1786,7 +1827,24 @@ TUNNEL_UNREAD = "config not read"    # ... or a file that failed: missing, refus
 TUNNEL_INCLUDE = "an include not read"
 
 
-def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=None):
+def _changed_at(root, path, globs):
+    """When a host file last changed, its ctime, through the walker; None when it can't be opened. ctime, not mtime: a
+    copy that keeps the old mtime (`cp -p`, `rsync -t`) and a file renamed into place change it too, and nothing can set
+    it back."""
+    try:
+        fd = _open_contained(root, path, globs)
+        if fd is None:
+            return None
+        try:
+            return os.fstat(fd).st_ctime
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return None
+
+
+def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=None, changed=None, stamp=None,
+                   booted=None):
     """{(ip, port)} the running tunnels in `procs` reach, from the configs on their command lines and the files their
     `includes` name, one level deep: frp reads `includes` from the main config only and takes only proxies from an
     included file (`pkg/config/load.go`, v0.72.0), so an included file's own `includes` is not followed. A file is read
@@ -1801,9 +1859,25 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
     `_config_file`), TUNNEL_OWN_ROOT, TUNNEL_UNREAD or TUNNEL_INCLUDE for a file or folder that gave nothing, or the
     shape `_config_targets` found in a file it didn't read whole. A file read whole that names no service (visitors
     only, an `includes` that matches nothing, an included file of comments only) publishes nothing, which is known, so
-    it is no reason."""
-    if read is None or names is None:
+    it is no reason.
+    `changed`, if given, gets each program's Proc when a file its reading took in (its config, each include read)
+    changed more than CHANGED_SLACK_S after the program started: frp read them when it started, so what it runs may
+    differ from what was read now. A file an `includes` pattern now matches that came after the start is one of them;
+    an included file removed since is not seen (its folder's own time moves with every other file in it, measured: an
+    includes folder of 74 files, of which the pattern takes a few). `stamp(path)` gives when a file changed
+    (`_changed_at` by default), and `booted` the boot moment (`boot_moment()` by default). A file that wasn't read is
+    already a reason in `unknown`, so it is never also changed; a program whose start can't be read (0) is never
+    changed."""
+    if read is None or names is None or (changed is not None and stamp is None):
         globs = hktool.off_limits()
+    if changed is not None:
+        if stamp is None:
+            def stamp(path):
+                return _changed_at(root, path, globs)
+        if booted is None:
+            booted = boot_moment()
+        tick = os.sysconf("SC_CLK_TCK")
+        stamps = {}
     if read is None:
         def read(path):
             return _read(root, path, TUNNEL_CONFIG_LIMIT, globs)
@@ -1843,6 +1917,7 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
 
         main, how = _config_file(p.argv)
         whys, reached = [how] if how else [], set()    # this program's
+        took = []    # the files its reading took in
         todo = [(absolute(main) or main, TUNNEL_UNREAD, True)] if main else []    # (file, why it failed, a config)
         while todo:
             path, failed, config = todo.pop()
@@ -1850,6 +1925,7 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
             if got is None:
                 whys.append(failed)
                 continue
+            took.append(path)
             found, entries, shapes = got
             reached |= found
             whys.extend(shapes)
@@ -1863,6 +1939,13 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
         program = os.path.basename(p.exe)
         if unknown is not None:
             unknown.extend((program, why) for why in sorted(set(whys)))
+        if changed is not None and p.start:
+            started = booted + p.start / tick
+            for what in took:
+                if what not in stamps:
+                    stamps[what] = stamp(what)
+            if any(stamps[what] is not None and stamps[what] > started + CHANGED_SLACK_S for what in took):
+                changed.append(p)
     return targets
 
 
@@ -1913,36 +1996,73 @@ def exposed_flags(socks, targets, own):
 
 
 def read_exposure(host_procs, other_procs, run, root, silent):
-    """(sockets, tunnel targets, this host's addresses, [(tunnel program, why its targets aren't known)]): `ss` and
-    read_tunnels, for the tools that flag each listener (the CVE watch and the inventory). While a tunnel's targets
-    aren't known, the targets hold EVERY_LISTENER: such a tunnel may publish any listener here, so each one counts as
-    exposed through it, in both tools alike, until its config reads again."""
+    """(sockets, Tunnels): `ss` and read_tunnels, for the tools that flag each listener (the CVE watch and the
+    inventory). While a tunnel's targets aren't known, the targets hold EVERY_LISTENER: such a tunnel may publish any
+    listener here, so each one counts as exposed through it, in both tools alike, until its config reads again."""
     rc, ss_text, _ = run(["ss", "-Hltnup"], SS_TIMEOUT_S)
     if rc != 0:
         silent.append("sockets")
-    targets, ips, unknown = read_tunnels(host_procs, other_procs, run, root, silent)
-    return parse_ss(ss_text) if rc == 0 else [], targets | {EVERY_LISTENER} if unknown else targets, ips, unknown
+    tunnels = read_tunnels(host_procs, other_procs, run, root, silent)
+    if tunnels.unknown:
+        tunnels = tunnels._replace(targets=tunnels.targets | {EVERY_LISTENER})
+    return parse_ss(ss_text) if rc == 0 else [], tunnels
+
+
+Tunnels = namedtuple("Tunnels", "targets ips unknown changed listed")
+#   targets: {(ip, port)}; ips: this host's addresses (own_ips); unknown: [(tunnel program, why its targets aren't
+#   known)], sorted; changed: [Proc] of each tunnel program a file of whose config changed since it started
+#   (tunnel_targets); listed: False when the tunnel-programs list is missing, so no tunnel was looked for
 
 
 def read_tunnels(host_procs, other_procs, run, root, silent):
-    """(tunnel targets, this host's addresses, [(tunnel program, why its targets aren't known)]): the one reading of the
-    tunnels the CVE watch, the Security card and the inventory share, and the one place that decides a tunnel's targets
-    are unknown: it was started with no config named or with more than the one config flag, or in a root of its own, or a
-    config or include failed or isn't a file the reader fully reads (`_config_file` and `_config_targets` read by one
-    allow rule, so what they don't understand is unknown, never harmless; a file read whole that names no service
-    publishes nothing, and that is known). The Security card takes it from here and raises one finding a program;
+    """Tunnels: the one reading of the tunnels the CVE watch, the Security card and the inventory share, and the one
+    place that decides a tunnel's targets are unknown: it was started with no config named or with more than the one
+    config flag, or in a root of its own, or a config or include failed or isn't a file the reader fully reads
+    (`_config_file` and `_config_targets` read by one allow rule, so what they don't understand is unknown, never
+    harmless; a file read whole that names no service publishes nothing, and that is known). The Security card takes it
+    from here and raises one finding a program, and says which program's config changed since it started;
     read_exposure adds EVERY_LISTENER for the CVE watch and the inventory, which say why in a line (`unknown_text`) and
-    stay whole."""
+    stay whole. With no tunnel-programs list nothing is looked for (`listed` false), and each card says so
+    (TUNNEL_NO_LIST): a state that lasts until the list is put back, so no run is incomplete for it."""
     programs = tunnel_programs()
-    unknown = []
-    targets = tunnel_targets(host_procs, programs, root=root, unknown=unknown)
+    if programs is None:
+        return Tunnels(set(), set(), [], [], False)
+    unknown, changed = [], []
+    targets = tunnel_targets(host_procs, programs, root=root, unknown=unknown, changed=changed)
     unknown += [(os.path.basename(p.exe), TUNNEL_OWN_ROOT) for p in other_procs if os.path.basename(p.exe) in programs]
     ips = set()
     if targets:
         ips, ok = own_ips(run)
         if not ok:
             silent.append("addresses")
-    return targets, ips, sorted(set(unknown))
+    return Tunnels(targets, ips, sorted(set(unknown)), changed, True)
+
+
+def container_flags(c, targets, ips):
+    """The exposed:* words of a container on a network of its own (a bridge): each published port's, as a listener's
+    (`sock_flags`), and `exposed:tunnel/<port>` for each tunnel target at one of its own addresses, which frp on this
+    host reaches without any port published. What listens inside isn't read (its sockets are in its own namespace), so
+    the target counts for the whole container, as a published port does. A target named by a host name is never placed
+    at a container (`dialled`)."""
+    flags = []
+    for proto, addr, port in c.ports:
+        if port:
+            flags += [f for f in sock_flags(Sock(proto, addr or "*", "", port, [], ()), targets, ips) if f not in flags]
+    for ip, port in sorted(targets, key=lambda t: (t[1], t[0])):
+        flag = "exposed:tunnel/%d" % port
+        if flag not in flags and container_at([c], ip) is not None:
+            flags.append(flag)
+    return flags
+
+
+def container_at(ctrs, ip):
+    """The running container of `ctrs` that holds a tunnel target's address (as target_address spells it), or None:
+    for an address only, never a name, and never one this host holds itself (a container on the host's network has
+    no address of its own)."""
+    tries = dialled(ip)    # None for a name, and EVERY_LISTENER's `*` is none either; two for `localhost` and `::`
+    if tries is None or len(tries) != 1:
+        return None
+    return next((c for c in ctrs if c.pid and str(tries[0]) in c.addresses), None)
 
 
 def unknown_text(unknown):

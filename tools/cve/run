@@ -151,7 +151,8 @@ class Facts:
     advisories: set = dataclasses.field(default_factory=set)    # IDs of records that name no CVE
     replaced: list = dataclasses.field(default_factory=list)    # programs running a deleted file
     exposure_unknown: list = dataclasses.field(default_factory=list)
-    tunnels_unknown: str = ""    # hkinv.unknown_text of the tunnel programs whose targets aren't known, or ""
+    tunnels_unknown: list = dataclasses.field(default_factory=list)    # [(tunnel program, why its targets aren't known)]
+    tunnels_listed: bool = True    # False: no tunnel-programs list, so no tunnel was counted (hkinv.TUNNEL_NO_LIST)
     lists_unread: list = dataclasses.field(default_factory=list)    # kept containers counted as having all they hold live
     packages_unread: list = dataclasses.field(default_factory=list)    # host packages counted live: their file lists not read
     now: float = 0.0
@@ -493,14 +494,11 @@ def owned_exposure(r, host_procs, owned, by_pid, kernel, scripts):
 # -- containers ------------------------------------------------------------------------------------------------------
 
 def container_exposure(c, members, by_pid, targets, ips):
-    """What reaches container `c` from outside: its published ports or, on the host's network, its processes' listeners."""
+    """What reaches container `c` from outside: on the host's network, its processes' listeners; on one of its own, its
+    published ports and a tunnel target at its own address (hkinv.container_flags, the inventory's words too)."""
     if c.network.lower() == "host":
         return {w for p in members for w in how_of(by_pid.get(p.pid, ()))}
-    how = set()
-    for proto, addr, port in c.ports:
-        if port:
-            how |= how_of(hkinv.sock_flags(hkinv.Sock(proto, addr or "*", "", port, [], ()), targets, ips))
-    return how
+    return how_of(hkinv.container_flags(c, targets, ips))
 
 
 def container_subjects(r, ctrs, procs, host_key, by_pid, targets, ips, taken):
@@ -529,7 +527,7 @@ def container_subjects(r, ctrs, procs, host_key, by_pid, targets, ips, taken):
         twice = c.name in r.members    # docker's and podman's: the name can't say whose processes load what
         if main is None or main.root_key == host_key:
             r.members[c.name] = None
-            if c.network.lower() == "host" or c.ports:
+            if c.network.lower() == "host" or c.ports or hkinv.container_flags(c, targets, ips):
                 unknown.append(c.name)
             continue
         members = [p for p in procs if p.root_key == main.root_key]
@@ -885,10 +883,11 @@ def gather(os_info, feeds, run, root="/", expected=()):
     procs, host_procs, host_key = hkinv.read_procs(r.proc, silent)
     host_pids = {p.pid for p in host_procs}
     unseen = []
-    socks, targets, ips, unknown_tunnels = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, unseen)
-    if unknown_tunnels:    # read_exposure counts every listener here as exposed through it, and the run is whole (the
-        #   user's pick, 2026-11-11, "One finding, whole runs")
-        facts.tunnels_unknown = hkinv.unknown_text(unknown_tunnels)
+    socks, tunnels = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, unseen)
+    targets, ips = tunnels.targets, tunnels.ips
+    facts.tunnels_unknown = tunnels.unknown    # read_exposure counts every listener here as exposed through such a
+    #   tunnel, and the run is whole (the user's pick, 2026-11-11, "One finding, whole runs")
+    facts.tunnels_listed = tunnels.listed
     silent += unseen
     by_pid = hkinv.exposed_flags(socks, targets, ips)
     listening = {pid for sock in socks for pid in sock.pids}
@@ -1195,7 +1194,9 @@ def card_lines(facts, kev, listed, live, net, tapped):
         lines.append("File lists not read whole, so all they hold counts as live: " + "; ".join(unread))
     if facts.tunnels_unknown:
         lines.append("Tunnel targets not known, so every listener here counts as exposed through it: "
-                     + facts.tunnels_unknown)
+                     + hkinv.unknown_text(facts.tunnels_unknown))
+    if not facts.tunnels_listed:
+        lines.append(hkinv.TUNNEL_NO_LIST)
     if facts.exposure_unknown:
         lines.append("Exposure not known: " + names_of(facts.exposure_unknown))
     if facts.not_asked:
