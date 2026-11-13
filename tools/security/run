@@ -33,13 +33,12 @@ names its first process's command line, masked (hktool.mask_cmdline). The `expec
 housekeepd's Expected taps cover (the engine fills it on every run): they print no finding and count as expected on the
 card, like a line of the list."""
 from collections import namedtuple
-import os
 from pathlib import Path
 import re
 import sys
 
 import hkinv
-from hkinv import Sock, WILDCARDS, at, beyond, clean_name, parse_ss, script_of    # Sock too: its tests read it here
+from hkinv import CMDLINE_MAX, Sock, WILDCARDS, at, beyond, clean_name, parse_ss, script_of    # Sock too: its tests read it here
 import hktool
 from hktool import Report, color, expected_keys, run_cmd
 
@@ -49,7 +48,6 @@ Entry = namedtuple("Entry", "proto port process comment")    # port: int or "*";
 TUNNEL = "tunnel"    # the list's word for a target, and the key's prefix
 Match = namedtuple("Match", "sock unit entry prog")    # prog: the key's program part (program())
 
-CMDLINE_MAX = 100
 UNREVIEWED = re.compile(r"seeded (\d{4}-\d\d-\d\d), not reviewed")
 KEY_ODD = re.compile(r"[^\w.@+-]")
 
@@ -266,9 +264,11 @@ def published(run, root):
 ENGINE_WORDS_S = 3
 #   each engine question asked for the words alone (tunnel_containers): 3 s is about 25 times the slowest measured
 #   (`docker ps -aq` and `docker inspect` of 24 to 31 containers took 0.02 to 0.12 s, 2026-11-12), and short enough that
-#   a hung engine can't take the run's 30 s (tool.toml): an engine that hangs costs one question's timeout, and run_cmd
-#   returns within 4 s after it, so two engines cost at most 14 s, and the longest of the 10,664 runs measured (tool.toml),
-#   10.7 s, makes 24.7 s
+#   a hung engine can't take the run's 30 s (tool.toml). run_cmd returns within 4 s after a timeout, so a hung `ps` or
+#   `inspect` costs 7 s an engine, two engines 14 s, and the longest of the 10,664 runs measured (tool.toml), 10.7 s,
+#   makes 24.7 s. After a docker `ps` that fails, containers() asks `dockerd --version` with the same timeout (0.01 s
+#   measured, it prints a version): if that hangs too, docker costs 14 s, the two engines 21 s, and the run 31.7 s, over
+#   its 30 s; nothing measured suggests it does
 
 
 def tunnel_containers(tunnels, run):
@@ -355,22 +355,6 @@ def no_list_findings(tunnels, tapped=()):
                     "publishes here isn't reviewed" % hkinv.TUNNEL_PROGRAMS_FILE)]
 
 
-CHANGED_WORDS = ("Tunnel config changed since the tunnel started, so what runs may differ (only a restart clears this "
-                 "line, not a reload)")
-
-
-def changed_line(tunnels):
-    """The card's line for the tunnel programs a file of whose config changed since they started, or "": frp read
-    them when it started, so what it runs may differ from what the card reviews. Words only: no finding, no push.
-    Only a restart moves the program's start, so only a restart clears the line, a reload doesn't (docs/limitations.md).
-    Each program is named with its command line (masked), so one of several of the same name can be told."""
-    if not tunnels.changed:
-        return ""
-    return CHANGED_WORDS + ": " + "; ".join(
-        "%s (%s)" % (clean_name(os.path.basename(p.exe)), hktool.mask_cmdline(p.argv, CMDLINE_MAX))
-        for p in sorted(tunnels.changed, key=lambda p: p.pid))
-
-
 def unknown_findings(unknown, tapped=()):
     """One security warn per tunnel program whose targets aren't known, keyed `tunnel:unknown:<program>`, naming the
     program and why: what it publishes here isn't reviewed. Its key is apart from every target's, so a decision on the
@@ -436,7 +420,7 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
     tapped = expected_keys(hktool.args(argv).get("expected"))
     report = Report()
     report.md(card_line(matches, tapped))
-    for line in (tunnel_line(tunnels, expected, tapped), changed_line(tunnels)):
+    for line in (tunnel_line(tunnels, expected, tapped), hkinv.changed_line(tunnels)):
         if line:
             report.md(line)
     if tunnels.unknown:

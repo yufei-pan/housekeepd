@@ -822,6 +822,29 @@ def test_with_no_tunnel_programs_list_every_listener_counts_as_exposed_the_card_
     assert hkinv.TUNNEL_NO_LIST not in r.text and "cve:net:" + A not in r.findings
 
 
+def test_the_cve_card_says_a_tunnels_config_changed_since_it_started_in_the_security_cards_words(tool, host, fake, monkeypatch):
+    """The user's pick (2026-11-11), "Say so on the card", asked of the watch and not of one card: the CVE watch counts a
+    listener exposed through the config it reads, so it says when that config may not be what runs. A line, as the
+    Security card's (`hkinv.changed_line`, one answer): no finding, no key, no push."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
+    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH), addr="127.0.0.1")
+    host.put("etc/t.toml", "[[proxies]]\nlocalPort = 8443\n")
+    host.owned["/usr/bin/tunneld"] = "systemd"
+    argv = ["/usr/bin/tunneld", "-c", "/etc/t.toml"]
+    since_boot = time.clock_gettime(time.CLOCK_BOOTTIME)
+    tick = os.sysconf("SC_CLK_TCK")
+    host.proc(60, "/usr/bin/tunneld", argv=argv, start=int((since_boot - 60) * tick))    # the config was written just now
+    r = go(tool, host, fake)
+    line = ("Tunnel config changed since the tunnel started, so what runs may differ (a restart clears this line, a reload "
+            "doesn't): tunneld (/usr/bin/tunneld -c /etc/t.toml)")
+    assert r.rc == 0 and line in r.text.splitlines() and "webd (exposed tunnel/8443)" in r.findings["cve:net:" + A].text
+    shutil.rmtree(str(host.root / "proc/60"))
+    host.proc(60, "/usr/bin/tunneld", argv=argv, start=int((since_boot + 60) * tick))    # started after the file was written
+    again = go(tool, host, fake)
+    assert not [l for l in again.text.splitlines() if l.startswith("Tunnel config changed")]
+    assert list(again.findings) == list(r.findings)    # words only: the same findings either way
+
+
 @pytest.mark.parametrize("state", ["a config that is not read", "no list"])
 def test_while_a_tunnels_targets_are_not_known_a_bridge_containers_programs_are_exposed_through_it(
         tool, host, fake, monkeypatch, state):

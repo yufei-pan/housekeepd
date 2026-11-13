@@ -154,6 +154,7 @@ class Facts:
     tunnels_unknown: list = dataclasses.field(default_factory=list)    # [(tunnel program, why its targets aren't known)]
     tunnels_listed: bool = True    # False: no tunnel-programs list, so no tunnel was looked at and every listener counts as
     #   exposed through one (hkinv.TUNNEL_NO_LIST)
+    tunnels_changed: str = ""    # the card's line for a tunnel whose config changed since it started, or "" (hkinv.changed_line)
     lists_unread: list = dataclasses.field(default_factory=list)    # kept containers counted as having all they hold live
     packages_unread: list = dataclasses.field(default_factory=list)    # host packages counted live: their file lists not read
     now: float = 0.0
@@ -889,6 +890,7 @@ def gather(os_info, feeds, run, root="/", expected=()):
     facts.tunnels_unknown = tunnels.unknown    # read_exposure counts every listener here as exposed through such a
     #   tunnel, and the run is whole (the user's pick, 2026-11-11, "One finding, whole runs")
     facts.tunnels_listed = tunnels.listed
+    facts.tunnels_changed = hkinv.changed_line(tunnels)    # words only: the exposure above rests on the config it read
     silent += unseen
     by_pid = hkinv.exposed_flags(socks, targets, ips)
     listening = {pid for sock in socks for pid in sock.pids}
@@ -1198,6 +1200,8 @@ def card_lines(facts, kev, listed, live, net, tapped):
                      + hkinv.unknown_text(facts.tunnels_unknown))
     if not facts.tunnels_listed:
         lines.append(hkinv.TUNNEL_NO_LIST)
+    if facts.tunnels_changed:
+        lines.append(facts.tunnels_changed)
     if facts.exposure_unknown:
         lines.append("Exposure not known: " + names_of(facts.exposure_unknown))
     if facts.not_asked:

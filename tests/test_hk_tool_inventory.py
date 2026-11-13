@@ -1195,11 +1195,26 @@ def test_no_tunnel_programs_file_is_no_list_and_one_with_no_name_is_none(tmp_pat
     assert hkinv.tunnel_programs(tmp_path / "none.txt") == set()
 
 
+def test_a_list_saved_with_a_byte_order_mark_names_its_programs_and_one_in_another_encoding_is_not_read(tmp_path):
+    """A BOM (Windows editors) must not turn `frpc` into a name no process has: a running frpc would read as no tunnel,
+    with no line and no finding. A list that is not UTF-8 (UTF-16, with its own mark, or Latin-1 text) is unreadable, the
+    state with a line and a finding, never a list that names nothing."""
+    for name, data in (("bom.txt", "\ufefffrpc\n".encode("utf-8")), ("bom-first-line.txt", b"\xef\xbb\xbf# a comment\nfrpc\nother\n")):
+        (tmp_path / name).write_bytes(data)
+    assert hkinv.tunnel_programs(tmp_path / "bom.txt") == {"frpc"}
+    assert hkinv.tunnel_programs(tmp_path / "bom-first-line.txt") == {"frpc", "other"}
+    (tmp_path / "utf16.txt").write_bytes("# tunnels\nfrpc\n".encode("utf-16"))
+    (tmp_path / "latin1.txt").write_bytes("# caf\xe9\nfrpc\n".encode("latin-1"))
+    assert hkinv.tunnel_programs(tmp_path / "utf16.txt") is None
+    assert hkinv.tunnel_programs(tmp_path / "latin1.txt") is None
+
+
 def test_the_core_ships_a_list_naming_frpc_and_saying_a_site_may_replace_it():
     """The user's pick (2026-11-12), "Core ships frpc; missing = unknown": the reader understands frp only. The shipped
     file is read from the checkout, so what a host has beside hkinv.py doesn't matter here."""
     shipped = HK / "tools" / "_lib" / hkinv.TUNNEL_PROGRAMS_FILE
     assert hkinv.tunnel_programs(shipped) == {"frpc"}
+    assert hkinv.tunnel_programs() == {"frpc"}    # the default lookup (beside hkinv.py) finds it: every host reads this
     assert "site may replace" in shipped.read_text() and "comments only" in shipped.read_text()
 
 
@@ -1308,9 +1323,9 @@ def test_a_config_restored_with_its_old_mtime_is_still_changed(world, monkeypatc
     assert os.stat(str(path)).st_mtime < time.time() - 3000 and [p.pid for p in changed] == [300]
 
 
-def test_a_symlink_re_pointed_after_the_start_is_a_change_though_the_file_it_points_at_is_older(world):
-    """frp read the file the link pointed at then: a re-pointed link changes the link, not the file (and a link to a link,
-    or a link in a folder's place, is the same). Each link the walker passes gives its own ctime."""
+def test_the_walker_gives_each_symlink_it_passes_its_own_ctime_and_changed_at_the_latest(world):
+    """frp read the file the link pointed at then: a re-pointed link changes the link, not the file. Each link the walker
+    passes (here a link to a link) gives its own ctime, and `_changed_at` takes the latest of them and the file's."""
     root = str(world.root)
     file = world.put("etc/a.toml", SERVICE)
     time.sleep(0.05)    # a file's time is the kernel's coarse clock (4 to 10 ms)
@@ -1326,8 +1341,33 @@ def test_a_symlink_re_pointed_after_the_start_is_a_change_though_the_file_it_poi
     assert hkinv._changed_at(root, "/etc/a.toml", []) == file_ctime    # no link on the way
 
 
+def test_a_config_link_re_pointed_after_the_start_is_changed_through_the_stamp_the_tools_use(world):
+    """The path the tools take: `tunnel_targets` with no `stamp`, so `_changed_at` through the walker. Each config is the
+    name of a link, re-pointed at an older file after its program started, so the file keeps its old ctime and only the link
+    has a new one: 300 re-points its own link, 302's link is the second of two (the latest of the links on the way counts,
+    not the first), and 301's link was never touched, the control."""
+    etc = world.root / "etc"
+    for name in ("a.toml", "c.toml", "d.toml"):
+        world.put("etc/" + name, SERVICE)
+    (etc / "t.toml").symlink_to("a.toml")    # 300's config
+    (etc / "u.toml").symlink_to("a.toml")    # 301's: never touched
+    (etc / "m.toml").symlink_to("l1")    # 302's: a link to a link
+    (etc / "l1").symlink_to("d.toml")
+    time.sleep(0.05)    # the files and links are older than the start by more than the coarse clock's step
+    start = time.time()
+    ticks = int((start - hkinv.boot_moment()) * os.sysconf("SC_CLK_TCK"))
+    procs = [started_proc(["t", "-c", "/etc/t.toml"], 300, ticks), started_proc(["t", "-c", "/etc/u.toml"], 301, ticks),
+             started_proc(["t", "-c", "/etc/m.toml"], 302, ticks)]
+    time.sleep(hkinv.CHANGED_SLACK_S + 0.5)    # the re-pointing is more than the slack after the start
+    for link, target in (("t.toml", "c.toml"), ("l1", "a.toml")):
+        (etc / link).unlink()
+        (etc / link).symlink_to(target)
+    changed, unknown = [], []
+    hkinv.tunnel_targets(procs, {"tunnelc"}, root=str(world.root), changed=changed, unknown=unknown)
+    assert [p.pid for p in changed] == [300, 302] and unknown == []
+
+
 def test_read_tunnels_gives_the_changed_programs(world, monkeypatch):
-    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
     monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: [])
     world.put("etc/t.toml", SERVICE)
     since_boot = time.clock_gettime(time.CLOCK_BOOTTIME)
@@ -1336,6 +1376,25 @@ def test_read_tunnels_gives_the_changed_programs(world, monkeypatch):
     procs = hkinv.processes(str(world.root / "proc"))
     got = hkinv.read_tunnels(procs, [], world, str(world.root), [], {"tunnelc"})
     assert got.targets == APP and [p.pid for p in got.changed] == [300] and got.listed
+
+
+def test_the_inventory_says_a_tunnels_config_changed_since_it_started_in_the_security_cards_words(tool, world, monkeypatch):
+    """The user's pick (2026-11-11), "Say so on the card", asked of the watch and not of one card: the inventory flags a
+    listener as exposed through the config it reads, so it says when that config may not be what runs. A line, as the
+    Security card's (`hkinv.changed_line`, one answer), and the run is whole."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    world.put("run/tunnel.toml", CONFIG)
+    argv = ["/opt/tun/tunnelc", "-c", "/run/tunnel.toml"]
+    since_boot = time.clock_gettime(time.CLOCK_BOOTTIME)
+    tick = os.sysconf("SC_CLK_TCK")
+    world.proc(300, "/opt/tun/tunnelc", argv=argv, start=int((since_boot - 60) * tick))    # the config was written just now
+    r = world.go(tool)
+    line = ("Tunnel config changed since the tunnel started, so what runs may differ (a restart clears this line, a reload "
+            "doesn't): tunnelc (/opt/tun/tunnelc -c /run/tunnel.toml)")
+    assert r.rc == 0 and line in r.text.splitlines() and "Not answered" not in r.text
+    shutil.rmtree(str(world.root / "proc/300"))
+    world.proc(300, "/opt/tun/tunnelc", argv=argv, start=int((since_boot + 60) * tick))    # started after the file was written
+    assert not [l for l in world.go(tool).text.splitlines() if l.startswith("Tunnel config changed")]
 
 
 # -- a target at a container's bridge address --------------------------------------------------------------------------
@@ -1381,12 +1440,12 @@ PUBLISHED_80 = {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]}
 def test_while_targets_are_not_known_a_running_container_with_an_address_of_its_own_is_exposed_through_the_tunnel(world):
     """Every listener counts as exposed through a tunnel whose targets aren't known, and frp on this host reaches a
     bridge container's own listeners as it reaches the host's: `exposed:tunnel/*`, whatever it listens on."""
-    docker(world, [bridge_ctr("quiet"), bridge_ctr("pub", ports=PUBLISHED_80, pid=71), bridge_ctr("none", networks={}, pid=72),
+    docker(world, [bridge_ctr("quiet"), bridge_ctr("pub", ports=PUBLISHED_80, pid=71), bridge_ctr("no_address", networks={}, pid=72),
                    bridge_ctr("down", pid=0), bridge_ctr("rootless", networks={}, pid=73, ports=PUBLISHED_80)])
     flags = {c.name: hkinv.container_flags(c, {hkinv.EVERY_LISTENER}, set()) for c in hkinv.containers(world)[0]}
     assert flags == {"quiet": ["exposed:tunnel/*"],
                      "pub": ["exposed:tcp/8080", "exposed:tunnel/*"],    # its port's own word is the one `*` stands for
-                     "none": [],    # no address of its own: nothing here dials it
+                     "no_address": [],    # no address of its own: nothing here dials it
                      "down": [],
                      "rootless": ["exposed:tcp/8080", "exposed:tunnel/8080"]}    # no address read: its published port only
     quiet = hkinv.containers(world)[0][0]

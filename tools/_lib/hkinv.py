@@ -1585,11 +1585,13 @@ def tunnel_programs(path=None):
     comments. None when there is no such file, or it can't be read: then no one has said whether a tunnel runs here,
     and nothing may read as "no tunnel" (TUNNEL_NO_LIST). A file with no name in it (comments only, or empty) is the
     site saying none does. The core ships one, naming `frpc` (the one program its reader understands); a site may
-    replace it with its own."""
+    replace it with its own. Read as UTF-8 with a byte order mark allowed (some editors write one, and `\ufefffrpc` would
+    name no process); a file in any other encoding (UTF-16, Latin-1) isn't read: a list that names nothing for want of
+    decoding would read as "no tunnel"."""
     p = Path(path) if path is not None else Path(__file__).with_name(TUNNEL_PROGRAMS_FILE)
     try:
-        text = p.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+        text = p.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
         return None
     return {line.split("#", 1)[0].strip() for line in text.splitlines()} - {""}
 
@@ -1597,6 +1599,24 @@ def tunnel_programs(path=None):
 TUNNEL_NO_LIST = ("The tunnel-programs list (_lib/%s) is missing or unreadable, so no tunnel here is looked at and "
                   "a tunnel may publish any listener (an empty list says none runs)"
                   % TUNNEL_PROGRAMS_FILE)    # the words every card gives the state, so the three say one thing
+
+CMDLINE_MAX = 100    # the longest a command line is shown in a finding or a card line (masked, hktool.mask_cmdline)
+
+CHANGED_WORDS = ("Tunnel config changed since the tunnel started, so what runs may differ (a restart clears this line, "
+                 "a reload doesn't)")    # the words every card gives it, so the three say one thing
+
+
+def changed_line(tunnels):
+    """The card's line for the tunnel programs a file of whose config changed since they started, or "": frp read them
+    when it started, so what it runs may differ from what the cards review. Words only, on the Security card, the CVE
+    watch and the inventory alike: no finding, no push. The start moves only when the program starts again, so a restart
+    clears the line (and a stop, with no program) and a reload doesn't (docs/limitations.md). Each program is named with
+    its command line (masked), so one of several of the same name can be told."""
+    if not tunnels.changed:
+        return ""
+    return CHANGED_WORDS + ": " + "; ".join(
+        "%s (%s)" % (clean_name(os.path.basename(p.exe)), hktool.mask_cmdline(p.argv, CMDLINE_MAX))
+        for p in sorted(tunnels.changed, key=lambda p: p.pid))
 
 
 def boot_moment():
@@ -1874,8 +1894,8 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
     changed more than CHANGED_SLACK_S after the program started: frp read them when it started, so what it runs may
     differ from what was read now. A file an `includes` pattern now matches that came after the start is one of them;
     an included file removed since is not seen (its folder's own time moves with every other file in it, measured: an
-    includes folder of many files, of which the pattern takes a few, gave three false lines of four on the one host it
-    was measured on). `stamp(path)` gives when a file changed
+    includes folder of many files, of which the pattern takes a few, gave mostly false lines on the host it was
+    measured on). `stamp(path)` gives when a file changed
     (`_changed_at` by default), and `booted` the boot moment (`boot_moment()` by default). A file that wasn't read is
     already a reason in `unknown`, so it is never also changed; a program whose start can't be read (0) is never
     changed."""

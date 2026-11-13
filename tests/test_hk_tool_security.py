@@ -334,8 +334,9 @@ def test_whole_tool_on_python_39(tmp_path):
 
 
 def test_the_tunnel_cards_paths_run_on_python_39(tmp_path):
-    """The shipped list names frpc: a host tree with one, started a minute ago, a config of a minute's age and a target at
-    a container's address: the stale line, the walker's link ctimes, the container words and the engine's timeout."""
+    """On Python 3.9, with the shipped list (it names frpc): a host tree with one, started a minute ago, whose config (read
+    through a link) was written after it started, and a target at a container's address: the stale line, the container
+    words and the engine's timeout."""
     py = py39()
     if py is None:
         pytest.skip("no Python 3.9 (uv python find 3.9)")
@@ -1083,10 +1084,12 @@ def test_the_list_is_read_once_a_run_so_one_answer_decides_everything(tunnel_hos
     assert tunnel_go(tunnel_host, ss(LOOPBACK_APP))[0] == 0 and len(reads) == 1
 
 
-def test_an_engine_that_hangs_costs_the_words_and_never_the_run(tunnel_host, monkeypatch):
+@pytest.mark.parametrize("hung", ["ps", "inspect"])
+def test_an_engine_that_hangs_costs_the_words_and_never_the_run(tunnel_host, monkeypatch, hung):
     """docker and podman are asked for the words alone, so a dockerd that doesn't answer (a wedged daemon, a storage lock)
-    must not take the Security run's own 30 s: each question gets ENGINE_WORDS_S, and the run is whole with the words
-    that say only that this host doesn't hold the address."""
+    must not take the Security run's own 30 s: each question gets ENGINE_WORDS_S, whichever of the two hangs (`ps` for the
+    ids, or `inspect` for the containers), and the run is whole with the words that say only that this host doesn't hold
+    the address."""
     assert 2 * (mod.ENGINE_WORDS_S + 4) + 10.7 < 30    # two engines, run_cmd's return after a timeout, the longest run measured
     monkeypatch.setattr(mod, "ENGINE_WORDS_S", 0.3)
     tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "198.51.100.5"\nlocalPort = 80\n')
@@ -1095,14 +1098,19 @@ def test_an_engine_that_hangs_costs_the_words_and_never_the_run(tunnel_host, mon
 
     def hang(argv, timeout=10, **kw):
         if argv[0] in ("docker", "podman"):
-            asked.append((argv[0], timeout))
-            return hkinv.hktool.run_cmd(["sleep", "60"], timeout)    # blocks for the whole timeout, as a wedged engine does
+            asked.append((argv[0], argv[1], timeout))
+            if argv[1] == hung:
+                return hkinv.hktool.run_cmd(["sleep", "60"], timeout)    # blocks for the whole timeout, as a wedged engine does
         return run(argv, timeout)
     out, started_at = io.StringIO(), time.monotonic()
     rc = mod.main([], run=hang, expected_dir=EXP, out=out, read_cmdline=lambda pid: None, root=str(tunnel_host.root))
     from hkcore import blocks
     assert time.monotonic() - started_at < 10 and rc == 0
-    assert asked == [("docker", 0.3), ("podman", 0.3)]    # one question each: a `ps` that hangs ends the engine's part
+    #   a hung `ps` ends that engine's part; a hung `inspect` follows an answered `ps` (podman isn't installed in the test's
+    #   host, so its `ps` answers 127 and it is asked no more): every question carries the short timeout
+    questions = {"ps": [("docker", "ps"), ("podman", "ps")],
+                 "inspect": [("docker", "ps"), ("docker", "inspect"), ("podman", "ps")]}[hung]
+    assert asked == [(engine, question, 0.3) for engine, question in questions]
     assert [f.text for f in blocks.parse(out.getvalue()).findings] == [
         "a tunnel publishes 198.51.100.5:80 (at an address this host doesn't hold), not on the expected list"]
 
@@ -1125,8 +1133,8 @@ def test_a_config_that_changed_after_its_tunnel_started_says_so_and_nothing_else
     started(tunnel_host, 61, 60)
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
     assert rc == rc0 == 0 and parsed.findings == parsed0.findings
-    assert changed_lines(text) == ["Tunnel config changed since the tunnel started, so what runs may differ (only a restart "
-                                   "clears this line, not a reload): tunneld (/usr/bin/tunneld -c /etc/t.toml)"]
+    assert changed_lines(text) == ["Tunnel config changed since the tunnel started, so what runs may differ (a restart clears "
+                                   "this line, a reload doesn't): tunneld (/usr/bin/tunneld -c /etc/t.toml)"]
     assert changed_lines(text0) == []    # pid 60's start can't be read: never changed
     shutil.rmtree(str(tunnel_host.root / "proc/61"))
     started(tunnel_host, 61, -60)    # it started after the file was written
@@ -1140,7 +1148,7 @@ def test_a_config_that_changed_after_its_tunnel_started_says_so_and_nothing_else
 
 def test_the_readme_and_the_design_quote_the_changed_line_words():
     for doc in ("README.md", "docs/design.md"):
-        assert mod.CHANGED_WORDS in " ".join((HK / doc).read_text().split()), doc
+        assert hkinv.CHANGED_WORDS in " ".join((HK / doc).read_text().split()), doc
 
 
 def test_no_tunnel_programs_list_is_one_security_finding_and_a_line_and_the_run_stays_whole(tmp_path, monkeypatch):
