@@ -51,7 +51,7 @@ DISK_READ_S = 20
 # Hogs (fixed values): one process at 90 % or more of a core held 30 min, or using 30 % or more of the memory held
 # 10 min. housekeepd keeps them hidden until the hold has passed, and the triage model decides whether they push.
 # Measured (a week, a real fleet): 1.2% of CPU sightings lasted 30 min, and the model kept 83% of the cases they
-# opened quiet; a shorter hold would pass about 8 times as many. 24% of memory sightings lasted 10 min. 90% and 30% are
+# opened quiet; a 10 min hold would pass about 6 times as many. 24% of memory sightings lasted 10 min. 90% and 30% are
 # the builder's call, not measured.
 HOG_CPU_PCT, HOG_CPU_HOLD = 90, "30m"
 HOG_MEM_PCT, HOG_MEM_HOLD = 30, "10m"

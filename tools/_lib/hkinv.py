@@ -624,7 +624,7 @@ _MERGED = re.compile(r"/(bin|sbin|lib|lib32|lib64|libx32)/")
 PATH_MAX = 4096    # a longer folder or file name in an apk record is no path
 #   Linux's own PATH_MAX
 LIST_BUDGET = 4 * READ_LIMIT    # the bytes of .list files one question may read, hard links and all
-#   10 times all .list files of a real host together (12.9 MB)
+#   10 times the most .list bytes measured on one host (12.9 MB)
 
 
 def _good(*words):
@@ -908,7 +908,7 @@ def containers(run=run_cmd, command="docker", dates=True, timeout=COMMAND_S):
 GO_MAGIC = b"\xff Go buildinf:"
 GO_ALIGN = 16
 GO_LIMIT = 1 << 30
-#   3.3 times the largest executable of a real host (307 MB)
+#   3.3 times the largest executable measured (307 MB)
 GO_CHUNK = 1 << 20
 GO_BLOCK_MAX = 1 << 20
 GO_TRIES = 16    # aligned magics that are not a block, before the file is given up on; a real binary has one

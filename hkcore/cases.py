@@ -27,7 +27,7 @@ from hkcore.toolspec import canonical_args, fix_label, overlay_file
 from hkcore.triage import cap_output, decides_push, refused_restart
 
 WAIT_S = 180    # from the case opening to its push, at the latest
-#   at xhigh, every triage's level: a simulation of a week's real alerts (2026-11-03 to 11-07), with xhigh replay times,
+#   at xhigh, every triage's level: a simulation of the real alerts of 2026-11-03 to 11-07, with xhigh replay times,
 #   put an alert's verdict at p50 48 s, p90 85 s, p99 132 s on an idle model server, so 180 s misses about 0.2% of them
 #   (0.8% at the slower service ratio). Idle is what the server was: its /slots, sampled every 10 s from 2026-11-07 18:44
 #   to 11-08 14:33 (6,465 samples), was busy 1.8% of the time and never held two requests at once. Shared the whole time
