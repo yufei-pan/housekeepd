@@ -3,8 +3,8 @@
 
 It runs on the daemon's host once per watched host (HK_HOST) and reads only the daemon's API: the host card's
 `host.disk_pct.<slug>` metrics with a sample in the last 6 h (/api/metrics) and 6 h of each (/api/history). A
-least-squares slope over samples spanning at least 4 h projects when the filesystem is full. At 80% or more and
-filling:
+least-squares slope over samples spanning at least 4 h projects when the filesystem is full; the hours to full are
+rounded to 0.1 as shown, and the lines below judge that number. At 80% or more and filling:
 - under 3 h to full: a rule `fail`;
 - 3 to 24 h: a `warn` in a detector block (housekeepd opens a detector case).
 
@@ -123,11 +123,13 @@ def judge(series, now):
             rows.append((slug, pct, None, None))
             continue
         slope = slope_per_h(pts)
-        hours = (100.0 - pct) / slope if pct >= FULL_PCT and slope > 0 else None
+        # hours to full, rounded once to the 0.1 h the text shows, so the level and the text agree: 2.97 h is "about
+        # 3.0 h" and a warn, and a slope of 2.0000000000000004 for 2.0 (what Python before 3.12 sums to) is no fail
+        hours = round(max((100.0 - pct) / slope, 0.0), 1) if pct >= FULL_PCT and slope > 0 else None
         rows.append((slug, pct, slope, hours))
         if hours is not None and hours <= WARN_H:
             text = "%s fills in about %.1f h (%d%% now, +%.1f points/h over 6 h)" % (
-                cell(mount_of(slug), 80), max(hours, 0.0), int(pct), slope)
+                cell(mount_of(slug), 80), hours, int(pct), slope)
             findings.append(("fail" if hours < FAIL_H else "warn", slug, text))
     return rows, findings, short, silent
 
@@ -164,7 +166,7 @@ def main(argv=None, get=None, out=None, now=None, host=None):
     if hktool.detail(argv):
         table = ["| Mount | Used | Points/h | Full in |", "|---|--:|--:|--:|"]
         for slug, pct, slope, hours in rows:
-            full = "-" if hours is None else "%.1f h" % max(hours, 0.0)
+            full = "-" if hours is None else "%.1f h" % hours
             if slug in levels:
                 full = color(levels[slug], full)
             table.append("| %s | %d%% | %s | %s |" % (cell(mount_of(slug), 80), int(pct),
