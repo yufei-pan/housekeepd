@@ -406,17 +406,70 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: the cards read frp's config files, not what frpc runs. When a file a tunnel program's config
   reading took in changed after the program started, the Security card says "Tunnel config changed since the tunnel
-  started, so what runs may differ" (no finding, no push). frp can also reload a config through its admin API without a
-  restart; after such a reload the line stays until frpc next restarts, though what runs then matches the file.
+  started, so what runs may differ (only a restart clears this line, not a reload)" (no finding, no push). frp can also
+  reload a config without a restart, through its admin API (`frpc reload`, which a unit's `ExecReload` may run, so
+  `systemctl reload` is such a reload); after one the line stays until frpc next restarts, though what runs then
+  matches the file.
 - Why: only frp's admin API knows what runs, and using it means holding a login that can stop frpc and rewrite its
   config. The start time from /proc is the cheap sign, and it can't see a reload.
 - Revisit when: a site reloads frpc through its API, or the line shows where nothing changed.
-- Approved: 2026-11-11, "Say so on the card (Recommended)": asked (Question B of the cve-stack design check 3) "The watch
-  reads frp's config files, not what frpc is running. (…) Only frp's admin API knows what runs. What should the watch
-  do?", where that option read "When a config file is newer than its frpc, the card says the config changed since the
-  tunnel started and what runs may differ. No push. Built as its own small change after this merge. Its flaw: after a
-  hot reload through frp's API the line stays until the next restart (the frpc logs on [the host] show no reload since
-  2026-11-08)." The host's name is left out here: the public core names no host.
+- Approved: 2026-11-11, "Say so on the card (Recommended)": asked "The watch reads frp's config files, not what frpc is
+  running. (…) Only frp's admin API knows what runs. What should the watch do?", where that option read "When a config
+  file is newer than its frpc, the card says the config changed since the tunnel started and what runs may differ. No
+  push. Built as its own small change after this merge. Its flaw: after a hot reload through frp's API the line stays
+  until the next restart (the frpc logs on [the host] show no reload since 2026-11-08)." The host's name is left out
+  here: the public core names no host. The card's words "(only a restart clears this line, not a reload)" came with the
+  user's pick of 2026-11-12 below ("ctime, touch shows (Recommended)").
+
+### A chmod, chown, touch or new hard link of a tunnel's config shows the "changed" line
+- Kind: known limitation.
+- What the operator sees: a tunnel program's config file, or an included one, had its change time (ctime) moved after
+  the program started with no change to what it holds: a `chmod`, `chown`, `setfacl`, `touch` or a new hard link. The
+  Security card says "Tunnel config changed since the tunnel started, so what runs may differ (only a restart clears
+  this line, not a reload)" (no finding, no push), until the program next restarts.
+- Why: the line compares the file's ctime with the program's start. ctime is the one time that also catches a config
+  restored with `cp -p` or `rsync -t` (they set the mtime back, and nothing sets the ctime back); mtime would miss those,
+  and can't tell a chmod from such a restore. Telling a change of content needs the bytes frp read when it started, and
+  nothing keeps them.
+- Revisit when: an operator is bothered by the line after a permission change or a touch, or what frp read at its start
+  is kept.
+- Approved: 2026-11-12, "ctime, touch shows (Recommended)": asked "housekeepd, tunnel cards, the 'config changed since
+  the tunnel started' line you picked: it compares a config file's change time with when frpc started. It uses the
+  file's ctime, which also moves on chmod, chown, touch or a new hard link with no content change; mtime would avoid
+  those but miss a config restored with 'cp -p' or 'rsync -t' (they set mtime back). Either way the line is words only,
+  no push. Also new: (…) 'systemctl reload' is exactly the hot reload the line can't see, so the card will say a
+  restart (not a reload) clears it. Which time?", where that option read "Keep ctime: a cp -p or rsync -t restore is
+  caught; a chmod or touch with no change shows the line until the next restart. Written as a known limitation with your
+  words and today's date." The site's counts are left out here (…): the public core names no host.
+
+### An include file removed after a tunnel started gives no "changed" line
+- Kind: known limitation.
+- What the operator sees: a tunnel program's config names include files (`includes`), one is deleted after the program
+  started, and the program isn't restarted. frp keeps publishing the services that file held, the Security card stops
+  showing their targets, and no "Tunnel config changed since the tunnel started" line appears. Editing an included
+  file, or adding one the pattern now takes, is seen.
+- Why: the line is read off the files the reading took in, and a removed file isn't read, so it has no time to compare.
+  The includes folder's own time would show a removal, but it moves with every file in the folder: measured on one host,
+  it made three false lines out of four (the pattern takes a few of the folder's many files), so it was taken out.
+- Revisit when: a removal without a restart ever matters.
+- Approved: 2026-11-12, "Accept (Recommended)": asked "housekeepd, tunnel cards: an include file deleted from frpc's
+  config folder after frpc started gives no 'config changed' line, while frp keeps publishing the services it held. (…)
+  Watching the folder's own time would catch it, but measured on [the host] it made 3 false lines out of 4 (…), so it
+  was taken out. Accept the miss as a known limitation? I'd revisit if a removal without a restart ever matters.",
+  where that option read "Written in docs/limitations.md with your words and today's date, and a README line." The
+  host's name and its counts are left out here (…): the public core names no host.
+
+### A container that shares another's network is never counted as exposed
+- Kind: deferred.
+- What the operator sees: a container started with `--network container:<x>` (compose `network_mode: service:<x>`, a
+  podman pod's members) has no address or published port of its own: what reaches it arrives at its owner's address or
+  ports. A tunnel target at the owner's address counts the owner's programs as exposed through the tunnel, and a port
+  the owner publishes counts the owner's, never the sharer's, so a high-rated remote CVE in the sharer (an app behind a
+  VPN sidecar) gets no `cve:net` push for being exposed. The published-port half was so before the tunnel cards.
+- Why: one rule in `hkinv.container_flags`, giving a sharing container its owner's addresses and ports, would fix both
+  halves; it changes what a container's exposure is, so it comes with the change that designs the CVE groups.
+- Revisit when: the next change, right after tunnel-cards (the one that designs "A CVE's group follows its first
+  exposed or running program").
 
 ### A failed `systemctl list-sockets` or `ss` is read as an answer
 - Kind: deferred.
@@ -567,7 +620,7 @@ change takes it. Reviewers read this first and don't raise these again.
   (`test_a_member_moving_to_another_group_is_quiet` in tests/test_hk_engine.py), so the move closes the old group's case.
   Grouping by source package, or carrying the case across the move, changes what a group is and how its case follows it:
   its own design.
-- Revisit when: the next change after the stale-config card line above, which designs it (group by source package, or
+- Revisit when: the next change, right after tunnel-cards, which designs it (group by source package, or
   carry the case across the move).
 
 ### The scout can't watch a video

@@ -1203,6 +1203,11 @@ def test_the_core_ships_a_list_naming_frpc_and_saying_a_site_may_replace_it():
     assert "site may replace" in shipped.read_text() and "comments only" in shipped.read_text()
 
 
+def test_the_readme_and_the_design_quote_the_no_list_words_whole():
+    for doc in ("README.md", "docs/design.md"):
+        assert hkinv.TUNNEL_NO_LIST in " ".join((HK / doc).read_text().split()), doc
+
+
 def test_with_no_tunnel_programs_list_nothing_is_read_and_the_reading_says_so(monkeypatch):
     monkeypatch.setattr(hkinv, "tunnel_targets", lambda *a, **k: pytest.fail("looked for a tunnel"))
     silent = []

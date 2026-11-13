@@ -1138,6 +1138,11 @@ def test_a_config_that_changed_after_its_tunnel_started_says_so_and_nothing_else
     assert unknown_keys(parsed) == ["tunnel:unknown:tunneld"] and changed_lines(text) == []
 
 
+def test_the_readme_and_the_design_quote_the_changed_line_words():
+    for doc in ("README.md", "docs/design.md"):
+        assert mod.CHANGED_WORDS in " ".join((HK / doc).read_text().split()), doc
+
+
 def test_no_tunnel_programs_list_is_one_security_finding_and_a_line_and_the_run_stays_whole(tmp_path, monkeypatch):
     """Not "this host runs no tunnel": the list is the site's, and with none no one has said. A state that lasts until the
     list is put back: a finding of its own and a whole run, as `tunnel:unknown:<program>` is."""

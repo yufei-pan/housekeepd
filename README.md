@@ -101,7 +101,9 @@ it the same way.
 Some tools read site data from their folder: `host/hosts.txt` (each host's purpose and core units) and
 `security/expected/<host>.txt` (the listeners you expect). Without them the tools still run: `security` notes
 that the host has no list, and the host card shows no purpose or core units. You add them through the site layer.
-`_lib/tunnel-programs.txt` names the programs that carry a tunnel to this host, one a line. A running one's config,
+`_lib/tunnel-programs.txt` names the programs that carry a tunnel to this host, one a line; the core ships it with `frpc`
+(the one program the reader understands), and a site may replace it with its own list, or with one of comments only to say
+no tunnel runs there. A running one's config,
 named by `-c <file>`, `-c=<file>`, `--config <file>` or `--config=<file>` and nothing else on its command line (another
 flag, a subcommand or `--config-dir` may change what frp runs, so such a program is "started with options the reader
 doesn't read"), says which local listeners are reachable from outside. The reader parses the file as TOML (with tomli,
@@ -119,13 +121,17 @@ picks; a relative one is against the program's working folder); those files are 
 deep, and an included file with only comments publishes nothing.
 `inventory` says `Exposure not known: <program>` for a tunnel program whose targets aren't known, flags every listener
 on that host as exposed through the tunnel meanwhile, as the CVE watch counts them, and its run stays whole (the
-Security card and the CVE watch say it on their own cards, below). Without the file no tunnel is looked for, and all
-three cards say so ("No tunnel-programs list (_lib/tunnel-programs.txt), so no tunnel here is looked at"), with
-`security` raising one finding, `tunnel:no-list`; a host that runs no tunnel says so with a file of comments only. A
-container on a bridge of its own that a target reaches at its own address counts as exposed through the tunnel on the
-inventory and the CVE watch, and the Security card's words name it ("the address of container <name>"). When a config
-file or an included one changed after its tunnel program started, the Security card says "Tunnel config changed since
-the tunnel started, so what runs may differ", naming the program and its command line, with no finding and no push.
+Security card and the CVE watch say it on their own cards, below). With the file missing or unreadable, which tunnels run
+isn't known: all three cards say "The tunnel-programs list (_lib/tunnel-programs.txt) is missing or unreadable, so no
+tunnel here is looked at and a tunnel may publish any listener (an empty list says none runs)", `security` raises one
+finding, `tunnel:no-list`, and `cve` and `inventory` count every listener as exposed through a tunnel, as for targets
+that aren't known; the runs stay whole. A container on a bridge of its own counts as exposed through a tunnel whose
+target is its own address (`tunnel/<port>`), or any tunnel while the targets aren't known (`tunnel/*`), on the inventory
+and the CVE watch, and the Security card's words name it ("the address of container <name>"). When a config file or an
+included one changed after its tunnel program started, the Security card says "Tunnel config changed since the tunnel
+started, so what runs may differ (only a restart clears this line, not a reload)", naming the program and its command
+line, with no finding and no push; the file's change time counts, so a `chmod` or a `touch` shows it too (see Known
+limits).
 `security` reviews each target a tunnel's config names as published to the internet, one finding per
 address and port whether or not something listens there, on this machine or another: key
 `tunnel:<address>/<port>`, covered by a list line `tunnel 127.0.0.1:6543` (`tunnel 6543` for any address; a `tcp` line
@@ -897,8 +903,13 @@ Each is explained in `docs/limitations.md`.
   it.
 - A service frp skips (`enabled = false`, or left out of a `start` list) still counts as published: the card shows it, and
   the CVE watch counts what listens on its port as exposed.
-- The cards read a tunnel's config files, not what frpc runs. After a hot reload through frp's admin API, the "Tunnel
-  config changed since the tunnel started" line stays until frpc next restarts.
+- The cards read a tunnel's config files, not what frpc runs. After a hot reload (`frpc reload`, which `systemctl reload`
+  may run), the "Tunnel config changed since the tunnel started" line stays until frpc next restarts.
+- That line also shows after a `chmod`, `chown`, `touch` or new hard link of the config with no change to what it holds,
+  until frpc next restarts.
+- An include file removed after a tunnel started gives no "changed" line, while frp keeps publishing the services it held.
+- A container that shares another's network (`--network container:<x>`) is never counted as exposed, for a tunnel or a
+  published port (planned, with the CVE-group change that follows).
 - A different program taking over an approved published port doesn't push by its tunnel key (the key is the address and
   port); a socket bound beyond loopback still pushes by its own key, and the CVE watch still counts it exposed through the
   tunnel, so its high-rated remote CVEs push.
