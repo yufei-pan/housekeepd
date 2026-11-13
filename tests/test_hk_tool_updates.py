@@ -22,8 +22,8 @@ VPS_JOURNAL, VPS_SHOW = (FIX / "vps.update.txt").read_text().split("=== SHOW\n")
 GPU1_WHEN = "Sun 2026-11-01 04:01:34 PST"
 
 
-def row(unit="update.service", result="success", when=GPU1_WHEN, age=3600, reboot="", label=""):
-    return Row(label, unit, result, when, age, reboot)
+def row(unit="update.service", result="success", when=GPU1_WHEN, age=3600, reboot="", label="", timer=False, invocation=""):
+    return Row(label, unit, result, when, age, reboot, timer, invocation)
 
 
 def tuples(findings):
@@ -141,8 +141,10 @@ def test_stale_and_never_ran():
     stale = mod.judge_updates([row(age=37 * 3600, when="Fri 2026-10-30 03:00:12 PDT")])
     assert tuples(stale) == [("warn", "update-stale:update.service", "update.service has not run since Fri 2026-10-30 03:00 PDT")]
     assert mod.judge_updates([row(age=36 * 3600 - 1)]) == []
-    never = mod.judge_updates([row("dnf-automatic.service", when="", age=None)])
+    never = mod.judge_updates([row("dnf-automatic.service", when="", age=None, timer=True)])
     assert tuples(never) == [("warn", "update-never:dnf-automatic.service", "dnf-automatic.service has never run (is its timer enabled?)")]
+    never = mod.judge_updates([row("update.service", when="", age=None)])    # no timer: nothing to ask about
+    assert tuples(never) == [("warn", "update-never:update.service", "update.service has never run")]
     assert mod.judge_updates([row(when="", age=None, result="exit-code")])[0].key == "update:update.service"    # failed wins
     assert mod.judge_updates([row(age=None)]) == []    # a time that cannot be read is not called stale
 
@@ -169,10 +171,24 @@ def test_when_text_formats():
 # -- collecting + whole runs -------------------------------------------------------------------------------
 
 class Systemd:
-    """systemctl and journalctl stand-ins. units: {unit: {property: value}}; journals: {invocation id or unit: text}."""
+    """systemctl and journalctl stand-ins. units: {unit: {property: value}}; journals: {invocation id or unit: text};
+    entries: the journal's entries, as dicts in the shape of `journalctl -o json`. A `journalctl -o json` call matches
+    them the way journalctl does (a field named twice is an OR, different fields are an AND) and answers the newest
+    -n of them, one JSON object a line, or nothing (rc 0, as the real one answers with -q) when none matches.
+    `shown`, when set, is what that call prints instead."""
 
-    def __init__(self, units, journals=None, pacman="linux 7.2.11.arch1-1\n"):
+    def __init__(self, units, journals=None, pacman="linux 7.2.11.arch1-1\n", entries=None, shown=None):
         self.units, self.journals, self.calls, self.pacman = units, journals or {}, [], pacman
+        self.entries, self.shown = entries or [], shown
+
+    def match(self, argv):
+        wanted = {}
+        for a in argv[1:]:
+            if "=" in a and not a.startswith("-"):
+                wanted.setdefault(a.split("=", 1)[0], set()).add(a.split("=", 1)[1])
+        hits = [e for e in self.entries if all(e.get(k) in v for k, v in wanted.items())]
+        hits.sort(key=lambda e: int(e["__REALTIME_TIMESTAMP"]))
+        return "".join(json.dumps(e) + "\n" for e in hits[-int(argv[argv.index("-n") + 1]):])
 
     def __call__(self, argv, timeout=10):
         self.calls.append(list(argv))
@@ -183,6 +199,8 @@ class Systemd:
             wanted = [argv[i + 1] for i, a in enumerate(argv) if a == "-p"]
             return 0, "".join("%s=%s\n" % (p, props.get(p, "")) for p in wanted), ""
         if argv[0] == "journalctl":
+            if "json" in argv:
+                return 0, self.match(argv) if self.shown is None else self.shown, ""
             if argv[1].startswith("_SYSTEMD_INVOCATION_ID="):
                 return 0, self.journals.get(argv[1].split("=", 1)[1], ""), ""
             if argv[1] == "-u":
@@ -272,6 +290,194 @@ def test_timer_stands_in_when_the_unit_forgot_its_last_run(monkeypatch):
     assert strip_spans(text).startswith("update never ran\n") and "update-never:update.service" in text
 
 
+# systemd's own journal entries, in the fields of real ones (`journalctl -o json` on a systemd 257 host; the host, boot,
+# machine and invocation ids, the unit and the times made up; the key order is as journald prints it, which is none).
+INVOCATION = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+UNIT_SUCCESS = "7ad2d189f7e94e70a38c781354912448"
+UNIT_FAILURE_RESULT = "d9b373ed55a64feb8242e02dbe79a49c"
+RESULT_CALL = ["journalctl", "-q", "-o", "json", "-n", "1", "--no-pager", "UNIT=update.service", "_PID=1",
+               "MESSAGE_ID=" + UNIT_SUCCESS, "MESSAGE_ID=" + UNIT_FAILURE_RESULT]
+
+
+def systemd_line(unit, message_id, message, at, invocation=INVOCATION, us=250000, **more):
+    entry = {"_SOURCE_REALTIME_TIMESTAMP": "%d%06d" % (at, us - 4), "__SEQNUM_ID": "5f3c0a9d1b2e4c68a7d4e09b1c2f3a45",
+             "_SELINUX_CONTEXT": "unconfined\n", "_EXE": "/usr/lib/systemd/systemd", "_TRANSPORT": "journal",
+             "_SYSTEMD_UNIT": "init.scope", "_CAP_EFFECTIVE": "1ffffffffff", "__SEQNUM": "1048576",
+             "_BOOT_ID": "a1b2c3d4e5f60718293a4b5c6d7e8f90", "_SYSTEMD_CGROUP": "/init.scope", "CODE_FUNC": "unit_log_success",
+             "_MACHINE_ID": "00112233445566778899aabbccddeeff", "UNIT": unit, "_COMM": "systemd", "SYSLOG_IDENTIFIER": "systemd",
+             "MESSAGE": message, "_PID": "1", "_GID": "0", "__REALTIME_TIMESTAMP": "%d%06d" % (at, us), "CODE_LINE": "6061",
+             "_CMDLINE": "/sbin/init", "_HOSTNAME": "vm1", "CODE_FILE": "src/core/unit.c", "SYSLOG_FACILITY": "3", "TID": "1",
+             "_RUNTIME_SCOPE": "system", "_SYSTEMD_SLICE": "-.slice", "PRIORITY": "6", "MESSAGE_ID": message_id,
+             "__MONOTONIC_TIMESTAMP": "86400000000", "_UID": "0"}
+    if invocation:
+        entry["INVOCATION_ID"] = invocation
+    entry.update(more)
+    return entry
+
+
+def deactivated(at, unit="update.service", **more):
+    return systemd_line(unit, UNIT_SUCCESS, "%s: Deactivated successfully." % unit, at, **more)
+
+
+def failed_with(at, result="exit-code", unit="update.service", **more):
+    return systemd_line(unit, UNIT_FAILURE_RESULT, "%s: Failed with result '%s'." % (unit, result), at, us=500000,
+                        UNIT_RESULT=result, PRIORITY="4", CODE_FUNC="unit_log_failure", CODE_LINE="6072", **more)
+
+
+def around(at, unit="update.service"):
+    """What else systemd logs about a run that ended at `at`: the start, the finish and the CPU line after it."""
+    return [systemd_line(unit, "7d4958e842da4a758f6c1cdc7b36dcc5", "Starting %s - Daily Update Service..." % unit, at - 300,
+                         JOB_ID="4242", JOB_TYPE="start"),
+            systemd_line(unit, "39f53479d3a045ac8e11786248231fbf", "Finished %s - Daily Update Service." % unit, at,
+                         us=250154, JOB_ID="4242", JOB_TYPE="start", JOB_RESULT="done"),
+            systemd_line(unit, "ae8f7b866b0347b9af31fe1c80b127c0", "%s: Consumed 1min 2.500s CPU time, 1.5G memory peak, "
+                         "10.0M memory swap peak." % unit, at, us=250264)]
+
+
+def skipped(at, unit="update.service"):
+    """A start that did not run: a Condition= that failed, and an ExecCondition= that did."""
+    return [systemd_line(unit, "39f53479d3a045ac8e11786248231fbf", "Condition check resulted in %s - Daily Update Service "
+                         "being skipped." % unit, at, JOB_ID="931900", JOB_TYPE="start", JOB_RESULT="done"),
+            systemd_line(unit, "0e4284a0caca4bfc81c0bb6786972673", "%s: Skipped due to 'exec-condition'." % unit, at + 1,
+                         UNIT_RESULT="exec-condition", CODE_FUNC="unit_log_skip", CODE_LINE="6083")]
+
+
+def forged(at, message_id=UNIT_SUCCESS, unit="update.service"):
+    """What a process in the unit can write with `logger --journald`: any field without an underscore, including UNIT=
+    and MESSAGE_ID=. The trusted ones (_PID, _SYSTEMD_UNIT) are journald's own."""
+    return {"__REALTIME_TIMESTAMP": "%d000001" % at, "UNIT": unit, "MESSAGE_ID": message_id, "_PID": "1845161",
+            "MESSAGE": "%s: Deactivated successfully." % unit, "_SYSTEMD_UNIT": unit, "SYSLOG_IDENTIFIER": "logger",
+            "_COMM": "logger", "PRIORITY": "6", "INVOCATION_ID": INVOCATION}
+
+
+EXIT = int(mod.parse_when(GPU1_WHEN))
+ZONE = time.strftime("%Z", time.localtime(EXIT))
+NO_TIMER = {"update.service": {"Result": "success", "ExecMainExitTimestamp": ""}}    # a reboot erased the unit's memory
+TIMER = dict(NO_TIMER, **{"update.timer": {"LoadState": "loaded", "LastTriggerUSec": "Sat 2026-10-31 03:00:01 PDT"}})
+
+
+def test_after_a_reboot_a_successful_run_reads_ok_with_its_time_from_the_journal(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "vm1")
+    sd = Systemd(NO_TIMER, entries=around(EXIT)[:2] + [deactivated(EXIT)] + around(EXIT)[2:])
+    rc, text = go([], sd)
+    assert strip_spans(text).startswith("update ok · Sun 04:01 %s\n" % ZONE)
+    assert "update-never" not in text and "status" not in blocks(text)    # no finding
+    assert RESULT_CALL in sd.calls
+    r = mod.collect(Systemd(NO_TIMER, entries=[deactivated(EXIT)]), has_only("pacman"), GPU1_NOW, "x")[0]
+    assert (r.result, r.age, r.invocation) == ("success", GPU1_NOW - EXIT, INVOCATION)
+    assert mod.when_text(r.when) == "Sun 2026-11-01 04:01 " + ZONE
+
+
+def test_after_a_reboot_a_failed_run_reads_failed_and_raises_the_finding_a_live_failure_raises(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "vm1")
+    entries = [deactivated(EXIT - 86400)] + around(EXIT - 86400) + [failed_with(EXIT)] + around(EXIT)
+    sd = Systemd(NO_TIMER, {INVOCATION: GPU1_JOURNAL}, entries=entries)
+    rc, text = go([], sd)
+    assert strip_spans(text).startswith("update failed · Sun 04:01 %s\n" % ZONE)
+    [status] = blocks(text)["status"]
+    assert status == ("warn [update:update.service] daily update failed at agent-cli (ops) "
+                      "(update.service ended 'exit-code', Sun 2026-11-01 04:01 %s)" % ZONE)
+    live = mod.judge_updates([row(result="exit-code", when=mod.stamp_text(EXIT))], {"update.service": GPU1_JOURNAL})
+    assert status == "warn [%s] %s" % (live[0].key, live[0].text)    # the same finding, key and words
+
+
+def test_a_timer_unit_after_a_reboot_takes_its_failed_result_from_the_journal_too(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "hub")
+    rc, text = go([], Systemd(TIMER, entries=[deactivated(EXIT - 86400), failed_with(EXIT, "timeout")]))
+    assert strip_spans(text).startswith("update failed · Sun 04:01 %s\n" % ZONE)    # the run's time, not the timer's
+    assert "daily update failed (update.service ended 'timeout', Sun 2026-11-01 04:01 %s)" % ZONE in text
+    rc, text = go([], Systemd(TIMER, entries=[failed_with(EXIT - 86400), deactivated(EXIT)]))    # the newest decides
+    assert strip_spans(text).startswith("update ok · Sun 04:01 %s\n" % ZONE) and "status" not in blocks(text)
+
+
+def test_the_units_own_time_comes_first_then_the_journal_then_the_timer(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "hub")
+    own = {"update.service": {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN}}
+    sd = Systemd(own, entries=[failed_with(EXIT + 3600)])
+    rc, text = go([], sd)
+    assert strip_spans(text).startswith("update ok · Sun 04:01 PST") and not [c for c in sd.calls if "json" in c]    # no read
+    rc, text = go([], Systemd(TIMER, entries=[deactivated(EXIT)]))
+    assert strip_spans(text).startswith("update ok · Sun 04:01 %s\n" % ZONE)    # the journal's, not the timer's
+    sd = Systemd(TIMER, entries=around(EXIT) + skipped(EXIT + 60))    # no result line: the timer's time and the unit's Result
+    rc, text = go([], sd)
+    assert strip_spans(text).startswith("update ok · Sat 03:00 PDT") and RESULT_CALL in sd.calls
+    rc, text = go([], Systemd(dict(TIMER, **{"update.service": {"Result": "exit-code", "ExecMainExitTimestamp": ""}})))
+    assert strip_spans(text).startswith("update failed · Sat 03:00 PDT")    # the unit's own Result, with no line to say better
+
+
+@pytest.mark.parametrize("entries", [
+    [],
+    around(EXIT),    # the start, the finish and the CPU line, but no result line
+    skipped(EXIT),    # a start skipped by a Condition: not a run (what `-u UNIT -n 1` showed as the newest line)
+    [deactivated(EXIT, unit="other.service"), failed_with(EXIT, unit="other.service")],
+    [forged(EXIT), forged(EXIT + 1, UNIT_FAILURE_RESULT)],    # a process in the unit is not systemd
+])
+def test_no_result_line_is_still_never_ran_and_the_hint_asks_about_a_timer_only_when_there_is_one(entries, monkeypatch):
+    monkeypatch.setenv("HK_HOST", "vm1")
+    rc, text = go([], Systemd(NO_TIMER, entries=entries))
+    assert strip_spans(text).startswith("update never ran\n")
+    assert blocks(text)["status"] == ["warn [update-never:update.service] update.service has never run"]
+    timer = dict(NO_TIMER, **{"update.timer": {"LoadState": "loaded", "LastTriggerUSec": "n/a"}})
+    rc, text = go([], Systemd(timer, entries=entries))
+    assert blocks(text)["status"] == ["warn [update-never:update.service] update.service has never run (is its timer enabled?)"]
+
+
+def test_a_start_skipped_by_a_condition_is_not_a_run(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "vm1")
+    entries = [deactivated(EXIT)] + around(EXIT)[1:] + skipped(EXIT + 86400)    # a skipped start, a day after the run
+    r = mod.collect(Systemd(NO_TIMER, entries=entries), has_only("pacman"), GPU1_NOW + 86400, "x")[0]
+    assert (r.result, r.when) == ("success", mod.stamp_text(EXIT))    # the run's time, not the skip's
+
+
+def test_a_process_in_the_unit_cannot_forge_a_result(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "vm1")
+    entries = [failed_with(EXIT, "exit-code"), forged(EXIT + 600)]    # a run that failed, then a forged "Deactivated successfully"
+    r = mod.collect(Systemd(NO_TIMER, entries=entries), has_only("pacman"), GPU1_NOW, "x")[0]
+    assert (r.result, r.when) == ("exit-code", mod.stamp_text(EXIT))
+
+
+@pytest.mark.parametrize("shown", [
+    "", "-- No entries --\n", "not json\n", "[1]\n", "{}\n", "\n" + json.dumps(deactivated(EXIT)) + "\n",    # only the first line counts
+    json.dumps(dict(deactivated(EXIT), __REALTIME_TIMESTAMP="1793600000")) + "\n",    # not journald's 16 digits
+    json.dumps(dict(deactivated(EXIT), __REALTIME_TIMESTAMP=1793600000250000)) + "\n",    # not a string
+    json.dumps(around(EXIT)[2]) + "\n",    # journalctl ignoring the match would show the CPU line: no result
+])
+def test_a_journal_answer_of_another_shape_says_nothing(shown):
+    assert mod.journal_last_run(Systemd(NO_TIMER, shown=shown), "update.service") is None
+
+
+def test_odd_fields_of_a_result_line_fall_back_without_a_crash():
+    when = mod.stamp_text(EXIT)
+    line = lambda e: Systemd(NO_TIMER, shown=json.dumps(e) + "\n")
+    assert mod.journal_last_run(line(dict(failed_with(EXIT), UNIT_RESULT=None)), "update.service") == (when, "failed", INVOCATION)
+    assert mod.journal_last_run(line(dict(failed_with(EXIT), UNIT_RESULT=["a", "b"])), "update.service") == (when, "failed", INVOCATION)
+    assert mod.journal_last_run(line(dict(deactivated(EXIT), INVOCATION_ID="../../x")), "update.service") == (when, "success", "")
+    assert mod.journal_last_run(line(dict(deactivated(EXIT, invocation=None))), "update.service") == (when, "success", "")
+
+
+def test_a_failing_journalctl_says_nothing():
+    def failing(argv, timeout=10):    # no permission, no journal: it can't be asked, so it says nothing
+        return (1, json.dumps(deactivated(EXIT)) + "\n", "") if argv[0] == "journalctl" else Systemd(NO_TIMER)(argv, timeout)
+    assert mod.journal_last_run(failing, "update.service") is None
+    assert mod.last_run(failing, "update.service").when == ""
+
+
+def test_the_retry_button_after_a_reboot_reads_the_failed_run_by_its_invocation(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "vm1")
+    entries = around(EXIT - 86400) + [failed_with(EXIT)] + around(EXIT)
+    sd = Systemd(NO_TIMER, {INVOCATION: GPU1_JOURNAL, "update.service": "!! yesterday failed\n"}, entries=entries)
+    rc, text = go([], sd)    # systemd has no InvocationID after a reboot: the journal's line gives it
+    assert [(a.tool, a.args) for a in actions_of(text)] == [("update-retry", {"unit": "update.service",
+                                                                              "steps": '["agent-cli (ops)"]'})]
+    assert ["journalctl", "_SYSTEMD_INVOCATION_ID=" + INVOCATION, "-n", "2000", "-o", "cat", "--no-pager"] in sd.calls
+    assert not [c for c in sd.calls if c[:2] == ["journalctl", "-u"]]    # not the last 400 lines of several runs
+    # an entry with no INVOCATION_ID (nothing in a result line promises one) still works, from the last 400 lines
+    sd = Systemd(NO_TIMER, {"update.service": GPU1_JOURNAL}, entries=[failed_with(EXIT, invocation=None)])
+    rc, text = go([], sd)
+    assert [(a.tool, a.args["steps"]) for a in actions_of(text)] == [("update-retry", '["agent-cli (ops)"]')]
+    assert ["journalctl", "-u", "update.service", "-n", "400", "-o", "cat", "--no-pager"] in sd.calls
+
+
 def test_kvm_uses_boot_time(tmp_path, monkeypatch):
     monkeypatch.setenv("HK_HOST", "kvm")
     kvm, up = tmp_path / "appliance-update", tmp_path / "uptime"
@@ -285,6 +491,9 @@ def test_kvm_uses_boot_time(tmp_path, monkeypatch):
     assert rows[0].age == 7200
     rows = mod.collect(Systemd(units), has_only("pacman"), now, "x", reboot_updater=str(tmp_path / "nope"), uptime=str(up))
     assert rows[0].when == ""    # not a kvm: never ran
+    line = [deactivated(int(now - 3600))]    # a journal that survived: its line comes before the boot time
+    rows = mod.collect(Systemd(units, entries=line), has_only("pacman"), now, "x", reboot_updater=str(kvm), uptime=str(up))
+    assert rows[0].age == 3600
 
 
 def test_apps_line_beside_apt_and_dnf(monkeypatch, tmp_path):
@@ -353,10 +562,10 @@ def test_whole_tool_on_python_39(tmp_path):
 
 
 def test_state_words_are_coloured():
-    lines = mod.card_lines([mod.Row("", "a.service", "success", "Sun 2026-11-01 04:01:34 PST", 60, ""),
-                            mod.Row("apps", "b.service", "exit-code", "Sun 2026-11-01 04:01:34 PST", 60, ""),
-                            mod.Row("", "c.service", "success", "Sun 2026-11-01 04:01:34 PST", mod.STALE + 1, ""),
-                            mod.Row("", "d.service", "success", "", None, "")])
+    lines = mod.card_lines([mod.Row("", "a.service", "success", "Sun 2026-11-01 04:01:34 PST", 60, "", False, ""),
+                            mod.Row("apps", "b.service", "exit-code", "Sun 2026-11-01 04:01:34 PST", 60, "", False, ""),
+                            mod.Row("", "c.service", "success", "Sun 2026-11-01 04:01:34 PST", mod.STALE + 1, "", False, ""),
+                            mod.Row("", "d.service", "success", "", None, "", False, "")])
     assert lines == ["{{ok:update ok}} · Sun 04:01 PST", "apps · {{warn:update failed}} · Sun 04:01 PST",
                      "{{warn:update stale}} · {{warn:Sun 04:01 PST}}", "{{warn:update never ran}}"]
 
