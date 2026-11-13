@@ -190,7 +190,12 @@ it doesn't know:
   subcommand or `--config-dir` may change what frp runs (`--config-dir d` runs the files of `d` and ignores `-c`:
   `cmd/frpc/sub/root.go`); anything else is "started with options the reader doesn't read".
 - A container's `exposed:*` are a running one's published ports, or on the host's network the listeners of the processes
-  sharing its root. When those can't be matched the card says `Exposure not known: <names>`. So it does for an exposed
+  sharing its root. On a network of its own (a bridge) a tunnel target at one of its own addresses (`docker inspect`'s
+  `NetworkSettings.Networks.*.IPAddress` and `GlobalIPv6Address`, and podman's top-level pair; `Ctr.addresses`) is
+  `exposed:tunnel/<port>` too, for the whole container, as a published port is: frp on the host reaches it with no port
+  published, and what listens inside is in the container's own namespace, which isn't read (`hkinv.container_flags`,
+  one function for the CVE watch and the inventory). A target written as a name is never placed at a container. When
+  those can't be matched the card says `Exposure not known: <names>`. So it does for an exposed
   listener no row took the flag of (a daemon with a root of its own that no container claims, a socket the kernel holds:
   `name:port`), and for a tunnel program whose targets aren't known, whatever the reason (by program name): it names no
   config or more than the one config flag, it runs off the host's root, or a config the reader doesn't fully read (a
@@ -201,6 +206,13 @@ it doesn't know:
   finding, not exit 3 (the core's 2026-11-01 lesson). The card's count leaves out throwaway containers, which come and
   go. When the package list didn't answer, the processes it would have given rows to aren't named: the card already says
   `Not answered: packages`.
+- `_lib/tunnel-programs.txt` absent (or unreadable) is not an empty one: `hkinv.tunnel_programs` gives None, no tunnel is
+  looked for, and `read_tunnels` says so (`Tunnels.listed` false). Each of the three cards says "No tunnel-programs list
+  (_lib/tunnel-programs.txt), so no tunnel here is looked at (an empty list says none runs)" (`hkinv.TUNNEL_NO_LIST`),
+  so nothing reads as "this host runs no tunnel" when no one has said. A list with no name in it (comments only) is the
+  site saying none runs. The core ships no list, so a host on the core alone shows the line until its site writes one.
+  Like a tunnel whose targets aren't known, it is a state that lasts until someone changes a file, so it is a finding
+  (on the Security card) and a line, and every run stays whole (the 2026-11-01 lesson as amended 2026-11-11).
 - What a tunnel target reaches is one rule, measured with frp 0.72.0 itself (2026-11-12: real tunnels in a throwaway
   namespace: 1,853 tcp pairs of a `localIP` spelling and a listener under five /etc/hosts files, and a udp probe, where
   tcp and udp never cross; the rule itself doesn't read a service's type: docs/limitations.md, "The tunnel match doesn't
@@ -250,8 +262,11 @@ it doesn't know:
   frp may resolve it through /etc/hosts).
   The key holds the address or name whole, never cut, so two long names on one port have two keys. A target is a fact of the config; "is something listening
   here, and what" is another question, so listeners never decide whether a target is reviewed: they only fill the words in
-  the brackets (a program's name, `nothing listens there now`, `at another machine's address`, or, for a host name
-  other than `localhost`, `a name, not resolved`). The first design keyed
+  the brackets (a program's name, `nothing listens there now`, `the address of container <name>` for a running
+  container's address (`hkinv.container_at`; the engines are asked only when a target is at an address this host
+  doesn't hold, and one that doesn't answer leaves the next words, for the words alone), `at an address this host
+  doesn't hold` (not "another machine's": this host's own public address behind NAT is on none of its interfaces
+  either), or, for a host name other than `localhost`, `a name, not resolved`). The first design keyed
   each listener a tunnel reached, `listen:tunnel/<port>:<program>`, which hid every target with no listener here (a
   service not running, one on another machine) and made one question answer two; the tunnel path left `classify`, `judge`
   and `entry_matches`, which are sockets only again. The CVE watch and the inventory keep `hkinv.tunneled`: they flag
@@ -274,6 +289,25 @@ it doesn't know:
   the state starts (its config stops reading) closes after two runs and comes back amber, with no push, when the config
   reads again (docs/limitations.md, "An open tunnel finding closes when the tunnel's targets stop being readable"). The
   process list or the addresses not read is exit 3 with `note [tunnels]`.
+  With no tunnel-programs list the card raises one security warn, `tunnel:no-list` ("no tunnel-programs list
+  (_lib/tunnel-programs.txt), so what a tunnel publishes here isn't reviewed"; no `/`, so no target's key, and no
+  `unknown:`, so no program's), beside the line all three cards give it. It pushes once when it is new after the
+  host's baseline; on a new host it is in the baseline (amber, no push). An Expected tap covers it, and so does a list
+  with no name in it. The run stays whole, so a `tunnel:<address>/<port>` finding open when the list goes closes after
+  two runs, as when a config stops reading.
+- The watch reads the config files, not what frpc runs. When a file its reading took in (the `-c` file and each
+  included file it read) changed after the program started, the Security card says so in a line, "Tunnel config
+  changed since the tunnel started, so what runs may differ: <program> (<its command line, masked>)", with no finding
+  and no push (the user's pick, 2026-11-11, "Say so on the card (Recommended)"). The start is field 22 of
+  /proc/<pid>/stat, in clock ticks since boot, set against the boot moment (`time.time()` less `CLOCK_BOOTTIME`; not
+  `btime`, whole seconds); a file's time is its ctime, which a copy that keeps the mtime (`cp -p`, `rsync -t`) and a
+  rename into place also move, and nothing can set back; a change counts only more than a second after the start
+  (`CHANGED_SLACK_S`: ticks, the kernel's coarse file clock, and a clock step since the start). A file that wasn't read
+  is already "targets not known", so it is never also "changed". An included file removed since the start is not seen:
+  an includes folder's own time moves with every file in it, and on the host this was built for one holds 74 files of
+  which the pattern takes a few, so its time made three false lines (measured 2026-11-12). The line's flaw, accepted
+  with the pick: frp's admin API can reload a config without a restart, and after such a reload the line stays until
+  the next restart (only that API knows what runs, and using it means holding a login that can stop frpc).
 - A process name is anyone's text: `parse_ss` reads a pid only from `",pid=N,fd=N)` followed by `,(` or `)`, joins a line
   to the one before when that one's `users:(` list is not finished (it doesn't end in `)`) or when it doesn't look like a
   socket, and a crafted name can add a pid, never take the real one away.
@@ -379,7 +413,9 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   sit side by side (kernels).
 - `cve:net:<CVE>`, the same shape: rated high (a CVSS vector remote, no login, no user, high impact; tracker `Critical` or
   `High`; dnf `Critical` or `Important`) on a program exposed as the inventory's flags say (`hkinv.read_exposure`). A
-  container counts the programs in it, each looked up in its own file lists, never the whole image. A record with no
+  container counts the programs in it, each looked up in its own file lists, never the whole image; a container a tunnel
+  target reaches at its own bridge address counts as exposed through the tunnel, as the inventory flags it
+  (`hkinv.container_flags`), and one whose process isn't seen is `Exposure not known`. A record with no
   vector on an exposed program reads its `CVE-` alias, once a run; what is still unrated is `<program>: N unrated`, an
   `Unknown` tracker group with no fix `N undecided`, neither clear.
 - **Debian's `unimportant`** (`cvefeeds.is_unimportant`, the urgency OSV's record carries from Debian's tracker) keeps a
@@ -450,7 +486,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   known isn't "not answered" either: it may publish any listener here, so every listener counts as exposed through it
   (`hkinv.EVERY_LISTENER` added to the targets, the user's pick of 2026-11-11, "One finding, whole runs"), each exposed
   CVE is a finding in its program's group as usual, and the card says "Tunnel targets not known, so every listener here
-  counts as exposed through it: <program> (<why>)". A tunnel program with a config the reader doesn't fully read (a
+  counts as exposed through it: <program> (<why>)". With no tunnel-programs list the card gives the line
+  `hkinv.TUNNEL_NO_LIST` and the run stays whole. A tunnel program with a config the reader doesn't fully read (a
   store, YAML, JSON or INI, a template, a wrapped list, an empty main config; a file read whole that names no service
   publishes nothing) or started with more than the one config flag is in that state too, and so every listener on the host counts as exposed until the config reads cleanly
   again. An `osv_detail` answer over its size is that

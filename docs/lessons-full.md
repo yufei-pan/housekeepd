@@ -896,3 +896,33 @@ entries go last, in the same commit as the change:
 - Lesson: a size cap on a file agents read in full is a budget for the reader, not a reason to drop a rule. When a merge
   would cut a rule, the cap goes up (the user's pick, "Raise its cap to 32 KB (Recommended)", an option that said the lost
   clauses go back and folds stop losing rules); at the cap, merge only lines whose rules all stay.
+
+## 2026-11-12 A site list's absence is not its "none"; a file's change after a start is the program's, its folder's is not
+- Changed: `hkinv.tunnel_programs` gives None, not an empty set, when `_lib/tunnel-programs.txt` is absent or can't be
+  read, and an empty set only for a list with no name in it. `hkinv.read_tunnels` returns a `Tunnels` record (targets,
+  this host's addresses, the programs whose targets aren't known, the programs whose config changed since they started,
+  and `listed`) in place of a three-tuple, and `hkinv.read_exposure` returns (sockets, `Tunnels`) in place of a
+  four-tuple; the Security card's `published` returns (`Tunnels`, silent) in place of a nested tuple, and the CVE
+  watch's `Facts.tunnels_unknown` holds the pairs, its words built where the card is. `hkinv.Ctr` has `addresses` (a
+  running container's own addresses on its networks), and `hkinv.container_flags` is the one rule for what reaches a
+  container on a bridge of its own, the inventory's and the CVE watch's. The Security card has a new finding key,
+  `tunnel:no-list`, and a card line for a tunnel whose config changed since it started; the three cards share a line for
+  the missing list (`hkinv.TUNNEL_NO_LIST`).
+- Why we had to change: a host whose deploy didn't carry the list read exactly as a host with no tunnel: no target
+  reviewed, no `tunnel:unknown`, no line. The card stopped showing a service taken out of a config while frpc, never
+  restarted, kept publishing it (on the host this was built for, one config was 27 hours newer than its frpc). And a
+  target at a container's bridge address was "at another machine's address", with the container's CVEs never counted
+  as exposed.
+- Original design was wrong because: "a missing file means none" turned "no one has said" into an answer, which is the
+  2026-11-01 lesson's "could not look" read as "looked and it is fine", for a site file instead of a source. The
+  three-tuple had already grown a nested twin in the Security card, and a fourth signal would have grown both again. A
+  container's exposure was read from its published ports alone, which a tunnel on the same host passes by. And the
+  first build of the change check also took in each includes folder's own time, to see an included file removed: on the
+  host this was built for one includes folder holds 74 files, of which the pattern takes a few, and its time moved with
+  the others, so it made three false lines beside the one file that had changed (measured 2026-11-12, before any
+  commit).
+- Lesson: a site file that says "none" is told apart from no file from its first version, and the absence is a state of
+  its own, said on every card that reads it (a finding where it hides a security review, a line elsewhere; a whole run,
+  as a state that lasts). A reading several tools share returns one record, so a new signal is a field, not a new
+  shape for every caller. A change signal is read off exactly what was read (the files), never a container of them
+  that other things change too; what that can't see (a file removed) is said as a limit, not guessed at.

@@ -119,7 +119,13 @@ picks; a relative one is against the program's working folder); those files are 
 deep, and an included file with only comments publishes nothing.
 `inventory` says `Exposure not known: <program>` for a tunnel program whose targets aren't known, flags every listener
 on that host as exposed through the tunnel meanwhile, as the CVE watch counts them, and its run stays whole (the
-Security card and the CVE watch say it on their own cards, below). With no such file `inventory` knows of no tunnel.
+Security card and the CVE watch say it on their own cards, below). Without the file no tunnel is looked for, and all
+three cards say so ("No tunnel-programs list (_lib/tunnel-programs.txt), so no tunnel here is looked at"), with
+`security` raising one finding, `tunnel:no-list`; a host that runs no tunnel says so with a file of comments only. A
+container on a bridge of its own that a target reaches at its own address counts as exposed through the tunnel on the
+inventory and the CVE watch, and the Security card's words name it ("the address of container <name>"). When a config
+file or an included one changed after its tunnel program started, the Security card says "Tunnel config changed since
+the tunnel started, so what runs may differ", naming the program and its command line, with no finding and no push.
 `security` reviews each target a tunnel's config names as published to the internet, one finding per
 address and port whether or not something listens there, on this machine or another: key
 `tunnel:<address>/<port>`, covered by a list line `tunnel 127.0.0.1:6543` (`tunnel 6543` for any address; a `tcp` line
@@ -891,13 +897,8 @@ Each is explained in `docs/limitations.md`.
   it.
 - A service frp skips (`enabled = false`, or left out of a `start` list) still counts as published: the card shows it, and
   the CVE watch counts what listens on its port as exposed.
-- The card doesn't yet say when a tunnel's config file is newer than its running frpc, so a change made without a restart
-  isn't seen (planned, as its own change).
-- A tunnel target at a kept container's Docker bridge address is reviewed by the Security card, but the CVE watch doesn't
-  count that container as exposed through the tunnel, so a high-rated remote CVE in it gets no `cve:net` push, and the
-  card's words call the target "at another machine's address" (planned, with the change above).
-- With no `_lib/tunnel-programs.txt` (a deploy that didn't carry it), no tunnel program is known: the Security card reviews
-  no target and raises no finding, and no card says the list is missing (planned, with the change above).
+- The cards read a tunnel's config files, not what frpc runs. After a hot reload through frp's admin API, the "Tunnel
+  config changed since the tunnel started" line stays until frpc next restarts.
 - A different program taking over an approved published port doesn't push by its tunnel key (the key is the address and
   port); a socket bound beyond loopback still pushes by its own key, and the CVE watch still counts it exposed through the
   tunnel, so its high-rated remote CVEs push.

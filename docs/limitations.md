@@ -402,40 +402,21 @@ change takes it. Reviewers read this first and don't raise these again.
   true for OSV, the known-exploited list and the Debian tracker. No host is in this state. Revisit if one is for more than
   a day. Accept as a known limitation?", beside "Wait for the answer (Recommended)" for the silent case itself.
 
-### The card doesn't say when a tunnel's config changed after the tunnel started
-- Kind: deferred.
-- What the operator sees: the watch reads frp's config files, not what frpc is running. A service taken out of a config,
-  or a target changed, with no restart or reload: frp keeps publishing the old one while the card stops showing it
-  (since the CVE watch first read frp configs, so on master too).
-- Why: only frp's admin API knows what runs, and using it means holding a login that can stop frpc and rewrite its config.
-  A card line is the cheap sign: when a config file is newer than its frpc, the card says the config changed since the
-  tunnel started and what runs may differ, with no push. Its flaw: after a hot reload through frp's API the line stays
-  until the next restart.
-- Revisit when: the next change, right after this merge (the user's pick 2026-11-11, "Say so on the card
-  (Recommended)", as its own small change).
-
-### A tunnel target at a container's Docker bridge address isn't counted for that container
-- Kind: deferred.
-- What the operator sees: frpc on a Docker host with `localIP` set to a kept container's address on a bridge network, the
-  container publishing no port. The Security card reviews the target (`tunnel:<address>/<port>`), but
-  its words say "at another machine's address", which is wrong: it is a container on this host. The CVE watch never counts
-  that container's programs as exposed through the tunnel (a container's exposure is its published ports, or its
-  listeners on the host's network), so a high-rated remote CVE in what the tunnel publishes stays a count on the card
-  with no `cve:net` push. It holds on master too.
-- Why: the fix is to match a target's address to the container that holds it (`docker inspect` already gives it) in
-  `container_exposure`, with the card's words changed to match; it belongs with the next change to the tunnel cards.
-- Revisit when: the stale-config card line above (right after this merge), or a target at a bridge address.
-
-### With no tunnel-programs list, no tunnel is reviewed and no card says so
-- Kind: deferred.
-- What the operator sees: `_lib/tunnel-programs.txt` is the site's own list of the programs that carry a tunnel. On a
-  host where it is missing (a deploy that didn't carry it), no tunnel program is known: the Security card reviews no
-  target, raises no `tunnel:unknown` finding, and no card says the list is absent, so it looks as if the host runs no
-  tunnel.
-- Why: the core ships no list, since which program carries a tunnel is the site's to say, and a host with no tunnel is
-  the ordinary case; telling an absent list from an empty one wants a card line of its own.
-- Revisit when: the stale-config card line above (right after this merge): a card line saying the list is missing goes in
-  with it.
+### After a hot reload of a tunnel's config, the card still says it changed since the tunnel started
+- Kind: known limitation.
+- What the operator sees: the cards read frp's config files, not what frpc runs. When a file a tunnel program's config
+  reading took in changed after the program started, the Security card says "Tunnel config changed since the tunnel
+  started, so what runs may differ" (no finding, no push). frp can also reload a config through its admin API without a
+  restart; after such a reload the line stays until frpc next restarts, though what runs then matches the file.
+- Why: only frp's admin API knows what runs, and using it means holding a login that can stop frpc and rewrite its
+  config. The start time from /proc is the cheap sign, and it can't see a reload.
+- Revisit when: a site reloads frpc through its API, or the line shows where nothing changed.
+- Approved: 2026-11-11, "Say so on the card (Recommended)": asked (Question B of the cve-stack design check 3) "The watch
+  reads frp's config files, not what frpc is running. (…) Only frp's admin API knows what runs. What should the watch
+  do?", where that option read "When a config file is newer than its frpc, the card says the config changed since the
+  tunnel started and what runs may differ. No push. Built as its own small change after this merge. Its flaw: after a
+  hot reload through frp's API the line stays until the next restart (the frpc logs on [the host] show no reload since
+  2026-11-08)." The host's name is left out here: the public core names no host.
 
 ### A failed `systemctl list-sockets` or `ss` is read as an answer
 - Kind: deferred.
@@ -457,14 +438,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: they were built one after the other for two questions; one reader that answers both is its own change, and
   neither has a fault today.
 - Revisit when: the next change to either, or a fault in one that the other didn't have.
-
-### The tunnel state's plumbing has two small tangles
-- Kind: deferred.
-- What the operator sees: nothing. `Facts.tunnels_unknown` holds text built in `gather` that `card_lines` only prints (it
-  would be built in `card_lines`), and the Security card's `published()` returns a nested tuple, `((targets, ips), unknown,
-  silent)`, that `main` unpacks. Both work.
-- Why: tidying them is unrelated to what the cards say.
-- Revisit when: the next change to either tool's tunnel code.
 
 ### A known-exploited CVE in a program run from a terminal doesn't push
 - Kind: known limitation.
