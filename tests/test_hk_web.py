@@ -1154,7 +1154,7 @@ def test_a_tap_on_a_restart_the_list_refuses_answers_in_plain_words_and_by_hand_
     plain = {k: v for k, v in tap.items() if k != "for"}
     assert post(srv, "/api/run", tap) == (400, {"error": cant})    # the home page's tap on the finding's button
     assert post(srv, "/api/run", plain) == (400, {"error": cant})    # a button drawn from a detail's or a kept text
-    assert post(srv, "/api/run", {**plain, "by_hand": "maybe"})[0] == 400
+    assert post(srv, "/api/run", {**plain, "by_hand": "maybe"})[0] == 400    # not a boolean: 400, no other text counts as by hand
     assert get(srv, "/api/cases/%d" % case["id"])[1]["fix"] is None    # the case page shows none
     assert post(srv, "/api/fix/" + code, code=False) == (202, {"case": case["id"]})    # an old push's button: the door
     wait_until(lambda: srv.store.lines(case["id"])[-1]["text"] == "Restart night.service failed: " + cant)
@@ -1170,7 +1170,8 @@ def test_a_tap_on_a_restart_the_list_refuses_answers_in_plain_words_and_by_hand_
 
 
 def test_a_rule_approved_before_its_unit_was_listed_says_so_where_rules_are_shown(listed_srv):
-    """The page's safe list and `hk safe` both draw `cant_run` from /api/safe: it names the list, and goes with the list."""
+    """The page's safe list and `hk safe` both draw `cant_run` from /api/safe: it names the list (that it goes when the
+    list does: test_hk_buttons.py)."""
     from test_hk_safelist import add_entry
     srv, list_it = listed_srv
     add_entry(srv.engine, key="unit:night.service", args={"unit": "night.service"})

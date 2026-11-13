@@ -275,8 +275,8 @@ class FakeEngine:
     """Stands in for hkcore.engine.Engine behind hkcore.web.make_servers: scripted answers, recorded calls.
     Set status_result, inventory_result, self_result, metric_hosts_result {metric: [host]},
     history_result {(metric, host): [(ts, min, avg, max)]}, runs {tool: FakeRun} (tool_needs_code reads their
-    `changes` and `needs_confirm`), installed_rows_result, installed_changes_result, installed_reads_result {host: (read, base)}. `run_cases` holds each run_now's
-    `case`."""
+    `changes` and `needs_confirm`), installed_rows_result, installed_changes_result, installed_reads_result {host: (read, base)}. `run_cases` and
+    `by_hand` hold each run_now's `case` and `by_hand`."""
 
     def __init__(self):
         self.last_tick = time.time()

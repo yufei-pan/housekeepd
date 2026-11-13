@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from hk_testlib import make_tool, wait_until    # noqa
+from hk_testlib import make_tool, wait_until
 from hkcore.blocks import parse
 from hkcore.buttons import ButtonFilter
 from hkcore.toolspec import load_tools
@@ -133,11 +133,13 @@ LIST = "# a restart of it runs a whole night\nnight.service\n"
 
 @pytest.fixture
 def site(tmp_path):
-    """The engine with unit-restart as the real tool is (auto, labelled), and a site layer whose unit-restart folder
-    holds the list: (engine, the list's path)."""
+    """The engine with unit-restart as the real tool is (auto, labelled), unit-status (a tool that is no restart,
+    though it takes a unit too), and a site layer whose unit-restart folder holds the list: (engine, the list's
+    path)."""
     folder = tmp_path / "tools"
     make_tools(folder)
     make_tool(folder, "unit-restart", LABELLED_RESTART, RUN)
+    make_tool(folder, "unit-status", 'title = "Unit status"\nhost = "any"\n[params]\nunit = { type = "text" }\n', RUN)
     layer = tmp_path / "site"
     (layer / "unit-restart").mkdir(parents=True)
     e = make_engine(tmp_path, tools=load_tools([folder, layer], [h.name for h in HOSTS]))
@@ -227,11 +229,12 @@ def test_only_a_run_by_hand_restarts_a_listed_unit(site):
         with pytest.raises(ValueError, match="^not run: unit-restart .* is on your site's list"):    # the one door
             e.run_now(tool, host, args, False, None, by_hand=False, confirm=True)
     assert restarts(e) == []
+    with pytest.raises(PermissionError, match="confirm"):    # no confirm: the answer of any changes tool, before the list's
+        e.run_now("unit-restart", "vps", {"unit": "night.service"}, False, None, by_hand=False)
     e.run_now("unit-restart", "vps", {"unit": "app.service"}, False, None, by_hand=False, confirm=True)    # another unit
     e.run_now("unit-restart", "vps", {"unit": "night.service"}, False, None, by_hand=True, confirm=True)    # `hk run`
     e.run_now("Unit-Restart", "VPS", {"UNIT": "night.service"}, False, None, by_hand=True, confirm=True)    # the form
-    assert [c[2] for c in restarts(e)] == [{"unit": "app.service"}, {"unit": "night.service"}] + [
-        {"unit": "night.service"}]
+    assert [c[2] for c in restarts(e)] == [{"unit": "app.service"}, {"unit": "night.service"}, {"unit": "night.service"}]
     listed.write_text("night.servise\n")    # a list that can't be read: no restart but by hand, of any unit
     with pytest.raises(ValueError, match="can't be offered while no-fix.txt line 1"):
         e.run_now("unit-restart", "vps", {"unit": "app.service"}, False, None, by_hand=False, confirm=True)
@@ -268,7 +271,8 @@ def test_a_finding_rows_stored_button_is_refused_at_the_tap_once_the_list_names_
             e.run_from_finding("unit-restart", "vps", args, False, None, FINDING, confirm=True)
         assert str(refused.value) == CANT
         assert restarts(e) == [] and e.store.offers(e.clock.t) == []
-        with pytest.raises(ValueError):    # the tool and its argument written another way: the run reads them alike
+        # the tool and its argument written another way: the run reads them alike, and it is the list that stops it
+        with pytest.raises(ValueError, match="^not run: unit-restart .* is on your site's list"):
             e.run_from_finding("Unit-Restart", "VPS", {"UNIT": " NIGHT.service "}, False, None, FINDING, confirm=True)
         assert restarts(e) == []
     else:    # the control: with no list the same tap runs and earns its offer, so the refusal above is what stops it
@@ -295,7 +299,7 @@ def test_a_restart_the_model_proposed_before_the_list_is_hidden_and_never_runs(s
     assert e.cases.detail(cid, e.clock.t, with_code=True)["fix"] is None
     assert e.store.fix_code(code)["void"] is None and fix_lines() == ["fix offered: Restart night.service"]    # nothing written
     e.run_fix(code, e.clock.t)    # the button of a push that went out before the list: the door stops its run
-    wait_until(lambda: len(fix_lines()) == 3)
+    wait_until(lambda: len(fix_lines()) == 3 and any(c[0] == "fixresult" for c in e.notifier.calls))    # line, then push
     assert fix_lines()[1:] == ["fix started: Restart night.service", "Restart night.service failed: " + CANT]
     assert restarts(e) == [] and e.store.offers(e.clock.t) == []
     assert e.notifier.calls[-1][0] == "fixresult" and CANT in e.notifier.calls[-1][1]    # the phone is told why
@@ -324,21 +328,34 @@ def test_a_fix_the_list_hid_is_back_when_the_list_no_longer_refuses_it(site):
     wait_until(lambda: len(restarts(e)) == 1)
 
 
-def test_a_typo_in_the_list_voids_no_card_code_either(site):
+# what the triage model named besides the card's button: nothing, a fix that is no restart, a restart of another unit
+MODEL_FIXES = {"none": None,
+               "no restart": {"tool": "unit-status", "host": "vps", "args": {"unit": "app.service"}},
+               "other restart": {"tool": "unit-restart", "host": "vps", "args": {"unit": "other.service"}}}
+
+
+def fix_lines_of(e, cid):
+    return [ln["text"] for ln in e.store.lines(cid) if ln["kind"] == "fix"]
+
+
+@pytest.mark.parametrize("model_fix", MODEL_FIXES.values(), ids=MODEL_FIXES)
+def test_a_typo_in_the_list_voids_no_card_code_and_writes_no_line_whatever_fix_the_model_named(site, model_fix):
     e, listed = site
     scheduled(e, [APP], button("app.service"))
     scheduled(e, [APP], button("app.service"))
-    [cid] = decide(e).values()    # the card's own button is the case's fix
+    [cid] = decide(e, fix=model_fix).values()    # the card's own button is the case's fix: the model's is behind it
     code = e.store.case_fix_code(cid, e.clock.t)["code"]
+    assert e.store.fix_code(code)["source"] == "card"
     shown = lambda: (e.cases.detail(cid, e.clock.t, with_code=True)["fix"] or {}).get("code")
     listed.write_text("night.servise\n")
     scheduled(e, [APP], button("app.service"))    # this run's button is dropped, with the dim line
     assert shown() is None and e.status(e.clock.t)["findings"][0]["actions"] == []
+    assert e.store.fix_code(code)["void"] is None    # nothing is void for the typo, and the model's fix did not take over
     listed.write_text("night.service\n")
     assert shown() == code    # at once: the same code, so the button of a push already sent works again too
     scheduled(e, [APP], button("app.service"))
     assert shown() == code and e.store.fix_code(code)["void"] is None
-    assert [ln["text"] for ln in e.store.lines(cid) if ln["kind"] == "fix"] == ["fix offered: Restart app.service"]
+    assert fix_lines_of(e, cid) == ["fix offered: Restart app.service"]    # no line for the typo, either way
 
 
 def test_a_case_no_card_refreshes_shows_no_refused_restart_either(site):
@@ -364,31 +381,29 @@ def test_a_late_verdict_after_the_list_sends_no_fix_and_writes_nothing(site):
     e.cases.verdict(cid, Verdict(["still stuck"], fix=NIGHT_FIX), None, e.clock.t + 5)    # a late fix is made on the case page
     assert e.cases._ensure_fix(e.store.case(cid), {"fix": NIGHT_FIX}, e.clock.t + 5) is None    # nothing to send
     assert e.store.fix_code(code)["void"] is None    # the stored code is as it was made
-    assert [c["code"] for c in [e.store.case_fix_code(cid, e.clock.t + 5)]] == [code]    # and no second one
-    assert all("fix dropped" not in ln["text"] for ln in e.store.lines(cid))
+    assert e.store.case_fix_code(cid, e.clock.t + 5)["code"] == code    # and no second one
+    assert fix_lines_of(e, cid) == ["fix offered: Restart night.service"]    # no line was written for the list
 
 
-def triage_words():
-    from hkcore.triage import LIST_WORDS
-    return LIST_WORDS
-
-
-def test_a_code_the_list_hides_gives_way_only_to_a_restart_the_list_allows(site):
+@pytest.mark.parametrize("model_fix", [MODEL_FIXES["no restart"], MODEL_FIXES["other restart"]],
+                         ids=["no restart", "other restart"])
+def test_a_code_the_list_hides_is_kept_hidden_even_when_the_model_named_a_fix_the_list_allows(site, model_fix):
     e, listed = site
     scheduled(e, [NIGHT], night())
     scheduled(e, [NIGHT], night())
-    other = {"tool": "unit-restart", "host": "vps", "args": {"unit": "app.service"}}
-    [cid] = decide(e, fix=other).values()    # the card's button comes first, the model's restart of another unit is behind it
+    [cid] = decide(e, fix=model_fix).values()    # the card's button comes first, the model's fix is behind it
     code = e.store.case_fix_code(cid, e.clock.t)["code"]
     assert e.store.fix_code(code)["source"] == "card"
-    shown = lambda: (e.cases.detail(cid, e.clock.t, with_code=True)["fix"] or {}).get("label")
-    listed.write_text("night.servise\n")    # a typo hides every restart, the model's too: nothing the list allows replaces it
+    shown = lambda: (e.cases.detail(cid, e.clock.t, with_code=True)["fix"] or {}).get("code")
+    listed.write_text(LIST)    # the unit is listed: the card's button goes
     scheduled(e, [NIGHT], night())
-    assert shown() is None and e.store.fix_code(code)["void"] is None
-    listed.write_text(LIST)    # the unit is listed: the card's button goes, and the model's restart of app.service is the fix
+    assert shown() is None    # the case offers Resolve only: the model's fix does not take the hidden code's place
+    assert e.store.fix_code(code)["void"] is None and e.store.case_fix_code(cid, e.clock.t)["code"] == code
+    assert fix_lines_of(e, cid) == ["fix offered: Restart night.service"]    # and nothing is written
+    listed.unlink()
+    assert shown() == code    # the same code, at once
     scheduled(e, [NIGHT], night())
-    assert e.store.fix_code(code)["void"] == "changed" and shown() == "Restart app.service"
-    assert e.store.lines(cid)[-2]["text"] == "fix changed: Restart night.service no longer matches the card's button"
+    assert shown() == code and fix_lines_of(e, cid) == ["fix offered: Restart night.service"]
 
 
 def test_a_card_code_the_model_repeats_stays_hidden_after_the_next_run_and_never_runs(site):
@@ -415,6 +430,7 @@ def test_a_listed_model_fix_is_no_fix_for_the_case_but_another_unit_the_model_na
     [cid] = decide(e, fix=NIGHT_FIX).values()
     assert e.cases.detail(cid, e.clock.t, with_code=True)["fix"] is None    # a verdict that arrives after the list
     assert e.store.case_fix_code(cid, e.clock.t) is None    # no code was made for it
+    assert fix_lines_of(e, cid) == []    # and no line says one was offered
     case = e.store.case(cid)
     other = {**NIGHT_FIX, "args": {"unit": "app.service"}}
     assert e.cases._ensure_fix(case, {"fix": other}, e.clock.t)["label"] == "Restart app.service"    # another unit is a fix
@@ -424,6 +440,29 @@ def test_a_listed_model_fix_is_no_fix_for_the_case_but_another_unit_the_model_na
     assert e.cases.offered("unit-status", "vps", {"unit": "systemd-suspend.service"})    # only a restart is asked about
     listed.unlink()
     assert e.cases.offered("unit-restart", "vps", {"unit": "night.service"})
+
+
+def test_a_verdicts_fix_for_a_listed_unit_is_kept_not_dropped_and_the_list_decides_when_it_is_shown(site):
+    """The verdict check drops what no list can allow (triage's stop-the-host rule), not what the site's list refuses:
+    that is asked when the fix is shown, so the verdict keeps the fix and no "fix dropped" line says otherwise. (A case
+    that got no code for it while the unit was listed gets one when something next issues a fix: a late verdict.)"""
+    import datetime
+    from hkcore.triage import check_verdict
+    e, listed = site
+    listed.write_text(LIST)
+    scheduled(e, [NIGHT])
+    scheduled(e, [NIGHT])
+    [case] = [c for c in e.store.cases(limit=10) if c["kind"] == "rule"]
+    answer = {"why": "it is stuck", "fix": {"tool": "unit-restart", "args": {"unit": "night.service"}}}
+    verdict, note = check_verdict(answer, case, e.tools, e.hosts, datetime.date.today())
+    assert verdict.fix is not None and note is None
+    e.cases.verdict(case["id"], verdict, note, e.clock.t)
+    assert e.cases.detail(case["id"], e.clock.t, with_code=True)["fix"] is None    # Resolve only while it is listed
+    assert fix_lines_of(e, case["id"]) == []    # and nothing says a fix was dropped
+    assert e.store.case(case["id"])["verdict"] and "night.service" in e.store.case(case["id"])["verdict"]
+    listed.unlink()
+    assert e.cases._ensure_fix(e.store.case(case["id"]), {"fix": verdict.fix}, e.clock.t)["label"] == (
+        "Restart night.service")
 
 
 def test_an_offer_made_before_the_list_is_not_shown_and_a_rule_for_a_listed_unit_says_why_it_cant_run(site):

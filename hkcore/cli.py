@@ -729,7 +729,8 @@ def cmd_run(client, argv):
             "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument.\n")
         return 0
     tool, host, args, detail, raw, _ = parsed
-    # typed at a prompt: the user's own word, so a unit on the site's no-restart list runs too (`by_hand`)
+    # typed at a prompt: the user's own word, so a unit on the site's no-restart list runs too (`by_hand`); a Claude
+    # turn's run also names its case (`_stream_tool`), and the server never takes that as by hand
     payload = {"tool": tool, "args": args, "detail": detail, "confirm": True, "by_hand": True}
     return _stream_tool(client, payload, host, raw)
 

@@ -360,10 +360,12 @@ def no_fix_tools(tmp_path):
     return tools, site / "unit-restart" / "no-fix.txt"
 
 
-LISTED = "fix dropped: unit-restart %s is on your site's list of units whose restart is no fix (unit-restart/no-fix.txt)"
+LISTED = "unit-restart %s is on your site's list of units whose restart is no fix (unit-restart/no-fix.txt)"
 
 
-def test_a_restart_the_site_lists_as_no_fix_is_dropped(tmp_path):
+def test_a_restart_the_site_lists_as_no_fix_stays_the_verdicts_fix_and_the_list_is_asked_when_it_is_shown(tmp_path):
+    """The verdict keeps it (nothing about the list is written into it), so it shows again once the list lets it:
+    the rule says no only while the unit is listed, and CaseBook.offered asks it each time (test_hk_buttons)."""
     tools, listed = no_fix_tools(tmp_path)
     listed.write_text("# a restart of it runs a whole night's work\nNightly-Backup.service    # why\n\n"
                       "  mirror.timer\n")
@@ -373,14 +375,18 @@ def test_a_restart_the_site_lists_as_no_fix_is_dropped(tmp_path):
         return check_verdict({"why": "x", "fix": {"tool": "unit-restart", "args": {"unit": unit}}}, case, tools,
                              W_HOSTS, TODAY)
 
+    def refused(unit):
+        return triage.refused_restart(tools, "unit-restart", "hub", {"unit": unit})
     for unit in ["nightly-backup.service", "nightly-backup", "NIGHTLY-BACKUP.service", "mirror.timer"]:
         v, note = verdict(unit)
-        assert v.fix is None and note == LISTED % unit, unit
+        assert v.fix == {"tool": "unit-restart", "host": "hub", "args": {"unit": unit}} and note is None, unit
+        assert refused(unit) == LISTED % unit, unit
     for unit in ["smbd", "mirror"]:    # mirror is mirror.service, not the listed timer
         v, note = verdict(unit)
         assert v.fix == {"tool": "unit-restart", "host": "hub", "args": {"unit": unit}} and note is None, unit
+        assert refused(unit) is None, unit
     listed.unlink()
-    assert verdict("smbd")[0].fix is not None    # no list: no unit is listed (a core-only install)
+    assert verdict("nightly-backup")[0].fix is not None and refused("nightly-backup") is None    # no list: none listed
 
 
 def test_every_word_of_the_list_names_a_unit_in_any_case_and_a_bom_is_no_part_of_one(tmp_path):
@@ -416,7 +422,8 @@ def test_a_word_that_cannot_be_a_unit_turns_every_restart_off_and_says_which(tmp
     case = dict(RULE, title="hub: frps failed")
     v, note = check_verdict({"why": "x", "fix": {"tool": "unit-restart", "args": {"unit": "frps"}}}, case, tools,
                             W_HOSTS, TODAY)
-    assert v.fix is None and note == "fix dropped: unit-restart frps " + want
+    assert v.fix is not None and note is None    # the verdict keeps it: the list is asked when the fix is shown or run
+    assert triage.refused_restart(tools, "unit-restart", "hub", {"unit": "frps"}) == "unit-restart frps " + want
 
 
 def test_a_list_that_cannot_be_read_turns_every_restart_off(tmp_path):
@@ -474,8 +481,9 @@ def test_a_button_is_dropped_by_the_same_rule(tmp_path):
     assert note(None, {"unit": "smbd", "UNIT": "nightly-backup.service"}) == (
         "button dropped: unit-restart nightly-backup.service is on " + triage.LIST_WORDS)
     assert note(None, {"unit": "nightly-backup.service", "UNIT": "smbd"}) is None
-    # another tool's button, and a run that is not a restart, are never this rule's: a unit that stops the host is the
-    # one to try, since unit-status has no list of its own and would say nothing of a listed unit with or without the check
+    # another tool's button, and a run that is not a restart, are never this rule's. A listed unit could not show that the
+    # tool check is gone (unit-status has no list, so it would pass either way); a unit that stops the host can, since
+    # that part of the rule needs no list
     assert triage.button_note(tools, Action("Do", "unit-status", None, {"unit": "systemd-suspend.service"}, None),
                               "hub") is None
     assert triage.button_note({}, Action("Do", "unit-restart", None, {"unit": "systemd-suspend.service"}, None), "hub") is None

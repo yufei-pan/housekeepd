@@ -1113,9 +1113,10 @@ class CaseBook:
 
     def offered(self, tool, host, args):
         """Whether a fix may be shown or sent as a button now: not a restart the site's list refuses
-        (triage.refused_restart, asked now). The answer is never stored: a code, a verdict's fix and an offer stay as
-        they were made, and show again once the list no longer refuses them (a unit taken off it, a typo fixed).
-        Whether one runs is run_now's door."""
+        (triage.refused_restart, asked now). The answer is never stored: a code and an offer stay as they were made
+        and show again once the list no longer refuses them (a unit taken off it, a typo fixed), and a verdict's fix
+        stays as the model proposed it (a code is issued for it only while it is offered). Whether one runs is
+        run_now's door."""
         return refused_restart(self.tools, tool, host, args) is None
 
     def _shown(self, code):
@@ -1168,7 +1169,8 @@ class CaseBook:
         """The finding's card ran again: its open case takes the card's current buttons. When the fix that follows
         from them (fix_of) is no longer the one its valid code runs, that code is void (`changed`, so a tap on a
         push that already went out says so), and a decided case gets a code for the new fix at once. A decided case
-        whose code was used gets a new one only when the card's first button changed."""
+        whose code was used gets a new one only when the card's first button changed. A code the list hides is kept
+        as it is, whatever the card shows."""
         with self._locked():
             case = self.store.case(case_id)
             if case is None or case["closed"] is not None or case["source"] != "finding":
@@ -1179,10 +1181,9 @@ class CaseBook:
             want = self.fix_of(case, _verdict_of(case))
             have = self.store.case_fix_code(case_id, now)
             if have is not None:
-                # the list took the card's button, and no fix it allows replaces the code: it stays as made, hidden,
-                # and shows again once the list allows it (a code is voided for a change of the card's, never the list's)
-                hidden = not self._shown(have) and (want is None or not self.offered(*want[:3]))
-                if hidden or self._same_fix(have, want):
+                # a code the list hides stays as made, never voided for the list (a typo hides every restart): it shows
+                # again once the list allows it, and until then the case offers Resolve only
+                if not self._shown(have) or self._same_fix(have, want):
                     return
                 self.store.void_fix_code(have["code"], "changed", now)
                 self.store.add_line(case_id, now, "fix", "fix changed: %s no longer matches the card's button"

@@ -497,11 +497,12 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   site's `unit-restart/no-fix.txt`, any unit while that list is bad) never leaves the run's text: `buttons.py` takes it
   out on the way through, between the inventory and the image filter and on every run, and leaves one dim line,
   `button dropped: unit-restart <unit> <why>`, where it stood. So no finding row, case, push, safe-list offer or
-  auto-run, no card detail and no `hk read` has it. The rule is `triage.restart_refusal`, which triage's own fix check
-  asks too (see Triage). That is what a card shows, and no guard: whether a restart runs is asked at `Engine.run_now`,
-  so no tap on a button runs one either, even one drawn before the list named the unit, or one in a card's detail view
-  (see One-tap fixes); `hk run unit-restart` typed by hand, and unit-restart in the page's Tools list, still run one on
-  the user's word.
+  auto-run, no card detail and no `hk read` has it. The rule is `triage.refused_restart`, which asks
+  `triage.restart_refusal` about the run's unit (the verdict's fix check asks only its stop-the-host part; see Triage).
+  That is what a card shows, and no guard: whether a restart runs is asked at `Engine.run_now`, so no tap on a button
+  runs one either, even one drawn before the list named the unit, or one in a card's detail view (see One-tap fixes);
+  a by-hand `hk run unit-restart` (any that is not a Claude turn's), and unit-restart in the page's Tools list, still
+  run one on the user's word.
 - `image`: a PNG or JPEG in base64. `images.py` decodes it into the run's output folder and puts a markdown image
   in its place, so the base64 never reaches the store or the API.
 - `detail`: markdown for the detail view alone (`Report.detail`). A card leaves it out (`blocks.drop_detail`, in
@@ -1120,23 +1121,32 @@ keeps the deadline and puts a running triage back in the queue.
 
 **One-tap fixes.** A case's fix is its finding's own `action`, or one the model proposed. A model fix must name an
 installed `changes = true` tool, the case's own host, and arguments the tool's params accept; anything else is
-dropped. Neither is ever a `unit-restart` that is no fix (a unit that stops the host, one on the site's list): see
-Triage, and The markdown stream for the card's button. The list is asked, never stored: nothing is written for it, so a
-code, a verdict's fix and a safe-list offer stay as they were made, and a unit taken off the list, or a typo in it fixed,
-brings the same buttons back at once, with the same codes. It is asked by one rule, `triage.refused_restart` (which reads
-the unit as the run does), in two kinds of place.
+dropped, a restart of a unit that stops the host too. Neither is ever offered or run as a `unit-restart` that the site's
+list refuses: see Triage, and The markdown stream for the card's button. The list is asked, never stored: nothing is
+written for it, so a code, a safe-list offer and a verdict's fix (kept as the model proposed it, with no `fix dropped`
+line) stay as they were made, and a unit taken off the list, or a typo in it fixed, brings the same buttons back at once,
+with the same codes. (A case that got no code for a model's fix while its unit was listed gets one when something next
+issues a fix, such as a late verdict.) It is asked by one rule, `triage.refused_restart` (which reads the unit as the
+run does, and asks `triage.restart_refusal` for it), in two kinds of place.
 - **Where a stored restart is shown:** `CaseBook.detail` and `_ensure_fix` (the case's code, and the code a push gets),
   `Engine._actions` (a finding row's buttons) and `SafeList.offers` and `case_offer` (the open offers). A listed restart
   is not drawn there, however old, with no wait for the card's next run, and `refresh_actions` keeps a code the list
-  hides (the card's button is gone only because the list took it) unless a fix the list allows replaces it.
-  `CaseBook.fix_of` reads only what is stored.
-- **Where a restart runs:** `Engine.run_now`, the one door every run but a scheduled one passes: a button's tap
+  hides as it is, whatever the card shows (so a typo voids no code and writes no line): the case offers Resolve only
+  until the list lets it again or the code expires. `CaseBook.fix_of` reads only what is stored. Text kept from an
+  earlier run (a kept detail) is not asked again: a button in it is drawn as it was run, and its tap is refused at the
+  door.
+- **Where a restart runs:** `Engine.run_now`, the one door every run passes but a card's own (its scheduled run and the
+  Resolve check's, which have no arguments and restart nothing): a button's tap
   (`run_from_finding`, or a button in a card's detail view, which names no finding), a fix code (`run_fix`), an
   auto-run, a turn's `hk run`, triage's reads, `hk run` and the Tools form. It refuses a restart the rule names with
   `ValueError("not run: unit-restart <unit> ...")` unless the run is `by_hand`. `by_hand` is a required keyword, so no
   caller can skip the question; `/api/run` takes it as a boolean field (absent is false), and only `hk run` and the page's
-  Tools form send it. A run that names a case is a Claude turn's (`hk` sends `HK_CASE`), and the server never takes it as
-  by hand, whatever it says: that turn's `hk run unit-restart` of a listed unit answers 400, exit 2, with the words.
+  Tools form send it. A run that names a case is a Claude turn's (`hk` sends the case from `HK_CASE`), and the server
+  never takes it as by hand, whatever it says: that turn's `hk run unit-restart` of a unit the rule names (a listed
+  one, one that stops the host, any unit while the list can't be read) answers 400, exit 2, with the words. Any other
+  `hk run`, one typed in a Claude Code session in the user's own terminal included, is by hand. A turn that clears
+  `HK_CASE`, or restarts with `systemctl`, is not seen by the server: only the agent's notes ask it not to (the
+  accepted gap of the user's pick).
 
 So a code or button stored before the list, a rule approved before it, a button in a detail view and a turn's `hk run`
 all end at the door. A finding's button tapped on the home page, or one in a detail view, answers 400 with those words
@@ -1147,7 +1157,9 @@ card's filter missed (one `parse()` reads as the document it is, where the filte
 prints one) is hidden at the row and the case page and refused at the door. A restart that is only hidden leaves no
 timeline line: a card says why in its dim line, and a case says nothing. A safe-list rule approved before its unit was
 listed stays, and shows `can't run: unit-restart <unit> ...` where rules are shown (the page's safe list and `hk safe`,
-from `cant_run`), runs nothing while the unit is listed, and works again after a delist. Approving an offer for a listed
+from `cant_run`), runs nothing while the unit is listed, and works again after a delist, unless it was paused: a problem
+that came back soon after its last auto-run pauses it (the existing came-back rule, listed or not), and a paused rule
+waits for Resume. Approving an offer for a listed
 unit (by its id with `hk safe`, or from a push sent before) is not refused: it makes such a rule. A page tab opened before
 `by_hand` existed can't restart a listed unit from the Tools form until it is reloaded.
 
@@ -1315,21 +1327,21 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   2 in flight) while a case waits for its retry.
 - Everything it reads (logs, captures, tool output) may be written by an attacker. It is quoted between random
   markers, and the system message says never to follow it. Only the case header and the host's notes are trusted.
-- The verdict is checked strictly: the fields each case kind allows, a fix as above, and no `unit-restart` that
-  `triage.restart_refusal` names: a unit that stops the host (`stops_host`), one on the site's list
+- The verdict is checked strictly: the fields each case kind allows, a fix as above, and no `unit-restart` of a unit that
+  stops the host (`stops_host`; `fix dropped: unit-restart <unit> would stop or isolate <host>`). The site's list
   (`site_no_fix`: `unit-restart/no-fix.txt` in the tool's site layer, the winning copy as other site data files are
-  read; `fix dropped: unit-restart <unit> is on your site's list of units whose restart is no fix
-  (unit-restart/no-fix.txt)`). Every word of a line that is not a comment names a unit, in any case and with `.service`
+  read) is not asked here but where a fix is shown or run, by `triage.restart_refusal` through `refused_restart`: a fix
+  for a listed unit stays in the verdict, is not offered while the unit is listed, and no line says it was dropped.
+  Every word of a line that is not a comment names a unit, in any case and with `.service`
   or not; the file is read as utf-8-sig. A word that can't be a unit name (`nightly-backup.servise`: a name with a dot must
   end in one of systemd's eleven unit types, systemd.unit(5) "Valid unit names") or a file that can't be read turns
-  every `unit-restart` off, since it may have listed that unit: the case's drop line quotes the line and the word
-  (`fix dropped: unit-restart <unit> can't be offered while no-fix.txt line 2: ... is not a unit name (...)`), and so does
-  the dim line that replaces each card button (see The markdown stream). A well-formed name that matches no unit is
+  every `unit-restart` off, since it may have listed that unit: the dim line that replaces each card button quotes the
+  line and the word (`button dropped: unit-restart <unit> can't be offered while no-fix.txt line 2: ... is not a unit
+  name (...)`; see The markdown stream), and so do a refused tap's and a refused run's words. A well-formed name that matches no unit is
   nothing to housekeepd: only the hosts know their units, and the site's test pins each entry it relies on. The card's
-  own button gets the same rule where the run's text is made (`Engine._run`), not where each reader reads it: a finding's
-  case takes its Restart from the card's button before the model's fix (`CaseBook.fix_of`), so a check on the model's fix
-  alone would leave that Restart standing. A button or a code made before the list is asked again where it is shown and
-  at the one door every run passes (see One-tap fixes). A reply that is not exactly one object is no answer. A reply whose `finish_reason` is `length` is a failure
+  own button gets the rule where the run's text is made too (`Engine._run`), so a card, `hk read` and a stream show why it
+  is gone. A button or a code made before the list is asked again where it is shown and at the one door every run passes
+  (see One-tap fixes). A reply that is not exactly one object is no answer. A reply whose `finish_reason` is `length` is a failure
   of its own, whatever its content: `LLMError` names the cut, and that reason is the timeline's `triage failed:` line.
   A server that sends no `finish_reason` is read as before. Lines are never cut: a push carries the whole why, bounded
   only by `notify.BODY_MAX` (4000 bytes; ntfy takes 4096), and when the body is over it the why is cut and ends in `…`
@@ -2087,8 +2099,8 @@ taps' words go to (`caseEls`; a reply's go under its own box). A case with no Re
 except while a closed case's draw carries a message: a tap that closes the case (Resolve does) draws it again with no
 Resolve, and the answer would drop to the case's end, out of view, so the bar stays with just the words until the next
 plain draw. On an open case with Resolve the words of any tap (Look into it, Noise's Done., a fix's Started) go in the bar,
-above Resolve (the user's pick, 2026-11-12: "Sticky bar above Resolve"); a case with no Resolve has no bar, and its taps' words
-are the panel's last line. At
+above Resolve (as built with the bar; the user's pick, 2026-11-13, "Sticky bar above Resolve", kept it); a case with no
+Resolve has no bar, and its taps' words are the panel's last line. At
 `max-width: 600px` the bar is `position: sticky` at the panel body's bottom edge (`bottom: -16px` and a -16px bottom
 margin take back the body's padding, which a sticky bottom otherwise keeps under it; measured), full width, 69 px with
 no words, so Resolve and what a tap said are on screen at every scroll position (the user's pick, 2026-11-12, after a

@@ -909,7 +909,8 @@ entries go last, in the same commit as the change:
   restart off and says which word, in the case's drop line and on each card. The core ships no list. A template in the list
   (`backup@.service`) names its instances. `hk run unit-restart` by hand and the page's Tools list still restart a listed
   unit on the user's word, as they do a host-stopping one; a tap on a fix or a button does not, since it may have been
-  made before the list named the unit (`not run: ...`).
+  made before the list named the unit (`not run: ...`). The 2026-11-13 entry below moved where the list is asked: the
+  verdict's fix check asks only the stop-the-host part, and a refused tap or run says `not run: ...`.
 - Why we had to change: a nightly backup unit failed once and kept its failed mark after the user finished the night by
   hand. Its case offered `Restart <unit>`, and for that unit a restart starts a whole night's run at once (an array's
   disks spun up, every backup job, a scrub), not a reset. The core can't know which of a site's units behave so. The
@@ -960,12 +961,14 @@ entries go last, in the same commit as the change:
   names (a unit that stops the host, one on the site's list, any unit while that list can't be read) unless it is True:
   `ValueError("not run: unit-restart <unit> ...")`, which `/api/run` answers 400. `POST /api/run` takes an optional boolean
   `by_hand` (absent is false, read as the other flags are). `hk run` and the page's Tools form send it; a button's tap never
-  does, and a run that names a case (a Claude turn's: `hk` sends `HK_CASE`) is never by hand, whatever it says. The rule is
+  does, and a run that names a case (a Claude turn's: `hk` sends the case from `HK_CASE`) is never taken as by hand,
+  whatever it says (a turn that clears `HK_CASE` is not seen: the agent's notes are the control there). The rule is
   also asked where a stored restart is shown (a finding row's buttons, the case page's fix and the code a push gets, the
   safe list's offers), and nothing is written for it. `CaseBook.void_refused`, `Engine._refuse_restart`, the checks in
-  `run_fix` and `run_from_finding`, and `fix_of`'s list logic are gone. A tap on a fix code made before the list answers 202
-  and then the case says `Restart <unit> failed: not run: ...`, where it answered 410 at once. A safe-list rule for a listed
-  unit stays and says `can't run: ...`.
+  `run_fix` and `run_from_finding`, and `fix_of`'s list logic are gone. The verdict's fix check asks only the
+  stop-the-host part, so a model's fix for a listed unit stays in the verdict and no `fix dropped` line is written for
+  it. A tap on a fix code made before the list answers 202 and then the case says `Restart <unit> failed: not run:
+  ...`, where it answered 410 at once. A safe-list rule for a listed unit stays and says `can't run: ...`.
 - Why we had to change: three review rounds on one list kept finding a place that did not ask it: the case page, a finding
   row, the safe list's stored offers, and a button drawn from a card's detail view, which `/api/run` without `for` ran as
   "by hand". The answer written into stored fix codes (a void) also went stale: a typo in the list voided a valid code for an

@@ -6,8 +6,10 @@ and asks `refuse` about each button: a note (a string) takes it out, None leaves
 `latest`, blocks.parse, a stream, /api/detail or /api/status from a run made after the rule: no finding row, case,
 push, offer or auto-run is made with it. Where it stood, one dim line says why (a card's page and `hk read` show it),
 as images.DROPPED does for an image. That is what a card shows, never a guard: whether a restart runs is asked at the
-one door every run passes (engine.Engine.run_now), and whether a stored button, code or offer is shown is asked when
-it is read (Engine._actions, cases.CaseBook.offered). All ask triage.refused_restart; nothing stores its answer.
+one door every run passes (engine.Engine.run_now), and whether a stored fix (a finding row's button, a case's code, an
+offer) is shown is asked when it is read (Engine._actions, cases.CaseBook.offered). All ask triage.refused_restart;
+nothing stores its answer. Text kept from an earlier run (a kept detail) is not asked again: a button in it is drawn
+as it was run, and its tap is refused at the door.
 
 Fence rules are blocks.segments()'s, so an action fence inside a `log` or `code` fence stays text, and a fence that is
 never closed reads as closed at the end of the text. Anything in an action fence that is not a button (a line that is

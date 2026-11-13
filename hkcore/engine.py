@@ -137,7 +137,8 @@ FIX_REASON_MAX = 200    # UTF-8 bytes of the reason in a fix result, cut by scru
 FIXING = "a fix is already running for this problem"    # a second tap while a tapped fix runs for it (409)
 BUSY = "an auto-fix is running for this problem"    # a tap on a fix while the safe list fixes its problem (409)
 # A run of a restart the site's list refuses that is not by hand (run_now's door), which says "unit-restart <unit>
-# <why>" after it: a button's tap answers 400, a fix code's run and an auto-run end "failed" with it as their reason
+# <why>" after it: a button's tap answers 400, a fix code's run ends "failed" with it as its reason, and an auto-run
+# "could not run" (its rule pauses)
 NOT_RUN = "not run: %s"
 CUT_OFF = "its output was cut off"
 OFF_WHY_MAX = 200    # characters of the reason a tool is off
@@ -732,18 +733,19 @@ class Engine:
         return "From the run at %s" % when.strftime("%H:%M" if when.date() == today else "%Y-%m-%d %H:%M")
 
     def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, by_hand, confirm=False, case=None):
-        """The one door every run that is not a scheduled one passes: a button's tap, a fix code, a safe-list rule,
-        triage's reads, `hk run` and the Tools form. A restart that triage.refused_restart names (asked here, now) runs
-        only `by_hand`: otherwise ValueError(NOT_RUN), whatever stored button, code, offer or rule asked for it and
-        whenever that was made. `by_hand` has no default, so a new caller has to say it: True only for the user's own
-        word, which only `hk run` and the Tools form send (`/api/run`'s `by_hand`), never a button, a code or a rule.
-        A manual run: never touches findings or the card's latest output, except the scheduled run's twin: a
-        detail run, with no arguments, of a tool that keeps its detail (`keep_detail`) runs exactly as its scheduled run
-        does, so it is applied as one, and the card, its findings and the stored detail all follow it (the page's Run
-        now, `hk read --fresh`). The twin takes the instance's run slot as the scheduled run does, so no scheduled run
-        starts beside it, and frees it the same way (`_slot_free`). One that finds the slot taken (its scheduled run, or
-        another twin, is running) is a plain manual run: shown, applied to nothing. `case` puts the case on the run's
-        row."""
+        """The one door every run passes but a card's own (its scheduled run and the Resolve check's, with no
+        arguments, which restart nothing): a button's tap, a fix code, a safe-list rule, triage's reads, `hk run` and
+        the Tools form. A restart that triage.refused_restart names (asked here, now) runs only `by_hand`: otherwise
+        ValueError(NOT_RUN), whatever stored button, code, offer or rule asked for it and whenever that was made.
+        `by_hand` has no default, so a new caller has to say it: True only for the user's own word, which only `hk run`
+        and the Tools form send (`/api/run`'s `by_hand`), never a button, a code or a rule.
+        An unscheduled (manual) run, by hand or not: never touches findings or the card's latest output, except the
+        scheduled run's twin: a detail run, with no arguments, of a tool that keeps its detail (`keep_detail`) runs
+        exactly as its scheduled run does, so it is applied as one, and the card, its findings and the stored detail all
+        follow it (the page's Run now, `hk read --fresh`). The twin takes the instance's run slot as the scheduled run
+        does, so no scheduled run starts beside it, and frees it the same way (`_slot_free`). One that finds the slot
+        taken (its scheduled run, or another twin, is running) is a plain manual run: shown, applied to nothing. `case`
+        puts the case on the run's row."""
         tool, host = self._instance(tool_name, host_name)
         args = toolspec.resolve_args(tool, raw_args, self._today())
         if (tool.changes or tool.needs_confirm) and not confirm:

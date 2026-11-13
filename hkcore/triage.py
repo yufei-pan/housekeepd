@@ -312,10 +312,11 @@ def _check_fix(fix, case, tools, hosts, today, seen="", known=()):
     if "unit" in resolved and not _unit_ok(resolved["unit"]):
         return None, "fix dropped: %s: unit %s is not a unit name" % (tool.name,
                                                                          _cut(_line(resolved["unit"]), 60, known))
-    if tool.name == "unit-restart":
-        why = restart_refusal(tool, resolved.get("unit", ""), host)
-        if why:
-            return None, "fix dropped: unit-restart %s %s" % (_cut(_line(resolved.get("unit", "")), 60, known), why)
+    # only what no site can allow: the site's list is not asked here but when the fix is shown or run (CaseBook.offered,
+    # Engine.run_now), so a fix the list hid shows again once the list lets it
+    if tool.name == "unit-restart" and stops_host(resolved.get("unit", "")):
+        return None, "fix dropped: unit-restart %s %s" % (_cut(_line(resolved.get("unit", "")), 60, known),
+                                                          _stops_words(host))
     if "unit" in resolved and not _unit_seen(resolved["unit"], (case.get("title"), case.get("evidence"), seen)):
         return None, "fix dropped: %s: unit %s is not named in the case or in what the tools returned" % (
             tool.name, _cut(_line(resolved["unit"]), 60, known))
@@ -354,8 +355,10 @@ def stops_host(unit):
 # trades for a new run): in unit-restart's folder, so the site's layer of that tool holds the file. Every word on a
 # line that is not a comment names a unit. The core ships none. `hk run unit-restart` and the page's Tools list still
 # run a restart on the user's own word (run_now's `by_hand`); restart_refusal is the one rule, asked each time and
-# stored nowhere: at the door every other run passes (Engine.run_now), and wherever a restart would be shown or sent as
-# a fix (triage's fix check, a card's buttons, a finding's row, a case's code, a safe-list offer).
+# stored nowhere: at the door every other run passes (Engine.run_now), and where a stored restart is shown (a finding's
+# row, a case's code, a safe-list offer) or a card's text leaves a run (buttons.ButtonFilter, as of that run). The
+# verdict's fix check asks only the part no list can allow (a unit that stops the host). Text kept from an earlier run
+# is not asked again: a kept detail's button is refused at the door when tapped.
 NO_FIX_FILE = "no-fix.txt"
 LIST_WORDS = "your site's list of units whose restart is no fix (unit-restart/%s)" % NO_FIX_FILE
 
@@ -410,12 +413,16 @@ def site_no_fix(tool, unit):
     return not names.isdisjoint(_listable(unit))
 
 
+def _stops_words(host):
+    return "would stop or isolate %s" % _cut(_line(host), 60)
+
+
 def restart_refusal(tool, unit, host):
     """Why a restart of `unit` on `host` is no fix, as words that go after "unit-restart <unit>"; None when it may be
     offered. `tool` is unit-restart. A unit that stops or isolates the host, one on the site's list, and any unit
     while the site's list can't be read."""
     if stops_host(unit):
-        return "would stop or isolate %s" % _cut(_line(host), 60)
+        return _stops_words(host)
     try:
         listed = site_no_fix(tool, unit)
     except ValueError as e:    # it may have listed this unit: no restart until it can be read
@@ -430,7 +437,7 @@ def refused_restart(tools, tool_name, host, args):
     alike wins) and shown as one line, so no outside text carries a line break into the words. The run door
     (Engine.run_now) and every place that shows a restart as a fix ask this one rule, each time."""
     tool = find_tool(tools, tool_name)
-    if tool is None or tool.name != "unit-restart" or not isinstance(args, dict):
+    if tool is None or tool.name != "unit-restart":
         return None
     try:
         unit = resolve_args(tool, args, datetime.date.today()).get("unit")    # unit-restart has no date: any day will do

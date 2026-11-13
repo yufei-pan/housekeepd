@@ -704,7 +704,7 @@ def test_failed_runs_store_no_metrics(engine):
 # -- manual runs ----------------------------------------------------------------------------------
 
 
-def test_manual_and_detail_runs_do_not_touch_findings(engine):
+def test_unscheduled_and_detail_runs_do_not_touch_findings(engine):
     feed(engine, "host", "vps", [FRPS])
     before_rows, before_latest = open_rows(engine), engine.store.latest("host", "vps")
     engine.runner.script[("host", "vps")] = status_block([FRPS, "warn [other] new thing"]) + "```metrics\nx 1\n```\n"
@@ -720,7 +720,7 @@ def test_manual_and_detail_runs_do_not_touch_findings(engine):
     assert [r["scheduled"] for r in runs] == [1, 0, 0, 0] and all(r["ended"] for r in runs)
 
 
-def test_manual_run_passes_args(engine):
+def test_unscheduled_run_passes_args(engine):
     engine.run_now("POWER-DAY", None, {"day": "2026-10-31"}, False, None, by_hand=False)
     engine.run_now("host", "root@ROUTER", {}, False, None, by_hand=False)
     (_, host1, args1, _), (_, host2, _, _) = engine.runner.calls
@@ -1433,7 +1433,7 @@ def test_runs_ended_by_shutdown_are_not_applied(engine):
     assert engine.tick(engine.clock.t + 3600) == []    # nothing new starts
 
 
-def test_manual_run_ended_by_shutdown_says_so(engine):
+def test_unscheduled_run_ended_by_shutdown_says_so(engine):
     engine.begin_stop()
     r = engine.run_now("power-day", "hub", {}, False, None, by_hand=False)
     assert r.reason == "stopped by housekeepd shutdown"
@@ -1466,7 +1466,7 @@ def test_remote_run_image_lands_in_out_and_status_has_no_base64(engine):
     assert b64 not in status and name in status
 
 
-def test_manual_run_streams_the_filtered_text_and_writes_the_image_once(engine):
+def test_unscheduled_run_streams_the_filtered_text_and_writes_the_image_once(engine):
     output, b64 = _image_output()
     engine.runner.script[("host", "vps")] = output
     pieces = []
@@ -4630,7 +4630,7 @@ def test_a_version_with_a_digit_like_character_costs_neither_the_run_nor_its_fin
     assert {f["key"]: f["text"] for f in open_rows(engine)} == {"k": "something else", "k2": "new"}
 
 
-def test_a_manual_run_writes_no_rows(engine):
+def test_an_unscheduled_run_writes_no_rows(engine):
     inv_tool(engine)
     engine.runner.script[(INVENTORY_TOOL, "vps")] = inv_output(INV_SSL)
     r = engine.run_now(INVENTORY_TOOL, "vps", {}, False, None, by_hand=False)
