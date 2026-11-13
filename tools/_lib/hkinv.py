@@ -1602,10 +1602,11 @@ TUNNEL_NO_LIST = ("The tunnel-programs list (_lib/%s) is missing or unreadable, 
                   "a tunnel may publish any listener (an empty list says none runs)"
                   % TUNNEL_PROGRAMS_FILE)    # the words every card gives the state, so the three say one thing
 
-CMDLINE_MAX = 100    # the longest a command line is shown in a finding or a card line (masked, hktool.mask_cmdline)
+CMDLINE_MAX = 160    # the longest a command line is shown in a finding or a card line (masked, hktool.mask_cmdline)
 #   it bounds one long command (an `sh -c` script) taking a whole line; the cut is at the end, so the program and its
-#   first flags show. It came with the Security card (48db5b7) with no reason given; measured 2026-11-12, 100 shows the
-#   whole command line of 42 of 72 listening processes (58%), 160 would show 69 (96%)
+#   first flags show. Measured 2026-11-12 on one fleet's listening processes: 160 shows the whole command line of 96%,
+#   the 100 it came with (48db5b7, no reason given) only 58%. A finding's key holds no command line (listen_key),
+#   so a longer cut changes its words in place and pushes nothing again.
 
 CHANGED_WORDS = ("Tunnel config changed since the tunnel started, so what runs may differ (a restart clears this line, "
                  "a reload doesn't)")    # the words every card gives it, so the three say one thing
