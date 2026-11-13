@@ -315,18 +315,19 @@ it doesn't know:
   (<its command line, masked>)", with no finding and no push, on the CVE watch and the inventory as on the Security card
   (`hkinv.changed_line`, one answer: each exposure there rests on the config it read; the user's pick, 2026-11-11, "Say
   so on the card (Recommended)"). The start is field 22 of /proc/<pid>/stat, in clock ticks since boot, set against the
-  boot moment (`time.time()` less `CLOCK_BOOTTIME`; not `btime`, whole seconds). "Changed" means the file's ctime moved, which a copy
-  that keeps the mtime (`cp -p`, `rsync -t`) and a rename into place do, and nothing can set back; so do a `chmod`, a
-  `chown`, a `touch` and a new hard link, with no change to the content; and so does re-pointing a symlink on the way to
-  the file, whose own ctime counts (`_changed_at`, the walker's `ctimes`). A change counts only more than a second after
-  the start (`CHANGED_SLACK_S`): that covers the rounding of ticks and the kernel's coarse file clock, not a wall-clock
-  step since the start, which moves the computed start by its size (rare, and the line is words only). A file that
-  wasn't read is already "targets not known", so it is never also "changed". Three things the line doesn't say, each its
-  own entry in docs/limitations.md: a hot reload leaves the line until a restart (a unit's `ExecReload` running
-  `frpc reload` is one), a permission change or a touch shows it, and an included file removed since the start gives no
-  line (and the findings for its services, the Security card's and the CVE watch's, close about 10 minutes later though
-  frp may still publish them, until the program restarts: the user's picks of 2026-11-12, "Accept both" and "Accept it
-  too").
+  boot moment (`time.time()` less `CLOCK_BOOTTIME`; not `btime`, whole seconds). "Changed" means the file's ctime moved,
+  which a copy that keeps the mtime (`cp -p`, `rsync -t`) and a rename into place do, and nothing can set back; so do a
+  `chmod`, a `chown`, a `touch` and a new hard link, with no change to the content; and so does re-pointing a symlink on
+  the way to the file, whose own ctime counts (`_changed_at`, the walker's `ctimes`). A change counts only more than a
+  second after the start (`CHANGED_SLACK_S`): that covers the rounding of ticks and the kernel's coarse file clock, not
+  a wall-clock step since the start, which moves the computed start by its size (rare, and the line is words only). A
+  file that wasn't read is already "targets not known", so it is never also "changed". Three things the line doesn't
+  say, each its own entry in docs/limitations.md: a hot reload leaves the line until a restart (a unit's `ExecReload`
+  running `frpc reload` is one), a permission change or a touch shows it, and an included file removed since the start
+  gives no line (and the findings for its services close though frp may still publish them, until the program restarts:
+  the Security card's `tunnel:<address>/<port>` after two runs, about 10 minutes later; the CVE watch's `cve:net` after
+  two of its runs, 6 to 12 hours later, with no push, since it is a warning; and the inventory's `exposed:tunnel/<port>`
+  flag at its next run, every 6 hours: the user's picks of 2026-11-12, "Accept both", "Accept it too" and "Stands").
 - A process name is anyone's text: `parse_ss` reads a pid only from `",pid=N,fd=N)` followed by `,(` or `)`, joins a line
   to the one before when that one's `users:(` list is not finished (it doesn't end in `)`) or when it doesn't look like a
   socket, and a crafted name can add a pid, never take the real one away.

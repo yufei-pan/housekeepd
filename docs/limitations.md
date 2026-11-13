@@ -20,7 +20,7 @@ change takes it. Reviewers read this first and don't raise these again.
   `smartctl -n standby` (so sleeping disks are never woken). It shows as standby, and its `fail [smart:…]` closes
   after two runs, with a "Resolved" push.
 - Why: a standby disk gives no health answer, and treating standby as "incomplete" would stop every finding on that
-  host from closing while the disk sleeps. None of the maintainer's watched SSDs sleep.
+  host from closing while the disk sleeps. No SSD on a watched host sleeps.
 - Revisit when: an SSD on a watched host starts sleeping.
 - Approved: 2026-11-01, the maintainer ticked "Sleeping SSD loses its fail".
 
@@ -275,8 +275,7 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: when a tunnel program's targets stop being readable (a config or an include the reader
   doesn't fully read, or can't read at all, or the program started with no config, with more than the one config flag
-  (`-c <file>`, `-c=<file>`, `--config <file>` or `--config=<file>`) or moved into a container; or the tunnel-programs list
-  (`_lib/tunnel-programs.txt`) is missing or unreadable, so no program is looked at), the Security card
+  (`-c <file>`, `-c=<file>`, `--config <file>` or `--config=<file>`) or moved into a container), the Security card
   raises one `tunnel:unknown:<program>` finding, the CVE watch counts every listener on the host as exposed through the
   tunnel for as long as the state lasts (each high-rated remote CVE in a loopback-only program there pushes as exposed),
   and both cards' runs stay whole, as does the inventory's (it says "Exposure not known: <program>" and flags every
@@ -292,9 +291,12 @@ change takes it. Reviewers read this first and don't raise these again.
   still open when that starts, one not yet tapped Expected or put on the list, closes about 10 minutes (two runs) later,
   saying it cleared, while frp may still be publishing it.
   When the config reads again it comes back amber, with no push. A publication first made during the state pushes then.
-  Expected taps and list lines are untouched: they are stored, not findings. With the list missing no program is looked
-  at, so the Security card raises one `tunnel:no-list` finding (it pushes, once) in place of any `tunnel:unknown:<program>`
-  one, and the CVE watch and the inventory count every listener as exposed through a tunnel, as above.
+  Expected taps and list lines are untouched: they are stored, not findings. The tunnel-programs list
+  (`_lib/tunnel-programs.txt`) missing or unreadable is a cause too: no program is looked at, so the Security card
+  raises one `tunnel:no-list` finding (it pushes, once) in place of any `tunnel:unknown:<program>` one, the CVE watch
+  counts every listener as exposed through a tunnel, as above, the inventory prints its no-list line (not "Exposure not
+  known") and flags every listener the same way, and a `tunnel:<address>/<port>` finding still open closes after two
+  runs, as above.
 - Why: the engine's only "not answered" is the whole run (exit 3), which closes nothing but also takes no baseline,
   so a state that lasts would have held every finding on the card, and a new host's first baseline, for as long as it
   lasted. One finding for the state and whole runs keep every other answer working.
@@ -349,14 +351,14 @@ change takes it. Reviewers read this first and don't raise these again.
 - What the operator sees: frp skips a service marked `enabled = false`, or one left out of a `start` list. The reader
   doesn't read those two keys, so such a service shows on the Security card as published (a `tunnel:<address>/<port>`
   finding to tap), and the CVE watch counts whatever listens on that port as exposed through the tunnel. It fails toward a
-  push, and so did the tool before this change. No config of the site this was built for uses either key.
+  push, and so did the tool before this change. No config seen so far uses either key.
 - Why: reading `enabled` is a few lines, but `start` means matching each service's name against a list, and the reader
   keeps no names (those files hold tokens).
 - Revisit when: one of your configs uses `enabled` or `start`.
 - Approved: 2026-11-11, "Accept (Recommended)": asked "CVE stack: frp skips a service marked `enabled = false`, or one
   left out of a `start` list. The watch doesn't read those two keys, so it shows such a service as published: a finding
   to tap, and the CVE watch counts whatever listens on that port as exposed. It fails toward a push, and master does the
-  same today. None of the 40 services on the fleet uses either key. Reading `start` means matching each service's name
+  same today. None of the (…) services on the fleet uses either key. Reading `start` means matching each service's name
   against a list. I'd revisit if one of your configs uses `enabled` or `start`. Accept as a known limitation?", beside
   "Read enabled = false now" as the other option.
 
@@ -378,7 +380,7 @@ change takes it. Reviewers read this first and don't raise these again.
   target written as a name is never resolved. localhost counts as 127.0.0.1 and ::1. On [a host], whose /etc/hosts gives
   localhost only 127.0.0.1, another program listening only on [::1] on that port counts as exposed (toward a push). A
   hosts file mapping localhost elsewhere (127.0.1.1, a tailnet address) is missed. Any other name counts every listener
-  on its port. None of your 29 targets is a name. Accept as a known limitation? I'd revisit when a config names a target
+  on its port. None of your (…) targets is a name. Accept as a known limitation? I'd revisit when a config names a target
   by host name.", beside "One rule on addresses (Recommended)" for the match itself. The host's name in the question is
   left out here: the public core names no host.
 
@@ -391,12 +393,12 @@ change takes it. Reviewers read this first and don't raise these again.
   inventory flags it, and the Security card's words name it as listening at the target. It errs toward a push, and so did
   the tool before this change.
 - Why: fixing it means reading each service's `type` and carrying it through three tools and the tests, for a mix (two
-  different programs on one port's tcp and udp, behind a tunnel) that no host this was built for has.
+  different programs on one port's tcp and udp, behind a tunnel) that no watched host has so far.
 - Revisit when: a host has two different programs on one port's tcp and udp behind a tunnel.
 - Approved: 2026-11-12, "Accept (Recommended)": asked "CVE stack: the watch doesn't read whether a frp service is tcp or
   udp. A tcp service on a port also counts a udp listener on that port at the same address as exposed through the tunnel,
   and the reverse; frp never crosses them (measured with real tunnels). It errs toward a push and was so before this
-  branch. On your 7 hosts no port on loopback or the tailnet has different programs on its tcp and udp. Fixing it means
+  branch. On your (…) hosts no port on loopback or the tailnet has different programs on its tcp and udp. Fixing it means
   reading each service's type and carrying it through three tools. Accept as a known limitation? I'd revisit when a host
   has two different programs on one port's tcp and udp behind a tunnel."
 
@@ -467,13 +469,15 @@ change takes it. Reviewers read this first and don't raise these again.
   file, or adding one the pattern now takes, is seen. A `tunnel:<address>/<port>` finding for one of those services,
   still open (not yet tapped Expected or put on the list), closes about 10 minutes (two runs) later, saying it cleared,
   while frp may still be publishing it (a warn: no push). The CVE watch drops the same services from what a tunnel
-  exposes, so a high-rated remote CVE in one stops counting as exposed: its open `cve:net` finding closes about 10 minutes
-  later (a Resolved push if it had pushed), while the service stays reachable until the program restarts, when it is
-  really gone. The inventory's rows lose its `exposed:tunnel/<port>` flag the same way.
+  exposes, so a high-rated remote CVE in one stops counting as exposed: its open `cve:net` finding closes 6 to 12 hours
+  later, silently (the CVE watch runs every 6 hours and a finding closes at its second missing run; a `cve:net` finding
+  is a warning, so no push, and Resolved follows only a pushed failure), while the service stays reachable until the
+  program restarts, when it is really gone. The inventory's rows drop their `exposed:tunnel/<port>` flag for those
+  services at its next run (also every 6 hours).
 - Why: the line is read off the files the reading took in, and a removed file isn't read, so it has no time to compare.
   The includes folder's own time would show a removal, but it moves whenever an entry in the folder is created, removed
-  or renamed: measured on one host, most of its lines were false (the pattern takes a few of the folder's many files),
-  so it was taken out. Keeping the findings open needs a per-finding "couldn't look" in the engine, whose only one is a
+  or renamed: measured, most of its lines were false (the pattern takes a few of the folder's many files), so it was
+  taken out. Keeping the findings open needs a per-finding "couldn't look" in the engine, whose only one is a
   whole incomplete run.
 - Revisit when: a removal without a restart ever matters, or the engine gets a per-finding "couldn't look" (for the
   closing findings).
@@ -502,6 +506,16 @@ change takes it. Reviewers read this first and don't raise these again.
   doesn't have this problem: there every listener counts. What should happen?", where that option read "Written into the
   same known limitation with today's date. The window only lasts until frpc restarts, and someone removing an include
   usually restarts it. Revisit with the per-finding 'couldn't look'.".
+  Added 2026-11-12, the facts of the line above corrected ("Stands (Recommended)"): asked "housekeepd tunnel cards: a
+  correction to the facts in my last tunnel question (your T5 'Accept it too'). I said a removed include's open cve:net
+  finding closes about 10 minutes later with a Resolved push if it had pushed. Checked in the code, that's wrong on both
+  counts. The CVE watch runs every 6 hours and a finding closes at its second missing run, so it closes 6 to 12 hours
+  after the include is deleted. cve:net findings are warnings, so the close is silent: Resolved only follows a pushed
+  failure. The inventory's rows also drop their 'exposed through the tunnel' flag at its next run (also every 6 hours),
+  which my question didn't mention. Either way the service is still reachable until frpc restarts, and if frpc restarts
+  first nothing closes wrongly. Does your pick stand with these facts?", where that option read "Written into the same
+  known limitation with these facts (6 to 12 hours, a silent close, the inventory flag too), today's date and both
+  questions quoted. Revisit with the per-finding 'couldn't look'.".
 
 ### A container that shares another's network is never counted as exposed
 - Kind: deferred.

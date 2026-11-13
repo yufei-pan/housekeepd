@@ -912,7 +912,9 @@ entries go last, in the same commit as the change:
   `tunnel:no-list`; the three cards share a line for the missing list (`hkinv.TUNNEL_NO_LIST`) and one for a tunnel whose
   config changed since it started (`hkinv.changed_line`, its words `hkinv.CHANGED_WORDS`, moved from the Security card
   with `hkinv.CMDLINE_MAX`; the CVE watch's `Facts.tunnels_changed` holds the line). `hkinv.tunnel_programs` reads
-  UTF-8 with a byte order mark allowed and gives None for a file in any other encoding.
+  UTF-8, with or without a byte order mark, and gives None (the no-list state) for a file that isn't valid UTF-8 (UTF-16
+  or UTF-32 with a mark, Latin-1 with a byte over 127). A UTF-16 file with no mark is valid UTF-8 and reads as junk
+  names: ruled not an issue, since no editor or tool on a host writes it unasked.
 - Why we had to change: a host whose deploy didn't carry the list read exactly as a host with no tunnel: no target
   reviewed, no `tunnel:unknown`, no line. The card stopped showing a service taken out of a config while frpc, never
   restarted, kept publishing it. And a
@@ -923,8 +925,8 @@ entries go last, in the same commit as the change:
   three-tuple had already grown a nested twin in the Security card, and a fourth signal would have grown both again. A
   container's exposure was read from its published ports alone, which a tunnel on the same host passes by. And the
   first build of the change check also took in each includes folder's own time, to see an included file removed: a
-  folder holds many files, of which the pattern takes a few, and its time moved with the others, so on the one host
-  measured most of its lines were false, beside the one file that had changed.
+  folder holds many files, of which the pattern takes a few, and its time moved with the others, so in a
+  measurement most of its lines were false, beside the one file that had changed.
 - Lesson: a site file that says "none" is told apart from no file from its first version, and the absence is a state of
   its own, said on every card that reads it (a finding where it hides a security review, a line elsewhere; a whole run,
   as a state that lasts), and counted toward a push wherever "none" would have hidden something (the user's pick,

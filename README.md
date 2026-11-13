@@ -106,18 +106,18 @@ that the host has no list, and the host card shows no purpose or core units. You
 no tunnel runs there. A running one's config, named by `-c <file>`, `-c=<file>`, `--config <file>` or `--config=<file>`
 and nothing else on its command line (another flag, a subcommand or `--config-dir` may change what frp runs, so such a
 program is "started with options the reader doesn't read"), says which local listeners are reachable from outside. The
-reader parses the file as TOML (with tomli, shipped in `_lib`; see docs/deps.md) and then reads it by frp 0.72.0's own steps, keeping only each service's target and
-the `includes` list. A file is read whole when frp would read it as that TOML (no template, no `[common]` line, which
-makes frp read the file as INI), its names are frp's top-level ones (matched without case as frp matches them; no name
-written twice in two spellings), and every service gives a target: its `localIP` and `localPort`, or with a plugin only
-the plugin's `localAddr` (frp never dials the service's own port then). Anything else is a config the reader doesn't
-fully read: a store, YAML, JSON or INI, a template, a key from a newer frp, a plugin with no `localAddr` (socks5,
-static_file), a port that is no TOML integer, an empty main config. A file read whole that names no service (a
-visitors-only frpc, or `proxies = []`) publishes nothing. `includes` is a list of strings, each a literal folder and a
-file pattern with only `*` and `?` in it (`conf.d/*.toml`; split as frp splits it, so `conf.d/` is the file named
-`conf.d`; a pattern with `[` or `\` is an include the reader doesn't take, since Go and Python differ on what it
-picks; a relative one is against the program's working folder); those files are read by the same steps, one level
-deep, and an included file with only comments publishes nothing.
+reader parses the file as TOML (with tomli, shipped in `_lib`; see docs/deps.md) and then reads it by frp 0.72.0's own
+steps, keeping only each service's target and the `includes` list. A file is read whole when frp would read it as that
+TOML (no template, no `[common]` line, which makes frp read the file as INI), its names are frp's top-level ones
+(matched without case as frp matches them; no name written twice in two spellings), and every service gives a target:
+its `localIP` and `localPort`, or with a plugin only the plugin's `localAddr` (frp never dials the service's own port
+then). Anything else is a config the reader doesn't fully read: a store, YAML, JSON or INI, a template, a key from a
+newer frp, a plugin with no `localAddr` (socks5, static_file), a port that is no TOML integer, an empty main config. A
+file read whole that names no service (a visitors-only frpc, or `proxies = []`) publishes nothing. `includes` is a list
+of strings, each a literal folder and a file pattern with only `*` and `?` in it (`conf.d/*.toml`; split as frp splits
+it, so `conf.d/` is the file named `conf.d`; a pattern with `[` or `\` is an include the reader doesn't take, since Go
+and Python differ on what it picks; a relative one is against the program's working folder); those files are read by the
+same steps, one level deep, and an included file with only comments publishes nothing.
 `inventory` says `Exposure not known: <program>` for a tunnel program whose targets aren't known, flags every listener
 on that host as exposed through the tunnel meanwhile, as the CVE watch counts them, and its run stays whole (the
 Security card and the CVE watch say it on their own cards, below). With the file missing or unreadable, which tunnels run
@@ -909,8 +909,9 @@ Each is explained in `docs/limitations.md`.
   to what it holds, until frpc next restarts.
 - An include file removed after a tunnel started gives no "changed" line, while frp keeps publishing the services it held,
   until frpc restarts: a `tunnel:<address>/<port>` finding still open for one closes about 10 minutes later, and the CVE
-  watch stops counting the service as exposed, so an open `cve:net` finding for a high-rated remote CVE in it closes too
-  (a Resolved push if it had pushed).
+  watch stops counting the service as exposed, so an open `cve:net` finding for a high-rated remote CVE in it closes
+  6 to 12 hours later, silently (the watch runs every 6 hours, and a warning's close pushes nothing); the inventory's
+  `exposed:tunnel/<port>` flag for it goes at its next run (also every 6 hours).
 - A container that shares another's network (`--network container:<x>`) is never counted as exposed, for a tunnel or a
   published port (planned, with the CVE-group change that follows).
 - A different program taking over an approved published port doesn't push by its tunnel key (the key is the address and
