@@ -373,42 +373,23 @@ installed tool that changes something, on the case's own host, with arguments th
 anywhere but `triage_url`.
 
 **Units whose restart is no fix.** A restart of a unit that stops the host (`reboot.target`, `systemd-suspend.service`
-and the like) is never offered. Your site can name more, in `unit-restart/no-fix.txt` in its tools folder: every word on a
-line that is not a comment names a unit (`.service` may be left off, any case, several to a line), `#` starts a comment;
-for example a unit that runs a whole nightly job when started, whose failed mark a restart would only trade for a new
-run. A template (`backup@.service`) names each of its instances (`backup@disk1.service`); an instance names only itself.
-For a listed unit no `Restart <unit>` is offered anywhere: not the one the model proposes, and not the host card's own
-button either, which housekeepd takes out of the card's output when the run arrives. So the finding, its case, its push,
-the safe list's offer and an approved auto-restart never have it, the card (on the home page and in its detail) and `hk
-read` show one dim line, `button dropped: unit-restart <unit> ...`, where the button stood, and a case offers Resolve
-only (its timeline says nothing). The list is asked each time and nothing is stored for it: a restart stored before the
-list named the unit (a finding row's button, a case's fix, a safe-list offer) is hidden at once, with no wait for the
-card's next run, and the same button is back, with the same code, the moment the unit is off the list or a typo in it is
-fixed. Only the card's dim line is the card's own text from its last run, so it comes and goes at the card's next run
-(about a minute). A case whose fix the list hides keeps that code as it is and offers Resolve only until the list lets
-it again or the code expires (24 hours), even when the card's button changes meanwhile.
-Whether a restart runs is decided in one place, which every run but a card's own passes: a tap on a button, a fix code,
-an approved rule and a Claude turn's `hk run` all stop there with `not run: unit-restart <unit> is on your site's list
-...`, whenever the button, code or rule was made. On the page that answers where the tap was (a button already on
-screen, or one in a detail view, answers 400); the Restart button of a push sent before the list named the unit runs
-nothing, and the case's timeline and a result push say `Restart <unit> failed: not run: ...`. Only a run by hand
-restarts a listed unit, on your word: any `hk run unit-restart` that is not a Claude turn's (one typed in a Claude Code
-session in your own terminal counts), or unit-restart in the page's Tools list (a page tab opened before this update
-runs nothing there until it is reloaded). A Claude turn's `hk run` (a case's Look into it, a note it works on; `hk`
-sends the case from `HK_CASE`) is refused: `hk run unit-restart` of a unit the rule names (a listed one, one that stops
-the host, any unit while the list can't be read) exits 2 with those words, and Claude tells you instead. That is all
-housekeepd stops. A turn's `systemctl restart`, or an `hk run` from a turn that cleared `HK_CASE`, gets past it: the
-agent's notes (`[agent] notes`) are where to ask a turn never to restart such a unit. A safe-list rule you approved
-before its unit was listed stays: it never runs while the unit is listed, the safe list says `can't run: unit-restart
-<unit> is on your site's list ...` beside it, and it works again if the unit is taken off the list (unless the rule was
-paused: a problem that came back soon after the rule's last auto-run pauses it, listed or not, and a paused rule waits
-for Resume). An offer for a listed unit is no longer shown; approving an old one by its id makes that same kind of rule.
-The list is about `unit-restart` only: a tool that starts its own unit (the updates' Retry) follows its own rules. A
-word that can't be a unit name (`nightly-backup.servise`: a name with a dot must end in one of systemd's unit types,
-`.service`, `.socket`, `.device`, `.mount`, `.automount`, `.swap`, `.target`, `.path`, `.timer`, `.slice` or `.scope`),
-or a list that can't be read, turns every Restart off until it is fixed, since it may name that unit; each card says so
-in its dim line, with the line number and the word. A well-formed name that matches no unit (a typo in the name part) is
-simply never matched: only the hosts know their units. The core ships no list.
+and the like) is never offered. Your site can name more, in `unit-restart/no-fix.txt` in its tools folder, for example
+a unit that runs a whole nightly job when started, whose failed mark a restart would only trade for a new run. Every
+word on a line that is not a comment names a unit (`.service` may be left off, any case, several to a line), `#` starts
+a comment, and a template (`backup@.service`) names each of its instances. For a listed unit housekeepd offers no
+`Restart <unit>`: the host card shows one dim line, `button dropped: unit-restart <unit> is on your site's list ...`,
+where its button stood, a restart the model proposes is not offered, and the case offers Resolve only. Only your own
+hand restarts a listed unit: `hk run unit-restart` (any that is not a Claude turn's), or unit-restart in the page's
+Tools list. Everything else that could start one (a button, a fix code on an older push, an approved auto-restart, a
+Claude turn's `hk run`, which exits 2) answers `not run: unit-restart <unit> is on your site's list ...`. housekeepd
+does not see a turn's own `systemctl restart`: the agent's notes (`[agent] notes`) are where to ask a turn never to
+restart such a unit. A word that can't be a unit name (`nightly-backup.servise`), or a list that can't be read, turns
+every Restart off until it is fixed, and each card's dim line names the line and the word; a well-formed name that
+matches no unit is never noticed. When you edit the list, a Restart that was already offered goes out of sight at
+once, and the cards follow at their next run (about a minute). A case that already held a Restart for a unit when
+you listed it offers Resolve only, and no other fix, while it is listed
+([docs/limitations.md](docs/limitations.md)). The whole rule is in [docs/design.md](docs/design.md), "Units whose
+restart is no fix". The list is about `unit-restart` only, and the core ships none.
 
 Every triage thinks at `xhigh` and has 600 s and at most 8 tool runs. Each request asks for at most 32768 tokens,
 thinking included. A reply stopped at that limit fails the triage, and the case's timeline says `triage failed: reply

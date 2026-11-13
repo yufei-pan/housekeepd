@@ -56,7 +56,7 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
   read `changes` alone, so a run refreshes no card and the tool is never offered as a fix.
 - `hk run` and `hk read` send `case` from `HK_CASE`, `/api/run` passes it on, and `_run` keeps it in `runs.case_id`, so
   a run's row names the case it was for. Nothing counts by it, except that a run which names a case is a Claude turn's and
-  is never `by_hand` (see One-tap fixes).
+  is never `by_hand` (see Units whose restart is no fix).
 - `events = true` (default false) says what the tool finds happened and stays in its window (`logins`: a login in the last
   24 h), so no fix clears it: its findings' cases get no Resolve check (`CaseBook.check_of`). Nothing else reads it.
 - `keep_detail = true` (default false): its scheduled runs pass `--detail`, so the output the store keeps is the whole
@@ -493,16 +493,9 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
 - `chart`: JSON, either a history chart (metrics from the store) or data the tool computed.
 - `log`: lines shown as they are, in a box.
 - `action`: a button, `{"label", "tool", "args", "for"}`. `for` ties it to a finding's key, which makes it that
-  finding's fix. A `unit-restart` button for a unit whose restart is no fix (a unit that stops the host, one on the
-  site's `unit-restart/no-fix.txt`, any unit while that list is bad) never leaves the run's text: `buttons.py` takes it
-  out on the way through, between the inventory and the image filter and on every run, and leaves one dim line,
-  `button dropped: unit-restart <unit> <why>`, where it stood. So no finding row, case, push, safe-list offer or
-  auto-run, no card detail and no `hk read` has it. The rule is `triage.refused_restart`, which asks
-  `triage.restart_refusal` about the run's unit (the verdict's fix check asks only its stop-the-host part; see Triage).
-  That is what a card shows, and no guard: whether a restart runs is asked at `Engine.run_now`, so no tap on a button
-  runs one either, even one drawn before the list named the unit, or one in a card's detail view (see One-tap fixes);
-  a by-hand `hk run unit-restart` (any that is not a Claude turn's), and unit-restart in the page's Tools list, still
-  run one on the user's word.
+  finding's fix. A `unit-restart` button for a unit whose restart is no fix never leaves the run's text: `buttons.py`
+  takes it out on the way through and leaves one dim line, `button dropped: unit-restart <unit> <why>`, where it stood
+  (see Units whose restart is no fix, under Cases).
 - `image`: a PNG or JPEG in base64. `images.py` decodes it into the run's output folder and puts a markdown image
   in its place, so the base64 never reaches the store or the API.
 - `detail`: markdown for the detail view alone (`Report.detail`). A card leaves it out (`blocks.drop_detail`, in
@@ -1121,47 +1114,67 @@ keeps the deadline and puts a running triage back in the queue.
 
 **One-tap fixes.** A case's fix is its finding's own `action`, or one the model proposed. A model fix must name an
 installed `changes = true` tool, the case's own host, and arguments the tool's params accept; anything else is
-dropped, a restart of a unit that stops the host too. Neither is ever offered or run as a `unit-restart` that the site's
-list refuses: see Triage, and The markdown stream for the card's button. The list is asked, never stored: nothing is
-written for it, so a code, a safe-list offer and a verdict's fix (kept as the model proposed it, with no `fix dropped`
-line) stay as they were made, and a unit taken off the list, or a typo in it fixed, brings the same buttons back at once,
-with the same codes. (A case that got no code for a model's fix while its unit was listed gets one when something next
-issues a fix, such as a late verdict.) It is asked by one rule, `triage.refused_restart` (which reads the unit as the
-run does, and asks `triage.restart_refusal` for it), in two kinds of place.
-- **Where a stored restart is shown:** `CaseBook.detail` and `_ensure_fix` (the case's code, and the code a push gets),
-  `Engine._actions` (a finding row's buttons) and `SafeList.offers` and `case_offer` (the open offers). A listed restart
-  is not drawn there, however old, with no wait for the card's next run, and `refresh_actions` keeps a code the list
-  hides as it is, whatever the card shows (so a typo voids no code and writes no line): the case offers Resolve only
-  until the list lets it again or the code expires. `CaseBook.fix_of` reads only what is stored. Text kept from an
-  earlier run (a kept detail) is not asked again: a button in it is drawn as it was run, and its tap is refused at the
-  door.
-- **Where a restart runs:** `Engine.run_now`, the one door every run passes but a card's own (its scheduled run and the
-  Resolve check's, which have no arguments and restart nothing): a button's tap
-  (`run_from_finding`, or a button in a card's detail view, which names no finding), a fix code (`run_fix`), an
-  auto-run, a turn's `hk run`, triage's reads, `hk run` and the Tools form. It refuses a restart the rule names with
-  `ValueError("not run: unit-restart <unit> ...")` unless the run is `by_hand`. `by_hand` is a required keyword, so no
-  caller can skip the question; `/api/run` takes it as a boolean field (absent is false), and only `hk run` and the page's
-  Tools form send it. A run that names a case is a Claude turn's (`hk` sends the case from `HK_CASE`), and the server
-  never takes it as by hand, whatever it says: that turn's `hk run unit-restart` of a unit the rule names (a listed
-  one, one that stops the host, any unit while the list can't be read) answers 400, exit 2, with the words. Any other
-  `hk run`, one typed in a Claude Code session in the user's own terminal included, is by hand. A turn that clears
-  `HK_CASE`, or restarts with `systemctl`, is not seen by the server: only the agent's notes ask it not to (the
-  accepted gap of the user's pick).
+dropped, a restart of a unit that stops the host too.
 
-So a code or button stored before the list, a rule approved before it, a button in a detail view and a turn's `hk run`
-all end at the door. A finding's button tapped on the home page, or one in a detail view, answers 400 with those words
-and runs nothing, so it earns no offer. A tap on a fix code answers 202, the code is used, and the case's timeline and the
-result push say `Restart <unit> failed: not run: ...`: one place decides what runs, and the code has no check of its own.
-An auto-run that got past the card's filter ends `could not run`, and its entry pauses with the words. A button the
-card's filter missed (one `parse()` reads as the document it is, where the filter reads line by line; no shipped tool
-prints one) is hidden at the row and the case page and refused at the door. A restart that is only hidden leaves no
-timeline line: a card says why in its dim line, and a case says nothing. A safe-list rule approved before its unit was
-listed stays, and shows `can't run: unit-restart <unit> ...` where rules are shown (the page's safe list and `hk safe`,
-from `cant_run`), runs nothing while the unit is listed, and works again after a delist, unless it was paused: a problem
-that came back soon after its last auto-run pauses it (the existing came-back rule, listed or not), and a paused rule
-waits for Resume. Approving an offer for a listed
-unit (by its id with `hk safe`, or from a push sent before) is not refused: it makes such a rule. A page tab opened before
-`by_hand` existed can't restart a listed unit from the Tools form until it is reloaded.
+**Units whose restart is no fix.** The whole rule is written here, once: the README, the code's comments and the other
+sections point to it.
+- **The rule** is `triage.refused_restart(tools, tool, host, args)`. For a run of `unit-restart` it gives the words
+  `unit-restart <unit> <why>` when the unit stops the host (`stops_host`), when it is on the site's list, and for any
+  unit while that list can't be read (it may name the unit); for every other run it gives None. It reads the unit as
+  the run does (`resolve_args`) and asks `triage.restart_refusal` for it. The answer is worked out at each ask and
+  written nowhere.
+- **The list** is `unit-restart/no-fix.txt`, the winning copy across the tool's layers (`site_no_fix`, read as
+  utf-8-sig); no file lists nothing, and the core ships none. Every word on a line that is not a comment names a unit,
+  in any case and with `.service` or not, and a template (`backup@.service`) names its instances. A word that can't be
+  a unit name (`nightly-backup.servise`: a name with a dot must end in one of systemd's eleven unit types,
+  systemd.unit(5) "Valid unit names"), or a file that can't be read, makes the rule refuse every unit, and its words
+  quote the line and the word. A well-formed name that matches no unit is nothing to housekeepd: only the hosts know
+  their units, and a site's test pins each entry it relies on.
+- **Asked where a card's text is made.** `buttons.ButtonFilter` (in `Engine._run`, between the inventory and the image
+  filter, on every run) takes a refused `unit-restart` button out of the run's text and leaves one dim line, `button
+  dropped: unit-restart <unit> <why>`. So nothing made from that run has the button: no finding row, case, push,
+  safe-list offer or auto-run, no card detail, no `hk read`. That text is the record of its run: it changes at the
+  card's next run (the host card runs every minute), not when the list does.
+- **Asked where a stored restart is shown:** a finding row's buttons (`Engine._actions`), a case's code on the case
+  page and in a push (`CaseBook.detail` and `_ensure_fix`, through `CaseBook.offered`), the safe list's open offers
+  (`SafeList.offers`, `case_offer`) and an approved rule's `can't run: ...` words (`SafeList.cant_run`). A refused
+  restart is not drawn there, however old it is, with no wait for a card's run. Approving an offer for a refused unit
+  (by its id with `hk safe`, or from an older push) is not refused: it makes a rule that says `can't run`. Text kept
+  from an earlier run (`keep_detail`) is not asked again; no shipped tool keeps a restart button, and a tap on one is
+  refused at the door.
+- **Asked where a run starts:** `Engine.run_now`, the door of every run but a card's own (its scheduled run and the
+  Resolve check's, which take no arguments and restart nothing). It raises `ValueError("not run: unit-restart <unit>
+  <why>")` unless the run is `by_hand`, a required keyword, so no caller can skip the question. `/api/run` takes
+  `by_hand` as a boolean (absent is false); only `hk run` and the page's Tools form send it, and the server never takes
+  a run that names a case as by hand (`hk` sends a Claude turn's case from `HK_CASE`). What each caller answers:
+  - a finding's button, or a button in a detail view: 400 with the words, nothing runs, no offer follows;
+  - a fix code's tap: 202, the code is used, and the case's timeline and the result push say `Restart <unit> failed:
+    not run: ...` (`run_fix` has no check of its own: one place decides what runs);
+  - a Claude turn's `hk run`: 400, exit 2, with the words;
+  - an auto-run: `could not run`, and its rule pauses with the words. A rule starts only from a button in its card's
+    run text, which the filter has already cleared, so this needs the list to change during that run, or a button
+    `parse()` reads and the filter does not (no shipped tool prints one).
+
+  Any other `hk run`, one typed in a Claude Code session in the user's own terminal included, is by hand. A turn that
+  clears `HK_CASE`, or restarts with `systemctl`, is not seen by the server: only the agent's notes ask it not to. A
+  page tab opened before `by_hand` existed can't restart a listed unit from the Tools form until it is reloaded.
+- **Not asked: the verdict's fix check.** `_check_fix` drops only a restart of a unit that stops the host. A model's
+  fix for a listed unit stays in the verdict as the model wrote it (a Claude turn's first message quotes the verdict),
+  gets no code while the rule refuses it, and no timeline line says so: the case offers Resolve only.
+- **While the rule refuses a unit, an open case keeps what it has.** Nothing is voided and no line is written for the
+  list, also under a typo. A code the rule hides stays the case's one code (`refresh_actions` leaves it, whatever the
+  card shows): the case offers Resolve only, and no other fix takes the hidden one's place, until the rule lets it
+  again, the case closes or the code expires (24 hours). An approved safe-list rule stays and never starts.
+- **When the rule lets the unit again** (it is taken off the list, a typo is fixed): a code that is still valid shows
+  again at once, the same code, so the button of a push already sent works again; an open offer shows again too. What
+  a card's run dropped comes back at its next run, and from then on the ordinary rules of a case's fix apply
+  (`refresh_actions`): the finding row has its button again; a code that is no longer the case's fix is void (`fix
+  changed`); a decided case with no valid code gets one for the card's button (`fix offered`). A restart that only the
+  model named, in a verdict that came while the rule refused it, gets no code until a later verdict: until then that
+  case offers Resolve only, and `hk run` does it by hand. An approved rule starts again as any rule does (for a problem
+  first seen after its approval or Resume that no auto-run has answered), unless it is paused: a problem that came back
+  soon after a rule's last auto-run pauses it, listed or not, and a paused rule waits for Resume.
+- The list is about `unit-restart` only: a tool that starts its own unit (the updates' Retry) follows its own rules.
 
 The model proposes none on a look, a review or a security case: no fix tool ends a CVE or an unexpected
 listener. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`). `POST
@@ -1328,20 +1341,9 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
 - Everything it reads (logs, captures, tool output) may be written by an attacker. It is quoted between random
   markers, and the system message says never to follow it. Only the case header and the host's notes are trusted.
 - The verdict is checked strictly: the fields each case kind allows, a fix as above, and no `unit-restart` of a unit that
-  stops the host (`stops_host`; `fix dropped: unit-restart <unit> would stop or isolate <host>`). The site's list
-  (`site_no_fix`: `unit-restart/no-fix.txt` in the tool's site layer, the winning copy as other site data files are
-  read) is not asked here but where a fix is shown or run, by `triage.restart_refusal` through `refused_restart`: a fix
-  for a listed unit stays in the verdict, is not offered while the unit is listed, and no line says it was dropped.
-  Every word of a line that is not a comment names a unit, in any case and with `.service`
-  or not; the file is read as utf-8-sig. A word that can't be a unit name (`nightly-backup.servise`: a name with a dot must
-  end in one of systemd's eleven unit types, systemd.unit(5) "Valid unit names") or a file that can't be read turns
-  every `unit-restart` off, since it may have listed that unit: the dim line that replaces each card button quotes the
-  line and the word (`button dropped: unit-restart <unit> can't be offered while no-fix.txt line 2: ... is not a unit
-  name (...)`; see The markdown stream), and so do a refused tap's and a refused run's words. A well-formed name that matches no unit is
-  nothing to housekeepd: only the hosts know their units, and the site's test pins each entry it relies on. The card's
-  own button gets the rule where the run's text is made too (`Engine._run`), so a card, `hk read` and a stream show why it
-  is gone. A button or a code made before the list is asked again where it is shown and at the one door every run passes
-  (see One-tap fixes). A reply that is not exactly one object is no answer. A reply whose `finish_reason` is `length` is a failure
+  stops the host (`stops_host`; `fix dropped: unit-restart <unit> would stop or isolate <host>`). The site's list of
+  units whose restart is no fix is not asked here but where a fix is shown or run (see Units whose restart is no fix,
+  under Cases). A reply that is not exactly one object is no answer. A reply whose `finish_reason` is `length` is a failure
   of its own, whatever its content: `LLMError` names the cut, and that reason is the timeline's `triage failed:` line.
   A server that sends no `finish_reason` is read as before. Lines are never cut: a push carries the whole why, bounded
   only by `notify.BODY_MAX` (4000 bytes; ntfy takes 4096), and when the body is over it the why is cut and ends in `…`

@@ -926,7 +926,7 @@ entries go last, in the same commit as the change:
 - Lesson: a rule about what may be offered goes where the offers are made (here the run's text, which every reader
   takes its buttons from), decided from the record there, never at each reader, and is asked again where a stored offer
   is used and shown, since a code or a button made before the rule changed outlives it (2026-11-13: at the one door every
-  run passes, and where a restart is drawn; nothing stored). When only the site knows which items
+  run but a card's own passes, and where a restart is drawn; nothing stored). When only the site knows which items
   the rule names, it names them in one small list, read through the same overlay as its other data files; every word is
   an item, a word that can't be one is an error that says so where the operator looks and turns the feature off, and
   a list that can't be read does the same. The person's own run still works.

@@ -1112,11 +1112,8 @@ class CaseBook:
         return None
 
     def offered(self, tool, host, args):
-        """Whether a fix may be shown or sent as a button now: not a restart the site's list refuses
-        (triage.refused_restart, asked now). The answer is never stored: a code and an offer stay as they were made
-        and show again once the list no longer refuses them (a unit taken off it, a typo fixed), and a verdict's fix
-        stays as the model proposed it (a code is issued for it only while it is offered). Whether one runs is
-        run_now's door."""
+        """Whether a fix may be shown or sent as a button now: not a restart triage.refused_restart names, asked now
+        and stored nowhere (docs/design.md, "Units whose restart is no fix"). Whether one runs is run_now's door."""
         return refused_restart(self.tools, tool, host, args) is None
 
     def _shown(self, code):
@@ -1137,7 +1134,8 @@ class CaseBook:
         """The case's valid fix code ({"code", "label"}), issued now when it has a fix and none is valid; None when
         it has no fix or is closed. A code runs exactly that one fix, once, until the case closes, its card's button
         changes (refresh_actions) or FIX_TTL_S. The code keeps where the fix came from and, for a card's button on a
-        finding's case, which finding it fixes."""
+        finding's case, which finding it fixes. A code the site's list hides (`_shown`) is still the case's one code:
+        while it is hidden the case has no fix to send and gets no other."""
         if case.get("closed") is not None:
             return None
         have = self.store.case_fix_code(case["id"], now)

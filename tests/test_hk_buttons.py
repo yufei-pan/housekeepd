@@ -214,6 +214,7 @@ def test_a_card_code_made_before_the_list_is_hidden_at_once_and_never_runs(site)
     assert e.store.fix_code(code)["void"] is None    # and writes nothing
     scheduled(e, [NIGHT], night())    # the next host run: the list took the card's button, and that voids nothing
     assert e.store.fix_code(code)["void"] is None
+    assert fix_kinds_of(e, cid) == [("fix", "fix offered: Restart night.service")]    # no line for the list, of any kind
     assert e.cases.detail(cid, e.clock.t, with_code=True)["fix"] is None
     e.run_fix(code, e.clock.t)    # a push sent before the list still has its button: the door stops the run
     wait_until(lambda: e.store.lines(cid)[-1]["text"] == "Restart night.service failed: " + CANT)
@@ -334,6 +335,11 @@ MODEL_FIXES = {"none": None,
                "other restart": {"tool": "unit-restart", "host": "vps", "args": {"unit": "other.service"}}}
 
 
+def fix_kinds_of(e, cid):
+    """Every line a fix or the list could have written, as (kind, text): the kinds "fix" and "fix dropped"."""
+    return [(ln["kind"], ln["text"]) for ln in e.store.lines(cid) if ln["kind"].startswith("fix")]
+
+
 def fix_lines_of(e, cid):
     return [ln["text"] for ln in e.store.lines(cid) if ln["kind"] == "fix"]
 
@@ -347,8 +353,10 @@ def test_a_typo_in_the_list_voids_no_card_code_and_writes_no_line_whatever_fix_t
     code = e.store.case_fix_code(cid, e.clock.t)["code"]
     assert e.store.fix_code(code)["source"] == "card"
     shown = lambda: (e.cases.detail(cid, e.clock.t, with_code=True)["fix"] or {}).get("code")
+    n = len(e.store.lines(cid))
     listed.write_text("night.servise\n")
     scheduled(e, [APP], button("app.service"))    # this run's button is dropped, with the dim line
+    assert [ln["kind"] for ln in e.store.lines(cid)[n:] if ln["kind"].startswith("fix")] == []    # no line for the typo
     assert shown() is None and e.status(e.clock.t)["findings"][0]["actions"] == []
     assert e.store.fix_code(code)["void"] is None    # nothing is void for the typo, and the model's fix did not take over
     listed.write_text("night.service\n")
@@ -378,12 +386,12 @@ def test_a_late_verdict_after_the_list_sends_no_fix_and_writes_nothing(site):
     [cid] = decide(e, fix=NIGHT_FIX).values()
     code = e.store.case_fix_code(cid, e.clock.t)["code"]
     listed.write_text(LIST)
+    n = len(e.store.lines(cid))
     e.cases.verdict(cid, Verdict(["still stuck"], fix=NIGHT_FIX), None, e.clock.t + 5)    # a late fix is made on the case page
     assert e.cases._ensure_fix(e.store.case(cid), {"fix": NIGHT_FIX}, e.clock.t + 5) is None    # nothing to send
     assert e.store.fix_code(code)["void"] is None    # the stored code is as it was made
     assert e.store.case_fix_code(cid, e.clock.t + 5)["code"] == code    # and no second one
-    assert fix_lines_of(e, cid) == ["fix offered: Restart night.service"]    # no line was written for the list
-    assert all("fix dropped" not in ln["text"] for ln in e.store.lines(cid))    # (that kind of line is not a "fix" line)
+    assert [ln["kind"] for ln in e.store.lines(cid)[n:]] == ["verdict"]    # the verdict's own line, and none for the list
 
 
 @pytest.mark.parametrize("model_fix", [MODEL_FIXES["no restart"], MODEL_FIXES["other restart"]],
@@ -417,6 +425,7 @@ def test_a_card_code_the_model_repeats_stays_hidden_after_the_next_run_and_never
     listed.write_text(LIST)
     scheduled(e, [NIGHT], night())    # the button is dropped; the verdict's fix is the same restart, so the code stands
     assert e.store.fix_code(code)["void"] is None    # (the case page hides it, and the door stops its run)
+    assert fix_kinds_of(e, cid) == [("fix", "fix offered: Restart night.service")]    # no line for the list, of any kind
     assert e.cases.detail(cid, e.clock.t, with_code=True)["fix"] is None
     e.run_fix(code, e.clock.t)
     wait_until(lambda: e.store.lines(cid)[-1]["text"] == "Restart night.service failed: " + CANT)
@@ -431,7 +440,7 @@ def test_a_listed_model_fix_is_no_fix_for_the_case_but_another_unit_the_model_na
     [cid] = decide(e, fix=NIGHT_FIX).values()
     assert e.cases.detail(cid, e.clock.t, with_code=True)["fix"] is None    # a verdict that arrives after the list
     assert e.store.case_fix_code(cid, e.clock.t) is None    # no code was made for it
-    assert fix_lines_of(e, cid) == []    # and no line says one was offered
+    assert fix_kinds_of(e, cid) == []    # and no line says one was offered, or dropped
     case = e.store.case(cid)
     other = {**NIGHT_FIX, "args": {"unit": "app.service"}}
     assert e.cases._ensure_fix(case, {"fix": other}, e.clock.t)["label"] == "Restart app.service"    # another unit is a fix
@@ -443,7 +452,7 @@ def test_a_listed_model_fix_is_no_fix_for_the_case_but_another_unit_the_model_na
     assert e.cases.offered("unit-restart", "vps", {"unit": "night.service"})
 
 
-def test_a_verdicts_fix_for_a_listed_unit_is_kept_not_dropped_and_the_list_decides_when_it_is_shown(site):
+def test_a_verdicts_fix_for_a_listed_unit_is_kept_not_dropped_and_gets_no_code_while_it_is_listed(site):
     """The verdict check drops what no list can allow (triage's stop-the-host rule), not what the site's list refuses:
     that is asked when the fix is shown, so the verdict keeps the fix and no "fix dropped" line says otherwise. (A case
     that got no code for it while the unit was listed gets one when something next issues a fix: a late verdict.)"""
@@ -459,7 +468,7 @@ def test_a_verdicts_fix_for_a_listed_unit_is_kept_not_dropped_and_the_list_decid
     assert verdict.fix is not None and note is None
     e.cases.verdict(case["id"], verdict, note, e.clock.t)
     assert e.cases.detail(case["id"], e.clock.t, with_code=True)["fix"] is None    # Resolve only while it is listed
-    assert fix_lines_of(e, case["id"]) == []    # and nothing says a fix was dropped
+    assert fix_kinds_of(e, case["id"]) == []    # and no line says a fix was offered, or dropped
     assert e.store.case(case["id"])["verdict"] and "night.service" in e.store.case(case["id"])["verdict"]
     listed.unlink()
     assert e.cases._ensure_fix(e.store.case(case["id"]), {"fix": verdict.fix}, e.clock.t)["label"] == (
