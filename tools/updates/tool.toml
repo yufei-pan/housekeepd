@@ -3,6 +3,6 @@ description = "Each server's daily update: when it last ran, whether it worked, 
 card = true
 order = 30
 every = "10m"    # a daily job's result shows within 10 min
-timeout = "60s"    # the longest of 5,406 measured runs took 18.5 s (2026-11-07)
+timeout = "60s"    # the longest measured run took 18.5 s (2026-11-07)
 host = "all"
 user = "root"

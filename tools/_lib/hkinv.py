@@ -39,11 +39,11 @@ GoInfo = namedtuple("GoInfo", "module version go")
 Proc = namedtuple("Proc", "pid exe comm argv unit deleted root_key start tty", defaults=(0, 0))    # deleted: of the exe alone; start: since boot, 0 unknown; tty: its number, 0 none
 
 READ_LIMIT = 32 << 20
-#   13 times the largest package database measured (2.5 MB dpkg status, 2,693 packages)
+#   13 times the largest package database measured (2.5 MB dpkg status)
 MAX_LINKS = 8
 #   a real chain of symlinks is one or two; more is a loop
 COMMAND_S = 30    # each question to a package manager or a container engine
-#   over the longest whole inventory run measured (26.8 s, n=99, 2026-11-07)
+#   over the longest whole inventory run measured (26.8 s, 2026-11-07)
 DNF_S = 120    # dnf loads its whole cache to answer
 SS_TIMEOUT_S = 10
 #   ss answers in milliseconds; 10 s is a host in distress, not a slow answer
@@ -624,7 +624,7 @@ _MERGED = re.compile(r"/(bin|sbin|lib|lib32|lib64|libx32)/")
 PATH_MAX = 4096    # a longer folder or file name in an apk record is no path
 #   Linux's own PATH_MAX
 LIST_BUDGET = 4 * READ_LIMIT    # the bytes of .list files one question may read, hard links and all
-#   10 times all .list files on the largest host together (12.9 MB)
+#   10 times all .list files of a real host together (12.9 MB)
 
 
 def _good(*words):
@@ -908,7 +908,7 @@ def containers(run=run_cmd, command="docker", dates=True, timeout=COMMAND_S):
 GO_MAGIC = b"\xff Go buildinf:"
 GO_ALIGN = 16
 GO_LIMIT = 1 << 30
-#   3.3 times the largest executable on the largest host (307 MB)
+#   3.3 times the largest executable of a real host (307 MB)
 GO_CHUNK = 1 << 20
 GO_BLOCK_MAX = 1 << 20
 GO_TRIES = 16    # aligned magics that are not a block, before the file is given up on; a real binary has one

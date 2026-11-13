@@ -2,6 +2,6 @@ title = "setuid files"
 description = "Setuid and setgid files on the host's root and other system filesystems; a new one is a security finding."
 card = false
 every = "24h"    # a full file-system walk: once a day
-timeout = "300s"    # the longest of 205 measured runs took 64 s; its inner walk stops at 280 s (2026-11-07)
+timeout = "300s"    # the longest measured run took 64 s; its inner walk stops at 280 s (2026-11-07)
 host = "all"
 user = "root"

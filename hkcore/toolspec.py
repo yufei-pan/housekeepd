@@ -23,7 +23,7 @@ PARAM_TYPES = ("date", "int", "number", "text", "bool", "choice", "host")
 DEFAULT_EVERY = 60.0
 #   a card a minute, like the host card's; every shipped card tool sets its own
 DEFAULT_TIMEOUT = 30.0
-#   the host tool's own 30 s (p99 1.7 s on all but the largest host); every shipped tool sets its own
+#   the host tool's own 30 s (p99 1.7 s on all but one big host); every shipped tool sets its own
 DEFAULT_ORDER = 1000
 CONFIRM_REQUIRED = "confirm required"    # a run that takes `confirm`, without it; `hk read` knows these words
 HOSTS_TOOL = "hosts"    # the core's own findings about whole hosts: a tool can't take the name (they share the key)

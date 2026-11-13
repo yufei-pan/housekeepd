@@ -1185,7 +1185,7 @@ def test_mem_pressure_reads_full_avg60_or_none(tmp_path):
 
 
 def test_disk_health_reads_get_the_measured_timeout():
-    """20 s each (2026-11-07): 8 s and 10 s made 48 runs incomplete under load. Inside the tool's 30 s."""
+    """20 s each (2026-11-07): 8 s and 10 s made runs incomplete under load. Inside the tool's 30 s."""
     seen = {}
 
     def run(argv, timeout=10):

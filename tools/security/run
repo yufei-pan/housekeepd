@@ -263,9 +263,9 @@ def published(run, root):
 
 ENGINE_WORDS_S = 3
 #   each engine question asked for the words alone (tunnel_containers): 3 s is about 25 times the slowest measured
-#   (`docker ps -aq` and `docker inspect` of 24 to 31 containers took 0.02 to 0.12 s, 2026-11-12), and short enough that
+#   (`docker ps -aq` and `docker inspect` of a few dozen containers took 0.02 to 0.12 s, 2026-11-12), and short enough that
 #   a hung engine can't take the run's 30 s (tool.toml). run_cmd returns within 4 s after a timeout, so a hung `ps` or
-#   `inspect` costs 7 s an engine, two engines 14 s, and the longest of the 10,664 runs measured (tool.toml), 10.7 s,
+#   `inspect` costs 7 s an engine, two engines 14 s, and the longest run measured (tool.toml), 10.7 s,
 #   makes 24.7 s. After a docker `ps` that fails, containers() asks `dockerd --version` with the same timeout (0.01 s
 #   measured, it prints a version): if that hangs too, docker costs 14 s, the two engines 21 s, and the run 31.7 s, over
 #   its 30 s; nothing measured suggests it does

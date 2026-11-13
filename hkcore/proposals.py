@@ -23,7 +23,7 @@ REPO_REMOVE = "that's a repo tool: hk tool disable turns it off"
 PROPOSAL_GONE = "this proposal was already decided or replaced"
 EDITED = "the frozen copy changed after it was proposed, so it isn't what you'd be approving: propose it again"
 KEEP_S = 30 * 86400    # how long a decided proposal's frozen copy stays
-#   not measured: the 2 stored proposals are 263 and 382 bytes, so disk is no reason; a month to look back at what was decided
+#   not measured: the stored proposals are 263 and 382 bytes, so disk is no reason; a month to look back at what was decided
 REASON_MAX = 1000
 PROPOSAL_FILES_MAX = 32
 #   10 times the most files in a real tool folder (3)

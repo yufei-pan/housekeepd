@@ -15,10 +15,10 @@ from hktool import Report, cell, color
 
 DEFAULT_SOCKET = hktool.DEFAULT_SOCKET
 DEFAULT_TOKEN = hktool.DEFAULT_TOKEN
-# Each line's reason is from the store of the largest watched fleet, 2026-11-02 to 2026-11-07.
+# Each line's reason is from the store of a real fleet, 2026-11-02 to 2026-11-07.
 # A tool keeps failing when at least FAILING_RUNS and at least FAILING_FRACTION of its last hour's runs failed or timed
-# out (unreachable runs have the host's finding). "3 in an hour" alone gave 28 warns in the week: the ones at 5 to 10%
-# of a fast tool's runs (3 of 30 to 59) were load blips, and every one at half or more was a tool that kept coming
+# out (unreachable runs have the host's finding). "3 in an hour" alone gave many warns in the week: the ones at 5 to 10%
+# of a fast tool's runs were load blips, and every one at half or more was a tool that kept coming
 # back incomplete: a real fault to look at (disk-trend's two, on a host with throwaway mounts and a read-only one,
 # were not, and were fixed in the tool). The 3 keeps one bad run of a slow tool from being "keeps failing".
 FAILING_RUNS = 3
@@ -28,7 +28,7 @@ HEAVY_RSS_KB = 262144         # 256 MiB: the largest measured tool run used 185 
 OWN_CPU_S = 120.0             # the daemon's own CPU seconds in the last hour: at most 38 measured
 RSS_WARN_KB = 512 * 1024      # the daemon's memory: at most 76 MiB measured
 DB_WARN_BYTES = 5 * 1024 ** 3    # the store grows about 14 MB a day; a year of rollups is estimated at 1.3 GB
-PUSH_CAP_WARN = 80            # 20 before the daily cap of 100; the busiest measured day sent 49
+PUSH_CAP_WARN = 80            # 20 before the daily cap of 100; the busiest measured day sent under half of it
 API_TIMEOUT_S = 8             # inside the tool's 15 s; the tool's longest measured run took 0.55 s
 
 Finding = namedtuple("Finding", "level key text")
@@ -72,7 +72,7 @@ def judge_self(data):
         if num(timeout) > 0 and num(mean, None) is not None and mean >= SLOW_FRACTION * timeout:
             out.append(Finding("warn", "slow:" + at, "%s on %s takes %.1f s on average, over half its %g s timeout"
                                % (tool, host, mean, timeout)))
-        # No CPU line for a tool: its one warn in the week was a daily scan that is heavy by design
+        # No CPU line for a tool: its warns in the week were a daily scan's, heavy by design
         rss = num(t.get("max_rss_kb"))
         if rss >= HEAVY_RSS_KB:
             out.append(Finding("warn", "heavy:" + at, "%s on %s is heavy: %d MiB of memory" % (tool, host, rss // 1024)))

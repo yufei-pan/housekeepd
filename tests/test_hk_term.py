@@ -772,7 +772,7 @@ def test_a_fold_of_notes_shows_its_cases_in_hk_status_and_on_the_dashboard():
     assert "Call Trace ×3 [cases 41-42, 44]" in render_status(st, 100, False)
     assert "Call Trace ×3 [cases 41-42, 44]" in render_dashboard(st, 100, False)
     assert "  → hk case 41-42,44 dismiss" in render_status(st, 120, False)    # its own list, never an example
-    assert "264" not in render_status(st, 120, False)
+    assert "15-21" not in render_status(st, 120, False)
     st["findings"] = [{**fold, "dismiss": False}]    # not one Dismiss takes: no command
     assert "→ hk case" not in render_status(st, 120, False)
 
@@ -944,27 +944,27 @@ def _fold(host, text, cases):
 def test_hk_shows_the_servers_rows_and_never_folds_on_its_own():
     st = host_status()
     quiet, pushed = "*Call Trace* (kept quiet by the local model)", "*Call Trace* (pushed)"
-    fold = _fold("hub", quiet, (264, 265, 267, 268, 269, 270, 271, 272, 273, 277, 293))
-    notes = ([fold, _note("hub", pushed, 259), _note("gpu1", quiet, 266), _note("hub", "reboot pending"),
+    fold = _fold("hub", quiet, (12, 13, 15, 16, 17, 18, 19, 20, 21, 25, 31))
+    notes = ([fold, _note("hub", pushed, 10), _note("gpu1", quiet, 14), _note("hub", "reboot pending"),
               _note("hub", "reboot pending", key="other"),
-              {**_note("hub", quiet, 300), "tool": "other-source"}, {**_note("hub", quiet, 301), "tool": "other-source"}])
+              {**_note("hub", quiet, 50), "tool": "other-source"}, {**_note("hub", quiet, 51), "tool": "other-source"}])
     st.update(findings=notes, verdict={"text": "17 notes", "need_you": 0, "notes": 17})
     lines = render_dashboard(st, 300, False).splitlines()
     text = "\n".join(lines)
-    assert "hub: %s ×11 since 08:00 [cases 264-265, 267-273, 277, 293]" % quiet in text    # sorted, runs as ranges
-    assert "hub: %s [case 259]" % pushed in text and "gpu1: %s [case 266]" % quiet in text
+    assert "hub: %s ×11 since 08:00 [cases 12-13, 15-21, 25, 31]" % quiet in text    # sorted, runs as ranges
+    assert "hub: %s [case 10]" % pushed in text and "gpu1: %s [case 14]" % quiet in text
     assert text.count("hub: reboot pending") == 2
-    assert "[case 300]" in text and "[case 301]" in text    # two rows the server kept apart stay two
+    assert "[case 50]" in text and "[case 51]" in text    # two rows the server kept apart stay two
     assert lines[0] == "17 notes"    # the count is of notes, not lines
     full = render_status(st, 200, False)
-    assert "  → hk case 264-265,267-273,277,293 dismiss" in full    # the fold's own list, under its row
+    assert "  → hk case 12-13,15-21,25,31 dismiss" in full    # the fold's own list, under its row
     assert full.count("→ hk case") == 1    # only a fold has one
 
 
 def test_a_folded_note_wraps_so_no_case_number_is_lost():
     st = host_status()
     quiet = "*Call Trace* (kept quiet by the local model)"
-    notes = [_fold("hub", quiet, (264, 265, 267, 268, 269, 270, 271, 272, 273, 277, 293)), _note("hub", "reboot pending")]
+    notes = [_fold("hub", quiet, (12, 13, 15, 16, 17, 18, 19, 20, 21, 25, 31)), _note("hub", "reboot pending")]
     shown = quiet + " ×11 since 08:00"
     st.update(findings=notes, verdict={"text": "12 notes", "need_you": 0, "notes": 12})
     for rows in (None, 30):    # one-shot and watch alike
@@ -972,9 +972,9 @@ def test_a_folded_note_wraps_so_no_case_number_is_lost():
         head = lines[:lines.index("")]
         assert "…" not in "".join(head) and all(vwidth(l) <= 80 for l in head)
         assert head[1].startswith("● hub: " + shown)
-        assert " ".join(l.strip() for l in head[1:3]) == "● hub: %s [cases 264-265, 267-273, 277, 293]" % shown
+        assert " ".join(l.strip() for l in head[1:3]) == "● hub: %s [cases 12-13, 15-21, 25, 31]" % shown
         assert head[3] == "● hub: reboot pending"    # the next note starts a line of its own
-    assert render_dashboard(st, 200, False).splitlines()[1].endswith("[cases 264-265, 267-273, 277, 293] · hub: reboot pending")
+    assert render_dashboard(st, 200, False).splitlines()[1].endswith("[cases 12-13, 15-21, 25, 31] · hub: reboot pending")
 
 
 def test_a_long_note_keeps_its_case_tag_whole():
@@ -982,13 +982,13 @@ def test_a_long_note_keeps_its_case_tag_whole():
     st = host_status()
     text = "Call Trace in the display driver's commit path while the GPU resets (kept quiet by the local model)"
     assert len(text) > 90
-    st.update(findings=[_note("hub", text, 277)], verdict={"text": "1 note", "need_you": 0, "notes": 1})
+    st.update(findings=[_note("hub", text, 25)], verdict={"text": "1 note", "need_you": 0, "notes": 1})
     for rows in (None, 30):    # one-shot and watch alike
         head = render_dashboard(st, 80, False, rows=rows).splitlines()[1]
-        assert head.startswith("● hub: Call Trace in the display driver") and head.endswith("… [case 277]")
+        assert head.startswith("● hub: Call Trace in the display driver") and head.endswith("… [case 25]")
         assert vwidth(head) <= 80
     wide = render_dashboard(st, 200, False).splitlines()[1]
-    assert wide == "● hub: %s [case 277]" % text    # it fits: as it was
+    assert wide == "● hub: %s [case 25]" % text    # it fits: as it was
     # a long one without a case is cut at the end of the line, as before, and one that fits next to others still packs
     st.update(findings=[_note("hub", text), _note("hub", "reboot pending", 5), _note("gpu1", "disk 90% full", 6)])
     lines = render_dashboard(st, 80, False).splitlines()
@@ -1238,14 +1238,14 @@ def test_waiting_names_and_a_waiting_agent_are_amber():
 
 
 def test_the_agents_part_names_the_cases_waiting_for_you_and_lists_no_turn():
-    """The user's 7 turns, 1 waiting: the line says which case waits, short, and no turn gets a line of its own (hk
+    """Seven turns, 1 waiting: the line says which case waits, short, and no turn gets a line of its own (hk
     lists each prompt under the line)."""
-    seven = _agent([188, 189, 190, 223, 224, 225, 303], [223])
+    seven = _agent([71, 72, 73, 77, 78, 79, 83], [77])
     out = [plain(l) for l in render_dashboard(claude_status(SIX[:1], seven), 200, True).splitlines()]
-    assert out[1] == "Claude: 1 open · 1 working · housekeepd's agent: 7 turns · 1 waiting for you (case 223)"
-    assert not any("188" in l or "case 223's title" in l for l in out)
-    two = render_dashboard(claude_status((), _agent([188, 223, 303], [303, 223])), 200, False).splitlines()
-    assert two[1] == "Claude: none open · housekeepd's agent: 3 turns · 2 waiting for you (cases 223, 303)"
+    assert out[1] == "Claude: 1 open · 1 working · housekeepd's agent: 7 turns · 1 waiting for you (case 77)"
+    assert not any("72" in l or "case 77's title" in l for l in out)
+    two = render_dashboard(claude_status((), _agent([72, 77, 83], [83, 77])), 200, False).splitlines()
+    assert two[1] == "Claude: none open · housekeepd's agent: 3 turns · 2 waiting for you (cases 77, 83)"
 
 
 @pytest.mark.parametrize("agent", [OLD_AGENT, {"parts": [None, 7, {"text": 7}]}, {}, [1, 2],

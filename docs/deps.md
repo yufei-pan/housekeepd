@@ -136,7 +136,7 @@ rule, and a shape it doesn't know is "not answered", never "no vulnerabilities".
   the parsers walk the text one block at a time and stop at the count. Measured on Python 3.9 through the real `cve`
   tool, against a local fake: 100,000 distinct records (1.2 MiB) peaked at 304 MiB in 2.1 s, and 100,001, 500,000 and 2.3 million
   (29.6 MiB) all read as unread at 53, 62 and 109 MiB. The limit is above any real host or image by a wide margin (the
-  largest host of the fleet it was measured on has far fewer), and a database that the limit refuses comes from nothing
+  hosts of the fleet it was measured on have far fewer), and a database that the limit refuses comes from nothing
   an operator keeps.
 - **Pitfall:** OSV compares by the distro's record, so ask with the source package and its full version. An upstream
   version against an upstream range misses every backport.

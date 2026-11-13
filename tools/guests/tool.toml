@@ -3,5 +3,5 @@ description = "The Proxmox virtual machines and LXC containers on this host: CPU
 card = true
 order = 70
 every = "60s"    # a card a minute, like the hosts'
-timeout = "30s"    # the longest of 7,314 measured runs took 10.7 s under load (p99 1.2 s): 15 s was close
+timeout = "30s"    # the longest measured run took 10.7 s under load (p99 1.2 s): 15 s was close
 user = "root"

@@ -34,8 +34,8 @@ from hkcore.blocks import one_line, strip_spans
 from hkcore.cases import IDLE_STATES, REPLACED, look_on
 from hkcore.notify import PRIORITY, clean_text, shown_body
 
-# Every number here has its reason beside it (RULES.md rule 11). Measured figures are from the store of the largest
-# watched fleet, 2026-11-02 to 2026-11-07. A prompt never ends by time: it waits for an answer, its turn's end, or the
+# Every number here has its reason beside it (RULES.md rule 11). Measured figures are from the store of a real
+# fleet, 2026-11-02 to 2026-11-07. A prompt never ends by time: it waits for an answer, its turn's end, or the
 # next run of the scheduled job that started it (`maybe_scout`). An answer after an hour costs a cold re-read of the
 # conversation, since Claude's prompt cache keeps a turn for an hour: that is a cost, never a reason to deny. No
 # process ends by its age either: the longest real turn was 1.75 h and none hung, Claude Code bounds its own tool
@@ -43,14 +43,14 @@ from hkcore.notify import PRIORITY, clean_text, shown_body
 CLOSE_GRACE_S = 1.0    # after a result: a message crossing it, or the CLI's next turn, keeps the process. Not measured
 # closer: a second covers the CLI starting its own next turn, and no turn has been seen cut by it
 STOP_WAIT_S = 1.0    # a process that didn't end by itself: the unit's SIGTERM can reach it before the daemon's stop event
-# (systemd signals the whole cgroup at once, so the race is milliseconds; the 12 measured stops took 0 to 3 s in all)
-PROMPT_PUSH_S = 20    # a prompt still open after this long pushes, so someone at the page isn't pinged: of 169 prompts,
-# half were answered within 9.2 s and 36% were still open at 20 s (2026-11-07)
-TYPED_PUSH_S = 120    # a typed turn this long pushes its result when it ends: 79% of 91 measured turns ended inside it,
+# (systemd signals the whole cgroup at once, so the race is milliseconds; the measured stops took 0 to 3 s in all)
+PROMPT_PUSH_S = 20    # a prompt still open after this long pushes, so someone at the page isn't pinged: half of the
+# measured prompts were answered within 9.2 s and 36% were still open at 20 s (2026-11-07)
+TYPED_PUSH_S = 120    # a typed turn this long pushes its result when it ends: 79% of measured turns ended inside it,
 # so a person still at the page sees the result there (2026-11-07)
 STOP_TERM_S = 10    # a stopped process with no exit after this long gets SIGTERM. Not measured: no stopped process has
 # needed it in the measured week; 10 s is far past an interrupt's answer, so one still there ignored it
-STOP_KILL_S = 5    # and SIGKILL this long after that: the 12 measured service stops each took 0 to 3 s after SIGTERM
+STOP_KILL_S = 5    # and SIGKILL this long after that: the measured service stops each took 0 to 3 s after SIGTERM
 LIMIT_RETRY_S = 3600    # a `limited` case tries again this often when its reset is unknown or further off, or at its
 # reset if that comes first; also how long pick-ups wait after a failed turn nobody typed. One failed try an hour costs
 # a spawn, and with the maintainer's plan a limit is rare (the maintainer's pick, 2026-11-07; no `limited` state in
