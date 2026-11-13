@@ -213,7 +213,7 @@ def test_dashboard_colour_on_a_tty_and_under_watch(srv, tmp_path):
         outfile = tmp_path / "w.out"
         cmd = "%s %s --socket %s --token-file %s > %s" % (sys.executable, HK / "bin" / "hk", srv.sock,
                                                          srv.token_file, outfile)
-        tty_run_cmd(["watch", "-t", "-n", "100", "sh", "-c", cmd], {"TERM": "xterm", "COLUMNS": "100"},
+        tty_run_cmd(["watch", "-t", "-n", "100", cmd], {"TERM": "xterm", "COLUMNS": "100"},
                     wait_for=outfile)
         assert "\x1b[" in outfile.read_text()
 

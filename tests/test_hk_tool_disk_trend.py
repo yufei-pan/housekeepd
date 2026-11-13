@@ -90,6 +90,20 @@ def test_disk_trend_fail_under_3h_warn_under_24h_quiet_otherwise():
     assert edge(80 - 6 * 0.8, 0.8) == {}                             # 80%, 25 h
 
 
+def test_disk_trend_the_level_is_judged_on_the_hours_the_text_shows():
+    """2.97 h reads "about 3.0 h": it must not be a fail beside a text that says 3.0, and just over 24.0 h that rounds
+    to it is a warn like the text; the same slope noise (Python before 3.12 sums floats without compensation) decides
+    nothing."""
+    def one(hours, end=94.0):
+        per_h = (100.0 - end) / hours
+        f = go(Api({"host.disk_pct.root": series(end - 6 * per_h, per_h)}))[2].findings
+        return [(x.level, x.text.split(" (")[0]) for x in f]
+    assert one(2.97) == [("warn", "/ fills in about 3.0 h")]
+    assert one(2.94) == [("fail", "/ fills in about 2.9 h")]
+    assert one(24.03) == [("warn", "/ fills in about 24.0 h")]
+    assert one(24.06) == []
+
+
 def test_disk_trend_stale_or_short_history_is_incomplete():
     # the API does not answer
     rc, text, p = go(Api({}, down=True))
