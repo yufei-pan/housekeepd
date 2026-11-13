@@ -383,6 +383,7 @@ def test_a_late_verdict_after_the_list_sends_no_fix_and_writes_nothing(site):
     assert e.store.fix_code(code)["void"] is None    # the stored code is as it was made
     assert e.store.case_fix_code(cid, e.clock.t + 5)["code"] == code    # and no second one
     assert fix_lines_of(e, cid) == ["fix offered: Restart night.service"]    # no line was written for the list
+    assert all("fix dropped" not in ln["text"] for ln in e.store.lines(cid))    # (that kind of line is not a "fix" line)
 
 
 @pytest.mark.parametrize("model_fix", [MODEL_FIXES["no restart"], MODEL_FIXES["other restart"]],

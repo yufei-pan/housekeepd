@@ -354,11 +354,11 @@ def stops_host(unit):
 # The site's units whose restart is no fix (a unit that runs a whole job when started, whose failed mark a restart only
 # trades for a new run): in unit-restart's folder, so the site's layer of that tool holds the file. Every word on a
 # line that is not a comment names a unit. The core ships none. `hk run unit-restart` and the page's Tools list still
-# run a restart on the user's own word (run_now's `by_hand`); restart_refusal is the one rule, asked each time and
-# stored nowhere: at the door every other run passes (Engine.run_now), and where a stored restart is shown (a finding's
-# row, a case's code, a safe-list offer) or a card's text leaves a run (buttons.ButtonFilter, as of that run). The
-# verdict's fix check asks only the part no list can allow (a unit that stops the host). Text kept from an earlier run
-# is not asked again: a kept detail's button is refused at the door when tapped.
+# run a restart on the user's own word (run_now's `by_hand`); restart_refusal is the one rule, asked each time and its
+# answer stored nowhere: at the door every other run passes (Engine.run_now), and where a stored restart is shown (a
+# finding's row, a case's code, a safe-list offer) or a card's text leaves a run (buttons.ButtonFilter: that text keeps
+# the answer of its run, as the dim line). The verdict's fix check asks only the part no list can allow (a unit that
+# stops the host). Text kept from an earlier run is not asked again: a kept detail's button is refused at the door.
 NO_FIX_FILE = "no-fix.txt"
 LIST_WORDS = "your site's list of units whose restart is no fix (unit-restart/%s)" % NO_FIX_FILE
 
