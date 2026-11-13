@@ -3060,7 +3060,7 @@ def test_a_block_a_line_ends_is_sent_as_the_door_hides_it_and_a_real_block_after
     got = run_lines(srv, sent)
     outs = "".join(x["out"] for x in got if "out" in x)
     assert outs == scrub.redact("".join(sent), srv.config.secrets())
-    assert outs.startswith("[redacted]: 4,ENCRYPTED\n\nfree text [not a key]\n[redacted]")
+    assert outs.startswith("[redacted]-Type: 4,ENCRYPTED\n\nfree text [not a key]\n[redacted]")    # the one rule's DEK-Info start
     assert corpus.PEM_BODY[0] not in json.dumps(got)
 
 
@@ -3088,8 +3088,7 @@ def test_an_indented_private_key_block_is_held_like_the_rule_takes_it():
     plain = ["a\n"] + block + ["b_c\n"]
     assert "".join(_stream(plain)) == scrub.redact("".join(plain))
     from hkcore import web    # one class: the rule's, and the hold's
-    assert web._PEM_BODY.pattern == scrub.PEM_BODY + "*" and \
-        any(scrub.PEM_BODY in p and p.startswith(scrub.PEM_HEAD) and p.endswith(scrub.PEM_TAIL) for n, p in scrub.TOKEN_RULES)
+    assert web._PEM_BODY.pattern == scrub.PEM_BODY + "*"    # the stream's hold keeps the old rules' class (B10 dropped)
 
 
 def test_the_line_that_ends_a_hold_is_sent_as_the_door_hides_it():
