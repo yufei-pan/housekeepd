@@ -313,17 +313,9 @@ def _check_fix(fix, case, tools, hosts, today, seen="", known=()):
         return None, "fix dropped: %s: unit %s is not a unit name" % (tool.name,
                                                                          _cut(_line(resolved["unit"]), 60, known))
     if tool.name == "unit-restart":
-        unit = _cut(_line(resolved.get("unit", "")), 60, known)
-        if stops_host(resolved.get("unit", "")):
-            return None, "fix dropped: unit-restart %s would stop or isolate %s" % (unit, host)
-        try:
-            listed = site_no_fix(tool, resolved.get("unit", ""))
-        except ValueError as e:    # it may have listed this unit: no restart until it can be read
-            return None, "fix dropped: unit-restart %s: unit-restart/%s %s" % (unit, NO_FIX_FILE,
-                                                                             _cut(_line(e), 160, known))
-        if listed:
-            return None, "fix dropped: unit-restart %s: the site lists it as a unit whose restart is no fix " \
-                         "(unit-restart/%s)" % (unit, NO_FIX_FILE)
+        why = restart_refusal(tool, resolved.get("unit", ""), host)
+        if why:
+            return None, "fix dropped: unit-restart %s %s" % (_cut(_line(resolved.get("unit", "")), 60, known), why)
     if "unit" in resolved and not _unit_seen(resolved["unit"], (case.get("title"), case.get("evidence"), seen)):
         return None, "fix dropped: %s: unit %s is not named in the case or in what the tools returned" % (
             tool.name, _cut(_line(resolved["unit"]), 60, known))
@@ -347,7 +339,10 @@ HOST_STOPPING_UNITS = frozenset((
     "final", "exit", "umount", "sleep", "suspend", "hibernate", "hybrid-sleep", "suspend-then-hibernate",
     "systemd-poweroff", "systemd-reboot", "systemd-halt", "systemd-kexec", "systemd-soft-reboot", "systemd-exit",
     "systemd-suspend", "systemd-hibernate", "systemd-hybrid-sleep", "systemd-suspend-then-hibernate"))
-_UNIT_SUFFIX = re.compile(r"\.(?:service|socket|timer|mount|automount|target|path|slice|scope|swap|device)$", re.I)
+# systemd.unit(5), "Valid unit names": "The unit type suffix must be one of .service, .socket, .device, .mount, .automount,
+# .swap, .target, .path, .timer, .slice, or .scope". `systemctl --type=help` lists the same eleven.
+UNIT_TYPES = ("service", "socket", "device", "mount", "automount", "swap", "target", "path", "timer", "slice", "scope")
+_UNIT_SUFFIX = re.compile(r"\.(?:%s)$" % "|".join(UNIT_TYPES), re.I)
 
 
 def stops_host(unit):
@@ -356,36 +351,77 @@ def stops_host(unit):
 
 
 # The site's units whose restart is no fix (a unit that runs a whole job when started, whose failed mark a restart only
-# trades for a new run): one name a line, `#` comments, in unit-restart's folder, so the site's layer of that tool
-# holds it. The core ships none. Triage drops the model's restart of one; `hk run` and the page still run it.
+# trades for a new run): in unit-restart's folder, so the site's layer of that tool holds the file. Every word on a
+# line that is not a comment names a unit. The core ships none. `hk run` and the page still run a restart on the user's
+# own word; restart_refusal is the one rule for a restart offered, which triage's fix check and Engine._run's door for
+# a card's buttons both ask.
 NO_FIX_FILE = "no-fix.txt"
+LIST_WORDS = "your site's list of units whose restart is no fix (unit-restart/%s)" % NO_FIX_FILE
 
 
-def _service_name(unit):
+def _compared(unit):
     """A unit's name for comparing: lower case, without `.service`, which systemd adds to a name with no suffix."""
     unit = str(unit).strip().lower()
     return unit[:-len(".service")] if unit.endswith(".service") else unit
 
 
+def _not_a_unit(word):
+    """Why `word` in the list can't name a unit, or None when it can: only the characters a unit's name takes
+    (_unit_ok), and a name with a dot ends in a unit type (UNIT_TYPES); a name with no dot is a service."""
+    if not _unit_ok(word):
+        return "a unit name has only letters, digits and @ . _ : - and never starts with a dash"
+    stem, dot, kind = word.lower().rpartition(".")
+    if dot and (not stem or kind not in UNIT_TYPES):
+        return "a name with a dot must end in a systemd unit type: .%s" % " .".join(UNIT_TYPES)
+    return None
+
+
 def site_no_fix(tool, unit):
     """Whether the winning copy of NO_FIX_FILE across `tool`'s layers lists `unit` (any case, `.service` or not). No
-    file lists nothing. One that is there and can't be read, or has a line that is not one unit name, raises ValueError
-    saying so: a list that may name the unit is never read as one that doesn't."""
-    path = overlay_file(tool.layers or (tool.path,), NO_FIX_FILE)
+    file lists nothing. One that is there and can't be read, or has a word that can't name a unit, raises ValueError
+    saying so: a list that may name the unit is never read as one that doesn't. Read as utf-8-sig (an editor's BOM)."""
+    path = overlay_file(tool.layers or (tool.path,), NO_FIX_FILE) if tool is not None else None
     if path is None:
         return False
     try:
-        with open(str(path), encoding="utf-8", errors="replace") as f:
+        with open(str(path), encoding="utf-8-sig", errors="replace") as f:
             text = f.read()
     except OSError as e:
-        raise ValueError("can't be read: %s" % e)
+        raise ValueError("%s can't be read: %s" % (NO_FIX_FILE, _line(e)[:200]))
     names = set()
     for n, line in enumerate(text.splitlines(), 1):
-        name = line.split("#", 1)[0].strip()
-        if name and not _unit_ok(name):
-            raise ValueError("line %d is not one unit name: %s" % (n, name))
-        names.add(_service_name(name))
-    return _service_name(unit) in names - {""}
+        for word in line.split("#", 1)[0].split():
+            why = _not_a_unit(word)
+            if why:
+                raise ValueError("%s line %d: %s is not a unit name (%s)" % (
+                    NO_FIX_FILE, n, re.sub(r"[^A-Za-z0-9@._:\-]", "?", word[:60]), why))
+            names.add(_compared(word))
+    return _compared(unit) in names
+
+
+def restart_refusal(tool, unit, host):
+    """Why a restart of `unit` on `host` is no fix, as words that go after "unit-restart <unit>"; None when it may be
+    offered. `tool` is unit-restart (None when it is not installed: only the host-stopping units are then known). A
+    unit that stops or isolates the host, one on the site's list, and any unit while the site's list can't be read."""
+    if stops_host(unit):
+        return "would stop or isolate %s" % host
+    try:
+        listed = site_no_fix(tool, unit)
+    except ValueError as e:    # it may have listed this unit: no restart until it can be read
+        return "can't be offered while %s" % e
+    return "is on %s" % LIST_WORDS if listed else None
+
+
+def button_note(tool, action, host):
+    """The dim line that takes a card's `unit-restart` button out of a run's text (buttons.ButtonFilter), or None when
+    the button stays: `action` is a blocks.Action, `tool` unit-restart, `host` the host the run read (the button's own
+    host, when it has one, wins). A button with no unit, or one that is no unit name, stays: the tool itself refuses
+    it."""
+    unit = next((v for k, v in action.args.items() if k.strip().lower() == "unit"), None)
+    if unit is None or not _unit_ok(unit):
+        return None
+    why = restart_refusal(tool, unit, action.host or host)
+    return "button dropped: unit-restart %s %s" % (unit.strip(), why) if why else None
 
 
 def _bool(value):

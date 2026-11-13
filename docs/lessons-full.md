@@ -898,17 +898,27 @@ entries go last, in the same commit as the change:
   clauses go back and folds stop losing rules); at the cap, merge only lines whose rules all stay.
 
 ## 2026-11-12 A restart is a fix only for a unit it resets
-- Changed: triage drops a `unit-restart` fix for a unit the site lists in `unit-restart/no-fix.txt` in its tools folder
-  (one unit a line, `.service` may be left off, any case, `#` comments), and the timeline says `fix dropped: unit-restart
-  <unit>: the site lists it as a unit whose restart is no fix (unit-restart/no-fix.txt)`. A list that is there and can't
-  be read, or holds a line that is not one unit name, drops every `unit-restart` fix and says why. The core ships no list.
-  `hk run` and the page still restart a listed unit on the user's word, as they do a host-stopping one.
+- Changed: a `unit-restart` that is no fix is never offered, from any source. The units are those that stop the host and
+  the ones a site names in `unit-restart/no-fix.txt` in its tools folder: every word on a line that is not a comment is a
+  unit (any case, `.service` may be left off, several to a line, a BOM is no part of one), `#` starts a comment. One rule,
+  `triage.restart_refusal`, is asked where the model's fix is checked (`fix dropped: unit-restart <unit> is on your
+  site's list of units whose restart is no fix (unit-restart/no-fix.txt)`) and where a run's text is made
+  (`buttons.ButtonFilter` in `Engine._run`), which takes the card's own `unit-restart` button out and leaves one dim
+  line, `button dropped: unit-restart <unit> <why>`. A word that can't be a unit name (a typo in the type, `.servise`: a
+  name with a dot must end in one of systemd's eleven unit types, systemd.unit(5)) or a file that can't be read turns every
+  restart off and says which word, in the case's drop line and on each card. The core ships no list. `hk run` and the page
+  still restart a listed unit on the user's word, as they do a host-stopping one.
 - Why we had to change: a nightly backup unit failed once and kept its failed mark after the user finished the night by
-  hand. Triage offered `Restart <unit>`, and for that unit a restart starts a whole night's run at once (an array's disks
-  spun up, every backup job, a scrub), not a reset. The core can't know which of a site's units behave so.
-- Original design was wrong because: the fix check treated a restart as a reset for every unit except those that stop
-  the host, a list the core can know. For a unit that is a job a timer starts, a restart starts the job; its cost
-  depends on the site's units, and the site had no way to say so.
-- Lesson: when a fix's harm depends on what it acts on and only the site knows which, the site names them in one small
-  list, read at the one place the fix is checked, through the same overlay as the site's other data files. A list that
-  may name the item and can't be read, or reads wrong, is never read as empty, and the person's own run still works.
+  hand. Its case offered `Restart <unit>`, and for that unit a restart starts a whole night's run at once (an array's
+  disks spun up, every backup job, a scrub), not a reset. The core can't know which of a site's units behave so. The
+  first version checked only the model's fix, and the offer stayed: case 391 was a finding case, which takes its fix
+  from the host card's own button before the model's, so the list was never read for it.
+- Original design was wrong because: it put the rule at one reader of a thing that has several (a case, a finding row, a
+  push, the safe list's offer and its auto-run, the card's detail), and the reader it picked was the one that doesn't
+  decide. It also made the list fail closed on one bad line for every host without saying where an operator would see it,
+  and it read a mistyped type as a name that matches nothing.
+- Lesson: a rule about what may be offered goes where the offers are made (here the run's text, which every reader
+  takes its buttons from), decided from the record there, never at each reader. When only the site knows which items
+  the rule names, it names them in one small list, read through the same overlay as its other data files; every word is
+  an item, a word that can't be one is an error that says so where the operator looks and turns the feature off, and
+  a list that can't be read does the same. The person's own run still works.

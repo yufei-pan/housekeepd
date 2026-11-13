@@ -26,6 +26,7 @@ from hkcore import scrub, sessions, subagents, toolspec
 from hkcore.agent import AgentOff, AgentRunner
 from hkcore.blocks import (LEVEL_ORDER, buttons_for, drop_detail, drop_status_lines, group_face, one_line, parse,
                            verdict_text)
+from hkcore.buttons import ButtonFilter
 from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S,
                           UNREACHABLE, CaseBook, _reason, needs_you)
 from hkcore.config import find_host
@@ -36,6 +37,7 @@ from hkcore.proposals import Proposals
 from hkcore.runner import INCOMPLETE, RunResult, run_tool
 from hkcore.safelist import SafeList
 from hkcore.toolspec import HOSTS_TOOL, INVENTORY_TOOL
+from hkcore.triage import button_note
 
 GREY_WARN_S = 600
 #   ten 60 s runs: nothing stayed grey that long in the measured week, so it never misfired
@@ -595,9 +597,11 @@ class Engine:
         """One run, with an output folder of its own (removed again when it stays empty). Image blocks are
         decoded into that folder on the way through (images.ImageFilter, once per run), and an inventory block's
         rows leave the text ahead of that (inventory.InventoryFilter) for the result's `rows`: `on_output` and the
-        returned output both carry the filtered text, never the base64 or a row. Only a local tool learns the folder. A
-        `run_on = "local"` tool runs here for every host, as that host (HK_HOST); a tool with an `expected` param
-        gets the host's Expected item keys in it. An agent tool that isn't as approved raises LookupError instead."""
+        returned output both carry the filtered text, never the base64 or a row. A `unit-restart` button that is no fix
+        leaves the same way (buttons.ButtonFilter, `_button_note`), so no card, finding, case, push, offer, auto-run or
+        detail view ever has one. Only a local tool learns the folder. A `run_on = "local"` tool runs here for every
+        host, as that host (HK_HOST); a tool with an `expected` param gets the host's Expected item keys in it. An
+        agent tool that isn't as approved raises LookupError instead."""
         self._verify_agent_tool(tool)
         if tool.run_on == "local" and not host.local:    # every run of it, scheduled, manual or triage's
             here = next((h for h in self.hosts if h.local), None)
@@ -610,6 +614,7 @@ class Engine:
         out_dir = Path(self.config.out_dir) / str(run_id)
         started = self.clock()
         images, inv = ImageFilter(out_dir, run_id, self.config.secrets()), InventoryFilter()
+        buttons = ButtonFilter(lambda action: self._button_note(action, host.name))
         fed, passed, lock = [], [], threading.Lock()
         listener, done = [on_output], []
 
@@ -627,7 +632,7 @@ class Engine:
             with lock:
                 if not done:    # a straggling reader thread's piece after the run ended goes nowhere
                     fed.append(text)
-                    pass_on(images.feed(inv.feed(text)))
+                    pass_on(images.feed(buttons.feed(inv.feed(text))))
 
         try:
             r = self.runner(tool, host, args, detail, lib_dirs=self.lib_dirs,
@@ -643,8 +648,8 @@ class Engine:
             # one of r.output and `seen` is a prefix of the other. When r.output is the shorter one (an error
             # result's "", a straggler's piece streamed after the runner joined its output) nothing is missing.
             if r.output.startswith(seen):
-                pass_on(images.feed(inv.feed(r.output[len(seen):])))
-            pass_on(images.feed(inv.end()))
+                pass_on(images.feed(buttons.feed(inv.feed(r.output[len(seen):]))))
+            pass_on(images.feed(buttons.feed(inv.end()) + buttons.end()))
             pass_on(images.end())
             done.append(True)
             output = "".join(passed)
@@ -656,6 +661,12 @@ class Engine:
                                            reason=STOPPED if self.stopping else r.reason,
                                            rows=inv.rows if inv.seen else None, rows_whole=inv.whole,
                                            detail=bool(detail))
+
+    def _button_note(self, action, host_name):
+        """Why a card's button goes (buttons.ButtonFilter's `refuse`), or None: a restart that is no fix
+        (triage.restart_refusal), read at the run, so no later reader asks."""
+        tool = self._tool_named(action.tool)
+        return button_note(tool, action, host_name) if tool is not None and tool.name == "unit-restart" else None
 
     def _tool_named(self, tool_name):
         """The installed tool by name, case-insensitively, or None."""

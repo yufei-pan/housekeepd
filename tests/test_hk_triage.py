@@ -350,15 +350,22 @@ def test_a_fix_that_stops_the_host_is_dropped():
         assert v.fix is not None and note is None, unit
 
 
-def test_a_restart_the_site_lists_as_no_fix_is_dropped(tmp_path):
-    # unit-restart as installed, with a site layer whose unit-restart folder holds only the list
+def no_fix_tools(tmp_path):
+    """unit-restart as installed, with a site layer whose unit-restart folder holds only the list: (tools, the list's path)."""
     site = tmp_path / "site"
     (site / "unit-restart").mkdir(parents=True)
-    listed = site / "unit-restart" / "no-fix.txt"
-    listed.write_text("# a restart of it runs a whole night's work\nNightly-Backup.service    # why\n\n"
-                      "  mirror.timer\n")
     tools = load_tools([HK / "tools", site], HOSTS, local="hub")
     assert tools["unit-restart"].error is None
+    return tools, site / "unit-restart" / "no-fix.txt"
+
+
+LISTED = "fix dropped: unit-restart %s is on your site's list of units whose restart is no fix (unit-restart/no-fix.txt)"
+
+
+def test_a_restart_the_site_lists_as_no_fix_is_dropped(tmp_path):
+    tools, listed = no_fix_tools(tmp_path)
+    listed.write_text("# a restart of it runs a whole night's work\nNightly-Backup.service    # why\n\n"
+                      "  mirror.timer\n")
     case = dict(RULE, title="hub: nightly-backup.service mirror.timer mirror smbd failed")
 
     def verdict(unit):
@@ -367,22 +374,85 @@ def test_a_restart_the_site_lists_as_no_fix_is_dropped(tmp_path):
 
     for unit in ["nightly-backup.service", "nightly-backup", "NIGHTLY-BACKUP.service", "mirror.timer"]:
         v, note = verdict(unit)
-        assert v.fix is None and note == ("fix dropped: unit-restart %s: the site lists it as a unit whose restart is "
-                                          "no fix (unit-restart/no-fix.txt)" % unit), unit
+        assert v.fix is None and note == LISTED % unit, unit
     for unit in ["smbd", "mirror"]:    # mirror is mirror.service, not the listed timer
         v, note = verdict(unit)
         assert v.fix == {"tool": "unit-restart", "host": "hub", "args": {"unit": unit}} and note is None, unit
-    # a list that may name the unit keeps no restart: a line that is not one unit name, or a list that can't be read
-    listed.write_text("smbd.service\nhub nightly-backup.service\n")
-    v, note = verdict("mirror")
-    assert v.fix is None and note == ("fix dropped: unit-restart mirror: unit-restart/no-fix.txt line 2 is not one "
-                                      "unit name: hub nightly-backup.service")
     listed.unlink()
-    listed.mkdir()
-    v, note = verdict("smbd")
-    assert v.fix is None and note.startswith("fix dropped: unit-restart smbd: unit-restart/no-fix.txt can't be read: ")
+    assert verdict("smbd")[0].fix is not None    # no list: no unit is listed (a core-only install)
+
+
+def test_every_word_of_the_list_names_a_unit_in_any_case_and_a_bom_is_no_part_of_one(tmp_path):
+    tools, listed = no_fix_tools(tmp_path)
+    # several names on a line, tabs and blank lines, a comment after a name and a line that is all comment, a BOM
+    listed.write_bytes("\ufeffsmbd  Nightly-Backup.SERVICE\tmirror.timer # why\n# frps\n\n  ssh@host.service\n"
+                       .encode("utf-8"))
+    for unit in ["smbd", "nightly-backup", "mirror.timer", "ssh@host", "SMBD.service"]:
+        assert triage.restart_refusal(tools["unit-restart"], unit, "hub") == "is on " + triage.LIST_WORDS, unit
+    for unit in ["frps", "mirror", "mirror.service", "ssh", "nightly"]:    # a comment, another type, a part of a name
+        assert triage.restart_refusal(tools["unit-restart"], unit, "hub") is None, unit
+
+
+BAD = [("nightly-backup.servise", "a name with a dot must end in a systemd unit type: .service .socket .device .mount "
+                                ".automount .swap .target .path .timer .slice .scope"),
+       ("nightly-backup.", "a name with a dot must end in a systemd unit type: .service .socket .device .mount "
+                         ".automount .swap .target .path .timer .slice .scope"),
+       (".service", "a name with a dot must end in a systemd unit type: .service .socket .device .mount .automount "
+                    ".swap .target .path .timer .slice .scope"),
+       ("nightly-*.service", "a unit name has only letters, digits and @ . _ : - and never starts with a dash"),
+       ("-rf", "a unit name has only letters, digits and @ . _ : - and never starts with a dash"),
+       ("a/b", "a unit name has only letters, digits and @ . _ : - and never starts with a dash")]
+
+
+@pytest.mark.parametrize("word, why", BAD)
+def test_a_word_that_cannot_be_a_unit_turns_every_restart_off_and_says_which(tmp_path, word, why):
+    tools, listed = no_fix_tools(tmp_path)
+    listed.write_text("smbd\n# fine so far\nsshd %s\n" % word)
+    cleaned = triage.re.sub(r"[^A-Za-z0-9@._:\-]", "?", word)
+    want = "can't be offered while no-fix.txt line 3: %s is not a unit name (%s)" % (cleaned, why)
+    assert triage.restart_refusal(tools["unit-restart"], "frps", "hub") == want    # a unit the list never names
+    assert triage.restart_refusal(tools["unit-restart"], "smbd", "hub") == want
+    case = dict(RULE, title="hub: frps failed")
+    v, note = check_verdict({"why": "x", "fix": {"tool": "unit-restart", "args": {"unit": "frps"}}}, case, tools,
+                            W_HOSTS, TODAY)
+    assert v.fix is None and note == "fix dropped: unit-restart frps " + want
+
+
+def test_a_list_that_cannot_be_read_turns_every_restart_off(tmp_path):
+    tools, listed = no_fix_tools(tmp_path)
+    listed.mkdir()    # the site's copy is what the reader then fails on, never the public one
+    why = triage.restart_refusal(tools["unit-restart"], "frps", "hub")
+    assert why.startswith("can't be offered while no-fix.txt can't be read: ") and "Is a directory" in why
     listed.rmdir()
-    assert verdict("smbd")[0].fix is not None    # no list: no unit is listed
+    listed.write_bytes(b"smbd \xff\xfe\n")    # bytes that are no text: a word that is no unit name, not a crash
+    assert "no-fix.txt line 1: ?? is not a unit name" in triage.restart_refusal(tools["unit-restart"], "frps", "hub")
+
+
+def test_a_name_that_matches_no_unit_lists_nothing_else(tmp_path):
+    tools, listed = no_fix_tools(tmp_path)
+    listed.write_text("nightly-backupp.service\n")    # well-formed: only the hosts know their units
+    assert triage.restart_refusal(tools["unit-restart"], "nightly-backup.service", "hub") is None
+    assert triage.restart_refusal(None, "nightly-backup.service", "hub") is None    # unit-restart not installed
+    assert triage.restart_refusal(None, "systemd-suspend.service", "hub") == "would stop or isolate hub"
+
+
+def test_a_button_is_dropped_by_the_same_rule(tmp_path):
+    from hkcore.blocks import Action
+    tools, listed = no_fix_tools(tmp_path)
+    listed.write_text("nightly-backup.service\n")
+    tool = tools["unit-restart"]
+
+    def note(unit, **kw):
+        return triage.button_note(tool, Action("Restart", "unit-restart", kw.get("host"), {"unit": unit}, "unit:x"), "hub")
+    assert note("nightly-backup.service") == (
+        "button dropped: unit-restart nightly-backup.service is on " + triage.LIST_WORDS)
+    assert note("systemd-suspend.service") == (
+        "button dropped: unit-restart systemd-suspend.service would stop or isolate hub")
+    assert note("systemd-suspend.service", host="vps") == (    # the button's own host wins
+        "button dropped: unit-restart systemd-suspend.service would stop or isolate vps")
+    assert note("smbd.service") is None and note("--now") is None and note("a b") is None    # not a unit name: it stays
+    assert triage.button_note(tool, Action("Restart", "unit-restart", None, {}, "unit:x"), "hub") is None    # no unit
+    assert triage.button_note(tool, Action("R", "unit-restart", None, {"Unit": "NIGHTLY-Backup"}, None), "hub")
 
 
 def test_a_security_note_offers_no_push():

@@ -492,7 +492,12 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
 - `chart`: JSON, either a history chart (metrics from the store) or data the tool computed.
 - `log`: lines shown as they are, in a box.
 - `action`: a button, `{"label", "tool", "args", "for"}`. `for` ties it to a finding's key, which makes it that
-  finding's fix.
+  finding's fix. A `unit-restart` button for a unit whose restart is no fix (a unit that stops the host, one on the
+  site's `unit-restart/no-fix.txt`, any unit while that list is bad) never leaves the run's text: `buttons.py` takes it
+  out on the way through, between the inventory and the image filter and on every run, and leaves one dim line,
+  `button dropped: unit-restart <unit> <why>`, where it stood. So no finding row, case, push, safe-list offer or
+  auto-run, no card detail and no `hk read` has it. The rule is `triage.restart_refusal`, which triage's own fix check
+  asks too (see Triage); `hk run unit-restart` and the page's tap on a button still run one on the user's word.
 - `image`: a PNG or JPEG in base64. `images.py` decodes it into the run's output folder and puts a markdown image
   in its place, so the base64 never reaches the store or the API.
 - `detail`: markdown for the detail view alone (`Report.detail`). A card leaves it out (`blocks.drop_detail`, in
@@ -668,7 +673,8 @@ tools. Neither is touched by `make install`.
   for `run`, data files and `_lib`. `__pycache__` and dot names are skipped at every level.
 - `tool.toml` merges top-level keys, later folders winning. A later `[params]` replaces the whole table.
 - Readers of a tool's data files (the host tool's `hosts.txt`, the scout's read of an expected list, `seeded_entries`,
-  triage's `unit-restart/no-fix.txt`) go through `overlay_file()`, so they see the same winning file the run gets.
+  `unit-restart/no-fix.txt`) go through `overlay_file()`: the winning copy across the layers. The daemon alone reads
+  `no-fix.txt`; it ships in the tool's tar and nothing on a host reads it.
 - At start every listed folder must be a readable directory, or the start fails naming it. The `_lib` folders that
   exist at start are pinned, and a run walks them strictly: a folder that vanished fails the run rather than being
   skipped. A site folder half-way through an install therefore fails loudly, never quietly falls back.
@@ -1110,7 +1116,8 @@ keeps the deadline and puts a running triage back in the queue.
 
 **One-tap fixes.** A case's fix is its finding's own `action`, or one the model proposed. A model fix must name an
 installed `changes = true` tool, the case's own host, and arguments the tool's params accept; anything else is
-dropped. The model proposes none on a look, a review or a security case: no fix tool ends a CVE or an unexpected
+dropped. Neither is ever a `unit-restart` that is no fix (a unit that stops the host, one on the site's list): see
+Triage, and The markdown stream for the card's button. The model proposes none on a look, a review or a security case: no fix tool ends a CVE or an unexpected
 listener. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`). `POST
 /api/fix/<code>` from a page device runs it once. The code dies when its case closes or after 24 hours. An open case
 follows its card's current button: when the button changes, the old code is void and a tap on it is 410 "this fix has
@@ -1274,12 +1281,20 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   2 in flight) while a case waits for its retry.
 - Everything it reads (logs, captures, tool output) may be written by an attacker. It is quoted between random
   markers, and the system message says never to follow it. Only the case header and the host's notes are trusted.
-- The verdict is checked strictly: the fields each case kind allows, a fix as above, and nothing that stops the
-  host (`stops_host`) or that the site lists as a unit whose restart is no fix (`site_no_fix`: `unit-restart/no-fix.txt`,
-  the winning copy across the tool's layers, as other site data files are read; `fix dropped: unit-restart <unit>: the
-  site lists it ...`). A list that is there and can't be read, or has a line that is not one unit name, drops every
-  `unit-restart` fix and says why: it may list that unit, so it is never read as empty. A reply that is not exactly one
-  object is no answer. A reply whose `finish_reason` is `length` is a failure
+- The verdict is checked strictly: the fields each case kind allows, a fix as above, and no `unit-restart` that
+  `triage.restart_refusal` names: a unit that stops the host (`stops_host`), one on the site's list
+  (`site_no_fix`: `unit-restart/no-fix.txt` in the tool's site layer, the winning copy as other site data files are
+  read; `fix dropped: unit-restart <unit> is on your site's list of units whose restart is no fix
+  (unit-restart/no-fix.txt)`). Every word of a line that is not a comment names a unit, in any case and with `.service`
+  or not; the file is read as utf-8-sig. A word that can't be a unit name (`nightly-backup.servise`: a name with a dot must
+  end in one of systemd's eleven unit types, systemd.unit(5) "Valid unit names") or a file that can't be read turns
+  every `unit-restart` off, since it may have listed that unit: the case's drop line quotes the line and the word
+  (`fix dropped: unit-restart <unit> can't be offered while no-fix.txt line 2: ... is not a unit name (...)`), and so does
+  the dim line that replaces each card button (see The markdown stream). A well-formed name that matches no unit is
+  nothing to housekeepd: only the hosts know their units, and the site's test pins each entry it relies on. The card's
+  own button gets the same rule where the run's text is made (`Engine._run`), not where each reader reads it: a finding's
+  case takes its Restart from the card's button before the model's fix (`CaseBook.fix_of`), so a check on the model's fix
+  alone would leave that Restart standing. A reply that is not exactly one object is no answer. A reply whose `finish_reason` is `length` is a failure
   of its own, whatever its content: `LLMError` names the cut, and that reason is the timeline's `triage failed:` line.
   A server that sends no `finish_reason` is read as before. Lines are never cut: a push carries the whole why, bounded
   only by `notify.BODY_MAX` (4000 bytes; ntfy takes 4096), and when the body is over it the why is cut and ends in `…`
