@@ -1977,11 +1977,12 @@ function caseEls(c, now, message, view) {
   view.verbs = taps.map((b) => verbOf.get(b));
   // Resolve (a case's main action; a suggestion's Accept stays with its taps under its body) is in a bar of its own
   // after the other taps, with the line the taps' words go to (a reply's go under its own box): on a phone the bar
-  // sticks to the panel's bottom edge,
-  // so Resolve and what a tap said are on screen at every scroll position (style.css). A tap that closes the case
-  // (Resolve does) draws it again with no Resolve, and its answer must not drop to the case's end, out of view: while
-  // the draw carries a message the bar stays, with just the words.
-  const bar = !idea && (main.length || message)
+  // sticks to the panel's bottom edge, so Resolve and what a tap said are on screen at every scroll position
+  // (style.css). A tap that closes the case (Resolve does) draws it again with no Resolve, and its answer must not
+  // drop to the case's end, out of view: while a closed case's draw carries a message the bar stays, with just the
+  // words. The words of a tap on an open case (Look into it, Stop, a fix's Started) stay where they were, under
+  // their buttons, and a case with no Resolve has no bar.
+  const bar = !idea && (main.length || (closed && message))
     ? el("div", { class: "taps-bar" }, say, main.length ? el("div", { class: "actions" }, main) : null) : null;
   const row = bar ? [] : main;
   const tapRow = !feedback.length && !closing.length && !row.length ? null : el("div", { class: "actions taps" },

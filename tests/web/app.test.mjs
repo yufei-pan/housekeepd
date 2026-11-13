@@ -3570,6 +3570,7 @@ test("a Resolve that closes the case keeps its answer in a bar of words, which t
   const bar = panelBody().children.at(-1);
   assert.equal(bar.className, "taps-bar");    // the answer is where a phone's bar sticks, not at the case's end
   assert.deepEqual(bar.children.map((e) => [e.className, e.textContent]), [["tap-say", "Resolved."]]);
+  document.visibilityState = "visible";
   listeners.visibilitychange();    // coming back to the page draws it with no message
   await settle();
   assert.equal(byClass(panelBody(), "taps-bar").length, 0);
@@ -3586,6 +3587,50 @@ test("a Resolve that closes the case keeps its answer in a bar of words, which t
   const checked = panelBody().children.at(-1);
   assert.equal(checked.className, "taps-bar");
   assert.equal(byClass(checked, "tap-say")[0].textContent, "app-check on hub no longer shows it. Closed: fixed.");
+});
+
+test("the tap words of an open case stay where they were: only a closing tap's answer is given the bar", async () => {
+  // Look into it, on a case with no Resolve (an ask case has none): its words sit under the taps, with no bar
+  const c = talk(430, {}, { kind: "rule", source: "finding" });
+  await showCase(c);
+  calm();
+  gets["/api/cases/430"] = answer(c, { state: "running", session: SID, resume_cmd: RESUME });
+  named(panelBody(), "Look into it").click();
+  await settle();
+  await settle();
+  assert.equal(byClass(panelBody(), "taps-bar").length, 0);
+  assert.equal(panelBody().children.at(-1).className, "tap-say");    // as at the case's end before the bar existed
+  assert.equal(panelBody().children.at(-1).textContent, "Claude is looking into it.");
+  // Stop, the same
+  calm();
+  answers.push({ status: 200, body: { ok: true } });
+  named(panelBody(), "Stop").click();
+  await settle();
+  await settle();
+  assert.equal(byClass(panelBody(), "taps-bar").length, 0);
+  assert.equal(panelBody().children.at(-1).textContent, "Stopping.");
+  // a security case's Expected (no Resolve) leaves the case open: "Done." is not a closing answer either
+  const sec = { ...CASE, id: 431, kind: "security", fix: null, taps: ["expected"], resolve_why: "it closes when the finding clears" };
+  await showCase(sec);
+  calm();
+  answers.push({ status: 200, body: { ok: true } });
+  named(panelBody(), "Expected").click();
+  await settle();
+  await settle();
+  assert.equal(byClass(panelBody(), "taps-bar").length, 0);
+  assert.equal(panelBody().children.at(-1).textContent, "Done.");
+  // an open case with Resolve keeps the bar for the words of another tap, as it always had (Resolve is in it)
+  const open = { ...CASE, id: 432, fix: null, taps: ["noise", "resolve"], resolve_check: null };
+  await showCase(open);
+  calm();
+  answers.push({ status: 200, body: { ok: true } });
+  named(panelBody(), "Noise").click();
+  await settle();
+  await settle();
+  const bar = byClass(panelBody(), "taps-bar")[0];
+  assert.deepEqual(bar.children.map((e) => e.className), ["tap-say", "actions"]);
+  assert.equal(byClass(bar, "tap-say")[0].textContent, "Done.");
+  closePage();
 });
 
 test("on a phone the Resolve bar sticks to the panel's bottom edge, and on a desktop it stays at the case's end", () => {
