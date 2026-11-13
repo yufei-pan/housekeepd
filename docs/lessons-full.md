@@ -923,20 +923,26 @@ entries go last, in the same commit as the change:
   an item, a word that can't be one is an error that says so where the operator looks and turns the feature off, and
   a list that can't be read does the same. The person's own run still works.
 
-## 2026-11-12 A phone's keyboard shrinks the visual viewport; the layout viewport and `dvh` stay
-- Changed: the case panel (a modal `<dialog>`, `position: fixed`, full screen on a phone) is sized and placed from
-  `window.visualViewport` (`height` and `offsetTop`) while it is open, updated on its `resize` and `scroll` and released
-  when the panel closes. The sticky Resolve bar is hidden by CSS (`:has(textarea:focus, ...)`) while a text field in the
-  panel has focus. The script that scrolled a focused field above the bar is gone.
-- Why we had to change: on a real iPhone (iOS Safari, 2026-11-12) with the keyboard open, a panel of `100dvh` stopped
-  about 93 px above the keyboard and the page under it showed through, and the focused reply box sat under the bar. The
-  first round was measured in a desktop WebKit and Chromium, which have no keyboard: both said the box was clear.
-- Original design was wrong because: it took `dvh` for "what the user can see" (it follows a browser's toolbars, not the
-  keyboard), and it cleared a covered field with a script that ran at the focus event, which comes before the keyboard
-  opens; Safari scrolled again afterwards. A fix by script races the browser's own scrolling; a rule on the state it
-  would have read (`:focus`) cannot.
-- Lesson: on a phone the visible area is `visualViewport`, not `100dvh` or the layout viewport: the keyboard shrinks it
-  and the browser moves it inside the layout viewport. Size and place a full-screen overlay from it, on its `resize` and
-  `scroll`, and stop when the overlay closes. Don't fix a covered field with a script that scrolls at the focus event;
-  have what covers it stand aside by CSS while the field has focus. A desktop browser can't show the keyboard: stand in
-  a visual viewport there, and leave the rest to a check on the device.
+## 2026-11-12 The band under iOS's glass shows the document, not fixed boxes
+- Changed: on a phone nothing is drawn behind an open case panel (the page's own content is `visibility: hidden`, the body
+  and the dialog's backdrop take the panel's colour), and Send stands on its box's row (the case's reply box and the home
+  page's ask box, which are one `.words` box). The code that sized the panel from `window.visualViewport` is gone, and with
+  it the page-guard test's allowance for a script to set custom properties. The sticky Resolve bar is hidden by CSS
+  (`:has(textarea:focus, ...)`) while a text field in the panel has focus; the script that scrolled a focused field above it
+  is gone.
+- Why we had to change: a real iPhone (iOS 26 Safari, 2026-11-12; the exact version wasn't recorded) showed, in two
+  rounds, a band between the panel and the keyboard that held the home page, with its own Allow, Deny and reason fields.
+  Round 1 sized the panel by `100dvh`, round 2 from the visual viewport, and the panel's bottom edge was at the same place
+  both times: `100dvh` already equalled the visible height. A design check of the screenshots found the band is the
+  document, which iOS 26 draws below the visible area under its translucent keyboard controls and address pill (and
+  behind the clock), where a fixed box, which a modal dialog and its backdrop are, does not reach.
+- Original design was wrong because: it took the band for a panel that was too short, so it fixed the panel's size, twice,
+  and checked in a desktop WebKit and Chromium, which have no iOS glass and no keyboard and passed both times. The panel
+  was never what was drawn there; the second page, the home page, was, behind a panel that covers the whole screen on a
+  phone, where nothing of it is wanted. The fix removed that state (nothing drawn behind) instead of guarding it.
+- Lesson: the band under iOS's glass shows the document, not fixed boxes: a fixed box stops at the visible edge, so no size
+  or place given to a full-screen overlay covers it. Draw nothing behind the overlay on a phone and give what is behind it
+  the overlay's colour. Put a button on its field's row, so the browser's scroll to the focused field takes it along, and
+  let a bar that covers a field stand aside by CSS (`:has(:focus)`), never by a script at the focus event (that runs before
+  the keyboard opens and loses to the browser's later scroll). A desktop browser can't show the glass or the keyboard: when
+  a phone shows a fault a desktop check passed, find the cause on the device's screenshots before sizing anything.

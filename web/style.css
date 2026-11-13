@@ -686,7 +686,14 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
   /* The taps on a phone: each group fills the width; the closing taps share a row. A suggestion's Accept is alone below
      them, full width (Resolve is in the bar below). */
   .actions.taps, .tap-group { width: 100%; }
-  .words .actions button, .agent-taps button { flex: 1 1 100%; }    /* Send fills the width right under its box, and Look into it too */
+  .agent-taps button { flex: 1 1 100%; }    /* Look into it fills the width */
+  /* Send stands on its box's row, at the box's foot (as a reason's send button does): a browser scrolls the focused
+     box into view above the keyboard, and what is on the box's row comes with it. Under the box, Send was cut at the
+     panel's edge on an iPhone (2026-11-12). `.words` is the case's reply box and the home page's ask box alike: both. */
+  .words { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+  .words textarea.words-text { flex: 1 1 0; width: auto; min-width: 0; }
+  .words .actions { margin-top: 0; }
+  .words .tap-say { flex-basis: 100%; margin-top: 0; }
   .tap-close-group { margin-left: 0; }
   .tap-close-group > button { flex: 1 1 0; }
   .tap-close-group > button.tap-main { flex: 1 0 100%; }
@@ -711,17 +718,21 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
   details.tool > summary, .tasks > summary { min-height: 44px; }
   button.kept-run { min-height: 44px; }
   .tasks > summary { padding: 12px 0; }
-  /* The panel covers what the user can see: app.js sets --vv-top and --vv-height from the visual viewport while it is
-     open, because 100dvh does not follow an iPhone's keyboard (the panel stopped above it and the page showed through).
-     Without them (no visualViewport) it is 100dvh from the top. */
+  /* The panel fills the screen (100dvh: on an iPhone it ended at the same place as the visual viewport does, with the
+     keyboard up too, 2026-11-12). While it is open nothing is drawn behind it and all that is behind has its colour:
+     iOS 26 Safari shows the document, not the dialog or its backdrop, through its glass (the status bar, the toolbar,
+     the band of controls above the keyboard, the keyboard), and the home page's cards and fields showed there. The
+     page keeps its layout, so it is where it was when the panel closes. */
   dialog.panel {
     width: 100vw;
     max-width: 100vw;
-    height: var(--vv-height, 100dvh);
-    max-height: var(--vv-height, 100dvh);
-    top: var(--vv-top, 0);
+    height: 100dvh;
+    max-height: 100dvh;
     border-radius: 0;
     border: 0;
     margin: 0;
   }
+  dialog.panel::backdrop { background: var(--surface); }
+  html:has(dialog.panel[open]) body { background: var(--surface); }
+  html:has(dialog.panel[open]) body > :not(dialog) { visibility: hidden; }
 }

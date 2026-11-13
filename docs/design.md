@@ -2069,28 +2069,40 @@ again. So, the user's pick ("Hide Resolve while typing"), the bar is hidden whil
 (`:has()` is iOS 15.4+). The field and its Send get the bar's room, and it comes back when the field loses focus. No script
 runs, so there is no race with the keyboard; a checkbox or a button taking focus is no keyboard and keeps the bar. A
 desktop's bar is in the flow and stays.
-**The panel covers what the user can see.** At `max-width: 600px` `dialog.panel` is `height: var(--vv-height, 100dvh)`
-with `top: var(--vv-top, 0)`. While a panel is open `fitPanel` (app.js) sets the two variables on the dialog from
-`window.visualViewport` (its `height` and `offsetTop`), at once and on the visual viewport's `resize` and `scroll`; the
-dialog's `close` event (Close, the backdrop, Back, Esc) removes the variables and the listeners. Why: on an iPhone the
-keyboard shrinks the visual viewport and Safari moves it, while the dialog is `position: fixed` against the layout
-viewport, which stays as it was, and `dvh` does not follow the keyboard either; a panel of `100dvh` stopped about 93 px
-above the keyboard and the home page, with its own Allow, Deny and reason fields, showed through below it (a real iPhone,
-2026-11-12). A browser without `visualViewport` keeps the CSS's `100dvh`; a desktop ignores the variables. On a desktop
-the bar is in the flow: Resolve on its own row at the right, under the other taps, the words above it. A suggestion's
-Accept stays with its taps under its body. The bar is part of the draw like the rest: a redraw builds it again, its
-Resolve is inert when new to a draw and drawn at work while `view.checking` is set, as before. The page doesn't ask to
-draw under a phone's home indicator (no `viewport-fit=cover`), so the safe-area insets are 0 and the bar has no
-safe-area padding. **Not yet checked on a phone:** the two changes above were measured in Playwright's Chromium and WebKit
-on Linux, which is not Safari and has no keyboard: the check shrinks and moves a stand-in visual viewport. Unverified: what
-iOS Safari reports in `visualViewport` with its keyboard up and while it scrolls to a field, that the panel then ends at
-the keyboard's top edge, and that Safari's collapsed or floating toolbar does not overlay the bar's bottom edge. Taps stay
-20 px apart, and so do the groups.
+**Nothing is drawn behind the panel on a phone.** At `max-width: 600px` `dialog.panel` is the screen (`width: 100vw`,
+`height: 100dvh`, no radius or border). While it is open `html:has(dialog.panel[open]) body > :not(dialog)` is
+`visibility: hidden` (the home page keeps its layout, so it is where it was when the panel closes, with no script), and
+`body` and `dialog.panel::backdrop` take the panel's colour (`var(--surface)`). Why, from a real iPhone (iOS 26, checked
+2026-11-12; the exact version wasn't recorded): with the keyboard open the panel ended at the same place whether it was
+`100dvh` or sized from `visualViewport` (both were tried), and below it, in the band that holds iOS's floating field
+arrows, the check mark and the address pill, the home page showed, with its own Allow, Deny and reason fields; its lines
+also showed behind the clock above the panel, with no keyboard. iOS 26 Safari draws the document below the visible area,
+under its translucent controls (what the screenshots show, and web reports of iOS 26 say the same; none from WebKit covers
+the keyboard's band); a `position: fixed` box, which
+a modal dialog and its backdrop are, stops at the visible edge, so no size or place given to the panel reaches that band.
+What can be changed is what the document draws there: on a phone nothing of the page is wanted behind a full-screen
+panel, so nothing is drawn and the band is the panel's colour. `100dvh` equalled the visible height on that phone (the
+panel's edge was the same with the keyboard up as in round 1), so the panel needs no sizing from the visual viewport and the
+page has none: a panel taller than the visible part (an older iOS) is harmless once nothing else shows, and the browser
+scrolls a focused field inside the panel's own scroll box. A desktop is unchanged: the page stays, dimmed, around the
+panel. On a desktop the bar is in the flow: Resolve on its own row at the right, under the other taps, the words above it.
+A suggestion's Accept stays with its taps under its body. The bar is part of the draw like the rest: a redraw builds it
+again, its Resolve is inert when new to a draw and drawn at work while `view.checking` is set, as before. The page doesn't
+ask to draw under a phone's home indicator (no `viewport-fit=cover`), so the safe-area insets are 0 and the bar has no
+safe-area padding. **What was checked where:** the home page's absence, the box and Send on one row with the keyboard up, and
+the hidden bar were seen on a real iPhone on 2026-11-12 (a fixture page with made-up cases; the user's screenshots). Not
+recorded there: the bar's return when the keyboard closes, a tap on Send with the keyboard up, and Safari's collapsed or
+floating toolbar over the bar's bottom edge. The rest was measured in Playwright's Chromium and WebKit on Linux, which is
+not Safari and has no keyboard or glass: a shorter window stands in for the keyboard. Taps stay 20 px apart, and so do the
+groups.
 Look into it and Send start Claude's work, so they wear a blue outline (`tap-go`) and the case keeps one filled main
-action; Send sits at the right edge of its box on a desktop and fills the
-width right under it on a phone. A case's taps are inert for 600 ms when new to a draw (not only a suggestion's: Dismiss
+action; Send sits under its box at the right edge on a desktop, and on a phone it stands on the box's row, 64 px
+wide at the right of the box: a browser scrolls the focused box above the keyboard and takes what is on its row along,
+and under the box Send was cut at the panel's edge (a real iPhone, 2026-11-12). The case's reply box and the home page's
+ask box are the one `.words` box, so both do it (`.words` in the phone block of style.css; a reason's send button was
+already on its field's row). A case's taps are inert for 600 ms when new to a draw (not only a suggestion's: Dismiss
 and Resolve can sit mid-screen under the second half of the double tap that opened the panel), and so are Send and Look
-into it or Stop (`agentEls`: full width on a phone). `inert` leaves a button that is disabled alone: a Resolve check
+into it or Stop (`agentEls`; Look into it and Stop are full width on a phone). `inert` leaves a button that is disabled alone: a Resolve check
 at work stays disabled when the case is opened again. A case with no Resolve
 says why in a dim line where it would be (`resolve_why`: a login case; it names Expected only when the case has
 that tap, `expectable_items`). Resolve reads `Resolve: check now` when `resolve_check` names a check, says `Checking…` and `Running

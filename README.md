@@ -337,15 +337,20 @@ edge, full width, on screen wherever you have scrolled to, with the line where t
 at the end of the case. The bar is 69 px high with no words and grows with them, up to 4 lines of words (147 px): a longer
 answer scrolls inside the bar, and a check's whole answer is also in the case's timeline. A tap that closes the case
 (Resolve does) leaves the bar with just its answer, in view. While a text field in the case has focus (the reply box, a
-reason), the bar is hidden, so the box and its Send get its room; it comes back when the field loses focus. While the
-panel is open it is sized and placed from the browser's visual viewport, so on a phone it covers what you can see, with
-the keyboard up too (`100dvh` does not follow an iPhone's keyboard). Checked on a real iPhone on 2026-11-12, before this
-fix: with the keyboard open the panel stopped about 93 px above it, the page showed through below, and the bar covered the
-box you were typing in. The fix is measured in Chromium and WebKit (Playwright, 390 and 430 px wide, with and without
-Safari's toolbars' height, the keyboard stood in for by a visual viewport the test shrinks and moves: a desktop browser has
-no keyboard), and is not yet checked on a phone, nor is Safari's floating toolbar over the bar's bottom edge. On a desktop
-Resolve is on its own row at the right, under the other taps. A case whose Claude turn is going or waits on you opens scrolled to its end,
-the prompt and the reply box in view.
+reason), the bar is hidden, so the box and its Send get its room; it comes back when the field loses focus. On a phone Send
+stands at the right of its box, on the box's row (the case's reply box and the home page's ask box alike), because the
+browser scrolls the focused box into view above the keyboard and takes what is on its row along; under the box it was cut off
+at the panel's edge. Nothing of the home page is drawn behind an open case on a phone, and what is behind it has the panel's colour: iOS 26
+Safari draws the document below the visible area, under its translucent keyboard controls, address pill and status bar,
+while a fixed box (the panel, its backdrop) stops at the visible edge, so no size given to the panel covers that band, and
+a page drawn behind it showed there, with its own buttons and fields. `100dvh` equalled the visible height on the phone, so
+the panel needs nothing more. Checked on a real iPhone on 2026-11-12 (iOS 26; the exact version wasn't recorded), with the
+keyboard up: the band under the panel was plain, and the box and Send were in view on one row, the bar hidden. Not
+recorded on the phone: the bar's return when the keyboard closes, and a tap on Send with the keyboard up. The rest is
+measured in Chromium and WebKit (Playwright, 390 and 420 px wide; a desktop browser has no keyboard and no iOS glass, so a
+shorter window stands in for the keyboard). On a desktop Resolve is on its own row at the right, under the other taps, and
+the page stays, dimmed, around the panel. A case whose Claude
+turn is going or waits on you opens scrolled to its end, the prompt and the reply box in view.
 
 ## Triage
 

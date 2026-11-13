@@ -20,11 +20,6 @@ class FakeEl extends FakeNode {
     this.text = "";
     this.value = "";
     this.root = false;
-    this.style = {    // custom properties only: what the page sets on the panel
-      vars: {},
-      setProperty(k, v) { this.vars[k] = String(v); },
-      removeProperty(k) { delete this.vars[k]; },
-    };
   }
 
   setAttribute(k, v) {
@@ -3803,7 +3798,33 @@ test("Look into it and Send start work (blue outline); the taps and their groups
   assert.match(CSS, /\.tap-group \{ display: flex; flex-wrap: wrap; align-items: center; gap: 20px;/);
   assert.match(CSS, /\.words \.actions \{ margin-top: 6px; justify-content: flex-end; \}/);    // Send at the box's right edge
   const phone = CSS.slice(CSS.indexOf("@media (max-width: 600px)"));
-  assert.match(phone, /\.words \.actions button, \.agent-taps button \{ flex: 1 1 100%; \}/);
+  assert.match(phone, /\.agent-taps button \{ flex: 1 1 100%; \}/);    // Look into it fills the width; Send does not (next test)
+  assert.doesNotMatch(phone, /\.words \.actions button/);
+});
+
+// A phone's keyboard covers the foot of the screen, and the browser scrolls the focused box into view: what stands on
+// the box's own row comes with it, what is under it is cut at the panel's edge (a real iPhone, 2026-11-12). So Send
+// stands at the right of its box, 64 px wide. Both reply boxes are this one `.words` box: the case's and the home
+// page's ask box, so the rule is for `.words`, not for the panel's.
+test("on a phone Send stands on its box's row, in the case's reply box and in the home page's ask box", async () => {
+  const at = CSS.indexOf("@media (max-width: 600px)");
+  const phone = CSS.slice(at, CSS.indexOf("\n}\n", at) + 2);
+  assert.match(phone, /\n  \.words \{ display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; \}/);    // not `.panel-body .words`
+  assert.match(phone, /\n  \.words textarea\.words-text \{ flex: 1 1 0; width: auto; min-width: 0; \}/);
+  assert.match(phone, /\n  \.words \.actions \{ margin-top: 0; \}/);    // the desktop's 6 px under the box is gone
+  assert.match(phone, /\n  \.words \.tap-say \{ flex-basis: 100%; margin-top: 0; \}/);    // the line a Send answers with is its own row
+  assert.doesNotMatch(phone, /\.words[^{]*button[^{]*\{[^}]*flex: 1 1 100%/);    // Send is not full width under the box
+  assert.doesNotMatch(CSS.slice(0, at), /\n\.words \{[^}]*display: flex/);    // a desktop keeps Send under the box's right edge
+  await pollWith({});
+  const shape = (box) => box.children.map((e) => e.className.split(" ")[0]);    // the line may carry `bad` or `warn`
+  const ask = document.getElementById("ask").children[0];
+  await showCase(talk(428, {}, {}));
+  const reply = byClass(panelBody(), "words")[0];
+  for (const box of [ask, reply]) {
+    assert.equal(box.className, "words");
+    assert.deepEqual(shape(box), ["words-text", "actions", "tap-say"]);    // the field, Send's row, the line
+    assert.deepEqual(buttons(box.children[1]).map((b) => b.textContent), ["Send"]);
+  }
 });
 
 test("Look into it and Send wear the starts-work look", async () => {
@@ -4143,66 +4164,62 @@ test("the panel's body is its scroll box, and the page under an open panel is lo
   assert.match(CSS, /html \{ scrollbar-gutter: stable; \}/);    // a desktop page doesn't shift as its scrollbar hides
   assert.match(CSS, /dialog\.panel\[open\] \{ display: flex; flex-direction: column; \}/);
   const phone = CSS.slice(CSS.indexOf("@media (max-width"));
-  assert.match(phone, /dialog\.panel \{[^}]*height: var\(--vv-height, 100dvh\);[^}]*max-height: var\(--vv-height, 100dvh\);/);
-  assert.match(phone, /dialog\.panel \{[^}]*top: var\(--vv-top, 0\);/);    // the page sets both while the panel is open
-  assert.doesNotMatch(CSS.slice(0, CSS.indexOf("@media (max-width")), /--vv-/);    // a desktop's panel is its own size
+  assert.match(phone, /dialog\.panel \{[^}]*height: 100dvh;[^}]*max-height: 100dvh;/);    // the screen: 100dvh ended at the visible edge on an iPhone
+  assert.doesNotMatch(CSS, /--vv-/);    // nothing sizes it from the visual viewport
+  assert.doesNotMatch(phone, /dialog\.panel \{[^}]*\btop:/);
   assert.match(phone, /button\.kept-run \{ min-height: 44px; \}/);
 });
 
-// What an iPhone's keyboard does: the layout viewport (and 100dvh) stays as it was, the visual viewport shrinks and Safari
-// moves it to bring the focused field into view. The panel is sized and placed from the visual viewport, so it covers
-// what the user can see and the page under it never shows. A real one can't be driven here (desktop WebKit has no
-// keyboard); the stand-in follows the spec's events: it fires `resize` and `scroll` on its own listeners, and adding
-// one function twice is one listener, as in a browser.
-test("the panel follows the visual viewport while it is open, and stops listening when it closes", async () => {
-  const listening = { resize: new Set(), scroll: new Set() };
-  const vv = { height: 844, offsetTop: 0,
-    addEventListener(t, fn) { listening[t].add(fn); },
-    removeEventListener(t, fn) { listening[t].delete(fn); } };
-  const fire = (t) => { for (const fn of [...listening[t]]) fn({}); };
+// iOS 26 Safari draws the document below the visible area under its glass (the status bar, the toolbar, the band of
+// controls above the keyboard): a fixed box, which a modal dialog and its backdrop are, stops at the visible edge, so
+// the home page showed there, with its own Allow, Deny and reason fields (a real iPhone, 2026-11-12). On a phone the
+// panel is the whole screen and nothing of the page is wanted behind it: it is not drawn, and what is behind has the
+// panel's colour. A desktop's page stays, dimmed, around the panel.
+test("on a phone nothing is drawn behind an open panel, and what is behind has the panel's colour", () => {
+  const at = CSS.indexOf("@media (max-width: 600px)");
+  const phone = CSS.slice(at, CSS.indexOf("\n}\n", at) + 2);
+  const rest = CSS.slice(0, at) + CSS.slice(at + phone.length);
+  assert.match(CSS, /\ndialog\.panel \{[^}]*background: var\(--surface\);/);    // the panel's colour
+  assert.match(phone, /dialog\.panel::backdrop \{ background: var\(--surface\); \}/);
+  assert.match(phone, /html:has\(dialog\.panel\[open\]\) body \{ background: var\(--surface\); \}/);
+  assert.match(phone, /html:has\(dialog\.panel\[open\]\) body > :not\(dialog\) \{ visibility: hidden; \}/);    // visibility keeps the layout: the page is where it was on close
+  assert.doesNotMatch(phone, /body > :not\(dialog\) \{[^}]*display: none/);
+  assert.match(rest, /dialog\.panel::backdrop \{ background: rgba\(0, 0, 0, 0\.45\); \}/);    // a desktop's dimmed page is as it was
+  assert.doesNotMatch(rest, /visibility: hidden/);
+  assert.doesNotMatch(rest, /:not\(dialog\)/);
+});
+
+// The case panel does not follow the visual viewport. On the iPhone it checked, `100dvh` already ended where the visible
+// area ends, with the keyboard up too, and what showed below was the document under Safari's glass, which no size given to
+// the panel changes (2026-11-12). A stand-in visual viewport that notes every use: the page opens a case, opens another
+// in the open panel and closes it, and touches the stand-in not once.
+test("the case panel never reads or listens to the visual viewport", async () => {
+  const used = [];
+  const vv = {
+    addEventListener(t) { used.push(`listen ${t}`); },
+    removeEventListener(t) { used.push(`unlisten ${t}`); },
+    get height() { used.push("height"); return 351; },
+    get offsetTop() { used.push("offsetTop"); return 62; },
+    get width() { used.push("width"); return 390; },
+    get offsetLeft() { used.push("offsetLeft"); return 0; },
+    get scale() { used.push("scale"); return 1; },
+  };
   const panel = document.getElementById("panel");
   const closeIt = () => { panel.close(); panel.on.close(); };    // the browser fires `close` after close()
-  const sizes = () => [listening.resize.size, listening.scroll.size];
   closeIt();
   window.visualViewport = vv;
-  window.innerHeight = 844;    // the layout viewport (and 100dvh) stays this while the keyboard takes the visual one's
   try {
-    assert.deepEqual(panel.style.vars, {});
     await showCase({ ...CASE, id: 470 });
     assert.equal(panel.open, true);
-    assert.deepEqual(panel.style.vars, { "--vv-top": "0px", "--vv-height": "844px" });    // at once, before any event
-    assert.deepEqual(sizes(), [1, 1]);
-    vv.height = 351;    // the keyboard opens
-    fire("resize");
-    assert.deepEqual(panel.style.vars, { "--vv-top": "0px", "--vv-height": "351px" });
-    vv.offsetTop = 62;    // and Safari scrolls the visual viewport down to the field
-    fire("scroll");
-    assert.deepEqual(panel.style.vars, { "--vv-top": "62px", "--vv-height": "351px" });
-    vv.height = 500.5;
-    vv.offsetTop = 0;
-    fire("resize");
-    fire("scroll");
-    assert.deepEqual(panel.style.vars, { "--vv-top": "0px", "--vv-height": "500.5px" });    // as the browser gives them
-    await showCase({ ...CASE, id: 471 });    // another case in the open panel: still one listener of each
-    assert.deepEqual(sizes(), [1, 1]);
+    await showCase({ ...CASE, id: 471 });    // another case in the open panel
     closeIt();
-    assert.deepEqual(sizes(), [0, 0]);
-    assert.deepEqual(panel.style.vars, {});    // a closed panel keeps no size of its own
-    vv.height = 300;
-    fire("resize");
-    fire("scroll");
-    assert.deepEqual(panel.style.vars, {});    // nothing listens any more
-    await showCase({ ...CASE, id: 472 });    // opened again: sized to the viewport as it is now
-    assert.deepEqual(panel.style.vars, { "--vv-top": "0px", "--vv-height": "300px" });
-    assert.deepEqual(sizes(), [1, 1]);
+    await showCase({ ...CASE, id: 472 });    // and opened again
     closeIt();
-    delete window.visualViewport;    // a browser without one: the panel opens, and CSS keeps its 100dvh
-    await showCase({ ...CASE, id: 473 });
-    assert.equal(panel.open, true);
-    assert.deepEqual(panel.style.vars, {});
-    closeIt();
+    assert.deepEqual(used, []);
   } finally {
     delete window.visualViewport;
-    delete window.innerHeight;
   }
+  const code = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+  assert.doesNotMatch(code, /visualViewport|fitPanel|followViewport|releaseViewport|--vv-/);
+  assert.deepEqual(code.match(/\.style\.\w+/g), [".style.gridRowEnd"]);    // the card packing's: no script sizes the panel
 });
