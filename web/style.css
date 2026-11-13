@@ -469,9 +469,9 @@ button.tap.small { min-height: 30px; padding: 2px 10px; }
   overflow-wrap: anywhere; }
 .tap-say { font-size: 13px; color: var(--muted); margin: 8px 0 0; overflow-wrap: anywhere; }
 .tap-say:empty { display: none; }
-.taps-bar .actions { justify-content: flex-end; margin-top: 16px; }    /* a desktop's Resolve: own row, at the right */
 .tap-say.bad { color: var(--red); }
 .tap-say.warn { color: var(--amber); font-weight: 500; }    /* a Resolve check that found it still there, or could not tell */
+.taps-bar .actions { justify-content: flex-end; margin-top: 16px; }    /* a desktop's Resolve: own row, at the right */
 ul.suggestions, ul.items { list-style: none; padding: 0; margin: 4px 0; display: grid; gap: 6px; }
 /* One row grid for every item with a tap (review suggestions, a host's known and expected items): the text, then
    its button at the right, top-aligned. */
@@ -683,8 +683,8 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
   .timeline > li > details.tl-call > summary, .timeline > li > details.tl-run > summary { display: flex; }
   .tl-calls details.tl-call > summary { padding: 4px 0; }
   .tl-calls { margin-left: 4px; }
-  /* The taps on a phone: each group fills the width; the closing taps share a row, and the main action is alone at the
-     bottom, full width, where the thumb is when the page is scrolled to its end. */
+  /* The taps on a phone: each group fills the width; the closing taps share a row. A suggestion's Accept is alone below
+     them, full width (Resolve is in the bar below). */
   .actions.taps, .tap-group { width: 100%; }
   .words .actions button, .agent-taps button { flex: 1 1 100%; }    /* Send fills the width right under its box, and Look into it too */
   .tap-close-group { margin-left: 0; }
@@ -697,6 +697,12 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
     background: var(--surface); border-top: 1px solid var(--line); }
   .taps-bar .actions { margin-top: 12px; }
   .taps-bar .actions > button { flex: 1 0 100%; }
+  /* The bar grows with the words in it, up to 4 lines (147 px with Resolve, 17% of an 844 px screen): the rest scrolls
+     inside them, and a check's whole answer is in the case's timeline. 4 because a Resolve check answers "<tool> on
+     <host> still shows it: <level> <finding text>.": the 95th percentile of the finding texts of 67 cases in one store was
+     192 characters, so about 227 with the rest, which is 4 lines at 390 px in Chromium and WebKit (measured; the longest,
+     310 characters, is 5 and scrolls). Uncapped, one long answer made the bar 235 px, 28% of a 390x844 screen. */
+  .taps-bar .tap-say { max-height: 4lh; overflow-y: auto; }
   details.tool > summary, .tasks > summary { min-height: 44px; }
   button.kept-run { min-height: 44px; }
   .tasks > summary { padding: 12px 0; }

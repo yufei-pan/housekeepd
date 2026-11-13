@@ -332,10 +332,15 @@ security note, one from a look) once it has pushed. A login case has no Resolve:
 (Expected says it was fine; the page says so where Resolve would be). A finding that still shows when you tap Resolve
 stays open and says so, even if its case moved on meanwhile. On the page the main action, Resolve (or a suggestion's
 Accept), is filled and comes last; Expected and Dismiss sit before it, and Noise and Should have pushed, which close
-nothing, stand apart under "Tell <model>:". On a phone Resolve is in a bar along the case's bottom edge, full width, on
-screen wherever you have scrolled to (69 px of the screen), with the line where every tap's words appear; the other taps
-stay at the end of the case. On a desktop it is on its own row at the right, under the other taps. A case
-whose Claude turn is going or waits on you opens scrolled to its end, the prompt and the reply box in view.
+nothing, stand apart under "Tell <model>:". On a phone (600 px wide or less) Resolve is in a bar along the case's bottom
+edge, full width, on screen wherever you have scrolled to, with the line where the taps' words appear; the other taps stay
+at the end of the case. The bar is 69 px high with no words and grows with them, up to 4 lines of words (147 px): a longer
+answer scrolls inside the bar, and a check's whole answer is also in the case's timeline. A tap that closes the case
+(Resolve does) leaves the bar with just its answer, in view. A focused reply box is kept above the bar. These were
+measured in Chromium and WebKit (Playwright, 390 and 430 px wide, with and without Safari's toolbars' height), not yet in
+Safari on a phone: the keyboard over the bar and Safari's floating toolbar are not checked. On a desktop Resolve is on its
+own row at the right, under the other taps. A case whose Claude turn is going or waits on you opens scrolled to its end,
+the prompt and the reply box in view.
 
 ## Triage
 

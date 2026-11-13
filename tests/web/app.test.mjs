@@ -114,7 +114,9 @@ class FakeEl extends FakeNode {
 
   scrollIntoView(opts) { (globalThis.scrolledTo ||= []).push([this, opts]); }
 
-  getBoundingClientRect() { return { top: globalThis.topOf ? globalThis.topOf(this) : 0 }; }    // a test says where
+  getBoundingClientRect() {    // a test says where
+    return { top: globalThis.topOf ? globalThis.topOf(this) : 0, bottom: globalThis.bottomOf ? globalThis.bottomOf(this) : 0 };
+  }
 }
 
 const byId = new Map();
@@ -1627,6 +1629,21 @@ test("a redraw keeps a reader up the page where they are and one at the bottom t
   assert.equal(panelBody().scrollTop, 300);
 });
 
+
+test("a redraw with the reader at the bottom keeps them there", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = talk(422, { state: "idle", session: SID, resume_cmd: RESUME }, { lines: [ln(1, "claude", "one")] });
+  await showCase(c);
+  scrolls(panelBody(), 1500);    // at the bottom of a 2000 px body (500 px of it showing)
+  gets["/api/cases/422"] = answer(c, {}, [ln(1, "claude", "one"), ln(2, "claude", "two")]);
+  document.visibilityState = "visible";
+  statuses.push({ ...status(T, []), run_code: "code-9" });
+  listeners.visibilitychange();    // not a poll: the poll's own follow would hide the redraw's
+  await settle();
+  await settle();
+  assert.equal(panelBody().scrollTop, 2000);
+});
 
 // -- coming back, a turn elsewhere, the agent going off, drafts, where a case opens ---------------------------------------
 
@@ -3540,16 +3557,87 @@ test("Resolve and the taps' words are in a bar at the case's end; a case with no
     closePage();
   });
 
+test("a Resolve that closes the case keeps its answer in a bar of words, which the next plain draw takes away", async () => {
+  const c = { ...CASE, id: 418, fix: null, taps: ["resolve"], resolve_check: null };
+  await showCase(c);
+  calm();
+  gets["/api/cases/418"] = { ...c, closed: T, close_reason: "resolved by the user", taps: [] };    // the redraw reads it closed
+  answers.push({ status: 200, body: { ok: true, closed: "resolved by the user" } });
+  named(panelBody(), "Resolve").click();
+  await settle();
+  await settle();
+  assert.equal(named(panelBody(), "Resolve"), undefined);    // the closed case has no Resolve
+  const bar = panelBody().children.at(-1);
+  assert.equal(bar.className, "taps-bar");    // the answer is where a phone's bar sticks, not at the case's end
+  assert.deepEqual(bar.children.map((e) => [e.className, e.textContent]), [["tap-say", "Resolved."]]);
+  listeners.visibilitychange();    // coming back to the page draws it with no message
+  await settle();
+  assert.equal(byClass(panelBody(), "taps-bar").length, 0);
+  // a check that finds it fixed closes the case too, and its words and "Closed: fixed." stay
+  const k = { ...CASE, id: 419, fix: null, taps: ["resolve"], resolve_check: { tool: "app-check", host: "hub" } };
+  await showCase(k);
+  calm();
+  gets["/api/cases/419"] = { ...k, closed: T, close_reason: "fixed", taps: [] };
+  answers.push({ status: 200, body: { ok: true, check: "fixed", words: "app-check on hub no longer shows it",
+    closed: "fixed", run: 11 } });
+  named(panelBody(), "Resolve: check now").click();
+  await settle();
+  await settle();
+  const checked = panelBody().children.at(-1);
+  assert.equal(checked.className, "taps-bar");
+  assert.equal(byClass(checked, "tap-say")[0].textContent, "app-check on hub no longer shows it. Closed: fixed.");
+});
+
 test("on a phone the Resolve bar sticks to the panel's bottom edge, and on a desktop it stays at the case's end", () => {
   const at = CSS.indexOf("@media (max-width: 600px)");
-  const phone = CSS.slice(at);
+  const phone = CSS.slice(at, CSS.indexOf("\n}\n", at) + 2);    // the phone block alone: a sticky rule outside it fails
   // -16px: the panel body's bottom padding, which a sticky bottom would otherwise keep below the bar
   assert.match(CSS, /\.panel-body \{ padding: 4px 16px 16px;/);
   assert.match(phone, /\.taps-bar \{ position: sticky; bottom: -16px;[^}]*margin: 16px -16px -16px;/);
   assert.match(phone, /\.taps-bar \{[^}]*background: var\(--surface\);[^}]*border-top: 1px solid var\(--line\);/);
   assert.match(phone, /\.taps-bar \.actions > button \{ flex: 1 0 100%; \}/);
+  assert.match(phone, /\.taps-bar \.tap-say \{ max-height: 4lh; overflow-y: auto; \}/);    // the words' cap: 4 lines, the rest scrolls
+  assert.doesNotMatch(CSS.slice(0, at), /max-height: 4lh/);    // and only on a phone, where the bar is sticky
   assert.doesNotMatch(CSS.slice(0, at), /sticky/);
+  assert.doesNotMatch(CSS.slice(at + phone.length), /sticky/);
   assert.match(CSS, /\.taps-bar \.actions \{ justify-content: flex-end;/);    // a desktop's Resolve at the right edge
+});
+
+test("a text field that takes focus partly under Resolve's bar is scrolled clear of it, and nothing else is", async () => {
+  await showCase(talk(450, { state: "idle", session: SID, resume_cmd: RESUME }, { taps: ["resolve"], resolve_check: null }));
+  calm();
+  const body = panelBody();
+  const reply = area(body);
+  const bar = byClass(body, "taps-bar")[0];
+  const at = (box, barTop) => {
+    globalThis.bottomOf = () => box;    // every box's bottom edge: the one a field is in, whichever field it is
+    globalThis.topOf = (e) => (e === bar ? barTop : 0);
+  };
+  const focusOn = async (target) => {
+    body.scrollTop = 100;
+    body.on.focusin({ target });
+    assert.equal(body.scrollTop, 100);    // not yet: the browser scrolls a focused field into view after the event
+    await new Promise((r) => setTimeout(r, 10));    // ours comes after it, on the next turn
+    return body.scrollTop;
+  };
+  try {
+    at(720, 700);    // 20 px of the box under the bar's top edge
+    assert.equal(await focusOn(reply), 100 + 28);    // scrolled up by that and the 8 px gap
+    at(640, 700);    // 60 px above it: room to spare, nothing moves
+    assert.equal(await focusOn(reply), 100);
+    at(692, 700);    // 8 px above it: the gap is the least
+    assert.equal(await focusOn(reply), 100);
+    at(693, 700);
+    assert.equal(await focusOn(reply), 101);
+    at(720, 700);
+    assert.equal(await focusOn(named(body, "Send")), 100);    // a button taking focus is no field
+    assert.equal(await focusOn(reply), 128);
+    byClass(body, "taps-bar")[0].remove();    // a case with no bar has nothing to clear
+    assert.equal(await focusOn(reply), 100);
+  } finally {
+    delete globalThis.bottomOf;
+    delete globalThis.topOf;
+  }
 });
 
 test("Resolve with a check says it is checking, then the server's words; still there reads amber", async () => {

@@ -2046,18 +2046,32 @@ row plus a tap, which is the only boundary.
 **The case's taps** are the server's `taps`, grouped by role: Noise and Should have pushed (feedback about the push; they
 close nothing) under `Tell <triage name>:`; then what closes the case without a fix (Expected, Dismiss or Done, Make it a
 task); then the main action, filled and last (Resolve green, Accept blue). A desktop row has the feedback on the left and
-the rest at the right edge, the main action rightmost; under 600 px each group takes the width and the closing taps
-share a row. A case's Resolve is not in that row: it is in `.taps-bar`, after everything else, with `say`, the line every
-tap's words go to (`caseEls`; a case with no Resolve has no bar, and its `say` stays last). Under 600 px the bar is
-`position: sticky` at the panel body's bottom edge (`bottom: -16px` and a -16px bottom margin take back the body's
-padding, which a sticky bottom otherwise keeps under it; measured), full width, 69 px with no words, so Resolve and what
-a tap said are on screen at every scroll position (the user's pick, 2026-11-12, after a long case's Resolve sat 1 to
-4.5 phone screens down); the content scrolls under it. On a desktop the bar is in the flow: Resolve on its own row at the
-right, under the other taps, the words above it. A suggestion's Accept stays with its taps under its body. The bar is
-part of the draw like the rest: a redraw builds it again, its Resolve is inert when new to a draw and drawn at work
-while `view.checking` is set, as before. The page doesn't ask to draw under a phone's home indicator (no
-`viewport-fit=cover`), so the bar needs no safe-area padding; with the keyboard up, it stays at the panel's bottom,
-under the keyboard, and the reply box above it is where the typing is. Taps stay 20 px apart, and so do the groups.
+the rest at the right edge, the main action rightmost; at 600 px or less each group takes the width and the closing
+taps share a row. A case's Resolve is not in that row: it is in `.taps-bar`, after everything else, with `say`, the line the
+taps' words go to (`caseEls`; a reply's go under its own box). A case with no Resolve has no bar and its `say` stays last,
+except while a draw carries a message: a tap that closes the case (Resolve does) draws it again with no Resolve, and the
+answer would drop to the case's end, out of view, so the bar stays with just the words until the next plain draw. At
+`max-width: 600px` the bar is `position: sticky` at the panel body's bottom edge (`bottom: -16px` and a -16px bottom
+margin take back the body's padding, which a sticky bottom otherwise keeps under it; measured), full width, 69 px with
+no words, so Resolve and what a tap said are on screen at every scroll position (the user's pick, 2026-11-12, after a
+long case's Resolve sat 1 to 4.5 phone screens down); the content scrolls under it. The bar grows with the words, up to 4
+lines (`max-height: 4lh`, 147 px with Resolve, 17% of an 844 px screen); the rest scrolls inside them. Why 4: a Resolve
+check answers `<tool> on <host> still shows it: <level> <finding text>.` (`Engine.resolve_case`), and the finding texts
+of the 67 cases in one store had a 95th percentile of 192 characters (longest 201), so about 227 characters with the
+rest, which is 4 lines at 390 px and at 430 px in WebKit and Chromium; the longest answer, the superseded-run wording
+around the longest finding (310 characters), is 5. Uncapped, the answer of a long finding made the bar 235 px, 28% of a
+390x844 screen. A check's whole words are also the case's timeline `check` line. A browser's scroll-into-view ignores a
+sticky bar, so a text field that takes focus partly under the bar stayed covered (measured in both engines, the reply
+box 0 to 140 px under it; a CSS `scroll-padding-bottom` failed once the bar had grown with its words): `clearBar` scrolls
+the panel, a turn after the focus, until the field's box (the field and its Send) is 8 px above the bar. On a desktop
+the bar is in the flow: Resolve on its own row at the right, under the other taps, the words above it. A suggestion's
+Accept stays with its taps under its body. The bar is part of the draw like the rest: a redraw builds it again, its
+Resolve is inert when new to a draw and drawn at work while `view.checking` is set, as before. The page doesn't ask to
+draw under a phone's home indicator (no `viewport-fit=cover`), so the safe-area insets are 0 and the bar has no
+safe-area padding. **Not yet checked on a phone:** everything above was measured in Playwright's Chromium and WebKit on
+Linux, which is not Safari. Expected but unverified: the iPhone's keyboard covers the panel's bottom edge, the bar with
+it, and the reply box stays above it; Safari's collapsed or floating toolbar may overlay the bar's bottom edge. Taps stay
+20 px apart, and so do the groups.
 Look into it and Send start Claude's work, so they wear a blue outline (`tap-go`) and the case keeps one filled main
 action; Send sits at the right edge of its box on a desktop and fills the
 width right under it on a phone. A case's taps are inert for 600 ms when new to a draw (not only a suggestion's: Dismiss

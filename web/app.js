@@ -1976,9 +1976,13 @@ function caseEls(c, now, message, view) {
   if (fresh.length) inert(fresh);
   view.verbs = taps.map((b) => verbOf.get(b));
   // Resolve (a case's main action; a suggestion's Accept stays with its taps under its body) is in a bar of its own
-  // after the other taps, with the line every tap's words go to: on a phone the bar sticks to the panel's bottom edge,
-  // so Resolve and what a tap said are on screen at every scroll position (style.css).
-  const bar = !idea && main.length ? el("div", { class: "taps-bar" }, say, el("div", { class: "actions" }, main)) : null;
+  // after the other taps, with the line the taps' words go to (a reply's go under its own box): on a phone the bar
+  // sticks to the panel's bottom edge,
+  // so Resolve and what a tap said are on screen at every scroll position (style.css). A tap that closes the case
+  // (Resolve does) draws it again with no Resolve, and its answer must not drop to the case's end, out of view: while
+  // the draw carries a message the bar stays, with just the words.
+  const bar = !idea && (main.length || message)
+    ? el("div", { class: "taps-bar" }, say, main.length ? el("div", { class: "actions" }, main) : null) : null;
   const row = bar ? [] : main;
   const tapRow = !feedback.length && !closing.length && !row.length ? null : el("div", { class: "actions taps" },
     feedback.length ? el("div", { class: "tap-group tap-feedback-group" },
@@ -2551,6 +2555,22 @@ document.addEventListener("keydown", (e) => {
     const hit = cardFor(e.target);
     if (hit && hit.hosts.length) openDetail(hit.card, hit.hosts);
   }
+});
+
+// A browser's scroll-into-view ignores a sticky bar, so a text field that took focus partly under Resolve's bar stayed
+// covered (measured in Chromium and WebKit, 390 and 430 px wide, the reply box 0 to 140 px under it; a CSS
+// scroll-padding fails once the bar grows with its words). After the browser's own scrolling, the field's box (the field
+// and the Send under it) is scrolled up clear of the bar. BAR_GAP is the 8 px the page leaves between boxes.
+const BAR_GAP = 8;
+function clearBar(field) {
+  const body = $("panel-body");
+  const bar = [...body.children].find((e) => e.className === "taps-bar");
+  if (!bar || !field.isConnected) return;
+  const over = field.parentNode.getBoundingClientRect().bottom - bar.getBoundingClientRect().top + BAR_GAP;
+  if (over > 0) body.scrollTop += over;
+}
+$("panel-body").addEventListener("focusin", (e) => {
+  if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT") setTimeout(() => clearBar(e.target), 0);
 });
 
 $("panel-close").addEventListener("click", closePanel);
