@@ -992,6 +992,9 @@ change takes it. Reviewers read this first and don't raise these again.
   ends the backtracking of a stored value with 16 or more `"` in a row against runs of `\"`, exponential today (no
   real stored value has such a run, and a scan's deadline, P9, bounds it).
 - Revisit when: the next redactors version, its first design item, in both repos together.
+  Since 2026-11-13 no redactors version is planned: the maintainer's rule is "we build to prevent accidental key
+  leak. We do not cover every possible way to leak it. if it is geeting complicated, drop it." This entry is looked at
+  again only when its shape shows in a real transcript or output.
 
 ### A word-led key-shaped stored value hides that word
 - Kind: known limitation.
@@ -1091,6 +1094,9 @@ change takes it. Reviewers read this first and don't raise these again.
   of their own (claude-scrub's R228).
 - Revisit when: the next redactors version: every rule with an edge takes the same URL-encoded delimiters, with the
   X rule's base64 control.
+  Since 2026-11-13 no redactors version is planned: the maintainer's rule is "we build to prevent accidental key
+  leak. We do not cover every possible way to leak it. if it is geeting complicated, drop it." This entry is looked at
+  again only when its shape shows in a real transcript or output.
 
 ### A watch frame that cuts cards can leave a few rows empty
 - Kind: deferred.
