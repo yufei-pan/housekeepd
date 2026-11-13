@@ -25,11 +25,11 @@ from hkcore.toolspec import ArgError, overlay_file, resolve_args
 # (docs/design.md, Triage).
 EFFORT = "xhigh"    # one level for every case, the user's pick: thinking off failed half its runs, medium graded worst
 # 600 s: the branch's xhigh replay (32 cases, 2 requests in flight) took 338 s at most, and the first replay's slowest
-# xhigh run took 599.84 s (case 27, rep 2), just inside it; the estimate for a review alone is about 300 s.
+# xhigh run took 599.84 s, just inside it; the estimate for a review alone is about 300 s.
 TRIAGE_MAX_S = 600
 REQUEST_TIMEOUT_S = 10    # the probe's limit (GET /models answers in milliseconds); a triage's request uses what is left
 MAX_CALLS = 8    # tool runs, then the model must give its verdict. Master's value. The most any replayed xhigh run asked
-#                  for was 6 (p90 4, case 49, the hub's daily look), so a limit of 6 left it no spare run; no limit
+#                  for was 6 (p90 4, a host's daily look), so a limit of 6 left it no spare run; no limit
 #                  until there is a problem, and lowering it from 8 fixed none
 TOOL_OUTPUT_CAP = 16384    # bytes per tool output
 PROBE_EVERY_S = 120    # about one xhigh call's p90 with 2 in flight (105 s): a busy server gets time to finish
@@ -802,7 +802,7 @@ class Triage:
         # 1.44. By kind xhigh beat low on looks (2.0 v 1.8, n=5), reviews (1.92 v 1.83, n=12), hogs (2.0 v 1.75,
         # n=4) and rules (2.0 v 1.5, n=2); low beat xhigh on security (1.67 v 0.83, n=6), captures (1.57 v 1.43,
         # n=7) and notes (1.75 v 1.5, n=4). Samples are tiny, and part of xhigh's security loss was the 200-character
-        # cut and case 174's broken JSON, which this branch fixes. The level for alerts is the user's to confirm.
+        # cut and a broken JSON reply, which this branch fixes. The level for alerts is the user's to confirm.
         keys = self._review_keys(case) if case.get("kind") == "review" else None
         deadline = self._mono() + TRIAGE_MAX_S
         calls = 0

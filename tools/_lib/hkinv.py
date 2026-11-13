@@ -583,7 +583,7 @@ def pacman_repos(run=run_cmd, prefer=()):
 # What a hostile database can cost is bounded by what is kept: each record keeps its own text (apk) or nothing (dpkg),
 # and the paths are read as they go by, never built into a list. The records themselves are bounded by MAX_RECORDS: a
 # file under READ_LIMIT can still hold millions of tiny ones with names of their own, and each becomes a query.
-MAX_RECORDS = 100000    # a real host has a few thousand packages (about 2,600 on the largest watched); an image fewer
+MAX_RECORDS = 100000    # a real host has a few thousand packages; an image fewer
 
 
 class _TooMany(Exception):

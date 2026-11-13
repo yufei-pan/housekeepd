@@ -1314,12 +1314,12 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   failed half its runs. By kind, xhigh beat low on looks (2.0 against 1.8, n=5), reviews (1.92 against 1.83, n=12),
   hogs (2.0 against 1.75, n=4) and rules (2.0 against 1.5, n=2); low beat xhigh on security (1.67 against 0.83, n=6),
   captures (1.57 against 1.43, n=7) and notes (1.75 against 1.5, n=4). The samples are tiny, and part of xhigh's
-  security loss was the 200-character cut and case 174's broken JSON, which this change fixes. Whether alerts should
+  security loss was the 200-character cut and a broken JSON reply, which this change fixes. Whether alerts should
   think at xhigh is for the user to confirm. The numbers come from that replay: no call passed 16384 completion tokens
   (the largest spent 7,334 on reasoning), and each request asks for 32768 (the user's figure: enough for almost
   anything, and a server that preallocates KV cache per request still runs several at that size). A triage has 600 s:
   the branch's xhigh replay took 338 s at most with 2 requests in flight, and the first replay's slowest xhigh run took
-  599.84 s (case 27, rep 2), just inside it (reviews p90 506 s there, about 300 s alone). At most 8 tool runs
+  599.84 s, just inside it (reviews p90 506 s there, about 300 s alone). At most 8 tool runs
   (`MAX_CALLS`, master's value: the most any replayed run asked for was 6, p90 4, so a limit of 6 left one host's
   daily look no spare run), then `LAST_CALL` asks for the verdict. Tool output is capped at 16 KB. A request isn't
   streamed, so one reply may use all the time the triage has left; only the probe (`GET /models`, answered in
@@ -1708,7 +1708,7 @@ holds its problem, and the code is kept), and an offer's `/api/safe/<code>` appr
 **The inventory.** `GET /api/inventory?host=&kind=&q=&literal=&changes=<duration>&limit=` takes no tap and no code. It
 answers `{"rows", "total", "capped", "counts", "overview", "left_out", ...}`: the open rows (named columns: `host`,
 `kind`, `source`, `name`, `version`, `flags`, `first_seen`, `last_seen`), all of them, or at most `limit` when the reader asks for
-fewer (a whole number above 0; no default since 2026-11-07, when the old 2000 already cut the largest watched host), how many matched, whether some were left out, and every host's counts by kind whatever the other filters. A
+fewer (a whole number above 0; no default since 2026-11-07, when the old 2000 already cut a real host), how many matched, whether some were left out, and every host's counts by kind whatever the other filters. A
 read that asks for no words and no kind is the overview, and says so: `overview` is true, `kinds` are `OVERVIEW_KINDS`
 (every kind but `package`, whose thousands would flood a bare read) and `left_out` names what was left out. With
 `changes` it answers `{"changes", "total", "capped", "since", "reads"}` instead: `Store.inventory_changes` over that
