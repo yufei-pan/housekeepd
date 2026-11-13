@@ -31,32 +31,32 @@ WARN_PCT, FAIL_PCT = 90, 95    # a disk's fill: in the measured week no real fil
 WEAR_WARN = 90    # NVMe wear used: the drive's own figure, 100 being its rated life
 # The vitals have no finding, so they are amber at most (red means a fail finding exists). The disks follow their
 # findings' levels (WARN_PCT, FAIL_PCT, the NVMe and SMART judges). The lines came from the old hwstat script's yellow
-# limits; the share of a week's samples each makes amber (largest watched fleet, 2026-11-02 to 2026-11-07) is beside it.
+# limits; the share of a week's samples each makes amber (a real fleet, 2026-11-02 to 2026-11-07) is beside it.
 CPU_PCT = 85    # 11.8% on the busiest host, under 1% on the others
 CPU_TEMP_C = 75    # 6.6% on the hottest host, under 1% on the others
 LOAD_PER_THREAD_PCT = 90    # not measured: the store keeps the load, not each host's thread count
 # Memory is amber under pressure, not for being full: a host that holds a model resident sat over the old 85% line in
-# 96% of its samples, with nothing wrong. The line is the kernel's memory pressure, `full avg60` over 5: the share of
+# most of its samples, with nothing wrong. The line is the kernel's memory pressure, `full avg60` over 5: the share of
 # the last minute every task stalled on memory, the line the operator's own rules use for "memory is under pressure".
 MEM_PRESSURE_FULL = 5.0
 SWAP_PCT = 50    # not measured: the store keeps swap used, not swap size
-DIMM_TEMP_C = 50    # 4.6% on the one host with DIMM sensors (its p95 49.5 °C)
+DIMM_TEMP_C = 50    # 4.6% on a host with DIMM sensors (its p95 49.5 °C)
 TOP_N = 30    # processes per detail table
-# A disk health read's own timeout. At 8 s (smartctl) and 10 s (nvme) they made 48 runs on the largest watched host
-# "incomplete" in a week, 41 of them on two days of CPU saturation, the whole runs taking 11.7 to 27.2 s. 20 s, with run_cmd's 4 s to
+# A disk health read's own timeout. At 8 s (smartctl) and 10 s (nvme) they made runs on a big host
+# "incomplete" in a week, most of them on two days of CPU saturation, the whole runs taking 11.7 to 27.2 s. 20 s, with run_cmd's 4 s to
 # end a late one, keeps the read inside the tool's 30 s only because every disk has a thread of its own: each read
-# waits on its own disk, so a host with many disks (23 SSDs in 3 waves of 8 was 3 x 24 s) takes as long as one read,
+# waits on its own disk, so a host with many disks (3 waves of 8 would be 3 x 24 s) takes as long as one read,
 # after a sampling half-second.
 DISK_READ_S = 20
 # Hogs (fixed values): one process at 90 % or more of a core held 30 min, or using 30 % or more of the memory held
 # 10 min. housekeepd keeps them hidden until the hold has passed, and the triage model decides whether they push.
-# Measured (a week, the largest watched fleet): 16 of 1,289 CPU sightings lasted 30 min, and the model kept 10 of the
-# 12 cases they opened quiet; a shorter hold would pass 94. 8 of 34 memory sightings lasted 10 min. 90% and 30% are
+# Measured (a week, a real fleet): 1.2% of CPU sightings lasted 30 min, and the model kept 83% of the cases they
+# opened quiet; a 10 min hold would pass about 6 times as many. 24% of memory sightings lasted 10 min. 90% and 30% are
 # the builder's call, not measured.
 HOG_CPU_PCT, HOG_CPU_HOLD = 90, "30m"
 HOG_MEM_PCT, HOG_MEM_HOLD = 30, "10m"
-# A virtual machine's QEMU process is no memory hog: it holds the guest's RAM, which the VM's config sizes. On the
-# largest watched host one VM at its configured 20 GiB opened a memory hog case on most days from 2026-11-06 to 11-10,
+# A virtual machine's QEMU process is no memory hog: it holds the guest's RAM, which the VM's config sizes. On a
+# big host one VM at its configured 20 GiB opened a memory hog case on most days from 2026-11-06 to 11-10,
 # each judged "by design". A VM is told by its binary (/proc/<pid>/exe), never by its name, which any process can set:
 # QEMU in a directory only root writes. Its CPU still counts.
 VM_DIRS = ("/usr/bin", "/usr/libexec")    # Debian, Proxmox and Arch; RHEL's /usr/libexec/qemu-kvm

@@ -23,7 +23,7 @@ from hktool import Report, cell, color
 
 # hwstat colours these red (its `graded(..., warn, crit)` crit values: edge 92, hotspot 105, memory 100)
 TEMP_RED_C = (("edge", "edge", 92), ("hotspot", "hotspot", 105), ("mem", "memory", 100))
-#   hwstat's red lines; measured, one host's edge reached 92 once (7 warns, about 3 min each): whether that is an alarm for that GPU is not settled
+#   hwstat's red lines; measured, one host's edge reached 92 once (warns of about 3 min each): whether that is an alarm for that GPU is not settled
 GUFO_NAMES = ("gufo", ".gufo-wrapped")
 GUFO_NON_TEXT = ("tts", "asr", "image", "video")
 GIB = 1024.0 ** 3

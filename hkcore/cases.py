@@ -27,31 +27,31 @@ from hkcore.toolspec import canonical_args, fix_label, overlay_file
 from hkcore.triage import cap_output, decides_push, refused_restart
 
 WAIT_S = 180    # from the case opening to its push, at the latest
-#   at xhigh, every triage's level: a simulation of the 110 real alerts of 2026-11-03 to 11-07, with xhigh replay times,
-#   put an alert's verdict at p50 48 s, p90 85 s, p99 132 s on an idle model server, so 180 s misses 0.2 per 110 (0.9
-#   at the slower service ratio). Idle is what the server was: its /slots, sampled every 10 s from 2026-11-07 18:44 to
-#   11-08 14:33 (6,465 samples), was busy 1.8% of the time and never held two requests at once. Shared the whole time
-#   the same simulation misses 11 to 25, from bursts of alerts, and a second lane can't help: the server's throughput
+#   at xhigh, every triage's level: a simulation of the real alerts of 2026-11-03 to 11-07, with xhigh replay times,
+#   put an alert's verdict at p50 48 s, p90 85 s, p99 132 s on an idle model server, so 180 s misses about 0.2% of them
+#   (0.8% at the slower service ratio). Idle is what the server was: its /slots, sampled every 10 s from 2026-11-07 18:44
+#   to 11-08 14:33 (6,465 samples), was busy 1.8% of the time and never held two requests at once. Shared the whole time
+#   the same simulation misses 10 to 23%, from bursts of alerts, and a second lane can't help: the server's throughput
 #   is fixed. The user kept 180 s on 2026-11-08 (docs/limitations.md). The replay answered tools from recordings, so
 #   live xhigh verdicts may run somewhat longer.
 LATE_PUSH_S = 1800    # a capture or hog that went to the digest still pushes on a late push verdict this long
 #   not measured: no capture or hog has gone to the digest yet; half an hour is how long a late why still beats the digest
 P_ALERT, P_URGENT, P_JUDGE, P_LOOK = 0, 1, 2, 3    # triage queue priorities, the lowest first
 HOG_AGAIN_S = 86400    # at most one hog case per (host, key) per day
-#   a day, so a hog that comes back pushes daily at most; two repeats measured, 24.6 h and 38 h apart: too few to size it closer
+#   a day, so a hog that comes back pushes daily at most; the repeats measured came 24.6 h and 38 h apart: too few to size it closer
 FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this long
-#   the maintainer's pick (2026-11-07): a push read the next morning still works (one fix code of 15 was used, 173 s
-#   after it was issued)
+#   the maintainer's pick (2026-11-07): a push read the next morning still works (the one fix code used in the
+#   measured week was used 173 s after it was issued)
 ASK_IDLE_CLOSE_S = 7 * 86400    # an idle ask with no open prompt closes after this long with no new line
-#   a week with no line: none of the 20 closed asks closed this way (2026-11-07), so it never cut a live one
+#   a week with no line: none of the closed asks closed this way (2026-11-07), so it never cut a live one
 ASK_CODE_TTL_S = 86400    # an Ask Claude button's code lasts this long
 #   a day, like a fix code (the maintainer's pick, 2026-11-07: a push read the next morning still works); none of
-#   the 28 issued was used
+#   the codes issued was used
 ASK_LABEL = "Ask Claude"
 TEXT_MAX = 16384    # bytes of typed words an ask takes; here so `hk` can read it: it can't import the agent
-#   16 times the longest of 169 measured asks (2,696 bytes, p95 965)
+#   16 times the longest measured ask (2,696 bytes, p95 965)
 DETAIL_MAX = 16384    # bytes of a conversation line's detail kept, head and tail
-#   95% of 973 measured tool lines fit whole; it is display only (Claude sees the real output)
+#   95% of measured tool lines fit whole; it is display only (Claude sees the real output)
 EXCERPT_MAX = 16384    # bytes of a capture's excerpt kept on its case
 #   the sender's own cap is 16 KiB too, so the whole event stays under the route's 64 KiB
 HOST_NOTES_MAX = 8192    # bytes (UTF-8) of one host's notes for the triage model
@@ -76,11 +76,11 @@ SETTLED_BY = "Claude"    # who a settled note's verdict names: the answer is Cla
 SHOWN_KINDS = ("kept quiet", "closed", "needs Claude Code", "triage", "no verdict")    # lines that may hold MODEL
 
 NOTE_MAX = 4096    # bytes (UTF-8) of one inbox note
-#   3 times the longest of 18 measured notes (1,287 bytes)
+#   3 times the longest measured note (1,287 bytes)
 NOTE_TITLE = 80    # characters of a note's first line kept as its title
 UNREACHABLE = "hk:unreachable"    # the engine's host-down finding: no daily look for that host
 # bytes of a daily look's evidence (open findings and the last day's cases). 16384 was passed on a busy day at the
-# triage-xhigh branch's why lengths (the hub, 2026-11-06: 66 cases, about 16.3 KB), and a cut loses cases from the
+# triage-xhigh branch's why lengths (the hub, 2026-11-06: about 16.3 KB), and a cut loses cases from the
 # middle (cap_output keeps the first quarter and the last three quarters). 65536 is 4 times that busiest measured
 # day and far inside the model's 262,144-token context.
 LOOK_EVIDENCE_MAX = 65536

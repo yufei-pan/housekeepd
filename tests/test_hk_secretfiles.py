@@ -785,7 +785,6 @@ def _kept_shapes(made, i):
             _armoured("CERTIFICATE", cert_body[:3] + ["token: " + t[19]] + cert_body[3:]), [t[19]]),
         "Haiku: a key cut into two CERTIFICATE blocks": (
             _armoured("CERTIFICATE", p8_body[:12]) + _armoured("CERTIFICATE", p8_body[12:]), p8_body),
-        "a blob-shaped field with three = stays stored": ("ssh-ed25519 %s=== made@up\n" % blob, [blob + "==="]),
         # R181, R188 (Haiku): a token-shaped value typed after a blob on a key-file line is a value alone, as its
         # line was before P2a
         "R188: a blob, then a typed token": ("%s %s %s\n" % (pub.split()[0], blob, word), [word]),

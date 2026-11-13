@@ -3,7 +3,7 @@ description = "Listening sockets reachable beyond loopback and the tailnet, or p
 card = true
 order = 40
 every = "5m"    # a new listener or login shows within 5 min
-timeout = "30s"    # the longest of 10,664 measured runs took 10.7 s (2026-11-07)
+timeout = "30s"    # the longest measured run took 10.7 s (2026-11-07)
 host = "all"
 user = "root"
 

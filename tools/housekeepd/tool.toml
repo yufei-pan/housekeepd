@@ -3,5 +3,5 @@ description = "The watcher watching itself: tools that fail, run slowly or cost 
 card = true
 order = 200
 every = "60s"    # a card a minute, like the hosts'
-timeout = "15s"    # the longest of 7,400 measured runs took 0.55 s (2026-11-07)
+timeout = "15s"    # the longest measured run took 0.55 s (2026-11-07)
 user = "root"

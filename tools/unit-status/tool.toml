@@ -2,7 +2,7 @@ title = "Unit status"
 description = "systemctl status of one systemd unit on a host, with its last 30 journal lines."
 changes = false
 host = "any"
-timeout = "20s"    # the longest of 51 measured runs took 3.1 s; its inner TIMEOUT_S is 15 (2026-11-07)
+timeout = "20s"    # the longest measured run took 3.1 s; its inner TIMEOUT_S is 15 (2026-11-07)
 
 [params]
 unit = { type = "text", description = "systemd unit, e.g. smbd or smbd.service" }

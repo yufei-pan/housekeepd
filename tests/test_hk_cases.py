@@ -214,7 +214,7 @@ def test_push_why_is_scrubbed_of_the_configs_secrets(store, book, notifier):
 
 
 def test_push_carries_the_whole_why_and_says_when_it_cuts(store, book, notifier):
-    why = "Restart frps now. " + "x" * 543    # 561 characters in one line: the length of case 158's why in the replay
+    why = "Restart frps now. " + "x" * 543    # 561 characters in one line: the length of a why in the replay
     cid, _ = open_fail(store, book)
     book.verdict(cid, Verdict([why, "second line", "third line"]), None, NOW + 5)
     assert notifier.calls[0][2].splitlines()[:3] == [why, "second line", "third line"]    # a cut of 300 lost the advice

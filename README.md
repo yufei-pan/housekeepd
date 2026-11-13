@@ -325,8 +325,8 @@ closes by itself once the model has judged it. **Dismiss** on the note (or `hk c
 is still open or has closed. Notes that read the same (one source, one host, the same text) are one row, ending in
 `×N since 14:05` (how many, and when the first came: `yesterday 14:05` when that was the day before, and its date,
 `2026-03-07 23:30`, for any day further back; its age is the newest one's), and one Dismiss takes them all: `hk status`
-prints the row's own command under it (`hk case 264-265,267-273 dismiss`; the tag after a row, `[case 41]` or
-`[cases 264-265, 267-273]`, pastes back as it is, quoted or not). A list you type must be one such fold, or nothing is
+prints the row's own command under it (`hk case 12-13,15-21 dismiss`; the tag after a row, `[case 41]` or
+`[cases 12-13, 15-21]`, pastes back as it is, quoted or not). A list you type must be one such fold, or nothing is
 dismissed and hk names the case that doesn't belong: a range typed across a fold's gaps would otherwise take another
 note, and the push it was waiting for. Dismiss on its case takes it away too, and so does
 Resolve, while its case is open. A Claude turn you started on a capture that has closed goes on, and so does an Ask still
@@ -521,7 +521,7 @@ subagents that turn has working, as a session's (`agents not tracked` when its p
 hook has recorded its first event since the boot (an agent's start, a task, a turn's end), the strip says `subagents
 not tracked: no hook has recorded since boot` in place of the counts, so no count reads as none. The hub's own
 dashboard in `hk` has the same as one line under the verdict, `Claude: 6 open · 4 working · 1 waiting for you (web) ·
-1 idle · 5 subagents · housekeepd's agent: 7 turns · 2 subagents · 1 waiting for you (case 223)`, the waiting names
+1 idle · 5 subagents · housekeepd's agent: 7 turns · 2 subagents · 1 waiting for you (case 15)`, the waiting names
 and cases in amber; each prompt has its own lines under it. `hk <host>` has none. Nothing here
 opens a case or pushes. The list comes from Claude Code's own records of the daemon's user
 (`$CLAUDE_CONFIG_DIR/sessions`, else `~/.claude/sessions`), read on every status call: a record counts while its process
@@ -660,7 +660,7 @@ marked seeded and not reviewed.
                              after resolve, dismiss, accept or task every later word is the reason, kept with resolve
                              and dismiss, so a number in it is no second id (accept: also accepted; task: also
                              make-it-a-task; resolve: also resolved, fixed); dismiss on a capture also takes its note
-                             off, even once the case has closed; hk case 264-265,267-273 dismiss takes a fold of
+                             off, even once the case has closed; hk case 12-13,15-21 dismiss takes a fold of
                              notes at once (one fold: hk status prints its command under its row); an id is also
                              #12, case 12 or the tag hk prints, [case 12]
     hk resolve <id> [reason] you or Claude fixed it (also: resolved, fixed): a finding's case runs its check now and

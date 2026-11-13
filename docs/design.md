@@ -75,14 +75,14 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 - `/api/self` gives `tools_loaded`, every tool the engine holds (broken and off ones included: the start log's `started:
   N tools`), `tools_off`, and `tools_ran`, how many of the held tools ran in the hour (counted at the daemon, since a
   tool since removed has runs in the hour but is not held, and "16 of 15" would read as a fault). The housekeepd card's
-  headline says what each count counts: "15 of 21 tools ran in the last hour (2 off) · 909 runs/h · …", or "15 tools ran
-  in the last hour" from an older daemon with no `tools_loaded` (2026-11-07: the triage model read "15 tools" against
-  the log's 21 as a broken deploy and pushed).
+  headline says what each count counts: "<n> of <m> tools ran in the last hour (<k> off) · <r> runs/h · …", or "<n> tools
+  ran in the last hour" from an older daemon with no `tools_loaded` (2026-11-07: the triage model read the smaller
+  count against the log's tool count as a broken deploy and pushed).
 - `/api/self` says of each tool whether it's `scheduled`. The housekeepd card's slow and heavy lines are about what runs
   by itself, so they judge only a scheduled tool (an older daemon's answer, with no such field, judges all); its failing
   line judges every tool, and fires at 3 failures in the hour that are also half its runs or more (2026-11-07: at "3"
-  alone 28 warns in a week, the ones at 5 to 10% load blips). Heavy is memory only: its CPU line's one warn was a daily
-  scan, heavy by design. `failures` counts timeouts and non-zero exits, but not exit 2 of a run someone
+  alone many warns in a week, the ones at 5 to 10% load blips). Heavy is memory only: its CPU line's warns were a daily
+  scan's, heavy by design. `failures` counts timeouts and non-zero exits, but not exit 2 of a run someone
   asked for (a refused argument, answered where it was typed); a scheduled run's exit 2 counts.
 - `run_on = "local"` runs every host's instance on the hub, for tools that read housekeepd's own history.
 - Durations are tolerant: `60s`, `5 min`, `1h30m`, `2 days`.
@@ -342,7 +342,7 @@ it doesn't know:
   they can say so: in a dpkg or rpm list a folder with anything of the package under it is the parent of another line,
   pacman marks one with a trailing `/`, and apk lists files only, so those match nothing. A folder a dpkg or rpm list
   names with nothing under it (an empty `conf.d`, or `/etc` for a package whose files all sit deeper) can't be told from
-  a file, so it counts like one when held open (about 1,200 such folders survive on one host's dpkg lists).
+  a file, so it counts like one when held open (some survive on a real host's dpkg lists).
 - Flags stay within the 400-character field, the rest counted as `exposed:+N`.
 - A source that didn't answer goes on the card as `Not answered: <names>`, and the run exits 3, so nothing it would have
   listed goes gone. Its metric (`packages`, `containers`, `running_unowned`) isn't printed, rather than printed as 0.
@@ -1383,10 +1383,10 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   objects, an array of two, or text that stops after a `:`, a `,`, a number or a word stays a bad answer.
 - Every case thinks at `xhigh` (`triage.EFFORT`). Master ran `medium` for priority 3 and up (daily looks, reviews and
   deferred notes, the least urgent kinds) and `low` for every alert, urgent note, capture and hog. The 2026-11-07
-  replay of 32 real cases had blind judges grade (0-2, all kinds) low 1.73, xhigh 1.65, medium 1.44, and thinking off
-  failed half its runs. By kind, xhigh beat low on looks (2.0 against 1.8, n=5), reviews (1.92 against 1.83, n=12),
-  hogs (2.0 against 1.75, n=4) and rules (2.0 against 1.5, n=2); low beat xhigh on security (1.67 against 0.83, n=6),
-  captures (1.57 against 1.43, n=7) and notes (1.75 against 1.5, n=4). The samples are tiny, and part of xhigh's
+  replay of real cases had blind judges grade (0-2, all kinds) low 1.73, xhigh 1.65, medium 1.44, and thinking off
+  failed half its runs. By kind, xhigh beat low on looks (2.0 against 1.8), reviews (1.92 against 1.83), hogs (2.0
+  against 1.75) and rules (2.0 against 1.5); low beat xhigh on security (1.67 against 0.83), captures (1.57 against
+  1.43) and notes (1.75 against 1.5). The samples are tiny, and part of xhigh's
   security loss was the 200-character cut and a broken JSON reply, which this change fixes. Whether alerts should
   think at xhigh is for the user to confirm. The numbers come from that replay: no call passed 16384 completion tokens
   (the largest spent 7,334 on reasoning), and each request asks for 32768 (the user's figure: enough for almost
@@ -1955,7 +1955,7 @@ holds what became of each push) one row at the first one's place, its text endin
 local time, `yesterday` before it when that was the day before today and its date (`2026-03-07 23:30`) for any other day,
 since a night the clocks go forward holds two dates in a note's 24 h: words that never go stale between polls), its `since` the
 newest note's (so a repeat a minute ago reads as now) and its `cases` listing every note's case; every finding carries `cases` (`[case]`, or `[]` with none). The verdict still counts each note. The page's
-Dismiss posts `/api/cases/<id>,<id>,.../dismiss`, and `hk status` prints each fold's own `hk case 264-265,267-273
+Dismiss posts `/api/cases/<id>,<id>,.../dismiss`, and `hk status` prints each fold's own `hk case 12-13,15-21
 dismiss` under its row (hk folds nothing itself: it shows the server's rows). hk expands the list it prints (joined
 from every piece when pasted unquoted, and a single note's tag, `[case 41]`, is the id as it is, for every command that takes one, and refused before anything is built when it names more ids than one request
 line carries, http.server's 65,536 bytes). That route is `Engine.dismiss_cases`, which checks every case
@@ -2024,7 +2024,7 @@ running) is a plain manual run: shown, applied to nothing. Any other manual run 
 no answer runs it live, so an older housekeepd, or a store not yet holding a detail run, still works. The route takes
 what a run takes for its tool and host (`Engine._instance`): 404 for one a run couldn't name (a tool on several hosts
 needs `host`), 409 for a tool that's off; it leaves through the door like every answer. The largest stored detail
-seen is 24 KB (the CVE watch on the largest host), well under the runner's 1 MiB output cap; the poll carries only
+seen is 24 KB (the CVE watch on a big host), well under the runner's 1 MiB output cap; the poll carries only
 `detail_kept`, never the output.
 The panel's body is its scroll box (`flex: 1 1 auto; min-height: 0`), and a scroll past its end stops there
 (`overscroll-behavior: contain`, Safari 16 on), so a drag inside a body with something to scroll stays in it. While

@@ -3953,8 +3953,8 @@ test("the strip shows each open session with its links, state and folder, and ho
 test("each turn of the agent is a chip of its own: its case, its title, its state, amber only when it waits", async () => {
   const titles = ["Disk almost full on hub", "smbd.service failed", "Restic could not lock the repository on the hub "
     + "while the nightly backup ran, and the retry failed too", "", "Rotate the app's log"];
-  const turns = [TURN(188, titles[0]), TURN(189, titles[1]), TURN(223, titles[2], true), TURN(225, titles[3]),
-    TURN(303, titles[4], true)];
+  const turns = [TURN(72, titles[0]), TURN(73, titles[1]), TURN(77, titles[2], true), TURN(79, titles[3]),
+    TURN(83, titles[4], true)];
   const strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "working")], agent: AGENT(...turns) }));
   const [, label, ...chips] = strip.children;
   assert.equal(label.textContent, "housekeepd's agent");
@@ -3974,7 +3974,7 @@ test("each turn of the agent is a chip of its own: its case, its title, its stat
 });
 
 test("a turn's chip keeps its element through a poll with the same data, and only a changed one is drawn anew", async () => {
-  const before = AGENT(TURN(188, "Disk almost full"), TURN(223, "Restic lock"), TURN(303, "Rotate the log"));
+  const before = AGENT(TURN(72, "Disk almost full"), TURN(77, "Restic lock"), TURN(83, "Rotate the log"));
   let strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "working")], agent: before }));
   const [api, label, a, b, c] = strip.children;
   linksIn(b)[0].focus();
@@ -3982,12 +3982,12 @@ test("a turn's chip keeps its element through a poll with the same data, and onl
   assert.ok(same(strip.children, [api, label, a, b, c]));    // the same elements: a tap that spans the poll lands
   assert.equal(document.activeElement, linksIn(b)[0]);
   strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "working")],
-    agent: AGENT(TURN(188, "Disk almost full"), TURN(223, "Restic lock", true), TURN(303, "Rotate the log")) }));
+    agent: AGENT(TURN(72, "Disk almost full"), TURN(77, "Restic lock", true), TURN(83, "Rotate the log")) }));
   assert.ok(same([strip.children[1], strip.children[2], strip.children[4]], [label, a, c]));
-  assert.notEqual(strip.children[3], b);    // 223 now waits: drawn anew, amber
+  assert.notEqual(strip.children[3], b);    // 77 now waits: drawn anew, amber
   assert.ok(classes(strip.children[3]).includes("sess-wait"));
   strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "working")],
-    agent: AGENT(TURN(223, "Restic lock", true), TURN(303, "Rotate the log")) }));    // 188's turn ended
+    agent: AGENT(TURN(77, "Restic lock", true), TURN(83, "Rotate the log")) }));    // 72's turn ended
   assert.equal(strip.children.length, 4);
   assert.equal(strip.children[3], c);
   strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "working")], agent: null }));    // no turn: no label either
@@ -4026,14 +4026,14 @@ test("a session chip shows the subagents it has working in the server's words, n
 
 test("a turn chip of housekeepd's agent shows the subagents its process has working, as a session's", async () => {
   const strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "idle")],
-    agent: AGENT({ ...TURN(188, "Disk almost full", true), ...AGENTS(2) }, { ...TURN(223, "Restic lock"), ...AGENTS(0) }) }));
+    agent: AGENT({ ...TURN(72, "Disk almost full", true), ...AGENTS(2) }, { ...TURN(77, "Restic lock"), ...AGENTS(0) }) }));
   const [, , busy, calm] = strip.children;    // the session, the label, then the turns
   assert.deepEqual(byClass(busy, "sess-agents").map((e) => [e.textContent, e.className]), [["· 2 agents", "sess-agents dim"]]);
   assert.equal(byClass(busy, "sess-agents")[0].parentNode, byClass(busy, "sess-turn")[0]);    // inside the link
   assert.ok(classes(busy).includes("sess-wait"));    // amber for its prompt, not for its agents
   assert.equal(byClass(calm, "sess-agents").length, 0);
   const unknown = await pollClaude(CLAUDE({ sessions: [SESS("api", "idle")],    // its process not found: the server's words
-    agent: AGENT({ ...TURN(188, "Disk almost full"), agents: null, agents_words: "agents not tracked" }) }));
+    agent: AGENT({ ...TURN(72, "Disk almost full"), agents: null, agents_words: "agents not tracked" }) }));
   assert.deepEqual(byClass(unknown.children[2], "sess-agents").map((e) => e.textContent), ["· agents not tracked"]);
 });
 

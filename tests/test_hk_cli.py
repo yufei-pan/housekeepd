@@ -3211,8 +3211,7 @@ def test_a_huge_typed_range_is_refused_without_building_it():
     with pytest.raises(cli.UsageError, match="names 999999999999 cases"):
         cli._case_list("1-999999999999")    # a list this size would take terabytes: it is counted, never built
     assert cli._case_list("[cases 1-3, 5]") == [1, 2, 3, 5]
-    assert cli._joined(["264-265,", "267-273,", "277", "dismiss", "5,", "6"]) == ["264-265, 267-273, 277", "dismiss",
-                                                                                  "5,", "6"]
+    assert cli._joined(["12-13,", "15-21,", "25", "dismiss", "5,", "6"]) == ["12-13, 15-21, 25", "dismiss", "5,", "6"]
 
 
 def test_hk_case_dismiss_reason_with_a_number(srv, book):

@@ -93,7 +93,7 @@ change takes it. Reviewers read this first and don't raise these again.
   hold in housekeepd's turns too. Other secret files, and routes those rules don't name, stay open: what stands between
   such a secret and what a steered turn sends is the model, its instructions (text outsiders can write is data and may
   be an attack), the redaction hook on tool results, and housekeepd's own door on everything `hk` prints.
-- Why: it is what the user's terminal sessions do, and the strict mode was no check at all: 116 of 117 prompts in half an
+- Why: it is what the user's terminal sessions do, and the strict mode was no check at all: 99% of the prompts in half an
   hour were allowed, a deploy among them, because nobody reads them all. A wall around keys was weighed: running every
   turn as a dedicated unprivileged user is a real kernel boundary, but turns would lose root work (ssh, restarts,
   deploys). On one host a root process can't be walled off from root's files, so the old deny list of secret paths
@@ -847,8 +847,8 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: a miss comes from a burst of alerts, or from an alert that arrives while a capture is mid-triage: rule,
   security and urgent cases already go first in the queue (`P_ALERT`, `P_URGENT`). A second triage lane doesn't help:
   the model server's throughput is fixed (two requests decode at about half speed each), so an alert run beside a
-  look finishes about when it would have after waiting. At xhigh, a simulation of the 110 real alerts of 2026-11-03 to
-  11-07 missed 0.2 to 0.9 per 110 on an idle server (verdicts p50 48 s, p99 132 s), and 11 to 25 with the server
+  look finishes about when it would have after waiting. At xhigh, a simulation of the real alerts of 2026-11-03 to
+  11-07 missed 0.2% to 0.8% on an idle server (verdicts p50 48 s, p99 132 s), and 10% to 23% with the server
   shared the whole time; sampled every 10 s for 6,465 samples (2026-11-07 18:44 to 11-08 14:33), the server was busy
   1.8% of the time and never held two requests at once.
 - Revisit when: a security or rule push goes without its why more than once a month.

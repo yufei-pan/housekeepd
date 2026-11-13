@@ -272,21 +272,21 @@ def test_the_agent_has_one_entry_per_turn_in_start_order_and_names_the_waiting_o
     """The page's chips and hk's line come from here (RULES 10): one entry per turn in the order the runner started them,
     oldest first like the user's sessions, each with its case's title; a turn on a case that closed keeps whatever title
     it was given. hk's line names the waiting cases in case order."""
-    turns = {303: "c", 188: "a", 225: "b", 223: "d", 189: "e"}    # as the runner claimed them
-    titles = {188: "Disk almost full on hub", 189: "smbd failed", 223: "A closed case's title", 225: "",
-              303: "Rotate the app's log"}    # 223 closed: the engine gives the store's title
-    item = sessions.agent_item(turns, {223, 303, 999}, titles)    # 999: a prompt on no running turn
-    assert [t["case"] for t in item["turns"]] == [303, 188, 225, 223, 189]
+    turns = {83: "c", 72: "a", 79: "b", 77: "d", 73: "e"}    # as the runner claimed them
+    titles = {72: "Disk almost full on hub", 73: "smbd failed", 77: "A closed case's title", 79: "",
+              83: "Rotate the app's log"}    # 77 closed: the engine gives the store's title
+    item = sessions.agent_item(turns, {77, 83, 999}, titles)    # 999: a prompt on no running turn
+    assert [t["case"] for t in item["turns"]] == [83, 72, 79, 77, 73]
     assert [(t["title"], t["state"], t["words"]) for t in item["turns"]] == [
         ("Rotate the app's log", "waiting", "waiting for you"), ("Disk almost full on hub", "working", "working"),
         ("", "working", "working"), ("A closed case's title", "waiting", "waiting for you"),
         ("smbd failed", "working", "working")]
     assert item["state"] == "waiting"
     assert "".join(p["text"] for p in item["parts"]) == ("housekeepd's agent: 5 turns · 2 waiting for you "
-                                                         "(cases 223, 303)")
-    assert [p["text"] for p in item["parts"] if p.get("state") == "waiting"] == ["2 waiting for you (cases 223, 303)"]
-    later = sessions.agent_item({**turns, 101: "f"}, set(), titles)    # a turn starts on an older case: it goes last,
-    assert [t["case"] for t in later["turns"]] == [303, 188, 225, 223, 189, 101]    # so no chip moves down
+                                                         "(cases 77, 83)")
+    assert [p["text"] for p in item["parts"] if p.get("state") == "waiting"] == ["2 waiting for you (cases 77, 83)"]
+    later = sessions.agent_item({**turns, 4: "f"}, set(), titles)    # a turn starts on an older case: it goes last,
+    assert [t["case"] for t in later["turns"]] == [83, 72, 79, 77, 73, 4]    # so no chip moves down
     calm = sessions.agent_item({7: "x", 4: "y"}, set(), {})
     assert calm["state"] == "working" and calm["parts"] == [{"text": "housekeepd's agent: 2 turns"}]
     assert [(t["case"], t["title"]) for t in calm["turns"]] == [(7, ""), (4, "")]    # no title known: "", not a guess

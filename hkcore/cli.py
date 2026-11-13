@@ -106,7 +106,7 @@ Commands:
                 hk case <id> resolve [reason...]   you or Claude fixed it (as hk resolve)
                 hk case <id> dismiss          close it, no push: it was not a problem; a capture's note goes with
                                               it, also once the case has closed (hk status names a note's case)
-                hk case 264-265,267-273 dismiss   a fold of notes at once, as hk status prints under its row
+                hk case 12-13,15-21 dismiss       a fold of notes at once, as hk status prints under its row
                 hk case <id> noise            triage should have kept it quiet (also: quiet); a line in its notes
                 hk case <id> should-push      triage should have pushed it (also: missed, should-have-pushed)
                 hk case <id> expected         its security item is fine: Expected from now on (also: expect)
@@ -1254,7 +1254,7 @@ TAP_WORDS = {"dismiss": "dismiss", "dismissed": "dismiss", "close": "dismiss", "
              **{word: "resolve" for word in RESOLVE_WORDS}}
 TAP_DONE = {"dismiss": "dismissed", "expected": "marked expected", "accept": "accepted", "task": "kept as a task"}
 REASON_TAPS = ("resolve", "dismiss", "accept", "task")    # with the id first, the words after one of these are its reason
-# a fold's cases as hk prints them (`[cases 264-265, 267-273, 277]`), one word: quoted when it holds spaces
+# a fold's cases as hk prints them (`[cases 12-13, 15-21, 25]`), one word: quoted when it holds spaces
 _ONE = r"#?\d{1,12}(?:-\d{1,12})?"
 CASE_LIST = re.compile(r"\s*\[?\s*(?:cases?[\s/#:]*)?(%s(?:\s*,\s*%s)*)\s*,?\s*\]?\s*" % (_ONE, _ONE), re.I)
 REQUEST_LINE_MAX = 65536 - 64    # bytes of ids one Dismiss request carries: http.server reads the request line with
@@ -1262,8 +1262,8 @@ REQUEST_LINE_MAX = 65536 - 64    # bytes of ids one Dismiss request carries: htt
 
 
 def _joined(words):
-    """The words with a list typed across several at the start (`264-265, 267-273, 277`, or hk's tag pasted unquoted,
-    `[cases 264-265, 267-273]`) as one word: the longest run of leading words that reads as one list, in one pass."""
+    """The words with a list typed across several at the start (`12-13, 15-21, 25`, or hk's tag pasted unquoted,
+    `[cases 12-13, 15-21]`) as one word: the longest run of leading words that reads as one list, in one pass."""
     words = list(words)
     for k in range(len(words), 1, -1):
         if CASE_LIST.fullmatch(" ".join(words[:k])):
@@ -1277,11 +1277,11 @@ def _case_ref(word):
 
 
 def _case_list(word, usage=CASE_USAGE):
-    """The ids in `264-265,267-273,277` (or the bracketed form hk prints), in order, each once; UsageError for a range
+    """The ids in `12-13,15-21,25` (or the bracketed form hk prints), in order, each once; UsageError for a range
     that runs backwards."""
     m = CASE_LIST.fullmatch(word)
     if not m:
-        raise UsageError("a case list is ids and ranges joined by commas, such as 264-265,267-273 (got: %s)" % word,
+        raise UsageError("a case list is ids and ranges joined by commas, such as 12-13,15-21 (got: %s)" % word,
                          usage)
     spans = []
     for part in m.group(1).split(","):
@@ -1349,7 +1349,7 @@ def _tap_case(client, positional, as_json):
 
 
 def _dismiss_list(client, ids, reason, as_json):
-    """hk case 264-265,267-273 dismiss: one Dismiss of a fold of notes (the server takes a list only when it is one fold:
+    """hk case 12-13,15-21 dismiss: one Dismiss of a fold of notes (the server takes a list only when it is one fold:
     one source, host and title), said with the fold's host and title."""
     if len(ids) == 1:
         return _tap_case(client, [str(ids[0]), "dismiss"] + ([reason] if reason else []), as_json)
@@ -1826,7 +1826,7 @@ ASK_ACTIVE = ("queued", "running", "waiting", "closing")    # a turn is on its w
 ASK_POLL_S = 1
 ASK_QUIET_POLLS = 3    # polls (seconds) `hk ask` prints nothing before it says the turn is going on
 ASK_DOWN_S = 60    # how long a poll waits out housekeepd not answering: a restart carries the turn on
-#   7 times the longest measured restart (1 to 8 s, 12 restarts)
+#   7 times the longest measured restart (1 to 8 s)
 ASK_WHO = {"claude-tool": "tool"}
 _PROMPT_ID = re.compile(r"#?(\d{1,12})")
 _PROMPT_VERBS = {"allow": "allow", "yes": "allow", "deny": "deny", "no": "deny", "answer": "answer"}

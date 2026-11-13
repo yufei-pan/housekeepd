@@ -496,7 +496,7 @@ def _ids(f):
 
 
 def _case_tag(f):
-    """` [case <id>]` for a finding that has a case (`hk case <id>`), ` [cases 264-273]` for a fold, else ""."""
+    """` [case <id>]` for a finding that has a case (`hk case <id>`), ` [cases 12-21]` for a fold, else ""."""
     ids = _ids(f)
     return _case_ranges(ids) if ids else ""
 
@@ -529,12 +529,12 @@ def _case_line(c):
 
 
 def case_ranges(ids):
-    """`7`, or `264-265, 267-273, 277`: hk's words for a list of cases."""
+    """`7`, or `12-13, 15-21, 25`: hk's words for a list of cases."""
     return _case_ranges(ids).strip()[1:-1].partition(" ")[2]
 
 
 def _case_ranges(ids):
-    """` [case 7]`, or ` [cases 264-265, 267-273, 277]`: the numbers sorted, runs of consecutive ones as ranges."""
+    """` [case 7]`, or ` [cases 12-13, 15-21, 25]`: the numbers sorted, runs of consecutive ones as ranges."""
     ids = sorted(set(ids))
     if len(ids) == 1:
         return " [case %d]" % ids[0]

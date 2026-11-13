@@ -91,7 +91,7 @@ def test_unit_file_keys():
 
 
 def test_the_measured_tool_timeouts():
-    """Sized from a week of runs (2026-11-07): guests' longest took 10.7 s against 15; two journal runs reached the
+    """Sized from a week of runs (2026-11-07): guests' longest took 10.7 s against 15; some journal runs reached the
     inner 25 s. Each inner timeout stays inside its tool's, with run_cmd's 4 s to end a late child."""
     tools = load_tools(HK / "tools", HOST_NAMES, local="hub")
     assert (tools["guests"].timeout, tools["journal"].timeout, tools["host"].timeout) == (30, 60, 30)

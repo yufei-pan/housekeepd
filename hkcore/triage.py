@@ -21,10 +21,10 @@ from hkcore.llm import LLMError
 from hkcore.notify import clean_text
 from hkcore.toolspec import ArgError, overlay_file, resolve_args
 
-# The level, the time limits and the run count come from the 2026-11-07 replay of 32 real cases at each thinking level
+# The level, the time limits and the run count come from the 2026-11-07 replay of real cases at each thinking level
 # (docs/design.md, Triage).
 EFFORT = "xhigh"    # one level for every case, the user's pick: thinking off failed half its runs, medium graded worst
-# 600 s: the branch's xhigh replay (32 cases, 2 requests in flight) took 338 s at most, and the first replay's slowest
+# 600 s: the branch's xhigh replay (2 requests in flight) took 338 s at most, and the first replay's slowest
 # xhigh run took 599.84 s, just inside it; the estimate for a review alone is about 300 s.
 TRIAGE_MAX_S = 600
 REQUEST_TIMEOUT_S = 10    # the probe's limit (GET /models answers in milliseconds); a triage's request uses what is left
@@ -796,10 +796,10 @@ class Triage:
                                 now=self.clock(), zone=zone)
         # One level for every case (EFFORT). Master ran `medium` for priority 3 and up (daily looks, reviews and
         # deferred notes: the least urgent kinds) and `low` for every alert, urgent note, capture and hog. In the
-        # 2026-11-07 replay of 32 real cases, blind judges graded (0-2, all kinds) low 1.73, xhigh 1.65 and medium
-        # 1.44. By kind xhigh beat low on looks (2.0 v 1.8, n=5), reviews (1.92 v 1.83, n=12), hogs (2.0 v 1.75,
-        # n=4) and rules (2.0 v 1.5, n=2); low beat xhigh on security (1.67 v 0.83, n=6), captures (1.57 v 1.43,
-        # n=7) and notes (1.75 v 1.5, n=4). Samples are tiny, and part of xhigh's security loss was the 200-character
+        # 2026-11-07 replay of real cases, blind judges graded (0-2, all kinds) low 1.73, xhigh 1.65 and medium
+        # 1.44. By kind xhigh beat low on looks (2.0 v 1.8), reviews (1.92 v 1.83), hogs (2.0 v 1.75) and rules
+        # (2.0 v 1.5); low beat xhigh on security (1.67 v 0.83), captures (1.57 v 1.43) and notes (1.75 v 1.5).
+        # Samples are tiny, and part of xhigh's security loss was the 200-character
         # cut and a broken JSON reply, which this branch fixes. The level for alerts is the user's to confirm.
         keys = self._review_keys(case) if case.get("kind") == "review" else None
         deadline = self._mono() + TRIAGE_MAX_S

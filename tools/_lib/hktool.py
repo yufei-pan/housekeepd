@@ -669,7 +669,7 @@ WHOLE_UNITS = ("apt-daily-upgrade.service", "dnf-automatic.service")    # one st
 # failed update is never retried (a retry would reboot the host).
 REBOOT_UPDATER = "/usr/bin/pikvm-update"
 STEPS_MAX = 10    # at most this many failed steps travel in update-retry's `steps`
-#   10 times the most failed steps a real failed update named (1, of 2 seen)
+#   10 times the most failed steps a real failed update named (1)
 STEP_MAX = 120    # characters in one step name
 # The hand-off from update-retry to the update script, for one run (see README "Retrying a failed update"):
 # line 1 the unit, line 2 the epoch seconds it was written, then one step name a line.

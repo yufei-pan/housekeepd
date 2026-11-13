@@ -39,7 +39,7 @@ FAIL_H = 3.0
 WARN_H = 24.0
 #   the triage design's line (a call): projected full within a day
 API_TIMEOUT_S = 10
-#   inside the tool's 60 s; the longest of 3,645 measured runs took 5.1 s
+#   inside the tool's 60 s; the longest measured run took 5.1 s
 
 
 def mount_of(slug):

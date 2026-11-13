@@ -42,9 +42,9 @@ from hkcore.triage import button_note, refused_restart
 GREY_WARN_S = 600
 #   ten 60 s runs: nothing stayed grey that long in the measured week, so it never misfired
 DEBOUNCE_RUNS = 2
-#   one missed run of a 60 s tool is a blip: unreachable streaks of one run were seen 5 times in a week
+#   one missed run of a 60 s tool is a blip: unreachable streaks of one run were seen in the week
 UNREACHABLE_AFTER_S = 180
-#   three 60 s runs: it filtered 5 one-run blips and let both real outages (373 s and longer) through
+#   three 60 s runs: it filtered the one-run blips and let every real outage (373 s and longer) through
 EVENT_KEEP_S = 86400
 EVENT_HOST = re.compile(r"[A-Za-z0-9._-]{1,64}")    # a host name an event may bring that nobody configured
 
@@ -329,7 +329,7 @@ class Engine:
         self.agent = AgentRunner(store, config, hosts, self.cases, notifier, clock=clock)    # no side effect yet
         self.cases.agent = self.agent
         self.proposals = self.cases.proposals = Proposals(self)    # no side effect yet
-        # The fast pool defaults to the core count, as the slow one does: at a fixed 8 it was full in 1,315 spans of a
+        # The fast pool defaults to the core count, as the slow one does: at a fixed 8 it was full in many spans of a
         # measured week (2026-11-07), queueing runs up to about 2 s, while the runs mostly wait on ssh
         self._pool = ThreadPoolExecutor(pool_size or os.cpu_count() or 1, thread_name_prefix="hk-run")
         # see tick. The slow runs wait on ssh, so the pool defaults to the core count: a restart runs them on every
