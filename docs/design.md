@@ -2027,10 +2027,20 @@ row plus a tap, which is the only boundary.
 **The case's taps** are the server's `taps`, grouped by role: Noise and Should have pushed (feedback about the push; they
 close nothing) under `Tell <triage name>:`; then what closes the case without a fix (Expected, Dismiss or Done, Make it a
 task); then the main action, filled and last (Resolve green, Accept blue). A desktop row has the feedback on the left and
-the rest at the right edge, the main action rightmost; under 600 px each group takes the width, the closing taps share a
-row and the main action is alone at full width at the bottom, where a thumb is when the page is scrolled to its end. Taps
-stay 20 px apart, and so do the groups. Look into it and Send start Claude's work, so they wear a blue outline
-(`tap-go`) and the case keeps one filled main action; Send sits at the right edge of its box on a desktop and fills the
+the rest at the right edge, the main action rightmost; under 600 px each group takes the width and the closing taps
+share a row. A case's Resolve is not in that row: it is in `.taps-bar`, after everything else, with `say`, the line every
+tap's words go to (`caseEls`; a case with no Resolve has no bar, and its `say` stays last). Under 600 px the bar is
+`position: sticky` at the panel body's bottom edge (`bottom: -16px` and a -16px bottom margin take back the body's
+padding, which a sticky bottom otherwise keeps under it; measured), full width, 69 px with no words, so Resolve and what
+a tap said are on screen at every scroll position (the user's pick, 2026-11-12, after a long case's Resolve sat 1 to
+4.5 phone screens down); the content scrolls under it. On a desktop the bar is in the flow: Resolve on its own row at the
+right, under the other taps, the words above it. A suggestion's Accept stays with its taps under its body. The bar is
+part of the draw like the rest: a redraw builds it again, its Resolve is inert when new to a draw and drawn at work
+while `view.checking` is set, as before. The page doesn't ask to draw under a phone's home indicator (no
+`viewport-fit=cover`), so the bar needs no safe-area padding; with the keyboard up, it stays at the panel's bottom,
+under the keyboard, and the reply box above it is where the typing is. Taps stay 20 px apart, and so do the groups.
+Look into it and Send start Claude's work, so they wear a blue outline (`tap-go`) and the case keeps one filled main
+action; Send sits at the right edge of its box on a desktop and fills the
 width right under it on a phone. A case's taps are inert for 600 ms when new to a draw (not only a suggestion's: Dismiss
 and Resolve can sit mid-screen under the second half of the double tap that opened the panel), and so are Send and Look
 into it or Stop (`agentEls`: full width on a phone). `inert` leaves a button that is disabled alone: a Resolve check
@@ -2062,8 +2072,11 @@ finds a turn on the shown case with no case poll running (a push's tap, `hk ask`
 the case is in `open_cases` with a turn state, or, for a closed case, listed in `agent.running`. Coming back to the
 page (`visibilitychange`) draws the shown case again, since a turn may have run and ended while it was away. With the
 agent off in the middle of a turn the case page keeps Stop, the live text and the prompts (`stop_turn` doesn't need
-the agent on) and offers no reply box or Look. A case opens at the bottom when a turn is going or a prompt waits. Each
-box keeps its draft in `sessionStorage` (`hk-draft:ask`, `hk-draft:case:<id>`; every access in a try/catch), so a
+the agent on) and offers no reply box or Look. A case opens at the bottom when a turn is going or a prompt waits:
+`drawCase` sets the scroll after `drawLive` and `takePrompts` have filled the live line and the prompts, which on a first
+open (a push's link, a tap on the list) are new then; set before them, it landed a prompt's height short of the end
+(264 px for a 4-line command). Each box keeps its draft in `sessionStorage` (`hk-draft:ask`, `hk-draft:case:<id>`;
+every access in a try/catch), so a
 reload brings it back, and a successful send clears it. The reply box and the live and prompt regions belong to a
 per-case view (`caseViews`) and stay in the panel through a draw (`syncChildren`), so the draft, focus and caret are
 never touched; the scroll position and open folds (`data-fold`, by line id) are put back. New text is followed only

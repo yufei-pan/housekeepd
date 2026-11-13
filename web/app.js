@@ -1339,15 +1339,17 @@ async function drawCase(cid, signal, message = "") {
   const open = caseView === view ? foldsOpen() : new Set();
   syncChildren(body, caseEls(c, now, message, view));
   for (const d of body.querySelectorAll(".tl-fold[data-fold]")) if (open.has(d.dataset.fold)) d.open = true;
-  // A case opened with a turn going or a prompt waiting starts at the bottom, where the reply and the answer are, so
-  // that following new text works; any other case opens at the top.
   const busy = pollEvery(c.agent.state) > 0 || c.agent.prompts.length > 0;
-  body.scrollTop = follow || (caseView !== view && busy) ? body.scrollHeight : top;
+  const toBottom = follow || (caseView !== view && busy);
   caseView = view;
   view.after = highestLine(c.lines, 0);
   view.key = pollKey(c.agent);
   drawLive(view, c.agent, now);
   takePrompts(view, c.agent);
+  // A case opened with a turn going or a prompt waiting starts at the bottom, where the reply and the answer are, so
+  // that following new text works; any other case opens at the top. Set once all is drawn: on a first open the prompt
+  // and the live line fill in only now, and set before them the panel landed a prompt's height short of its end.
+  body.scrollTop = toBottom ? body.scrollHeight : top;
   pollCase(cid, signal);
   return true;
 }
@@ -1973,14 +1975,19 @@ function caseEls(c, now, message, view) {
   const fresh = taps.filter((b) => caseView !== view || !(view.verbs || []).includes(verbOf.get(b)));
   if (fresh.length) inert(fresh);
   view.verbs = taps.map((b) => verbOf.get(b));
-  const tapRow = !taps.length ? null : el("div", { class: "actions taps" },
+  // Resolve (a case's main action; a suggestion's Accept stays with its taps under its body) is in a bar of its own
+  // after the other taps, with the line every tap's words go to: on a phone the bar sticks to the panel's bottom edge,
+  // so Resolve and what a tap said are on screen at every scroll position (style.css).
+  const bar = !idea && main.length ? el("div", { class: "taps-bar" }, say, el("div", { class: "actions" }, main)) : null;
+  const row = bar ? [] : main;
+  const tapRow = !feedback.length && !closing.length && !row.length ? null : el("div", { class: "actions taps" },
     feedback.length ? el("div", { class: "tap-group tap-feedback-group" },
       el("span", { class: "tap-label" }, `Tell ${modelName(c)}:`), feedback) : null,
-    closing.length || main.length ? el("div", { class: "tap-group tap-close-group" }, closing, main) : null);
+    closing.length || row.length ? el("div", { class: "tap-group tap-close-group" }, closing, row) : null);
   // A case with no Resolve says why in a dim line where it would be, so its absence is not a gap (a login case).
   const noResolve = !verbs.includes("resolve") && typeof c.resolve_why === "string" && c.resolve_why
     ? el("p", { class: "dim resolve-why" }, c.resolve_why) : null;
-  const end = [tapRow, noResolve, reasoned ? view.dismiss.el : null, say].filter(Boolean);
+  const end = [tapRow, noResolve, reasoned ? view.dismiss.el : null, bar || say].filter(Boolean);
   out.splice(idea ? ideaAt : out.length, 0, ...end);
   return out;
 }

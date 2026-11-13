@@ -328,9 +328,12 @@ a capture, a conversation, what a daily look raised) closes as `resolved by the 
 "not a problem", and the daily look and the scout read the difference. That includes a security matter nothing checks (a
 security note, one from a look) once it has pushed. A login case has no Resolve: a login happened, and no fix clears it
 (Expected says it was fine; the page says so where Resolve would be). A finding that still shows when you tap Resolve
-stays open and says so, even if its case moved on meanwhile. On the page the main action, Resolve (or a suggestion's Accept), is filled and comes last: full width at the
-bottom on a phone, rightmost on a desktop; Expected and Dismiss sit before it, and Noise and Should have pushed, which
-close nothing, stand apart under "Tell <model>:".
+stays open and says so, even if its case moved on meanwhile. On the page the main action, Resolve (or a suggestion's
+Accept), is filled and comes last; Expected and Dismiss sit before it, and Noise and Should have pushed, which close
+nothing, stand apart under "Tell <model>:". On a phone Resolve is in a bar along the case's bottom edge, full width, on
+screen wherever you have scrolled to (69 px of the screen), with the line where every tap's words appear; the other taps
+stay at the end of the case. On a desktop it is on its own row at the right, under the other taps. A case
+whose Claude turn is going or waits on you opens scrolled to its end, the prompt and the reply box in view.
 
 ## Triage
 

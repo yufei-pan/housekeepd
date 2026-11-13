@@ -1739,6 +1739,27 @@ test("a case opens at the bottom when a turn is going, and at the top when nothi
 const CSS = readFileSync(new URL("../../web/style.css", import.meta.url), "utf8");
 const BASH = { id: 500, case: 300, host: "hub", kind: "tool", tool: "Bash", say: "Claude wants to run", shown: "df -h",
   cut: false, differs: false, allow_why: "", description: "", subagent: "", questions: [], opened: T - 5 };
+
+test("a case opens at the real bottom on its first open, under the prompt and the live line drawn after the rest",
+  async () => {
+    await pollWith({});
+    pollTimers.length = 0;
+    const panel = panelBody();
+    const was = panel.scrollHeight;
+    // as in a browser, the panel is as tall as what is drawn in it: the prompt and live regions fill in last
+    Object.defineProperty(panel, "scrollHeight", { configurable: true, set() {},
+      get: () => 1000 + 300 * byClass(panel, "prompt").length + 100 * byClass(panel, "live").length });
+    panel.clientHeight = 500;
+    try {
+      await showCase(talk(439, { state: "waiting", session: SID, resume_cmd: RESUME, prompts: [{ ...BASH, id: 610, case: 439 }] }));
+      assert.equal(panel.scrollTop, 1300);
+      await showCase(talk(440, { state: "running", session: SID, resume_cmd: RESUME, live: { text: "at it", tool: null } }));
+      assert.equal(panel.scrollTop, 1100);
+    } finally {
+      Object.defineProperty(panel, "scrollHeight", { configurable: true, enumerable: true, writable: true, value: was });
+      pollTimers.length = 0;
+    }
+  });
 const QUESTION = { ...BASH, kind: "question", tool: "AskUserQuestion", say: "Claude asks", shown: "{}" };
 const PLAN = { ...BASH, kind: "plan", tool: "ExitPlanMode", say: "Claude proposes a plan", shown: "plan" };
 const WHY = "It holds what reads as a secret, so it can't be allowed.";    // a server's allow_why, made up
@@ -3486,11 +3507,49 @@ test("taps are grouped by role: feedback, what closes it, then the main action l
   assert.deepEqual(buttons(feedback).map((b) => [b.textContent, b.className]),
     [["Noise", "tap tap-feedback"], ["Should have pushed", "tap tap-feedback"]]);
   assert.equal(close.className, "tap-group tap-close-group");
-  assert.deepEqual(buttons(close).map((b) => [b.textContent, b.className]),
-    [["Dismiss", "tap"], ["Resolve", "tap tap-main tap-resolve"]]);
+  assert.deepEqual(buttons(close).map((b) => [b.textContent, b.className]), [["Dismiss", "tap"]]);
+  const bar = byClass(panelBody(), "taps-bar")[0];    // the main action comes last, in its own bar
+  assert.deepEqual(buttons(bar).map((b) => [b.textContent, b.className]), [["Resolve", "tap tap-main tap-resolve"]]);
   await showCase({ ...CASE, id: 411, fix: null, taps: ["resolve"], resolve_check: { tool: "app-check", host: "hub" } });
-  assert.deepEqual(buttons(byClass(panelBody(), "taps")[0]).map((b) => b.textContent), ["Resolve: check now"]);
+  assert.deepEqual(buttons(byClass(panelBody(), "taps-bar")[0]).map((b) => b.textContent), ["Resolve: check now"]);
+  assert.equal(byClass(panelBody(), "taps").length, 0);    // nothing else to tap: no row for it
   assert.equal(byClass(panelBody(), "tap-feedback-group").length, 0);    // no feedback taps: no label either
+});
+
+test("Resolve and the taps' words are in a bar at the case's end; a case with no Resolve, and a suggestion, have none",
+  async () => {
+    await showCase({ ...CASE, id: 415, kind: "capture", source: "event", taps: ["resolve", "noise", "should-push", "dismiss"],
+      resolve_check: null });
+    const kids = panelBody().children;
+    assert.deepEqual(kids.slice(-3).map((e) => e.className), ["tl-fold ev-fold", "actions taps", "taps-bar"]);
+    const bar = kids.at(-1);
+    assert.deepEqual(bar.children.map((e) => e.className), ["tap-say", "actions"]);    // the words, then Resolve
+    assert.deepEqual(buttons(kids.at(-2)).map((b) => b.textContent), ["Noise", "Should have pushed", "Dismiss"]);
+    calm();
+    answers.push({ status: 400, body: { error: "the case is closed" } });
+    named(panelBody(), "Dismiss").click();    // another tap's words land there too, in view
+    await settle();
+    assert.equal(byClass(bar, "tap-say")[0].textContent, "400 the case is closed");
+    const why = "logins reports what happened, which no fix clears: it closes when the finding clears, or tap Expected";
+    await showCase({ ...CASE, id: 416, kind: "security", fix: null, taps: ["expected"], resolve_why: why });
+    assert.equal(byClass(panelBody(), "taps-bar").length, 0);
+    assert.deepEqual(panelBody().children.slice(-3).map((e) => e.className), ["actions taps", "dim resolve-why", "tap-say"]);
+    await showCase(ideaPage(417));    // Accept stays with the suggestion's other taps, under its body
+    assert.equal(byClass(panelBody(), "taps-bar").length, 0);
+    assert.deepEqual(buttons(byClass(panelBody(), "taps")[0]).map((b) => b.textContent).at(-1), "Accept");
+    closePage();
+  });
+
+test("on a phone the Resolve bar sticks to the panel's bottom edge, and on a desktop it stays at the case's end", () => {
+  const at = CSS.indexOf("@media (max-width: 600px)");
+  const phone = CSS.slice(at);
+  // -16px: the panel body's bottom padding, which a sticky bottom would otherwise keep below the bar
+  assert.match(CSS, /\.panel-body \{ padding: 4px 16px 16px;/);
+  assert.match(phone, /\.taps-bar \{ position: sticky; bottom: -16px;[^}]*margin: 16px -16px -16px;/);
+  assert.match(phone, /\.taps-bar \{[^}]*background: var\(--surface\);[^}]*border-top: 1px solid var\(--line\);/);
+  assert.match(phone, /\.taps-bar \.actions > button \{ flex: 1 0 100%; \}/);
+  assert.doesNotMatch(CSS.slice(0, at), /sticky/);
+  assert.match(CSS, /\.taps-bar \.actions \{ justify-content: flex-end;/);    // a desktop's Resolve at the right edge
 });
 
 test("Resolve with a check says it is checking, then the server's words; still there reads amber", async () => {
