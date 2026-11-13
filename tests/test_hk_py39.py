@@ -5,7 +5,8 @@ import pytest
 
 from hk_testlib import HK, py39
 
-TOOL_FILES = sorted(list((HK / "tools").glob("*/run")) + list((HK / "tools").glob("*/*.py")))
+TOOL_FILES = sorted(list((HK / "tools").glob("*/run")) + list((HK / "tools").glob("*/*.py"))
+                    + list((HK / "tools" / "_lib" / "tomli").glob("*.py")))    # the vendored parser runs on 3.9 too
 
 
 COMPILE_ALL = "import sys\nfor f in sys.argv[1:]:\n    compile(open(f).read(), f, 'exec')\n"

@@ -596,6 +596,8 @@ class FakeFeeds(ThreadingHTTPServer):
 
     `vulns` holds records by ID for GET /v1/vulns/<id> (replies key "/v1/vulns"); an ID it lacks is a 404 whose body is
     the error shape OSV gives a 400: `code` and `message`. `endless` names packages /v1/query must never be asked for.
+    `ubuntu_records` holds Ubuntu's records by CVE for GET <ubuntu>/<CVE>.json (replies key "/ubuntu"); a CVE it lacks is
+    Ubuntu's 404, `{"message": ...}`.
 
     `replies[path]` goes first, one a request: ("status", code[, body]), ("json", value), ("raw", bytes),
     ("redirect", url), ("hang", seconds), ("drip", seconds between bytes, count) for a body that trickles,
@@ -612,10 +614,11 @@ class FakeFeeds(ThreadingHTTPServer):
         self.hits = {}
         self.records = {}
         self.vulns = {}
+        self.ubuntu_records = {}
         self.endless = set()    # package names whose /v1/query fails: a real one for a kernel never ends
         self.page_size = 1000
         self.dead_pages = False
-        self.replies = {"/v1/querybatch": [], "/v1/query": [], "/v1/vulns": [], "/kev": [], "/tracker": []}
+        self.replies = {"/v1/querybatch": [], "/v1/query": [], "/v1/vulns": [], "/kev": [], "/tracker": [], "/ubuntu": []}
         self.kev_doc = padded_kev()
         self.tracker_doc = padded_tracker()
         self.requests = []
@@ -633,6 +636,10 @@ class FakeFeeds(ThreadingHTTPServer):
     @property
     def tracker(self):
         return self.osv + "/tracker"
+
+    @property
+    def ubuntu(self):
+        return self.osv + "/ubuntu"
 
     def add_kev(self, cve, vendor="VendorA", product="Widget", date="2020-01-02"):
         """One more known-exploited entry, the list's count kept true."""
@@ -720,7 +727,7 @@ class _FeedsHandler(BaseHTTPRequestHandler):
         self._json(result)
 
     def _answer(self, body):
-        path = "/v1/vulns" if self.path.startswith("/v1/vulns/") else self.path
+        path = "/v1/vulns" if self.path.startswith("/v1/vulns/") else "/ubuntu" if self.path.startswith("/ubuntu/") else self.path
         replies = self.server.replies.get(path)
         if replies is None:
             return self._send(404)
@@ -753,6 +760,10 @@ class _FeedsHandler(BaseHTTPRequestHandler):
         if path == "/v1/vulns":
             record = self.server.vulns.get(self.path[len("/v1/vulns/"):])
             return self._json(record) if record else self._refuse("Bug not found.", 404)
+        if path == "/ubuntu":
+            cve = self.path[len("/ubuntu/"):].rsplit(".json", 1)[0]
+            record = self.server.ubuntu_records.get(cve)
+            return self._json(record) if record else self._json({"message": "CVE with id '%s' does not exist" % cve}, 404)
         if path == "/kev":
             return self._json(self.server.kev_doc)
         if path == "/tracker":

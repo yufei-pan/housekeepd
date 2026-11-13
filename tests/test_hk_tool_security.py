@@ -4,6 +4,7 @@ and whole runs."""
 import io
 import os
 import re
+import shutil
 import subprocess
 import textwrap
 
@@ -509,3 +510,469 @@ def test_one_command_line_read_per_process_a_run(monkeypatch):
     out = io.StringIO()
     mod.main(["--detail"], run=fake_run(text), expected_dir=EXP, out=out, read_cmdline=read)
     assert reads == [42] and "warn [listen:tcp/11079:python3+http.server]" in out.getvalue()
+
+
+# -- what a tunnel publishes -----------------------------------------------------------------------------------------
+
+from test_hk_tool_inventory import World    # noqa: E402
+import hkinv    # noqa: E402
+
+
+@pytest.fixture
+def tunnel_host(tmp_path, monkeypatch):
+    """A host running `tunneld` (a made-up stand-in for a site's tunnel program) with a config that publishes loopback
+    port 6543."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: [])    # off-limits.txt is in a run's tar, not here
+    monkeypatch.setenv("HK_HOST", "web1")
+    world = World(tmp_path)
+    world.put("etc/t.toml", '[[proxies]]\nname = "app"\nlocalIP = "127.0.0.1"\nlocalPort = 6543\n')
+    world.proc(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
+    return world
+
+
+def tunnel_run(world, ss_text):
+    def run(argv, timeout=10):
+        if argv[0] == "ss":
+            return 0, ss_text, ""
+        if argv[:2] == ["systemctl", "list-sockets"]:
+            return 0, SOCKET_UNITS, ""
+        return world(argv, timeout)
+    return run
+
+
+def tunnel_go(world, ss_text, argv=(), expected_dir=None):
+    out = io.StringIO()
+    rc = mod.main(list(argv), run=tunnel_run(world, ss_text), expected_dir=expected_dir or EXP, out=out,
+                  read_cmdline=lambda pid: None, root=str(world.root))
+    from hkcore import blocks
+    return rc, out.getvalue(), blocks.parse(out.getvalue())
+
+
+def lists(tmp_path, text):
+    folder = tmp_path / "lists"
+    folder.mkdir(exist_ok=True)
+    (folder / "web1.txt").write_text(text)
+    return folder
+
+
+LOOPBACK_APP = tcp("127.0.0.1:6543", u("appd"))
+OTHER_LOOPBACK = tcp("127.0.0.1:9999", u("other"))    # a loopback service no config names
+WIDE = tcp("*:41902", u("wide"))    # a wildcard bind
+TARGET = "tunnel:127.0.0.1/6543"
+
+
+def notes(parsed):
+    return [(f.level, f.key, f.text) for f in parsed.findings if not f.key.startswith(("listen:", "tunnel:"))]
+
+
+def unknown_keys(parsed):
+    return sorted(f.key for f in parsed.findings if f.key.startswith("tunnel:unknown:"))
+
+
+def target_keys(parsed):
+    return sorted(f.key for f in parsed.findings if f.key.startswith("tunnel:") and not f.key.startswith("tunnel:unknown:"))
+
+
+def test_a_target_with_a_listener_is_reviewed_and_the_finding_says_what_listens(tunnel_host):
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP, OTHER_LOOPBACK), ["--detail"])
+    assert rc == 0
+    assert [(f.level, f.kind, f.known, f.key, f.text) for f in parsed.findings] == [
+        ("warn", "security", "warn", TARGET, "a tunnel publishes 127.0.0.1:6543 (appd listens there), not on the expected list")]
+    assert [l for l in text.splitlines() if l][:2] == ["no listening ports beyond loopback and the tailnet",
+                                                       "1 target published by a tunnel, {{warn:1 not expected}}"]
+    assert "```log targets published by a tunnel" in text and "9999" not in text
+    assert "tunnel 127.0.0.1:6543  appd listens there  NOT EXPECTED" in text
+
+
+def test_a_target_nothing_listens_at_is_reviewed_all_the_same(tunnel_host):
+    """It is published: frps accepts the visitor, and the service is reachable the moment something listens."""
+    rc, text, parsed = tunnel_go(tunnel_host, ss(OTHER_LOOPBACK))
+    assert [(f.key, f.text) for f in parsed.findings] == [
+        (TARGET, "a tunnel publishes 127.0.0.1:6543 (nothing listens there now), not on the expected list")]
+
+
+@pytest.mark.parametrize("target, key, shown", [
+    ('[[proxies]]\nlocalIP = "192.0.2.50"\nlocalPort = 6543\n', "tunnel:192.0.2.50/6543", "192.0.2.50:6543"),
+    ('[[proxies]]\nplugin.type = "https2http"\nplugin.localAddr = "192.0.2.50:6543"\n', "tunnel:192.0.2.50/6543",
+     "192.0.2.50:6543"),
+    ('[[proxies]]\nlocalIP = "other-box"\nlocalPort = 6543\n', "tunnel:other-box/6543", "other-box:6543"),
+    ('[[proxies]]\nlocalIP = "::1"\nlocalPort = 6543\n', "tunnel:::1/6543", "[::1]:6543"),
+    ('[[proxies]]\nlocalIP = "::"\nlocalPort = 6543\n', "tunnel:::/6543", "[::]:6543"),
+    ('[[proxies]]\nlocalIP = "localhost"\nlocalPort = 6543\n', "tunnel:localhost/6543", "localhost:6543"),
+    ('[[proxies]]\nlocalIP = "my_box"\nlocalPort = 6543\n', "tunnel:my_box/6543", "my_box:6543"),
+], ids=["address", "plugin address", "host name", "ipv6", "ipv6 any address", "localhost", "name with an underscore"])
+def test_a_target_on_another_machine_or_a_name_is_reviewed_by_where_it_is(tunnel_host, target, key, shown):
+    tunnel_host.put("etc/t.toml", target)
+    rc, text, parsed = tunnel_go(tunnel_host, ss(OTHER_LOOPBACK))
+    assert rc == 0 and target_keys(parsed) == [key] and shown in next(f.text for f in parsed.findings if f.key == key)
+
+
+def test_a_target_at_another_machines_address_says_so_and_ignores_the_listener_here(tunnel_host):
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "192.0.2.50"\nlocalPort = 6543\n')
+    rc, text, parsed = tunnel_go(tunnel_host, ss(tcp("0.0.0.0:6543", u("appd"))))
+    assert sorted(f.key for f in parsed.findings) == ["listen:tcp/6543:appd", "tunnel:192.0.2.50/6543"]
+    assert "(at another machine's address)" in next(f.text for f in parsed.findings if f.key.startswith("tunnel:"))
+
+
+def test_one_finding_per_target_keyed_by_address_and_port_whoever_listens(tunnel_host):
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalPort = 6543\n[[proxies]]\nlocalPort = 6544\n[[proxies]]\nlocalPort = 6543\n')
+    keys = []
+    for listeners in (ss(LOOPBACK_APP), ss(tcp("127.0.0.1:6543", u("replacement"))), ss()):
+        rc, text, parsed = tunnel_go(tunnel_host, listeners)
+        keys.append(target_keys(parsed))
+    assert keys == [["tunnel:127.0.0.1/6543", "tunnel:127.0.0.1/6544"]] * 3    # the program is in the words, never the key
+
+
+def test_a_listener_both_beyond_and_published_has_a_finding_of_each_kind(tunnel_host, tmp_path):
+    wildcard = tcp("0.0.0.0:6543", u("appd"))
+    rc, text, parsed = tunnel_go(tunnel_host, ss(wildcard))
+    assert {f.key for f in parsed.findings} == {"listen:tcp/6543:appd", TARGET}
+    folder = lists(tmp_path, "tcp 6543 appd  # its LAN bind, reviewed\n")
+    rc, text, parsed = tunnel_go(tunnel_host, ss(wildcard), expected_dir=folder)
+    assert {f.key for f in parsed.findings} == {TARGET}    # a bind's line doesn't cover the internet
+    folder = lists(tmp_path, "tcp 6543 appd\nTunnel 127.0.0.1:6543  # published on purpose\n")
+    rc, text, parsed = tunnel_go(tunnel_host, ss(wildcard), expected_dir=folder)
+    assert not parsed.findings and "all expected" in text
+
+
+@pytest.mark.parametrize("line, covers", [
+    ("tunnel 127.0.0.1:6543", True), ("Tunnel   6543  # any address", True), ("tunnel localhost:6543", False),
+    ("tunnel 0.0.0.0:6543", True), ("tunnel 6544", False), ("tunnel 192.0.2.1:6543", False), ("tcp 6543 appd", False),
+    ("tunnel x:6543", False)])
+def test_a_tunnel_line_covers_the_target_it_names(tunnel_host, tmp_path, line, covers):
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), expected_dir=lists(tmp_path, line + "\n"))
+    assert rc == 0 and (not target_keys(parsed)) is covers
+    assert ("all expected" in text) is covers
+
+
+@pytest.mark.parametrize("line", ["tunnel 6543 appd", "Tunnel 127.0.0.1:6543 appd  # old form", "tunnel", "tunnel x", "tunnel 6543 a b",
+                                  "tunnel 127.0.0.1:"])
+def test_a_tunnel_line_in_no_form_we_read_is_an_error_that_says_the_two_forms_and_covers_nothing(tunnel_host, tmp_path, line):
+    """The first design's `tunnel <port> <process>` would silently cover every address now: the target is reviewed, and a
+    note says what to write."""
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), expected_dir=lists(tmp_path, line + "\n"))
+    assert rc == 0 and target_keys(parsed) == [TARGET] and "1 not expected" in text
+    [(level, key, note)] = notes(parsed)
+    assert (level, key) == ("note", "list-lines")
+    assert note == 'expected list: "%s" not read: a tunnel line is `tunnel <address>:<port>` or `tunnel <port>`' % \
+        line.partition("#")[0].strip()
+
+
+def test_a_tunnel_line_for_localhost_covers_a_localhost_target_and_a_bare_port_line_covers_any(tunnel_host, tmp_path):
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "localhost"\nlocalPort = 6543\n')
+    for line, covers in (("tunnel localhost:6543", True), ("tunnel 127.0.0.1:6543", False), ("tunnel 6543", True)):
+        rc, text, parsed = tunnel_go(tunnel_host, ss(), expected_dir=lists(tmp_path, line + "\n"))
+        assert (not target_keys(parsed)) is covers, line
+
+
+def test_the_lines_of_a_list_that_are_fine_make_no_note_and_each_bad_one_is_named(tunnel_host, tmp_path):
+    good = "tunnel 6543  # reviewed\ntcp 22 sshd\nbad line\n"
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), expected_dir=lists(tmp_path, good))
+    assert not parsed.findings and notes(parsed) == []    # a line that is no entry at all stays skipped, as ever
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), expected_dir=lists(tmp_path, good + "tunnel 1 a\ntunnel 2 b\n"))
+    assert [n[2] for n in notes(parsed)] == ['expected list: "tunnel 1 a", "tunnel 2 b" not read: a tunnel line is '
+                                             '`tunnel <address>:<port>` or `tunnel <port>`']
+
+
+def test_two_long_host_names_on_one_port_have_two_keys_and_a_tap_covers_one(tunnel_host):
+    """The key holds the whole name: cutting it at the display length gave both the same key."""
+    prefix = "frp-service-prefix-shared-by-both-names-"
+    a, b = prefix + "alpha.example", prefix + "bravo.example"
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "%s"\nlocalPort = 6543\n[[proxies]]\nlocalIP = "%s"\nlocalPort = 6543\n' % (a, b))
+    keys = ["tunnel:%s/6543" % a, "tunnel:%s/6543" % b]
+    rc, text, parsed = tunnel_go(tunnel_host, ss())
+    assert target_keys(parsed) == sorted(keys) and mod.target_key(a, 6543) != mod.target_key(b, 6543)
+    rc, text, parsed = tunnel_go(tunnel_host, ss(), ["expected=" + keys[0]])
+    assert target_keys(parsed) == [keys[1]]    # the second is still reviewed once the first is tapped
+
+
+def test_a_target_key_names_one_address_and_one_port_for_every_address_the_reader_gives():
+    """The key had made `_`, `:`, `[` and `]` alike a `_`, so two targets on one port whose addresses differed only by those
+    shared a key, and a tap on one covered the other. Over every address the reader can produce (hkinv.is_target_host's
+    characters, one of each kind, up to 5 long, in the one spelling target_address gives them): no two targets share a key;
+    a key goes out through Report.status and in through hkcore's status-line parse as it was, so the tap an operator types
+    from the card is the key; it is one Expected word; and it reads back to its one address and port."""
+    import itertools
+    import hktool
+    from hkcore import blocks
+    alphabet = "a0.-_:[]"
+    strings = ("".join(chars) for n in range(1, 6) for chars in itertools.product(alphabet, repeat=n))
+    addresses = sorted({hkinv.target_address(t) for t in strings if hkinv.is_target_host(t)})
+    assert len(addresses) > 16000    # 16,886 measured: the 28,167 of the 37,448 strings that is_target_host takes (an
+    #   address, or a name with a letter or a digit), once target_address has stripped the brackets at their ends
+    keys = {}
+    for address in addresses:
+        key = mod.target_key(address, 6543)
+        assert key not in keys, (address, keys[key])
+        keys[key] = address
+    report = hktool.Report()
+    for key in keys:
+        report.status("warn", "a tunnel publishes it", key, kind="security", known="warn")
+    out = io.StringIO()
+    report.emit(out)
+    parsed = [f.key for f in blocks.parse(out.getvalue()).findings]
+    assert parsed == list(keys)    # one finding each, and its key as it went in
+    for key, address in keys.items():
+        assert hktool.expected_keys(key) == {key} and key.startswith("tunnel:") and not key.startswith("tunnel:unknown:")
+        host, _, port = key[len("tunnel:"):].rpartition("/")
+        assert (host.replace(")", "]"), port) == (address, "6543"), (address, key)
+
+
+@pytest.mark.parametrize("program", ["tunneld", "unknown:tunneld", "a/6543", "tunneld/6543", "x y", "[a]"])
+def test_no_target_key_is_a_tunnel_programs_unknown_key(program):
+    """`tunnel:unknown:<program>` is for a program whose targets aren't known, and a target's key must never be one: a tap on
+    one would cover the other. A program's part has no `/` (KEY_ODD cleans it), a target's key always has one (before its
+    port), and no address holds one."""
+    [unknown] = mod.unknown_findings([(program, "why")])
+    part = unknown.key[len("tunnel:unknown:"):]
+    assert "/" not in part
+    assert not hkinv.is_target_host("unknown:a/6543")
+
+
+@pytest.mark.parametrize("a, b", [("my_box", "my:box"), ("my_box", "my[box"), ("a]b", "a_b"), ("x[y", "x]y")])
+def test_two_targets_on_one_port_that_differ_only_by_an_underscore_or_a_bracket_have_two_keys(tunnel_host, a, b):
+    """Not for hkinv.target_address alone: it only strips brackets at an end, and a name may hold the rest."""
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "%s"\nlocalPort = 6543\n[[proxies]]\nlocalIP = "%s"\nlocalPort = 6543\n' % (a, b))
+    keys = sorted(mod.target_key(hkinv.target_address(x), 6543) for x in (a, b))
+    assert keys[0] != keys[1]
+    rc, text, parsed = tunnel_go(tunnel_host, ss())
+    assert target_keys(parsed) == keys
+    rc, text, parsed = tunnel_go(tunnel_host, ss(), ["expected=" + keys[0]])
+    assert target_keys(parsed) == [keys[1]]    # a tap on one covers one
+
+
+@pytest.mark.parametrize("line", ["tunnel :6543", "tunnel [] :6543", "tunnel []:6543", "tunnel :6543  # any? no",
+                                  "tunnel *:6543", "tunnel x%y:6543", "tunnel 127.0.0.1%lo:6543", "tunnel a/b:6543",
+                                  "tunnel {{.Envs.X}}:6543", "tunnel -:6543", "Tunnel [-]:6543", "tunnel -:6543  # any address",
+                                  "tunnel ::6543", "tunnel _:6543", "tunnel [[]]:6543"])
+def test_a_tunnel_line_whose_address_the_reader_would_not_take_is_no_entry_and_says_so(tunnel_host, tmp_path, line):
+    """`tunnel :6543` was stored as "any address" and hid every target on the port, and so was `tunnel -:6543`. The address
+    of a line counts only when the reader takes it as a target's (hkinv.is_target_host): `*`, a `%zone`, and `-`, `:` or
+    `_` (no letter, no digit, no address) are none, and a target at one is never read, so a line for it would cover
+    nothing, with no word why."""
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), expected_dir=lists(tmp_path, line + "\n"))
+    assert rc == 0 and target_keys(parsed) == [TARGET] and "1 not expected" in text
+    [(level, key, note)] = notes(parsed)
+    assert (level, key) == ("note", "list-lines") and "a tunnel line is `tunnel <address>:<port>` or `tunnel <port>`" in note
+    assert mod.parse_expected(line) == []
+
+
+@pytest.mark.parametrize("host", ["-", ":", "_", "[]", "]"])
+def test_a_target_with_no_letter_no_digit_and_no_address_is_targets_not_known(tunnel_host, host):
+    """frp takes `localIP = "-"` as a name (with a hosts line that names it, it reaches the service: measured), and the
+    reader names no name it can't read: such a config is "targets not known", never a target no list line can name."""
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "%s"\nlocalPort = 6543\n' % host)
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"] and target_keys(parsed) == []
+    assert hkinv.SHAPE_TARGET in next(f.text for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
+
+
+def test_a_bare_port_line_is_the_one_line_for_any_address(tunnel_host, tmp_path):
+    assert [(e.port, e.process) for e in mod.parse_expected("tunnel 6543\ntunnel 127.0.0.1:6544\n")] == \
+        [(6543, None), (6544, "127.0.0.1")]
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "192.0.2.9"\nlocalPort = 6543\n')
+    rc, text, parsed = tunnel_go(tunnel_host, ss(), ["--detail"], expected_dir=lists(tmp_path, "tunnel 6543  # any\n"))
+    assert target_keys(parsed) == [] and "= tunnel 6543  # any" in text
+
+
+@pytest.mark.parametrize("config", [
+    'serverAddr = "203.0.113.5"\n[[visitors]]\nname = "v"\ntype = "stcp"\n',
+    'serverAddr = "203.0.113.5"\nincludes = ["/etc/conf.d/*.toml"]\n',
+], ids=["visitors only", "includes an empty folder"])
+def test_a_frp_config_that_publishes_nothing_is_no_finding_and_no_state(tunnel_host, config):
+    """Read whole, naming no service: known to publish nothing, so no push (the state would be one)."""
+    (tunnel_host.root / "etc/conf.d").mkdir()
+    tunnel_host.put("etc/t.toml", config)
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert rc == 0 and not parsed.findings and notes(parsed) == []
+    assert "published by a tunnel" not in text and "Tunnel targets not known" not in text
+
+
+def test_a_target_named_by_a_host_name_says_so_not_that_nothing_listens(tunnel_host):
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "other-box"\nlocalPort = 6543\n')
+    rc, text, parsed = tunnel_go(tunnel_host, ss(OTHER_LOOPBACK))
+    assert next(f.text for f in parsed.findings) == "a tunnel publishes other-box:6543 (a name, not resolved), not on the expected list"
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert "(appd listens on that port here)" in next(f.text for f in parsed.findings)
+
+
+def test_a_localhost_target_is_on_loopback_so_nothing_there_says_so(tunnel_host):
+    """`localhost` counts as loopback's two addresses, not as a name we can't place."""
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "localhost"\nlocalPort = 6543\n')
+    rc, text, parsed = tunnel_go(tunnel_host, ss(OTHER_LOOPBACK))
+    assert next(f.text for f in parsed.findings) == \
+        "a tunnel publishes localhost:6543 (nothing listens there now), not on the expected list"
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert "(appd listens there)" in next(f.text for f in parsed.findings)
+
+
+def test_a_localhost_target_reaches_a_listener_on_ipv6_loopback_too(tunnel_host):
+    """`localhost` counts as both loopbacks (the approved names entry): one on [::1] alone is where the tunnel goes."""
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "localhost"\nlocalPort = 6543\n')
+    rc, text, parsed = tunnel_go(tunnel_host, ss(tcp("[::1]:6543", u("appd6"))))
+    assert "(appd6 listens there)" in next(f.text for f in parsed.findings if f.key == "tunnel:localhost/6543")
+
+
+def test_an_ipv6_any_address_target_reaches_the_ipv4_loopback_listener(tunnel_host):
+    """frp reaches both loopbacks through `::` (measured): that listener is on this host, not "another machine's"."""
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "::"\nlocalPort = 6543\n')
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert "(appd listens there)" in next(f.text for f in parsed.findings if f.key == "tunnel:::/6543")
+
+
+def test_an_expected_tap_covers_its_target_alone(tunnel_host):
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), ["expected=" + TARGET])
+    assert rc == 0 and not parsed.findings and "all expected" in text
+    for other in ("tunnel:127.0.0.1/6544", "listen:tcp/6543:appd", "tunnel:unknown:tunneld"):
+        rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), ["expected=" + other])
+        assert target_keys(parsed) == [TARGET]
+
+
+def test_no_target_is_no_tunnel_line(tunnel_host):
+    shutil.rmtree(tunnel_host.root / "proc/60")    # the tunnel program no longer runs
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert "published by a tunnel" not in text and not target_keys(parsed)
+
+
+def test_a_tunnel_config_that_cannot_be_read_is_one_security_finding_and_a_whole_run(tunnel_host):
+    """Its targets can't be told, so what it publishes isn't reviewed: one finding of its own for the state, one push,
+    and exit 0 (the user's pick, 2026-11-11, "One finding, whole runs")."""
+    from hkcore import blocks
+    (tunnel_host.root / "etc/t.toml").unlink()
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP, OTHER_LOOPBACK, WIDE, tcp("100.64.0.7:41901", u("tailapp"))))
+    assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"] and target_keys(parsed) == []
+    f = next(f for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
+    assert (f.level, f.kind, f.known) == ("warn", "security", "warn")
+    assert f.text == "tunneld's tunnel targets aren't known (config not read), so what it publishes here isn't reviewed"
+    line = "Tunnel targets not known, so what it publishes isn't reviewed: tunneld (config not read)"
+    assert [seg.kind for seg in blocks.segments(text) if line in seg.body] == ["markdown"]    # on the card, not a log
+
+
+def test_the_states_finding_is_one_and_the_same_whatever_listens(tunnel_host):
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalPort = "{{.Envs.P}}"\n')
+    texts = []
+    for count in (52, 3):
+        many = [tcp("127.0.0.1:%d" % (41000 + n), u("svc%d" % n)) for n in range(count)]
+        rc, text, parsed = tunnel_go(tunnel_host, ss(*many))
+        found = [f for f in parsed.findings if f.key.startswith("tunnel:")]
+        assert rc == 0 and [f.key for f in found] == ["tunnel:unknown:tunneld"]    # one finding, not 52
+        texts.append(found[0].text)
+    assert texts[0] == texts[1]    # no listener list, so its words don't change from run to run
+
+
+@pytest.mark.parametrize("config, why", [
+    ('proxies = [{ name = "app", localIP = "127.0.0.1", localPort = 6543 }]\n[store]\npath = "/x"\n', hkinv.SHAPE_NAME),
+    ("[app]\ntype = tcp\nlocal_ip = 127.0.0.1\nlocal_port = 6543\n", hkinv.SHAPE_TOML),
+    ('[[proxies]]\nname = "app"\nlocalIP = "127.0.0.1"\nlocalPort = "{{.Envs.APP_PORT}}"\n', hkinv.SHAPE_TEMPLATE),
+    ("[[proxies]]\nlocalIP = 127.0.0.1\nlocalPort = {{.Envs.APP_PORT}}\n", hkinv.SHAPE_TEMPLATE),
+    ('[[proxies]]\nlocalIP = "192.0.2.1 x"\nlocalPort = 7777\n', hkinv.SHAPE_TARGET),
+    ('[[proxies]]\nplugin.type = "https2http"\nplugin.localAddr = "127.0.0.1:x"\n', hkinv.SHAPE_TARGET),
+    ('[[proxies]]\nplugin.type = "https2http"\nplugin.localAddr = "${HOST}:7777"\n', hkinv.SHAPE_TARGET),
+    ('includes = ["/etc/gone/*.toml"]\n', "an include not read"),
+    ("tunnel: 0f3a\ningress:\n  - hostname: app.example\n    service: http://app:80\n", hkinv.SHAPE_TOML),
+    ('[[proxies]]\nname = "files"\n[proxies.plugin]\ntype = "static_file"\nlocalPath = "/srv"\n', hkinv.SHAPE_NO_TARGET),
+    ('[store]\npath = "/var/lib/frp/store.json"\n' + '[[proxies]]\nlocalPort = 6543\n', hkinv.SHAPE_NAME),
+    ("", hkinv.SHAPE_EMPTY),
+    ('[[proxies]]\nname = "sock"\nlocalPort = 6543\n[proxies.plugin]\ntype = "socks5"\n', hkinv.SHAPE_NO_TARGET),
+    ('[[proxies]]\nname = "app"\nlocalPort = 6543\nLocalPort = 6544\n', hkinv.SHAPE_TWICE),
+    ('[[proxies]]\nlocalPort = 6543\n[proxies.plugin]\ntype = "socks5"\n[proxies.Plugin]\ntype = "https2http"\n'
+     'localAddr = "127.0.0.1:443"\n', hkinv.SHAPE_TWICE),
+    ("[common]\nserver_addr = 203.0.113.5\n[app]\ntype = tcp\nlocal_port = 6543\n", hkinv.SHAPE_INI),
+    ("metadatas.note = '''\n[common]\n'''\n[[proxies]]\nlocalPort = 6543\n", hkinv.SHAPE_INI),
+    ("localPort = 6543\n", hkinv.SHAPE_NAME),
+    ('[proxies]\nlocalPort = 6543\n', hkinv.SHAPE_PROXIES),
+    ('includes = "/etc/conf.d/a.toml"\n', hkinv.SHAPE_INCLUDES),
+    ('includes = ["/etc/conf.d/[^a]*.toml"]\n', "an include not read"),
+], ids=["a store beside an inline table", "old ini", "quoted port", "bare port", "address beside a port", "addr port",
+        "addr host", "include", "not frp's", "a proxy with no target", "a store", "an empty file", "a plugin beside a localPort",
+        "a key twice", "a table twice", "ini", "ini in a string", "a target outside a service", "proxies as a table",
+        "includes as a string", "a class pattern in includes"])
+def test_a_config_the_reader_cannot_read_whole_is_the_state_never_no_target(tunnel_host, config, why):
+    tunnel_host.put("etc/t.toml", config)
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"]
+    assert why in next(f.text for f in parsed.findings if f.key == "tunnel:unknown:tunneld")    # the shape, no line
+    assert notes(parsed) == []    # no separate note for a config the reader can't read: it is the state
+
+
+@pytest.mark.parametrize("config", ['version = "v1"\nvisitors = []\n[[proxies]]\nlocalPort = 6543\n',
+                                    'serverAddr = "203.0.113.5"\nincludes = ["/etc/conf.d/*.toml"]\n[[proxies]]\nlocalPort = 6543\n'],
+                         ids=["version and an empty visitors list", "includes with a star"])
+def test_frps_own_names_and_an_empty_list_read_whole_and_the_target_is_reviewed(tunnel_host, config):
+    tunnel_host.put("etc/t.toml", config)
+    tunnel_host.put("etc/conf.d/none.txt", "")
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert rc == 0 and unknown_keys(parsed) == [] and target_keys(parsed) == [TARGET]
+
+
+def test_the_states_words_never_carry_a_word_of_the_file(tunnel_host):
+    """The why names the shape; a key's name or a value is outside text, and those files hold tokens."""
+    tunnel_host.put("etc/t.toml", 'hk-test-key-name = "hk-test-not-a-secret"\n"hk-quoted-name" = 1\n[[proxies]]\nlocalPort = 6543\n')
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert unknown_keys(parsed) == ["tunnel:unknown:tunneld"]
+    assert "hk-test" not in text and "hk-quoted" not in text and not any("hk-test" in f.text for f in parsed.findings)
+
+
+def test_an_include_that_is_not_whole_is_the_state_like_a_config(tunnel_host):
+    """One rule for a config and its includes: the include's own template or proxy with no target counts."""
+    tunnel_host.put("etc/t.toml", 'includes = ["/etc/conf.d/*.toml"]\n')
+    tunnel_host.put("etc/conf.d/a.toml", '[[proxies]]\nlocalPort = 6543\n')
+    tunnel_host.put("etc/conf.d/b.toml", '[[proxies]]\nlocalPort = "{{.Envs.B}}"\n')
+    tunnel_host.put("etc/conf.d/c.toml", '[[proxies]]\nlocalPort = "6544"\n')
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"] and target_keys(parsed) == [TARGET]
+    assert "(%s, %s)" % (hkinv.SHAPE_TARGET, hkinv.SHAPE_TEMPLATE) in next(
+        f.text for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
+
+
+@pytest.mark.parametrize("make, why", [
+    (lambda h: h.proc(61, "/usr/bin/tunneld", argv=["/usr/bin/tunneld"]), "no config named"),
+    (lambda h: h.proc(62, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"],
+                      root=h.container_root("c62", database=False)), "in a root of its own"),
+    (lambda h: h.proc(63, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "--config-dir", "/etc/t.d", "-c", "/etc/t.toml"]),
+     hkinv.TUNNEL_ARGS),
+], ids=["no -c", "a container", "options"])
+def test_a_tunnel_program_started_so_its_targets_cannot_be_told_is_the_state(tunnel_host, make, why):
+    make(tunnel_host)
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP, OTHER_LOOPBACK))
+    assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"]
+    assert target_keys(parsed) == [TARGET]    # the read config's real target still reviewed
+    assert "(%s)" % why in next(f.text for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
+
+
+def test_a_tap_on_the_state_covers_that_programs_state_alone(tunnel_host):
+    """For any reason: the key names the program, not why."""
+    tunnel_host.proc(61, "/usr/bin/tunneld", argv=["/usr/bin/tunneld"])
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), ["expected=tunnel:unknown:tunneld"])
+    assert rc == 0 and unknown_keys(parsed) == []
+    assert target_keys(parsed) == [TARGET]    # a real publication still shows
+
+
+def test_processes_not_read_are_still_incomplete(tunnel_host, monkeypatch):
+    """Nothing at all can be told of the tunnels: exit 3, so nothing closes for being unseen."""
+    monkeypatch.setattr(hkinv, "read_procs", lambda proc, silent: (silent.append("processes"), ([], [], None))[1])
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert rc == 3 and notes(parsed) == [("note", "tunnels", "Tunnels not read: processes")]
+
+
+def test_the_hosts_addresses_not_read_is_incomplete(tunnel_host):
+    tunnel_host.answers[("ip",)] = (1, "", "ip: failed")
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert rc == 3 and notes(parsed) == [("note", "tunnels", "Tunnels not read: addresses")]
+
+
+def test_no_tunnel_program_reads_no_process(tmp_path, monkeypatch):
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: set())
+    monkeypatch.setattr(hkinv, "read_procs", lambda *a: pytest.fail("read the processes"))
+    monkeypatch.setenv("HK_HOST", "web1")
+    out = io.StringIO()
+    rc = mod.main([], run=fake_run(ss(LOOPBACK_APP)), expected_dir=EXP, out=out, read_cmdline=lambda pid: None,
+                  root=str(tmp_path))
+    assert rc == 0 and out.getvalue().startswith("no listening ports")
+
+
+def test_the_list_takes_a_tunnel_line():
+    assert expect("Tunnel 6543  # why", "tunnel 127.0.0.1:6543", "tunnel [::1]:80", "tunnel localhost:81", "tunnel x", "tunnel 1:x") == [
+        mod.Entry("tunnel", 6543, None, "why"), mod.Entry("tunnel", 6543, "127.0.0.1", ""), mod.Entry("tunnel", 80, "::1", ""),
+        mod.Entry("tunnel", 81, "localhost", "")]    # no address is any (None, which no line spells); `localhost` a name, not 127.0.0.1

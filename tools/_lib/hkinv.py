@@ -1,6 +1,6 @@
-"""What is on a host, for the inventory and CVE tools (Python 3.9; standard library only): a safe path walker, package
-lists, containers, Go build info, version files, what runs and what is exposed, and the socket and process readers the
-Security card shares.
+"""What is on a host, for the inventory and CVE tools (Python 3.9; the standard library and the tomli copy beside this
+file): a safe path walker, package lists, containers, Go build info, version files, what runs and what is exposed, and
+the socket and process readers the Security card shares.
 
 Nothing here runs a program it doesn't know, and nothing read from a container decides anything: its text is a name
 passed on as data. A path in a container is read only through read_contained, since a kernel walk would restart an
@@ -17,21 +17,23 @@ import json
 import os
 from pathlib import Path
 import re
-import socket
 import stat
 
 import hktool
 from hktool import run_cmd
+import tomli    # tools/_lib/tomli: the parser Python ships as `tomllib` from 3.11, here for hosts on 3.9 and 3.10, and
+#   used on every host, so that each reads a file alike (docs/deps.md)
 
 Sock = namedtuple("Sock", "proto addr iface port names pids", defaults=((),))    # addr as ss prints it: *, 0.0.0.0, ...
-OsInfo = namedtuple("OsInfo", "id version_id like pretty")
+OsInfo = namedtuple("OsInfo", "id version_id like pretty codename", defaults=("",))    # codename: noble, trixie, or ""
+#   only ever compared with a tracker's release names, so it is kept as written
 # origin: the repository's name; "" in no repository; None when the host didn't say (always, for rpm)
 Pkg = namedtuple("Pkg", "name version source source_version origin")
 # ports: (proto, host address, host port) each, no repeats: "" is any address (the engine's 0.0.0.0, :: and unset), and
 # 0 a port the engine picks
 Ctr = namedtuple("Ctr", "engine name image digest built restart auto_remove ports network pid throwaway")
 GoInfo = namedtuple("GoInfo", "module version go")
-Proc = namedtuple("Proc", "pid exe comm argv unit deleted root_key start tty", defaults=(0, False))    # deleted: of the exe alone; start: since boot, 0 unknown
+Proc = namedtuple("Proc", "pid exe comm argv unit deleted root_key start tty", defaults=(0, 0))    # deleted: of the exe alone; start: since boot, 0 unknown; tty: its number, 0 none
 
 READ_LIMIT = 32 << 20
 #   13 times the largest package database measured (2.5 MB dpkg status, 2,693 packages)
@@ -177,7 +179,9 @@ def os_release(root="/"):
         m = _OS_LINE.fullmatch(line.strip())
         if m:
             values[m.group(1)] = m.group(2).strip().strip("\"'")
-    return OsInfo(values.get("ID", ""), values.get("VERSION_ID", ""), values.get("ID_LIKE", ""), values.get("PRETTY_NAME", ""))
+    codename = values.get("VERSION_CODENAME") or values.get("UBUNTU_CODENAME", "")
+    return OsInfo(values.get("ID", ""), values.get("VERSION_ID", ""), values.get("ID_LIKE", ""), values.get("PRETTY_NAME", ""),
+                  codename)
 
 
 def ecosystem(info):
@@ -389,22 +393,77 @@ def kernel_package(release, os_info, run=run_cmd):
     return owned.get(path, "").split(":")[0], ok
 
 
+def files_only(lines):
+    """The files among the paths of package lists, as a set. A list names its folders too, which a process may hold open
+    without running anything of the package: in a dpkg or rpm list a folder with anything of the package under it is the
+    parent of another line, and pacman marks one with a trailing `/` (apk lists files only). So both go. A folder a dpkg
+    or rpm list names with nothing under it (an empty `conf.d`) can't be told from a file, so it stays, and counts like a
+    file when held open."""
+    paths = {line for line in lines if line.startswith("/")}    # dpkg adds lines about diversions
+    folders = {p.rsplit("/", 1)[0] for p in paths} | {p.rstrip("/") for p in paths if p.endswith("/")} | {"/."}    # dpkg's root
+    return {p for p in paths if not p.endswith("/") and p not in folders}
+
+
 def package_files(names, os_info, run=run_cmd):
-    """({path}, ok): every path the host's packages `names` list, folders too, in one call. ok False says nothing."""
+    """({path}, ok): every file the host's packages `names` list (`files_only`), in one call. ok False says nothing."""
     argv = {"dpkg": ["dpkg-query", "-L"], "pacman": ["pacman", "-Qlq"], "rpm": ["rpm", "-ql"]}
     rc, out, _ = run(argv[package_manager(os_info)] + sorted(names), COMMAND_S, errors="surrogateescape")
-    files = {line.rstrip("/") for line in out.splitlines() if line.startswith("/")}    # dpkg adds lines about diversions
-    return files, rc == 0
+    return files_only(out.splitlines()), rc == 0
+
+
+INDEPENDENT = frozenset(("all", "noarch", "any"))    # the machine of a package with no machine code in it: dpkg's word,
+#   rpm's and apk's, pacman's. Interpreters read such code (PHP, Python, Perl, jars) and never map it.
+_PACMAN_LOCAL = "var/lib/pacman/local"
+
+
+def machines(names, os_info, run=run_cmd, root="/"):
+    """({name: {machine}}, ok): what each of the host's packages `names` is built for, as its database spells it (one
+    machine, or several for packages side by side). One call; pacman's own records are read instead, since the labels
+    of `pacman -Qi` are translated. ok False when a name got no answer."""
+    names = set(names)
+    if package_manager(os_info) == "pacman":
+        found = _pacman_machines(names, root)
+    else:
+        argv = {"dpkg": ["dpkg-query", "-W", "-f=${binary:Package}\\t${Architecture}\\n"],
+                "rpm": ["rpm", "-q", "--qf", "%{NAME}\\t%{ARCH}\\n"]}[package_manager(os_info)]
+        out = run(argv + sorted(names), COMMAND_S)[1]    # its exit says only that some name got no line
+        found = {}
+        for line in out.splitlines():
+            name, _, machine = line.partition("\t")
+            if name in names and machine:
+                found.setdefault(name, set()).add(machine)
+    return found, names <= set(found)
+
+
+def _pacman_machines(names, root):
+    """{name: {machine}} from each installed package's `desc` in a folder named name-version-release: a `%FIELD%` line,
+    then its value, for its name and its machine."""
+    found = {}
+    try:
+        folders = os.listdir(at(root, _PACMAN_LOCAL))
+    except OSError:
+        return found
+    for folder in folders:
+        if folder.rsplit("-", 2)[0] not in names:
+            continue
+        lines = _text(read_contained(root, "%s/%s/desc" % (_PACMAN_LOCAL, folder)) or b"").splitlines()
+        fields = {key.strip("%"): value for key, value in zip(lines, lines[1:]) if key[:1] == "%" == key[-1:]}
+        machine = fields.get("ARCH")
+        if fields.get("NAME") in names and machine:
+            found.setdefault(fields["NAME"], set()).add(machine)
+    return found
 
 
 def setuid_files(paths, root="/"):
-    """Those of the host files `paths` with the setuid or setgid bit. An off-limits path, by name or through a link, or
-    one that isn't a regular file, is not one."""
+    """Those of the files `paths` under `root` with the setuid or setgid bit. An off-limits path, by name or through a
+    link, or one that isn't a regular file, is not one. Under a root that is not the host's own (a container's), a
+    folder on another device is not entered: a setuid program sits in the image, and a bind-mounted volume there can be
+    a host disk, asleep or off limits under a name the globs don't know."""
     globs = hktool.off_limits()
     found = set()
     for path in paths:
         try:
-            fd = _open_contained(root, path, globs)
+            fd = _open_contained(root, path, globs, one_fs=root != "/")
             if fd is None:
                 continue
             try:
@@ -416,6 +475,42 @@ def setuid_files(paths, root="/"):
             continue
     return found
 
+
+
+SCRIPT_SUFFIXES = (".py", ".pl", ".pm", ".php", ".rb")    # Python, Perl, PHP and Ruby code, read by an interpreter
+_SCRIPT_SHEBANG = re.compile(rb"#![ \t]*\S*/(?:env[ \t]+(?:-\S+[ \t]+)*)?(?:python|perl|php|ruby)[0-9.]*(?:[ \t]|$)",
+                             re.M)
+SHEBANG_BYTES = 128    # a shebang is one line, and the kernel reads at most 256 bytes of it; 128 hold every one seen
+SCRIPT_TOOLING = ("/usr/share/doc/", "/usr/share/apport/", "/usr/share/gdb/", "/usr/share/gcc", "/usr/share/lintian/",
+                  "/usr/share/man/", "/usr/lib/debug/")    # code no service runs: examples, the crash reporter's and the
+#   debugger's hooks (Ubuntu ships an apport hook, source_<package>.py, for most sources; gcc's libstdc++ printers sit in
+#   /usr/share/gcc*/python), the packaging checker's. Measured on the fleet, 2026-11-11: with these in, a JDK counted
+#   as held for its apport hook and its gdb helper, and libstdc++ for its printers
+
+
+def holds_script(paths, root="/"):
+    """True when one of a package's files `paths` under `root` is Python, Perl, PHP or Ruby code: named so
+    (SCRIPT_SUFFIXES), or a regular file someone can run whose first line starts that interpreter. Docs and tooling no
+    service runs (SCRIPT_TOOLING) are left out. Names are tried first,
+    so a file is read only when none says so; an off-limits path or one through a link is not read, and under a root
+    not the host's own (a container's) no folder on another device is entered, as in `setuid_files`."""
+    paths = sorted(p for p in paths if not p.startswith(SCRIPT_TOOLING))
+    if any(p.endswith(SCRIPT_SUFFIXES) for p in paths):
+        return True
+    globs = hktool.off_limits()
+    for path in paths:
+        try:
+            fd = _open_contained(root, path, globs, one_fs=root != "/")
+            if fd is None:
+                continue
+            try:
+                if os.fstat(fd).st_mode & 0o111 and _SCRIPT_SHEBANG.match(os.read(fd, SHEBANG_BYTES)):
+                    return True
+            finally:
+                os.close(fd)
+        except (OSError, ValueError):
+            continue
+    return False
 
 DNF_CACHE = "/var/cache/dnf"
 _DNF_REPO = re.compile(r"(.+)-[0-9a-f]{16}")    # a cache folder is the repository's id, a dash and a hash
@@ -516,7 +611,7 @@ _DPKG_GAP = re.compile(r"\n[ \t]*\n")
 _APK_GAP = re.compile(r"\n\n")
 _DPKG_SOURCE = re.compile(r"(\S+)(?:\s+\((\S+)\))?")
 _DPKG_FIELD = re.compile(r"^(Package|Version|Status|Source|Architecture):(.*)$", re.M)
-_APK_FIELD = re.compile(r"^([PVo]):(.*)$", re.M)
+_APK_FIELD = re.compile(r"^([PVoA]):(.*)$", re.M)
 _APK_PATH = re.compile(r"^([FR]):(.*)$", re.M)
 _LIST_LINE = re.compile(r"[^\n]+")
 _MERGED = re.compile(r"/(bin|sbin|lib|lib32|lib64|libx32)/")
@@ -549,8 +644,8 @@ def _dpkg_status(text):
 
 
 def _apk_installed(text):
-    """[_Rec] from apk's installed file: P name, V version, o origin (its source); the F and R lines stay in the record's
-    text, for _apk_files."""
+    """[_Rec] from apk's installed file: P name, V version, o origin (its source), A its machine; the F and R lines stay
+    in the record's text, for _apk_files."""
     recs = []
     for block in _blocks(text, _APK_GAP):
         fields = {}
@@ -559,7 +654,7 @@ def _apk_installed(text):
         name, version = fields.get("P", ""), fields.get("V", "")
         source = fields.get("o") or name
         if _good(name, version, source):
-            _add(recs, _Rec(name, "", source, version, block))
+            _add(recs, _Rec(name, fields.get("A", ""), source, version, block))
     return recs
 
 
@@ -657,6 +752,32 @@ def container_file_owners(root, paths):
             for path in wanted.pop(merged, ()):
                 owners[path] = (rec.source, rec.version)
     return owners, ok
+
+
+def container_package_files(root, wanted):
+    """({(source, source_version): {path}}, {those whose binary packages there are all architecture-independent}, ok),
+    from one read of the container's database: every path the packages of each of `wanted` list, and which of them are
+    scripts, jars or PHP that interpreters read and never map (INDEPENDENT). ok False when the database or one of their
+    .list files couldn't be read; what they list then says nothing."""
+    recs = _database(root, os_release(root))
+    if recs is None:
+        return {}, set(), False
+    found, independent, ok = {}, {}, True
+    for rec in recs:
+        key = (rec.source, rec.version)
+        if key not in wanted:
+            continue
+        independent[key] = independent.get(key, True) and rec.machine in INDEPENDENT
+        if rec.block is not None:
+            paths = set(_apk_files(rec.block))
+        else:
+            text = _list_text(root, rec)
+            if text is None:
+                ok = False
+                continue
+            paths = files_only(m.group() for m in _LIST_LINE.finditer(text))
+        found.setdefault(key, set()).update(paths)
+    return found, {key for key, alone in independent.items() if alone}, ok
 
 
 # -- containers ------------------------------------------------------------------------------------------------------
@@ -1106,19 +1227,26 @@ def parse_ss(text):
     return socks
 
 
+def listening(sock):
+    """(address, IP versions) a listener takes connections at, read from the address `ss` prints, for `beyond` and
+    `tunneled` alike: the address is None for any address. `*` is any address of both versions, `0.0.0.0` any IPv4 and
+    `[::]` any IPv6 and no IPv4 (`ss` prints an IPv6 socket that takes IPv4 too as `*`); an IPv4 written in IPv6
+    (`[::ffff:127.0.0.1]`, `[::ffff:0.0.0.0]`) is that IPv4. What is no address counts as any address of both."""
+    try:
+        ip = ipaddress.ip_address(sock.addr.strip("[]"))
+    except ValueError:
+        return None, (4, 6)
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return None if ip.is_unspecified else ip, (ip.version,)
+
+
 def beyond(sock):
     """True unless the socket is on loopback or the tailnet."""
     if sock.iface in LOOPBACK_IFACES or sock.iface in TAILNET_IFACES:
         return False
-    if sock.addr in WILDCARDS:
-        return True
-    try:
-        ip = ipaddress.ip_address(sock.addr.strip("[]"))
-    except ValueError:
-        return True
-    if ip.version == 6 and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    return not (ip.is_loopback or any(ip in net for net in TAILNET_NETS))
+    ip, _ = listening(sock)
+    return ip is None or not (ip.is_loopback or any(ip in net for net in TAILNET_NETS))
 
 
 def _script_arg(shell, argv):
@@ -1179,10 +1307,9 @@ def script_path(exe, argv):
 # -- what runs -------------------------------------------------------------------------------------------------------
 
 _DELETED = " (deleted)"
-MAPS_LIMIT = 16 << 20
-#   44 times the largest /proc/<pid>/maps of 1,110 processes measured (375 KB)
 _NOT_FILES = ("/dev/", "/memfd:", "/SYSV", "/anon")    # shared memory and devices, which have inodes and "(deleted)" too
-_CONFIG_FLAGS = ("-c", "--config", "-config")
+_CONFIG_FLAGS = ("-c", "--config")    # frp's config flag (cmd/frpc/sub/root.go). Not read: `-c/path` (the value glued on)
+#   and `-config`, which frp takes as `-c onfig`
 
 
 def _cgroup_unit(text):
@@ -1226,11 +1353,13 @@ def _start_time(stat_text):
     return int(fields[19]) if len(fields) > 19 and fields[19].isdecimal() else 0
 
 
-def _has_tty(stat_text):
-    """Field 7 of /proc/<pid>/stat: the process has a controlling terminal. Most programs a person or their editor starts
-    do, and a getty does too; `setsid`, a closed session and a tool with no terminal leave none."""
+def _tty(stat_text):
+    """Field 7 of /proc/<pid>/stat: the number of the process's controlling terminal, 0 for none. Most programs a person
+    or their editor starts have one, and a getty does too; `setsid`, a closed session and a tool with no terminal have
+    none. Two processes on one terminal have one number: a container started with `-t` and its children share its
+    console's, and a `docker exec -it` gets another."""
     fields = stat_text.rpartition(")")[2].split()
-    return len(fields) > 4 and fields[4] not in ("0", "-1")
+    return int(fields[4]) if len(fields) > 4 and fields[4].isdecimal() else 0
 
 
 def processes(proc="/proc"):
@@ -1250,7 +1379,7 @@ def processes(proc="/proc"):
         stat = _text(_proc_text(base + "/stat"))
         found.append(Proc(int(name), exe[:-len(_DELETED)] if deleted else exe, _text(_proc_text(base + "/comm")).strip(),
                           argv, _cgroup_unit(_text(_proc_text(base + "/cgroup"))), deleted, root_key,
-                          _start_time(stat), _has_tty(stat)))
+                          _start_time(stat), _tty(stat)))
     return found
 
 
@@ -1267,16 +1396,74 @@ def read_procs(proc, silent):
 
 
 def mapped_files(pid, proc="/proc"):
-    """{path: deleted} for the files a process has mapped, from /proc/<pid>/maps; {} when it can't be read. Shared memory
-    and the like have no inode of a file, or sit in /dev, /memfd:, /SYSV or /anon: they are not files."""
+    """{path: deleted} for the files a process has mapped, from /proc/<pid>/maps; {} when it can't be read. `deleted` is
+    of code: a segment mapped executable whose file is gone, which a library upgraded in place leaves; a deleted data
+    file (a database's, an AIO ring's, ld.so.cache after an update) runs no code. Shared memory and the like have no
+    inode of a file, or sit in /dev, /memfd:, /SYSV or /anon: they are not files. Read a line at a time and whole, with
+    no cap: the libraries loaded at start sit at the top of the address space, so at the end of the file, and a search
+    engine's index maps can run to tens of MB before them. The kernel bounds the file (`vm.max_map_count`, 1,048,576 on
+    the fleet): at that bound, every line a distinct file, it read in 0.49 s at 200 MB (measured 2026-11-11). What is
+    kept is one entry a file."""
     found = {}
-    for line in _text(_proc_text("%s/%s/maps" % (proc, pid), MAPS_LIMIT)).splitlines():
-        f = line.split(None, 5)
-        if len(f) < 6 or f[4] == "0" or not f[5].startswith("/") or f[5].startswith(_NOT_FILES):
-            continue
-        deleted = f[5].endswith(_DELETED)
-        found[f[5][:-len(_DELETED)] if deleted else f[5]] = deleted
+    try:
+        with open("%s/%s/maps" % (proc, pid), "rb") as f:
+            for raw in f:
+                parts = _text(raw).rstrip("\n").split(None, 5)
+                if len(parts) < 6 or parts[4] == "0" or not parts[5].startswith("/") or parts[5].startswith(_NOT_FILES):
+                    continue
+                deleted = parts[5].endswith(_DELETED)
+                path = parts[5][:-len(_DELETED)] if deleted else parts[5]
+                found[path] = found.get(path, False) or (deleted and "x" in parts[1])    # a file maps in several segments
+    except OSError:    # gone, or never readable: the process's maps say nothing
+        return {}
     return found
+
+
+def _fd_targets(pid, proc):
+    """[(the descriptor's number, what it points to)] for a process's open file descriptors: a path, `socket:[inode]`,
+    `pipe:[inode]` and the like. [] when they can't be read."""
+    base = "%s/%s/fd" % (proc, pid)
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        try:
+            found.append((name, os.readlink("%s/%s" % (base, name))))
+        except OSError:    # closed meanwhile
+            continue
+    return found
+
+
+def open_files(pid, proc="/proc"):
+    """The paths of the files a process has open, beside mapped_files' maps: a JVM reads its .jar files so, with none
+    mapped. Sockets, pipes, devices and shared memory are not files. A folder held open is listed as a path all the
+    same (a plain open of one carries no flag that says so), and package lists leave out their folders that have something
+    under them (`files_only`), so those match nothing; a folder a list names with nothing under it counts like a file."""
+    found = set()
+    for _, target in _fd_targets(pid, proc):
+        if target.startswith("/") and not target.startswith(_NOT_FILES):
+            found.add(target[:-len(_DELETED)] if target.endswith(_DELETED) else target)
+    return found
+
+
+_LISTENING = {"tcp": "0A", "tcp6": "0A", "udp": "07", "udp6": "07"}    # TCP_LISTEN; an unconnected UDP socket, as `ss -l`
+SOCKETS_LIMIT = 16 << 20
+#   about 100,000 sockets at 150 bytes a line: a busy server's namespace holds a few thousand
+
+
+def listens(pid, proc="/proc"):
+    """Whether a process holds a listening TCP or an unconnected UDP socket, which `ss -l` lists too, in its own network
+    namespace, which a container's is and `ss` on the host doesn't see: /proc/<pid>/net lists that namespace's sockets,
+    its fds name its own. One that calls out over TCP or connected UDP doesn't listen."""
+    inodes = {t[8:-1] for _, t in _fd_targets(pid, proc) if t.startswith("socket:[")}
+    for name, state in _LISTENING.items() if inodes else ():
+        for line in _text(_proc_text("%s/%s/net/%s" % (proc, pid, name), SOCKETS_LIMIT)).splitlines()[1:]:
+            f = line.split()
+            if len(f) > 9 and f[3] == state and f[9] in inodes:
+                return True
+    return False
 
 
 def cut_path(path):
@@ -1310,22 +1497,13 @@ TUNNEL_PROGRAMS_FILE = "tunnel-programs.txt"    # the site's, beside this file
 TUNNEL_CONFIG_LIMIT = 1 << 20
 #   a tunnel config is a few KB; a megabyte is not one
 TUNNEL_DEFAULT_IP = "127.0.0.1"
-_INCLUDE_STRING = r"""(?:"[^"\\\n]*"|'[^'\n]*')"""
-# The one regex that reads a tunnel config. Groups: 1 and 2 are a target key and its value; 3 and 4 are `includes` and a
-# list of quoted strings on one line; 5 is what `includes` holds when it isn't that (never kept, only counted as unread).
-_TUNNEL_LINE = re.compile(
-    r'^\s*(?:(localPort|localIP|localAddr)\s*=\s*["\']?([^"\'\s#]+)["\']?\s*(?:#.*)?'
-    r'|(includes)\s*=\s*(?:(\[\s*(?:S\s*(?:,\s*S\s*)*(?:,\s*)?)?\])\s*(?:#.*)?|(.*)))$'.replace("S", _INCLUDE_STRING))
-_INCLUDE_ENTRY = re.compile(r"""\"([^"\\\n]*)\"|'([^'\n]*)'""")
 _IP_ADDR = re.compile(r"\binet6?\s+([0-9a-fA-F:.]+)")
 
 
 def _ip(text):
-    """An address in one spelling, for comparing: no brackets, an IPv4 in IPv6 as IPv4, `localhost` as loopback. What
-    isn't an address stays as it is, and so matches no listener."""
+    """An address in one spelling, for comparing: no brackets, an IPv4 in IPv6 as IPv4. What isn't an address (a name,
+    `localhost` too) stays as it is, and so matches no listener by itself."""
     t = text.strip("[]")
-    if t == "localhost":
-        return TUNNEL_DEFAULT_IP
     try:
         ip = ipaddress.ip_address(t)
     except ValueError:
@@ -1333,43 +1511,47 @@ def _ip(text):
     return str(ip.ipv4_mapped if ip.version == 6 and ip.ipv4_mapped is not None else ip)
 
 
-SELF = "<this host>"    # a target named by this host's own name: any of its addresses
+LOCALHOST = "localhost"    # the one name `dialled` gives addresses for: both loopbacks (/etc/hosts may give only one of
+#   them, another address, or no line at all: hosts files A, C and D in tests/fixtures/tunnel-reach.json)
+BOTH_LOOPBACKS = (ipaddress.ip_address(TUNNEL_DEFAULT_IP), ipaddress.ip_address("::1"))
 
 
-def _own_names():
-    name = socket.gethostname().lower()
-    return {name, name.split(".")[0]} - {""}
+def target_address(text):
+    """The address a tunnel's target names, in one spelling: as `_ip` reads it (a name in lower case), with 0.0.0.0 as
+    127.0.0.1, which frp reaches the same listeners through (measured). `::` stays `::`: frp reaches both loopbacks
+    through it (`dialled`). A name that isn't an address stays a name."""
+    ip = _ip(text.strip("[]").lower())
+    return TUNNEL_DEFAULT_IP if ip == "0.0.0.0" else ip
 
 
-def _target_ip(text):
-    """The address a tunnel's target names, in one spelling: as `_ip` reads it, with 0.0.0.0 and :: (which connect to
-    loopback) as loopback, and this host's own name as SELF. Any other name matches no listener."""
-    t = text.strip("[]")
-    if t.lower() in _own_names():
-        return SELF
-    ip = _ip(t)
+def dialled(ip):
+    """The addresses frp tries for a target (as target_address spells it), or None for a name we can't place, which may
+    be any of them. An address is itself. `localhost` and `::` are 127.0.0.1 and ::1: /etc/hosts gives `localhost` one
+    loopback (hosts file A of tests/fixtures/tunnel-reach.json), both (B), the host's LAN address (C) or no line, when frp
+    reaches nothing (D). The pair is exact under B, one address too many under A, both too many under D, and under C both
+    too many and one short (it misses C's address). What frp reaches for `::` (both loopbacks) is measured (frp 0.72.0,
+    2026-11-12), and so is what /etc/hosts gives a name (hosts files A to E change what frp reached); that Go dials `::`
+    and then 0.0.0.0, and that a name goes on to DNS after /etc/hosts, is read in Go's 1.27.4 source, not observed."""
+    if ip in (LOCALHOST, "::"):
+        return BOTH_LOOPBACKS
     try:
-        if ipaddress.ip_address(ip).is_unspecified:
-            return TUNNEL_DEFAULT_IP if ":" not in ip else "::1"
+        return (ipaddress.ip_address(ip),)
     except ValueError:
-        pass
-    return ip
+        return None
 
 
-def _here(ip, ips):
-    """True when a tunnel target address is this host's: one of its own addresses, anything in 127.0.0.0/8, SELF."""
-    if ip == SELF or ip in ips:
-        return True
-    try:
-        return ipaddress.ip_address(ip).is_loopback
-    except ValueError:
-        return False
+def here(ip, ips):
+    """True when a tunnel target is this host's: an address frp tries for it is one of this host's addresses `ips` or on
+    loopback, or it is a name we can't place, which counts as this host's, so a listener on its port is flagged: that
+    fails toward a push."""
+    tries = dialled(ip)
+    return tries is None or any(str(a) in ips or a.is_loopback for a in tries)
 
 
 def own_ips(run=run_cmd):
-    """(this host's addresses with loopback's, ok) from `ip -o addr`."""
+    """(this host's addresses, ok) from `ip -o addr`. Loopback is not added: `here` takes any loopback address itself."""
     rc, out, _ = run(["ip", "-o", "addr"], COMMAND_S)
-    return {TUNNEL_DEFAULT_IP, "::1"} | {_ip(a) for a in _IP_ADDR.findall(out)}, rc == 0
+    return {_ip(a) for a in _IP_ADDR.findall(out)}, rc == 0
 
 
 def tunnel_programs(path=None):
@@ -1383,19 +1565,19 @@ def tunnel_programs(path=None):
     return {line.split("#", 1)[0].strip() for line in text.splitlines()} - {""}
 
 
-def _config_paths(argv):
-    """The config files on a command line: -c x, --config x, -config x, each also as flag=x, and a path glued to -c, which
-    must start `/`, `.` or `=` (`-cpuprofile` is another flag)."""
-    found = []
-    for word, after in zip(argv, argv[1:] + [""]):
-        flag, sep, value = word.partition("=")
-        if flag in _CONFIG_FLAGS and (value if sep else after):
-            found.append(value if sep else after)
-        else:
-            glued = word[2:] if word.startswith("-c") and not word.startswith("--") else ""
-            if glued[:1] in ("/", ".", "=") and glued.lstrip("="):
-                found.append(glued.lstrip("="))
-    return found
+def _config_file(argv):
+    """The one config file a program was started with, and why not when there isn't one: (path, "") for exactly `-c x`,
+    `-c=x`, `--config x` or `--config=x` after the program's name and nothing else; (None, TUNNEL_NO_CONFIG) for no
+    argument at all; (None, TUNNEL_ARGS) for anything else. The same allow rule as the file's: other words may change what
+    frp runs (`--config-dir d` runs the files of `d` and ignores `-c`; a subcommand ignores it too), and the reader
+    doesn't read them, so a line that holds more than the one flag is not read, never guessed at."""
+    args = argv[1:]
+    if len(args) == 2 and args[0] in _CONFIG_FLAGS and args[1]:
+        return args[1], ""
+    flag, sep, value = args[0].partition("=") if len(args) == 1 else ("", "", "")
+    if sep and flag in _CONFIG_FLAGS and value:
+        return value, ""
+    return None, TUNNEL_ARGS if args else TUNNEL_NO_CONFIG
 
 
 _ASCII_DIGITS = re.compile(r"[0-9]{1,5}")
@@ -1408,68 +1590,218 @@ def _port(text):
     return port if port is not None and port <= 65535 else None
 
 
-def _pair(values, targets):
-    """Adds the target of one section's `localIP` and `localPort`, whichever came first."""
-    port = _port(values.get("localPort", ""))
-    if port is not None:
-        targets.add((_target_ip(values.get("localIP", TUNNEL_DEFAULT_IP)), port))
-    values.clear()
+def _config_port(value):
+    """The port a parsed config value is, or None: a TOML integer from 0 to 65535. Not a bool (an int to Python), a
+    float or a string: frp takes `22.0` as 22, but a value the reader would have to convert is one it doesn't read."""
+    return value if type(value) is int and 0 <= value <= 65535 else None
 
 
-def _config_targets(text):
-    """({(ip, port)}, [`includes` entries], whole) from a tunnel config. Those files hold tokens: a line is either read by
-    the one regex or dropped, and nothing of it is kept. Any line starting `[` ends a pair; `localAddr` holds
-    `host:port`. `whole` is False when an `includes` line was not a list of quoted strings on one line."""
-    targets, values, entries, whole = set(), {}, [], True
-    for line in text.splitlines():
-        if line.lstrip().startswith("["):
-            _pair(values, targets)
-            continue
-        m = _TUNNEL_LINE.match(line)
-        if not m:
-            continue
-        if m.group(3):
-            if m.group(4) is None:
-                whole = False
-            else:
-                entries.extend(a or b for a, b in _INCLUDE_ENTRY.findall(m.group(4)) if a or b)
-        elif m.group(1) == "localAddr":
-            host, _, port = m.group(2).rpartition(":")
-            if _port(port) is not None:
-                targets.add((_target_ip(host or TUNNEL_DEFAULT_IP), _port(port)))
+_TARGET_HOST = re.compile(r"[A-Za-z0-9._:\[\]-]{1,253}")    # a name or an address; a template (`{{.Envs.X}}`) is neither
+#   253: the longest DNS name
+_LETTER_OR_DIGIT = re.compile(r"[A-Za-z0-9]")
+
+
+def is_target_host(text):
+    """True when `text` is a name or an address a tunnel target can have: the reader's own check of `localIP` and of a
+    plugin's `localAddr` host, and the Security card's of a list line's. An address (`::`, `[::1]`), or a name with a
+    letter or a digit in it. `*`, `%zone`, a template, and `-`, `:` or `[]` (no letter, no digit, no address) are none."""
+    if _TARGET_HOST.fullmatch(text) is None:
+        return False
+    try:
+        ipaddress.ip_address(text.strip("[]"))
+    except ValueError:
+        return _LETTER_OR_DIGIT.search(text) is not None
+    return True
+
+
+# frp 0.72.0's top-level config names, folded (`_fold`), because frp matches a name without case (`frpc verify` takes
+# `SERVERADDR` and `clientid`): the json tags of ClientConfig and ClientCommonConfig in frp's pkg/config/v1/client.go
+# (v0.72.0), 21 of them, and `version`, the one tag of APIMetadata (pkg/config/v1/api.go), which ClientCommonConfig
+# embeds, so frp reads it at the top level: 22 names. `store` is left out on purpose: set, it makes frp take services
+# from a store its admin API fills, which we don't read, so a file that sets it is not one we read whole. frp refuses a
+# name it doesn't have (`json: unknown field`), so a name that is not here is a newer frp's or another program's: never
+# harmless.
+FRP_TOP_NAMES = frozenset((
+    "proxies", "visitors", "auth", "user", "clientid", "serveraddr", "serverport", "natholestunserver", "dnsserver",
+    "loginfailexit", "start", "log", "webserver", "metricsserver", "transport", "virtualnet", "featuregates",
+    "udppacketsize", "metadatas", "includes", "version"))
+
+# The shapes that make a tunnel config not read whole. Each is a why on the card: a fixed phrase that says what it is
+# about, with no comma (the card joins whys with one) and never a word of the file (those files hold tokens).
+SHAPE_TEMPLATE = "a template"    # frp fills `{{ ... }}` from its environment before it reads the file
+SHAPE_INI = "an INI config"    # frp's old format: a `[common]` section line, wherever it stands
+SHAPE_TOML = "not TOML we can parse"    # YAML, JSON, broken TOML, a file that is not UTF-8
+SHAPE_NAME = "a top-level name we don't read"    # a store, a key from a newer frp, another program's table
+SHAPE_TWICE = "a name in two spellings"    # two names of one table that frp matches as one: it takes one of them, and
+#   the reader must not guess which
+SHAPE_PROXIES = "proxies in a form we don't read"    # `proxies` that is not a list of tables (`[proxies]`, a word)
+SHAPE_NO_TARGET = "a service with no target"    # frp publishes a plugin with no local address (static_file, socks5)
+SHAPE_TARGET = "a target we can't read"    # a value frp fills from its environment, a port that is no port
+SHAPE_INCLUDES = "includes in a form we don't read"
+SHAPE_EMPTY = "nothing in it we read"    # empty or only comments: the main config may not be frp's file
+TUNNEL_SHAPES = (SHAPE_TEMPLATE, SHAPE_INI, SHAPE_TOML, SHAPE_NAME, SHAPE_TWICE, SHAPE_PROXIES, SHAPE_NO_TARGET,
+                 SHAPE_TARGET, SHAPE_INCLUDES, SHAPE_EMPTY)
+
+
+def _ini_section(line):
+    """The section a line names to go-ini, which frp asks first whether a file is INI (`DetectLegacyINIFormat`,
+    pkg/config/load.go): after leading white space, a `[` and the text up to the line's last `]`. None for any other
+    line. go-ini also needs the whole file to read as INI; the reader doesn't ask that, so it says INI a little more
+    often than frp does, never less."""
+    line = line.lstrip()
+    end = line.rfind("]")
+    return line[1:end] if line.startswith("[") and end > 0 else None
+
+
+def _fold(node, shapes):
+    """The parsed tree with every table's names folded as frp matches them, and SHAPE_TWICE in `shapes` when two names
+    of one table fold to one. frp reads a config as JSON into its structs, and Go's encoding/json matches a name to a
+    field the way `bytes.EqualFold` does: case aside, the long s (U+017F) is an `s` and the Kelvin sign (U+212A) a `k`,
+    and no other character matches a letter of frp's names (checked over every rune). Python's `lower()` already takes
+    the Kelvin sign to `k`; `casefold()` would be wrong, since it also takes `ß` to `ss` and `ﬆ` to `st`, which Go
+    doesn't. Where two names fold to one, frp takes one of them and drops the other, so the file is not read whole; in a
+    string map (`metadatas`) frp keeps both, and the reader still says so: it fails toward a push. Names keep their own
+    spelling while the parser builds the tree and fold here, in one walk, so `[[Proxies]]` and `[[proxies]]` meet as two
+    names of the top table, whatever header or dotted key wrote them."""
+    if isinstance(node, dict):
+        out = {}
+        for key, value in node.items():
+            name = key.replace("\u017f", "s").lower()    # the long s; lower() takes the Kelvin sign
+            if name in out:
+                shapes.add(SHAPE_TWICE)
+            out[name] = _fold(value, shapes)
+        return out
+    if isinstance(node, list):
+        return [_fold(item, shapes) for item in node]
+    return node
+
+
+def _service_target(service):
+    """The (address, port) a service of a folded tree dials, or the shape when it has none we read. frp 0.72.0 hands
+    every connection of a service with a plugin to the plugin and never dials the service's `localIP:localPort`
+    (client/proxy/proxy.go), so only the plugin's `localAddr` is a target then, and a plugin without one (socks5,
+    static_file) publishes something with no one target. Without a plugin frp dials `localIP` (127.0.0.1 unless set, and
+    an empty one is not set: `ProxyBaseConfig.Complete` fills it with `util.EmptyOr`) and `localPort`. Those two places
+    are the only ones a target is read from: the same names anywhere else (a metadata map, a header table) are no target."""
+    if "plugin" in service:
+        plugin = service["plugin"]
+        addr = plugin.get("localaddr") if isinstance(plugin, dict) else None
+        if addr is None:
+            return SHAPE_NO_TARGET
+        if not isinstance(addr, str):
+            return SHAPE_TARGET
+        host, _, port = addr.rpartition(":")
+        ip, port = host or TUNNEL_DEFAULT_IP, _port(port)
+    elif "localport" in service:
+        ip, port = service.get("localip", TUNNEL_DEFAULT_IP), _config_port(service["localport"])
+        if ip == "":
+            ip = TUNNEL_DEFAULT_IP
+    else:
+        return SHAPE_NO_TARGET
+    if port is None or not isinstance(ip, str) or not is_target_host(ip):
+        return SHAPE_TARGET
+    return target_address(ip), port
+
+
+def _config_targets(data, main=True):
+    """({(ip, port)}, [`includes` entries], {shape, ...}) from a tunnel config's bytes, `main` for the file on frp's
+    command line and false for one its `includes` names (frp follows only the main config's `includes`, so an included
+    file's are checked for their shape and given as none); no shape means it was read whole. Those files hold tokens: the
+    file is read by frp 0.72.0's own steps or it is a shape (TUNNEL_SHAPES), and nothing of it is kept.
+    - A template (`{{`) is one: frp fills it in before it reads the text. So is INI, in a main config: frp asks go-ini
+      first, and a `[common]` section line makes the whole file INI to it (`_ini_section`), even one inside a TOML
+      string. Neither is read on: what the text says is not what frp reads.
+    - The rest is TOML, read by tomli (the parser Python ships as `tomllib`), the same copy on every host: a file it
+      refuses is a shape, so is one that is not UTF-8. frp's parser (go-toml) and tomli agreed on every file tried.
+    - Names are folded as frp matches them, and two names that fold to one are a shape (`_fold`).
+    - Every top-level name is one of FRP_TOP_NAMES. `includes` is a list of strings, for the caller to follow. `proxies`
+      is a list of tables, each a service that gives a target (`_service_target`) or a shape; `proxies = []` names none.
+      What else a file holds (visitors, a service's other keys, metadata) is frp's to check, and frp refuses a name it
+      doesn't know in each of its tables.
+    - A main config that holds nothing (empty, or comments only) is a shape: the program may not be frp. An included
+      file with nothing in it publishes nothing, and frp takes it so.
+    A file read whole that names no service publishes nothing (a visitors-only frpc). Where a file has a shape but
+    parses, the targets it does give are still returned, for the card to review."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return set(), [], {SHAPE_TOML}
+    if "{{" in text:
+        return set(), [], {SHAPE_TEMPLATE}
+    if main and any(_ini_section(line) == "common" for line in text.split("\n")):    # go-ini's line break, as TOML's
+        return set(), [], {SHAPE_INI}
+    shapes = set()
+    try:
+        tree = _fold(tomli.loads(text), shapes)
+    except (ValueError, RecursionError):    # TOMLDecodeError is a ValueError, and so is an integer past Python's digit
+        #   limit, which tomli lets through; RecursionError: nesting past tomli's limit or Python's stack
+        return set(), [], {SHAPE_TOML}
+    if main and not tree:
+        shapes.add(SHAPE_EMPTY)
+    if not set(tree) <= FRP_TOP_NAMES:    # a store, [common] in an include, a newer frp's name, another program's table
+        shapes.add(SHAPE_NAME)
+    entries = tree.get("includes", [])
+    if not (isinstance(entries, list) and all(isinstance(e, str) for e in entries)):
+        shapes.add(SHAPE_INCLUDES)
+        entries = []
+    services = tree.get("proxies", [])
+    if not (isinstance(services, list) and all(isinstance(s, dict) for s in services)):
+        shapes.add(SHAPE_PROXIES)
+        services = []
+    targets = set()
+    for service in services:
+        got = _service_target(service)
+        if isinstance(got, str):
+            shapes.add(got)
         else:
-            values[m.group(1)] = m.group(2)
-    _pair(values, targets)
-    return targets, entries, whole
+            targets.add(got)
+    return targets, entries if main else [], shapes
 
 
 def _include_files(entry, names):
     """The paths an `includes` entry (absolute by now) names, or None when they can't be listed: a literal folder and a
-    file pattern on the base name. A wildcard in the folder is never expanded; `names(folder)` is asked of the folder
-    as it is."""
-    folder, pattern = os.path.split(entry)
-    if any(c in folder for c in "*?["):
+    file pattern on the base name. A wildcard in the folder is never expanded, and a pattern is only `*` and `?`: frp
+    matches with Go's `filepath.Match` (`pkg/config/load.go`), whose `[` classes and `\\` escapes differ from Python's
+    (`[^a]` is "not a" in Go and "^ or a" in `fnmatch`), so a pattern with either is a file list we can't take.
+    `names(folder)` is asked of the folder as it is. The entry is split as frp splits it, with Go's `filepath.Dir` and
+    `filepath.Base`, which both ignore a trailing slash: `/etc/t/conf.d/` is the file `conf.d` in the folder
+    `/etc/t/conf.d` (frp loads a file named like its folder), where `os.path.split` would give an empty pattern."""
+    folder = entry[:entry.rfind("/") + 1]    # filepath.Dir; normpath cleans it, as Go's Clean does
+    pattern = entry.rstrip("/").rpartition("/")[2]    # filepath.Base; slashes only give "" here and "/" in Go: no file either way
+    if any(c in folder for c in "*?[\\") or any(c in pattern for c in "[\\"):
         return None
     folder = os.path.normpath(folder)
     listing = names(folder)
     if listing is None:
         return None
-    try:    # a pattern such as `[z-a]` is an error on Python 3.9 and none on later ones: either way it names nothing we can list
-        match = re.compile(fnmatch.translate(pattern)).match    # what fnmatchcase(n, pattern) does
-    except re.error:
-        return None
+    match = re.compile(fnmatch.translate(pattern)).match    # what fnmatchcase(n, pattern) does
     return [os.path.join(folder, n) for n in listing if match(n)]
 
 
-def tunnel_targets(procs, programs, read=None, root="/", unread=None, names=None, unclear=None):
+TUNNEL_NO_CONFIG = "no config named"    # why a tunnel program's targets aren't known: how it was started
+TUNNEL_ARGS = "started with options the reader doesn't read"    # anything but the one config flag (_config_file)
+TUNNEL_OWN_ROOT = "in a root of its own"
+TUNNEL_UNREAD = "config not read"    # ... or a file that failed: missing, refused or over the limit alike, so a path the
+#   walker refused is never looked at again
+TUNNEL_INCLUDE = "an include not read"
+
+
+def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=None):
     """{(ip, port)} the running tunnels in `procs` reach, from the configs on their command lines and the files their
-    `includes` name, one level deep: an included file's own `includes` is not followed, and each file is read once.
-    `read(path)` gives a file's bytes or None; by default at most TUNNEL_CONFIG_LIMIT of them, through the walker, never
-    an off-limits path. `names(folder)` gives a folder's sorted names, its sub-folders left out, or None; by default through the walker, which
-    refuses an off-limits folder at the step that names it, before opening it. A relative path is against the
-    process's /proc/<pid>/cwd. A file or folder that gave nothing goes on `unread`, if given: what it names is then
-    unknown. A tunnel program that names no config, or whose configs and includes give it no target, goes on `unclear`
-    by program name, if given: that is how it was started, not a file that failed, so it isn't `unread`."""
+    `includes` name, one level deep: frp reads `includes` from the main config only and takes only proxies from an
+    included file (`pkg/config/load.go`, v0.72.0), so an included file's own `includes` is not followed. A file is read
+    once as each role it has (a main config, an include): its result is kept, never its bytes, and one that is both
+    (a main config its own `includes` match, or another program's include) is read twice. A config and an include go
+    through the one reader (`_config_targets`). `read(path)` gives a file's bytes or None; by default at most
+    TUNNEL_CONFIG_LIMIT of them, through the walker, never an off-limits path. `names(folder)` gives a folder's sorted
+    names, its sub-folders left out, or None; by default through the walker,
+    which refuses an off-limits folder at the step that names it, before opening it. A relative path is against the
+    process's /proc/<pid>/cwd. `unknown`, if given, gets (program, why) for each reason a program's targets aren't
+    known: TUNNEL_NO_CONFIG or TUNNEL_ARGS (how it was started: with no argument, or with more than the one config flag,
+    `_config_file`), TUNNEL_OWN_ROOT, TUNNEL_UNREAD or TUNNEL_INCLUDE for a file or folder that gave nothing, or the
+    shape `_config_targets` found in a file it didn't read whole. A file read whole that names no service (visitors
+    only, an `includes` that matches nothing, an included file of comments only) publishes nothing, which is known, so
+    it is no reason."""
     if read is None or names is None:
         globs = hktool.off_limits()
     if read is None:
@@ -1481,20 +1813,22 @@ def tunnel_targets(procs, programs, read=None, root="/", unread=None, names=None
             return None if modes is None else [n for n, mode in modes.items() if mode is None or not stat.S_ISDIR(mode)]
     targets, files, folders = set(), {}, {}
 
-    def lost(path):
-        if unread is not None:
-            unread.append(path)
-
     def listed(folder):
         if folder not in folders:
             folders[folder] = names(folder)
         return folders[folder]
 
-    def included(path):
-        if path not in files:
-            data = read(path)
-            files[path] = None if data is None else _config_targets(_text(data))[0]
-        return files[path]
+    def taken(path, config):
+        """(targets, includes entries, shapes) of a file as a main config or an include, or None when it wasn't read.
+        What is kept is that result, never the file's bytes: an `includes` folder may hold files of a megabyte each, and
+        holding them all is memory a user who writes one of those files can make a root process spend."""
+        if (path, config) not in files:
+            try:
+                data = read(path) if path.startswith("/") else None
+            except OSError:
+                data = None
+            files[path, config] = None if data is None else _config_targets(data, config)
+        return files[path, config]
 
     for p in procs:
         if os.path.basename(p.exe) not in programs:
@@ -1504,54 +1838,65 @@ def tunnel_targets(procs, programs, read=None, root="/", unread=None, names=None
         except OSError:
             cwd = None
 
-        def absolute(path):
-            return path if path.startswith("/") else os.path.join(cwd, path) if cwd is not None else None
+        def absolute(path):    # an empty entry is `.`, as frp's filepath.Dir and Base read it: it names no file
+            return path if path.startswith("/") else os.path.join(cwd, path or ".") if cwd is not None else None
 
-        lost_before = len(unread) if unread is not None else 0
-        reached = set()
-        for path in _config_paths(p.argv):
-            path = absolute(path) or path
-            try:
-                data = read(path) if path.startswith("/") else None
-            except OSError:
-                data = None
-            if data is None:
-                lost(path)
+        main, how = _config_file(p.argv)
+        whys, reached = [how] if how else [], set()    # this program's
+        todo = [(absolute(main) or main, TUNNEL_UNREAD, True)] if main else []    # (file, why it failed, a config)
+        while todo:
+            path, failed, config = todo.pop()
+            got = taken(path, config)
+            if got is None:
+                whys.append(failed)
                 continue
-            found, entries, whole = _config_targets(_text(data))
+            found, entries, shapes = got
             reached |= found
-            if not whole:
-                lost(path)
+            whys.extend(shapes)
             for entry in entries:
                 entry = absolute(entry)
                 matches = _include_files(entry, listed) if entry else None
                 if matches is None:
-                    lost(entry or "includes")
-                for match in matches or ():
-                    got = included(match)
-                    if got is None:
-                        lost(match)
-                    else:
-                        reached |= got
+                    whys.append(TUNNEL_INCLUDE)
+                todo.extend((match, TUNNEL_INCLUDE, False) for match in matches or ())
         targets |= reached
-        if unclear is not None and not reached and (unread is None or len(unread) == lost_before):
-            unclear.append(os.path.basename(p.exe))
+        program = os.path.basename(p.exe)
+        if unknown is not None:
+            unknown.extend((program, why) for why in sorted(set(whys)))
     return targets
 
 
 def sock_flags(sock, targets, ips):
-    """The exposed:* words of one listener: `exposed:<proto>/<port>` when `beyond`, and `exposed:tunnel/<port>` when a
-    tunnel's target at one of this host's addresses `ips` reaches it. A target at another host's address is that host's
-    to judge, whatever listens here on the same port."""
+    """The exposed:* words of one listener: `exposed:<proto>/<port>` when `beyond`, and `exposed:tunnel/<port>` when
+    `tunneled`: a tunnel's target on this host (its addresses `ips`) reaches it, or reaches every listener. A target at
+    another host's address is that host's to judge, whatever listens here on the same port."""
     flags = ["exposed:%s/%d" % (sock.proto, sock.port)] if beyond(sock) else []
-    addr = _ip(sock.addr)
-    for ip, port in targets:
-        if port != sock.port or not _here(ip, ips):
-            continue
-        if sock.addr in WILDCARDS or (addr in ips if ip == SELF else ip == addr):
-            flags.append("exposed:tunnel/%d" % port)
-            break
+    if tunneled(sock, targets, ips):
+        flags.append("exposed:tunnel/%d" % sock.port)
     return flags
+
+
+EVERY_LISTENER = ("*", 0)    # a target that reaches every listener here: what read_exposure gives the CVE watch and the
+#   inventory for a tunnel whose targets aren't known (the user's picks, 2026-11-11: such a tunnel may publish any of
+#   them, and the inventory's rows say so as the CVE watch counts them)
+
+
+def tunneled(sock, targets, ips):
+    """True when a tunnel's target on this host (`here`, by its addresses `ips` as own_ips spells them) reaches this
+    listener, or `targets` holds EVERY_LISTENER. One rule, measured with frp 0.72.0 (tests/fixtures/tunnel-reach.json): a
+    connection to an address is taken by the listener at that address or at any address of its IP version (`listening`),
+    and a target is the addresses frp tries for it (`dialled`). A name we can't place may be any of them, so it reaches
+    every listener on its port here."""
+    if EVERY_LISTENER in targets:
+        return True
+    at, versions = listening(sock)
+    for ip, port in targets:
+        if port != sock.port or not here(ip, ips):
+            continue
+        tries = dialled(ip)
+        if tries is None or any(a.version in versions and at in (None, a) for a in tries):
+            return True
+    return False
 
 
 def exposed_flags(socks, targets, own):
@@ -1568,24 +1913,44 @@ def exposed_flags(socks, targets, own):
 
 
 def read_exposure(host_procs, other_procs, run, root, silent):
-    """(sockets, tunnel targets, this host's addresses, the tunnel programs whose targets can't be told). Those are one
-    of the program's, as it was started: no config named, none giving a target, or a root of its own. A config or include
-    that could not be read goes on `silent` instead."""
+    """(sockets, tunnel targets, this host's addresses, [(tunnel program, why its targets aren't known)]): `ss` and
+    read_tunnels, for the tools that flag each listener (the CVE watch and the inventory). While a tunnel's targets
+    aren't known, the targets hold EVERY_LISTENER: such a tunnel may publish any listener here, so each one counts as
+    exposed through it, in both tools alike, until its config reads again."""
     rc, ss_text, _ = run(["ss", "-Hltnup"], SS_TIMEOUT_S)
     if rc != 0:
         silent.append("sockets")
-    unread, unclear = [], []
+    targets, ips, unknown = read_tunnels(host_procs, other_procs, run, root, silent)
+    return parse_ss(ss_text) if rc == 0 else [], targets | {EVERY_LISTENER} if unknown else targets, ips, unknown
+
+
+def read_tunnels(host_procs, other_procs, run, root, silent):
+    """(tunnel targets, this host's addresses, [(tunnel program, why its targets aren't known)]): the one reading of the
+    tunnels the CVE watch, the Security card and the inventory share, and the one place that decides a tunnel's targets
+    are unknown: it was started with no config named or with more than the one config flag, or in a root of its own, or a
+    config or include failed or isn't a file the reader fully reads (`_config_file` and `_config_targets` read by one
+    allow rule, so what they don't understand is unknown, never harmless; a file read whole that names no service
+    publishes nothing, and that is known). The Security card takes it from here and raises one finding a program;
+    read_exposure adds EVERY_LISTENER for the CVE watch and the inventory, which say why in a line (`unknown_text`) and
+    stay whole."""
     programs = tunnel_programs()
-    targets = tunnel_targets(host_procs, programs, root=root, unread=unread, unclear=unclear)
-    unclear += [os.path.basename(p.exe) for p in other_procs if os.path.basename(p.exe) in programs]
-    if unread:
-        silent.append("tunnel config")
-    ips = {"127.0.0.1", "::1"}
+    unknown = []
+    targets = tunnel_targets(host_procs, programs, root=root, unknown=unknown)
+    unknown += [(os.path.basename(p.exe), TUNNEL_OWN_ROOT) for p in other_procs if os.path.basename(p.exe) in programs]
+    ips = set()
     if targets:
         ips, ok = own_ips(run)
         if not ok:
             silent.append("addresses")
-    return parse_ss(ss_text) if rc == 0 else [], targets, ips, unclear
+    return targets, ips, sorted(set(unknown))
+
+
+def unknown_text(unknown):
+    """`tunneld (a template), tunnelc (no config named)`: each program and why, its whys joined."""
+    whys = {}
+    for program, why in unknown:
+        whys.setdefault(clean_name(program), []).append(why)
+    return ", ".join("%s (%s)" % (p, ", ".join(w)) for p, w in sorted(whys.items()))
 
 
 def unclaimed(socks, procs, taken, targets, ips):

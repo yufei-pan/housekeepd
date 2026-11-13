@@ -209,6 +209,34 @@ def test_a_file_is_not_judged_by_its_device(tmp_path, monkeypatch):
     assert hkinv.read_contained(str(tmp_path), "a/b/c") == b"x"
 
 
+def test_a_container_setuid_look_does_not_step_onto_another_device(tmp_path, monkeypatch):
+    """A volume bind-mounted in a container can be a host disk: a setuid look under a container's root stops at a folder
+    on another device, as `read_contained` does; the host's own root crosses. A file on its own device (overlayfs) is
+    still judged."""
+    shm = other_device_dir()
+    name = "hk-setuid-%d" % os.getpid()
+    path = Path(shm) / name
+    path.write_text("elf")
+    try:
+        path.chmod(0o4755)
+        assert hkinv.setuid_files({"/shm/" + name}, "/dev") == set()    # a root that is not the host's own
+        assert hkinv.setuid_files({"/dev/shm/" + name}, "/") == {"/dev/shm/" + name}
+    finally:
+        path.unlink()
+    put(tmp_path, "usr/bin/helper", "elf")
+    (tmp_path / "usr/bin/helper").chmod(0o4755)
+    real = os.fstat
+
+    def other_device(fd):
+        st = real(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return st
+        return os.stat_result((st.st_mode, st.st_ino, st.st_dev + 1, st.st_nlink, st.st_uid, st.st_gid, st.st_size,
+                               int(st.st_atime), int(st.st_mtime), int(st.st_ctime)))
+    monkeypatch.setattr(os, "fstat", other_device)
+    assert hkinv.setuid_files({"/usr/bin/helper"}, str(tmp_path)) == {"/usr/bin/helper"}
+
+
 def test_a_proc_root_is_followed():
     """F8: /proc/<pid>/root is a magic link: O_NOFOLLOW on it would give ENOTDIR."""
     data = hkinv.read_contained("/proc/self/root", "etc/os-release")
@@ -664,7 +692,9 @@ def test_a_dpkg_database_over_the_record_limit_stops_inside_the_parser(tmp_path)
     put(deb, "var/lib/dpkg/status", "".join("Package: p%x\nStatus: i i installed\nVersion: 1\n\n" % i for i in range(n)))
     assert (deb / "var/lib/dpkg/status").stat().st_size < hkinv.READ_LIMIT
     lines, peak = hostile_child(deb, limit_mib=800)
-    assert lines == ["None", "({}, False)"] and peak < 130, (lines, peak)
+    assert lines == ["None", "({}, False)"] and peak < 180, (lines, peak)
+    #   180 MiB: measured 128 to 130 with the stop (10 runs alone and 96 with 32 at once, 2026-11-11), and 227 to 230 with
+    #   no record limit at all; halfway leaves room for load and Python versions and still fails a parser that reads on
 
 
 def test_a_database_of_exactly_the_record_limit_is_read(tmp_path, monkeypatch):
@@ -823,11 +853,11 @@ def test_podman_that_does_not_answer_is_never_read_as_no_engine():
     assert hkinv.containers(run, "podman") == ([], False)
 
 
-@pytest.mark.parametrize("stat, tty", [("50 (clangd) S 1 2 3 34825 5", True), ("50 (sshd) S 1 2 3 0 5", False),
-                                       ("50 (a) b) S 1 2 3 34825 5", True), ("50 (x) S 1 2 3 -1 5", False),
-                                       ("50 (x) S 1", False), ("", False)])
+@pytest.mark.parametrize("stat, tty", [("50 (clangd) S 1 2 3 34825 5", 34825), ("50 (sshd) S 1 2 3 0 5", 0),
+                                       ("50 (a) b) S 1 2 3 34825 5", 34825), ("50 (x) S 1 2 3 -1 5", 0),
+                                       ("50 (x) S 1", 0), ("", 0)])
 def test_a_controlling_terminal_is_read_from_field_7(stat, tty):
-    assert hkinv._has_tty(stat) is tty
+    assert hkinv._tty(stat) == tty
 
 
 def test_no_containers_is_ok_with_none_and_asks_nothing_more():
@@ -1183,3 +1213,115 @@ def test_a_process_name_made_of_a_second_line_cannot_take_the_real_pid_away():
 def test_real_ss_lines_still_read_with_several_users():
     got = hkinv.parse_ss('tcp LISTEN 0 128 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=10,fd=6),("nginx",pid=11,fd=6))\n')
     assert got[0].names == ["nginx"] and got[0].pids == [10, 11]
+
+
+def test_os_release_codename(tmp_path):
+    put(tmp_path, "etc/os-release", 'ID=ubuntu\nVERSION_ID="24.04"\nVERSION_CODENAME=noble\nUBUNTU_CODENAME=noble\n')
+    assert hkinv.os_release(str(tmp_path)).codename == "noble"
+    put(tmp_path, "etc/os-release", 'ID=ubuntu\nUBUNTU_CODENAME=jammy\n')
+    assert hkinv.os_release(str(tmp_path)).codename == "jammy"
+    put(tmp_path, "etc/os-release", 'ID=ubuntu\n')
+    assert hkinv.os_release(str(tmp_path)).codename == ""
+
+
+# -- what a process has, and what a package is built for -------------------------------------------------------------
+
+def test_open_files_are_the_paths_a_process_holds_open(tmp_path):
+    fd = tmp_path / "70" / "fd"
+    fd.mkdir(parents=True)
+    for n, target in enumerate(["/usr/share/java/a.jar", "socket:[1]", "pipe:[2]", "anon_inode:[eventfd]", "/dev/null",
+                                "/memfd:x (deleted)", "/var/lib/b.db (deleted)"]):
+        os.symlink(target, str(fd / str(n)))
+    assert hkinv.open_files(70, str(tmp_path)) == {"/usr/share/java/a.jar", "/var/lib/b.db"}
+    assert hkinv.open_files(71, str(tmp_path)) == set()    # gone
+
+
+def test_maps_are_read_whole_whatever_their_length(tmp_path):
+    (tmp_path / "70").mkdir()
+    line = "7e0000-7e1000 r--s 00000000 08:01 99 /data/%s\n" % ("x" * 100)
+    (tmp_path / "70/maps").write_text(line * ((17 << 20) // len(line)) + "7f0000-7f1000 r-xp 00000000 08:01 1 /lib/libc.so.6\n")
+    assert hkinv.mapped_files(70, str(tmp_path)) == {"/data/" + "x" * 100: False, "/lib/libc.so.6": False}
+
+
+DEBIAN_INFO = hkinv.OsInfo("debian", "13", "", "Debian 13")
+ROCKY_INFO = hkinv.OsInfo("rocky", "9.8", "rhel centos fedora", "Rocky 9.8")
+ROLLING_INFO = hkinv.OsInfo("rolling", "", "", "Rolling")    # pacman: neither dpkg's family nor rpm's
+
+
+def test_machines_by_dpkg_and_rpm_in_one_call_and_unanswered_names_say_so():
+    calls = []
+
+    def run(argv, timeout=10, errors="replace"):
+        calls.append(argv)
+        out = {"dpkg-query": "libfoo1:amd64\tamd64\nfoo-php\tall\n", "rpm": "kernel\tx86_64\nkernel\tx86_64\nfoo\tnoarch\n"}
+        return 1, out[argv[0]] + "package gone is not installed\n", ""
+    assert hkinv.machines({"libfoo1:amd64", "foo-php"}, DEBIAN_INFO, run) == ({"libfoo1:amd64": {"amd64"}, "foo-php": {"all"}}, True)
+    assert calls[0][:3] == ["dpkg-query", "-W", "-f=${binary:Package}\\t${Architecture}\\n"]
+    assert hkinv.machines({"kernel", "foo", "gone"}, ROCKY_INFO, run) == ({"kernel": {"x86_64"}, "foo": {"noarch"}}, False)
+
+
+def test_machines_on_pacman_are_read_from_its_own_records(tmp_path):
+    local = tmp_path / "var/lib/pacman/local"
+    for folder, name, machine in [("foo-1:2.0-1", "foo", "any"), ("foo-bar-1.0-1", "foo-bar", "x86_64"), ("odd-1-1", "other", "any")]:
+        (local / folder).mkdir(parents=True)
+        (local / folder / "desc").write_text("%%NAME%%\n%s\n\n%%VERSION%%\n1\n\n%%ARCH%%\n%s\n\n" % (name, machine))
+    assert hkinv.machines({"foo", "foo-bar"}, ROLLING_INFO, None, str(tmp_path)) == ({"foo": {"any"}, "foo-bar": {"x86_64"}}, True)
+    assert hkinv.machines({"odd"}, ROLLING_INFO, None, str(tmp_path)) == ({}, False)    # its record names another
+    assert hkinv.machines({"foo"}, ROLLING_INFO, None, str(tmp_path / "none")) == ({}, False)
+
+
+def test_container_package_files_name_the_sources_whose_packages_are_all_architecture_independent(tmp_path):
+    (tmp_path / "var/lib/dpkg/info").mkdir(parents=True)
+    (tmp_path / "var/lib/dpkg/status").write_text(
+        "".join("Package: %s\nStatus: install ok installed\nVersion: 1.0-1\nSource: %s\nArchitecture: %s\n\n" % row
+                for row in [("libfoo1", "foo", "amd64"), ("foo-data", "foo", "all"), ("bar-php", "bar", "all"), ("baz", "baz", "amd64")]))
+    for name, path in [("libfoo1", "/usr/lib/libfoo.so.1"), ("foo-data", "/usr/share/foo/x"), ("bar-php", "/usr/share/bar/i.php"),
+                       ("baz", "/usr/bin/baz")]:
+        (tmp_path / "var/lib/dpkg/info" / (name + ".list")).write_text("/.\n" + path + "\n")
+    wanted = {("foo", "1.0-1"), ("bar", "1.0-1"), ("baz", "1.0-1"), ("gone", "1.0-1")}
+    files, independent, ok = hkinv.container_package_files(str(tmp_path), wanted)
+    assert ok and independent == {("bar", "1.0-1")}    # foo has a machine package
+    assert {"/usr/lib/libfoo.so.1", "/usr/share/foo/x"} <= files[("foo", "1.0-1")]    # both its packages' files
+    assert hkinv.container_package_files(str(tmp_path / "none"), wanted) == ({}, set(), False)
+
+
+def test_container_package_files_leave_a_packages_folders_out(tmp_path):
+    """A dpkg list names the folders of its files, ancestors included, which a process may hold open without running
+    anything of the package; an apk record lists files only."""
+    (tmp_path / "var/lib/dpkg/info").mkdir(parents=True)
+    (tmp_path / "var/lib/dpkg/status").write_text(
+        "Package: libfoo1\nStatus: install ok installed\nVersion: 1.0-1\nSource: foo\nArchitecture: amd64\n\n")
+    (tmp_path / "var/lib/dpkg/info/libfoo1.list").write_text("/.\n/usr\n/usr/lib\n/usr/lib/foo\n/usr/lib/foo/libfoo.so.1\n")
+    assert hkinv.container_package_files(str(tmp_path), {("foo", "1.0-1")})[0] == {("foo", "1.0-1"): {"/usr/lib/foo/libfoo.so.1"}}
+    apk = tmp_path / "apk"
+    (apk / "lib/apk/db").mkdir(parents=True)
+    (apk / "lib/apk/db/installed").write_text("P:foo\nV:1.0-r0\nA:x86_64\nF:usr/lib\nR:libfoo.so.1\n\n")
+    assert hkinv.container_package_files(str(apk), {("foo", "1.0-r0")})[0] == {("foo", "1.0-r0"): {"/usr/lib/libfoo.so.1"}}
+
+
+@pytest.mark.parametrize("host_len, whole", [(253, True), (254, False)])
+def test_a_target_host_name_is_read_up_to_the_longest_dns_name(host_len, whole):
+    name = ("a" * 62 + ".") * 4 + "aaaa"    # 256 characters of labels
+    name = name[:host_len - 1] + "b"
+    assert len(name) == host_len
+    targets, entries, shapes = hkinv._config_targets(('[[proxies]]\nlocalIP = "%s"\nlocalPort = 6543\n' % name).encode())
+    assert (not shapes) is whole and bool(targets) is whole
+
+
+def test_holds_script_by_name_or_by_an_interpreters_shebang_never_in_docs_or_tooling(tmp_path):
+    def put(rel, text, mode=0o644):
+        f = tmp_path / rel.lstrip("/")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+        f.chmod(mode)
+        return rel
+    root = str(tmp_path)
+    assert hkinv.holds_script(["/usr/lib/libfoo.so.1", "/usr/share/perl5/Foo.pm"], root)
+    assert not hkinv.holds_script(["/usr/share/doc/foo/examples/demo.py", "/usr/share/apport/package-hooks/source_foo.py",
+                                   "/usr/share/gdb/auto-load/libfoo.so-gdb.py", "/usr/share/gcc-16/python/x/__init__.py"], root)
+    tool = put("/usr/bin/foo-tool", "#!/usr/bin/env python3\nprint(1)\n", 0o755)
+    assert hkinv.holds_script([tool], root)
+    assert hkinv.holds_script([put("/usr/bin/foo-perl", "#! /usr/bin/perl -w\n", 0o755)], root)
+    assert not hkinv.holds_script([put("/usr/bin/foo-sh", "#!/bin/sh\n", 0o755)], root)    # a shell script: not these
+    assert not hkinv.holds_script([put("/usr/bin/foo-ro", "#!/usr/bin/python3\n")], root)    # no one can run it
+    assert not hkinv.holds_script([put("/usr/bin/pythonic", "#!/usr/bin/pythonista\n", 0o755)], root)

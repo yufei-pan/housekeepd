@@ -9,14 +9,25 @@ from a repository no feed covers is not asked, and the card says so.
 
 What prints as a finding, `known=hide again=warn`, so the first whole run is a silent baseline and an item that closed
 and came back shows amber, with no new push:
-- `cve:kev:<CVE>`: on CISA's known-exploited list, and a service runs it or it's in a kept running container;
+- `cve:kev:<CVE>`: on CISA's known-exploited list, and a service or a kept running container's process runs, maps or has
+  open a file of it, or one of its files is setuid;
 - `cve:net:<CVE>`: remote, no login, high impact, on a program exposed beyond loopback and the tailnet, or by a tunnel.
 Each tier prints one `group` block per program, `cve:kev/<program>` and `cve:net/<program>`: a program's CVEs in a tier are
 one finding, one case and one push, and each CVE keeps its own key. Everything else is a count on the card and a line per package in --detail; `rows=all` prints every ID.
 
-Exit 3, with the note `cve:not-asked`, when anything didn't answer: an absence counts only when it was asked and
-answered, so nothing closes and no baseline is taken. Only names and versions leave the host (a Go program's
-module path and a local Rust crate's name go to OSV too: docs/limitations.md)."""
+On an Ubuntu host, a hit that would print as one of those is asked of Ubuntu's own record for this release, so the IDs
+of those CVEs go from the host to ubuntu.com: Ubuntu saying `not-affected`, or `released` at or below the installed
+version (by the host's dpkg), takes it off both tiers; `needs-triage` takes it off `net` alone, and the card says it
+waits on Ubuntu. Debian rating a hit `unimportant` (in OSV's record) takes it off `net`; a known-exploited one still
+pushes, and the card says Debian rates it unimportant. An Ubuntu answer that doesn't settle the hit (no such package or
+release entry, a word or shape we don't know, or a word that says the flaw stands: needed, pending, deferred, ignored)
+changes nothing, and the card says why. ubuntu.com not answering is a source
+not answered: the hits it was to be asked about print nothing that run.
+
+Exit 3, with the note `cve:not-asked`, when anything didn't answer, ubuntu.com included: an absence counts only when it
+was asked and answered, so nothing closes and no baseline is taken. Only names and versions leave the host for OSV (a Go program's
+module path and a local Rust crate's name go too: docs/limitations.md), and on Ubuntu the IDs of the CVEs that would
+push go to ubuntu.com."""
 from collections import Counter, namedtuple
 import dataclasses
 import datetime
@@ -49,15 +60,21 @@ LINE_MAX = 8    # what one card line lists before it sums the rest
 NAME_MAX = 60
 ORIGINS_NOT_READ = "package origins not read"    # the split of packages by repository failed: every package went to the question
 UNCAPPED = 1 << 16    # a cell's limit when nothing is to be cut
-LD_CACHE = "/etc/ld.so.cache"    # replaced by every package update, and no program's code
 
 _KERNEL_BINARY = re.compile(r"linux-(image|modules|headers|tools|buildinfo|libc-dev)(-|$)")
 _SIGNED_CPU = re.compile(r"-(amd64|arm64|armhf|i386|ppc64el|riscv64|s390x)$")
-_RPM_NAME = re.compile(r"(.+)-[^-]+-[^-]+")    # name-version-release.machine
+_RPM = re.compile(r"(.+)-([^-]+-[^-]+?)(\.(?:noarch|x86_64|i686|aarch64|ppc64le|s390x|riscv64))?")
+#   name-[epoch:]version-release.machine, as dnf prints an update. Its version-release is read only when a machine RHEL,
+#   Rocky or Fedora builds for ends it, so a line of another shape names the package and no version
 _PSEUDO = re.compile(r"\d{14}-[0-9a-f]{12}")    # a commit's stamp: no release of the module has it
 _STDLIB = re.compile(r"go(\d+\.\d+)(\.\d+)?")
 _GROUP_NAME = re.compile(r"[^A-Za-z0-9._+@-]")
 GROUP_NAME_MAX = 40
+UBUNTU_CLEARS = ("not-affected",)    # Ubuntu's word for "not in this release": the hit is off both tiers
+UBUNTU_NO_PACKAGE = "DNE"    # no such package in this release: a hit on one is a mismatch to see, so it pushes
+UBUNTU_WAITS = "needs-triage"    # Ubuntu hasn't looked: off the `net` tier, still on the known-exploited one
+UBUNTU_OPEN = ("needed", "pending", "deferred", "ignored")    # Ubuntu's words for a flaw in this release that stands: the hit
+#   pushes as it did, and the card names the word
 
 
 Finding = namedtuple("Finding", "level key text kind group", defaults=(None,))
@@ -74,8 +91,18 @@ class Vuln:
     key: str
     rating: Optional[str] = None    # high, low, or None when nothing rated it
     fix: bool = False
+    fixed: set = dataclasses.field(default_factory=set)    # the versions its sources name as its fix; a text names only one
     read: bool = False
     unimportant: bool = False
+    ubuntu: Optional[str] = None    # Ubuntu's status in this release, when it was asked and answered
+    ubuntu_fix: Optional[str] = None    # the version a `released` names
+    fixed_here: bool = False    # `released` at or below the installed version
+    ubuntu_unread: str = ""    # why Ubuntu answered and its status could not be read: the hit pushes
+    waits: bool = False    # ubuntu.com was to be asked and didn't answer: the hit prints nothing until it does
+
+    def cleared(self):
+        """Off both tiers: Ubuntu says this release doesn't have it, or fixed it at or below the installed version."""
+        return self.ubuntu in UBUNTU_CLEARS or self.fixed_here
 
 
 @dataclasses.dataclass
@@ -88,9 +115,13 @@ class Subject:
     packages: set = dataclasses.field(default_factory=set)    # the host's own packages from it
     orphans: set = dataclasses.field(default_factory=set)    # those in no repository
     containers: set = dataclasses.field(default_factory=set)
+    loaded: set = dataclasses.field(default_factory=set)    # of `containers`, those that load it: set for a hit on the list
     programs: set = dataclasses.field(default_factory=set)    # what it is known by, for a program of its own
     exposed: dict = dataclasses.field(default_factory=dict)
     runs: bool = False
+    untold: set = dataclasses.field(default_factory=set)    # where it counts as live only because that couldn't be read
+    held: set = dataclasses.field(default_factory=set)    # where it is live only as interpreted code held, never seen
+    #   run: "" for the host, else a container's name
     vulns: dict = dataclasses.field(default_factory=dict)
     ids: list = dataclasses.field(default_factory=list)
 
@@ -120,6 +151,9 @@ class Facts:
     advisories: set = dataclasses.field(default_factory=set)    # IDs of records that name no CVE
     replaced: list = dataclasses.field(default_factory=list)    # programs running a deleted file
     exposure_unknown: list = dataclasses.field(default_factory=list)
+    tunnels_unknown: str = ""    # hkinv.unknown_text of the tunnel programs whose targets aren't known, or ""
+    lists_unread: list = dataclasses.field(default_factory=list)    # kept containers counted as having all they hold live
+    packages_unread: list = dataclasses.field(default_factory=list)    # host packages counted live: their file lists not read
     now: float = 0.0
 
     def missed(self, source):
@@ -143,6 +177,9 @@ class Run:
         self.named = []    # things not asked, by label
         self.paths = []    # programs not asked, by path
         self.no_feed = []    # kept containers on an OS OSV had nothing for
+        self.members = {}    # a kept container's name: (its pid, its processes), or None when they can't be told
+        self.lists_unread = []    # kept containers whose file lists didn't read whole: all they hold counts as live
+        self.packages_unread = set()    # host packages whose file lists didn't read: each counts as live
         self.tails = []    # kinds of thing never asked, once any of the rest is
 
     def count(self, one, many=None):
@@ -173,8 +210,9 @@ def best(a, b):
 
 
 def runs(pkg_files, procs, setuid):
-    """Something of a package runs: a file of it is among `procs`, the paths of what runs and what it has mapped, or
-    `setuid` holds one, since a setuid program is reachable while nothing runs it. /bin/x and /usr/bin/x are one file."""
+    """Something of a package runs: a file of it is among `procs`, the paths of what runs and what it has mapped or open
+    (`in_use`), or `setuid` holds one, since a setuid program is reachable while nothing runs it. /bin/x and /usr/bin/x
+    are one file. The host's packages and a container's are judged by this one test."""
     files = {hkinv.usr_merged(f) for f in pkg_files}
     return bool(files & {hkinv.usr_merged(p) for p in procs} or files & {hkinv.usr_merged(s) for s in setuid})
 
@@ -278,6 +316,8 @@ def tracker_subjects(r, pkgs):
         for key in hit.cve_ids or [hit.group]:
             v = s.vuln(key)
             v.read, v.rating, v.fix = True, best(v.rating, rating), v.fix or hit.fixed is not None
+            if hit.fixed:
+                v.fixed.add(hit.fixed)
         if not hit.cve_ids:
             r.facts.advisories.add(hit.group)
 
@@ -339,10 +379,15 @@ def dnf_subjects(r, pkgs):
             asked.append(p)
     r.facts.asked = len(asked)
     r.facts.no_repository = sum(p.name in orphans for p in asked)
+    installed = {}    # name: its versions as dnf spells them, an epoch of 0 left out
+    for p in pkgs:
+        installed.setdefault(p.name, set()).add(re.sub(r"^0:", "", p.version))
     for notice, severity, package in notices:
-        m = _RPM_NAME.fullmatch(package)
+        m = _RPM.fullmatch(package)
         name = m.group(1) if m else package
-        s = r.subject("", name, "")
+        fixed = m.group(2) if m and m.group(3) else None
+        versions = installed.get(name, ())
+        s = r.subject("", name, min(versions) if len(versions) == 1 else "")    # kernels side by side: no one version
         s.packages.add(name)
         if name in orphans:
             s.orphans.add(name)
@@ -352,6 +397,8 @@ def dnf_subjects(r, pkgs):
         for key in cves.get(notice) or [notice]:
             v = s.vuln(key)
             v.read, v.rating, v.fix = True, best(v.rating, rating), True
+            if fixed:
+                v.fixed.add(fixed)
 
 
 def host_subjects(r, pkgs, kernel):
@@ -457,40 +504,41 @@ def container_exposure(c, members, by_pid, targets, ips):
 
 
 def container_subjects(r, ctrs, procs, host_key, by_pid, targets, ips, taken):
-    """Each kept running container's OS packages, once per image. Those of the programs it exposes enter the `net` test;
-    the rest of the image doesn't. Returns the running containers whose exposure can't be told."""
+    """Each kept running container's OS packages, from its own database: one patched in place differs from its image.
+    Containers holding the same package at the same version share its subject, so OSV is asked once. Those of the
+    programs it exposes enter the `net` test; the rest of the image doesn't. Returns the running containers whose
+    exposure can't be told."""
     known = {p.pid: p for p in procs}
     throwaway = sum(c.throwaway for c in ctrs)
     stopped = sum(not c.throwaway and not c.pid for c in ctrs)
-    images, unknown, no_list, no_feed = {}, [], [], []
+    unknown, no_list, no_feed = [], [], []
     for c in ctrs:
-        if c.pid and not c.throwaway:
-            images.setdefault(c.digest or c.name, []).append(c)
-    for group in images.values():
-        names = [c.name for c in group]
-        root = at(r.root, "/proc/%d/root" % group[0].pid)
-        read = hkinv.container_packages(root)
+        if not c.pid or c.throwaway:
+            continue
+        read = hkinv.container_packages(at(r.root, "/proc/%d/root" % c.pid))
         if read is None or not read[0]:
-            (no_list if read is None else no_feed).extend(names)
+            (no_list if read is None else no_feed).append(c.name)
             continue
         ecosystem, packages = read
         if "language packages inside containers" not in r.tails:
             r.tails.append("language packages inside containers")
         for source, version in packages:
             if source != "linux":    # the image's headers: it runs on the host's kernel, which is asked as the host's
-                r.subject(ecosystem, source, version).containers.update(names)
-        for c in group:
-            main = known.get(c.pid)
-            if main is None or main.root_key == host_key:
-                if c.network.lower() == "host" or c.ports:
-                    unknown.append(c.name)
-                continue
-            members = [p for p in procs if p.root_key == main.root_key]
-            if c.network.lower() == "host":
-                taken.update(p.pid for p in members)
-            how = container_exposure(c, members, by_pid, targets, ips)
-            if how:
-                container_programs(r, c, ecosystem, members, how)
+                r.subject(ecosystem, source, version).containers.add(c.name)
+        main = known.get(c.pid)
+        twice = c.name in r.members    # docker's and podman's: the name can't say whose processes load what
+        if main is None or main.root_key == host_key:
+            r.members[c.name] = None
+            if c.network.lower() == "host" or c.ports:
+                unknown.append(c.name)
+            continue
+        members = [p for p in procs if p.root_key == main.root_key]
+        r.members[c.name] = None if twice else (c.pid, members)
+        if c.network.lower() == "host":
+            taken.update(p.pid for p in members)
+        how = container_exposure(c, members, by_pid, targets, ips)
+        if how:
+            container_programs(r, c, ecosystem, members, how)
     if throwaway:
         r.named.append(plural(throwaway, "throwaway container"))
     if stopped:
@@ -519,12 +567,14 @@ def read_records(r, s, records):
     of one CVE rates it; a CVE's rating is the best of its records."""
     for record in records:
         keys = cvefeeds.cves_of(record)
+        fix, version = cvefeeds.fix_of(record, s.ecosystem, s.name)
         if not keys:
             r.facts.advisories.add(record["id"])
         for key in keys or [record["id"]]:
             v = s.vuln(key)
-            v.read = True
-            v.fix = v.fix or cvefeeds.fixed_in(record, s.ecosystem, s.name) is not None
+            v.read, v.fix = True, v.fix or fix
+            if version:
+                v.fixed.add(version)
             if len(keys) <= 1:
                 v.rating = best(v.rating, cvefeeds.rating(record))
                 v.unimportant = v.unimportant or cvefeeds.is_unimportant(record, s.ecosystem, s.name)
@@ -618,15 +668,166 @@ def rate_exposed(r):
                     r.facts.unrated[program] = r.facts.unrated.get(program, 0) + 1
 
 
-def judge_running(r, kev, running):
-    """Whether a service runs something of each host package hit by the list. Read only for those: it costs a question each."""
+def in_use(procs, maps, proc):
+    """(paths, gone) of `procs`, whose `maps` (`hkinv.mapped_files`, by pid) were read: what they run, an interpreter's
+    script, and the files they have mapped or open; and the exes and code mappings of those whose file was deleted."""
+    paths, gone = set(), set()
+    for p in procs:
+        paths.update([p.exe, hkinv.script_path(p.exe, p.argv)], maps[p.pid], hkinv.open_files(p.pid, proc))
+        gone.update([p.exe] if p.deleted else (), (path for path, deleted in maps[p.pid].items() if deleted))
+    paths.discard("")
+    return paths, gone
+
+
+def container_runs(r, name, wanted):
+    """(live, held): those of `wanted`, (source, version), live in container `name`, and those of them live only as
+    interpreted code held. Live is `runs`, as for the host's packages: its processes are those sharing its main process's
+    root, and the paths are as the container sees them (`container_programs`). A person's terminal in it (`docker exec
+    -it`), one other than its main process's (a container started with `-t` has its console), doesn't count without a
+    listener in its own network namespace; a process with no terminal (`docker exec -i`) counts, as on the host. A
+    source all of whose binary packages there are architecture-independent (scripts, jars, PHP: interpreters read them
+    and never map them), or one of whose files there is script code (`hkinv.holds_script`: a binding beside a library),
+    is live held at all. None when that can't be told: its processes not known, none of their maps read, a deleted exe or code mapping no package lists (a library upgraded
+    in place), or the packages' file lists not read whole (which goes on `r.lists_unread`)."""
+    if r.members[name] is None:
+        return None
+    pid, members = r.members[name]
+    root = at(r.root, "/proc/%d/root" % pid)
+    console = next(p.tty for p in members if p.pid == pid)
+    counted = [p for p in members if p.tty in (0, console) or hkinv.listens(p.pid, r.proc)]
+    maps = {p.pid: hkinv.mapped_files(p.pid, r.proc) for p in counted}
+    if counted and not any(maps.values()):
+        return None
+    paths, gone = in_use(counted, maps, r.proc)
+    ok = True
+    if gone:
+        owners, ok = hkinv.container_file_owners(root, sorted(gone))
+        if ok and gone - set(owners):
+            return None
+    if ok:
+        files, independent, ok = hkinv.container_package_files(root, wanted)
+    if not ok:
+        r.lists_unread.append(name)
+        return None
+    live = {key for key, f in files.items() if runs(f, paths, hkinv.setuid_files(f, root))}
+    held = {key for key, f in files.items() if key not in live and (key in independent or hkinv.holds_script(f, root))}
+    return live | held, held
+
+
+def judge_loaded(r, kev):
+    """Which of the kept containers that hold each package hit by the list have it live (`loaded`), where that is only as
+    interpreted code held (`held`), and where it counts as live only because that couldn't be told (`untold`). Read
+    only for those."""
+    hits = {}
     for s in r.subjects.values():
-        if s.packages and not s.runs and any(k in kev for k in s.vulns):
-            files, ok = hkinv.package_files(s.packages, r.info, r.run)
-            if not ok:
-                r.facts.miss("package files")
+        if s.containers and any(k in kev for k in s.vulns):
+            for c in s.containers:
+                hits.setdefault(c, []).append(s)
+    for c, subjects in hits.items():
+        found = container_runs(r, c, {(s.name, s.version) for s in subjects})
+        for s in subjects:
+            if found is None:
+                s.loaded.add(c)
+                s.untold.add(c)
+            elif (s.name, s.version) in found[0]:
+                s.loaded.add(c)
+                if (s.name, s.version) in found[1]:
+                    s.held.add(c)
+
+
+def judge_running(r, kev, served, maps):
+    """Whether a service runs something of each host package hit by the list: a file of it among what `served`
+    processes run (exe or script), map or hold open, or a setuid or setgid one (`runs`); else whether every package of
+    it is architecture-independent, or one of its files is script code (`hkinv.holds_script`), which counts held at all
+    (`held`), as in `container_runs`; else, when its file list
+    didn't read whole, it counts as live (`untold`, named on the card), as a kept container's does: no exit 3, since the
+    fallback pushes. The file test comes first, and reads what part of the list did come back, so what is seen running
+    is called running. Read only for those: it costs a question each, and the served processes' open files are read
+    only then."""
+    hits = [s for s in r.subjects.values() if s.packages and not s.runs and any(k in kev for k in s.vulns)]
+    if not hits:
+        return
+    running = in_use(served, maps, r.proc)[0]
+    machines, ok = hkinv.machines({n for s in hits for n in s.packages}, r.info, r.run, r.root)
+    if not ok:
+        r.facts.miss("package machines")
+    for s in hits:
+        files, ok = hkinv.package_files(s.packages, r.info, r.run)
+        if runs(files, running, hkinv.setuid_files(files, r.root)):    # a list read in part still shows what runs
+            s.runs = True
+        elif all(machines.get(n) and machines[n] <= hkinv.INDEPENDENT for n in s.packages) or \
+                hkinv.holds_script(files, r.root):
+            s.runs = True
+            s.held.add("")
+        elif not ok:
+            s.runs = True
+            s.untold.add("")
+            r.packages_unread.update(s.packages)
+
+
+def would_push(subjects, kev, expected):
+    """The CVEs that would print as a finding (judge's rule), less those in `expected`."""
+    listed, net = tiers(subjects, kev)
+    keys = {k for k, found in listed.items() if where_of(found) and "cve:kev:" + k not in expected}
+    return keys | {k for k in net if "cve:net:" + k not in expected}
+
+
+def ask_ubuntu(r, subjects, kev, expected):
+    """Ubuntu's own status, on an Ubuntu host, for each hit that would push in a package of the host's release (a kept
+    container on that release shares it): a few questions a run, so nothing is kept. `released` is compared with the
+    installed version by the host's dpkg. Ubuntu answering, but not settling the hit (no such package or release entry, a
+    word or shape we don't know, dpkg that can't compare), leaves it as it was and writes why on it: it pushes. ubuntu.com
+    not answering is a source not answered, like OSV or KEV: the hits it was to be asked about wait (`Vuln.waits`), so
+    they print nothing this run, and the run is exit 3. Each CVE's record is fetched once; one of a shape we don't know
+    costs that CVE alone, and ubuntu.com not answering stops the asking: the rest would spend their tries on the same
+    silence."""
+    ecosystem = hkinv.ecosystem(r.info)
+    if r.info.id != "ubuntu" or not ecosystem:
+        return
+    asked = [(key, s) for key in sorted(would_push(subjects, kev, expected))
+             for s in subjects if s.ecosystem == ecosystem and key in s.vulns]
+    records, compared = {}, {}
+
+    def at_or_above(installed, fixed):
+        if (installed, fixed) not in compared:
+            ok = cvefeeds.is_version(installed)    # `fixed` passed is_version in cvefeeds.ubuntu_status
+            rc = r.run(["dpkg", "--compare-versions", installed, "ge", fixed], hkinv.COMMAND_S)[0] if ok else None
+            compared[installed, fixed] = {0: True, 1: False}.get(rc)
+        return compared[installed, fixed]
+
+    for key, s in asked:
+        v = s.vulns[key]
+        if not cvefeeds.is_cve(key):
+            v.ubuntu_unread = "its ID names no CVE"
+            continue
+        if not r.info.codename:
+            v.ubuntu_unread = "this release's name not known"
+            continue
+        if key not in records:
+            if not r.facts.missed("ubuntu.com"):    # once it failed, the rest would spend their tries on the same silence
+                try:
+                    records[key] = r.feeds.ubuntu_record(key)    # a record may be any JSON, null included
+                except NotAnswered as e:
+                    r.facts.miss("ubuntu.com", str(e))
+            if key not in records:
+                v.waits = True
                 continue
-            s.runs = runs(files, running, hkinv.setuid_files(files, r.root))
+        if records[key] is cvefeeds.NO_RECORD:
+            v.ubuntu_unread = "Ubuntu has no record of it"
+            continue
+        try:
+            v.ubuntu, v.ubuntu_fix = cvefeeds.ubuntu_status(records[key], key, s.name, r.info.codename)
+        except NotAnswered as e:
+            v.ubuntu_unread = "Ubuntu's record has %s" % e
+            continue
+        if v.ubuntu == UBUNTU_NO_PACKAGE:
+            v.ubuntu_unread = "Ubuntu has no such package in this release"
+        if v.ubuntu_fix:    # Ubuntu's own fix for this release is the one a line names, whatever OSV's spans say
+            v.fix, v.fixed = True, {v.ubuntu_fix}
+            here = at_or_above(s.version, v.ubuntu_fix)
+            v.fixed_here = bool(here)
+            if here is None:
+                v.ubuntu_unread = "dpkg could not compare the versions"
 
 
 # -- gather ----------------------------------------------------------------------------------------------------------
@@ -634,7 +835,7 @@ def judge_running(r, kev, running):
 def replaced_programs(host_procs, maps):
     names = set()
     for p in host_procs:
-        if p.deleted or any(gone and path != LD_CACHE for path, gone in maps[p.pid].items()):
+        if p.deleted or any(maps[p.pid].values()):
             names.add(hkinv.clean_name(p.comm or os.path.basename(p.exe), NAME_MAX))
     return sorted(names)
 
@@ -657,9 +858,9 @@ def not_asked_lines(r):
     return line + r.tails, full
 
 
-def gather(os_info, feeds, run, root="/"):
+def gather(os_info, feeds, run, root="/", expected=()):
     """Facts: what was asked of each family's own source, and what was heard. Every feed's silence is written down and
-    nothing is read from it."""
+    nothing is read from it. `expected` are the items no push is wanted for: Ubuntu isn't asked about them."""
     facts = Facts(now=time.time())
     r = Run(facts, os_info, feeds, run, root)
     silent = []
@@ -684,10 +885,10 @@ def gather(os_info, feeds, run, root="/"):
     procs, host_procs, host_key = hkinv.read_procs(r.proc, silent)
     host_pids = {p.pid for p in host_procs}
     unseen = []
-    socks, targets, ips, unclear = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, unseen)
-    if "tunnel config" in unseen:    # exposure that can't be told, which is counted; the inventory's own exit 3 stays
-        unseen.remove("tunnel config")
-        unclear = list(unclear) + ["tunnel config"]
+    socks, targets, ips, unknown_tunnels = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, unseen)
+    if unknown_tunnels:    # read_exposure counts every listener here as exposed through it, and the run is whole (the
+        #   user's pick, 2026-11-11, "One finding, whole runs")
+        facts.tunnels_unknown = hkinv.unknown_text(unknown_tunnels)
     silent += unseen
     by_pid = hkinv.exposed_flags(socks, targets, ips)
     listening = {pid for sock in socks for pid in sock.pids}
@@ -726,11 +927,14 @@ def gather(os_info, feeds, run, root="/"):
 
     maps = {p.pid: hkinv.mapped_files(p.pid, r.proc) for p in host_procs}
     served = [p for p in host_procs if p.pid in serving]
-    judge_running(r, facts.kev, {p.exe for p in served} | {scripts[p.pid] for p in served if p.pid in scripts}
-                  | {path for p in served for path in maps[p.pid]})
+    judge_running(r, facts.kev, served, maps)
+    judge_loaded(r, facts.kev)
+    ask_ubuntu(r, list(r.subjects.values()), facts.kev, set(expected))    # after judge_loaded: what would push needs it
     facts.replaced = replaced_programs(host_procs, maps)
-    facts.exposure_unknown = sorted(set(unknown) | set(unclear) | hkinv.unclaimed(socks, procs, taken, targets, ips))
+    facts.exposure_unknown = sorted(set(unknown) | hkinv.unclaimed(socks, procs, taken, targets, ips))
     facts.subjects = list(r.subjects.values())
+    facts.lists_unread = sorted(set(r.lists_unread))
+    facts.packages_unread = sorted(r.packages_unread)
     facts.not_asked, facts.not_asked_all = not_asked_lines(r)
     for source in silent:
         facts.miss(source)
@@ -745,19 +949,64 @@ def names_of(names):
     return text + (" and %d more" % len(names[LINE_MAX:]) if names[LINE_MAX:] else "")
 
 
+def containers_of(names):
+    return ("container " if len(names) == 1 else "containers ") + names_of(names)
+
+
 def where_of(subjects):
-    """Where a CVE is live: the programs that run it, then the kept containers that hold it."""
+    """Where a CVE is live: the programs that run it, then the kept containers that load it."""
     programs = {p for s in subjects if s.runs for p in (s.programs or {s.name})}
-    containers = {c for s in subjects for c in s.containers}
+    containers = {c for s in subjects for c in s.loaded}
     parts = [names_of(programs)] if programs else []
     if containers:
-        parts.append("containers " + names_of(containers))
+        parts.append(containers_of(containers))
     return ", ".join(parts)
 
 
+def fix_text(v):
+    """`fixed in <version>` when the sources name one, `a fix exists` when they name none or several, or ""."""
+    return "fixed in " + cell(min(v.fixed), NAME_MAX) if len(v.fixed) == 1 else "a fix exists" if v.fix else ""
+
+
+def kev_where(subjects, key):
+    """Each package a CVE is live in, with its version, where it is and its fix, `·` between them. First what the host
+    runs (`openssl 3.0-1; fixed in 3.0-2`, or a program no package owns as its module then the program, `stdlib 1.22.1
+    in server`), which the host's own update fixes; then what kept containers run (`libfoo 1.2-r3 in container db;
+    fixed in 1.2-r4, needs a rebuilt image`), which only a new image fixes. Those alike in all but where print once."""
+    parts = {}
+    for s in subjects:
+        fix = fix_text(s.vulns[key])
+        if s.runs:
+            parts.setdefault((False, s.name, s.version, fix), set()).update(s.programs - {s.name})
+        if s.loaded:
+            parts.setdefault((True, s.name, s.version, fix), set()).update(s.loaded)
+    words = []
+    for (contained, name, version, fix), places in sorted(parts.items()):
+        text = cell(" ".join(w for w in (name, version) if w), NAME_MAX * 2)
+        if places:
+            text += " in " + (containers_of(places) if contained else names_of(places))
+        if fix:
+            text += "; " + fix + (", needs a rebuilt image" if contained else "")
+        words.append(text)
+    return " · ".join(words[:LINE_MAX]) + (" · and %d more" % len(words[LINE_MAX:]) if words[LINE_MAX:] else "")
+
+
 def live_names(subjects):
-    """Programs that run it, else the kept containers that hold it."""
-    return {p for s in subjects if s.runs for p in (s.programs or {s.name})} or {c for s in subjects for c in s.containers}
+    """Programs that run it, else the kept containers that load it."""
+    return {p for s in subjects if s.runs for p in (s.programs or {s.name})} or {c for s in subjects for c in s.loaded}
+
+
+def held_of(subjects):
+    """`libxslt (containers db, db2), openssl`: each package, and the kept containers that hold it; `the host, container
+    db` when the host's own package is the same question."""
+    containers, on_host = {}, {s.name for s in subjects if s.packages}
+    for s in subjects:
+        containers.setdefault(s.name, set()).update(s.containers)
+    words = []
+    for name in sorted(containers):
+        where = (["the host"] if name in on_host else []) + [containers_of(containers[name])]
+        words.append(cell(name, NAME_MAX) + (" (%s)" % ", ".join(where) if containers[name] else ""))
+    return ", ".join(words[:LINE_MAX]) + (" and %d more" % len(words[LINE_MAX:]) if words[LINE_MAX:] else "")
 
 
 def exposed_names(subjects):
@@ -796,25 +1045,95 @@ def fix_words(subjects, key):
     return "; a fix exists" if any(s.vulns[key].fix for s in subjects) else ""
 
 
-def tiers(facts, kev):
-    """({CVE: subjects} on the list, {CVE: subjects} exposed and rated high)."""
+def tiers(subjects, kev):
+    """({CVE: subjects} on the list, {CVE: subjects} exposed and rated high), less what Ubuntu's own status clears and the
+    hits waiting for ubuntu.com to answer;
+    Ubuntu's `needs-triage` and Debian's `unimportant` keep a hit off `net` alone: a known-exploited one still pushes
+    (the user's pick, 2026-11-11, "Push, with a note")."""
     listed, net = {}, {}
-    for s in facts.subjects:
+    for s in subjects:
         for key, v in s.vulns.items():
+            if v.cleared() or v.waits:
+                continue
             if key in kev:
                 listed.setdefault(key, []).append(s)
-            if s.exposed and v.rating == "high" and not v.unimportant:
+            if s.exposed and v.rating == "high" and v.ubuntu != UBUNTU_WAITS and not v.unimportant:
                 net.setdefault(key, []).append(s)
     return listed, net
 
 
+def ubuntu_rows(facts):
+    """[(CVE, package, what Ubuntu said, and why it didn't clear the hit)] for each hit Ubuntu was asked about; one still
+    waiting for ubuntu.com says so."""
+    rows = []
+    for s in sorted(facts.subjects, key=lambda s: (s.name, s.version)):
+        for key, v in sorted(s.vulns.items()):
+            if not (v.ubuntu or v.ubuntu_unread or v.waits):
+                continue
+            said = v.ubuntu or "no status"
+            if v.waits:
+                rows.append((key, s.name, said + " (waiting: ubuntu.com did not answer)"))
+                continue
+            if v.ubuntu_fix:
+                where = "at or below" if v.fixed_here else "above" if not v.ubuntu_unread else "beside"
+                said += " in %s, %s the installed %s" % (v.ubuntu_fix, where, s.version)
+            rows.append((key, s.name, said + (" (%s)" % v.ubuntu_unread if v.ubuntu_unread else "")))
+    return rows
+
+
+def ubuntu_lines(facts):
+    """The card's lines of what Ubuntu's own status did, each by CVE and package (a kept container on another release
+    may still push the same CVE): what it cleared, what waits on its triage, what it couldn't settle and why: a read that
+    failed, or a word that says the flaw stands (UBUNTU_OPEN)."""
+    cleared, waits, unread = set(), set(), {}
+    for s in facts.subjects:
+        for key, v in s.vulns.items():
+            name = "%s (%s)" % (key, s.name)
+            if v.ubuntu_unread:
+                unread.setdefault(v.ubuntu_unread, set()).add(name)
+            elif v.ubuntu in UBUNTU_CLEARS or v.fixed_here:
+                cleared.add(name)
+            elif v.ubuntu == UBUNTU_WAITS and s.exposed and v.rating == "high" and not v.unimportant:
+                waits.add(name)
+            elif v.ubuntu in UBUNTU_OPEN:
+                unread.setdefault("Ubuntu says %s" % v.ubuntu, set()).add(name)
+    lines = []
+    if cleared:
+        lines.append("Ubuntu says not affected or fixed in this release: " + names_of(cleared))
+    if waits:
+        lines.append("Waiting on Ubuntu's triage for this host's release, so these packages don't push for being exposed: "
+                     + names_of(waits))
+    for why, names in sorted(unread.items()):
+        lines.append("Ubuntu's status didn't clear it (%s): %s" % (why, names_of(names)))
+    return lines
+
+
+def unimportant_names(listed, pushed):
+    """`CVE (package)` for each package a push names (`pushed`: live, not Expected; a host program that runs it, or a
+    container that loads it) whose hit Debian rates unimportant: it pushes all the same, so the card says so beside the
+    push. A tapped CVE, or a package the push doesn't name, is left out: the line must never invite a tap for another."""
+    return sorted({"%s (%s)" % (k, cell(s.name, NAME_MAX)) for k in pushed for s in listed[k]
+                   if s.vulns[k].unimportant and (s.runs or s.loaded)})
+
+
 def kev_text(key, entry, subjects):
     product = cell("%s %s" % (entry["vendorProject"], entry["product"]), NAME_MAX)
-    return "%s known exploited (%s): %s%s" % (key, product, where_of(subjects), fix_words(subjects, key))
+    return "%s known exploited (%s): %s" % (key, product, kev_where(subjects, key))
 
 
 def net_text(key, subjects):
     return "%s remote, no login, high impact: %s%s" % (key, exposed_where(subjects), fix_words(subjects, key))
+
+
+def running(subjects):
+    """True when something is seen to run it: a host program, or a container that runs, maps or holds it open; not one
+    that only holds it as interpreted code, nor one counted live because it couldn't be read."""
+    return any((s.runs and "" not in s.held | s.untold) or s.loaded - s.held - s.untold for s in subjects)
+
+
+def untold(subjects):
+    """Not seen running, and counted live somewhere because that couldn't be read."""
+    return not running(subjects) and any(s.untold for s in subjects)
 
 
 def head_line(facts, kev, listed, live, net, tapped):
@@ -822,7 +1141,13 @@ def head_line(facts, kev, listed, live, net, tapped):
     if not kev:
         words.append("the known-exploited list not read")
     elif live:
-        words.append("%d known exploited, %d of them running" % (len(listed), len(live)))
+        ran = {k for k in live if running(listed[k])}
+        unread = {k for k in live if untold(listed[k])}
+        held = live - ran - unread
+        parts = [w % n for w, n in (("%d running", len(ran)), ("%d counted live, not read", len(unread)),
+                                    ("%d held as interpreted code", len(held))) if n]
+        parts[0] = parts[0].replace(" ", " of them ", 1)
+        words.append("%d known exploited, %s" % (len(listed), ", ".join(parts)))
     elif listed:
         words.append("%d known exploited, no service runs any" % len(listed))
     elif not facts.asked:
@@ -844,7 +1169,7 @@ def card_lines(facts, kev, listed, live, net, tapped):
     lines = []
     if facts.not_answered:
         lines.append("Not answered: " + "; ".join(facts.not_answered))
-    lines.append(("So far: " if facts.not_answered else "") + head_line(facts, kev, listed, live, net, tapped))
+    lines.append(("So far: " if facts.not_answered else "") + head_line(facts, kev, listed, live, net, len(tapped)))
     if facts.no_repository:
         known = {k for s in facts.subjects if s.orphans for k in s.vulns}
         lines.append("%s no repository has%s" % (plural(facts.no_repository, "package"),
@@ -860,6 +1185,17 @@ def card_lines(facts, kev, listed, live, net, tapped):
                                      else "%d advisories name" % len(facts.advisories)))
     if counts:
         lines.append(", ".join(counts))
+    unimportant = unimportant_names(listed, live - {k[len("cve:kev:"):] for k in tapped if k.startswith("cve:kev:")})
+    if unimportant:
+        lines.append("Known exploited, Debian rates it unimportant: " + names_of(unimportant))
+    lines += ubuntu_lines(facts)
+    unread = ([containers_of(facts.lists_unread)] if facts.lists_unread else []) + \
+        (["host packages " + names_of(facts.packages_unread)] if facts.packages_unread else [])
+    if unread:    # the fallback pushes, so nothing closes on it: no exit 3
+        lines.append("File lists not read whole, so all they hold counts as live: " + "; ".join(unread))
+    if facts.tunnels_unknown:
+        lines.append("Tunnel targets not known, so every listener here counts as exposed through it: "
+                     + facts.tunnels_unknown)
     if facts.exposure_unknown:
         lines.append("Exposure not known: " + names_of(facts.exposure_unknown))
     if facts.not_asked:
@@ -874,12 +1210,19 @@ def detail_lines(facts, kev, listed, live, net, tapped_keys, all_rows):
         if rows:
             lines.extend(["", "**%s**" % title, ""] + ["- " + row for row in rows])
 
-    section("Known exploited, something runs", [kev_text(k, kev[k], listed[k]) for k in sorted(live)])
+    section("Known exploited, something runs", [kev_text(k, kev[k], listed[k]) for k in sorted(live) if running(listed[k])])
+    section("Known exploited, counted live: what runs it couldn't be read",
+            [kev_text(k, kev[k], listed[k]) for k in sorted(live) if untold(listed[k])])
+    section("Known exploited, held as interpreted code (scripts, jars: read, never mapped, so held counts)",
+            [kev_text(k, kev[k], listed[k]) for k in sorted(live) if not running(listed[k]) and not untold(listed[k])])
     section("Exposed, remote, no login, high impact", [net_text(k, net[k]) for k in sorted(net)])
     section("Known exploited, no service runs it",
             ["%s (%s): %s" % (k, cell("%s %s" % (kev[k]["vendorProject"], kev[k]["product"]), NAME_MAX),
-                              names_of({s.name for s in listed[k]})) for k in sorted(set(listed) - set(live))])
+                              held_of(listed[k])) for k in sorted(set(listed) - set(live))])
     section("Expected", sorted(tapped_keys))
+    section("Ubuntu's own status", ["%s (%s): %s" % (k, cell(name, NAME_MAX), said) for k, name, said in ubuntu_rows(facts)])
+    section("Known exploited, Debian rates it unimportant",
+            unimportant_names(listed, live - {k[len("cve:kev:"):] for k in tapped_keys if k.startswith("cve:kev:")}))
     since = (datetime.date.fromtimestamp(facts.now) - datetime.timedelta(days=RECENT_DAYS)).isoformat()
     recent = sorted((e for e in kev.values() if e["dateAdded"] >= since), key=lambda e: e["dateAdded"], reverse=True)
     section("Added to the list in the last %d days" % RECENT_DAYS,
@@ -900,9 +1243,10 @@ def package_line(s, all_rows):
 
 def judge(facts, kev, expected, rows=False):
     """Judged from what was gathered; reads nothing else. An item in `expected` prints no finding and counts. The groups
-    are built before that check, so a tapped CVE moves no one's group or words."""
+    are built before that check, so a tapped CVE moves no one's group or a finding's words; the card's "Debian rates it
+    unimportant" line follows the findings, so a tapped CVE leaves it."""
     expected = set(expected)
-    listed, net = tiers(facts, kev)
+    listed, net = tiers(facts.subjects, kev)
     live = {k for k, subjects in listed.items() if where_of(subjects)}
     kev_groups = groups_of("kev", {k: listed[k] for k in live}, live_names, lambda s: "CVEs known exploited: " + where_of(s))
     net_groups = groups_of("net", net, exposed_names, lambda s: "CVEs remote, no login, high impact: " + exposed_where(s))
@@ -921,7 +1265,7 @@ def judge(facts, kev, expected, rows=False):
         findings.append(Finding("note", "cve:not-asked", "; ".join(facts.not_answered), ""))
     metrics = {} if facts.not_answered else {
         "kev": len(listed), "exposed": len(net), "known": len({k for s in facts.subjects for k in s.vulns})}
-    return Judged(findings, card_lines(facts, kev, listed, live, net, len(tapped)),
+    return Judged(findings, card_lines(facts, kev, listed, live, net, tapped),
                   detail_lines(facts, kev, listed, live, net, tapped, rows), metrics)
 
 
@@ -929,9 +1273,9 @@ def main(argv=None, run=run_cmd, feeds=None, out=None, root="/"):
     argv = sys.argv[1:] if argv is None else argv
     hktool.off_limits()    # fails the run without the list, before anything is read
     params = hktool.args(argv)
-    facts = gather(hkinv.os_release(root), feeds or cvefeeds.Feeds(), run, root)
-    judged = judge(facts, facts.kev, hktool.expected_keys(params.get("expected")),
-                   rows=params.get("rows", "").strip().lower() == "all")
+    expected = hktool.expected_keys(params.get("expected"))
+    facts = gather(hkinv.os_release(root), feeds or cvefeeds.Feeds(), run, root, expected)
+    judged = judge(facts, facts.kev, expected, rows=params.get("rows", "").strip().lower() == "all")
     report = Report()
     for line in judged.card:
         report.md(line)

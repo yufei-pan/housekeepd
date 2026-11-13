@@ -26,7 +26,8 @@ This is the inside view, for someone changing the code. The README covers instal
     watchdog/          hk-watchdog, which runs on another host
 
 The core needs Python 3.13 and only the standard library. Everything that runs on a watched host (the tools,
-`hktool.py`, `hkinv.py`, the runner's wrapper and the watchdog) stays Python 3.9, so older hosts work.
+`hktool.py`, `hkinv.py`, the runner's wrapper and the watchdog) stays Python 3.9, so older hosts work; the tunnel reader
+parses TOML with tomli, shipped in `tools/_lib/tomli`, since Python's own `tomllib` starts at 3.11 (docs/deps.md).
 
 The daemon runs these threads: the tick (every second), the cases (5 s), the notifier's pump (every second: `PUMP_S`), the daily
 look and the digest checks (60 s), store thinning and output cleaning (hourly), one triage worker, the web servers
@@ -120,28 +121,173 @@ it doesn't know:
   that doesn't parse is a source that didn't answer.
 - `exposed:<proto>/<port>` is the Security card's `beyond`. `exposed:tunnel/<port>` is a listener at a target named by a
   running tunnel's config, when the target's address is this host's: the site names the programs in
-  `_lib/tunnel-programs.txt`, and one regex reads `localPort`, `localIP`, `localAddr` and `includes`, keeping no other
-  line, since those files hold tokens. A line starting `[` ends a pair. `includes` is a list of quoted strings on one
-  line (another shape is unread); each entry is a literal folder and a file pattern matched on the base name, a relative
-  one against `/proc/<pid>/cwd`. The folder goes through the walker and the off-limits list before it is listed, a
-  wildcard in the folder is unread and never expanded, and each match is read by the rule a config is. It goes one
-  level: an included file's own `includes` is not followed. Each file is read once per run; one that can't be read is
-  `Not answered: tunnel config`, and a pattern that matches nothing adds nothing; a match that is a folder is passed over.
+  `_lib/tunnel-programs.txt`, and `hkinv._config_targets` reads a config by frp 0.72.0's own steps, keeping only each
+  service's target and `includes`, since those files hold tokens. What it does not understand is unknown, never
+  harmless: an earlier design looked for the forms it knew and took every other line as harmless, and each review found
+  another form (a store, `includes` in YAML, a quoted `"includes"`, other-case names) that hid a published service
+  beside a real one. The user's pick of 2026-11-11, "Only what it fully reads (Recommended)", turned the rule round. A
+  second design read the file itself, one key a line, and kept its own notes on which table a key belonged to; three
+  review rounds each found a place where those notes and TOML's tree differed (a key twice in two cases, one table
+  written in two cases, a target's name used as a key in a service's metadata). The user's pick of 2026-11-11, "A real
+  TOML parser (Recommended)", came after those three rounds and a check that measured four readers against frp's own
+  program. It took that part out: the reader parses the file into TOML's tree and applies frp's steps to the tree.
+  1. A template (any `{{`) is a shape: frp fills it from its environment before it reads the text. In a main config, so
+     is a line go-ini takes as a `[common]` section (`_ini_section`: after leading space, `[` up to the line's last
+     `]`), wherever it stands, a TOML string included: frp asks go-ini first and reads such a file as INI
+     (`DetectLegacyINIFormat`, `pkg/config/load.go`). Neither file is read on.
+  2. The rest goes to tomli 2.5.0, the parser Python ships as `tomllib`, shipped in `tools/_lib/tomli` and used on every
+     host (docs/deps.md): a file it refuses, or one that is not UTF-8, is "not TOML we can parse". frp's parser
+     (go-toml) and tomli agreed on all 55 edge documents, which went through frpc 0.72.0's own `verify` (it accepts or
+     refuses and prints no tree), and gave the same tree on 183,483 random ones, compared with go-toml used as a library
+     (a build just before the v2.4.3 that frp pins); both were measured on 2026-11-11. The 137 forms of
+     tests/test_hk_tunnel_forms.py went through `verify` too (below).
+  3. Every table's names are folded as frp's JSON decoding matches them, Go's `bytes.EqualFold`: case aside, the long s
+     (U+017F) is `s` and the Kelvin sign `k`, and nothing else meets a letter of frp's names (checked over every rune;
+     Python's `casefold` would be wrong, since it takes `ß` to `ss`). Two names of one table that fold to one are a
+     shape, at any depth and however the file spelled them (a header, a dotted key, a quoted key): frp takes one of
+     them, and which is not ours to guess.
+  4. Every top-level name is one of frp 0.72.0's (`FRP_TOP_NAMES`: the json tags of `ClientConfig` and
+     `ClientCommonConfig` in `pkg/config/v1/client.go`, and `version`, the tag of `APIMetadata` in `api.go`, which
+     `ClientCommonConfig` embeds; `store` left out on purpose: frp takes services from it through its admin API, and we
+     don't read it). `includes` is a list of strings; `proxies` a list of tables, and `proxies = []` names none.
+  5. A target is read at its two fixed places only: a service's own `localIP` (127.0.0.1 unless set, and an empty one is
+     not set: frp fills it, `ProxyBaseConfig.Complete`) and `localPort`, or, when the service has a plugin, the plugin's
+     `localAddr` alone: frp hands every connection to the plugin and never dials the service's `localPort`
+     (`client/proxy/proxy.go`, read in the source, not run), so a plugin with no `localAddr` (socks5, static_file) is a
+     service with no target whatever `localPort` says. The same names anywhere else (a metadata map, a header table) are
+     no target. A port is a TOML integer from 0 to 65535; anything else, and an address that is neither a name nor an
+     address, is "a target we can't read", and a port beside such an address is not guessed onto loopback.
+  6. A main config that holds nothing (empty, or comments only) is a shape: the program may not be frp. An included file
+     with nothing in it publishes nothing.
+
+  What was measured and what was read. frpc 0.72.0's own `verify` was run on the 137 forms of
+  tests/test_hk_tunnel_forms.py (checked 2026-11-12): it accepts or refuses each as the forms say, 0 disagreeing, and
+  the INI test of step 1 and the trailing-slash `includes` rule below were measured through it with a marker. What frp
+  then does with a config is read in the v0.72.0 source and was not run against a live frps: that a plugin dials only
+  its `localAddr` (step 5), that an included file's own `includes` is not followed, and that `--config-dir` ignores
+  `-c`. Each is pinned as the source reads it: the first by the forms, the other two in
+  tests/test_hk_tool_inventory.py (`test_an_included_file_is_not_followed_for_its_own_includes`, and the command-line
+  tests of `_config_file`). A wrong reading of the first two would leave a port unread, a silent miss; a wrong one of
+  the third only widens "targets not known".
+  A file read whole that names no service publishes nothing, with no rule of its own: a visitors-only frpc, `proxies =
+  []`, or an `includes` that matches no file. Where a file has a shape but parses, the targets it does give are still
+  reviewed. Each entry of `includes` is a literal folder and a file pattern matched on the base name, split as frp
+  splits it, with Go's `filepath.Dir` and `filepath.Base`, which ignore a trailing slash (`conf.d/` is the file `conf.d`
+  of the folder `conf.d`: frp loads a file named like its folder), a relative one against `/proc/<pid>/cwd`. The folder
+  goes through the walker and the off-limits list before it is listed, a wildcard in the folder is unread and never
+  expanded, a pattern is `*` and `?` only (frp matches with Go's `filepath.Match`, whose `[^a]` classes and `\` escapes
+  differ from Python's `fnmatch`, so a pattern with `[` or `\` is an include not read), and each match is read by the
+  steps a config is, step 1's INI line and step 6 aside. It goes one level: an included file's own `includes` is not
+  followed, because frp doesn't (it reads `includes` from the main config only, and takes only proxies from an included
+  file: `pkg/config/load.go`, v0.72.0, read in the source, not run). A config and its includes go through one loop and
+  one reader, so an included file that isn't whole counts as a config that isn't. A file is read once as each role it
+  has (a main config, an include), so one that is both (a main config its own `includes` match, or another program's
+  include) is read twice; what is kept is its result, never its bytes (a folder of files of a megabyte each, written by
+  whoever can write a tunnel config, would otherwise all be held at once by a root process); one that can't be read
+  leaves the program's targets not known, and a pattern that matches nothing adds nothing; a match that is a folder is
+  passed over. The command line goes through the same rule: a program counts as read only when it was started with one
+  config file and nothing else (`-c x`, `-c=x`, `--config x` or `--config=x`; `_config_file`), since a second flag, a
+  subcommand or `--config-dir` may change what frp runs (`--config-dir d` runs the files of `d` and ignores `-c`:
+  `cmd/frpc/sub/root.go`); anything else is "started with options the reader doesn't read".
 - A container's `exposed:*` are a running one's published ports, or on the host's network the listeners of the processes
   sharing its root. When those can't be matched the card says `Exposure not known: <names>`. So it does for an exposed
   listener no row took the flag of (a daemon with a root of its own that no container claims, a socket the kernel holds:
-  `name:port`), and for a tunnel program that names no config, whose configs give no target, or that runs off the host's
-  root (by program name). These are how things were started, not a source that failed, so the run stays whole. The
-  card's count leaves out throwaway containers, which come and go. When the package list didn't answer, the processes it
-  would have given rows to aren't named: the card already says `Not answered: packages`.
-- A tunnel target on `0.0.0.0` or `::` (which connect to loopback), anywhere in `127.0.0.0/8`, `::1`, `localhost` or this
-  host's own name is this host; a value may be quoted either way. Any other name is another host's.
+  `name:port`), and for a tunnel program whose targets aren't known, whatever the reason (by program name): it names no
+  config or more than the one config flag, it runs off the host's root, or a config the reader doesn't fully read (a
+  store, YAML, JSON or INI, a template, a key from a newer frp, a plugin with no `localAddr`). While that lasts, every
+  listener on the host is flagged `exposed:tunnel/<port>`, as the CVE watch counts it (`hkinv.read_exposure` gives both
+  tools `EVERY_LISTENER`; the user's pick of 2026-11-11, "Every listener exposed (Recommended)"), and the real flags
+  come back when the config reads again; nothing is stored for it. The run stays whole: a state that can last is a
+  finding, not exit 3 (the core's 2026-11-01 lesson). The card's count leaves out throwaway containers, which come and
+  go. When the package list didn't answer, the processes it would have given rows to aren't named: the card already says
+  `Not answered: packages`.
+- What a tunnel target reaches is one rule, measured with frp 0.72.0 itself (2026-11-12: real tunnels in a throwaway
+  namespace: 1,853 tcp pairs of a `localIP` spelling and a listener under five /etc/hosts files, and a udp probe, where
+  tcp and udp never cross; the rule itself doesn't read a service's type: docs/limitations.md, "The tunnel match doesn't
+  read whether a frp service is tcp or udp"). The table pins the 1,853 (tests/fixtures/tunnel-reach.json,
+  tests/test_hk_tunnel_reach.py): `localhost` as 127.0.0.1 only (A), as 127.0.0.1 and ::1 (B), as the host's LAN address
+  (C), with no `localhost` line (D), and a file that names `-`, `_`, `127.1` and `my_box` as 127.0.0.1 (E, run on 13 odd
+  spellings). The udp probe is measured and not pinned. A target is the addresses frp dials for it (`hkinv.dialled`): an
+  address is itself (`0.0.0.0` dials 127.0.0.1, as the reader spells it); `localhost` and `::` are 127.0.0.1 and ::1
+  (frp dials `localhost` as /etc/hosts gives it, so the pair is exact under B, one address too many under A, both too
+  many under D, which has no `localhost` line, and under C both too many and one short: the hosts file gives the LAN
+  address; the reach set of `::` is measured, that Go dials `::` and then 0.0.0.0 is read in Go's 1.27.4 source, not
+  observed); any other name can't be placed. frp resolves a name through /etc/hosts, then DNS, as Go's resolver reads it
+  in the source (only /etc/hosts was seen to answer: the measurement's nameserver refused every query), and the reader
+  resolves neither, so it counts every listener on its port here (failing toward a push: docs/limitations.md, "A tunnel
+  target written as a host name is never resolved"), and the Security card reviews it by the name. A connection to an
+  address is taken by the listener at that address or at any address of the same IP version (`hkinv.listening`, the one
+  reading of a listener's address, which `beyond` shares): `0.0.0.0` takes IPv4 only, `[::]` IPv6 only (`ss` prints the
+  IPv6 socket that takes both as `*`), and an IPv4 written in IPv6 (`[::ffff:127.0.0.1]`, `[::ffff:0.0.0.0]`) is that
+  IPv4. So `localhost` reaches neither 127.0.0.2 nor, under A, B and D, the host's LAN or tailnet address. Under C,
+  frp's `localhost` reaches the listener on the LAN address and the rule doesn't name it for the tunnel: 4 pairs of 408,
+  words only, since a LAN listener is exposed whatever the tunnel does; and the rule counts the loopback listeners frp
+  doesn't reach there: 10 pairs, toward a push. The test pins both counts (a hosts file that maps `localhost` to a
+  tailnet address was not measured; both are in the names entry). Under A, B, D and E no listener frp reached is missed.
+  The rule before this one was reasoned from frp's and Go's source, and the measurement found it wrong for `::` (it
+  missed 127.0.0.1), for a name /etc/hosts puts at 127.0.1.1 (missed), for `[::]` (taken as IPv4 too), for
+  `[::ffff:0.0.0.0]` (not taken as any address) and for `localhost` (all of 127.0.0.0/8). A target is this host's when
+  an address frp dials is one of its addresses or on loopback, or it is a name; an address of another machine is that
+  machine's to judge, for the CVE watch and the inventory. A value may be quoted either way.
+- The Security card reads tunnels through the same `hkinv.read_tunnels`, so a config is parsed by one rule for both. It
+  reads the processes only when the site names a tunnel program. It reviews **each target the config names**, one
+  finding per address and port whether or not something listens there, on this machine or another (the user's pick,
+  2026-11-11, "Each named service (Recommended)"): key `tunnel:<address>/<port>`, the address as `hkinv.target_address`
+  spells it (a name stays a name, in lower case; `::1` is `tunnel:::1/22`, `::` is `tunnel:::/22`, `localhost` is
+  `tunnel:localhost/22`, a name's `_` stays), with the one change the status line makes to any key: `]` is written `)`
+  (`hktool.Report.status`). That is one-to-one: no address holds a `)` or a `/`, so a key reads back to its one
+  address and port, two targets never share a key, and none is `tunnel:unknown:<program>` (a program's part has no `/`, and a target's key has one before the
+  port). The first design made every odd character a `_`, and the second escaped them as `@u`, `@l` and `@r`: both
+  answered what `Report.status` already answers, with parts a reader had to decode. Text `a tunnel publishes
+  <address>:<port> (<what listens there>),
+  not on the expected list`, list line `tunnel <address>:<port>` (or `tunnel <port>` for any address, which no line can
+  spell otherwise: it is `None` in the list's entry; an address counts only when the reader would take it as a target's,
+  `hkinv.is_target_host`: an address, or a name with a letter or a digit, and is read as a target's is, so `0.0.0.0`
+  is 127.0.0.1 and `localhost` a name that only a `localhost` line covers; a `tunnel` line in any other form, the first
+  design's `tunnel <port> <process>`, `tunnel :22` (a colon, no address), `tunnel -:22` and `tunnel *:22` (an address no
+  target has) too, is no entry: it would cover every address or nothing, so a note names it and says the two forms; `-`
+  was the in-band word for any address once, and a config's `localIP = "-"` is a target the reader can't read, as
+  frp may resolve it through /etc/hosts).
+  The key holds the address or name whole, never cut, so two long names on one port have two keys. A target is a fact of the config; "is something listening
+  here, and what" is another question, so listeners never decide whether a target is reviewed: they only fill the words in
+  the brackets (a program's name, `nothing listens there now`, `at another machine's address`, or, for a host name
+  other than `localhost`, `a name, not resolved`). The first design keyed
+  each listener a tunnel reached, `listen:tunnel/<port>:<program>`, which hid every target with no listener here (a
+  service not running, one on another machine) and made one question answer two; the tunnel path left `classify`, `judge`
+  and `entry_matches`, which are sockets only again. The CVE watch and the inventory keep `hkinv.tunneled`: they flag
+  programs, which needs a listener. The cost: a different program taking over an approved published port doesn't push
+  through the Security card's tunnel key (docs/limitations.md; a socket bound beyond loopback still pushes by its own key,
+  and the CVE watch still counts the program exposed through the tunnel, so its high-rated remote CVEs push). A line or an
+  Expected tap for a LAN or wildcard bind doesn't cover the tunnel's publication to the internet, so a listener both
+  beyond and published needs both. `hkinv.read_tunnels` is the one place that decides a tunnel
+  program's targets aren't known, and why: started with no config named or with more than the one config flag, or in a
+  root of its own (its config and address space aren't the host's), or a config not read (missing, refused or too
+  big), or an include not read, or a file the reader doesn't fully read, whose why is the shape it found, a fixed
+  phrase and never a word of the file (`TUNNEL_SHAPES`). Nothing stands in for the targets on
+  this card. By the
+  user's pick (2026-11-11, "One finding, whole runs (Recommended)"), what such a program publishes isn't reviewed, so the
+  card raises one security warn of its own per program, `tunnel:unknown:<program>`, naming the program and why, with no
+  listener list: the tool can't say which listener is published, so one finding says what one per listener would, and its
+  words don't change from run to run. One finding, one push. An Expected tap on it covers that program's state for any
+  reason (a different why later is the same key), never a real target's key, so a later real publication still pushes.
+  The run stays whole: a new host takes its baseline as usual, and a `tunnel:<address>/<port>` finding still open when
+  the state starts (its config stops reading) closes after two runs and comes back amber, with no push, when the config
+  reads again (docs/limitations.md, "An open tunnel finding closes when the tunnel's targets stop being readable"). The
+  process list or the addresses not read is exit 3 with `note [tunnels]`.
 - A process name is anyone's text: `parse_ss` reads a pid only from `",pid=N,fd=N)` followed by `,(` or `)`, joins a line
   to the one before when that one's `users:(` list is not finished (it doesn't end in `)`) or when it doesn't look like a
   socket, and a crafted name can add a pid, never take the real one away.
   A path with a control character is never passed to a package manager, and nor is an off-limits one: it stays unowned
   and gets a `binary` row, or none.
 - `mapped_files` leaves out `/dev/`, `/memfd:`, `/SYSV` and `/anon`: they have inodes and `(deleted)` but are not files.
+  A file counts as deleted only when a segment of it mapped executable is: replaced code, which a library upgraded in
+  place leaves. A deleted data mapping (a database's file, a native AIO ring, `ld.so.cache` after an update) is not.
+  `open_files` leaves out the same. A folder held open is listed as a path (a plain open of one, Go's `os.Open`, carries
+  no `O_DIRECTORY` in its fdinfo), and the package lists leave their folders out where each is read (`files_only`) when
+  they can say so: in a dpkg or rpm list a folder with anything of the package under it is the parent of another line,
+  pacman marks one with a trailing `/`, and apk lists files only, so those match nothing. A folder a dpkg or rpm list
+  names with nothing under it (an empty `conf.d`, or `/etc` for a package whose files all sit deeper) can't be told from
+  a file, so it counts like one when held open (about 1,200 such folders survive on one host's dpkg lists).
 - Flags stay within the 400-character field, the rest counted as `exposed:+N`.
 - A source that didn't answer goes on the card as `Not answered: <names>`, and the run exits 3, so nothing it would have
   listed goes gone. Its metric (`packages`, `containers`, `running_unowned`) isn't printed, rather than printed as 0.
@@ -190,32 +336,126 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   serves a run, with KEV and the tracker asked first, so a spent budget can't take the small answers. `cves_of` keys
   the records, `upstream` counted, so `GHSA-` and `GO-` of one CVE are one item. An ID naming no CVE keys by itself and is
   counted on the card. Only a record of one CVE rates it; a CVE's rating is the best
-  of its records. `fixed_in` says only that a fix exists, so a text never gives a version.
-- `cve:kev:<CVE>`, `warn`, `security`, `known=hide again=warn`: on the list and something of it runs (`runs`: a file of its
-  packages among the exes, the scripts and the mapped files of host processes, or a setuid one. A process with a controlling
-  terminal and no TCP or UDP listener doesn't count: it is nearly always a person's or their editor's, and it serves no one. Only an interpreter (the
-  exe's name is python, perl, ruby, node, php, lua, tclsh, sh, bash, dash, zsh or java, with any version suffix; a JVM started with `-jar` holds its jar in an open file, not a mapping, so the jar is its script) has a script: its
+  of its records. `fix_of` says whether a fix exists, and its version only when the record has one span for the package
+  (deps.md); the tracker's group and dnf's update line name theirs.
+- `cve:kev:<CVE>`, `warn`, `security`, `known=hide again=warn`: on the list and something of it runs (`runs`: a file of
+  its packages among the exes, the scripts, and the mapped and open files (`hkinv.open_files`, read only when the list
+  hits a host package) of host processes, or a setuid or setgid one; or every package of it is architecture-independent
+  (`hkinv.machines`: dpkg's `all`, rpm's and apk's `noarch`, pacman's `any`), which counts held at all, since
+  interpreters read such code (PHP, Python, Perl, jars) and never map it; or one of its files is Python, Perl, PHP or
+  Ruby code (`hkinv.holds_script`: by suffix, or an executable whose first line starts one of those interpreters;
+  docs and the crash reporter's, debugger's and packaging checker's hooks, `SCRIPT_TOOLING`, left out), which counts
+  held the same way, so bindings beside a library push installed and unused (the user's pick, 2026-11-11, "Push for
+  script files too"). Maps are read whole, a line at a time: the
+  libraries sit at their end. A process with a controlling terminal and no TCP or UDP listener doesn't count: it is
+  nearly always a person's or their editor's, and it serves no one. Only an interpreter (the exe's name is python, perl, ruby, node, php, lua, tclsh, sh, bash, dash, zsh or java, with any version suffix; a
+  JVM started with `-jar` holds its jar in an open file, not a mapping, so the jar is its script) has a script: its
   first argument that is no option (`-W ignore` and `-X utf8` take their value), when that is an absolute path
   (`python3 -u /usr/bin/x` is `/usr/bin/x`, `python3 -m foo` has none), without a closing slash, which the package
   managers don't spell. A daemon that is a script runs as its interpreter, and `owned_exposure` credits the script's
   owner beside the interpreter's. A file another program was handed is no script: `less README` or `find /usr` runs
-  nothing, and `nginx -c nginx.conf` doesn't credit `nginx-common`. The running kernel always counts; a Go binary or a tool
-  by its process), or in a kept running container. On the list with no service running it is a card count.
+  nothing, and `nginx -c nginx.conf` doesn't credit `nginx-common`. The running kernel always counts; a Go binary or a
+  tool by its process), or a kept running container runs it by the same `runs` test: one of its processes (those sharing
+  the main process's root; one on a terminal other than the main process's, a person's `docker exec -it`, with no TCP or
+  UDP listener in its own network namespace, `hkinv.listens`, doesn't count; a container started with `-t` has its
+  console on all its own processes; one with no terminal, such as what `docker exec -i` or a plain `docker exec` runs,
+  counts, as a host program with no terminal does) runs, maps or has open a file of it, or a file of it in the container is setuid or
+  setgid, or all its packages there are architecture-independent or one of its files there is script code, as on the
+  host. Paths are as the container sees them, and the
+  package's files and machines come from one read of the container's own database (`hkinv.container_package_files`). Each kept container's packages are read from its own database, since one patched in
+  place differs from its image; containers at the same version share a subject, so OSV is asked once. Read only for a
+  container package hit by the list (`judge_loaded`). A container counts as running all it holds when that can't be
+  told: its main process unknown or on the host's root, its name used by two containers (docker's and podman's), none of
+  its counted processes' maps read, a deleted exe or code mapping no package of it lists (a library upgraded in place),
+  or the hit packages' file lists not read whole (the card names such a container: "File lists not read whole, so all
+  they hold counts as live"). On the list with no service running it and no container running it is
+  a card count, and `--detail` names the containers that hold it. Its text
+  names each package with its version, where it is and its fix, `·` between them, the host's first:
+  `openssl 3.0-1; fixed in 3.0-2` for one the host runs, which the host's own update fixes (a program no package owns
+  gives its module, then the program: `stdlib 1.22.1 in server`); for one kept containers run, which only a new image
+  fixes, `libfoo 1.2-r3 in container db; fixed in 1.2-r4, needs a rebuilt image` (only the containers that run it are
+  named). With no one version named, `a fix exists` stands in; with no fix, no words. Those alike in name, version and
+  fix print once, and past 8 the rest are counted. A dnf host's package shows the version rpm lists, none when several
+  sit side by side (kernels).
 - `cve:net:<CVE>`, the same shape: rated high (a CVSS vector remote, no login, no user, high impact; tracker `Critical` or
   `High`; dnf `Critical` or `Important`) on a program exposed as the inventory's flags say (`hkinv.read_exposure`). A
-  container counts the programs in it, each looked up in its own file lists, never the whole image. Debian's
-  `unimportant` (`cvefeeds.is_unimportant`) is skipped. A record with no vector on an exposed program reads its `CVE-` alias, once a run; what is
-  still unrated is `<program>: N unrated`, an `Unknown` tracker group with no fix `N undecided`, neither clear.
+  container counts the programs in it, each looked up in its own file lists, never the whole image. A record with no
+  vector on an exposed program reads its `CVE-` alias, once a run; what is still unrated is `<program>: N unrated`, an
+  `Unknown` tracker group with no fix `N undecided`, neither clear.
+- **Debian's `unimportant`** (`cvefeeds.is_unimportant`, the urgency OSV's record carries from Debian's tracker) keeps a
+  hit off `net`. Debian uses it for code not built into the binary package, for non-issues in practice, and for
+  packages outside security support, so it is not "not affected": it is Debian's rating. On the known-exploited tier
+  it pushes all the same, by the user's pick (2026-11-11, "Push, with a note (Recommended)", which reversed that
+  morning's "a `--detail` line for the scout, no finding or push"): the card adds "Known exploited, Debian rates it
+  unimportant: <CVE> (<package>)" and `--detail` lists them under "Known exploited, Debian rates it unimportant", each
+  only for a package a push names (a host program that runs it, a container that loads it) and never for an Expected
+  CVE, so the line never invites a tap that would quiet another package's push. One Expected tap ends each. A release
+  Debian marks `<not-affected>` has no entry in OSV, so no hit at all.
+- **Running, counted or held.** The card's head and `--detail` say "running" (section "Known exploited, something
+  runs") only where something is seen to run, map or hold open a file, or a setuid or setgid one is held. A CVE live
+  only because what runs it couldn't be read (a kept container's processes or file lists, a host package's file list:
+  `Subject.untold`) is "counted live, not read" (section "Known exploited, counted live: what runs it couldn't be
+  read"); one live only because an architecture-independent package or script code is held is "held as interpreted code"
+  (`Subject.held`). Each pushes the same. `judge_running` tries the file test first, on whatever part of the list came
+  back (`dpkg-query -L` prints what it read before failing on another package), then architecture-independence or
+  script code, and
+  only then counts an unread file list as live: a package that never needs its list is never counted live for want
+  of it, and a host package whose list doesn't read is counted live with the card line "File lists not read whole, so all
+  they hold counts as live: host packages <names>", as a kept container's is.
+- **Ubuntu's own status** (`ask_ubuntu`, after `judge_running` and `judge_loaded`, which decide what would push). OSV's Ubuntu
+  records lag Ubuntu's tracker and list
+  every release as affected until it triages, so on an Ubuntu host each CVE that would print as a finding (and isn't in
+  `expected`), in a package of the host's own release, is asked of `https://ubuntu.com/security/cves/<CVE>.json`
+  (`Feeds.ubuntu_record`), for the subject's source package and the release's codename (`VERSION_CODENAME`, else
+  `UBUNTU_CODENAME`, as written: it is only compared). The IDs of those CVEs leave the host for ubuntu.com, from the
+  host's own address. A kept container on the same release shares the subject, so the answer; one on another release or
+  distribution is never asked. Four or five a run on the fleet (measured 2026-11-11), so nothing is kept: every run
+  asks again. `not-affected` takes the hit off both tiers; `released` does when the host's
+  `dpkg --compare-versions <installed> ge <fixed>` says so (Ubuntu keeps the fixed version in `description`, and that
+  version, for this release, is the fix a known-exploited line names in place of OSV's);
+  `needs-triage` takes it off `net` only, since a known-exploited CVE is rare and costly to miss, and the card says
+  `Waiting on Ubuntu's triage for this host's release, so these packages don't push for being exposed` (a kept container
+  on another release isn't asked and can still push the same CVE); `needed`, `pending`, `deferred` and `ignored` change
+  nothing, and the card says the word (`Ubuntu's status didn't clear it (Ubuntu says ignored)`, by CVE and package); a
+  `released` above the installed version changes nothing either (the network push says a fix exists, the known-exploited
+  push names the fixed version, and `--detail` gives the version). `DNE` (no such package in this
+  release) changes nothing either: a package left from an older release can still be vulnerable, and OSV hitting a package Ubuntu says the
+  release lacks is a mismatch to see. Those, and an answer that doesn't settle the hit, change nothing, and the card says
+  `Ubuntu's status didn't clear it (<why>)`, by CVE and package: Ubuntu has no such package in this release,
+  Ubuntu's 404 (`no record of it`), a record of a shape we don't know (that CVE alone; not fetched
+  again), no entry for the package or the release, entries that disagree, a word we don't know, a `released` with no
+  version, dpkg failing, a release with no codename, an ID that names no CVE, and the four words above. These push:
+  Ubuntu answered, and what it said doesn't clear the hit. `ubuntu_status` takes the record in any shape and answers only
+  an UbuntuStatus or
+  NotAnswered. **ubuntu.com not answering** (no reply, a timeout, any status but 200 or its own 404, text that isn't
+  JSON, after its tries; it stops the asking for the run) is a source not answered, as OSV or KEV is: the hits it was to
+  be asked about wait (`Vuln.waits`), so they print nothing that run, `ubuntu.com did not answer (<why>)` goes on
+  `not_answered` (the card's `Not answered:` line, `note [cve:not-asked]`), and the run is exit 3, so nothing closes and no
+  baseline is taken. The user's pick, 2026-11-11, "Wait for the answer (Recommended)". The first design had the hit push
+  "as before" with the reason written on it, on the reasoning that Ubuntu only ever takes findings away, so its silence
+  can't close one; but its silence also adds a finding: a hit Ubuntu holds back (`needs-triage` lasts months) or has
+  cleared pushed once, on the first run ubuntu.com failed. A hit that was open stays open, one a run didn't print is
+  left as it is, and what the run did print still counts. A real hit first seen during an outage waits for the next run
+  that gets an answer (6 hours), a known-exploited one too. `--detail` has a section of each answer.
 - **Groups.** Each tier prints one block per program: `status security known=hide again=warn group`, the head
   `warn [cve:net/<program>] CVEs remote, no login, high impact: <where>`, then a line per CVE under its own key. A CVE on
-  several programs sits in the first name's group. A KEV group names a program that runs, else a container.
+  several programs sits in the first name's group. A KEV group names a program that runs, else a container that runs it.
 - An item in the `expected` param prints no finding and counts. The tier is in the key, so an exposed CVE that joins the
   list is new, and an Expected on one tier leaves the other.
 - Anything that didn't answer goes on `not_answered`: exit 3 and `note [cve:not-asked]`, so nothing closes and no baseline
   is taken. Only a source whose silence could hide something or wrongly close it: snap and flatpak failing is a label
-  (`snaps not counted`), an unreadable tunnel config is `Exposure not known: tunnel config` (the inventory's own exit 3
-  stays), and the image dates are never asked for. An `osv_detail` answer over its size is that package's alone: its
-  IDs are read one by one and `ratings of <name>` goes on Not asked; a spent budget stays not answered. A source that failed isn't asked again in that run. A `dnf` cache whose newest `repodata` file is over 3 days
+  (`snaps not counted`), a container or host package whose file lists didn't read whole counts as live, with the card
+  line "File lists not read whole, so all they hold counts as live: container <name>; host packages <names>" (the
+  fallback pushes, so nothing closes on it), and the image dates are never asked for. A tunnel whose targets aren't
+  known isn't "not answered" either: it may publish any listener here, so every listener counts as exposed through it
+  (`hkinv.EVERY_LISTENER` added to the targets, the user's pick of 2026-11-11, "One finding, whole runs"), each exposed
+  CVE is a finding in its program's group as usual, and the card says "Tunnel targets not known, so every listener here
+  counts as exposed through it: <program> (<why>)". A tunnel program with a config the reader doesn't fully read (a
+  store, YAML, JSON or INI, a template, a wrapped list, an empty main config; a file read whole that names no service
+  publishes nothing) or started with more than the one config flag is in that state too, and so every listener on the host counts as exposed until the config reads cleanly
+  again. An `osv_detail` answer over its size is that
+  package's alone: its IDs are read one by one and `ratings of <name>` goes on Not asked; a spent budget stays not
+  answered. A source that failed isn't asked again in that run. A `dnf` cache whose newest `repodata` file is over 3 days
   old is one of these, not "not asked", or the first run would take an empty baseline. The metrics aren't printed, and
   the card's counts read `So far:`.
 - The card says `K known CVEs, M read, N with a fix`: OSV gives a fix only in a whole record, and most aren't read, so the
@@ -225,7 +465,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   When the split of packages by repository failed, every package went to the question and `Not asked` says `package
   origins not read`, also in `--detail`. A running kernel with no IDs is Not asked as `the running kernel`, not clear.
 - `--detail` is the tiers, the list's last 14 days, what runs replaced files, then a line per package with its count;
-  `rows=all` prints the IDs there. Only names and versions leave: `cvefeeds._wire` builds every question.
+  `rows=all` prints the IDs there. Only names and versions leave for OSV: `cvefeeds._wire` builds every question. On
+  an Ubuntu host the IDs of the CVEs that would push go to ubuntu.com too.
 - Cards are per host; metrics are `kev`, `exposed` and `known`.
 
 **Retrying a failed update** (`update-retry`, README "Retrying a failed update"). The Updates card's `update:<unit>`

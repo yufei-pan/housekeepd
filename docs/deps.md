@@ -1,9 +1,44 @@
 # Dependencies
 
 What housekeepd relies on from outside, in the form RULES asks for: what we use, its quirks, and the pitfalls to watch
-for. The core has no library beyond Python's standard one, so this lists services. Their answers are outside text:
-`tools/cve/cvefeeds.py` reads each by its own strict rule, and a shape it doesn't know is "not answered", never "no
-vulnerabilities". Facts below were measured on 2026-11-06 unless they say otherwise.
+for. The core's one library from outside Python's standard one is tomli, a TOML parser the tools ship with (first
+below); the rest are services. Their answers are outside text: `tools/cve/cvefeeds.py` reads each by its own strict
+rule, and a shape it doesn't know is "not answered", never "no vulnerabilities". Facts below were measured on
+2026-11-06 unless they say otherwise.
+
+## tomli (vendored, `tools/_lib/tomli`)
+
+- **What it is:** tomli 2.5.0, the pure-Python TOML parser that Python itself ships as `tomllib` from 3.11. 4 files,
+  938 lines, MIT (its `LICENSE` sits beside it). It imports only `sys`, `re`, `datetime`, `functools`, `types` and
+  `typing`, and does no I/O. Copied unchanged from PyPI's `tomli-2.5.0-py3-none-any.whl` (sha256 `32a7b79a…2e2b`, as
+  PyPI lists it; each file's hash matches the wheel's `RECORD`), 2026-11-11.
+- **What we use:** `tomli.loads(text)` in one place, `hkinv._config_targets`, to read a frp client config into TOML's
+  tree before frp's own steps are applied to it (docs/design.md). Nothing else in the core parses TOML through it; the
+  hub's own config uses `tomllib`.
+- **Why a copy, and on every host:** the runner sends `tools/_lib` to each host on every run, and a watched host may run
+  Python 3.9 (the README's floor), which has no `tomllib`. The copy is used even where `tomllib` exists, so every host
+  reads a file alike: Python 3.13's `tomllib` refuses TOML 1.1 forms that frp's parser (go-toml v2) and tomli 2.5.0 take
+  (checked 2026-11-11: an inline table over several lines, `\e`, `\x41`, a time without seconds). Mixed, one host would
+  say "targets not known" for a file another reads. `PYTHONPATH` puts the bundle first, so an installed tomli never
+  wins.
+- **Quirks:**
+  - It reads TOML 1.1, not only 1.0 (see above).
+  - Dates and times come back as `datetime` objects, and a TOML integer as Python's `int`, which `bool` is too: the
+    reader checks `type(v) is int` for a port, so `true` is no port.
+  - Keys keep their spelling and their escapes are decoded (`"\u017f"` is `ſ`): folding names as frp does is ours.
+- **Pitfalls:**
+  - Not every failure is `TOMLDecodeError`: an integer past Python's digit limit (4300 digits, since 3.11 and the
+    3.9.14 and 3.10.7 security releases) raises a plain `ValueError`, and nesting past 400 levels `RecursionError`. The
+    reader catches `ValueError` (which `TOMLDecodeError` is) and `RecursionError` alike.
+  - A parser does not make the reader frp's view: frp checks for INI first, renders a template, matches names without
+    case and takes a plugin over `localPort`. Each stays one rule of ours on top of the tree.
+  - If tomli and go-toml ever differ: tomli stricter means "targets not known"; tomli laxer means frp refuses a file the
+    reader read. A check on 2026-11-11 found no such file in 55 edge documents (accept or refuse, through frpc 0.72.0's
+    own `verify`) and 183,483 random ones (compared as trees with go-toml used as a library, a build just before the
+    v2.4.3 that frp pins).
+- **How to update:** take the `py3-none-any` wheel from PyPI, check its sha256 against PyPI's, copy the four `.py`
+  files and the licence unchanged, and run `tests/test_hk_tunnel_forms.py`. The copy can go when no watched host runs
+  Python below 3.11 and `tomllib` takes what frp takes.
 
 ## OSV.dev
 
@@ -77,8 +112,9 @@ vulnerabilities". Facts below were measured on 2026-11-06 unless they say otherw
   `openssl` record). Read only the entry for your ecosystem and name, spelled exactly: `Ubuntu:22.04:LTS` isn't
   `Ubuntu:Pro:22.04:LTS`. A `GIT` range's `fixed` is a commit, not a version. A range may hold several `fixed` events,
   and one package may have several `affected` entries, one per branch: 4 of the 6 multi-fix `urllib3` records read the
-  older branch's fix when the last listed is taken. So `fixed_in` gives *a* fix, not the newest nor this branch's:
-  only "a fix exists" may reach a push, never the version.
+  older branch's fix when the last listed is taken. So `fix_of` names a version only when the package's ranges hold one
+  `introduced` and then one `fixed`, one span ending in it (as in the Debian and Ubuntu records captured, one entry per
+  release; no Alpine record is captured yet); otherwise only "a fix exists" may reach a push.
 - **What a read may cost.** An answer over `BODY_MAX` (32 MiB; `cvefeeds.TooBig` for a `/v1/query` one, which costs that package alone: the tool reads
   its IDs one by one and says `ratings of <name>`) or past `ANSWER_S` (120 s, however slowly it trickles),
   and a run past `RUN_MAX` (320 MiB, all reads of one `Feeds`), are not answered. Sizes seen on 2026-11-06: the largest
@@ -130,10 +166,44 @@ vulnerabilities". Facts below were measured on 2026-11-06 unless they say otherw
   Multiple Products`), so never match them against a package name. They are for a person to read.
 - **Pitfall:** entries gain fields over time, so read only the keys above and ignore the rest.
 
+## Ubuntu's CVE tracker
+
+Facts in this section were measured on 2026-11-11.
+
+- **What we use:** `GET https://ubuntu.com/security/cves/<CVE>.json`, one record per CVE, only for the few hits a run
+  would push on an Ubuntu host. Only the CVE ID leaves, from the host's own address. We read `id`, and of each entry in
+  `packages` its `name` (the source package) and, for the asked package, `statuses`, each `{release_codename, status,
+  description, pocket, component}`; the other top-level keys (`priority`, `notes`, `notices`, `cvss3`, ...) are left
+  alone. Most records are 5 to 13 KB; a kernel CVE's lists every kernel flavour (CVE-2024-1086:
+  179 packages, 980 KB), well under `BODY_MAX`. Time to read one: 22 records of real hits, 14 under 2.5 s and the slowest
+  26.7 s (a second ask of the four slowest took 0.5 to 3.6 s); 45 more cold records by public ID, median 0.8 s, p95
+  3.4 s, max 4.6 s, none failed (67 reads, 2026-11-11). The slow tail looks like a large record on a cold cache (an
+  inference from the timings, not measured), and the next try is fast. That is why `Feeds` keeps `timeout=30` (urllib's
+  wait on one socket step; `ANSWER_S` is only checked between reads) with three
+  tries: one 30 s try covered all 67.
+- **Why not OSV's copy.** OSV's `UBUNTU-CVE-…` records list every release as affected (`introduced 0`, no fix) until
+  Ubuntu triages, and lag its tracker: a release Ubuntu had ruled `not-affected` was still listed in OSV's record a
+  day later.
+- **Statuses:** `not-affected`, `DNE` (the package isn't in that release), `needs-triage`, `needed`, `pending`,
+  `deferred`, `released`, `ignored` (Ubuntu's set); any other word is not answered. `upstream` is a pseudo-release
+  beside the real codenames. One status per package and release in every record read; more than one that disagree is
+  not answered.
+- **A fix's version is in `description`** for `released` (`1:9.6p1-3ubuntu13.3`), in dpkg's form; for other statuses
+  `description` is a note (`see notes`, `end of life`). A fix can name an ESM pocket (`esm-infra`, `+esm1`); the
+  installed version decides either way. Compare with the host's own `dpkg --compare-versions`.
+- **No record is a 404** whose body is `{"message": "CVE with id '…' does not exist"}`: an object with that one key is
+  read as "Ubuntu has no record", never as clear. Any other 404 is not answered.
+- **Pitfall:** a package Ubuntu never looked at has no entry at all, and a release older or newer than its list has none:
+  both are "can't tell", so the hit stays. A record whose shape we don't know is that CVE's alone: it is not fetched
+  again, and the run asks on.
+
 ## `dnf`
 
 - **What we use:** `dnf -C -q updateinfo list --security` and `info`, on a host that has it. The format in
-  `tests/fixtures/cve/dnf-*.txt` are cuts of real output.
+  `tests/fixtures/cve/dnf-*.txt` are cuts of real output. A list line's last word is the update,
+  `name-[epoch:]version-release.machine`; its version-release is the fix, read only when a machine RHEL, Rocky or Fedora
+  builds for ends it. dnf leaves out an epoch of 0 (the captured `kernel` lines), which `rpm -qa`'s `%{EPOCHNUM}`
+  spells `0:`, so the installed version drops that `0:` to match.
 - **Which repositories have notices.** A repository's cache folder is `/var/cache/dnf/<id>-<16 hex>/repodata`; with an
   `updateinfo` file there it can have notices, without one it can't (captured on a Rocky host: appstream, baseos, crb,
   docker-ce-stable and epel have one; extras, a VPN's and a monitoring agent's repositories, and the OpenH264 one don't).

@@ -1,5 +1,5 @@
 title = "Guests"
-description = "The virtual machines and containers on this host: CPU, memory and uptime of the running ones, the stopped ones listed."
+description = "The Proxmox virtual machines and LXC containers on this host: CPU, memory and uptime of the running ones, the stopped ones listed. Docker and Podman containers are not listed here, so one missing from this list may still be running."
 card = true
 order = 70
 every = "60s"    # a card a minute, like the hosts'

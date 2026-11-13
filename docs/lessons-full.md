@@ -656,3 +656,243 @@ entries go last, in the same commit as the change:
 - Why we had to change: the triage model asked one host for `unit=kernel` over four hours and got "0 lines from `kernel`", which read as a quiet kernel. That host had logged kernel lines in the window (firewall blocks), and the case was about a stall, where kernel lines are the first evidence to look at.
 - Original design was wrong because: it passed every word but `all` to `-u` and reported whatever came back. journalctl answers "-- No entries --" both for a unit that was quiet and for a name no unit carries, so a word the filter cannot select looked like an answer.
 - Lesson: a word that names something the filter cannot select gets its own selector or a refusal; a filter that can match nothing never answers "none". This is the 2026-11-01 exit-3 lesson again, for a filter.
+## 2026-11-11 One test for what runs
+- Changed: a `cve:kev:<CVE>` finding on a kept running container's OS package is made only for the containers that run it by the host's own test, `runs`: one of the container's processes (those sharing its main process's root; one on a terminal other than the main process's, with no listener in its own network namespace, doesn't count) runs, maps or has open a file of the package, or a file of it in the container is setuid or setgid. The package's files come from the container's own database, and each container's packages from its own database, not its image sibling's. Its text and group name only those containers. A hit no container runs goes under `--detail`'s "Known exploited, no service runs it", which now names the containers that hold each package. Open files, not folders, now count on the host too. A mapping counts as deleted only when it is code, so the host's "runs replaced files" line no longer names a program for a deleted data mapping, and its `ld.so.cache` exception went. A container whose processes, maps or file lists can't be read, whose name two engines share, or which has a deleted exe or code mapping no package lists counts as running all it holds, as before. The keys, the `net` tier and Expected are unchanged.
+- Why we had to change: one night brought two pushes, one per host, for an XSLT library in a database image. Only an optional extension of the database uses it; every process of the container mapped the XML library and none mapped the XSLT one. The first draft of the fix gave containers a narrower test than the host (exe and maps only, no scripts, setuid files or terminal rule), which review caught; and a JVM reads its `.jar` files through open files and maps none, on either side.
+- Original design was wrong because: "does it run" had two tests. Host packages were judged by what processes have loaded, container packages by what sits on the image's disk, since the package list was already read and the file lists were not. The cheaper test was the looser one, so every unused library in an image could push.
+- Lesson: answer one question by one function wherever its subject sits; a cheaper stand-in for one place (on disk counts as running) turns everything unused there into an alert, and a second copy of the test drifts from the first. Where the real test can't be read, keep the old answer, which errs toward telling.
+- Second round (the stack's review): both sides still missed code an interpreter reads and never maps, PHP apps, Python and Perl modules, jars that are not held open. A source whose binary packages are all architecture-independent (dpkg `all`, rpm and apk `noarch`, pacman `any`) now counts as live wherever it is held, on the host (`hkinv.machines`) and in a container (`hkinv.container_package_files`, which reads the machines with the files); a source with one machine package is judged by the files as before. `hkinv.mapped_files` reads the whole maps file a line at a time: its 16 MiB cut dropped exactly the libraries loaded at start, which sit at its end. Lesson: a test of "runs" built on one kernel signal (maps) is blind to everything that runs without it; name the ways a file can run, and test each. Architecture-independence is the exception to "seen running": no reading of a process can see such code run, so held counts; the card calls it "held as interpreted code", never "running" (`Subject.held`), and a setuid or setgid file in it counts as running. This rule was added on the agents' own call; later that day the
+  user, asked by another agent and not told of it, picked "Accept, write it down" for such packages not pushing. Told of
+  the contradiction, and that CISA's list names WordPress and Roundcube, the user picked "Push whenever installed
+  (Recommended)" the same day, so it stays. Asked then about a pure-script package from a source that also ships compiled code (bindings beside
+  a library), the user picked "Push for script files too (Recommended)": an installed package of the source that ships
+  Python, Perl, PHP or Ruby code counts as held (`hkinv.holds_script`). A first look at the fleet showed the crash
+  reporter's and the debugger's hooks (an apport hook in most Ubuntu sources, gdb helpers) would have made nearly every
+  source held, so those folders are left out. Lesson: a rule added on our own call that touches a cost the user is deciding is a question for them at once,
+  not a Call to confirm afterwards.
+
+## 2026-11-11 Reachable means beyond loopback or published by a tunnel
+- Changed: the Security card reviews every listener that a tunnel running on the host reaches as a path of its own,
+  key `listen:tunnel/<port>:<program>` and list line `tunnel <port> <process>`, beside the bind's `listen:<proto>/...`:
+  a line or tap for a LAN bind doesn't cover a publication to the internet. It reads tunnels through
+  `hkinv.read_tunnels`, split out of `read_exposure` so the CVE watch and the card parse a config by one rule, and
+  which alone decides that a tunnel's targets aren't known, and why. In that state the card raises one finding of its
+  own per tunnel program, `tunnel:unknown:<program>`, naming the program and why, and the CVE watch counts every
+  listener as exposed through it; both runs stay whole. A first build counted every loopback listener as published under the real
+  `listen:tunnel/...` key: 32 cases at once on the largest host, and a tap on a stand-in would have hidden a later real
+  publication. Keying the state apart keeps the user's "Treat as published" (it pushes) as one push.
+- Why we had to change: a loopback service a tunnel published was never checked against the expected list, while the
+  CVE watch already counted it as exposed; the triage model, reading the card, wrote that nothing listened there.
+- Original design was wrong because: it took "bound beyond loopback and the tailnet" to mean "reachable from outside".
+  A tunnel client makes a loopback listener public without binding anything new.
+- Lesson: decide "reachable" from every path in, not from the bind address alone, key each path apart so a decision
+  about one never covers another, and read each path once for every card that asks.
+- Later the same day (the stack's fix rounds 1 to 3, then a design check): the state "a tunnel's targets aren't known"
+  went through three designs, each giving up one of three things: nothing closes wrongly, nothing is silent, no flood.
+  Exit 3 kept findings open but took no baseline on a new host, so a lasting state there pushed nothing; a stand-in
+  listener set flooded; a per-listener finding repeated one fact 46 times. The engine's only "not answered" is the whole
+  run, which is built for a source that fails for a run or two, not for a state that lasts until someone changes a
+  config. The user's pick, "One finding, whole runs": the Security card raises one `tunnel:unknown:<program>` finding,
+  naming the program and why and no listeners, and the CVE watch counts every listener as exposed; both exit 0. The cost,
+  approved as a limitation, is that a `listen:tunnel/...` finding open when the state starts closes after two runs.
+  Lesson: a tool's "could not look" that can last belongs in a finding of its own, not in exit 3, whose whole-run
+  "not answered" holds every other answer hostage; and when three rounds trade the same three goods, check the design,
+  not the patch.
+
+## 2026-11-11 A distribution's own verdict outranks a feed's copy of it
+- Changed: on an Ubuntu host the CVE watch asks Ubuntu's own record for each hit that would push. Separately, a
+  known-exploited hit Debian rates `unimportant` (Debian's urgency, already in OSV's record) was first made a `--detail`
+  line with no push, by the user's pick; the same day the user reversed it ("Push, with a note"): it pushes, and the
+  card says Debian rates it unimportant, since Debian's word is a rating, not "not affected". It stays off `net`.
+- Why we had to change: several false pushes in a week, each a CVE the distribution had already ruled on or not yet
+  looked at: OSV's copy listed every release as affected until Ubuntu triaged, and lagged Ubuntu's own `not-affected`.
+- Original design was wrong because: it read the distribution through an aggregator and took the aggregator's default
+  (affected) for the distribution's answer.
+- Lesson: when a feed copies another source's verdict, ask the source for the few items that would act, and treat its
+  silence as "can't tell", never as either verdict.
+
+## 2026-11-11 Review what a tunnel publishes, not what happens to listen
+- Changed: the Security card makes one finding per target a tunnel's config names, keyed by address and port,
+  `tunnel:<address>/<port>`, with list line `tunnel <address>:<port>` (`tunnel <port>` for any address), whether or not something
+  listens there, here or on another machine. The finding's words may say what listens (a program's name, "nothing
+  listens there now", "at another machine's address"); the key never does. The tunnel path left `classify`, `judge`,
+  `Match.path` and `entry_matches`, which are sockets only again; the CVE watch and the inventory keep `hkinv.tunneled`,
+  which flags programs. A target named by a host name we can't place counts as this host's on the CVE watch (`_own_names`
+  went), and a config now needs a target in every `[[proxies]]` block and in its includes (one rule, one loop) to be
+  whole (how the reader decides what is whole changed again the same day: "Read a config by an allow rule", below). A
+  `tunnel` list line in any form but the two is an error note, not an entry, and a key holds a long name whole.
+- Why we had to change: the final review found that a published service showed on the card only when something on the
+  same machine was listening at that port right now. On a real host 5 of 20 named targets never showed (three on another
+  machine on the LAN, one at the host's LAN address, one on loopback with nothing listening), and on another 2 of 7.
+  Each is a standing publication: the moment that machine or service starts, it is on the internet.
+- Original design was wrong because: the user's pick was "use the CVE watch's frp reading", and the CVE watch needs
+  listeners, because it rates programs. The card took the same listener-shaped answer, and every target with no matching
+  listener became a silent gap, then a rule to patch it, three rounds. Two questions ("which program does a tunnel
+  expose" and "what does a tunnel publish") were given one answer.
+- Lesson: ask what a card is for before reusing the reading built for another question. A target is a fact of the config
+  and is reviewed as itself; what listens there is words. The cost, approved as a limitation: a different program on an
+  approved published port doesn't push by the tunnel key.
+
+## 2026-11-11 A silent source waits, whichever way its answer would have moved a finding
+- Changed: ubuntu.com not answering (after its tries) goes on `not_answered` as OSV or KEV does: the hits it was to be
+  asked about wait (`Vuln.waits`) and print nothing, `ubuntu.com did not answer (<why>)` is on the card's "Not answered"
+  line, and the run is exit 3. The branch that wrote the why on each hit and let it push, its card reason and the sentence
+  "it is never exit 3" are gone. An answer that doesn't settle the hit (a 404, no entry for the package or release, a
+  word we don't know, dpkg that can't compare) still pushes with the reason.
+- Why we had to change: a hit Ubuntu holds back (`needs-triage` lasts months) or has cleared pushed once, on the first
+  run in which ubuntu.com failed, so the false pushes the check was built to stop came back, later.
+- Original design was wrong because: it reasoned that Ubuntu "only ever takes findings away, so its silence can't close
+  one". True for closing; it missed opening: its silence adds a finding. A second rule ("push as before and say why") for
+  a state every other feed already answered with exit 3.
+- Lesson: "I could not look" is exit 3 for every source, whichever way its answer would have moved a finding; the
+  2026-11-01 lesson again. A rule that treats one source's silence differently is a state to remove. The cost, approved as
+  a limitation: a host that never reaches the source keeps its runs incomplete.
+
+## 2026-11-11 Read a config by an allow rule: what the reader doesn't understand is unknown, never harmless
+- Changed: the tunnel config reader (`hkinv._config_targets`) no longer looks for the forms it knows and drops every other
+  line. A file is read whole only when every line is blank, a comment, a plain table header (`[x]`, `[[x]]`, `[x.y]`) or
+  one `key = value` whose value ends on its line, no key stands twice in one table, every top-level name is one of frp
+  0.72.0's (`FRP_TOP_NAMES`: its 21 json tags but `store`, and `version` from `APIMetadata`), and the file has a line we
+  read. Anything else is "targets not known": a store, YAML, JSON or INI, a template, a list wrapped over lines, a quoted
+  key, a key from a newer frp, `proxies` or `visitors` as a key but `= []`, an empty main config, a plugin with no
+  `localAddr` (whatever `localPort` says: frp never dials it), a key twice. The card's why is a fixed phrase for the
+  shape (`TUNNEL_SHAPES`), never a word of the file. Gone: the "carries frp's own markers" rule and its `names no target
+  we read` cause, the INI section and visitor rules, the TOML escape reader and `_table`, the target-word guard. Names
+  compare without case, as frp's do, so `Includes` is followed. A file read whole that names no service publishes
+  nothing, with no rule of its own, and an included file of comments is whole. The same rule took the command line (a
+  program counts as read only when started with one config file and nothing else: `--config-dir d` makes frp ignore
+  `-c`) and the include patterns (only `*` and `?`: Go's `filepath.Match` and Python's `fnmatch` pick different files for
+  `[^a]`). The inventory says "Exposure not known" for every one of these causes, exit 0 (see the lesson below).
+- Why we had to change: three reviews in a row each found another form frp reads and the reader dropped: a store (services
+  added through frp's admin API), `includes` in YAML or JSON, names in another case, a quoted `"includes"`, an INI
+  `[proxies.x]`. The same forms hid a published service beside a real one, which is the shape of every
+  fleet config, so the "publishes nothing" rule was never the only hole. A design check measured it against frp's own
+  `verify`: both rounds' readers stayed silent on a store, a quoted `"includes"` and a plugin-only `[[Proxies]]` beside a
+  normal service.
+- Original design was wrong because: it inferred "what I did not find is not there" from a list of forms to refuse, and a
+  list of someone else's grammar has no end. The reader was lenient by default, which is what "parse outside text with
+  our own strict rule" and "an absence counts as evidence only when the source was asked and answered" forbid.
+- Lesson: read a config by an allow rule. What the reader doesn't understand is unknown, never harmless; the unknown state
+  then needs no rule of its own for "nothing here", since what is read whole and holds no service publishes none. The
+  cost, approved: a harmless style the reader doesn't know (a wrapped list, a newer frp's key) costs one push until the
+  reader learns it. The review of its first build found inputs it had not reached (`version`, a name declared in another
+  file of frp's source; a bracket in an include pattern; the command line) and forms where its own notes on TOML's
+  tables were wrong (a leftover `localPort` beside a plugin, a key twice in two cases). The allow rule belongs on every
+  input the reading depends on, not only on the file. The inventory's answer changed with it, for every cause, an unread
+  config or include too: master said `Not answered: tunnel config` and exited 3, and it now says `Exposure not known:
+  <program>` and exits 0, since a state that lasts is a finding, not exit 3 (the 2026-11-01 lesson). The same day: a
+  service frp skips (`enabled = false`, `start`) stays a known limitation, and a card line for a config newer than its
+  running frpc is deferred (docs/limitations.md).
+
+## 2026-11-11 Parse, then apply the rules to the tree
+- Changed: `hkinv._config_targets` takes a file's bytes and parses them with tomli 2.5.0 (the parser Python ships as
+  `tomllib`), shipped in `tools/_lib/tomli` and used on every host; then frp 0.72.0's own steps are applied to the
+  parsed tree: a template or, in a main config, a go-ini `[common]` section line first (frp reads such a file as INI, a
+  TOML string included); names folded as Go's `bytes.EqualFold` matches them (case, the long s, the Kelvin sign), and
+  two names of one table that fold to one are "targets not known"; frp's top-level names; a target read only at a
+  service's own `localIP`/`localPort` or, with a plugin, the plugin's `localAddr`. Gone: the line shapes, the per-table
+  notes (`block`, `plugin`, `values`, `section`, `seen`) and three whys ("a line that is no table header or key =
+  value", "a value not on one line or an inline table", "a target key outside a service"); come: "not TOML we can parse"
+  and "a name in two spellings" (it was "a key twice in one table"). A wrapped list, a quoted key, an inline table, a
+  multi-line string and a hex port are now read as frp reads them. `proxies` that is not a list of tables is "proxies in
+  a form we don't read"; `visitors` is frp's to check. The inventory flags every listener as exposed through a tunnel
+  whose targets aren't known, as the CVE watch counts them (`read_exposure` adds `EVERY_LISTENER` for both), where it
+  used to clear that tunnel's flags. The core takes its first code from outside Python's standard library
+  (docs/deps.md).
+- Why we had to change: after the allow rule, three review rounds in a row each found a form read whole and wrong: a
+  key twice in two cases, one plugin table written in two cases under two headers (frp takes the lower-case one, so an
+  open SOCKS5 proxy was published while the card showed an https2http target), and a target's name used as a key in a
+  service's metadata map (read as the service's target). Each was a place where the reader's own notes on which table a
+  key belonged to differed from TOML's tree. Design check 4 measured four readers against frp's own `verify` on 80
+  hand-made forms and 200,000 random configs: the line reader missed 8 forms and 5,367 configs in silence; the readers
+  built on a tree missed none.
+- Original design was wrong because: it read a structured format line by line and kept a second model of its
+  structure in flags. Every review looks for where the two models differ, and a grammar as rich as TOML's has more such
+  places than any list of guards. "Our own small reader" looked like fewer parts, but the parts were the notes, and each
+  round added one.
+- Lesson: read a structured file with a real parser, then apply your rules to its tree. A line reader that keeps its own
+  notes on structure keeps missing forms. The parser does not make the reader the other program's view: what that
+  program does before and after parsing (frp's INI check, its template, its name folding, its plugin rule) stays a rule
+  of ours on top, each checked against the program itself. Use one copy of the parser everywhere, not the standard
+  library's where it exists: Python 3.13's `tomllib` refuses TOML 1.1 forms frp takes, and one host would then call a
+  file unknown that another reads.
+
+## 2026-11-11 A key is one-to-one: text as spelled, changed only where its door changes it
+- Changed: the Security card's `tunnel:<address>/<port>` key is the address as `hkinv.target_address` spells it, with the one
+  change the status line makes to any key, `]` written `)` (`hktool.Report.status`): `::1` is `tunnel:::1/22`, a name keeps its
+  `_`, `localhost` is `tunnel:localhost/22`, and IPv4 keys are as they were. No address holds `)` or `/`, so a key has one
+  address and one port, and none is `tunnel:unknown:<program>`. `localhost` is a name now, no longer 127.0.0.1: Go's
+  resolver can give it `::1` as well and its dialer falls back to it; the CVE watch reaches it on loopback and on a wildcard
+  only, since a listener on the host's LAN address doesn't answer it. A list line is an entry only when its address is one the
+  reader takes as a target's: `tunnel :22` (a colon and no address), `tunnel *:22` and `tunnel -:22` were stored as "any
+  address" or as an address no target has, and the first and last hid every target on the port; now any address is `None`, which no line
+  can spell, and the rest get a note. The same round: an `includes` entry is split as Go's `filepath.Dir` and
+  `filepath.Base` split it (a trailing slash), an empty `localIP` is 127.0.0.1, `tunnel_targets` keeps a file's result and
+  never its bytes, a CVE ID is ASCII digits only, and the CVE card says the word for Ubuntu's `needed`, `pending`, `deferred`
+  and `ignored`, and what waits when Ubuntu hasn't triaged (this host's release).
+- Why we had to change: the second final review found that two targets on one port whose addresses differed only by `_`
+  against `:`, `[` or `]` shared a key, and a tap on one covered the other. Round 7 had called the `::1`/`__1` case
+  contrived; it was, but the rule that made it possible was not: the key replaced every character a key may not hold with
+  the same `_`, the way a display name is cleaned. Round 10 answered with an escape layer (`@u`, `@l`, `@r` and `:` as `_`:
+  four rules, and a part a reader must decode); its re-review showed the door already changes one character, and nothing
+  else, so the one-to-one key is the address itself under that one change. The store held no tunnel key yet, so settling
+  the form cost nothing; after the deploy it would have been a rekey.
+- Original design was wrong because: a clean-up for display loses information on purpose, and a key is an identity, so
+  the same function served two jobs. The fix then mapped characters the door never touches. Asking "what does the door
+  already change?" gave the whole rule.
+- Lesson: a key built from outside text keeps the text as spelled and changes only what its own door already changes (here
+  `]` to `)`, which no input holds), never a display clean-up that makes two inputs one. Test it over everything the reader
+  can produce, by enumerating a small alphabet: no two share a key, a key comes through the door unchanged, and it reads
+  back to its one input.
+
+## 2026-11-12 Measure another program's reach as a table
+- Changed: which listeners a frp tunnel's target reaches is one rule in `hkinv`. `listening(sock)` is the one reading of a
+  listener's address, which `beyond` and `tunneled` share: its address, or any address, and the IP versions it takes
+  (`0.0.0.0` IPv4, `[::]` IPv6 only, `*` both, an IPv4 written in IPv6 as that IPv4, `[::ffff:0.0.0.0]` too).
+  `dialled(ip)` is the addresses frp tries: an address is itself, `localhost` and `::` are 127.0.0.1 and ::1, any other
+  name can't be placed and so reaches every listener on its port. `tunneled` is then one test: a listener at a tried
+  address, or at any address of its version. Gone: `_on_loopback`, `placed`, both raw `WILDCARDS` tests in hkinv, the
+  three-way condition, a name's "at one of this host's addresses" test, and `target_address`'s `::` as `::1` (a `::`
+  target is keyed `tunnel:::/<port>`). `is_target_host` takes an address or a name with a letter or a digit, so
+  `tunnel -:22` gets the list-lines note and `localIP = "-"` is a target the reader can't read. The card says "nothing
+  listens there now" for a `localhost` target with nothing on loopback. The measurement is a fixture
+  (tests/fixtures/tunnel-reach.json: the 1,853 pairs of a `localIP` spelling and a listener of the five hosts-file runs, each with
+  frp's answer; the udp probe's pairs are not in it), and a test runs the reader
+  and the match over it: no miss but the 4 open ones (words only, under a hosts file that maps `localhost` to the LAN
+  address), and each over-count one of seven named kinds with its count: four that are not an issue, and three that are
+  known limitations (the user's pick of 2026-11-12, "Accept (Recommended)"; docs/limitations.md).
+- Why we had to change: the re-review of the eleventh fix round still found the match wrong for `localhost` (127.0.0.2
+  counted; `[::1]` counted on a host whose /etc/hosts gives `localhost` 127.0.0.1 only), for `[::ffff:0.0.0.0]` and for
+  `0.0.0.0` against an IPv6 target, all toward a push or in the words. Design check 5 ran frpc and frps 0.72.0 in a
+  throwaway namespace, 1,853 tcp pairs under five hosts files and a udp probe (tcp and udp never cross), and found two silent misses no review had: `localIP = "::"`
+  reaches a service on 127.0.0.1 (Go dials `::`, then 0.0.0.0), and a name /etc/hosts maps to 127.0.1.1 reaches a
+  listener there, which "one of this host's addresses" left out. It also found `[::]` in `ss` takes no IPv4.
+- Original design was wrong because: the match was reasoned from frp's and Go's source, a rule at a time, and each round
+  patched the last reasoning: `localhost` had four rules in three rounds. Two readings of a listener's address (the raw
+  `ss` text and the parsed one) disagreed at their edges, and a branch per kind of name carried its own guess. Nothing
+  checked any of it against frp.
+- Lesson: a rule about what another program reaches is measured against that program and pinned as a table: run it on
+  every spelling and listener that matters, keep each pair's answer as a fixture, and test the rule over every pair,
+  allowing no miss and naming each over-count, with why it stands (not an issue, or a limitation the user accepted).
+  Reasoning from the other program's source is a hypothesis until then. A table also shows which parts of the rule are
+  needed: here three went, and the rule became one test.
+
+## 2026-11-12 lessons.md holds 32 KB, not 20 KB
+- Changed: the cap on `docs/lessons.md` went from 20 KB to 32 KB (32,768 bytes: about 9K tokens to read in full, against 5
+  to 6K). The clauses the folds had cut came back, and each of the nine lessons of the CVE stack and the one-rule build has
+  its own line again, newest last, as the file's header says. Master's lines are back as master wrote them, except
+  "a silent source must not open a finding either" on the exit-3 line, "a state that lasts until someone changes a config
+  is a finding of its own" beside it, and "in the spellings people and models actually write" on the deny line, which
+  reviews had found lost. The file's cap is its header's; other repos keep their 20 KB, and the exception is not noted in
+  the shared LESSONS.md (that needs the user's OK).
+- Why we had to change: master's file was already 20,465 bytes. The stack added nine lessons and had to fit them under the
+  cap, so each was folded into an older line (a "So too" clause), cut to its title, or paid for by trimming other lines
+  (13 in one round). In seven review rounds (the stack's fix rounds 6, 8, 10 and 11, the one-rule
+  build and its two fix rounds) a review named a rule or a clause that a fold had cut, and one named a clause that
+  contradicted an approved limitation: each round spent a fix and a review on bytes.
+- Original design was wrong because: the cap came from the shared `LESSONS.md` ("stay under 20 KB"), sized for a repo
+  with fewer lessons than this one has. Here it forced a choice between a lost rule and a lost line, and a line that has
+  lost its rule is read in full and teaches nothing.
+- Lesson: a size cap on a file agents read in full is a budget for the reader, not a reason to drop a rule. When a merge
+  would cut a rule, the cap goes up (the user's pick, "Raise its cap to 32 KB (Recommended)", an option that said the lost
+  clauses go back and folds stop losing rules); at the cap, merge only lines whose rules all stay.

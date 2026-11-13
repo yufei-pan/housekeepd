@@ -1,7 +1,8 @@
 # Known limitations
 
-Each entry was approved by the maintainer, with the date and the choice they picked. Reviewers read this first and
-don't raise these again.
+A known limitation is here only after the maintainer approved it: its Approved line gives the date and the choice they
+picked. A deferred entry is planned work, not a limitation: it has no Approved line, and says in its Revisit line which
+change takes it. Reviewers read this first and don't raise these again.
 
 ### A fail push in flight when its problem clears gets no "Resolved"
 - Kind: known limitation.
@@ -189,26 +190,389 @@ don't raise these again.
 - Kind: known limitation.
 - What the operator sees: a push can be about a CVE whose list entry names another product, though the package does
   run, one a vendor already patched without moving the version, or one whose record needs conditions this host doesn't
-  meet. A program run by hand with no terminal (what an agent's shell starts, `setsid`, `nohup` after its session closes)
-  counts as running, so it can push too. One CVE on three hosts is three pushes. One Expected tap per program and tier per
-  host ends each.
+  meet. On an Ubuntu host each hit that would push in a package of the host's own release (a kept container on that
+  release shares it) is first asked of Ubuntu's own record; a container on another release, or any container on a host
+  that isn't Ubuntu, is judged by the feeds alone. One Ubuntu says this release doesn't have (`not-affected`), or fixed
+  at or below the installed version, doesn't push; an exposed one Ubuntu hasn't triaged yet (`needs-triage`) waits on
+  the card with no push until Ubuntu decides, while a known-exploited one still pushes. A fix above the installed
+  version (`released`) pushes as before: the network push says a fix exists, the known-exploited push names the fixed
+  version, and `--detail` gives the version.
+  When ubuntu.com doesn't answer (after its tries), the hits it was to be asked about wait, as when OSV doesn't answer:
+  they print nothing that run, the card says "Not answered: ubuntu.com did not answer", nothing pushes or closes, and
+  the run is exit 3. A real new hit first seen during an outage waits for the next run that gets an answer (runs are 6
+  hours apart), a known-exploited one too. When Ubuntu answered but its record doesn't settle the hit, or the hit can't be
+  asked about at all, the hit pushes and the card says why: Ubuntu has no record of the CVE, its record has a shape not
+  read, Ubuntu has no such package in this release, its status says the flaw stands (`needed`, `pending`, `deferred` or
+  `ignored`), dpkg couldn't compare the versions, the ID names no CVE (not sent to ubuntu.com), or the release's name
+  isn't known (not sent either). A hit Debian
+  rates `unimportant` (OSV's
+  record carries Debian's urgency) doesn't push for being exposed; a known-exploited one still pushes, and the card
+  says "Known exploited, Debian rates it unimportant". A
+  program run by hand with no terminal (what an agent's shell starts, `setsid`, `nohup` after its session closes) counts
+  as running, so it can push too. One CVE on three hosts is three pushes. One Expected tap per program and tier per host
+  ends each.
 - Why: telling whether a CVE truly reaches this use takes reading the code, and Ask Claude is one tap on the push.
-  This trades a rare false push for not missing a real one.
-- Revisit when: more than one false push a month. The first day had two, one of which the entry below stops.
+  This trades a rare false push for not missing a real one. The distribution's own triage is what the feeds lag, so it
+  is asked for the few hits that would push, not for every hit.
+- Revisit when: more than one false push a month. The first day had two, one of which the entry below stops. By
+  2026-11-11 the line was passed: several pushes in a week for CVEs the distribution had already ruled on or not yet
+  triaged, which asking the distribution's own status stops, and others for a listed library on an image's disk that no
+  process loaded, which "A known-exploited CVE in a container's library pushes only while it is live" stops. The count
+  starts again on 2026-11-11.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)"; a record's conditions, 2026-11-06, the pick below, which
   said such pushes stay possible; a program with no terminal, 2026-11-06, "Accept, write it down (Recommended)".
+  Ubuntu's own status, 2026-11-11: asked "Cause: OSV lists a CVE Ubuntu hasn't evaluated as hitting every version, and
+  lags Ubuntu's verdicts (…). Change the CVE watch?", the user picked "Ask Ubuntu's status (Recommended)": "For the few
+  hits that would push, read ubuntu.com's CVE record. 'not-affected' clears the hit. 'needs-triage' stays on the card
+  without a network-tier push until Ubuntu decides." Debian's `unimportant` on the known-exploited tier, 2026-11-11:
+  asked "Should I change the cve tool in the housekeepd core so that tier honours 'unimportant' too, keeping it as a
+  --detail line for the scout but with no finding or push?", picked "Yes, fix the tool (Recommended)"; superseded the
+  same day: asked "The reviewer read Debian's definition: 'unimportant' also covers packages outside Debian's security
+  support, which can be affected and never fixed, so a real exploited CVE could go quiet. (…) Keep it as you picked, or
+  push them anyway?", picked "Push, with a note (Recommended)": "A known-exploited CVE still pushes even when Debian
+  rates it unimportant. The card adds 'Debian rates it unimportant', so one Expected tap ends it." ubuntu.com silent,
+  2026-11-11: asked "The CVE watch now asks ubuntu.com before a hit pushes. When ubuntu.com doesn't answer for a run, the
+  branch pushes the hit 'as before'. The final review showed what that means: a hit Ubuntu was holding back
+  ('needs-triage', which lasts months) or had cleared pushes once, on the first run ubuntu.com fails. So those false
+  pushes come later instead of never. None would push today; it starts with the next new hit Ubuntu holds. I never asked
+  you about this case: 'no answer pushes' was my call in the first brief. What should a hit do when ubuntu.com doesn't
+  answer?", the user picked "Wait for the answer (Recommended)": "The hit prints nothing that run, the card says 'Not
+  answered: ubuntu.com did not answer', and nothing pushes or closes: the same as when OSV doesn't answer. The cost: a
+  real new hit first seen during an outage waits for the next run that gets an answer (runs are 6 hours apart), a
+  known-exploited one too." That pick replaced our own call that a hit pushes when ubuntu.com is silent. (Ours: the list
+  of other statuses that push and the reasons the card gives were not in any of the questions; they are how the picks
+  were built.)
+
+### A container on another release is judged by the feeds alone
+- Kind: known limitation.
+- What the operator sees: a kept container on another release than the host's, or any container on a host that isn't
+  Ubuntu, is judged by the feeds (OSV) alone: its distribution's own verdict isn't asked, so one of its CVEs can push
+  even when that distribution says this release isn't affected or already fixed it. Containers on the host's own
+  Ubuntu release are asked, as the host is. One Expected tap on the CVE ends it.
+- Why: each image would need its own release asked (its codename read from the image) and, for Ubuntu's fixed
+  version, a version compare on hosts without dpkg.
+- Revisit when: a false push comes from a container's distribution package.
+- Approved: 2026-11-11: asked "CVE watch: a container on another release, or on a host that isn't Ubuntu, is judged by
+  the feeds alone. Its distro's own per-release verdict isn't asked, so its CVE can push even when that distro says
+  not-affected. (…) Accept as a known limitation, or build it?", the user picked "Accept (Recommended)": "Written down as
+  a known limitation. Revisit when a false push actually comes from a container's distro package."
+
+### A CVE is matched by source package, not by the part that holds the flaw
+- Kind: known limitation.
+- What the operator sees: a kept container is flagged for a CVE when any binary package of the affected source is live
+  in it (one of its processes runs, maps or holds open a file of it, or a file of it is setuid or setgid; or always,
+  when its processes can't be read), and on a host any running part of that source counts as running it. A container that runs only the `ssh` client from Alpine's `openssh` is flagged
+  for a known-exploited flaw in `sshd`. One Expected tap on the CVE ends it.
+- Why: the feeds (OSV, Debian, Alpine) name the source package and the version that fixes it, not which of its binary
+  packages holds the flaw, so nothing automatic can tell the parts apart.
+- Revisit when: the feeds name binary packages.
+- Approved: 2026-11-11: asked "[A] container was flagged because the watch matches by source package. Its image has
+  openssh-keygen and openssh-client from Alpine's 'openssh' source, so it counts, even though the flaw is in sshd. The
+  feeds don't say which binary package holds a flaw, so I see no clean fix. Should I write this down (…) as a known
+  limitation (revisit if the feeds ever name binary packages)?", the user picked "Yes, record it (Recommended)".
+
+### An open tunnel finding closes when the tunnel's targets stop being readable
+- Kind: known limitation.
+- What the operator sees: when a tunnel program's targets stop being readable (a config or an include the reader
+  doesn't fully read, or can't read at all, or the program started with no config, with more than the one config flag
+  (`-c <file>`, `-c=<file>`, `--config <file>` or `--config=<file>`) or moved into a container), the Security card
+  raises one `tunnel:unknown:<program>` finding, the CVE watch counts every listener on the host as exposed through the
+  tunnel for as long as the state lasts (each high-rated remote CVE in a loopback-only program there pushes as exposed),
+  and both cards' runs stay whole, as does the inventory's (it says "Exposure not known: <program>" and flags every
+  listener on the host as exposed through the tunnel, as the CVE watch counts them). A config the reader doesn't fully
+  read is any file frp would not read as the TOML it parses, or whose parsed tree frp 0.72.0's own steps don't fully
+  give: a store, YAML, JSON or INI (a `[common]` line anywhere in a main config, a TOML string included), a template, a
+  key from a newer frp, one name written in two spellings (in two cases, or with the long s), an empty main config,
+  `proxies` that is not a list of tables, a service with a plugin and no plugin `localAddr`, a port that is no TOML
+  integer (`22.0`) or an address that is neither a name nor an address (a number, or text with a space in it), and an
+  `includes` pattern with `[` or `\` in it. The finding's why names the shape ("a name in two spellings"), never a line
+  of the file. A file read whole that names no service publishes nothing, and that is known (a visitors-only frpc). A
+  harmless config the reader doesn't take costs one push until the reader learns it. A `tunnel:<address>/<port>` finding
+  still open when that starts, one not yet tapped Expected or put on the list, closes about 10 minutes (two runs) later,
+  saying it cleared.
+  When the config reads again it comes back amber, with no push. A publication first made during the state pushes then.
+  Expected taps and list lines are untouched: they are stored, not findings.
+- Why: the engine's only "not answered" is the whole run (exit 3), which closes nothing but also takes no baseline,
+  so a state that lasts would have held every finding on the card, and a new host's first baseline, for as long as it
+  lasted. One finding for the state and whole runs keep every other answer working.
+- Revisit when: the engine gets a per-key "not answered" for another reason.
+- Approved: 2026-11-11: asked "If you pick 'One finding, whole runs': a tunnel finding that is still open (a new
+  publication you haven't tapped yet) when the tunnel's config stops reading closes about 10 minutes later as cleared.
+  When the config reads again it comes back amber, without a push. It needs both rare things at once. (…) Revisit if the
+  engine gets a per-key 'not answered' for another reason. Accept as a known limitation?", the user picked "Accept
+  (Recommended)", beside "One finding, whole runs (Recommended)" for the state itself. The causes were widened the same
+  day by the user's pick "Only what it fully reads (Recommended)" for how the watch decides what a tunnel publishes: a
+  config counts as read only if every line is a form the reader knows (plain frp TOML, one key per line, frp 0.72.0's own
+  top-level names); anything else is "targets not known", one push that says why, and the CVE watch counts every listener
+  on that host as exposed until the config reads cleanly again. It is the "Treat as published" direction again. The
+  causes narrowed the same evening with the user's pick "A real TOML parser (Recommended)": a wrapped list, a quoted key
+  or an inline table is now read as frp reads it, and "one key a line" went. With "Every listener exposed
+  (Recommended)" the inventory's rows say what the CVE watch counts while the state lasts. An earlier pick the same day,
+  "Accept (Recommended)" for a gap of the exit-3 design on a new host, was given on a question that understated that
+  design; the design it was about is gone, so it is not written here.
+
+### A different program on a published port doesn't push by its tunnel key
+- Kind: known limitation.
+- What the operator sees: a service behind an approved tunnel target is replaced by another program on the same
+  loopback port. What doesn't push is the Security card's tunnel finding: it is keyed by its address and port, not by
+  what listens there, so the new program raises no new one (the words of the finding change if it is still open). What
+  still pushes: a socket bound beyond loopback, by its own `listen:` key; and on the CVE watch the other program counts as
+  exposed through the tunnel (`exposed:tunnel/<port>`), so its high-rated remote CVEs push as `cve:net` as for any exposed
+  program. A container's port shows as `docker-proxy` whatever runs behind it either way.
+- Why: putting the program in the key brings back the matching of targets to listeners, and with it a published target
+  that shows nowhere when no listener matches (a service not running, one on another machine).
+- Revisit when: a program change behind a published port goes unnoticed and mattered.
+- Approved: 2026-11-11, "Accept (Recommended)": asked "With one finding per published address and port, the finding no
+  longer names the program in its key. If another program later listens on an approved published loopback port, nothing
+  pushes for that (a port bound beyond loopback still pushes by its own key, and container ports show as docker-proxy
+  either way). Fixing it would bring back the matching that hides services with no listener. Revisit if a program change
+  behind a published port ever goes unnoticed and mattered. Accept as a known limitation?", beside "Each named service
+  (Recommended)" for what the card reviews. Words corrected 2026-11-11 after review: the CVE watch still pushes; only the
+  Security card's tunnel key stays quiet.
+
+### A service switched off in a frp config still counts as published
+- Kind: known limitation.
+- What the operator sees: frp skips a service marked `enabled = false`, or one left out of a `start` list. The reader
+  doesn't read those two keys, so such a service shows on the Security card as published (a `tunnel:<address>/<port>`
+  finding to tap), and the CVE watch counts whatever listens on that port as exposed through the tunnel. It fails toward a
+  push, and so did the tool before this change. No config of the site this was built for uses either key.
+- Why: reading `enabled` is a few lines, but `start` means matching each service's name against a list, and the reader
+  keeps no names (those files hold tokens).
+- Revisit when: one of your configs uses `enabled` or `start`.
+- Approved: 2026-11-11, "Accept (Recommended)": asked "CVE stack: frp skips a service marked `enabled = false`, or one
+  left out of a `start` list. The watch doesn't read those two keys, so it shows such a service as published: a finding
+  to tap, and the CVE watch counts whatever listens on that port as exposed. It fails toward a push, and master does the
+  same today. None of the 40 services on the fleet uses either key. Reading `start` means matching each service's name
+  against a list. I'd revisit if one of your configs uses `enabled` or `start`. Accept as a known limitation?", beside
+  "Read enabled = false now" as the other option.
+
+### A tunnel target written as a host name is never resolved
+- Kind: known limitation.
+- What the operator sees: frp resolves a target's host name through /etc/hosts or DNS; the watch resolves neither.
+  `localhost` counts as 127.0.0.1 and ::1. On a host whose /etc/hosts gives `localhost` only 127.0.0.1, another program
+  that listens only on `[::1]` (or on `[::]` alone) on that port counts as exposed through the tunnel though frp can't
+  reach it, so a high-rated remote CVE in it pushes: toward a push. A hosts file that maps `localhost` elsewhere
+  (127.0.1.1, a tailnet address) is missed: frp reaches the listener there and the CVE watch doesn't count it for the
+  tunnel (measured with the host's LAN address, where the listener is exposed on the LAN anyway; by the rule a tailnet
+  address is missed the same way, and there it matters). Any other name counts every listener on its port on that host,
+  the same way. A target written as an address is not affected.
+- Why: placing a name means reading /etc/hosts the way frp's resolver does, on every host (a file read and a second
+  parser of outside text on every run), and a DNS name can't be placed without asking DNS. Name targets were never asked
+  for.
+- Revisit when: a config names a target by host name.
+- Approved: 2026-11-12, "Accept (Recommended)": asked "CVE stack (only if you pick 'One rule on addresses'): a tunnel
+  target written as a name is never resolved. localhost counts as 127.0.0.1 and ::1. On [a host], whose /etc/hosts gives
+  localhost only 127.0.0.1, another program listening only on [::1] on that port counts as exposed (toward a push). A
+  hosts file mapping localhost elsewhere (127.0.1.1, a tailnet address) is missed. Any other name counts every listener
+  on its port. None of your 29 targets is a name. Accept as a known limitation? I'd revisit when a config names a target
+  by host name.", beside "One rule on addresses (Recommended)" for the match itself. The host's name in the question is
+  left out here: the public core names no host.
+
+### The tunnel match doesn't read whether a frp service is tcp or udp
+- Kind: known limitation.
+- What the operator sees: frp keeps a tcp service and a udp one apart (measured with real tunnels: a tcp service never
+  reaches a udp listener, nor the reverse). The watch doesn't read a service's `type`, so a tcp service on a port also
+  counts a udp listener on that port at the same address as exposed through the tunnel, and a udp service counts a tcp
+  one: the CVE watch counts that program as exposed (`exposed:tunnel`, so a high-rated remote CVE in it pushes), the
+  inventory flags it, and the Security card's words name it as listening at the target. It errs toward a push, and so did
+  the tool before this change.
+- Why: fixing it means reading each service's `type` and carrying it through three tools and the tests, for a mix (two
+  different programs on one port's tcp and udp, behind a tunnel) that no host this was built for has.
+- Revisit when: a host has two different programs on one port's tcp and udp behind a tunnel.
+- Approved: 2026-11-12, "Accept (Recommended)": asked "CVE stack: the watch doesn't read whether a frp service is tcp or
+  udp. A tcp service on a port also counts a udp listener on that port at the same address as exposed through the tunnel,
+  and the reverse; frp never crosses them (measured with real tunnels). It errs toward a push and was so before this
+  branch. On your 7 hosts no port on loopback or the tailnet has different programs on its tcp and udp. Fixing it means
+  reading each service's type and carrying it through three tools. Accept as a known limitation? I'd revisit when a host
+  has two different programs on one port's tcp and udp behind a tunnel."
+
+### An Ubuntu host that never reaches ubuntu.com keeps its CVE runs incomplete
+- Kind: known limitation.
+- What the operator sees: while an Ubuntu host has a hit to ask ubuntu.com about and can reach the other feeds but never
+  ubuntu.com (an egress rule that leaves it out), every CVE run there says "Not answered: ubuntu.com did not answer".
+  Nothing closes there, the metrics stop, and a brand-new host takes no baseline, so it pushes nothing. No host is in this
+  state.
+- Why: the tool holds no state, so it can't tell an outage from a block; the same already holds for OSV, the
+  known-exploited list and the Debian tracker.
+- Revisit when: a host is in that state for more than a day, or the engine learns to say a tool has been incomplete for
+  long.
+- Approved: 2026-11-11, "Accept (Recommended)": asked "If an Ubuntu host can reach the other feeds but never ubuntu.com (an
+  egress rule that leaves it out), then while that host has a hit to ask about, every CVE run there is incomplete: the
+  card says why each run, nothing closes, and a brand-new host takes no baseline and pushes nothing. The same is already
+  true for OSV, the known-exploited list and the Debian tracker. No host is in this state. Revisit if one is for more than
+  a day. Accept as a known limitation?", beside "Wait for the answer (Recommended)" for the silent case itself.
+
+### The card doesn't say when a tunnel's config changed after the tunnel started
+- Kind: deferred.
+- What the operator sees: the watch reads frp's config files, not what frpc is running. A service taken out of a config,
+  or a target changed, with no restart or reload: frp keeps publishing the old one while the card stops showing it
+  (since the CVE watch first read frp configs, so on master too).
+- Why: only frp's admin API knows what runs, and using it means holding a login that can stop frpc and rewrite its config.
+  A card line is the cheap sign: when a config file is newer than its frpc, the card says the config changed since the
+  tunnel started and what runs may differ, with no push. Its flaw: after a hot reload through frp's API the line stays
+  until the next restart.
+- Revisit when: the next change, right after this merge (the user's pick 2026-11-11, "Say so on the card
+  (Recommended)", as its own small change).
+
+### A tunnel target at a container's Docker bridge address isn't counted for that container
+- Kind: deferred.
+- What the operator sees: frpc on a Docker host with `localIP` set to a kept container's address on a bridge network, the
+  container publishing no port. The Security card reviews the target (`tunnel:<address>/<port>`), but
+  its words say "at another machine's address", which is wrong: it is a container on this host. The CVE watch never counts
+  that container's programs as exposed through the tunnel (a container's exposure is its published ports, or its
+  listeners on the host's network), so a high-rated remote CVE in what the tunnel publishes stays a count on the card
+  with no `cve:net` push. It holds on master too.
+- Why: the fix is to match a target's address to the container that holds it (`docker inspect` already gives it) in
+  `container_exposure`, with the card's words changed to match; it belongs with the next change to the tunnel cards.
+- Revisit when: the stale-config card line above (right after this merge), or a target at a bridge address.
+
+### With no tunnel-programs list, no tunnel is reviewed and no card says so
+- Kind: deferred.
+- What the operator sees: `_lib/tunnel-programs.txt` is the site's own list of the programs that carry a tunnel. On a
+  host where it is missing (a deploy that didn't carry it), no tunnel program is known: the Security card reviews no
+  target, raises no `tunnel:unknown` finding, and no card says the list is absent, so it looks as if the host runs no
+  tunnel.
+- Why: the core ships no list, since which program carries a tunnel is the site's to say, and a host with no tunnel is
+  the ordinary case; telling an absent list from an empty one wants a card line of its own.
+- Revisit when: the stale-config card line above (right after this merge): a card line saying the list is missing goes in
+  with it.
+
+### A failed `systemctl list-sockets` or `ss` is read as an answer
+- Kind: deferred.
+- What the operator sees: the Security tool ignores the exit code of `systemctl list-sockets`. When it fails (the bus
+  can't be reached), a socket-activated listener loses its unit name and is keyed by its process (`listen:tcp/22:systemd`
+  for `ssh.socket`), so an expected one pushes as a new warn, and the run is whole. A `ss` that fails with some output
+  is read as the whole listing: a cut last line (no process on it) shows as a listener held by the kernel and pushes. It
+  holds on master too.
+- Why: both are read as answers when they could not look; a check that could not look should say so, and nothing should
+  push or close on it. Saying so means a failed read becomes "not answered" in the tool's run, with the exit code and
+  card line that go with it.
+- Revisit when: the same change as "A CVE's group follows its first exposed or running program".
+
+### Two readers of a container's package database
+- Kind: deferred.
+- What the operator sees: nothing. `hkinv.container_file_owners` (which package lists a deleted file) and
+  `hkinv.container_package_files` (every file a hit's packages list) each read a container's database and its `.list`
+  files, in two shapes, so a fix to the reading has to be made in both.
+- Why: they were built one after the other for two questions; one reader that answers both is its own change, and
+  neither has a fault today.
+- Revisit when: the next change to either, or a fault in one that the other didn't have.
+
+### The tunnel state's plumbing has two small tangles
+- Kind: deferred.
+- What the operator sees: nothing. `Facts.tunnels_unknown` holds text built in `gather` that `card_lines` only prints (it
+  would be built in `card_lines`), and the Security card's `published()` returns a nested tuple, `((targets, ips), unknown,
+  silent)`, that `main` unpacks. Both work.
+- Why: tidying them is unrelated to what the cards say.
+- Revisit when: the next change to either tool's tunnel code.
 
 ### A known-exploited CVE in a program run from a terminal doesn't push
 - Kind: known limitation.
 - What the operator sees: a program started from a terminal that listens on no TCP or UDP port doesn't count as running,
   so a known-exploited CVE only it uses stays on the card under "no service runs it", with no push. A server left running
-  in a terminal counts once it listens on one. One behind a Unix socket, or one that only calls out, doesn't. Nor does a
+  in a terminal counts once it listens on one, and so does one holding an unconnected UDP socket, which `ss -l` lists. One
+  behind a Unix socket, or one that only calls out over TCP or connected UDP, doesn't. Nor does a
   browser started from a terminal, though the same browser from a menu should count (not tested).
 - Why: the first day's pushes showed what the wider rule costs: an editor's language server loaded a listed library and
   the phone buzzed about a program that serves nothing.
 - Revisit when: a real attack path through such a program.
 - Approved: 2026-11-06, "Count services only (Recommended)"; browsers, 2026-11-06, and a Unix socket, 2026-11-07, each
   "Accept, write it down (Recommended)".
+
+### A known-exploited CVE in a container's library pushes only while it is live
+- Kind: known limitation.
+- What the operator sees: a known-exploited CVE in a kept running container's OS package pushes only when one of that
+  container's processes runs, maps, has open, or has a setuid or setgid file of the package as the tool runs (every 6
+  hours), and names only the containers where it is live; host packages are judged by the same test. A library a
+  container loads per job or on demand (a converter it starts per request, an extension loaded by one query) doesn't
+  push unless it happens to be loaded then; it sits on the card under "no service runs it", and `--detail` names the
+  containers that hold it. A source whose packages there are all architecture-independent (pure Python, Perl or PHP,
+  jars), or one of whose installed packages ships Python, Perl, PHP or Ruby code (by its suffix, or an executable
+  whose first line starts one of those interpreters), pushes wherever it is installed, used or not, and the card calls
+  it "held as interpreted code": so unused bindings beside a library push too. Docs and data don't count, nor (ours)
+  the hooks for the crash reporter, the debugger and the packaging checker under `/usr/share/apport`, `/usr/share/gdb`,
+  `/usr/share/gcc*` and `/usr/share/lintian`, which no service runs and which Ubuntu ships for most sources. A
+  container counts as having everything it holds live, as before, when that can't be told: its main process unknown (or
+  on the host's root), a name both docker and podman use, none of its counted processes' maps read, or its hit
+  packages' file lists not read whole (the card names such a container). Two more ways it can push for a package
+  nothing uses have entries of their own: "A file held open when the watch runs counts its package as in use" and "A
+  replaced library in a container makes its known-exploited hits push".
+- Why: every package on an image's disk counted as running, so any listed CVE in a library nothing loads pushed: on
+  2026-11-11, two pushes for a database image's XSLT library, which only an optional extension uses and no process had
+  mapped. Open files count because a JVM reads its `.jar` files through them and maps none. Interpreted code is read and
+  closed, so no reading of a process can see it run; the user picked pushing for it wherever it is installed.
+- Revisit when: a real attack path through a container library loaded only per job, or a missed push for one.
+- Approved: 2026-11-11: asked "The CVE watch treats every OS package in a running container as 'running', even when no
+  process loads it (design, 2026-11-05). Tonight that sent two pushes for a library nothing loads (…). Should I draft a
+  change to the cve tool? With it, a container's package counts only when one of the container's processes has a file of
+  it loaded, as host packages already work; anything else would go on the card's 'no service runs it' list and not
+  push.", the user picked "Draft it for review (Recommended)": "(…) The cost: a library that a container loads only per
+  job (a converter it starts per request) would stop pushing unless it happens to be loaded when the tool runs. Host
+  packages already work this way." Open files, 2026-11-11: asked "Java reads its .jar files through open files, not
+  mapped memory. (…) How should the test treat files a process has open?", picked "Count open files too (Recommended)":
+  "A package counts as running when a counted process has one of its files open, as well as running or mapping it.
+  Applies to host and containers alike. Cost: a program that happens to be reading a package's file when the tool runs
+  (a backup going through /usr) makes that package count as running, which can cause a rare false push." Interpreted
+  code, 2026-11-11 at 11:45: asked "a pure-Python, Perl or PHP OS package that a service imports and then closes is
+  neither mapped nor open. So a known-exploited CVE in such a package would not push. (…) Accept it and write it down, or
+  keep containers pushing for these packages?", picked "Accept, write it down (Recommended)". Superseded at about 14:20
+  the same day: asked "At 11:45 (…) you picked 'Accept, write it down': such a package doesn't push. Two facts weren't in
+  that question. (1) My CVE stack has a rule, added at 03:23 without asking you, that pushes for these anyway; it
+  contradicts your pick. (2) CISA's known-exploited list does name such packages: WordPress and Roundcube (PHP) are in
+  it. (…) Which?", picked "Push whenever installed (Recommended)": "Any installed pure-script package with a
+  known-exploited CVE pushes, used or not. No misses. The cost is a push for one installed but unused: rare, since the
+  list seldom names script packages, and you'd want to remove it anyway." Script code in a mixed source, 2026-11-11:
+  asked "(…) a gap in 'Push whenever installed': it covers a source package that ships only script packages. A
+  pure-Python, Perl or PHP package built from a source that also ships compiled code (e.g. Python bindings shipped with
+  a C library) is still judged by its files, so if a service imports it and closes it, it doesn't push. I had told you
+  'No misses'. Which?", the user picked "Push for script files too (Recommended)": "An installed package of the hit's
+  source that ships Python, Perl, PHP or Ruby files counts as held and pushes, used or not, matching your 'no misses'
+  pick. Data-only packages (docs, locales) don't count. The cost is the occasional push for installed but unused
+  bindings."
+
+### A file held open when the watch runs counts its package as in use
+- Kind: known limitation.
+- What the operator sees: any process holding a package's file open when the watch runs (every 6 hours), a backup or an
+  indexer going through `/usr` for example, makes that package count as in use, on the host or in a container. So a
+  known-exploited package nothing uses can push. The push names the program holding the file. A folder held open counts
+  like a file when its package lists it with nothing under it (an empty `conf.d`, or `/etc` for a package whose files all
+  sit deeper): a dpkg or rpm list can't tell such a folder from a file. A folder with anything of the package under it
+  doesn't count.
+- Why: a JVM reads its `.jar` files through open files and maps none, so open files must count, and a reader can't be
+  told from a user by its open files alone.
+- Revisit when: it pushes falsely.
+- Approved: 2026-11-11, first with "Count open files too (Recommended)", whose text named this cost (the entry above);
+  then, asked "CVE watch: since 'Count open files too' (…), any process holding a package's file open when the watch
+  runs (every 6 h) counts that package as in use. So a backup or indexer reading a known-exploited package's files at
+  that moment makes it push, even if nothing uses it. That cost was never put to you. The push names the program holding
+  the file, so it's easy to tell. Accept as a known limitation?", the user picked "Accept (Recommended)": "Written down
+  as a known limitation. It needs a known-exploited package and a reader on its files at the same moment. Revisit if it
+  ever pushes falsely." (Ours: that question's "never put to you" was wrong; the earlier pick's text did name it.)
+
+### A replaced library in a container makes its known-exploited hits push
+- Kind: known limitation.
+- What the operator sees: when a process in a kept container still maps a library file that an upgrade inside the
+  container replaced, the watch can't tell which package that code came from, so every known-exploited hit in that
+  container pushes, marked "counted live, not read", used or not. Restarting the container clears it. Hosts don't work
+  this way.
+- Why: the replaced file is no longer in any package's list, and ignoring it could miss a hit whose code is exactly
+  that file. Containers are rarely upgraded in place, and this fails toward a push.
+- Revisit when: it pushes falsely.
+- Approved: 2026-11-11: asked "CVE watch: if a process inside a container still maps a library file that an upgrade
+  inside the container replaced, the tool can't tell which package that code came from. Then every known-exploited hit
+  in that container pushes, marked 'counted live, not read', used or not. Hosts don't do this, and Docker containers are
+  rarely upgraded in place, so it's rare. It fails toward a push. Accept as a known limitation?", the user picked "Accept
+  (Recommended)": "Written down as a known limitation. Restarting the container clears it. Revisit if it pushes falsely."
+
+### A process in a root of its own that no container claims runs nothing for the CVE watch
+- Kind: deferred.
+- What the operator sees: a process whose root differs from the host's (pid 1's) and that no kept container's main
+  process shares (a sandboxed daemon such as rtkit-daemon, a chrooted mail helper such as postfix's pickup) is judged by
+  nothing: it is not the host's, so its files don't make a host package run, and it is in no container. A
+  known-exploited CVE only it uses stays on the card under "no service runs it". This predates the container test.
+- Why: `read_procs` takes only pid 1's root as the host's, and nothing else feeds the judgment.
+- Revisit when: the next change to the CVE watch: a process belongs to a container only when it shares a kept
+  container's main root, and anything else is the host's.
 
 ### A push spent on one program silences a later one on the same CVE
 - Kind: deferred.
@@ -217,6 +581,21 @@ don't raise these again.
 - Why: the item's key was chosen so one CVE is one memory per host. Telling programs apart needs a change to the key and
   to how a group's item returns, which older items must survive.
 - Revisit when: the next change to the CVE watch's items.
+
+### A CVE's group follows its first exposed or running program
+- Kind: deferred.
+- What the operator sees: a CVE that several programs carry sits in the group named after the first of them by name that
+  is exposed (the network tier) or running (the known-exploited tier): `cve:net/<program>` or `cve:kev/<program>`. When
+  that program is gone for two runs (a stopped service, a removed container) while another still carries the CVE, the CVE
+  moves to the other program's group. The old group's open case closes as "resolved", and the new group is plain amber
+  with no case and no push, so the CVE stays on the card, still exposed, with nothing open for it. It holds on master
+  too.
+- Why: the group's key is a program name, and the engine moves a member between groups quietly by design
+  (`test_a_member_moving_to_another_group_is_quiet` in tests/test_hk_engine.py), so the move closes the old group's case.
+  Grouping by source package, or carrying the case across the move, changes what a group is and how its case follows it:
+  its own design.
+- Revisit when: the next change after the stale-config card line above, which designs it (group by source package, or
+  carry the case across the move).
 
 ### The scout can't watch a video
 - Kind: known limitation.
@@ -585,3 +964,32 @@ don't raise these again.
 - Revisit when: zellij's web client can open a given tab or pane.
 - Approved: 2026-11-10, the maintainer picked "Both" (the name opens Remote Control, a small link opens zellij) after
   a question that said zellij web might not jump to one tab, so every click could land on the same page.
+
+### The daemon test's free port can be taken by another worker
+- Kind: deferred.
+- What the operator sees: nothing: a test. With the suite at 32 workers, `test_paths_that_cant_be_made_arent_fatal`
+  failed once with "cannot listen: [Errno 98] Address already in use"; run alone it passes.
+- Why: `free_port` (tests/test_hk_daemon.py) binds port 0, closes the socket and hands the number to a daemon that binds
+  it later, so another worker can take it in between. The fix is in the harness: retry a start that died on EADDRINUSE
+  with a new port, or give the daemon port 0 and read the port back.
+- Revisit when: a harness fix on master after this merge.
+
+### The public tests don't check a fixture for real addresses
+- Kind: known limitation.
+- What the operator sees: no test in this repo checks that a test fixture holds only made-up addresses. The
+  maintainer's private leak gate does, over every file and all history, on every push from the maintainer's machine and
+  as the acceptance step of each build. Someone working on the public repo where that gate isn't installed (another
+  machine, an outside contributor) could commit a real capture and no test would go red. A push from the maintainer's
+  machine would still be blocked.
+- Why: the check was a second address finder, in the tests: it took a review finding in each of two rounds, and it can't
+  share code with the gate (the gate must judge the tree it scans by its own copy). Nobody asked for it; the plan that
+  split the public repo out added it.
+- Revisit when: the public repo is worked on anywhere the gate isn't installed.
+- Approved: 2026-11-12, "Accept (Recommended)": asked "Leak checks (follows your pick 'rule in the gate, drop the test
+  check'): with the address check gone from the public tests, nothing in the public repo itself checks that a test
+  fixture holds only made-up addresses. The private gate still does, on every push from this machine and as each build's
+  acceptance step, for every file. So someone working on the public repo where the gate isn't installed (another
+  machine, an outside contributor) could commit a real capture and no test would go red; a push from here would still be
+  blocked. You didn't ask for the public check; the split's plan added it. Accept as a known limitation? I'd revisit
+  when the public repo is worked on anywhere the gate isn't installed.", beside "Rule in the gate, drop test check
+  (Recommended)" for the check itself.

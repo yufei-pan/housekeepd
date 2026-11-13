@@ -13,7 +13,8 @@ each case with read-only tools and write a short "why" before it pushes. Without
 follow fixed rules and carry no why. With Claude Code installed you can also talk to it from a case (the page, a push or
 `hk ask`), and it can write new tools for you to review and approve (see Claude Code).
 
-housekeepd is Python and the standard library only. There is nothing to `pip install`.
+housekeepd is Python and the standard library, plus one small parser shipped with the tools (tomli, for watched hosts
+below Python 3.11; docs/deps.md). There is nothing to `pip install`.
 
 ## What you need
 
@@ -81,11 +82,11 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 |---|---|
 | `host` | one card per host: CPU, memory, disks (space and inodes), NVMe and SSD health, network, top processes, failed units, core services |
 | `updates` | each host's daily update: when it last ran, whether it worked, which step failed, a pending reboot |
-| `security` | listening sockets reachable beyond loopback and the tailnet, checked against each host's expected list |
+| `security` | listening sockets reachable beyond loopback and the tailnet, or published by a tunnel, checked against each host's expected list |
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
 | `guests` | Proxmox VMs and containers on a host |
 | `inventory` | what is on each host, every 6 hours: packages, what runs from no package, hand-written units, named folders, containers, and what each exposes; housekeepd keeps the rows as the host's history |
-| `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record; pushes only what is known exploited and runs, or remote, no login and high impact on an exposed program, and says on the card what no feed could answer for |
+| `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record; pushes only what is known exploited and runs, or remote, no login and high impact on an exposed program, and on Ubuntu not what Ubuntu's own record says this release doesn't have (or, for an exposed one, hasn't triaged yet); says on the card what no feed could answer for |
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
 | `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files, new ssh login addresses, disks filling fast |
 | `journal`, `unit-status` | read-only evidence the triage model may ask for |
@@ -101,12 +102,44 @@ Some tools read site data from their folder: `host/hosts.txt` (each host's purpo
 `security/expected/<host>.txt` (the listeners you expect). Without them the tools still run: `security` notes
 that the host has no list, and the host card shows no purpose or core units. You add them through the site layer.
 `_lib/tunnel-programs.txt` names the programs that carry a tunnel to this host, one a line. A running one's config,
-named by `-c` or `--config`, says which local listeners are reachable from outside, and only its `localPort`, `localIP`,
-`localAddr` and `includes` lines are read. `includes` is a list of quoted strings on one line, each a literal folder and a
-file pattern (`conf.d/*.toml`; a relative one is against the program's working folder); those files are read the same
-way, one level deep. A config or folder that can't be read is reported as `Not answered: tunnel config`. With no such
-file `inventory` knows of no tunnel. A script run by hand on the distro's own interpreter, with no unit, has no row of
-its own: a port it opens shows on the interpreter's package row (see Known limits).
+named by `-c <file>`, `-c=<file>`, `--config <file>` or `--config=<file>` and nothing else on its command line (another
+flag, a subcommand or `--config-dir` may change what frp runs, so such a program is "started with options the reader
+doesn't read"), says which local listeners are reachable from outside. The reader parses the file as TOML (with tomli,
+shipped in `_lib`; see docs/deps.md) and then reads it by frp 0.72.0's own steps, keeping only each service's target and
+the `includes` list. A file is read whole when frp would read it as that TOML (no template, no `[common]` line, which
+makes frp read the file as INI), its names are frp's top-level ones (matched without case as frp matches them; no name
+written twice in two spellings), and every service gives a target: its `localIP` and `localPort`, or with a plugin only
+the plugin's `localAddr` (frp never dials the service's own port then). Anything else is a config the reader doesn't
+fully read: a store, YAML, JSON or INI, a template, a key from a newer frp, a plugin with no `localAddr` (socks5,
+static_file), a port that is no TOML integer, an empty main config. A file read whole that names no service (a
+visitors-only frpc, or `proxies = []`) publishes nothing. `includes` is a list of strings, each a literal folder and a
+file pattern with only `*` and `?` in it (`conf.d/*.toml`; split as frp splits it, so `conf.d/` is the file named
+`conf.d`; a pattern with `[` or `\` is an include the reader doesn't take, since Go and Python differ on what it
+picks; a relative one is against the program's working folder); those files are read by the same steps, one level
+deep, and an included file with only comments publishes nothing.
+`inventory` says `Exposure not known: <program>` for a tunnel program whose targets aren't known, flags every listener
+on that host as exposed through the tunnel meanwhile, as the CVE watch counts them, and its run stays whole (the
+Security card and the CVE watch say it on their own cards, below). With no such file `inventory` knows of no tunnel.
+`security` reviews each target a tunnel's config names as published to the internet, one finding per
+address and port whether or not something listens there, on this machine or another: key
+`tunnel:<address>/<port>`, covered by a list line `tunnel 127.0.0.1:6543` (`tunnel 6543` for any address; a `tcp` line
+for a socket's bind doesn't cover it; any other `tunnel` line, such as `tunnel 6543 appd`, `tunnel :6543` or `tunnel *:6543`, is no entry and
+a note says so)
+or an Expected tap. When a tunnel program's targets can't be read (a config not read, or one the reader doesn't
+fully read, a `[[proxies]]` block with no target (a plugin with no `localAddr`, whatever `localPort` says), no `-c` or
+more than it, or the program in a container), `security` raises one finding of its own for it,
+`tunnel:unknown:<program>`, naming why (the shape, such as "a name in two spellings", never a line of the file), and
+`cve` counts every listener as exposed through it until the config reads cleanly again; both runs stay whole. What a
+target reaches follows frp 0.72.0, measured for tcp: a listener at the address it dials, or at any address of the same
+IP version (`0.0.0.0` takes IPv4 only, `[::]` IPv6 only, `*` both). `0.0.0.0` dials 127.0.0.1; `localhost` and `::`
+count as 127.0.0.1 and ::1, so a service on 127.0.0.2 isn't counted for them. It was measured under five /etc/hosts
+files. Under four (`localhost` as 127.0.0.1 only, as both loopbacks, absent, and a file naming odd spellings) the rule
+names every listener frp reached, and may name more. Under the fifth, which maps `localhost` to the host's LAN address,
+frp reaches the service at that address and the rule doesn't name it for the tunnel (it is exposed on the LAN anyway).
+frp resolves a host name through /etc/hosts or DNS; the reader doesn't, so a target named by any other host name counts
+as reaching every listener on its port on this host. A target that is neither an address nor a name with a letter or
+digit (`localIP = "-"`) is a target the reader can't read. A script run by hand on the distro's own interpreter, with no
+unit, has no row of its own: a port it opens shows on the interpreter's package row (see Known limits).
 
 ## The site layer
 
@@ -843,13 +876,58 @@ Each is explained in `docs/limitations.md`.
   secret files, and routes your rules don't name, stay open to it.
 - Turns taken in a terminal with `claude --resume` are in Claude's session, but not in the case's timeline.
 - Resuming in a terminal during a page turn gives the session two writers, and a later resume may miss one branch.
+- On a bad network, a Send whose answer the page didn't hear and then a second Send sends the same words twice (two
+  cases from the home box); a double tap alone doesn't.
+- In a case's fold of a triage tool's output, or of a Resolve check's run, a planted line can draw a coloured span or a
+  status row (never a button).
 - A script run by hand on the distro's own interpreter, with no unit, has no inventory row; its port shows on the
   interpreter's package row.
 - The agent's Claude can load a skill without a prompt; what the skill then does goes through the same rules and taps.
 - An agent turn can message your other live Claude sessions with no tap; the receiver treats it as information, not orders.
 - A daily look can push the same matter as a `--security` filing held for the digest, half an hour before it.
+- When a tunnel's config stops reading, a still-open `tunnel:<address>/<port>` finding closes after two runs and comes
+  back amber when it reads again; the tunnel's own `tunnel:unknown` finding pushes instead. A harmless config the
+  reader doesn't take (a key from a newer frp, one name written in two cases) costs that push until the reader learns
+  it.
+- A service frp skips (`enabled = false`, or left out of a `start` list) still counts as published: the card shows it, and
+  the CVE watch counts what listens on its port as exposed.
+- The card doesn't yet say when a tunnel's config file is newer than its running frpc, so a change made without a restart
+  isn't seen (planned, as its own change).
+- A tunnel target at a kept container's Docker bridge address is reviewed by the Security card, but the CVE watch doesn't
+  count that container as exposed through the tunnel, so a high-rated remote CVE in it gets no `cve:net` push, and the
+  card's words call the target "at another machine's address" (planned, with the change above).
+- With no `_lib/tunnel-programs.txt` (a deploy that didn't carry it), no tunnel program is known: the Security card reviews
+  no target and raises no finding, and no card says the list is missing (planned, with the change above).
+- A different program taking over an approved published port doesn't push by its tunnel key (the key is the address and
+  port); a socket bound beyond loopback still pushes by its own key, and the CVE watch still counts it exposed through the
+  tunnel, so its high-rated remote CVEs push.
+- A tunnel target written as a host name is never resolved: `localhost` counts as 127.0.0.1 and ::1, and any other name
+  counts every listener on its port. So another program on that port (on `[::1]` where /etc/hosts gives `localhost`
+  only 127.0.0.1) can push as exposed through the tunnel, and a hosts file that maps `localhost` elsewhere (127.0.1.1, a
+  tailnet address) is missed.
+- The tunnel match doesn't read whether a frp service is tcp or udp: a tcp service's port also counts a udp listener on
+  it at the same address as exposed through the tunnel, and the reverse (toward a push).
+- A process in a root of its own that no kept container claims (a sandboxed daemon, a chrooted mail helper) is judged by
+  nothing for the CVE watch: a known-exploited CVE only it uses stays on the card under "no service runs it" (deferred).
+- A CVE that several programs carry sits in the group of the first of them by name that is exposed or running; when that
+  program is gone for two runs, the CVE moves to another's group: the old case closes as resolved and the CVE stays amber
+  with no case and no push (deferred).
+- A failed `systemctl list-sockets` leaves a socket-activated listener without its unit name, so an expected one pushes as
+  new; a `ss` that fails with some output is read as the whole listing (deferred).
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
+- A known-exploited CVE pushes only for a package that a service, or a kept container's process, runs, maps, has open,
+  or has a setuid or setgid file of as the tool runs (every 6 hours), or that is all scripts, jars or the like, or ships
+  Python, Perl, PHP or Ruby code beside its library (those push whenever installed, unused bindings too); a library loaded per job or on demand stays on the card under "no service runs it", and a
+  program reading a package's files then (a backup) can make it count.
+- A process in a kept container still mapping a library that an upgrade inside it replaced makes every known-exploited
+  CVE in that container push, marked "counted live, not read", until the container restarts.
+- A known-exploited CVE pushes even when Debian rates it `unimportant`; the card says so beside the push, and one
+  Expected tap ends it.
+- A kept container on another release, or on a host that isn't Ubuntu, is judged by the feeds alone, so a CVE its
+  distribution says doesn't apply can still push; one Expected tap ends it.
+- A CVE is matched by source package, so a container that runs only one part of a source (the `ssh` client) is flagged
+  for a flaw in another (`sshd`); one Expected tap on the CVE ends it.
 - A CVE that pushed for one program and cleared comes back amber, with no push, for a later program on the same CVE.
 - A word typed as a turn ends, or as Claude Code hits the usage limit, followed by a crash in that moment, leaves no trace.
 - After a crash, your last words go with your next message behind a note to check first, so they can reach Claude twice.
@@ -857,10 +935,18 @@ Each is explained in `docs/limitations.md`.
   no automatic match can push for these.
 - A CVE push can be off target, or stale after a vendor patch, and one CVE on three hosts pushes three times; one
   Expected tap per program and tier per host ends each.
+- When ubuntu.com doesn't answer, an Ubuntu host's hits it was to be asked about print nothing that run (the card says
+  "Not answered: ubuntu.com did not answer", the run is exit 3, nothing closes), so a real new hit first seen during an
+  outage waits for the next run that gets an answer, 6 hours later. A host that never reaches ubuntu.com keeps its CVE
+  runs incomplete.
 - The CVE watch sends package names and versions to OSV, and a Go program's module path and a local Rust crate's name
   too; a module path can name a private code host.
 - A finding on a kept container closes when its package database is removed or too big to read (the card says `Not asked: no package list`), or when the feed goes silent on that container's release; it comes back amber if the
   release does.
+- A writable mount that turns read-only (or whose statvfs fails) leaves the host card without a word, and the card's own
+  fill finding for it resolves (deferred).
+- In `hwstat -n`, when cards are cut to fit the rows, the frame can end a few rows short of the terminal's height; each cut
+  box still says how many lines it hides (deferred).
 - The scout can't watch a video: it reads a video's title and description and what people wrote about it, never
   what's said in it.
 - The scout can raise a dismissed idea again under a new key and other words; dismiss it with "duplicate", and it
@@ -869,6 +955,9 @@ Each is explained in `docs/limitations.md`.
   model and the classifier stand in the way (see Known limits).
 - A session's `shell` link opens its zellij session on whatever tab zellij last showed, not the session's own tab:
   sessions that are tabs of one zellij session share one link.
+- The public tests don't check a test fixture for real addresses. The maintainer's private leak gate does, before a push
+  from the maintainer's machine; a checkout without that gate (another machine, an outside contributor) could commit a
+  real capture with every test green.
 
 ## More
 
