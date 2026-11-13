@@ -623,6 +623,29 @@ entries go last, in the same commit as the change:
 - Original design was wrong because: it judged by the label and looked only for evidence of a private key, so everything the private-key test could not read went the unsafe way. A parser's mistakes must land on the side that costs only over-hiding.
 - Lesson: formats are read only to drop what is positively public; anything that doesn't parse cleanly stays stored. Prove "public" with a positive test of the whole structure, never "not private" with a search for a private one.
 
+## 2026-11-09 A piece of a text handed to the rules is guarded at both ends
+- Changed: `scrub._window_hits` rescans the lines around each hit as a window of the text (the extra rounds and the
+  colour views). A window that starts after the text's start now gets `-----\n-----\n` before it, as one that ends
+  before the text's end already got the same pair after it; its hits move back by the pair's length and are clipped
+  at the window's start. It came with the one private-key rule and its mirror (copied from claude-scrub, its P1), and
+  the mirror is why: it reads a key back from its END line and takes a base64 run that starts the text as the first
+  line a `tail -c` cut.
+- Why we had to change: with a colour code anywhere in a text, a key's tail after a cut line of journal text was
+  hidden from that line's start, not from the key's first byte (claude-scrub's R99, a `tail -c 300` case): the window
+  began at the line's start, and the mirror read the window's start as the text's. The same text with no colour code
+  was hidden from the key's first byte.
+- Original design was wrong because: a window is a piece of the text, not a text, and it was guarded at its end only,
+  for the rules that read the text's end (`\Z`: a key cut short, or cut inside its END line). The first rule that reads
+  the text's start found the piece's start unguarded.
+- Lesson: when a piece of a text goes to rules that read the text's start or end, guard the piece at both ends, so no
+  rule takes a piece's edge for the text's. The live stream (`web._LineDoor`) is the same lesson's other half: it
+  hands its rules the output so far, so it must not split where the mirror can still reach back to the start; its
+  rewrite holds an output's first 4,096 characters whole.
+- Later (2026-11-10, the rule's revision 7): the mirror reads the line directly above a key's top line instead of a
+  run that starts the text, so no rule reads the text's start as more than a line start, which a window's start is.
+  The pair before a window stays, by this lesson; the clip at the window's start went, since no rule starts a match
+  inside the pair.
+
 ## 2026-11-11 A list goes out as entries, not as one sentence
 - Changed: the status's `claude.agent` lost `cases`, `waiting` and its sentence of case links (`housekeepd's agent: 7 turns (cases 188, 189, 190, 223, 224, 225, 303), 1 waiting for you`). It gained `turns`, one entry per running turn in the order they started (oldest first, so a new turn is added at the end), each with `case`, its case's `title` (the store's when the case closed under the turn), `state` (`working` or `waiting`) and `words`; and `parts` became hk's short line, `housekeepd's agent: 7 turns · 1 waiting for you (case 223)`, the part naming the waiting cases marked `waiting` so hk colours only it. The page draws one chip per turn under a `housekeepd's agent` label: a link to the case with its number, its title on one line and its state words, amber only while it waits, kept through a poll by case id. A client from before joins `parts` into one item, amber by the item's `state`, so it shows the new short line and nothing breaks; a new client given the old shape draws no chip (the page) or the old sentence without amber (hk).
 - Why we had to change: the user read the old sentence on the page and asked which turn was waiting for them, and why the agent's block was compressed when the page is the only place its turns can be reached.

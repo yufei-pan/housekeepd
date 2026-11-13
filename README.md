@@ -212,8 +212,11 @@ takes out the exact contents of the files under `secret_paths` (your key folder,
 SSH public key's blob, a whole certificate or public-key block, a `.ppk`'s public lines), and the same redaction runs on
 everything the triage model is sent, so it never reads a key and can't pass one on. housekeepd's answers are
 redacted too: a key in a log reads `[redacted]` on the page, in `hk` and to Claude Code, while the store keeps the text
-as it came. A private key printed with something before every line (journal timestamps, `> ` quotes, a colour code)
-is hidden too, in short journal and log formats, and so is a value or key split by colour codes (`grep --color` on a
+as it came. A private key is hidden in the shapes it is printed in: with something before every line (journal
+timestamps, `> ` quotes, a colour code), in journal and log formats and journalctl's JSON, verbose and export forms,
+re-wrapped as narrow as 40 columns, cut short at either end or without its BEGIN line, and as a DER or OpenSSH key's
+base64 with no head, on one line too; so is a value or key split by
+colour codes (`grep --color` on a
 common letter, `bat`, OSC 8 links, `cat -v`'s `^[`). Host notes keep their keys through a save: the notes show each hidden value numbered and named by the copy of the
 notes it came from (`[redacted 1 7lwg7]`, `[redacted 2 7lwg7]`, ...), and a save puts each one back by its number, wherever you moved or copied it; delete a marker and
 its value goes. A marker that names no value (a bare `[redacted]`, a number not shown, an edited or damaged one) is
@@ -867,19 +870,23 @@ Each is explained in `docs/limitations.md`.
 - A cut of a random `secret_paths` token with no run of 12 letters and digits holding both (about one 24-character
   base64url token in ten) shows its piece; the whole token is always hidden.
 - A stored host under a private suffix of 19 or more letters, with a hash-like run, hides text naming its start too.
-- Leaks the next version fixes (deferred, in `docs/limitations.md`): a `secret_paths` value cut by `head -c` or
-  `tail -c` with more output glued straight on (`head -c 20 f; echo ---`) shows the cut piece; a known value encoded
-  whole as base64 or hex
+- A `secret_paths` value cut by `head -c` or `tail -c` with more output glued straight on (`head -c 20 f; echo ---`)
+  shows the cut piece (not planned).
+- Leaks the next version fixes (deferred, in `docs/limitations.md`): a known value encoded whole as base64 or hex
   (docker `config.json`'s `auths`, `kubectl get secret -o yaml` under a plain name) shows, and so does one written
   through some mixes of character encodings (`\&quot;`, a backslash run part raw and part encoded, HTML then URL as
   `%26%2392%3B`) or holding a backslash (or a character written as a reference ending in `92;` or `5c;`, such as
-  `&#192;`) then `x5c`, `134` or `u005c` right before its own backslash, that one encoded; and a private key not in
-  `secret_paths` can show in part when
-  it is cut, printed without its BEGIN line, in `journalctl -o json` or `-o verbose`, or with its lines cut under 64
-  characters (its last line, a cut first line's piece, or the whole key). A cut of a stored token with `%` in it and no
+  `&#192;`) then `x5c`, `134` or `u005c` right before its own backslash, that one encoded. A cut of a stored token with `%` in it and no
   token rule of its own can show a piece, and a token right after a URL-encoded delimiter (`%3D`, `%20`) shows unless
   it is a `Bearer` value, an X app bearer token after one of the eight delimiters its rule reads (after `%0A`, `%0D` or
   `%09` only when stored), or its rule has no edge (GitHub's, Google's `AIza`).
+- A private key not in `secret_paths` shows where nothing marks it as a key (a plain `diff` of two keys, a pasted
+  middle, a copy with its first lines cut off), where every line is cut under 48 characters behind a prefix, where
+  other services' journal records sit between its lines, where a short format's key has no END line, or where it is
+  double-spaced under 48 columns; a byte cut of one shows the cut piece when glued to output behind a prefix (`head -c`
+  inside a later line) or behind a word on its line (`tail -c`).
+- Text between a long base64 run and a private key's END line named after it is hidden, and a PKCS#7 bundle under
+  `secret_paths` is hidden wherever it shows.
 - A run that draws a progress bar with carriage returns alone shows it only when the run ends.
 - An alert pushes without the local model's why when its verdict takes over 180 s (a burst of alerts); the case
   page shows the why once it lands.

@@ -2,8 +2,10 @@
 never a key from the host. A missing tool prints a `NOT CHECKED` line (have), and the tests that need it skip."""
 import base64
 import concurrent.futures
+import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import tempfile
@@ -172,3 +174,209 @@ def public_material(folder):
     out["ssh-public"] = (folder / "ssh.pub").read_text()
     out["ssh2-public"] = _run("ssh-keygen", "-e", "-f", "ssh.pub", cwd=folder)    # RFC 4716, with its Comment header
     return out
+
+
+def small_encrypted(folder):
+    """The small encrypted PKCS#8 keys of claude-scrub's R35 (outer length under 256 bytes, so a one-byte or short DER
+    length), made fresh: name -> its text. Ed25519, X25519, Ed448 and P-256 under PBES2 (`-v2 aes256`) and PKCS#12-PBE
+    (`-v1 PBE-SHA1-3DES`); X448 under PBES2 only, as the design measured them (its 45 keys)."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    algos = {"ed25519": ["ED25519"], "x25519": ["X25519"], "ed448": ["ED448"], "x448": ["X448"],
+             "p256": ["EC", "-pkeyopt", "ec_paramgen_curve:P-256"]}
+    out = {}
+    for name, algo in algos.items():
+        _run("openssl", "genpkey", "-algorithm", *algo, "-out", name + ".key", cwd=folder)
+        for scheme, args in (("pbes2", ["-v2", "aes256"]), ("pkcs12", ["-v1", "PBE-SHA1-3DES"])):
+            if (name, scheme) != ("x448", "pkcs12"):
+                out[name + "-" + scheme] = _run("openssl", "pkcs8", "-topk8", "-in", name + ".key", *args,
+                                                "-passout", PW, cwd=folder)
+    return out
+
+
+# ---- How a private key is printed (claude-scrub's design, section 1.3) --------------------------------------------
+# 17 shapes, each as is, with CRLF, and inside one and two JSON layers (VARIANTS); every line cut narrower by another
+# tool (NARROW); a key without its END line (no_end); and its cuts (cuts). The text around a key is made up: journal
+# entries of the fields and sizes a real host's have.
+def split_lines(text, ends=False):
+    """text's lines at R45's line ends (`\n`, `\r\n`, `\r`; not Python's splitlines set), with their ends if ends."""
+    found = re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z", text)
+    return found if ends else [x.rstrip("\r\n") for x in found]
+
+
+def body_lines(text):
+    """A key's secret lines: no armour, no `Name: value` header, no CRC line, 12 characters or more (the window a
+    check reads)."""
+    return [x for x in split_lines(text) if x and not x.startswith("-----") and ":" not in x and len(x) >= 12]
+
+
+def per_line(prefix=lambda i: "", suffix=lambda i: ""):
+    """Each line of a text with a prefix and a suffix (functions of the line's index)."""
+    def f(text):
+        lines = text.split("\n")
+        end = lines.pop() == ""
+        return "\n".join(prefix(i) + x + suffix(i) for i, x in enumerate(lines)) + ("\n" if end else "")
+    return f
+
+
+def _tool(cmd):
+    def f(text):
+        with tempfile.NamedTemporaryFile("w", suffix=".txt") as fh:
+            fh.write(text)
+            fh.flush()
+            return subprocess.run([fh.name if c == "{}" else c for c in cmd], capture_output=True, text=True).stdout
+    return f
+
+
+# A journal entry's fields as journalctl prints them, with values of the lengths a real host's entries have (2,984
+# entries: 1,137 characters as `-o json` at the median, 1,606 at most; 1,246 and 2,017 as json-pretty). SYSLOG_RAW, in
+# some entries, is what makes the largest ones.
+def _entry(rnd, message):
+    def hexid(n=32):
+        return "".join(rnd.choice("0123456789abcdef") for _ in range(n))
+    e = {"__CURSOR": "s=%s;i=%s;b=%s;m=%s;t=%s;x=%s" % (hexid(), hexid(6), hexid(), hexid(9), hexid(13), hexid(16)),
+         "__REALTIME_TIMESTAMP": str(1762596000000000 + rnd.randrange(10 ** 9)),
+         "__MONOTONIC_TIMESTAMP": str(rnd.randrange(10 ** 10, 10 ** 11)), "__SEQNUM": str(rnd.randrange(10 ** 8, 10 ** 9)),
+         "__SEQNUM_ID": hexid(), "_BOOT_ID": hexid(), "_MACHINE_ID": hexid(), "_HOSTNAME": "host-01", "PRIORITY": "6",
+         "SYSLOG_FACILITY": "3", "SYSLOG_IDENTIFIER": "keytool", "_PID": str(rnd.randrange(1000, 4194304)), "_UID": "0",
+         "_GID": "0", "_COMM": "keytool", "_EXE": "/usr/local/bin/keytool", "_CMDLINE": "/usr/local/bin/keytool --print"
+         + " --verbose" * rnd.randrange(5), "_CAP_EFFECTIVE": "1ffffffffff", "_SELINUX_CONTEXT": "unconfined\n",
+         "_SYSTEMD_CGROUP": "/system.slice/keytool.service", "_SYSTEMD_UNIT": "keytool.service",
+         "_SYSTEMD_SLICE": "system.slice", "_SYSTEMD_INVOCATION_ID": hexid(), "_TRANSPORT": "stdout",
+         "_STREAM_ID": hexid(), "_RUNTIME_SCOPE": "system"}
+    # A fifth of entries carry a long raw line beside the message, 50 to 120 words: up to 600 characters, which makes
+    # the largest entries as large as the real ones
+    if rnd.random() < 0.2:
+        e["SYSLOG_RAW"] = " ".join(rnd.choice(("request", "done", "in", "ms", "user", "session", "opened", "for"))
+                                   for _ in range(rnd.randrange(50, 120)))
+    items = list(e.items())
+    items.insert(rnd.randrange(len(items) + 1), ("MESSAGE", message))    # MESSAGE anywhere, as in real entries
+    return dict(items)
+
+
+# The largest real entry as `-o json` (above). A test of the journal gap's reach takes every entry this large, so the
+# gaps between a key's lines are the largest real ones and not what a seed's draw of sizes happens to give (with the
+# fixed seed below, the whole-key test passed at a reach of 4,096 that real entries in two JSON layers exceed).
+LARGEST_JSON = 1606
+
+
+def _largest(e):
+    """The entry with its SYSLOG_RAW sized so that its `-o json` form is LARGEST_JSON characters, whatever its MESSAGE."""
+    e = {k: v for k, v in e.items() if k != "SYSLOG_RAW"}
+    n = LARGEST_JSON - len(json.dumps(e, separators=(",", ":"))) - len(',"SYSLOG_RAW":""')
+    e["SYSLOG_RAW"] = ("request done in ms for user session opened " * 40)[:max(n, 0)]
+    return e
+
+
+def _entries(text, largest=False):
+    # The same entries in every run, whatever the key (any fixed seed): the gaps between a key's lines, which decide
+    # what the journal gap reaches, don't change from run to run with the throwaway keys
+    rnd = random.Random(5)
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return [_largest(_entry(rnd, x)) if largest else _entry(rnd, x) for x in lines]
+
+
+def _jjson(text, largest=False):
+    return "".join(json.dumps(e, separators=(",", ":")) + "\n" for e in _entries(text, largest))
+
+
+def _jpretty(text, largest=False):    # journalctl -o json-pretty's own layout: a tab per level, `"FIELD" : value`
+    return "".join(json.dumps(e, indent="\t", separators=(",", " : ")) + "\n" for e in _entries(text, largest))
+
+
+def _jverbose(text, largest=False):
+    out = []
+    for e in _entries(text, largest):
+        out.append("Sat 2026-11-08 10:00:00.000000 UTC [%s]" % e["__CURSOR"])
+        out += ["    %s=%s" % (k, v) for k, v in e.items() if not k.startswith("__")]
+    return "\n".join(out) + "\n"
+
+
+def _jexport(text, largest=False):
+    out = []
+    for e in _entries(text, largest):
+        out += ["%s=%s" % (k, v) for k, v in e.items()] + [""]
+    return "\n".join(out) + "\n"
+
+
+BAT = shutil.which("batcat") and "batcat" or "bat"    # Debian names it batcat
+SHAPE_TOOLS = {"git-diff-color": "git", "bat-numbers": BAT, "grep-color-n": "grep"}
+HOST64 = "h" * 20 + "-" + "x" * 43    # a 64-character host name: the widest journal prefix measured (300,000 lines)
+SHAPES = {
+    "plain": lambda t: t,
+    "journal": per_line(lambda i: "2026-11-08T10:00:%02d+0000 host-01 sshd-keygen[1234]: " % (i % 60)),
+    "journal-max": per_line(lambda i: "2026-11-08T10:00:%02d+0000 %s systemd-tmpfile[4194304]: " % (i % 60, HOST64)),
+    "quote": per_line(lambda i: "> "),
+    "repr-list": lambda t: repr(split_lines(t)),
+    "json-list": lambda t: json.dumps(split_lines(t)),
+    "json-list-pretty": lambda t: json.dumps(split_lines(t), indent=2),
+    "compose": per_line(lambda i: "\x1b[36mweb-1  |\x1b[0m "),
+    "kubectl": per_line(lambda i: "[pod/web-7d9f8b6c5d-x2x9z/app] "),
+    "cat-A": per_line(suffix=lambda i: "$"),
+    "git-diff-color": _tool(["git", "diff", "--no-index", "--color=always", "/dev/null", "{}"]),
+    "bat-numbers": _tool([BAT, "--color=always", "--style=numbers", "--paging=never", "{}"]),
+    "grep-color-n": _tool(["grep", "--color=always", "-n", "", "{}"]),
+    "journal-json": _jjson,
+    "journal-json-pretty": _jpretty,
+    "journal-verbose": _jverbose,
+    "journal-export": _jexport,
+}
+# journalctl's four forms with every entry as large as the largest real one
+JOURNAL_LARGEST = {n: (lambda f: lambda t: f(t, largest=True))(SHAPES[n])
+                   for n in ("journal-json", "journal-json-pretty", "journal-verbose", "journal-export")}
+# Every line cut narrower than a key line by another tool: `diff -y`'s 61 columns, a journal line cut to 100 columns
+# (`cut -c1-100`), a `> ` quote cut at 56 characters of key, a fold at 56 under a journal prefix, and plain folds at 56
+# and 40
+NARROW = {
+    "diff-y": lambda t: subprocess.run(["diff", "-y", "/dev/null", "-"], input=t, capture_output=True, text=True).stdout,
+    "journal-cut100": lambda t: "".join(x[:100] + "\n" for x in split_lines(SHAPES["journal"](t))),
+    "quote-cut56": lambda t: "".join(x[:58] + "\n" for x in split_lines(SHAPES["quote"](t))),
+    "journal-fold56": lambda t: SHAPES["journal"]("".join(x[i:i + 56] + "\n" for x in split_lines(t)
+                                                          for i in range(0, max(1, len(x)), 56))),
+    "plain-fold56": lambda t: "".join(x[i:i + 56] + "\n" for x in split_lines(t) for i in range(0, max(1, len(x)), 56)),
+    "plain-fold40": lambda t: "".join(x[i:i + 40] + "\n" for x in split_lines(t) for i in range(0, max(1, len(x)), 40)),
+}
+VARIANTS = {"as-is": lambda t: t, "crlf": lambda t: t.replace("\r\n", "\n").replace("\n", "\r\n"),
+            "json": lambda t: json.dumps({"output": t}), "json2": lambda t: json.dumps({"result": json.dumps({"output": t})})}
+
+
+def shapes():
+    """SHAPES whose tool is on PATH: a missing one prints its `NOT CHECKED` line (have) and is left out."""
+    return {n: f for n, f in SHAPES.items() if n not in SHAPE_TOOLS or have(SHAPE_TOOLS[n], "the %s shape did not run" % n)}
+
+
+def no_end(text):
+    """The key without its END line."""
+    return "".join(x for x in split_lines(text, True) if not x.startswith("-----END"))
+
+
+def one_line(text):
+    """The key's body as one line, as `base64 -w0` of its DER writes it."""
+    return "".join(x for x in split_lines(text) if x and not x.startswith("-----") and ":" not in x)
+
+
+def cuts(key, at):
+    """The key cut `at` characters into its first body line: "first-line", its BEGIN line, headers and blank line
+    kept (a byte cut of the file); and "headless", its one-line body cut to `at` characters (a cut of `base64 -w0`)."""
+    lines = split_lines(key, True)
+    i = 0
+    while i < len(lines) and (lines[i].startswith("-----") or ":" in lines[i] or not lines[i].strip()):
+        i += 1
+    return {"first-line": "".join(lines[:i]) + lines[i][:at], "headless": one_line(key)[:at]}
+
+
+# Ordinary journal lines, made up: the text before and after a key in the leak cases
+_WORDS = ("Started", "Finished", "session", "opened", "closed", "for", "user", "root", "request", "done", "in", "ms",
+          "Reloading", "unit", "cache", "hit", "miss", "took", "port", "from")
+
+
+def journal_text(rnd, n):
+    """About n characters of made-up `journalctl -o short-iso` lines."""
+    out = []
+    while sum(map(len, out)) < n:
+        out.append("2026-11-08T10:%02d:%02d+0000 host-01 %s[%d]: %s\n" % (
+            rnd.randrange(60), rnd.randrange(60), rnd.choice(("sshd", "cron", "app", "systemd")), rnd.randrange(100, 9999),
+            " ".join(rnd.choice(_WORDS) for _ in range(rnd.randrange(3, 12)))))
+    return "".join(out)

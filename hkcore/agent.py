@@ -301,7 +301,7 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
     with no run of three spaces (a tail pushed out of sight), the input holds nothing but PUSH_INPUT_KEYS (Allow
     answers with all of it), the command is ASCII and printable (a look-alike letter, a blank character or a bidi mark
     would have the eye read what doesn't run; a non-ASCII filename costs the buttons), and the body is what the
-    notifier will show, checked as it will transform it, so a private key with its head in the command and its tail in
+    notifier will show, checked as it will transform it, so a private key with its head in the command and its body in
     the description counts. Anything else is a link, and the command isn't on it. Never the command in a title: a title
     is cut and made one line. A question or a plan has no buttons, and its body is the first question or the plan's
     first line, not the tool's name. The length comes first: `raw` can be megabytes, and the patterns would read it all."""

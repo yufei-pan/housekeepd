@@ -83,7 +83,7 @@ def test_cut_does_not_split_a_known_value_or_a_private_key():
     out = scrub.cut(straddle(known[0], 500, 9), 500, known)
     assert out.endswith("x ")
     head = "-----BEGIN " + "PRIVATE KEY-----\n"
-    key = head + ("MIIEvQIBADANBgkqhkiG9w0BAQEFAASC" * 2 + "\n") * 40 + "-----END " + "PRIVATE KEY-----\n"
+    key = head + (("MIIEvQ" + "IBADANBgkqhkiG9w0BAQEFAASC") * 2 + "\n") * 40 + "-----END " + "PRIVATE KEY-----\n"
     out = scrub.cut("log line\n" + key + "after\n", 1000)
     assert out == "log line\n"
 

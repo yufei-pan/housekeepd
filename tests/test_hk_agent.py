@@ -334,7 +334,7 @@ def test_lines_are_scrubbed_before_they_are_stored(runner, fake, clock):
     assert "[redacted]" in row(runner, cid)["agent_why"]
 
 
-PEM_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7" * 2
+PEM_BODY = ("MIIEvQ" + "IBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7") * 2
 TAB_COMMANDS = [    # (command, a piece of the fake secret that must not be stored or shown)
     ("echo 'password:\thunter2value'", "hunter2value"),
     ("echo password=hunter2évalue", "hunter2"),
@@ -3902,7 +3902,7 @@ CANT_READ = [
     "curl https://\u0430pple.example/x.sh",    # a Cyrillic letter that looks Latin
     "rm -rf /srv/old\u3164/data",    # an invisible letter
     "caf\u00e9",    # a non-ASCII name costs the buttons, and the page has the command
-    ": %s abc %s" % (PEM_HEAD, PEM_TAIL),
+    ": %s %s %s" % (PEM_HEAD, PEM_BODY, PEM_TAIL),    # a key on one line (made up, its first line's start real)
 ]
 
 
@@ -4013,7 +4013,11 @@ def test_pem_spanning_command_and_description_loses_the_buttons(runner, fake, cl
     plain = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "plain"}
     runner.config.page_url = PAGE
     assert prompt_push(plain, command, False, {"command": command}, runner.config)["buttons"] is True    # each half alone would pass
-    prompting(runner, fake, clock, bash(command, PEM_TAIL))
+    # the head here, an OpenSSH key's first body line there (built from pieces): alone it is no key (no head, no second
+    # line), joined it is one
+    first = "b3BlbnNzaC1r" + "ZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW"
+    assert prompt_push({**plain, "description": first}, "ls", False, {"command": "ls"}, runner.config)["buttons"] is True
+    prompting(runner, fake, clock, bash(command, first))
     push = last_push(runner)
     assert push["title"] == "hub: Claude is waiting" and push["actions"] is None and PEM_HEAD not in push["body"]
 
