@@ -1585,9 +1585,11 @@ def tunnel_programs(path=None):
     comments. None when there is no such file, or it can't be read: then no one has said whether a tunnel runs here,
     and nothing may read as "no tunnel" (TUNNEL_NO_LIST). A file with no name in it (comments only, or empty) is the
     site saying none does. The core ships one, naming `frpc` (the one program its reader understands); a site may
-    replace it with its own. Read as UTF-8 with a byte order mark allowed (some editors write one, and `\ufefffrpc` would
-    name no process); a file in any other encoding (UTF-16, Latin-1) isn't read: a list that names nothing for want of
-    decoding would read as "no tunnel"."""
+    replace it with its own. Read as UTF-8, with or without a byte order mark (some editors write one, and a mark in
+    front of `frpc` would name no process). A file that isn't valid UTF-8 (UTF-16 or UTF-32 with a mark, Latin-1 with a
+    byte over 127) is unreadable, so None: a list that names nothing for want of decoding would read as "no tunnel". A
+    UTF-16 file with no mark is valid UTF-8 and reads as names with NULs in them, which no process has (no editor or
+    tool on a host writes one unasked: not handled)."""
     p = Path(path) if path is not None else Path(__file__).with_name(TUNNEL_PROGRAMS_FILE)
     try:
         text = p.read_text(encoding="utf-8-sig")
@@ -1601,6 +1603,9 @@ TUNNEL_NO_LIST = ("The tunnel-programs list (_lib/%s) is missing or unreadable, 
                   % TUNNEL_PROGRAMS_FILE)    # the words every card gives the state, so the three say one thing
 
 CMDLINE_MAX = 100    # the longest a command line is shown in a finding or a card line (masked, hktool.mask_cmdline)
+#   it bounds one long command (an `sh -c` script) taking a whole line; the cut is at the end, so the program and its
+#   first flags show. It came with the Security card (48db5b7) with no reason given; measured 2026-11-12, 100 shows the
+#   whole command line of 42 of 72 listening processes (58%), 160 would show 69 (96%)
 
 CHANGED_WORDS = ("Tunnel config changed since the tunnel started, so what runs may differ (a restart clears this line, "
                  "a reload doesn't)")    # the words every card gives it, so the three say one thing
@@ -1894,11 +1899,10 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
     changed more than CHANGED_SLACK_S after the program started: frp read them when it started, so what it runs may
     differ from what was read now. A file an `includes` pattern now matches that came after the start is one of them;
     an included file removed since is not seen (its folder's own time moves with every other file in it, measured: an
-    includes folder of many files, of which the pattern takes a few, gave mostly false lines on the host it was
-    measured on). `stamp(path)` gives when a file changed
-    (`_changed_at` by default), and `booted` the boot moment (`boot_moment()` by default). A file that wasn't read is
-    already a reason in `unknown`, so it is never also changed; a program whose start can't be read (0) is never
-    changed."""
+    includes folder of many files, of which the pattern takes a few, gave mostly false lines). `stamp(path)` gives when
+    a file changed (`_changed_at` by default), and `booted` the boot moment (`boot_moment()` by default). A file that
+    wasn't read is already a reason in `unknown`, so it is never also changed; a program whose start can't be read (0)
+    is never changed."""
     if read is None or names is None or (changed is not None and stamp is None):
         globs = hktool.off_limits()
     if changed is not None:

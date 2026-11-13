@@ -1088,8 +1088,8 @@ def test_the_list_is_read_once_a_run_so_one_answer_decides_everything(tunnel_hos
 def test_an_engine_that_hangs_costs_the_words_and_never_the_run(tunnel_host, monkeypatch, hung):
     """docker and podman are asked for the words alone, so a dockerd that doesn't answer (a wedged daemon, a storage lock)
     must not take the Security run's own 30 s: each question gets ENGINE_WORDS_S, whichever of the two hangs (`ps` for the
-    ids, or `inspect` for the containers), and the run is whole with the words that say only that this host doesn't hold
-    the address."""
+    ids, or `inspect` for the containers), the `dockerd --version` probe after a docker `ps` that fails included, and
+    the run is whole with the words that say only that this host doesn't hold the address."""
     assert 2 * (mod.ENGINE_WORDS_S + 4) + 10.7 < 30    # two engines, run_cmd's return after a timeout, the longest run measured
     monkeypatch.setattr(mod, "ENGINE_WORDS_S", 0.3)
     tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "198.51.100.5"\nlocalPort = 80\n')
@@ -1101,14 +1101,18 @@ def test_an_engine_that_hangs_costs_the_words_and_never_the_run(tunnel_host, mon
             asked.append((argv[0], argv[1], timeout))
             if argv[1] == hung:
                 return hkinv.hktool.run_cmd(["sleep", "60"], timeout)    # blocks for the whole timeout, as a wedged engine does
+        if argv[0] == "dockerd":    # asked after a docker `ps` that failed: is a daemon installed at all? (no: 127)
+            asked.append(("dockerd", argv[1], timeout))
+            return 127, "", ""
         return run(argv, timeout)
     out, started_at = io.StringIO(), time.monotonic()
     rc = mod.main([], run=hang, expected_dir=EXP, out=out, read_cmdline=lambda pid: None, root=str(tunnel_host.root))
     from hkcore import blocks
     assert time.monotonic() - started_at < 10 and rc == 0
-    #   a hung `ps` ends that engine's part; a hung `inspect` follows an answered `ps` (podman isn't installed in the test's
-    #   host, so its `ps` answers 127 and it is asked no more): every question carries the short timeout
-    questions = {"ps": [("docker", "ps"), ("podman", "ps")],
+    #   a hung `ps` ends that engine's part, after the `dockerd --version` probe; a hung `inspect` follows an answered
+    #   `ps` (the fake answers 127 to anything it doesn't know, on any host, so podman's `ps` answers 127 and it is
+    #   asked no more): every question carries the short timeout
+    questions = {"ps": [("docker", "ps"), ("dockerd", "--version"), ("podman", "ps")],
                  "inspect": [("docker", "ps"), ("docker", "inspect"), ("podman", "ps")]}[hung]
     assert asked == [(engine, question, 0.3) for engine, question in questions]
     assert [f.text for f in blocks.parse(out.getvalue()).findings] == [

@@ -1195,10 +1195,11 @@ def test_no_tunnel_programs_file_is_no_list_and_one_with_no_name_is_none(tmp_pat
     assert hkinv.tunnel_programs(tmp_path / "none.txt") == set()
 
 
-def test_a_list_saved_with_a_byte_order_mark_names_its_programs_and_one_in_another_encoding_is_not_read(tmp_path):
+def test_a_list_saved_with_a_byte_order_mark_names_its_programs_and_one_that_is_not_utf8_is_not_read(tmp_path):
     """A BOM (Windows editors) must not turn `frpc` into a name no process has: a running frpc would read as no tunnel,
-    with no line and no finding. A list that is not UTF-8 (UTF-16, with its own mark, or Latin-1 text) is unreadable, the
-    state with a line and a finding, never a list that names nothing."""
+    with no line and no finding. A file that isn't valid UTF-8 (UTF-16 with its mark, Latin-1 with a byte over 127) is
+    unreadable, the state with a line and a finding, never a list that names nothing. (A UTF-16 file with no mark is
+    valid UTF-8 and reads as junk names; not tested, since no editor or tool on a host writes it unasked.)"""
     for name, data in (("bom.txt", "\ufefffrpc\n".encode("utf-8")), ("bom-first-line.txt", b"\xef\xbb\xbf# a comment\nfrpc\nother\n")):
         (tmp_path / name).write_bytes(data)
     assert hkinv.tunnel_programs(tmp_path / "bom.txt") == {"frpc"}
@@ -1211,7 +1212,8 @@ def test_a_list_saved_with_a_byte_order_mark_names_its_programs_and_one_in_anoth
 
 def test_the_core_ships_a_list_naming_frpc_and_saying_a_site_may_replace_it():
     """The user's pick (2026-11-12), "Core ships frpc; missing = unknown": the reader understands frp only. The shipped
-    file is read from the checkout, so what a host has beside hkinv.py doesn't matter here."""
+    file is read twice: by its path in the checkout, and by the default lookup, which reads the shipped list beside
+    hkinv.py (imported from the checkout here), so what a host has installed doesn't matter."""
     shipped = HK / "tools" / "_lib" / hkinv.TUNNEL_PROGRAMS_FILE
     assert hkinv.tunnel_programs(shipped) == {"frpc"}
     assert hkinv.tunnel_programs() == {"frpc"}    # the default lookup (beside hkinv.py) finds it: every host reads this
