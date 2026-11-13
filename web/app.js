@@ -809,8 +809,36 @@ function openPanel(title) {
   body.replaceChildren();
   const dlg = $("panel");
   if (!dlg.open) dlg.showModal();
+  followViewport();
   body.scrollTop = 0;
   return { body, signal: panelAbort.signal };
+}
+
+// What the user can see is the visual viewport, and on an iPhone it is not what 100dvh says: the keyboard shrinks the
+// visual viewport and Safari moves it, while the layout viewport the dialog is fixed to stays as it was, so a panel of
+// 100dvh ended above the keyboard and showed the page through (checked on a phone, 2026-11-12). While the panel is open
+// it is sized and placed from `visualViewport` (style.css reads the two variables on a phone; a desktop ignores them);
+// a browser without one keeps the CSS's 100dvh.
+function fitPanel() {
+  const v = window.visualViewport;
+  $("panel").style.setProperty("--vv-top", `${v.offsetTop}px`);
+  $("panel").style.setProperty("--vv-height", `${v.height}px`);
+}
+function followViewport() {
+  const v = window.visualViewport;
+  if (!v) return;
+  fitPanel();
+  v.addEventListener("resize", fitPanel);    // the same function again is the same listener: no copy per opening
+  v.addEventListener("scroll", fitPanel);
+}
+function releaseViewport() {
+  const v = window.visualViewport;
+  if (v) {
+    v.removeEventListener("resize", fitPanel);
+    v.removeEventListener("scroll", fitPanel);
+  }
+  $("panel").style.removeProperty("--vv-top");
+  $("panel").style.removeProperty("--vv-height");
 }
 
 function closePanel() {
@@ -2557,24 +2585,9 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-// A browser's scroll-into-view ignores a sticky bar, so a text field that took focus partly under Resolve's bar stayed
-// covered (measured in Chromium and WebKit, 390 and 430 px wide, the reply box 0 to 140 px under it; a CSS
-// scroll-padding fails once the bar grows with its words). After the browser's own scrolling, the field's box (the field
-// and the Send under it) is scrolled up clear of the bar. BAR_GAP is the 8 px the page leaves between boxes.
-const BAR_GAP = 8;
-function clearBar(field) {
-  const body = $("panel-body");
-  const bar = [...body.children].find((e) => e.className === "taps-bar");
-  if (!bar || !field.isConnected) return;
-  const over = field.parentNode.getBoundingClientRect().bottom - bar.getBoundingClientRect().top + BAR_GAP;
-  if (over > 0) body.scrollTop += over;
-}
-$("panel-body").addEventListener("focusin", (e) => {
-  if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT") setTimeout(() => clearBar(e.target), 0);
-});
-
 $("panel-close").addEventListener("click", closePanel);
 $("panel").addEventListener("close", () => {
+  releaseViewport();    // whichever way it closed: Close, the backdrop, Back, Esc
   if (panelAbort) panelAbort.abort();
   panelAbort = null;
   caseShown = null;

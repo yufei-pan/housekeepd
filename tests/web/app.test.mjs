@@ -20,6 +20,11 @@ class FakeEl extends FakeNode {
     this.text = "";
     this.value = "";
     this.root = false;
+    this.style = {    // custom properties only: what the page sets on the panel
+      vars: {},
+      setProperty(k, v) { this.vars[k] = String(v); },
+      removeProperty(k) { delete this.vars[k]; },
+    };
   }
 
   setAttribute(k, v) {
@@ -3603,41 +3608,15 @@ test("on a phone the Resolve bar sticks to the panel's bottom edge, and on a des
   assert.match(CSS, /\.taps-bar \.actions \{ justify-content: flex-end;/);    // a desktop's Resolve at the right edge
 });
 
-test("a text field that takes focus partly under Resolve's bar is scrolled clear of it, and nothing else is", async () => {
-  await showCase(talk(450, { state: "idle", session: SID, resume_cmd: RESUME }, { taps: ["resolve"], resolve_check: null }));
-  calm();
-  const body = panelBody();
-  const reply = area(body);
-  const bar = byClass(body, "taps-bar")[0];
-  const at = (box, barTop) => {
-    globalThis.bottomOf = () => box;    // every box's bottom edge: the one a field is in, whichever field it is
-    globalThis.topOf = (e) => (e === bar ? barTop : 0);
-  };
-  const focusOn = async (target) => {
-    body.scrollTop = 100;
-    body.on.focusin({ target });
-    assert.equal(body.scrollTop, 100);    // not yet: the browser scrolls a focused field into view after the event
-    await new Promise((r) => setTimeout(r, 10));    // ours comes after it, on the next turn
-    return body.scrollTop;
-  };
-  try {
-    at(720, 700);    // 20 px of the box under the bar's top edge
-    assert.equal(await focusOn(reply), 100 + 28);    // scrolled up by that and the 8 px gap
-    at(640, 700);    // 60 px above it: room to spare, nothing moves
-    assert.equal(await focusOn(reply), 100);
-    at(692, 700);    // 8 px above it: the gap is the least
-    assert.equal(await focusOn(reply), 100);
-    at(693, 700);
-    assert.equal(await focusOn(reply), 101);
-    at(720, 700);
-    assert.equal(await focusOn(named(body, "Send")), 100);    // a button taking focus is no field
-    assert.equal(await focusOn(reply), 128);
-    byClass(body, "taps-bar")[0].remove();    // a case with no bar has nothing to clear
-    assert.equal(await focusOn(reply), 100);
-  } finally {
-    delete globalThis.bottomOf;
-    delete globalThis.topOf;
-  }
+test("on a phone the Resolve bar is hidden while a text field in the panel has focus, and nowhere else", () => {
+  const at = CSS.indexOf("@media (max-width: 600px)");
+  const phone = CSS.slice(at, CSS.indexOf("\n}\n", at) + 2);
+  // the reply box, a deny or dismiss reason, any text entry (a checkbox or a button is no keyboard); CSS, so there is
+  // no script to race the keyboard (a script that scrolled the field above the bar failed on an iPhone)
+  assert.match(phone, /\.panel-body:has\(textarea:focus, input:not\(\[type="checkbox"\]\):focus\) \.taps-bar \{ display: none; \}/);
+  assert.doesNotMatch(CSS.slice(0, at), /:focus\) \.taps-bar/);    // a desktop's Resolve is in the flow: it stays
+  assert.doesNotMatch(CSS.slice(at + phone.length), /:focus\) \.taps-bar/);
+  assert.doesNotMatch(readFileSync(new URL("../../web/app.js", import.meta.url), "utf8"), /clearBar|BAR_GAP/);    // the script it replaces
 });
 
 test("Resolve with a check says it is checking, then the server's words; still there reads amber", async () => {
@@ -4164,6 +4143,66 @@ test("the panel's body is its scroll box, and the page under an open panel is lo
   assert.match(CSS, /html \{ scrollbar-gutter: stable; \}/);    // a desktop page doesn't shift as its scrollbar hides
   assert.match(CSS, /dialog\.panel\[open\] \{ display: flex; flex-direction: column; \}/);
   const phone = CSS.slice(CSS.indexOf("@media (max-width"));
-  assert.match(phone, /dialog\.panel \{[^}]*height: 100dvh;/);
+  assert.match(phone, /dialog\.panel \{[^}]*height: var\(--vv-height, 100dvh\);[^}]*max-height: var\(--vv-height, 100dvh\);/);
+  assert.match(phone, /dialog\.panel \{[^}]*top: var\(--vv-top, 0\);/);    // the page sets both while the panel is open
+  assert.doesNotMatch(CSS.slice(0, CSS.indexOf("@media (max-width")), /--vv-/);    // a desktop's panel is its own size
   assert.match(phone, /button\.kept-run \{ min-height: 44px; \}/);
+});
+
+// What an iPhone's keyboard does: the layout viewport (and 100dvh) stays as it was, the visual viewport shrinks and Safari
+// moves it to bring the focused field into view. The panel is sized and placed from the visual viewport, so it covers
+// what the user can see and the page under it never shows. A real one can't be driven here (desktop WebKit has no
+// keyboard); the stand-in follows the spec's events: it fires `resize` and `scroll` on its own listeners, and adding
+// one function twice is one listener, as in a browser.
+test("the panel follows the visual viewport while it is open, and stops listening when it closes", async () => {
+  const listening = { resize: new Set(), scroll: new Set() };
+  const vv = { height: 844, offsetTop: 0,
+    addEventListener(t, fn) { listening[t].add(fn); },
+    removeEventListener(t, fn) { listening[t].delete(fn); } };
+  const fire = (t) => { for (const fn of [...listening[t]]) fn({}); };
+  const panel = document.getElementById("panel");
+  const closeIt = () => { panel.close(); panel.on.close(); };    // the browser fires `close` after close()
+  const sizes = () => [listening.resize.size, listening.scroll.size];
+  closeIt();
+  window.visualViewport = vv;
+  window.innerHeight = 844;    // the layout viewport (and 100dvh) stays this while the keyboard takes the visual one's
+  try {
+    assert.deepEqual(panel.style.vars, {});
+    await showCase({ ...CASE, id: 470 });
+    assert.equal(panel.open, true);
+    assert.deepEqual(panel.style.vars, { "--vv-top": "0px", "--vv-height": "844px" });    // at once, before any event
+    assert.deepEqual(sizes(), [1, 1]);
+    vv.height = 351;    // the keyboard opens
+    fire("resize");
+    assert.deepEqual(panel.style.vars, { "--vv-top": "0px", "--vv-height": "351px" });
+    vv.offsetTop = 62;    // and Safari scrolls the visual viewport down to the field
+    fire("scroll");
+    assert.deepEqual(panel.style.vars, { "--vv-top": "62px", "--vv-height": "351px" });
+    vv.height = 500.5;
+    vv.offsetTop = 0;
+    fire("resize");
+    fire("scroll");
+    assert.deepEqual(panel.style.vars, { "--vv-top": "0px", "--vv-height": "500.5px" });    // as the browser gives them
+    await showCase({ ...CASE, id: 471 });    // another case in the open panel: still one listener of each
+    assert.deepEqual(sizes(), [1, 1]);
+    closeIt();
+    assert.deepEqual(sizes(), [0, 0]);
+    assert.deepEqual(panel.style.vars, {});    // a closed panel keeps no size of its own
+    vv.height = 300;
+    fire("resize");
+    fire("scroll");
+    assert.deepEqual(panel.style.vars, {});    // nothing listens any more
+    await showCase({ ...CASE, id: 472 });    // opened again: sized to the viewport as it is now
+    assert.deepEqual(panel.style.vars, { "--vv-top": "0px", "--vv-height": "300px" });
+    assert.deepEqual(sizes(), [1, 1]);
+    closeIt();
+    delete window.visualViewport;    // a browser without one: the panel opens, and CSS keeps its 100dvh
+    await showCase({ ...CASE, id: 473 });
+    assert.equal(panel.open, true);
+    assert.deepEqual(panel.style.vars, {});
+    closeIt();
+  } finally {
+    delete window.visualViewport;
+    delete window.innerHeight;
+  }
 });

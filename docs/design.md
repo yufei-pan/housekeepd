@@ -2061,16 +2061,30 @@ of the 67 cases in one store had a 95th percentile of 192 characters (longest 20
 rest, which is 4 lines at 390 px and at 430 px in WebKit and Chromium; the longest answer, the superseded-run wording
 around the longest finding (310 characters), is 5. Uncapped, the answer of a long finding made the bar 235 px, 28% of a
 390x844 screen. A check's whole words are also the case's timeline `check` line. A browser's scroll-into-view ignores a
-sticky bar, so a text field that takes focus partly under the bar stayed covered (measured in both engines, the reply
-box 0 to 140 px under it; a CSS `scroll-padding-bottom` failed once the bar had grown with its words): `clearBar` scrolls
-the panel, a turn after the focus, until the field's box (the field and its Send) is 8 px above the bar. On a desktop
+sticky bar, so a text field that took focus partly under the bar stayed covered (round 1 measured it in both engines, the
+reply box 0 to 140 px under it). Round 1's script for it scrolled the field above the bar a turn after the focus; on a real
+iPhone (2026-11-12) that ran before the keyboard opened, Safari scrolled again afterwards, and the bar covered the box
+again. So, the user's pick ("Hide Resolve while typing"), the bar is hidden while a text field in the panel has focus:
+`.panel-body:has(textarea:focus, input:not([type="checkbox"]):focus) .taps-bar { display: none; }` in the phone block
+(`:has()` is iOS 15.4+). The field and its Send get the bar's room, and it comes back when the field loses focus. No script
+runs, so there is no race with the keyboard; a checkbox or a button taking focus is no keyboard and keeps the bar. A
+desktop's bar is in the flow and stays.
+**The panel covers what the user can see.** At `max-width: 600px` `dialog.panel` is `height: var(--vv-height, 100dvh)`
+with `top: var(--vv-top, 0)`. While a panel is open `fitPanel` (app.js) sets the two variables on the dialog from
+`window.visualViewport` (its `height` and `offsetTop`), at once and on the visual viewport's `resize` and `scroll`; the
+dialog's `close` event (Close, the backdrop, Back, Esc) removes the variables and the listeners. Why: on an iPhone the
+keyboard shrinks the visual viewport and Safari moves it, while the dialog is `position: fixed` against the layout
+viewport, which stays as it was, and `dvh` does not follow the keyboard either; a panel of `100dvh` stopped about 93 px
+above the keyboard and the home page, with its own Allow, Deny and reason fields, showed through below it (a real iPhone,
+2026-11-12). A browser without `visualViewport` keeps the CSS's `100dvh`; a desktop ignores the variables. On a desktop
 the bar is in the flow: Resolve on its own row at the right, under the other taps, the words above it. A suggestion's
 Accept stays with its taps under its body. The bar is part of the draw like the rest: a redraw builds it again, its
 Resolve is inert when new to a draw and drawn at work while `view.checking` is set, as before. The page doesn't ask to
 draw under a phone's home indicator (no `viewport-fit=cover`), so the safe-area insets are 0 and the bar has no
-safe-area padding. **Not yet checked on a phone:** everything above was measured in Playwright's Chromium and WebKit on
-Linux, which is not Safari. Expected but unverified: the iPhone's keyboard covers the panel's bottom edge, the bar with
-it, and the reply box stays above it; Safari's collapsed or floating toolbar may overlay the bar's bottom edge. Taps stay
+safe-area padding. **Not yet checked on a phone:** the two changes above were measured in Playwright's Chromium and WebKit
+on Linux, which is not Safari and has no keyboard: the check shrinks and moves a stand-in visual viewport. Unverified: what
+iOS Safari reports in `visualViewport` with its keyboard up and while it scrolls to a field, that the panel then ends at
+the keyboard's top edge, and that Safari's collapsed or floating toolbar does not overlay the bar's bottom edge. Taps stay
 20 px apart, and so do the groups.
 Look into it and Send start Claude's work, so they wear a blue outline (`tap-go`) and the case keeps one filled main
 action; Send sits at the right edge of its box on a desktop and fills the

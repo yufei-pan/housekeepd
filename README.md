@@ -336,10 +336,15 @@ nothing, stand apart under "Tell <model>:". On a phone (600 px wide or less) Res
 edge, full width, on screen wherever you have scrolled to, with the line where the taps' words appear; the other taps stay
 at the end of the case. The bar is 69 px high with no words and grows with them, up to 4 lines of words (147 px): a longer
 answer scrolls inside the bar, and a check's whole answer is also in the case's timeline. A tap that closes the case
-(Resolve does) leaves the bar with just its answer, in view. A focused reply box is kept above the bar. These were
-measured in Chromium and WebKit (Playwright, 390 and 430 px wide, with and without Safari's toolbars' height), not yet in
-Safari on a phone: the keyboard over the bar and Safari's floating toolbar are not checked. On a desktop Resolve is on its
-own row at the right, under the other taps. A case whose Claude turn is going or waits on you opens scrolled to its end,
+(Resolve does) leaves the bar with just its answer, in view. While a text field in the case has focus (the reply box, a
+reason), the bar is hidden, so the box and its Send get its room; it comes back when the field loses focus. While the
+panel is open it is sized and placed from the browser's visual viewport, so on a phone it covers what you can see, with
+the keyboard up too (`100dvh` does not follow an iPhone's keyboard). Checked on a real iPhone on 2026-11-12, before this
+fix: with the keyboard open the panel stopped about 93 px above it, the page showed through below, and the bar covered the
+box you were typing in. The fix is measured in Chromium and WebKit (Playwright, 390 and 430 px wide, with and without
+Safari's toolbars' height, the keyboard stood in for by a visual viewport the test shrinks and moves: a desktop browser has
+no keyboard), and is not yet checked on a phone, nor is Safari's floating toolbar over the bar's bottom edge. On a desktop
+Resolve is on its own row at the right, under the other taps. A case whose Claude turn is going or waits on you opens scrolled to its end,
 the prompt and the reply box in view.
 
 ## Triage

@@ -922,3 +922,21 @@ entries go last, in the same commit as the change:
   the rule names, it names them in one small list, read through the same overlay as its other data files; every word is
   an item, a word that can't be one is an error that says so where the operator looks and turns the feature off, and
   a list that can't be read does the same. The person's own run still works.
+
+## 2026-11-12 A phone's keyboard shrinks the visual viewport; the layout viewport and `dvh` stay
+- Changed: the case panel (a modal `<dialog>`, `position: fixed`, full screen on a phone) is sized and placed from
+  `window.visualViewport` (`height` and `offsetTop`) while it is open, updated on its `resize` and `scroll` and released
+  when the panel closes. The sticky Resolve bar is hidden by CSS (`:has(textarea:focus, ...)`) while a text field in the
+  panel has focus. The script that scrolled a focused field above the bar is gone.
+- Why we had to change: on a real iPhone (iOS Safari, 2026-11-12) with the keyboard open, a panel of `100dvh` stopped
+  about 93 px above the keyboard and the page under it showed through, and the focused reply box sat under the bar. The
+  first round was measured in a desktop WebKit and Chromium, which have no keyboard: both said the box was clear.
+- Original design was wrong because: it took `dvh` for "what the user can see" (it follows a browser's toolbars, not the
+  keyboard), and it cleared a covered field with a script that ran at the focus event, which comes before the keyboard
+  opens; Safari scrolled again afterwards. A fix by script races the browser's own scrolling; a rule on the state it
+  would have read (`:focus`) cannot.
+- Lesson: on a phone the visible area is `visualViewport`, not `100dvh` or the layout viewport: the keyboard shrinks it
+  and the browser moves it inside the layout viewport. Size and place a full-screen overlay from it, on its `resize` and
+  `scroll`, and stop when the overlay closes. Don't fix a covered field with a script that scrolls at the focus event;
+  have what covers it stand aside by CSS while the field has focus. A desktop browser can't show the keyboard: stand in
+  a visual viewport there, and leave the rest to a check on the device.

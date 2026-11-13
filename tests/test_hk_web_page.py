@@ -52,9 +52,11 @@ def test_page_has_no_inline_script_or_style():
         assert "javascript:" not in _without_comments(name, text).lower(), name
     for name in ("app.js", "md.js", "chart.js"):
         code = _without_comments(name, (WEB / name).read_text())
-        # One CSSOM write is allowed: the card packing's `.style.gridRowEnd` (a CSSOM property, which CSP's
-        # style-src does not block, unlike a style attribute in markup).
-        assert re.search(r"\beval\s*\(|new Function|setAttribute\(\s*['\"]style|\.style\.(?!gridRowEnd\b)|"
+        # Two kinds of CSSOM write are allowed (CSSOM writes, which CSP's style-src does not block, unlike a style
+        # attribute in markup): the card packing's `.style.gridRowEnd`, and the case panel's two custom properties,
+        # `--vv-top` and `--vv-height`, which follow the visual viewport (app.js `fitPanel`).
+        assert re.search(r"\beval\s*\(|new Function|setAttribute\(\s*['\"]style|"
+                         r"\.style\.(?!gridRowEnd\b|(?:set|remove)Property\(\s*\"--vv-(?:top|height)\")|"
                          r"insertAdjacentHTML|document\.write|outerHTML", code) is None, name
 
 
