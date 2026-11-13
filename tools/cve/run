@@ -152,7 +152,8 @@ class Facts:
     replaced: list = dataclasses.field(default_factory=list)    # programs running a deleted file
     exposure_unknown: list = dataclasses.field(default_factory=list)
     tunnels_unknown: list = dataclasses.field(default_factory=list)    # [(tunnel program, why its targets aren't known)]
-    tunnels_listed: bool = True    # False: no tunnel-programs list, so no tunnel was counted (hkinv.TUNNEL_NO_LIST)
+    tunnels_listed: bool = True    # False: no tunnel-programs list, so no tunnel was looked at and every listener counts as
+    #   exposed through one (hkinv.TUNNEL_NO_LIST)
     lists_unread: list = dataclasses.field(default_factory=list)    # kept containers counted as having all they hold live
     packages_unread: list = dataclasses.field(default_factory=list)    # host packages counted live: their file lists not read
     now: float = 0.0

@@ -1,0 +1,5 @@
+# The programs that carry a tunnel to this host, one name a line; `#` starts a comment. The cards read the config of each
+# one that runs and review what it publishes (docs/design.md). The core ships frpc, the one program its reader understands.
+# A site may replace this file with its own list. A list with no name in it (comments only) says no tunnel runs on the
+# host; a missing or unreadable one says it isn't known, and every card says so.
+frpc

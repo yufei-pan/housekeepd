@@ -1584,6 +1584,58 @@ def new_listener_pushed(engine):
     return case
 
 
+TUNNEL_WHERE = "warn [tunnel:192.0.2.50/6543] a tunnel publishes 192.0.2.50:6543 (%s), not on the expected list"
+NO_LIST = ("warn [tunnel:no-list] the tunnel-programs list (_lib/tunnel-programs.txt) is missing or unreadable, so what a "
+           "tunnel publishes here isn't reviewed")    # what tools/security/run prints, with `status security known=warn`
+
+
+def test_a_tunnel_findings_new_words_push_nothing(engine):
+    """A finding is new by its key: the words in its brackets move with what is known (a container named, an engine that
+    answered), so a target already seen is not new again, whether it is still open, or has gone and come back."""
+    old, new = "at an address this host doesn't hold", "the address of container shop"
+    known, fresh = (TUNNEL_WHERE % old).replace("192.0.2.50", "192.0.2.51"), TUNNEL_WHERE % old
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, known])    # the baseline takes it
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, known, fresh])    # new after it: one push
+    wait(engine)
+    assert kinds(engine) == ["security"] and calls(engine)[0][1].startswith("hub: a tunnel publishes 192.0.2.50:6543 (")
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, known.replace(old, new), fresh.replace(old, new)])    # still open
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT])    # gone
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, known.replace(old, new), fresh.replace(old, new)])    # back
+    wait(engine)
+    assert kinds(engine) == ["security"] and len(sec_cases(engine)) == 1    # the new words pushed nothing
+    assert sorted(f["text"] for f in findings(engine) if f["key"].startswith("tunnel:")) == [
+        "a tunnel publishes 192.0.2.50:6543 (%s), not on the expected list" % new,
+        "a tunnel publishes 192.0.2.51:6543 (%s), not on the expected list" % new]
+
+
+def test_no_tunnel_programs_list_pushes_once_when_new_and_not_on_a_new_host(engine):
+    """The missing list is one security finding, `tunnel:no-list`: a host's first complete runs take it into the baseline
+    (amber, no push); once the host has one, it pushes once, and not again when it comes back."""
+    for _ in range(3):
+        feed_kind(engine, "security", "web1", SEC, [NO_LIST])    # a new host: the state is in its baseline
+    wait(engine)
+    assert calls(engine) == [] and sec_cases(engine) == []
+    assert engine.store.item("security", "web1", "tunnel:no-list")["state"] == "known"
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])    # a host with its baseline, then the list is lost
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, NO_LIST])
+    wait(engine)
+    [case] = sec_cases(engine)
+    assert case["ident"] == "security/tunnel:no-list" and kinds(engine) == ["security"]
+    assert calls(engine)[0][1].startswith("hub: the tunnel-programs list (_lib/tunnel-programs.txt) is missing or unreadable")
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT])    # the list is put back: no Resolved after a security warn
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, NO_LIST])    # lost again: seen, so no second push
+    wait(engine)
+    assert kinds(engine) == ["security"] and len(sec_cases(engine)) == 1
+
+
 def test_expected_tap_closes_finding_and_case_without_resolved_and_hides_it(engine):
     case = new_listener_pushed(engine)
     engine.mark_expected(case["id"], engine.clock.t)

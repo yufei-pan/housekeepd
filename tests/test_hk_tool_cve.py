@@ -775,15 +775,20 @@ def test_a_container_whose_file_lists_do_not_read_is_not_asked_for_its_programs(
     assert "programs of svc" in r and r.rc == 0
 
 
+def bridged_address(host):
+    """The container `svc` (container_with_programs) on a bridge of its own at 198.51.100.5, publishing no port."""
+    item = json.loads(host.answers[("docker", "inspect")][1])
+    item[0]["NetworkSettings"]["Networks"] = {"bridge": {"IPAddress": "198.51.100.5", "GlobalIPv6Address": ""}}
+    host.answers[("docker", "inspect")] = (0, json.dumps(item), "")
+
+
 def tunnel_to_bridge(host, monkeypatch, port=80):
     """A tunnel whose target is the bridge address of the container `svc` (198.51.100.5), which publishes no port."""
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
     host.put("etc/t.toml", '[[proxies]]\nlocalIP = "198.51.100.5"\nlocalPort = %d\n' % port)
     host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
     host.owned["/usr/bin/tunneld"] = "systemd"
-    item = json.loads(host.answers[("docker", "inspect")][1])
-    item[0]["NetworkSettings"]["Networks"] = {"bridge": {"IPAddress": "198.51.100.5", "GlobalIPv6Address": ""}}
-    host.answers[("docker", "inspect")] = (0, json.dumps(item), "")
+    bridged_address(host)
 
 
 def test_a_tunnel_target_at_a_containers_bridge_address_puts_its_programs_in_net(tool, host, fake, monkeypatch):
@@ -802,12 +807,38 @@ def test_a_container_a_tunnel_reaches_whose_processes_are_not_seen_is_exposure_n
     assert "Exposure not known: svc" in go(tool, host, fake)
 
 
-def test_the_cve_card_says_there_is_no_tunnel_programs_list_and_stays_whole(tool, host, fake, monkeypatch):
+def test_with_no_tunnel_programs_list_every_listener_counts_as_exposed_the_card_says_so_and_the_run_stays_whole(
+        tool, host, fake, monkeypatch):
+    """The user's pick (2026-11-12), "Core ships frpc; missing = unknown": a missing list is 'targets not known', so a
+    loopback-only program's exposed CVE is a finding as for a config the reader can't read; a list that says none runs
+    is not."""
+    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH), addr="127.0.0.1")
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: None)
     r = go(tool, host, fake)
-    assert r.rc == 0 and hkinv.TUNNEL_NO_LIST in r.text.splitlines()
+    assert r.rc == 0 and hkinv.TUNNEL_NO_LIST in r.text.splitlines() and "Not answered" not in r
+    assert "webd (exposed tunnel/8443)" in r.findings["cve:net:" + A].text
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: set())
-    assert hkinv.TUNNEL_NO_LIST not in go(tool, host, fake).text
+    r = go(tool, host, fake)
+    assert hkinv.TUNNEL_NO_LIST not in r.text and "cve:net:" + A not in r.findings
+
+
+@pytest.mark.parametrize("state", ["a config that is not read", "no list"])
+def test_while_a_tunnels_targets_are_not_known_a_bridge_containers_programs_are_exposed_through_it(
+        tool, host, fake, monkeypatch, state):
+    """Every listener counts as exposed through such a tunnel (the user's picks, 2026-11-11 and 2026-11-12), and a
+    container's own listeners are in its own namespace, so the container counts as `tunnel/*` whatever it publishes, as
+    the host's own do."""
+    container_with_programs(host, fake)
+    bridged_address(host)
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"} if state != "no list" else None)
+    if state != "no list":
+        host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/gone.toml"])
+        host.owned["/usr/bin/tunneld"] = "systemd"
+    r = go(tool, host, fake)
+    assert r.rc == 0 and "webd (exposed tunnel/*)" in r.findings["cve:net:" + A].text
+    assert "cve:net:" + B not in r.findings    # the image's other packages stay out, as for a published port
+    (host.root / "proc/70/exe").unlink()    # its root reads, its process isn't listed
+    assert "Exposure not known: svc" in go(tool, host, fake)
 
 
 def test_exposure_that_cannot_be_told_is_counted_not_clear(tool, host, fake):

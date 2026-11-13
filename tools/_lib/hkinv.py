@@ -73,7 +73,7 @@ def _names(path):
     return [n for n in reversed(path.split("/")) if n not in ("", ".")]
 
 
-def _open_contained(root, rel, globs=(), one_fs=False, folder=False):
+def _open_contained(root, rel, globs=(), one_fs=False, folder=False, ctimes=None):
     """A descriptor to read the regular file `rel` under `root`, or with `folder` to list the folder `rel`, or None. Raises
     OSError or ValueError on the way.
     With `one_fs`, a folder on another device than the root is a step too far (a bind mount, or the /proc and /sys of
@@ -81,7 +81,8 @@ def _open_contained(root, rel, globs=(), one_fs=False, folder=False):
 
     Each step opens with O_PATH, which touches nothing: a FIFO can't block, and a device node in an image never sees an
     open from root on the host. Only a file seen to be regular is opened to read, through its own descriptor, so
-    swapping the name afterwards reaches nothing else. `globs` are off-limits globs, for a walk of the host itself."""
+    swapping the name afterwards reaches nothing else. `globs` are off-limits globs, for a walk of the host itself.
+    `ctimes`, a list, gets the ctime of each symlink the walk passes (a link's own, as the O_PATH step sees it)."""
     chain = [os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)]    # no O_NOFOLLOW: a magic link (F8)
     root_dev = os.fstat(chain[0]).st_dev
     walked = []    # the name of each descriptor in chain after the first
@@ -112,6 +113,8 @@ def _open_contained(root, rel, globs=(), one_fs=False, folder=False):
                     links += 1
                     if links > MAX_LINKS:
                         return None
+                    if ctimes is not None:
+                        ctimes.append(st.st_ctime)
                     target = os.readlink(name, dir_fd=chain[-1])
                     if target.startswith("/"):
                         del walked[:]
@@ -875,22 +878,23 @@ def _ctr(item, command, built):
                _addresses(settings) if state.get("Running") is True else ())
 
 
-def containers(run=run_cmd, command="docker", dates=True):
+def containers(run=run_cmd, command="docker", dates=True, timeout=COMMAND_S):
     """([Ctr], ok) as root's engine sees them, stopped ones too; `command` is docker or podman. No such command is ok with
     none, and so is a docker client on a host with no dockerd installed: nothing can run here; an engine that doesn't
     answer, or can't be started, is not ok; nor is one whose image dates didn't answer, unless `dates` is False: the
-    dates are then not asked for, and every `built` is "".
+    dates are then not asked for, and every `built` is "". `timeout` is each question about the containers' (the dates'
+    are COMMAND_S): a caller that wants the answer only for some words on the side asks with a short one.
     A container gone between the two questions just isn't listed.
     Config.Env is never read: `throwaway` is AutoRemove or restart policy `no`, with no unit running it."""
-    rc, out, _ = run([command, "ps", "-aq", "--no-trunc"], COMMAND_S)
+    rc, out, _ = run([command, "ps", "-aq", "--no-trunc"], timeout)
     if rc == 127:
         return [], True
     ids = out.split()
     if rc != 0:
-        return [], command == "docker" and run(["dockerd", "--version"], COMMAND_S)[0] == 127
+        return [], command == "docker" and run(["dockerd", "--version"], timeout)[0] == 127
     if not ids:
         return [], True
-    rc, out, _ = run([command, "inspect"] + ids, COMMAND_S)
+    rc, out, _ = run([command, "inspect"] + ids, timeout)
     items = _json_list(out)
     if items is None or (rc != 0 and not items):
         return [], False
@@ -1579,8 +1583,9 @@ def own_ips(run=run_cmd):
 def tunnel_programs(path=None):
     """The programs that carry a tunnel, from tunnel-programs.txt beside this file (or `path`): one name a line, `#`
     comments. None when there is no such file, or it can't be read: then no one has said whether a tunnel runs here,
-    and nothing may read as "no tunnel" (TUNNEL_NO_LIST). A file with no name in it (comments only) is the site saying
-    none does. The core ships no such file: which program is the site's to say."""
+    and nothing may read as "no tunnel" (TUNNEL_NO_LIST). A file with no name in it (comments only, or empty) is the
+    site saying none does. The core ships one, naming `frpc` (the one program its reader understands); a site may
+    replace it with its own."""
     p = Path(path) if path is not None else Path(__file__).with_name(TUNNEL_PROGRAMS_FILE)
     try:
         text = p.read_text(encoding="utf-8", errors="replace")
@@ -1589,7 +1594,8 @@ def tunnel_programs(path=None):
     return {line.split("#", 1)[0].strip() for line in text.splitlines()} - {""}
 
 
-TUNNEL_NO_LIST = ("No tunnel-programs list (_lib/%s), so no tunnel here is looked at (an empty list says none runs)"
+TUNNEL_NO_LIST = ("The tunnel-programs list (_lib/%s) is missing or unreadable, so no tunnel here is looked at and "
+                  "a tunnel may publish any listener (an empty list says none runs)"
                   % TUNNEL_PROGRAMS_FILE)    # the words every card gives the state, so the three say one thing
 
 
@@ -1601,9 +1607,11 @@ def boot_moment():
 
 
 CHANGED_SLACK_S = 1.0    # how much later than a program's start a file must have changed to count: the start is in
-#   clock ticks (10 ms) and a file's time in the kernel's coarse clock (a jiffy, 4 to 10 ms), and the boot moment is
-#   worked out now, so a clock step since the start moves it; a second covers all three, and a config written just
-#   before a restart (a deploy's write, then the start) stays before it
+#   clock ticks (10 ms) and a file's time in the kernel's coarse clock (a jiffy, 4 to 10 ms); a second covers that
+#   rounding, and a config written just before a restart (a deploy's write, then the start) stays before the start.
+#   It doesn't cover a wall-clock step since the start: the boot moment is worked out now, so a step moves the start by
+#   its size, and one over a second can show the line for a write before the start or hide one after it (rare, and the
+#   line is words only)
 
 
 def _config_file(argv):
@@ -1828,15 +1836,17 @@ TUNNEL_INCLUDE = "an include not read"
 
 
 def _changed_at(root, path, globs):
-    """When a host file last changed, its ctime, through the walker; None when it can't be opened. ctime, not mtime: a
-    copy that keeps the old mtime (`cp -p`, `rsync -t`) and a file renamed into place change it too, and nothing can set
-    it back."""
+    """When a host file last changed, through the walker; None when it can't be opened. Its ctime, not its mtime: a copy
+    that keeps the old mtime (`cp -p`, `rsync -t`) and a file renamed into place change it too, and nothing can set it
+    back. It moves on a chmod, a chown, a touch or a new hard link as well. The latest of that and the ctime of each
+    symlink the path passes: a link re-pointed at an older file changes the link, not the file."""
+    ctimes = []
     try:
-        fd = _open_contained(root, path, globs)
+        fd = _open_contained(root, path, globs, ctimes=ctimes)
         if fd is None:
             return None
         try:
-            return os.fstat(fd).st_ctime
+            return max(ctimes + [os.fstat(fd).st_ctime])
         finally:
             os.close(fd)
     except (OSError, ValueError):
@@ -1864,7 +1874,8 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
     changed more than CHANGED_SLACK_S after the program started: frp read them when it started, so what it runs may
     differ from what was read now. A file an `includes` pattern now matches that came after the start is one of them;
     an included file removed since is not seen (its folder's own time moves with every other file in it, measured: an
-    includes folder of 74 files, of which the pattern takes a few). `stamp(path)` gives when a file changed
+    includes folder of many files, of which the pattern takes a few, gave three false lines of four on the one host it
+    was measured on). `stamp(path)` gives when a file changed
     (`_changed_at` by default), and `booted` the boot moment (`boot_moment()` by default). A file that wasn't read is
     already a reason in `unknown`, so it is never also changed; a program whose start can't be read (0) is never
     changed."""
@@ -1998,12 +2009,14 @@ def exposed_flags(socks, targets, own):
 def read_exposure(host_procs, other_procs, run, root, silent):
     """(sockets, Tunnels): `ss` and read_tunnels, for the tools that flag each listener (the CVE watch and the
     inventory). While a tunnel's targets aren't known, the targets hold EVERY_LISTENER: such a tunnel may publish any
-    listener here, so each one counts as exposed through it, in both tools alike, until its config reads again."""
+    listener here, so each one counts as exposed through it, in both tools alike, until its config reads again. So
+    they do with no tunnel-programs list (missing or unreadable): which programs carry a tunnel isn't known, and no
+    one has said none does."""
     rc, ss_text, _ = run(["ss", "-Hltnup"], SS_TIMEOUT_S)
     if rc != 0:
         silent.append("sockets")
-    tunnels = read_tunnels(host_procs, other_procs, run, root, silent)
-    if tunnels.unknown:
+    tunnels = read_tunnels(host_procs, other_procs, run, root, silent, tunnel_programs())
+    if tunnels.unknown or not tunnels.listed:
         tunnels = tunnels._replace(targets=tunnels.targets | {EVERY_LISTENER})
     return parse_ss(ss_text) if rc == 0 else [], tunnels
 
@@ -2014,17 +2027,18 @@ Tunnels = namedtuple("Tunnels", "targets ips unknown changed listed")
 #   (tunnel_targets); listed: False when the tunnel-programs list is missing, so no tunnel was looked for
 
 
-def read_tunnels(host_procs, other_procs, run, root, silent):
-    """Tunnels: the one reading of the tunnels the CVE watch, the Security card and the inventory share, and the one
-    place that decides a tunnel's targets are unknown: it was started with no config named or with more than the one
-    config flag, or in a root of its own, or a config or include failed or isn't a file the reader fully reads
-    (`_config_file` and `_config_targets` read by one allow rule, so what they don't understand is unknown, never
-    harmless; a file read whole that names no service publishes nothing, and that is known). The Security card takes it
-    from here and raises one finding a program, and says which program's config changed since it started;
+def read_tunnels(host_procs, other_procs, run, root, silent, programs):
+    """Tunnels, for the `programs` that carry a tunnel (tunnel_programs(), read once by the caller so one answer decides
+    everything it does; None is no list): the one reading of the tunnels the CVE watch, the Security card and the
+    inventory share, and the one place that decides a tunnel's targets are unknown: it was started with no config named
+    or with more than the one config flag, or in a root of its own, or a config or include failed or isn't a file the
+    reader fully reads (`_config_file` and `_config_targets` read by one allow rule, so what they don't understand is
+    unknown, never harmless; a file read whole that names no service publishes nothing, and that is known). The Security
+    card takes it from here and raises one finding a program, and says which program's config changed since it started;
     read_exposure adds EVERY_LISTENER for the CVE watch and the inventory, which say why in a line (`unknown_text`) and
     stay whole. With no tunnel-programs list nothing is looked for (`listed` false), and each card says so
-    (TUNNEL_NO_LIST): a state that lasts until the list is put back, so no run is incomplete for it."""
-    programs = tunnel_programs()
+    (TUNNEL_NO_LIST): a state that lasts until the list is put back, so no run is incomplete for it; read_exposure
+    counts every listener as exposed meanwhile, as for targets that aren't known."""
     if programs is None:
         return Tunnels(set(), set(), [], [], False)
     unknown, changed = [], []
@@ -2040,27 +2054,33 @@ def read_tunnels(host_procs, other_procs, run, root, silent):
 
 def container_flags(c, targets, ips):
     """The exposed:* words of a container on a network of its own (a bridge): each published port's, as a listener's
-    (`sock_flags`), and `exposed:tunnel/<port>` for each tunnel target at one of its own addresses, which frp on this
-    host reaches without any port published. What listens inside isn't read (its sockets are in its own namespace), so
-    the target counts for the whole container, as a published port does. A target named by a host name is never placed
-    at a container (`dialled`)."""
+    (`sock_flags`), and `exposed:tunnel/<port>` for each tunnel target at one of its own addresses (`container_at`),
+    which frp on this host reaches without any port published. What listens inside isn't read (its sockets are in its
+    own namespace), so the target counts for the whole container, as a published port does. A target named by a host
+    name is never placed at a container (`dialled`). While a tunnel's targets aren't known (EVERY_LISTENER), a running
+    container with an address of its own is reached by it as every listener on the host is: `exposed:tunnel/*`, whatever
+    it listens on."""
     flags = []
     for proto, addr, port in c.ports:
         if port:
             flags += [f for f in sock_flags(Sock(proto, addr or "*", "", port, [], ()), targets, ips) if f not in flags]
+    if EVERY_LISTENER in targets:
+        if c.addresses:
+            flags = [f for f in flags if not f.startswith("exposed:tunnel/")] + ["exposed:tunnel/*"]
+        return flags
     for ip, port in sorted(targets, key=lambda t: (t[1], t[0])):
         flag = "exposed:tunnel/%d" % port
-        if flag not in flags and container_at([c], ip) is not None:
+        if flag not in flags and container_at([c], ip, ips) is not None:
             flags.append(flag)
     return flags
 
 
-def container_at(ctrs, ip):
+def container_at(ctrs, ip, ips):
     """The running container of `ctrs` that holds a tunnel target's address (as target_address spells it), or None:
-    for an address only, never a name, and never one this host holds itself (a container on the host's network has
-    no address of its own)."""
+    for an address only, never a name, and never one this host holds itself (`here`, by its addresses `ips`: a container
+    on the host's network has no address of its own, and one that reports an address of the host's is the host's)."""
     tries = dialled(ip)    # None for a name, and EVERY_LISTENER's `*` is none either; two for `localhost` and `::`
-    if tries is None or len(tries) != 1:
+    if tries is None or len(tries) != 1 or here(ip, ips):
         return None
     return next((c for c in ctrs if c.pid and str(tries[0]) in c.addresses), None)
 

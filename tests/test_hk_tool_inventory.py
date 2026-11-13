@@ -827,6 +827,27 @@ def test_read_exposure_stands_every_listener_in_for_a_tunnel_whose_targets_are_n
     assert hkinv.read_exposure([], [], run, "/", [])[1].targets == {("127.0.0.1", 22)}
 
 
+def test_read_exposure_reads_the_tunnel_programs_list_once(monkeypatch):
+    reads = []
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: reads.append(path) or {"tunnelc"})
+    hkinv.read_exposure([], [], lambda argv, timeout: (0, "", ""), "/", [])
+    assert len(reads) == 1
+
+
+def test_read_exposure_stands_every_listener_in_with_no_tunnel_programs_list_and_not_with_an_empty_one(monkeypatch):
+    """The user's pick (2026-11-12), "Core ships frpc; missing = unknown": a list that is missing or unreadable counts
+    as 'targets not known', every listener exposed through a tunnel, as for a config the reader can't read; a list that
+    says none runs counts none."""
+    run = lambda argv, timeout: (0, "", "")    # noqa: E731
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: None)
+    sockets, tunnels = hkinv.read_exposure([], [], run, "/", [])
+    assert tunnels.targets == {hkinv.EVERY_LISTENER} and not tunnels.listed and tunnels.unknown == []
+    assert hkinv.exposed_flags(hkinv.parse_ss(listener("127.0.0.1", 41013, "server", 301)), tunnels.targets, set()) == {
+        301: ["exposed:tunnel/41013"]}
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: set())
+    assert hkinv.read_exposure([], [], run, "/", [])[1].targets == set()
+
+
 def proc_of(argv, pid=300, exe="/opt/tun/tunnelc"):
     return Proc(pid, exe, os.path.basename(exe), argv, "", False, (1, 2))
 
@@ -1168,27 +1189,40 @@ def test_no_tunnel_programs_file_is_no_list_and_one_with_no_name_is_none(tmp_pat
     """An absent list is not "no tunnel": no one has said. A list of comments only is the site saying none runs."""
     assert hkinv.tunnel_programs(tmp_path / "absent.txt") is None
     assert hkinv.tunnel_programs(tmp_path) is None    # a folder, not a list: not read
-    assert hkinv.tunnel_programs() is None    # the core ships no such file
     (tmp_path / "t.txt").write_text("# a comment\n\n  tunnelc  # the client\nother\n")
     assert hkinv.tunnel_programs(tmp_path / "t.txt") == {"tunnelc", "other"}
     (tmp_path / "none.txt").write_text("# no tunnel runs here\n")
     assert hkinv.tunnel_programs(tmp_path / "none.txt") == set()
 
 
+def test_the_core_ships_a_list_naming_frpc_and_saying_a_site_may_replace_it():
+    """The user's pick (2026-11-12), "Core ships frpc; missing = unknown": the reader understands frp only. The shipped
+    file is read from the checkout, so what a host has beside hkinv.py doesn't matter here."""
+    shipped = HK / "tools" / "_lib" / hkinv.TUNNEL_PROGRAMS_FILE
+    assert hkinv.tunnel_programs(shipped) == {"frpc"}
+    assert "site may replace" in shipped.read_text() and "comments only" in shipped.read_text()
+
+
 def test_with_no_tunnel_programs_list_nothing_is_read_and_the_reading_says_so(monkeypatch):
-    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: None)
     monkeypatch.setattr(hkinv, "tunnel_targets", lambda *a, **k: pytest.fail("looked for a tunnel"))
     silent = []
-    got = hkinv.read_tunnels([proc_of(["t", "-c", "/x.toml"])], [], lambda argv, timeout: pytest.fail("ran"), "/", silent)
+    got = hkinv.read_tunnels([proc_of(["t", "-c", "/x.toml"])], [], lambda argv, timeout: pytest.fail("ran"), "/", silent,
+                             None)
     assert got == hkinv.Tunnels(set(), set(), [], [], False) and silent == []    # a state that lasts: no run is incomplete
 
 
-def test_the_inventory_says_there_is_no_tunnel_programs_list_and_stays_whole(tool, world, monkeypatch):
+def test_the_inventory_says_there_is_no_tunnel_programs_list_flags_every_listener_and_stays_whole(tool, world, monkeypatch):
+    """"Targets not known" for a missing list: a loopback listener nothing else reaches is exposed through a tunnel, as
+    for a config that can't be read; the line says which, and the run is whole."""
+    world.proc(301, "/opt/web/server")
+    world.ss = listener("127.0.0.1", 41013, "server", 301)
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: None)
     r = world.go(tool)
-    assert r.rc == 0 and hkinv.TUNNEL_NO_LIST in r.text.splitlines()
+    assert r.rc == 0 and hkinv.TUNNEL_NO_LIST in r.text.splitlines() and "Not answered" not in r.text
+    assert "exposed:tunnel/41013" in r.flags("binary", "proc", "/opt/web/server")
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: set())
-    assert hkinv.TUNNEL_NO_LIST not in world.go(tool).text
+    r = world.go(tool)
+    assert hkinv.TUNNEL_NO_LIST not in r.text and "exposed:tunnel/41013" not in r.flags("binary", "proc", "/opt/web/server")
 
 
 # -- a tunnel's config changed since it started ------------------------------------------------------------------------
@@ -1256,6 +1290,37 @@ def test_the_default_stamp_is_the_files_ctime_through_the_walker(world, monkeypa
     assert hkinv._changed_at(str(world.root), "/etc/hidden.toml", ["/etc/hidden*"]) is None
 
 
+def test_a_config_restored_with_its_old_mtime_is_still_changed(world, monkeypatch):
+    """The ctime, not the mtime: `cp -p` and `rsync -t` set the mtime back, and nothing sets the ctime back."""
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: [])
+    path = world.put("etc/t.toml", SERVICE)
+    hour_ago = time.time() - 3600
+    os.utime(str(path), (hour_ago, hour_ago))
+    since_boot = time.clock_gettime(time.CLOCK_BOOTTIME)
+    procs = [started_proc(["t", "-c", "/etc/t.toml"], 300, int((since_boot - 60) * os.sysconf("SC_CLK_TCK")))]
+    changed = []
+    hkinv.tunnel_targets(procs, {"tunnelc"}, root=str(world.root), changed=changed)
+    assert os.stat(str(path)).st_mtime < time.time() - 3000 and [p.pid for p in changed] == [300]
+
+
+def test_a_symlink_re_pointed_after_the_start_is_a_change_though_the_file_it_points_at_is_older(world):
+    """frp read the file the link pointed at then: a re-pointed link changes the link, not the file (and a link to a link,
+    or a link in a folder's place, is the same). Each link the walker passes gives its own ctime."""
+    root = str(world.root)
+    file = world.put("etc/a.toml", SERVICE)
+    time.sleep(0.05)    # a file's time is the kernel's coarse clock (4 to 10 ms)
+    (world.root / "etc/l1").symlink_to("a.toml")
+    time.sleep(0.05)
+    (world.root / "etc/main.toml").symlink_to("l1")
+    ctimes = []
+    os.close(hkinv._open_contained(root, "/etc/main.toml", ctimes=ctimes))
+    file_ctime = os.stat(str(file)).st_ctime
+    assert ctimes == [os.lstat(str(world.root / "etc/main.toml")).st_ctime, os.lstat(str(world.root / "etc/l1")).st_ctime]
+    assert file_ctime < ctimes[1] < ctimes[0]
+    assert hkinv._changed_at(root, "/etc/main.toml", []) == ctimes[0]    # not the file's alone
+    assert hkinv._changed_at(root, "/etc/a.toml", []) == file_ctime    # no link on the way
+
+
 def test_read_tunnels_gives_the_changed_programs(world, monkeypatch):
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
     monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: [])
@@ -1264,7 +1329,7 @@ def test_read_tunnels_gives_the_changed_programs(world, monkeypatch):
     world.proc(300, "/opt/tun/tunnelc", argv=["/opt/tun/tunnelc", "-c", "/etc/t.toml"],
                start=int((since_boot - 60) * os.sysconf("SC_CLK_TCK")))
     procs = hkinv.processes(str(world.root / "proc"))
-    got = hkinv.read_tunnels(procs, [], world, str(world.root), [])
+    got = hkinv.read_tunnels(procs, [], world, str(world.root), [], {"tunnelc"})
     assert got.targets == APP and [p.pid for p in got.changed] == [300] and got.listed
 
 
@@ -1291,7 +1356,61 @@ def test_a_tunnel_target_at_a_containers_address_flags_the_container_and_a_name_
     assert hkinv.container_flags(c, {("198.51.100.5", 80), ("198.51.100.6", 81), ("127.0.0.1", 82)}, set()) == ["exposed:tunnel/80"]
     for name in ("shop", "localhost", "::", "*"):
         assert hkinv.container_flags(c, {(name, 80)}, set()) == [], name
-    assert hkinv.container_at([c], "198.51.100.5") is c and hkinv.container_at([c._replace(pid=0)], "198.51.100.5") is None
+    assert hkinv.container_at([c], "198.51.100.5", set()) is c
+    assert hkinv.container_at([c._replace(pid=0)], "198.51.100.5", set()) is None
+
+
+def test_a_containers_top_level_address_pair_is_read_too(world):
+    """podman's, and an older docker's: `NetworkSettings.IPAddress` and `GlobalIPv6Address` beside `Networks`."""
+    item = ctr("old", pid=70)
+    item["NetworkSettings"].update({"IPAddress": "198.51.100.9", "GlobalIPv6Address": "2001:db8::9"})
+    docker(world, [item])
+    [c] = hkinv.containers(world)[0]
+    assert c.addresses == ("198.51.100.9", "2001:db8::9")
+    assert hkinv.container_flags(c, {("198.51.100.9", 80)}, set()) == ["exposed:tunnel/80"]
+
+
+PUBLISHED_80 = {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]}
+
+
+def test_while_targets_are_not_known_a_running_container_with_an_address_of_its_own_is_exposed_through_the_tunnel(world):
+    """Every listener counts as exposed through a tunnel whose targets aren't known, and frp on this host reaches a
+    bridge container's own listeners as it reaches the host's: `exposed:tunnel/*`, whatever it listens on."""
+    docker(world, [bridge_ctr("quiet"), bridge_ctr("pub", ports=PUBLISHED_80, pid=71), bridge_ctr("none", networks={}, pid=72),
+                   bridge_ctr("down", pid=0), bridge_ctr("rootless", networks={}, pid=73, ports=PUBLISHED_80)])
+    flags = {c.name: hkinv.container_flags(c, {hkinv.EVERY_LISTENER}, set()) for c in hkinv.containers(world)[0]}
+    assert flags == {"quiet": ["exposed:tunnel/*"],
+                     "pub": ["exposed:tcp/8080", "exposed:tunnel/*"],    # its port's own word is the one `*` stands for
+                     "none": [],    # no address of its own: nothing here dials it
+                     "down": [],
+                     "rootless": ["exposed:tcp/8080", "exposed:tunnel/8080"]}    # no address read: its published port only
+    quiet = hkinv.containers(world)[0][0]
+    assert hkinv.container_flags(quiet, {hkinv.EVERY_LISTENER, ("198.51.100.5", 80)}, set()) == ["exposed:tunnel/*"]
+
+
+def test_the_inventory_flags_a_bridge_container_while_a_tunnels_targets_or_the_list_are_not_known(tool, world, monkeypatch):
+    docker(world, [bridge_ctr()])
+    world.proc(70, "/usr/sbin/webd", root=world.container_root("shop"))
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    world.put("run/tunnel.toml", '[store]\npath = "/x.json"\n' + SERVICE)    # a store: targets not known
+    world.proc(300, "/opt/tun/tunnelc", argv=["/opt/tun/tunnelc", "-c", "/run/tunnel.toml"])
+    r = world.go(tool)
+    assert_exposure_not_known(r)
+    assert "exposed:tunnel/*" in r.flags("container", "docker", "shop")
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: None)
+    assert "exposed:tunnel/*" in world.go(tool).flags("container", "docker", "shop")
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: set())
+    assert "exposed:tunnel/*" not in world.go(tool).flags("container", "docker", "shop")
+
+
+def test_an_address_the_host_holds_is_never_a_containers(world):
+    """The Security card says "nothing listens there now" for it (`here` first); the CVE watch and the inventory must not
+    name a container for it, or two cards name two owners for one target."""
+    docker(world, [bridge_ctr()])
+    [c] = hkinv.containers(world)[0]
+    targets = {("198.51.100.5", 80)}
+    assert hkinv.container_flags(c, targets, {"198.51.100.5"}) == [] and hkinv.container_at([c], "198.51.100.5", {"198.51.100.5"}) is None
+    assert hkinv.container_flags(c, targets, {"192.0.2.1"}) == ["exposed:tunnel/80"]
 
 
 def test_the_inventory_flags_a_container_a_tunnel_reaches_at_its_bridge_address(tool, world, monkeypatch):
@@ -1302,7 +1421,6 @@ def test_the_inventory_flags_a_container_a_tunnel_reaches_at_its_bridge_address(
     world.proc(70, "/usr/sbin/webd", root=world.container_root("shop"))
     r = world.go(tool)
     assert r.rc == 0 and "exposed:tunnel/80" in r.flags("container", "docker", "shop")
-
 
 
 def test_a_loopback_listener_named_by_a_tunnel_is_exposed(tool, tunnel):
