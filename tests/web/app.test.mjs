@@ -114,7 +114,9 @@ class FakeEl extends FakeNode {
 
   scrollIntoView(opts) { (globalThis.scrolledTo ||= []).push([this, opts]); }
 
-  getBoundingClientRect() { return { top: globalThis.topOf ? globalThis.topOf(this) : 0 }; }    // a test says where
+  getBoundingClientRect() {    // a test says where
+    return { top: globalThis.topOf ? globalThis.topOf(this) : 0, bottom: globalThis.bottomOf ? globalThis.bottomOf(this) : 0 };
+  }
 }
 
 const byId = new Map();
@@ -1628,6 +1630,21 @@ test("a redraw keeps a reader up the page where they are and one at the bottom t
 });
 
 
+test("a redraw with the reader at the bottom keeps them there", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = talk(422, { state: "idle", session: SID, resume_cmd: RESUME }, { lines: [ln(1, "claude", "one")] });
+  await showCase(c);
+  scrolls(panelBody(), 1500);    // at the bottom of a 2000 px body (500 px of it showing)
+  gets["/api/cases/422"] = answer(c, {}, [ln(1, "claude", "one"), ln(2, "claude", "two")]);
+  document.visibilityState = "visible";
+  statuses.push({ ...status(T, []), run_code: "code-9" });
+  listeners.visibilitychange();    // not a poll: the poll's own follow would hide the redraw's
+  await settle();
+  await settle();
+  assert.equal(panelBody().scrollTop, 2000);
+});
+
 // -- coming back, a turn elsewhere, the agent going off, drafts, where a case opens ---------------------------------------
 
 test("coming back to a case page asks for it again", async () => {
@@ -1739,6 +1756,27 @@ test("a case opens at the bottom when a turn is going, and at the top when nothi
 const CSS = readFileSync(new URL("../../web/style.css", import.meta.url), "utf8");
 const BASH = { id: 500, case: 300, host: "hub", kind: "tool", tool: "Bash", say: "Claude wants to run", shown: "df -h",
   cut: false, differs: false, allow_why: "", description: "", subagent: "", questions: [], opened: T - 5 };
+
+test("a case opens at the real bottom on its first open, under the prompt and the live line drawn after the rest",
+  async () => {
+    await pollWith({});
+    pollTimers.length = 0;
+    const panel = panelBody();
+    const was = panel.scrollHeight;
+    // as in a browser, the panel is as tall as what is drawn in it: the prompt and live regions fill in last
+    Object.defineProperty(panel, "scrollHeight", { configurable: true, set() {},
+      get: () => 1000 + 300 * byClass(panel, "prompt").length + 100 * byClass(panel, "live").length });
+    panel.clientHeight = 500;
+    try {
+      await showCase(talk(439, { state: "waiting", session: SID, resume_cmd: RESUME, prompts: [{ ...BASH, id: 610, case: 439 }] }));
+      assert.equal(panel.scrollTop, 1300);
+      await showCase(talk(440, { state: "running", session: SID, resume_cmd: RESUME, live: { text: "at it", tool: null } }));
+      assert.equal(panel.scrollTop, 1100);
+    } finally {
+      Object.defineProperty(panel, "scrollHeight", { configurable: true, enumerable: true, writable: true, value: was });
+      pollTimers.length = 0;
+    }
+  });
 const QUESTION = { ...BASH, kind: "question", tool: "AskUserQuestion", say: "Claude asks", shown: "{}" };
 const PLAN = { ...BASH, kind: "plan", tool: "ExitPlanMode", say: "Claude proposes a plan", shown: "plan" };
 const WHY = "It holds what reads as a secret, so it can't be allowed.";    // a server's allow_why, made up
@@ -2919,6 +2957,7 @@ test("a needs_confirm tool's Run asks once and sends confirm", async () => {
   assert.deepEqual(confirms, ["Run asker on hub?"]);
   assert.equal(posts.length, before + 1);
   assert.equal(posts.at(-1).confirm, true);
+  assert.equal(posts.at(-1).by_hand, true);    // the form is the user's own word; a button's tap never says so
   assert.equal(posts.at(-1).tool, "asker");
   assert.equal(typeof posts.at(-1).code, "string");
 });
@@ -3486,11 +3525,139 @@ test("taps are grouped by role: feedback, what closes it, then the main action l
   assert.deepEqual(buttons(feedback).map((b) => [b.textContent, b.className]),
     [["Noise", "tap tap-feedback"], ["Should have pushed", "tap tap-feedback"]]);
   assert.equal(close.className, "tap-group tap-close-group");
-  assert.deepEqual(buttons(close).map((b) => [b.textContent, b.className]),
-    [["Dismiss", "tap"], ["Resolve", "tap tap-main tap-resolve"]]);
+  assert.deepEqual(buttons(close).map((b) => [b.textContent, b.className]), [["Dismiss", "tap"]]);
+  const bar = byClass(panelBody(), "taps-bar")[0];    // the main action comes last, in its own bar
+  assert.deepEqual(buttons(bar).map((b) => [b.textContent, b.className]), [["Resolve", "tap tap-main tap-resolve"]]);
   await showCase({ ...CASE, id: 411, fix: null, taps: ["resolve"], resolve_check: { tool: "app-check", host: "hub" } });
-  assert.deepEqual(buttons(byClass(panelBody(), "taps")[0]).map((b) => b.textContent), ["Resolve: check now"]);
+  assert.deepEqual(buttons(byClass(panelBody(), "taps-bar")[0]).map((b) => b.textContent), ["Resolve: check now"]);
+  assert.equal(byClass(panelBody(), "taps").length, 0);    // nothing else to tap: no row for it
   assert.equal(byClass(panelBody(), "tap-feedback-group").length, 0);    // no feedback taps: no label either
+});
+
+test("Resolve and the taps' words are in a bar at the case's end; a case with no Resolve, and a suggestion, have none",
+  async () => {
+    await showCase({ ...CASE, id: 415, kind: "capture", source: "event", taps: ["resolve", "noise", "should-push", "dismiss"],
+      resolve_check: null });
+    const kids = panelBody().children;
+    assert.deepEqual(kids.slice(-3).map((e) => e.className), ["tl-fold ev-fold", "actions taps", "taps-bar"]);
+    const bar = kids.at(-1);
+    assert.deepEqual(bar.children.map((e) => e.className), ["tap-say", "actions"]);    // the words, then Resolve
+    assert.deepEqual(buttons(kids.at(-2)).map((b) => b.textContent), ["Noise", "Should have pushed", "Dismiss"]);
+    calm();
+    answers.push({ status: 400, body: { error: "the case is closed" } });
+    named(panelBody(), "Dismiss").click();    // another tap's words land there too, in view
+    await settle();
+    assert.equal(byClass(bar, "tap-say")[0].textContent, "400 the case is closed");
+    const why = "logins reports what happened, which no fix clears: it closes when the finding clears, or tap Expected";
+    await showCase({ ...CASE, id: 416, kind: "security", fix: null, taps: ["expected"], resolve_why: why });
+    assert.equal(byClass(panelBody(), "taps-bar").length, 0);
+    assert.deepEqual(panelBody().children.slice(-3).map((e) => e.className), ["actions taps", "dim resolve-why", "tap-say"]);
+    await showCase(ideaPage(417));    // Accept stays with the suggestion's other taps, under its body
+    assert.equal(byClass(panelBody(), "taps-bar").length, 0);
+    assert.deepEqual(buttons(byClass(panelBody(), "taps")[0]).map((b) => b.textContent).at(-1), "Accept");
+    closePage();
+  });
+
+test("a Resolve that closes the case keeps its answer in a bar of words, which the next plain draw takes away", async () => {
+  const c = { ...CASE, id: 418, fix: null, taps: ["resolve"], resolve_check: null };
+  await showCase(c);
+  calm();
+  gets["/api/cases/418"] = { ...c, closed: T, close_reason: "resolved by the user", taps: [] };    // the redraw reads it closed
+  answers.push({ status: 200, body: { ok: true, closed: "resolved by the user" } });
+  named(panelBody(), "Resolve").click();
+  await settle();
+  await settle();
+  assert.equal(named(panelBody(), "Resolve"), undefined);    // the closed case has no Resolve
+  const bar = panelBody().children.at(-1);
+  assert.equal(bar.className, "taps-bar");    // the answer is where a phone's bar sticks, not at the case's end
+  assert.deepEqual(bar.children.map((e) => [e.className, e.textContent]), [["tap-say", "Resolved."]]);
+  document.visibilityState = "visible";
+  listeners.visibilitychange();    // coming back to the page draws it with no message
+  await settle();
+  assert.equal(byClass(panelBody(), "taps-bar").length, 0);
+  // a check that finds it fixed closes the case too, and its words and "Closed: fixed." stay
+  const k = { ...CASE, id: 419, fix: null, taps: ["resolve"], resolve_check: { tool: "app-check", host: "hub" } };
+  await showCase(k);
+  calm();
+  gets["/api/cases/419"] = { ...k, closed: T, close_reason: "fixed", taps: [] };
+  answers.push({ status: 200, body: { ok: true, check: "fixed", words: "app-check on hub no longer shows it",
+    closed: "fixed", run: 11 } });
+  named(panelBody(), "Resolve: check now").click();
+  await settle();
+  await settle();
+  const checked = panelBody().children.at(-1);
+  assert.equal(checked.className, "taps-bar");
+  assert.equal(byClass(checked, "tap-say")[0].textContent, "app-check on hub no longer shows it. Closed: fixed.");
+});
+
+test("the tap words of an open case with no Resolve stay at its end, and with Resolve they go in the bar above it", async () => {
+  // Look into it, on a case with no Resolve (an ask case has none): its words are the case's last line, with no bar
+  const c = talk(430, {}, { kind: "rule", source: "finding" });
+  await showCase(c);
+  calm();
+  gets["/api/cases/430"] = answer(c, { state: "running", session: SID, resume_cmd: RESUME });
+  named(panelBody(), "Look into it").click();
+  await settle();
+  await settle();
+  assert.equal(byClass(panelBody(), "taps-bar").length, 0);
+  assert.equal(panelBody().children.at(-1).className, "tap-say");    // as at the case's end before the bar existed
+  assert.equal(panelBody().children.at(-1).textContent, "Claude is looking into it.");
+  // Stop, the same
+  calm();
+  answers.push({ status: 200, body: { ok: true } });
+  named(panelBody(), "Stop").click();
+  await settle();
+  await settle();
+  assert.equal(byClass(panelBody(), "taps-bar").length, 0);
+  assert.equal(panelBody().children.at(-1).textContent, "Stopping.");
+  // a security case's Expected (no Resolve) leaves the case open: "Done." is not a closing answer either
+  const sec = { ...CASE, id: 431, kind: "security", fix: null, taps: ["expected"], resolve_why: "it closes when the finding clears" };
+  await showCase(sec);
+  calm();
+  answers.push({ status: 200, body: { ok: true } });
+  named(panelBody(), "Expected").click();
+  await settle();
+  await settle();
+  assert.equal(byClass(panelBody(), "taps-bar").length, 0);
+  assert.equal(panelBody().children.at(-1).textContent, "Done.");
+  // an open case with Resolve keeps the bar for the words of another tap, as it always had (Resolve is in it)
+  const open = { ...CASE, id: 432, fix: null, taps: ["noise", "resolve"], resolve_check: null };
+  await showCase(open);
+  calm();
+  answers.push({ status: 200, body: { ok: true } });
+  named(panelBody(), "Noise").click();
+  await settle();
+  await settle();
+  const bar = byClass(panelBody(), "taps-bar")[0];
+  assert.deepEqual(bar.children.map((e) => e.className), ["tap-say", "actions"]);
+  assert.equal(byClass(bar, "tap-say")[0].textContent, "Done.");
+  closePage();
+});
+
+test("on a phone the Resolve bar sticks to the panel's bottom edge, and on a desktop it stays at the case's end", () => {
+  const at = CSS.indexOf("@media (max-width: 600px)");
+  const phone = CSS.slice(at, CSS.indexOf("\n}\n", at) + 2);    // the phone block alone: a sticky rule outside it fails
+  // -16px: the panel body's bottom padding, which a sticky bottom would otherwise keep below the bar
+  assert.match(CSS, /\.panel-body \{ padding: 4px 16px 16px;/);
+  assert.match(phone, /\.taps-bar \{ position: sticky; bottom: -16px;[^}]*margin: 16px -16px -16px;/);
+  assert.match(phone, /\.taps-bar \{[^}]*background: var\(--surface\);[^}]*border-top: 1px solid var\(--line\);/);
+  assert.match(phone, /\.taps-bar \.actions > button \{ flex: 1 0 100%; \}/);
+  assert.match(phone, /\.taps-bar \.tap-say \{ max-height: 4lh; overflow-y: auto; \}/);    // the words' cap: 4 lines, the rest scrolls
+  assert.doesNotMatch(CSS.slice(0, at), /max-height: 4lh/);    // and only on a phone, where the bar is sticky
+  assert.doesNotMatch(CSS.slice(0, at), /sticky/);
+  assert.doesNotMatch(CSS.slice(at + phone.length), /sticky/);
+  assert.match(CSS, /\.taps-bar \.actions \{ justify-content: flex-end;/);    // a desktop's Resolve at the right edge
+});
+
+test("on a phone the Resolve bar is hidden while a text field in the panel has focus, and nowhere else", () => {
+  const at = CSS.indexOf("@media (max-width: 600px)");
+  const phone = CSS.slice(at, CSS.indexOf("\n}\n", at) + 2);
+  // the reply box, a deny or dismiss reason, any text entry (a checkbox or a button is no keyboard); CSS, so there is
+  // no script to race the keyboard (a script that scrolled the field above the bar failed on an iPhone)
+  assert.match(phone, /\.panel-body:has\(textarea:focus, input:not\(\[type="checkbox"\]\):focus\) \.taps-bar \{ display: none; \}/);
+  assert.doesNotMatch(CSS.slice(0, at), /:focus\) \.taps-bar/);    // a desktop's Resolve is in the flow: it stays
+  assert.doesNotMatch(CSS.slice(at + phone.length), /:focus\) \.taps-bar/);
+  assert.doesNotMatch(readFileSync(new URL("../../web/app.js", import.meta.url), "utf8"), /clearBar|BAR_GAP/);    // the script it replaces
 });
 
 test("Resolve with a check says it is checking, then the server's words; still there reads amber", async () => {
@@ -3677,7 +3844,33 @@ test("Look into it and Send start work (blue outline); the taps and their groups
   assert.match(CSS, /\.tap-group \{ display: flex; flex-wrap: wrap; align-items: center; gap: 20px;/);
   assert.match(CSS, /\.words \.actions \{ margin-top: 6px; justify-content: flex-end; \}/);    // Send at the box's right edge
   const phone = CSS.slice(CSS.indexOf("@media (max-width: 600px)"));
-  assert.match(phone, /\.words \.actions button, \.agent-taps button \{ flex: 1 1 100%; \}/);
+  assert.match(phone, /\.agent-taps button \{ flex: 1 1 100%; \}/);    // Look into it fills the width; Send does not (next test)
+  assert.doesNotMatch(phone, /\.words \.actions button/);
+});
+
+// A phone's keyboard covers the foot of the screen, and the browser scrolls the focused box into view: what stands on
+// the box's own row comes with it, what is under it is cut at the panel's edge (a real iPhone, 2026-11-12). So Send
+// stands at the right of its box, 64 px wide. Both reply boxes are this one `.words` box: the case's and the home
+// page's ask box, so the rule is for `.words`, not for the panel's.
+test("on a phone Send stands on its box's row, in the case's reply box and in the home page's ask box", async () => {
+  const at = CSS.indexOf("@media (max-width: 600px)");
+  const phone = CSS.slice(at, CSS.indexOf("\n}\n", at) + 2);
+  assert.match(phone, /\n  \.words \{ display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; \}/);    // not `.panel-body .words`
+  assert.match(phone, /\n  \.words textarea\.words-text \{ flex: 1 1 0; width: auto; min-width: 0; \}/);
+  assert.match(phone, /\n  \.words \.actions \{ margin-top: 0; \}/);    // the desktop's 6 px under the box is gone
+  assert.match(phone, /\n  \.words \.tap-say \{ flex-basis: 100%; margin-top: 0; \}/);    // the line a Send answers with is its own row
+  assert.doesNotMatch(phone, /\.words[^{]*button[^{]*\{[^}]*flex: 1 1 100%/);    // Send is not full width under the box
+  assert.doesNotMatch(CSS.slice(0, at), /\n\.words \{[^}]*display: flex/);    // a desktop keeps Send under the box's right edge
+  await pollWith({});
+  const shape = (box) => box.children.map((e) => e.className.split(" ")[0]);    // the line may carry `bad` or `warn`
+  const ask = document.getElementById("ask").children[0];
+  await showCase(talk(428, {}, {}));
+  const reply = byClass(panelBody(), "words")[0];
+  for (const box of [ask, reply]) {
+    assert.equal(box.className, "words");
+    assert.deepEqual(shape(box), ["words-text", "actions", "tap-say"]);    // the field, Send's row, the line
+    assert.deepEqual(buttons(box.children[1]).map((b) => b.textContent), ["Send"]);
+  }
 });
 
 test("Look into it and Send wear the starts-work look", async () => {
@@ -4017,6 +4210,63 @@ test("the panel's body is its scroll box, and the page under an open panel is lo
   assert.match(CSS, /html \{ scrollbar-gutter: stable; \}/);    // a desktop page doesn't shift as its scrollbar hides
   assert.match(CSS, /dialog\.panel\[open\] \{ display: flex; flex-direction: column; \}/);
   const phone = CSS.slice(CSS.indexOf("@media (max-width"));
-  assert.match(phone, /dialog\.panel \{[^}]*height: 100dvh;/);
+  assert.match(phone, /dialog\.panel \{[^}]*height: 100dvh;[^}]*max-height: 100dvh;/);    // the screen: 100dvh ended at the visible edge on an iPhone
+  assert.doesNotMatch(CSS, /--vv-/);    // nothing sizes it from the visual viewport
+  assert.doesNotMatch(phone, /dialog\.panel \{[^}]*\btop:/);
   assert.match(phone, /button\.kept-run \{ min-height: 44px; \}/);
+});
+
+// On an iPhone whose controls are iOS 26's (the exact version wasn't recorded), Safari appears to draw the document
+// below the visible area under its glass (the status bar, the toolbar, the band of controls above the keyboard): a
+// fixed box, which a modal dialog and its backdrop are, stops at the visible edge, so
+// the home page showed there, with its own Allow, Deny and reason fields (a real iPhone, 2026-11-12). On a phone the
+// panel is the whole screen and nothing of the page is wanted behind it: it is not drawn, and what is behind has the
+// panel's colour. A desktop's page stays, dimmed, around the panel.
+test("on a phone nothing is drawn behind an open panel, and what is behind has the panel's colour", () => {
+  const at = CSS.indexOf("@media (max-width: 600px)");
+  const phone = CSS.slice(at, CSS.indexOf("\n}\n", at) + 2);
+  const rest = CSS.slice(0, at) + CSS.slice(at + phone.length);
+  assert.match(CSS, /\ndialog\.panel \{[^}]*background: var\(--surface\);/);    // the panel's colour
+  assert.match(phone, /dialog\.panel::backdrop \{ background: var\(--surface\); \}/);
+  assert.match(phone, /html:has\(dialog\.panel\[open\]\) body \{ background: var\(--surface\); \}/);
+  assert.match(phone, /html:has\(dialog\.panel\[open\]\) body > :not\(dialog\) \{ visibility: hidden; \}/);    // visibility keeps the layout: the page is where it was on close
+  assert.doesNotMatch(phone, /body > :not\(dialog\) \{[^}]*display: none/);
+  assert.match(rest, /dialog\.panel::backdrop \{ background: rgba\(0, 0, 0, 0\.45\); \}/);    // a desktop's dimmed page is as it was
+  assert.doesNotMatch(rest, /visibility: hidden/);
+  assert.doesNotMatch(rest, /:not\(dialog\)/);
+});
+
+// The case panel does not follow the visual viewport. On the iPhone it checked, `100dvh` already ended where the visible
+// area ends, with the keyboard up too, and what showed below was the document under Safari's glass, which no size given to
+// the panel changes (2026-11-12). A stand-in visual viewport that notes every use: the page opens a case, opens another
+// in the open panel and closes it, and touches the stand-in not once.
+test("the case panel never reads or listens to the visual viewport", async () => {
+  const used = [];
+  const vv = {
+    addEventListener(t) { used.push(`listen ${t}`); },
+    removeEventListener(t) { used.push(`unlisten ${t}`); },
+    get height() { used.push("height"); return 351; },
+    get offsetTop() { used.push("offsetTop"); return 62; },
+    get width() { used.push("width"); return 390; },
+    get offsetLeft() { used.push("offsetLeft"); return 0; },
+    get scale() { used.push("scale"); return 1; },
+  };
+  const panel = document.getElementById("panel");
+  const closeIt = () => { panel.close(); panel.on.close(); };    // the browser fires `close` after close()
+  closeIt();
+  window.visualViewport = vv;
+  try {
+    await showCase({ ...CASE, id: 470 });
+    assert.equal(panel.open, true);
+    await showCase({ ...CASE, id: 471 });    // another case in the open panel
+    closeIt();
+    await showCase({ ...CASE, id: 472 });    // and opened again
+    closeIt();
+    assert.deepEqual(used, []);
+  } finally {
+    delete window.visualViewport;
+  }
+  const code = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+  assert.doesNotMatch(code, /visualViewport|fitPanel|followViewport|releaseViewport|--vv-/);
+  assert.deepEqual(code.match(/\.style\.\w+/g), [".style.gridRowEnd"]);    // the card packing's: no script sizes the panel
 });

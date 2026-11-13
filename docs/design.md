@@ -55,7 +55,8 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
   run takes its one confirm and the run code (`Engine.tool_needs_code`). It isn't `changes`: `_mark_due` and `fix_tools`
   read `changes` alone, so a run refreshes no card and the tool is never offered as a fix.
 - `hk run` and `hk read` send `case` from `HK_CASE`, `/api/run` passes it on, and `_run` keeps it in `runs.case_id`, so
-  a run's row names the case it was for. Nothing counts by it.
+  a run's row names the case it was for. Nothing counts by it, except that a run which names a case is a Claude turn's and
+  is never `by_hand` (see Units whose restart is no fix).
 - `events = true` (default false) says what the tool finds happened and stays in its window (`logins`: a login in the last
   24 h), so no fix clears it: its findings' cases get no Resolve check (`CaseBook.check_of`). Nothing else reads it.
 - `keep_detail = true` (default false): its scheduled runs pass `--detail`, so the output the store keeps is the whole
@@ -466,7 +467,7 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   (`Feeds.ubuntu_record`), for the subject's source package and the release's codename (`VERSION_CODENAME`, else
   `UBUNTU_CODENAME`, as written: it is only compared). The IDs of those CVEs leave the host for ubuntu.com, from the
   host's own address. A kept container on the same release shares the subject, so the answer; one on another release or
-  distribution is never asked. Four or five a run on the fleet (measured 2026-11-11), so nothing is kept: every run
+  distribution is never asked. A few a run on a fleet (measured 2026-11-11), so nothing is kept: every run
   asks again. `not-affected` takes the hit off both tiers; `released` does when the host's
   `dpkg --compare-versions <installed> ge <fixed>` says so (Ubuntu keeps the fixed version in `description`, and that
   version, for this release, is the fix a known-exploited line names in place of OSV's);
@@ -552,7 +553,9 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
 - `chart`: JSON, either a history chart (metrics from the store) or data the tool computed.
 - `log`: lines shown as they are, in a box.
 - `action`: a button, `{"label", "tool", "args", "for"}`. `for` ties it to a finding's key, which makes it that
-  finding's fix.
+  finding's fix. A `unit-restart` button for a unit whose restart is no fix never leaves the run's text: `buttons.py`
+  takes it out on the way through and leaves one dim line, `button dropped: unit-restart <unit> <why>`, where it stood
+  (see Units whose restart is no fix, under Cases).
 - `image`: a PNG or JPEG in base64. `images.py` decodes it into the run's output folder and puts a markdown image
   in its place, so the base64 never reaches the store or the API.
 - `detail`: markdown for the detail view alone (`Report.detail`). A card leaves it out (`blocks.drop_detail`, in
@@ -727,8 +730,9 @@ tools. Neither is touched by `make install`.
 - `toolspec.overlay_files()` maps each relative path to the last folder that has it. That is the file-by-file rule
   for `run`, data files and `_lib`. `__pycache__` and dot names are skipped at every level.
 - `tool.toml` merges top-level keys, later folders winning. A later `[params]` replaces the whole table.
-- Readers of a tool's data files (the host tool's `hosts.txt`, the scout's read of an expected list, `seeded_entries`) go
-  through `overlay_file()`, so they see the same winning file the run gets.
+- Readers of a tool's data files (the host tool's `hosts.txt`, the scout's read of an expected list, `seeded_entries`,
+  `unit-restart/no-fix.txt`) go through `overlay_file()`: the winning copy across the layers. The daemon alone reads
+  `no-fix.txt`; it ships in the tool's tar and nothing on a host reads it.
 - At start every listed folder must be a readable directory, or the start fails naming it. The `_lib` folders that
   exist at start are pinned, and a run walks them strictly: a folder that vanished fails the run rather than being
   skipped. A site folder half-way through an install therefore fails loudly, never quietly falls back.
@@ -1170,7 +1174,69 @@ keeps the deadline and puts a running triage back in the queue.
 
 **One-tap fixes.** A case's fix is its finding's own `action`, or one the model proposed. A model fix must name an
 installed `changes = true` tool, the case's own host, and arguments the tool's params accept; anything else is
-dropped. The model proposes none on a look, a review or a security case: no fix tool ends a CVE or an unexpected
+dropped, a restart of a unit that stops the host too.
+
+**Units whose restart is no fix.** The whole rule is written here, once: the README, the code's comments and the other
+sections point to it.
+- **The rule** is `triage.refused_restart(tools, tool, host, args)`. For a run of `unit-restart` it gives the words
+  `unit-restart <unit> <why>` when the unit stops the host (`stops_host`), when it is on the site's list, and for any
+  unit while that list can't be read (it may name the unit); for every other run it gives None. It reads the unit as
+  the run does (`resolve_args`) and asks `triage.restart_refusal` for it. The answer is worked out at each ask and
+  written nowhere.
+- **The list** is `unit-restart/no-fix.txt`, the winning copy across the tool's layers (`site_no_fix`, read as
+  utf-8-sig); no file lists nothing, and the core ships none. Every word on a line that is not a comment names a unit,
+  in any case and with `.service` or not, and a template (`backup@.service`) names its instances. A word that can't be
+  a unit name (`nightly-backup.servise`: a name with a dot must end in one of systemd's eleven unit types,
+  systemd.unit(5) "Valid unit names"), or a file that can't be read, makes the rule refuse every unit, and its words
+  quote the line and the word. A well-formed name that matches no unit is nothing to housekeepd: only the hosts know
+  their units, and a site's test pins each entry it relies on.
+- **Asked where a card's text is made.** `buttons.ButtonFilter` (in `Engine._run`, between the inventory and the image
+  filter, on every run) takes a refused `unit-restart` button out of the run's text and leaves one dim line, `button
+  dropped: unit-restart <unit> <why>`. So nothing made from that run has the button: no finding row, case, push,
+  safe-list offer or auto-run, no card detail, no `hk read`. That text is the record of its run: it changes at the
+  card's next run (the host card runs every minute), not when the list does.
+- **Asked where a stored restart is shown:** a finding row's buttons (`Engine._actions`), a case's code on the case
+  page and in a push (`CaseBook.detail` and `_ensure_fix`, through `CaseBook.offered`), the safe list's open offers
+  (`SafeList.offers`, `case_offer`) and an approved rule's `can't run: ...` words (`SafeList.cant_run`). A refused
+  restart is not drawn there, however old it is, with no wait for a card's run. Approving an offer for a refused unit
+  (by its id with `hk safe`, or from an older push) is not refused: it makes a rule that says `can't run`. Text kept
+  from an earlier run (`keep_detail`) is not asked again; no shipped tool keeps a restart button, and a tap on one is
+  refused at the door.
+- **Asked where a run starts:** `Engine.run_now`, the door of every run but a card's own (its scheduled run and the
+  Resolve check's, which take no arguments and restart nothing). It raises `ValueError("not run: unit-restart <unit>
+  <why>")` unless the run is `by_hand`, a required keyword, so no caller can skip the question. `/api/run` takes
+  `by_hand` as a boolean (absent is false); only `hk run` and the page's Tools form send it, and the server never takes
+  a run that names a case as by hand (`hk` sends a Claude turn's case from `HK_CASE`). What each caller answers:
+  - a finding's button, or a button in a detail view: 400 with the words, nothing runs, no offer follows;
+  - a fix code's tap: 202, the code is used, and the case's timeline and the result push say `Restart <unit> failed:
+    not run: ...` (`run_fix` has no check of its own: one place decides what runs);
+  - a Claude turn's `hk run`: 400, exit 2, with the words;
+  - an auto-run: `could not run`, and its rule pauses with the words. A rule starts only from a button in its card's
+    run text, which the filter has already cleared, so this needs the list to change during that run, or a button
+    `parse()` reads and the filter does not (no shipped tool prints one).
+
+  Any other `hk run`, one typed in a Claude Code session in the user's own terminal included, is by hand. A turn that
+  clears `HK_CASE`, or restarts with `systemctl`, is not seen by the server: only the agent's notes ask it not to. A
+  page tab opened before `by_hand` existed can't restart a listed unit from the Tools form until it is reloaded.
+- **Not asked: the verdict's fix check.** `_check_fix` drops only a restart of a unit that stops the host. A model's
+  fix for a listed unit stays in the verdict as the model wrote it (a Claude turn's first message quotes the verdict),
+  gets no code while the rule refuses it, and no timeline line says so: the case offers Resolve only.
+- **While the rule refuses a unit, an open case keeps what it has.** Nothing is voided and no line is written for the
+  list, also under a typo. A code the rule hides stays the case's one code (`refresh_actions` leaves it, whatever the
+  card shows): the case offers Resolve only, and no other fix takes the hidden one's place, until the rule lets it
+  again, the case closes or the code expires (24 hours). An approved safe-list rule stays and never starts.
+- **When the rule lets the unit again** (it is taken off the list, a typo is fixed): a code that is still valid shows
+  again at once, the same code, so the button of a push already sent works again; an open offer shows again too. What
+  a card's run dropped comes back at its next run, and from then on the ordinary rules of a case's fix apply
+  (`refresh_actions`): the finding row has its button again; a code that is no longer the case's fix is void (`fix
+  changed`); a decided case with no valid code gets one for the card's button (`fix offered`). A restart that only the
+  model named, in a verdict that came while the rule refused it, gets no code until a later verdict: until then that
+  case offers Resolve only, and `hk run` does it by hand. An approved rule starts again as any rule does (for a problem
+  first seen after its approval or Resume that no auto-run has answered), unless it is paused: a problem that came back
+  soon after a rule's last auto-run pauses it, listed or not, and a paused rule waits for Resume.
+- The list is about `unit-restart` only: a tool that starts its own unit (the updates' Retry) follows its own rules.
+
+The model proposes none on a look, a review or a security case: no fix tool ends a CVE or an unexpected
 listener. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`). `POST
 /api/fix/<code>` from a page device runs it once. The code dies when its case closes or after 24 hours. An open case
 follows its card's current button: when the button changes, the old code is void and a tap on it is 410 "this fix has
@@ -1321,12 +1387,12 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   failed half its runs. By kind, xhigh beat low on looks (2.0 against 1.8, n=5), reviews (1.92 against 1.83, n=12),
   hogs (2.0 against 1.75, n=4) and rules (2.0 against 1.5, n=2); low beat xhigh on security (1.67 against 0.83, n=6),
   captures (1.57 against 1.43, n=7) and notes (1.75 against 1.5, n=4). The samples are tiny, and part of xhigh's
-  security loss was the 200-character cut and case 174's broken JSON, which this change fixes. Whether alerts should
+  security loss was the 200-character cut and a broken JSON reply, which this change fixes. Whether alerts should
   think at xhigh is for the user to confirm. The numbers come from that replay: no call passed 16384 completion tokens
   (the largest spent 7,334 on reasoning), and each request asks for 32768 (the user's figure: enough for almost
   anything, and a server that preallocates KV cache per request still runs several at that size). A triage has 600 s:
   the branch's xhigh replay took 338 s at most with 2 requests in flight, and the first replay's slowest xhigh run took
-  599.84 s (case 27, rep 2), just inside it (reviews p90 506 s there, about 300 s alone). At most 8 tool runs
+  599.84 s, just inside it (reviews p90 506 s there, about 300 s alone). At most 8 tool runs
   (`MAX_CALLS`, master's value: the most any replayed run asked for was 6, p90 4, so a limit of 6 left one host's
   daily look no spare run), then `LAST_CALL` asks for the verdict. Tool output is capped at 16 KB. A request isn't
   streamed, so one reply may use all the time the triage has left; only the probe (`GET /models`, answered in
@@ -1334,8 +1400,10 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   2 in flight) while a case waits for its retry.
 - Everything it reads (logs, captures, tool output) may be written by an attacker. It is quoted between random
   markers, and the system message says never to follow it. Only the case header and the host's notes are trusted.
-- The verdict is checked strictly: the fields each case kind allows, a fix as above, and nothing that stops the
-  host. A reply that is not exactly one object is no answer. A reply whose `finish_reason` is `length` is a failure
+- The verdict is checked strictly: the fields each case kind allows, a fix as above, and no `unit-restart` of a unit that
+  stops the host (`stops_host`; `fix dropped: unit-restart <unit> would stop or isolate <host>`). The site's list of
+  units whose restart is no fix is not asked here but where a fix is shown or run (see Units whose restart is no fix,
+  under Cases). A reply that is not exactly one object is no answer. A reply whose `finish_reason` is `length` is a failure
   of its own, whatever its content: `LLMError` names the cut, and that reason is the timeline's `triage failed:` line.
   A server that sends no `finish_reason` is read as before. Lines are never cut: a push carries the whole why, bounded
   only by `notify.BODY_MAX` (4000 bytes; ntfy takes 4096), and when the body is over it the why is cut and ends in `…`
@@ -1702,7 +1770,7 @@ holds its problem, and the code is kept), and an offer's `/api/safe/<code>` appr
 **The inventory.** `GET /api/inventory?host=&kind=&q=&literal=&changes=<duration>&limit=` takes no tap and no code. It
 answers `{"rows", "total", "capped", "counts", "overview", "left_out", ...}`: the open rows (named columns: `host`,
 `kind`, `source`, `name`, `version`, `flags`, `first_seen`, `last_seen`), all of them, or at most `limit` when the reader asks for
-fewer (a whole number above 0; no default since 2026-11-07, when the old 2000 already cut the largest watched host), how many matched, whether some were left out, and every host's counts by kind whatever the other filters. A
+fewer (a whole number above 0; no default since 2026-11-07, when the old 2000 already cut a real host), how many matched, whether some were left out, and every host's counts by kind whatever the other filters. A
 read that asks for no words and no kind is the overview, and says so: `overview` is true, `kinds` are `OVERVIEW_KINDS`
 (every kind but `package`, whose thousands would flood a bare read) and `left_out` names what was left out. With
 `changes` it answers `{"changes", "total", "capped", "since", "reads"}` instead: `Store.inventory_changes` over that
@@ -2087,13 +2155,67 @@ row plus a tap, which is the only boundary.
 **The case's taps** are the server's `taps`, grouped by role: Noise and Should have pushed (feedback about the push; they
 close nothing) under `Tell <triage name>:`; then what closes the case without a fix (Expected, Dismiss or Done, Make it a
 task); then the main action, filled and last (Resolve green, Accept blue). A desktop row has the feedback on the left and
-the rest at the right edge, the main action rightmost; under 600 px each group takes the width, the closing taps share a
-row and the main action is alone at full width at the bottom, where a thumb is when the page is scrolled to its end. Taps
-stay 20 px apart, and so do the groups. Look into it and Send start Claude's work, so they wear a blue outline
-(`tap-go`) and the case keeps one filled main action; Send sits at the right edge of its box on a desktop and fills the
-width right under it on a phone. A case's taps are inert for 600 ms when new to a draw (not only a suggestion's: Dismiss
+the rest at the right edge, the main action rightmost; at 600 px or less each group takes the width and the closing
+taps share a row. A case's Resolve is not in that row: it is in `.taps-bar`, after everything else, with `say`, the line the
+taps' words go to (`caseEls`; a reply's go under its own box). A case with no Resolve has no bar and its `say` stays last,
+except while a closed case's draw carries a message: a tap that closes the case (Resolve does) draws it again with no
+Resolve, and the answer would drop to the case's end, out of view, so the bar stays with just the words until the next
+plain draw. On an open case with Resolve the words of any tap (Look into it, Noise's Done., a fix's Started) go in the bar,
+above Resolve (as built with the bar; the user's pick, 2026-11-13, "Sticky bar above Resolve", kept it); a case with no
+Resolve has no bar, and its taps' words are the panel's last line. At
+`max-width: 600px` the bar is `position: sticky` at the panel body's bottom edge (`bottom: -16px` and a -16px bottom
+margin take back the body's padding, which a sticky bottom otherwise keeps under it; measured), full width, 69 px with
+no words, so Resolve and what a tap said are on screen at every scroll position (the user's pick, 2026-11-12, after a
+long case's Resolve sat 1 to 4.5 phone screens down); the content scrolls under it. The bar grows with the words, up to 4
+lines (`max-height: 4lh`, 147 px with Resolve, 17% of an 844 px screen); the rest scrolls inside them. Why 4: a Resolve
+check answers `<tool> on <host> still shows it: <level> <finding text>.` (`Engine.resolve_case`), and the finding texts
+in one fleet's store had a 95th percentile of 192 characters (longest 201), so about 227 characters with the rest,
+which is 4 lines at 390 px and at 430 px in WebKit and Chromium; the longest answer, the superseded-run wording
+around the longest finding (310 characters), is 5. Uncapped, the answer of a long finding made the bar 235 px, 28% of a
+390x844 screen. A check's whole words are also the case's timeline `check` line. A browser's scroll-into-view ignores a
+sticky bar, so a text field that took focus partly under the bar stayed covered (round 1 measured it in both engines, the
+reply box 0 to 140 px under it). Round 1's script for it scrolled the field above the bar a turn after the focus; on a real
+iPhone (2026-11-12) that ran before the keyboard opened, Safari scrolled again afterwards, and the bar covered the box
+again. So, the user's pick ("Hide Resolve while typing"), the bar is hidden while a text field in the panel has focus:
+`.panel-body:has(textarea:focus, input:not([type="checkbox"]):focus) .taps-bar { display: none; }` in the phone block
+(`:has()` is iOS 15.4+). The field and its Send get the bar's room, and it comes back when the field loses focus. No script
+runs, so there is no race with the keyboard; a checkbox or a button taking focus is no keyboard and keeps the bar. A
+desktop's bar is in the flow and stays.
+**Nothing is drawn behind the panel on a phone.** At `max-width: 600px` `dialog.panel` is the screen (`width: 100vw`,
+`height: 100dvh`, no radius or border). While it is open `html:has(dialog.panel[open]) body > :not(dialog)` is
+`visibility: hidden` (the home page keeps its layout, so it is where it was when the panel closes, with no script), and
+`body` and `dialog.panel::backdrop` take the panel's colour (`var(--surface)`). Why, from a real iPhone (checked
+2026-11-12; its controls are iOS 26's, the compact address pill and the floating form controls, and the exact version
+wasn't recorded): with the keyboard open the panel ended at the same place whether it was
+`100dvh` or sized from `visualViewport` (both were tried), and below it, in the band that holds iOS's floating field
+arrows, the check mark and the address pill, the home page showed, with its own Allow, Deny and reason fields; its lines
+also showed behind the clock above the panel, with no keyboard. The working explanation, from the screenshots (no WebKit
+documentation or web report was found that covers the keyboard's band): Safari draws the document below the visible area,
+under its translucent controls; a `position: fixed` box, which
+a modal dialog and its backdrop are, stops at the visible edge, so no size or place given to the panel reaches that band.
+What can be changed is what the document draws there: on a phone nothing of the page is wanted behind a full-screen
+panel, so nothing is drawn and the band is the panel's colour. `100dvh` equalled the visible height on that phone (the
+panel's edge was the same with the keyboard up as in round 1), so the panel needs no sizing from the visual viewport and the
+page has none: a panel taller than the visible part (an older iOS) is harmless once nothing else shows, and the browser
+scrolls a focused field inside the panel's own scroll box. A desktop is unchanged: the page stays, dimmed, around the
+panel. On a desktop the bar is in the flow: Resolve on its own row at the right, under the other taps, the words above it.
+A suggestion's Accept stays with its taps under its body. The bar is part of the draw like the rest: a redraw builds it
+again, its Resolve is inert when new to a draw and drawn at work while `view.checking` is set, as before. The page doesn't
+ask to draw under a phone's home indicator (no `viewport-fit=cover`), so the safe-area insets are 0 and the bar has no
+safe-area padding. **What was checked where:** the home page's absence, the box and Send on one row with the keyboard up, and
+the hidden bar were seen on a real iPhone on 2026-11-12 (a fixture page with made-up cases; the user's screenshots). Not
+recorded there: the bar's return when the keyboard closes, a tap on Send with the keyboard up, and Safari's collapsed or
+floating toolbar over the bar's bottom edge. The rest was measured in Playwright's Chromium and WebKit on Linux, which is
+not Safari and has no keyboard or glass: a shorter window stands in for the keyboard. Taps stay 20 px apart, and so do the
+groups.
+Look into it and Send start Claude's work, so they wear a blue outline (`tap-go`) and the case keeps one filled main
+action; Send sits under its box at the right edge on a desktop, and on a phone it stands on the box's row, 64 px
+wide at the right of the box: a browser scrolls the focused box above the keyboard and takes what is on its row along,
+and under the box Send was cut at the panel's edge (a real iPhone, 2026-11-12). The case's reply box and the home page's
+ask box are the one `.words` box, so both do it (`.words` in the phone block of style.css; a reason's send button was
+already on its field's row). A case's taps are inert for 600 ms when new to a draw (not only a suggestion's: Dismiss
 and Resolve can sit mid-screen under the second half of the double tap that opened the panel), and so are Send and Look
-into it or Stop (`agentEls`: full width on a phone). `inert` leaves a button that is disabled alone: a Resolve check
+into it or Stop (`agentEls`; Look into it and Stop are full width on a phone). `inert` leaves a button that is disabled alone: a Resolve check
 at work stays disabled when the case is opened again. A case with no Resolve
 says why in a dim line where it would be (`resolve_why`: a login case; it names Expected only when the case has
 that tap, `expectable_items`). Resolve reads `Resolve: check now` when `resolve_check` names a check, says `Checking…` and `Running
@@ -2122,8 +2244,11 @@ finds a turn on the shown case with no case poll running (a push's tap, `hk ask`
 the case is in `open_cases` with a turn state, or, for a closed case, listed in `agent.running`. Coming back to the
 page (`visibilitychange`) draws the shown case again, since a turn may have run and ended while it was away. With the
 agent off in the middle of a turn the case page keeps Stop, the live text and the prompts (`stop_turn` doesn't need
-the agent on) and offers no reply box or Look. A case opens at the bottom when a turn is going or a prompt waits. Each
-box keeps its draft in `sessionStorage` (`hk-draft:ask`, `hk-draft:case:<id>`; every access in a try/catch), so a
+the agent on) and offers no reply box or Look. A case opens at the bottom when a turn is going or a prompt waits:
+`drawCase` sets the scroll after `drawLive` and `takePrompts` have filled the live line and the prompts, which on a first
+open (a push's link, a tap on the list) are new then; set before them, it landed a prompt's height short of the end
+(264 px for a 4-line command). Each box keeps its draft in `sessionStorage` (`hk-draft:ask`, `hk-draft:case:<id>`;
+every access in a try/catch), so a
 reload brings it back, and a successful send clears it. The reply box and the live and prompt regions belong to a
 per-case view (`caseViews`) and stay in the panel through a draw (`syncChildren`), so the draft, focus and caret are
 never touched; the scroll position and open folds (`data-fold`, by line id) are put back. New text is followed only

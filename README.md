@@ -101,6 +101,8 @@ it the same way.
 Some tools read site data from their folder: `host/hosts.txt` (each host's purpose and core units) and
 `security/expected/<host>.txt` (the listeners you expect). Without them the tools still run: `security` notes
 that the host has no list, and the host card shows no purpose or core units. You add them through the site layer.
+The daemon alone reads `unit-restart/no-fix.txt`, the units whose restart is no fix (see Triage); without it no unit is
+on the list.
 `_lib/tunnel-programs.txt` names the programs that carry a tunnel to this host, one a line; the core ships it with `frpc`
 (the one program the reader understands), and a site may replace it with its own list, or with one of comments only to say
 no tunnel runs there. A running one's config, named by `-c <file>`, `-c=<file>`, `--config <file>` or `--config=<file>`
@@ -343,9 +345,30 @@ a capture, a conversation, what a daily look raised) closes as `resolved by the 
 "not a problem", and the daily look and the scout read the difference. That includes a security matter nothing checks (a
 security note, one from a look) once it has pushed. A login case has no Resolve: a login happened, and no fix clears it
 (Expected says it was fine; the page says so where Resolve would be). A finding that still shows when you tap Resolve
-stays open and says so, even if its case moved on meanwhile. On the page the main action, Resolve (or a suggestion's Accept), is filled and comes last: full width at the
-bottom on a phone, rightmost on a desktop; Expected and Dismiss sit before it, and Noise and Should have pushed, which
-close nothing, stand apart under "Tell <model>:".
+stays open and says so, even if its case moved on meanwhile. On the page the main action, Resolve (or a suggestion's
+Accept), is filled and comes last; Expected and Dismiss sit before it, and Noise and Should have pushed, which close
+nothing, stand apart under "Tell <model>:". On a phone (600 px wide or less) Resolve is in a bar along the case's bottom
+edge, full width, on screen wherever you have scrolled to, with the line where the taps' words appear; the other taps stay
+at the end of the case. The bar is 69 px high with no words and grows with them, up to 4 lines of words (147 px): a longer
+answer scrolls inside the bar, and a check's whole answer is also in the case's timeline. A tap that closes the case
+(Resolve does) leaves the bar with just its answer, in view. An open case with Resolve shows the words of any tap (Look
+into it, Noise's Done., a fix's Started) in the bar, above Resolve; a case with no Resolve has no bar, and its taps' words
+are the last line of the case. While a text field in the case has focus (the reply box, a
+reason), the bar is hidden, so the box and its Send get its room; it comes back when the field loses focus. On a phone Send
+stands at the right of its box, on the box's row (the case's reply box and the home page's ask box alike), because the
+browser scrolls the focused box into view above the keyboard and takes what is on its row along; under the box it was cut off
+at the panel's edge. Nothing of the home page is drawn behind an open case on a phone, and what is behind it has the panel's colour. The best
+explanation of what the phone showed (an iPhone whose controls are iOS 26's: the compact address pill, the floating form
+controls) is that Safari draws the document below the visible area, under its translucent keyboard controls, address pill
+and status bar, while a fixed box (the panel, its backdrop) stops at the visible edge, so no size given to the panel
+covers that band, and a page drawn behind it showed there, with its own buttons and fields. `100dvh` equalled the visible
+height on the phone, so the panel needs nothing more. Checked on that iPhone on 2026-11-12 (the exact iOS version wasn't
+recorded), with the keyboard up: the band under the panel was plain, and the box and Send were in view on one row, the bar
+hidden. Not recorded on the phone: the bar's return when the keyboard closes, and a tap on Send with the keyboard up. The
+rest is measured in Chromium and WebKit (Playwright, 390 and 430 px wide and at the heights Safari's toolbar leaves; a
+desktop browser has no keyboard and no iOS glass, so a shorter window stands in for the keyboard). On a desktop Resolve is on its own row at the right, under the other taps, and
+the page stays, dimmed, around the panel. A case whose Claude
+turn is going or waits on you opens scrolled to its end, the prompt and the reply box in view.
 
 ## Triage
 
@@ -363,6 +386,25 @@ The model gets one case at a time and may run only read-only tools: the cards wi
 `unit-status`. Everything it reads is quoted as untrusted, and its answer is checked strictly: a fix must name an
 installed tool that changes something, on the case's own host, with arguments that tool accepts. Nothing is sent
 anywhere but `triage_url`.
+
+**Units whose restart is no fix.** A restart of a unit that stops the host (`reboot.target`, `systemd-suspend.service`
+and the like) is never offered. Your site can name more, in `unit-restart/no-fix.txt` in its tools folder, for example
+a unit that runs a whole nightly job when started, whose failed mark a restart would only trade for a new run. Every
+word on a line that is not a comment names a unit (`.service` may be left off, any case, several to a line), `#` starts
+a comment, and a template (`backup@.service`) names each of its instances. For a listed unit housekeepd offers no
+`Restart <unit>`: the host card shows one dim line, `button dropped: unit-restart <unit> is on your site's list ...`,
+where its button stood, a restart the model proposes is not offered, and the case offers Resolve only. Only your own
+hand restarts a listed unit: `hk run unit-restart` (any that is not a Claude turn's), or unit-restart in the page's
+Tools list. Everything else that could start one (a button, a fix code on an older push, an approved auto-restart, a
+Claude turn's `hk run`, which exits 2) answers `not run: unit-restart <unit> is on your site's list ...`. housekeepd
+does not see a turn's own `systemctl restart`: the agent's notes (`[agent] notes`) are where to ask a turn never to
+restart such a unit. A word that can't be a unit name (`nightly-backup.servise`), or a list that can't be read, turns
+every Restart off until it is fixed, and each card's dim line names the line and the word; a well-formed name that
+matches no unit is never noticed. When you edit the list, a Restart that was already offered goes out of sight at
+once, and the cards follow at their next run (about a minute). A case that already held a Restart for a unit when
+you listed it offers Resolve only, and no other fix, while it is listed
+([docs/limitations.md](docs/limitations.md)). The whole rule is in [docs/design.md](docs/design.md), "Units whose
+restart is no fix". The list is about `unit-restart` only, and the core ships none.
 
 Every triage thinks at `xhigh` and has 600 s and at most 8 tool runs. Each request asks for at most 32768 tokens,
 thinking included. A reply stopped at that limit fails the triage, and the case's timeline says `triage failed: reply

@@ -501,7 +501,7 @@ def test_engine_pins_the_lib_folders_that_exist_at_start(tmp_path):
     config = dataclasses.replace(e.config, tools_dirs=(pub, site))
     e = Engine(e.store, config, HOSTS, e.tools, runner=FakeRunner(e.clock), notifier=FakeNotifier(), clock=e.clock)
     (site / "_lib").mkdir()    # one that appears later is not walked; one pinned and gone fails the run (runner)
-    assert e.run_now("power", None, {}, False, None).ok
+    assert e.run_now("power", None, {}, False, None, by_hand=False).ok
     assert e.lib_dirs == e.runner.lib_dirs == (pub / "_lib",)
 
 
@@ -704,13 +704,13 @@ def test_failed_runs_store_no_metrics(engine):
 # -- manual runs ----------------------------------------------------------------------------------
 
 
-def test_manual_and_detail_runs_do_not_touch_findings(engine):
+def test_unscheduled_and_detail_runs_do_not_touch_findings(engine):
     feed(engine, "host", "vps", [FRPS])
     before_rows, before_latest = open_rows(engine), engine.store.latest("host", "vps")
     engine.runner.script[("host", "vps")] = status_block([FRPS, "warn [other] new thing"]) + "```metrics\nx 1\n```\n"
     pieces = []
     for detail in (False, True, True):
-        r = engine.run_now("host", "vps", {}, detail, pieces.append)
+        r = engine.run_now("host", "vps", {}, detail, pieces.append, by_hand=False)
         assert r.ok
     assert open_rows(engine) == before_rows and engine.store.latest("host", "vps") == before_latest
     assert calls(engine) == [] and engine.store.metric_hosts("host.x") == []
@@ -720,23 +720,23 @@ def test_manual_and_detail_runs_do_not_touch_findings(engine):
     assert [r["scheduled"] for r in runs] == [1, 0, 0, 0] and all(r["ended"] for r in runs)
 
 
-def test_manual_run_passes_args(engine):
-    engine.run_now("POWER-DAY", None, {"day": "2026-10-31"}, False, None)
-    engine.run_now("host", "root@ROUTER", {}, False, None)
+def test_unscheduled_run_passes_args(engine):
+    engine.run_now("POWER-DAY", None, {"day": "2026-10-31"}, False, None, by_hand=False)
+    engine.run_now("host", "root@ROUTER", {}, False, None, by_hand=False)
     (_, host1, args1, _), (_, host2, _, _) = engine.runner.calls
     assert (host1, args1, host2) == ("hub", {"day": "2026-10-31"}, "router")
     assert not list(engine.config.out_dir.glob("*"))    # a run without an image leaves no out folder
 
 
 def test_run_now_result_carries_its_run_id(engine):
-    r = engine.run_now("power", None, {}, False, None)
+    r = engine.run_now("power", None, {}, False, None, by_hand=False)
     row = engine.store._dicts("SELECT id, tool, scheduled FROM runs")[0]
     assert r.run_id == row["id"] and (row["tool"], row["scheduled"]) == ("power", 0)
 
 
 def test_a_runner_that_raises_finishes_the_run_row(engine, capsys):
     engine.runner.script[("power", "hub")] = OSError("the runner broke")
-    r = engine.run_now("power", None, {}, False, None)
+    r = engine.run_now("power", None, {}, False, None, by_hand=False)
     assert r.exit is None and r.reason.startswith("housekeepd error: ")
     for f in engine.tick(engine.clock.t):
         f.result(10)
@@ -767,21 +767,21 @@ def test_tool_needs_code_is_true_only_for_installed_changes_or_needs_confirm_too
 
 def test_run_now_lookup_and_arg_errors(engine):
     with pytest.raises(LookupError):
-        engine.run_now("nope", "hub", {}, False, None)
+        engine.run_now("nope", "hub", {}, False, None, by_hand=False)
     with pytest.raises(LookupError):
-        engine.run_now("host", "nowhere", {}, False, None)
+        engine.run_now("host", "nowhere", {}, False, None, by_hand=False)
     with pytest.raises(LookupError):
-        engine.run_now("power", "router", {}, False, None)    # power runs on hub only
+        engine.run_now("power", "router", {}, False, None, by_hand=False)    # power runs on hub only
     with pytest.raises(LookupError):
-        engine.run_now("host", None, {}, False, None)    # seven hosts: which one?
+        engine.run_now("host", None, {}, False, None, by_hand=False)    # seven hosts: which one?
     with pytest.raises(LookupError):
-        engine.run_now("bad", None, {}, False, None)    # a broken tool
+        engine.run_now("bad", None, {}, False, None, by_hand=False)    # a broken tool
     with pytest.raises(ArgError):
-        engine.run_now("power-day", None, {"day": "someday"}, False, None)
+        engine.run_now("power-day", None, {"day": "someday"}, False, None, by_hand=False)
     with pytest.raises(ArgError):
-        engine.run_now("unit-restart", "hub", {}, False, None, confirm=True)
+        engine.run_now("unit-restart", "hub", {}, False, None, by_hand=False, confirm=True)
     assert engine.runner.calls == []
-    engine.run_now("power", None, {}, False, None)
+    engine.run_now("power", None, {}, False, None, by_hand=False)
     assert [c[:2] for c in engine.runner.calls] == [("power", "hub")]
 
 
@@ -790,9 +790,9 @@ def test_changes_tool_needs_confirm_and_reruns_host_cards(engine):
         engine.next_due[(tool, host)] = engine.clock.t + 300
     assert not any(due(engine, t, "hub") for t in ("host", "security", "power"))
     with pytest.raises(PermissionError, match="confirm required"):
-        engine.run_now("unit-restart", "hub", {"unit": "smbd"}, False, None)
+        engine.run_now("unit-restart", "hub", {"unit": "smbd"}, False, None, by_hand=False)
     assert engine.runner.calls == []
-    engine.run_now("unit-restart", "hub", {"unit": "smbd"}, False, None, confirm=True)
+    engine.run_now("unit-restart", "hub", {"unit": "smbd"}, False, None, by_hand=False, confirm=True)
     assert engine.runner.calls[0][:3] == ("unit-restart", "hub", {"unit": "smbd"})
     assert all(due(engine, t, "hub") for t in ("host", "security", "power"))
     assert not due(engine, "host", "router")
@@ -801,7 +801,7 @@ def test_changes_tool_needs_confirm_and_reruns_host_cards(engine):
 def test_changes_tool_rerun_survives_an_instance_in_flight(engine):
     engine.runner.gate = threading.Event()
     futures = engine.tick(engine.clock.t)    # every instance is running (or queued), held by the gate
-    engine.run_now("unit-restart", "hub", {"unit": "smbd"}, False, None, confirm=True)    # not gated
+    engine.run_now("unit-restart", "hub", {"unit": "smbd"}, False, None, by_hand=False, confirm=True)    # not gated
     engine.runner.gate.set()
     for f in futures:
         f.result(10)
@@ -1407,8 +1407,8 @@ def test_own_cpu_over_the_last_hour(engine, monkeypatch):
 
 def test_local_tools_learn_the_api_socket_and_token_from_the_config(engine):
     engine.config.socket, engine.config.cli_token = Path("/run/x/w.sock"), Path("/run/x/c.token")
-    engine.run_now("host", "hub", {}, False, None)    # local
-    engine.run_now("host", "vps", {}, False, None)    # over ssh: nothing to tell
+    engine.run_now("host", "hub", {}, False, None, by_hand=False)    # local
+    engine.run_now("host", "vps", {}, False, None, by_hand=False)    # over ssh: nothing to tell
     local, remote = engine.runner.envs
     assert local == ("hub", {"HK_TEST": "1", "HK_SOCKET": "/run/x/w.sock", "HK_TOKEN_FILE": "/run/x/c.token"})
     assert remote == ("vps", {"HK_TEST": "1"})
@@ -1433,9 +1433,9 @@ def test_runs_ended_by_shutdown_are_not_applied(engine):
     assert engine.tick(engine.clock.t + 3600) == []    # nothing new starts
 
 
-def test_manual_run_ended_by_shutdown_says_so(engine):
+def test_unscheduled_run_ended_by_shutdown_says_so(engine):
     engine.begin_stop()
-    r = engine.run_now("power-day", "hub", {}, False, None)
+    r = engine.run_now("power-day", "hub", {}, False, None, by_hand=False)
     assert r.reason == "stopped by housekeepd shutdown"
     assert engine.store._dicts("SELECT reason FROM runs WHERE id=?", (r.run_id,))[0]["reason"] == r.reason
 
@@ -1466,11 +1466,11 @@ def test_remote_run_image_lands_in_out_and_status_has_no_base64(engine):
     assert b64 not in status and name in status
 
 
-def test_manual_run_streams_the_filtered_text_and_writes_the_image_once(engine):
+def test_unscheduled_run_streams_the_filtered_text_and_writes_the_image_once(engine):
     output, b64 = _image_output()
     engine.runner.script[("host", "vps")] = output
     pieces = []
-    r = engine.run_now("host", "vps", {}, False, pieces.append)
+    r = engine.run_now("host", "vps", {}, False, pieces.append, by_hand=False)
     assert "".join(pieces) == r.output and b64 not in r.output and "![Disk use](%d-1.png)" % r.run_id in r.output
     assert os.listdir(engine.config.out_dir / str(r.run_id)) == ["%d-1.png" % r.run_id]
 
@@ -1479,7 +1479,7 @@ def test_runner_output_not_streamed_is_filtered_too(engine):
     output, b64 = _image_output()
     engine.runner.script[("host", "vps")] = result("host", "vps", NOW, output)    # returned, never streamed
     pieces = []
-    r = engine.run_now("host", "vps", {}, False, pieces.append)
+    r = engine.run_now("host", "vps", {}, False, pieces.append, by_hand=False)
     assert "".join(pieces) == r.output and b64 not in r.output and "![Disk use](%d-1.png)" % r.run_id in r.output
 
 
@@ -1489,7 +1489,7 @@ def test_a_broken_listener_still_gets_the_output_filtered(engine):
 
     def broken(text):
         raise RuntimeError("gone")
-    r = engine.run_now("host", "vps", {}, False, broken)
+    r = engine.run_now("host", "vps", {}, False, broken, by_hand=False)
     assert b64 not in r.output and "![Disk use](%d-1.png)" % r.run_id in r.output
 
 
@@ -1498,7 +1498,7 @@ def test_remote_run_out_folder_failure_costs_only_its_images(engine):
     engine.runner.script[("host", "vps")] = output
     engine.config.out_dir.parent.mkdir(parents=True, exist_ok=True)
     engine.config.out_dir.write_text("a file where the out folder should be")
-    r = engine.run_now("host", "vps", {}, False, None)
+    r = engine.run_now("host", "vps", {}, False, None, by_hand=False)
     assert r.exit == 0 and r.reason is None and "image dropped" in r.output and "warn [k] something" in r.output
 
 
@@ -1650,7 +1650,7 @@ def test_expected_tap_closes_finding_and_case_without_resolved_and_hides_it(engi
     assert kinds(engine) == ["security"] and "listen:tcp/4444" not in open_idents(engine)
     assert len(sec_cases(engine)) == 1
     assert engine.runner.calls == []    # (feed applies runs itself) the param is filled in _run:
-    engine.run_now("security", "hub", {}, False, None)
+    engine.run_now("security", "hub", {}, False, None, by_hand=False)
     assert engine.runner.calls[-1][2]["expected"] == "listen:tcp/4444"
     with pytest.raises(LookupError):
         engine.mark_expected(10 ** 6, engine.clock.t)
@@ -1801,7 +1801,7 @@ def test_expected_then_undo_on_a_cve_item(watch):
     [case] = sec_cases(watch)
     watch.mark_expected(case["id"], watch.clock.t)
     assert findings(watch) == []
-    watch.run_now("cve", "hub", {}, False, None)
+    watch.run_now("cve", "hub", {}, False, None, by_hand=False)
     assert watch.runner.calls[-1][2]["expected"] == "cve:kev:CVE-2026-1001"    # the tool hears of it
     cve_run(watch, [KEV_A])
     assert findings(watch) == [] and kinds(watch) == ["security"]
@@ -2306,7 +2306,7 @@ def test_run_on_local_runs_once_per_host_locally_and_never_marks_reachability(tm
             for f in e.tick(e.clock.t):
                 f.result(10)
         assert UNREACHABLE not in {r["ident"] for r in e.store.open_findings()}
-        e.run_now("trend", "router", {}, False, None)
+        e.run_now("trend", "router", {}, False, None, by_hand=False)
         assert e.runner.calls[-1][1] == "router"
     finally:
         e.close()
@@ -2514,7 +2514,7 @@ def test_expected_marks_every_member_and_closes_quietly(watch):
 def test_expected_param_names_every_member(watch):
     case = pushed_group(watch, 1, 2, 3)
     watch.mark_expected(case["id"], watch.clock.t)
-    watch.run_now("cve", "hub", {}, False, None)
+    watch.run_now("cve", "hub", {}, False, None, by_hand=False)
     assert set(watch.runner.calls[-1][2]["expected"].split()) == {cve_key(1), cve_key(2), cve_key(3)}
 
 
@@ -3658,14 +3658,14 @@ def test_old_rekeyed_items_carry_over_with_no_burst(engine):
 def test_an_old_expected_item_stays_expected_under_its_new_key(engine):
     live_old_state(engine)
     engine.expect("security", "hub", "listen:tcp/48123", engine.clock.t)
-    engine.run_now("security", "hub", {}, False, None)
+    engine.run_now("security", "hub", {}, False, None, by_hand=False)
     assert engine.runner.calls[-1][2]["expected"] == "listen:tcp/48123"
     for _ in range(2):
         feed_kind(engine, "security", "hub", SEC, NEW)    # the first new run still prints it (the param was old)
     wait(engine)
     assert engine.store.item("security", "hub", "listen:tcp/48123:python3+http.server")["state"] == "expected"
     assert "listen:tcp/48123:python3+http.server" not in open_idents(engine) and kinds(engine) == ["security"]
-    engine.run_now("security", "hub", {}, False, None)
+    engine.run_now("security", "hub", {}, False, None, by_hand=False)
     assert engine.runner.calls[-1][2]["expected"] == "listen:tcp/48123:python3+http.server"    # the item's new key, with its program
 
 
@@ -3941,11 +3941,11 @@ def test_hand_edited_agent_tool_wont_run_and_shows_broken(engine):
     engine.reload_tools()
     engine.clock.t += 1
     assert engine.tool_needs_code("mine") is False and ("mine", "hub") in {(t.name, h.name) for t, h in engine.instances()}
-    assert engine.run_now("mine", "hub", {}, False, None).exit == 0    # as approved, it runs
+    assert engine.run_now("mine", "hub", {}, False, None, by_hand=False).exit == 0    # as approved, it runs
     calls = len(engine.runner.calls)
     (folder / "run").write_text(RUN + "echo more\n")
     with pytest.raises(LookupError, match="tool mine is broken: " + TAMPERED):
-        engine.run_now("mine", "hub", {}, False, None)
+        engine.run_now("mine", "hub", {}, False, None, by_hand=False)
     assert len(engine.runner.calls) == calls    # the check comes before the run
     assert engine.tools["mine"].error == TAMPERED
     assert {"name": "mine", "error": TAMPERED} in engine.self_stats(engine.clock.t)["broken_tools"]
@@ -3974,7 +3974,7 @@ def test_an_approved_tool_whose_folder_went_away_wont_run(engine):
     engine.reload_tools()
     shutil.rmtree(folder)
     with pytest.raises(LookupError, match=TAMPERED):
-        engine.run_now("mine", "hub", {}, False, None)
+        engine.run_now("mine", "hub", {}, False, None, by_hand=False)
 
 
 def test_a_broken_agent_tool_keeps_its_findings(engine):
@@ -4017,7 +4017,7 @@ def test_the_whole_agent_tools_folder_gone_shows_every_approved_tool_broken(engi
 def test_a_repo_tools_run_is_not_hashed(engine):
     (engine.config.tools_dirs[0] / "power" / "run").write_text(RUN + "echo edited\n")
     assert engine.tools["power"].layer == "repo"
-    engine.run_now("power", "hub", {}, False, None)
+    engine.run_now("power", "hub", {}, False, None, by_hand=False)
     assert engine.tools["power"].error is None
 
 
@@ -4108,7 +4108,7 @@ def test_run_of_an_off_tool_says_so(engine):
     engine.set_tool_off("unit-restart", "x", "cli", engine.clock.t, replaced_by="my-restart")
     calls = len(engine.runner.calls)
     with pytest.raises(ToolOff, match="^unit-restart is off: replaced by my-restart$"):
-        engine.run_now("UNIT-restart", "vps", {"unit": "app.service"}, False, None, confirm=True)
+        engine.run_now("UNIT-restart", "vps", {"unit": "app.service"}, False, None, by_hand=False, confirm=True)
     assert len(engine.runner.calls) == calls and issubclass(ToolOff, LookupError)
     assert engine.tools["unit-restart"].off == "replaced by my-restart"
 
@@ -4460,9 +4460,9 @@ def test_needs_confirm_is_refused_without_confirm_and_marks_nothing_due(tmp_path
         assert engine.tools["asker"].changes is False
         engine.next_due[("power", "hub")] = NOW + 999
         with pytest.raises(PermissionError, match=CONFIRM_REQUIRED):
-            engine.run_now("asker", "hub", {}, False, None)
+            engine.run_now("asker", "hub", {}, False, None, by_hand=False)
         assert engine.runner.calls == [] and engine.store.run_stats(0) == []
-        assert engine.run_now("asker", "hub", {}, False, None, confirm=True).ok
+        assert engine.run_now("asker", "hub", {}, False, None, by_hand=False, confirm=True).ok
         assert [c[0] for c in engine.runner.calls] == ["asker"]
         assert engine.next_due[("power", "hub")] == NOW + 999    # a question sent out refreshes no card
     finally:
@@ -4477,9 +4477,9 @@ def test_a_run_names_its_case_and_runs_per_case_counts_nothing(tmp_path):
     engine = make_engine(tmp_path, tools=load_tools(tmp_path / "tools", [h.name for h in HOSTS]))
     try:
         assert engine.tools["counted"].error is None
-        first = engine.run_now("counted", "hub", {}, False, None, case=7)
+        first = engine.run_now("counted", "hub", {}, False, None, by_hand=False, case=7)
         for _ in range(3):
-            engine.run_now("counted", "hub", {}, False, None, case=7)
+            engine.run_now("counted", "hub", {}, False, None, by_hand=False, case=7)
         assert len(engine.runner.calls) == 4
         assert engine.store._query("SELECT case_id FROM runs WHERE id=?", (first.run_id,))[0][0] == 7
     finally:
@@ -4564,8 +4564,8 @@ def test_close_waits_for_both_pools(tmp_path):
 def test_a_hub_tool_gets_the_agent_command_and_a_remote_one_does_not(tmp_path):
     engine = make_engine(tmp_path, agent=AgentConfig(command="/opt/agent/claude --flag"))
     try:
-        engine.run_now("updates", "hub", {}, False, None)
-        engine.run_now("updates", "router", {}, False, None)
+        engine.run_now("updates", "hub", {}, False, None, by_hand=False)
+        engine.run_now("updates", "router", {}, False, None, by_hand=False)
         envs = dict(engine.runner.envs)
         assert envs["hub"]["HK_AGENT_COMMAND"] == "/opt/agent/claude --flag"
         assert "HK_AGENT_COMMAND" not in envs["router"]
@@ -4577,8 +4577,8 @@ def test_a_hub_tool_gets_the_agent_command_and_a_remote_one_does_not(tmp_path):
 def test_a_hub_tool_gets_the_agent_path_and_a_remote_one_does_not(tmp_path):
     engine = make_engine(tmp_path, agent=AgentConfig(command="claude", path=("/opt/a", "/opt/b")))
     try:
-        engine.run_now("updates", "hub", {}, False, None)
-        engine.run_now("updates", "router", {}, False, None)
+        engine.run_now("updates", "hub", {}, False, None, by_hand=False)
+        engine.run_now("updates", "router", {}, False, None, by_hand=False)
         envs = dict(engine.runner.envs)
         assert envs["hub"]["HK_AGENT_PATH"] == "/opt/a:/opt/b"
         assert "HK_AGENT_PATH" not in envs["router"]
@@ -4590,7 +4590,7 @@ def test_a_hub_tool_gets_the_agent_path_and_a_remote_one_does_not(tmp_path):
 def test_no_agent_path_means_no_variable(tmp_path):
     engine = make_engine(tmp_path, agent=AgentConfig(command="claude"))
     try:
-        engine.run_now("updates", "hub", {}, False, None)
+        engine.run_now("updates", "hub", {}, False, None, by_hand=False)
         assert "HK_AGENT_PATH" not in dict(engine.runner.envs)["hub"]
     finally:
         engine.close()
@@ -4598,7 +4598,7 @@ def test_no_agent_path_means_no_variable(tmp_path):
 
 
 def test_no_agent_command_means_no_variable(engine):
-    engine.run_now("updates", "hub", {}, False, None)
+    engine.run_now("updates", "hub", {}, False, None, by_hand=False)
     assert "HK_AGENT_COMMAND" not in dict(engine.runner.envs)["hub"]
 
 
@@ -4613,8 +4613,8 @@ def test_self_stats_names_a_secret_path_that_cannot_be_read_and_never_a_value(en
 
 def test_self_stats_says_whether_a_tool_is_scheduled(engine):
     feed(engine, "host", "router", [])
-    engine.run_now("power-day", "hub", {}, False, None)
-    engine.run_now("unit-restart", "hub", {"unit": "a.service"}, False, None, confirm=True)
+    engine.run_now("power-day", "hub", {}, False, None, by_hand=False)
+    engine.run_now("unit-restart", "hub", {"unit": "a.service"}, False, None, by_hand=False, confirm=True)
     engine.store.finish_run(engine.store.start_run("departed", "hub", True, engine.clock.t), result("departed", "hub", engine.clock.t))
     stats = {t["tool"]: t["scheduled"] for t in engine.self_stats(engine.clock.t)["tools"]}
     assert stats == {"host": True, "power-day": False, "unit-restart": False, "departed": False}
@@ -4667,7 +4667,7 @@ def test_rows_reach_the_table_and_never_the_text(engine):
     parsed = parse(output)
     assert [f.key for f in parsed.findings] == ["k"]
     pieces = []
-    r = engine.run_now(INVENTORY_TOOL, "vps", {}, False, pieces.append)    # the stream
+    r = engine.run_now(INVENTORY_TOOL, "vps", {}, False, pieces.append, by_hand=False)    # the stream
     for text in (output, "".join(pieces), r.output, json.dumps(engine.status(engine.clock.t))):
         assert "openssl" not in text and "inventory\n" not in text
 
@@ -4682,10 +4682,10 @@ def test_a_version_with_a_digit_like_character_costs_neither_the_run_nor_its_fin
     assert {f["key"]: f["text"] for f in open_rows(engine)} == {"k": "something else", "k2": "new"}
 
 
-def test_a_manual_run_writes_no_rows(engine):
+def test_an_unscheduled_run_writes_no_rows(engine):
     inv_tool(engine)
     engine.runner.script[(INVENTORY_TOOL, "vps")] = inv_output(INV_SSL)
-    r = engine.run_now(INVENTORY_TOOL, "vps", {}, False, None)
+    r = engine.run_now(INVENTORY_TOOL, "vps", {}, False, None, by_hand=False)
     assert r.rows == [tuple(INV_SSL.split("\t"))]    # it left the text all the same
     assert engine.store.inventory_rows()["total"] == 0 and engine.store.meta_get("inventory_base:vps") is None
 
@@ -4757,7 +4757,7 @@ def test_another_tools_block_leaves_the_text_and_closes_nothing(engine):
 def test_a_bad_rows_line_reaches_the_stream_and_the_text_alike(engine):
     engine.runner.script[("host", "vps")] = inv_output("nonsense", tail="last line")
     pieces = []
-    r = engine.run_now("host", "vps", {}, False, pieces.append)
+    r = engine.run_now("host", "vps", {}, False, pieces.append, by_hand=False)
     assert "".join(pieces) == r.output and r.output.endswith("last line\n{{dim:inventory: 1 bad rows dropped}}\n")
 
 

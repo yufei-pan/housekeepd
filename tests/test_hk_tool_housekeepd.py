@@ -234,7 +234,7 @@ def test_a_real_engine_run_of_the_tool_cannot_deadlock(base):
         outputs = []
         for _ in range(2):
             started = time.monotonic()
-            r = engine.run_now("housekeepd", "hub", {}, False, lambda line: None)
+            r = engine.run_now("housekeepd", "hub", {}, False, lambda line: None, by_hand=False)
             assert r.ok, (r.reason, r.stderr_tail, r.output)
             assert time.monotonic() - started < 10
             outputs.append(r.output)

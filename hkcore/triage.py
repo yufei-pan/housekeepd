@@ -19,17 +19,17 @@ from hkcore.blocks import one_line as _line
 from hkcore.config import find_host
 from hkcore.llm import LLMError
 from hkcore.notify import clean_text
-from hkcore.toolspec import ArgError, resolve_args
+from hkcore.toolspec import ArgError, overlay_file, resolve_args
 
 # The level, the time limits and the run count come from the 2026-11-07 replay of 32 real cases at each thinking level
 # (docs/design.md, Triage).
 EFFORT = "xhigh"    # one level for every case, the user's pick: thinking off failed half its runs, medium graded worst
 # 600 s: the branch's xhigh replay (32 cases, 2 requests in flight) took 338 s at most, and the first replay's slowest
-# xhigh run took 599.84 s (case 27, rep 2), just inside it; the estimate for a review alone is about 300 s.
+# xhigh run took 599.84 s, just inside it; the estimate for a review alone is about 300 s.
 TRIAGE_MAX_S = 600
 REQUEST_TIMEOUT_S = 10    # the probe's limit (GET /models answers in milliseconds); a triage's request uses what is left
 MAX_CALLS = 8    # tool runs, then the model must give its verdict. Master's value. The most any replayed xhigh run asked
-#                  for was 6 (p90 4, case 49, the hub's daily look), so a limit of 6 left it no spare run; no limit
+#                  for was 6 (p90 4, a host's daily look), so a limit of 6 left it no spare run; no limit
 #                  until there is a problem, and lowering it from 8 fixed none
 TOOL_OUTPUT_CAP = 16384    # bytes per tool output
 PROBE_EVERY_S = 120    # about one xhigh call's p90 with 2 in flight (105 s): a busy server gets time to finish
@@ -312,9 +312,11 @@ def _check_fix(fix, case, tools, hosts, today, seen="", known=()):
     if "unit" in resolved and not _unit_ok(resolved["unit"]):
         return None, "fix dropped: %s: unit %s is not a unit name" % (tool.name,
                                                                          _cut(_line(resolved["unit"]), 60, known))
+    # only what no site can allow: the site's list is not asked here but where a fix is shown or run (CaseBook.offered,
+    # Engine.run_now), so the verdict keeps a listed unit's fix as the model wrote it, and it gets no code while listed
     if tool.name == "unit-restart" and stops_host(resolved.get("unit", "")):
-        return None, "fix dropped: unit-restart %s would stop or isolate %s" % (
-            _cut(_line(resolved["unit"]), 60, known), host)
+        return None, "fix dropped: unit-restart %s %s" % (_cut(_line(resolved.get("unit", "")), 60, known),
+                                                          _stops_words(host))
     if "unit" in resolved and not _unit_seen(resolved["unit"], (case.get("title"), case.get("evidence"), seen)):
         return None, "fix dropped: %s: unit %s is not named in the case or in what the tools returned" % (
             tool.name, _cut(_line(resolved["unit"]), 60, known))
@@ -338,12 +340,117 @@ HOST_STOPPING_UNITS = frozenset((
     "final", "exit", "umount", "sleep", "suspend", "hibernate", "hybrid-sleep", "suspend-then-hibernate",
     "systemd-poweroff", "systemd-reboot", "systemd-halt", "systemd-kexec", "systemd-soft-reboot", "systemd-exit",
     "systemd-suspend", "systemd-hibernate", "systemd-hybrid-sleep", "systemd-suspend-then-hibernate"))
-_UNIT_SUFFIX = re.compile(r"\.(?:service|socket|timer|mount|automount|target|path|slice|scope|swap|device)$", re.I)
+# systemd.unit(5), "Valid unit names": "The unit type suffix must be one of .service, .socket, .device, .mount, .automount,
+# .swap, .target, .path, .timer, .slice, or .scope". `systemctl --type=help` lists the same eleven.
+UNIT_TYPES = ("service", "socket", "device", "mount", "automount", "swap", "target", "path", "timer", "slice", "scope")
+_UNIT_SUFFIX = re.compile(r"\.(?:%s)$" % "|".join(UNIT_TYPES), re.I)
 
 
 def stops_host(unit):
     """The unit (any case, with or without its type suffix) stops or isolates the host when restarted."""
     return _UNIT_SUFFIX.sub("", str(unit).strip().lower()) in HOST_STOPPING_UNITS
+
+
+# The site's units whose restart is no fix (a unit that runs a whole job when started, whose failed mark a restart only
+# trades for a new run): in unit-restart's folder, so the site's layer of that tool holds the file. Every word on a
+# line that is not a comment names a unit. The core ships none. `hk run unit-restart` and the page's Tools list still
+# run a restart on the user's own word (run_now's `by_hand`). The rule is refused_restart; where it is asked, and what
+# an edit of the list does to a case that is already open, is written once: docs/design.md, "Units whose restart is
+# no fix".
+NO_FIX_FILE = "no-fix.txt"
+LIST_WORDS = "your site's list of units whose restart is no fix (unit-restart/%s)" % NO_FIX_FILE
+
+
+def _compared(unit):
+    """A unit's name for comparing: lower case, without `.service`, which systemd adds to a name with no suffix."""
+    unit = str(unit).strip().lower()
+    return unit[:-len(".service")] if unit.endswith(".service") else unit
+
+
+def _listable(unit):
+    """The names a list may hold to name `unit`, as _compared writes them: its own and, for an instance of a template
+    (`backup@disk1.service`), the template's (`backup@.service`)."""
+    unit = str(unit).strip().lower()
+    head, at, _ = unit.partition("@")
+    kind = _UNIT_SUFFIX.search(unit)
+    return {_compared(unit)} | ({_compared(head + "@" + (kind.group(0) if kind else ""))} if at else set())
+
+
+def _not_a_unit(word):
+    """Why `word` in the list can't name a unit, or None when it can: only the characters a unit's name takes
+    (_unit_ok), and a name with a dot ends in a unit type (UNIT_TYPES); a name with no dot is a service."""
+    if not _unit_ok(word):
+        return "a unit name has only letters, digits and @ . _ : - and never starts with a dash"
+    stem, dot, kind = word.lower().rpartition(".")
+    if dot and (not stem or kind not in UNIT_TYPES):
+        return "a name with a dot must end in a systemd unit type: .%s" % " .".join(UNIT_TYPES)
+    return None
+
+
+def site_no_fix(tool, unit):
+    """Whether the winning copy of NO_FIX_FILE across `tool`'s (unit-restart's) layers lists `unit` (any case,
+    `.service` or not), or the template it is an instance of. No file lists nothing. One that is there and can't be
+    read, or has a word that can't name a unit, raises ValueError saying so: a list that may name the unit is never
+    read as one that doesn't. Read as utf-8-sig (an editor's BOM)."""
+    path = overlay_file(tool.layers or (tool.path,), NO_FIX_FILE)
+    if path is None:
+        return False
+    try:
+        with open(str(path), encoding="utf-8-sig", errors="replace") as f:
+            text = f.read()
+    except OSError as e:
+        raise ValueError("%s can't be read: %s" % (NO_FIX_FILE, _line(e)[:200]))
+    names = set()
+    for n, line in enumerate(text.splitlines(), 1):
+        for word in line.split("#", 1)[0].split():
+            why = _not_a_unit(word)
+            if why:
+                raise ValueError("%s line %d: %s is not a unit name (%s)" % (
+                    NO_FIX_FILE, n, re.sub(r"[^A-Za-z0-9@._:\-]", "?", word[:60]), why))
+            names.add(_compared(word))
+    return not names.isdisjoint(_listable(unit))
+
+
+def _stops_words(host):
+    return "would stop or isolate %s" % _cut(_line(host), 60)
+
+
+def restart_refusal(tool, unit, host):
+    """Why a restart of `unit` on `host` is no fix, as words that go after "unit-restart <unit>"; None when it may be
+    offered. `tool` is unit-restart. A unit that stops or isolates the host, one on the site's list, and any unit
+    while the site's list can't be read."""
+    if stops_host(unit):
+        return _stops_words(host)
+    try:
+        listed = site_no_fix(tool, unit)
+    except ValueError as e:    # it may have listed this unit: no restart until it can be read
+        return "can't be offered while %s" % e
+    return "is on %s" % LIST_WORDS if listed else None
+
+
+def refused_restart(tools, tool_name, host, args):
+    """"unit-restart <unit> <why>" when a run of `tool_name` with `args` on `host` restarts a unit that restart_refusal
+    names, else None: another tool, no unit-restart installed (nothing could run), or arguments the run itself refuses
+    (the tool says so). The unit is read as the run reads it (resolve_args: keys in any case, the last of two that read
+    alike wins) and shown as one line, so no outside text carries a line break into the words. The run door
+    (Engine.run_now) and every place that shows a restart as a fix ask this one rule, each time."""
+    tool = find_tool(tools, tool_name)
+    if tool is None or tool.name != "unit-restart":
+        return None
+    try:
+        unit = resolve_args(tool, args, datetime.date.today()).get("unit")    # unit-restart has no date: any day will do
+    except ArgError:
+        return None
+    why = restart_refusal(tool, unit, host) if unit is not None else None
+    return "unit-restart %s %s" % (_cut(_line(unit), 60), why) if why else None
+
+
+def button_note(tools, action, host):
+    """The dim line that takes a card's `unit-restart` button out of a run's text (buttons.ButtonFilter), or None when
+    the button stays: `action` is a blocks.Action, `host` the host the run read (the button's own host, when it has
+    one, wins). A button whose arguments the tool refuses stays: the tool itself says so."""
+    refused = refused_restart(tools, action.tool, action.host or host, action.args)
+    return "button dropped: " + refused if refused else None
 
 
 def _bool(value):
@@ -650,7 +757,7 @@ class Triage:
         # redacted like everything the model is sent, though it only ever read redacted text
         args = scrub.redact_tree(request["args"], self._known())
         try:
-            r = self.engine.run_now(tool.name, host, args, True, None, confirm=False)
+            r = self.engine.run_now(tool.name, host, args, True, None, by_hand=False, confirm=False)
         except (LookupError, ArgError, PermissionError) as e:
             text = "error: %s" % _line(e)
             return text, text, None
@@ -693,7 +800,7 @@ class Triage:
         # 1.44. By kind xhigh beat low on looks (2.0 v 1.8, n=5), reviews (1.92 v 1.83, n=12), hogs (2.0 v 1.75,
         # n=4) and rules (2.0 v 1.5, n=2); low beat xhigh on security (1.67 v 0.83, n=6), captures (1.57 v 1.43,
         # n=7) and notes (1.75 v 1.5, n=4). Samples are tiny, and part of xhigh's security loss was the 200-character
-        # cut and case 174's broken JSON, which this branch fixes. The level for alerts is the user's to confirm.
+        # cut and a broken JSON reply, which this branch fixes. The level for alerts is the user's to confirm.
         keys = self._review_keys(case) if case.get("kind") == "review" else None
         deadline = self._mono() + TRIAGE_MAX_S
         calls = 0

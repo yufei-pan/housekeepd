@@ -978,7 +978,7 @@ class Store:
     def inventory_rows(self, host=None, kinds=(), words=(), limit=None, hosts=None) -> dict:
         """The open rows by host, kind, source and name, all of them, or at most `limit` when a reader asks for fewer:
         `total` is how many matched and `capped` says some were left out. No default cap: the old 2,000 already cut one
-        host's rows (2,925 on the largest watched host, 8,040 in the fleet, 2026-11-07), and a row is under 400 bytes. Each of `words` must be in the name or the source, in any case. `hosts`, when
+        host's rows (a real host has more, 2026-11-07), and a row is under 400 bytes. Each of `words` must be in the name or the source, in any case. `hosts`, when
         given, are the only hosts read, rows and `counts` alike (`host` narrows the rows alone): a host no longer in the fleet keeps its rows, unread.
         `counts` is {host: {kind: n}} of every open row of those hosts, whatever the other filters."""
         where, args = ["gone IS NULL"], []

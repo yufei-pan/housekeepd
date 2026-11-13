@@ -193,12 +193,12 @@ def test_a_detail_run_with_no_arguments_stands_in_for_the_scheduled_run(engine):
     engine.clock.t += 600
     engine.runner.extra = "```status\nwarn [new] something new\n```\n"
     for detail, args in ((True, {"rows": "all"}), (False, {})):    # another run: shown, stored nowhere
-        r = engine.run_now("cve", "hub", args, detail, None)
+        r = engine.run_now("cve", "hub", args, detail, None, by_hand=False)
         assert r.ok and engine.store.latest("cve", "hub") == before and open_keys(engine, "cve", "hub") == ["disk:/var"]
     assert engine.next_due[("cve", "hub")] == NOW + 6 * 3600    # the schedule stays
-    r = engine.run_now("plain", "hub", {}, True, None)    # a tool that keeps none: as before
+    r = engine.run_now("plain", "hub", {}, True, None, by_hand=False)    # a tool that keeps none: as before
     assert engine.store.latest("plain", "hub")["run_id"] != r.run_id
-    r = engine.run_now("cve", "hub", {}, True, None)    # the page's Run now, hk read --fresh
+    r = engine.run_now("cve", "hub", {}, True, None, by_hand=False)    # the page's Run now, hk read --fresh
     latest = engine.store.latest("cve", "hub")
     assert (latest["run_id"], latest["detail"], latest["updated"]) == (r.run_id, 1, engine.clock.t)
     assert open_keys(engine, "cve", "hub") == ["disk:/var", "new"]    # its findings count, as a scheduled run's
@@ -216,19 +216,19 @@ def test_a_twin_holds_the_run_slot_as_the_scheduled_run_does(engine):
     started = []
     engine.runner.during = lambda: started.extend(engine.tick(engine.clock.t))    # a tick while the twin runs
     engine.runner.calls.clear()
-    r = engine.run_now("cve", "hub", {}, True, None)
+    r = engine.run_now("cve", "hub", {}, True, None, by_hand=False)
     assert started == [] and engine.runner.calls == [("cve", "hub", {"rows": ""}, True)]    # no due run beside it
     assert engine.store.latest("cve", "hub")["run_id"] == r.run_id and key not in engine._running
     assert engine.next_due[key] == engine.clock.t + 6 * 3600
     engine.runner.during = lambda: engine._mark_due("hub")    # a changes tool ends on the host while the twin runs
-    engine.run_now("cve", "hub", {}, True, None)
+    engine.run_now("cve", "hub", {}, True, None, by_hand=False)
     assert engine.next_due[key] == 0 and key not in engine._rerun    # the mark survives: the next tick reads it again
     # a Run now while its scheduled run runs: shown, applied to nothing, and the running one keeps its slot
     before = engine.store.latest("cve", "hub")
     engine.runner.extra = "```status\nwarn [new] something new\n```\n"
     engine._running.add(key)
     engine.next_due[key] = 123.0
-    r = engine.run_now("cve", "hub", {}, True, None)
+    r = engine.run_now("cve", "hub", {}, True, None, by_hand=False)
     assert r.ok and "something new" in r.output
     assert engine.store.latest("cve", "hub") == before and open_keys(engine, "cve", "hub") == ["disk:/var"]
     assert key in engine._running and engine.next_due[key] == 123.0

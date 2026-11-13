@@ -487,7 +487,7 @@ entries go last, in the same commit as the change:
 
 ## 2026-11-07 A number has a reason, and a cap waits for a problem
 - Changed: every number that can make something fail has its reason beside it (the measured figure, the user's words or a published limit), and the caps with none went. `[agent] max_running`, `[scout] max_new` and `[scout] max_waiting` default to no cap; a config that sets one still caps, as before. The scout's title and body limits and its two `--security` filings a run went (the push window folds a flood of pushes). `GET /api/inventory` and `hk inventory` give every row unless the reader asks for a `limit`. The pump runs every second, not every 15. A prompt's push neither counts toward nor waits for the 4-in-10-minutes window. The loopback listener's 16-connection cap, the triage client's 4 MiB answer cap and the agent reader's 8 MiB line cap went. The disk health reads inside `host` got 20 s, `guests` 30 s, `journal` 60 s (55 inside). The housekeepd card's "keeps failing" needs half the hour's runs as well as 3, its per-tool CPU line went, and the host card's memory turns amber on kernel memory pressure (`full avg60` over 5), not at 85% used.
-- Why we had to change: the user, 2026-11-07: "all numbers need to have a reason why it is put in ... I do not want an artificial stuff you just put in without reason making stuff not work"; "no cap. no limit until there is a problem". An audit of a week's store found the numbers already failing: the inventory read cut the largest watched host (2,925 rows against 2,000), the window held 20 prompt pushes for up to 11 minutes while a person was blocked on them, the pump added 9.4 s at the median to every push, the disk reads made 48 host runs incomplete under load, 28 "keeps failing" warns were mostly blips, and one host's memory was amber 96% of the time with nothing wrong.
+- Why we had to change: the user, 2026-11-07: "all numbers need to have a reason why it is put in ... I do not want an artificial stuff you just put in without reason making stuff not work"; "no cap. no limit until there is a problem". An audit of a week's store found the numbers already failing: the inventory read cut a host with more rows than its 2,000-row default, the window held 20 prompt pushes for up to 11 minutes while a person was blocked on them, the pump added 9.4 s at the median to every push, the disk reads made 48 host runs incomplete under load, 28 "keeps failing" warns were mostly blips, and one host's memory was amber 96% of the time with nothing wrong.
 - Original design was wrong because: the numbers were picked at build time as round values with no measurement, and a cap was added in advance of any problem, "for security" or by habit. A default cap on a read silently cut answers; a cap on what a person is waiting for made them wait.
 - Lesson: give every number its reason where it is written; size it from real data to work about 95% of the time; add a cap only when something real needs it. Keep a key that capped accepted, and let it cap only when it is set.
 
@@ -702,7 +702,7 @@ entries go last, in the same commit as the change:
   which alone decides that a tunnel's targets aren't known, and why. In that state the card raises one finding of its
   own per tunnel program, `tunnel:unknown:<program>`, naming the program and why, and the CVE watch counts every
   listener as exposed through it; both runs stay whole. A first build counted every loopback listener as published under the real
-  `listen:tunnel/...` key: 32 cases at once on the largest host, and a tap on a stand-in would have hidden a later real
+  `listen:tunnel/...` key: dozens of cases at once on the largest host, and a tap on a stand-in would have hidden a later real
   publication. Keying the state apart keeps the user's "Treat as published" (it pushes) as one push.
 - Why we had to change: a loopback service a tunnel published was never checked against the expected list, while the
   CVE watch already counted it as exposed; the triage model, reading the card, wrote that nothing listened there.
@@ -956,3 +956,86 @@ entries go last, in the same commit as the change:
   2026-11-12: the core ships the one default it can read, and a list still missing is 'targets not known'). A reading several tools share returns one record, so a new signal is a field, not a new
   shape for every caller. A change signal is read off exactly what was read (the files), never a container of them
   that other things change too; what that can't see (a file removed) is said as a limit, not guessed at.
+
+## 2026-11-12 A restart is a fix only for a unit it resets
+- Changed: a `unit-restart` that is no fix is never offered, from any source. The units are those that stop the host and
+  the ones a site names in `unit-restart/no-fix.txt` in its tools folder: every word on a line that is not a comment is a
+  unit (any case, `.service` may be left off, several to a line, a BOM is no part of one), `#` starts a comment. One rule,
+  `triage.restart_refusal`, is asked where the model's fix is checked (`fix dropped: unit-restart <unit> is on your
+  site's list of units whose restart is no fix (unit-restart/no-fix.txt)`) and where a run's text is made
+  (`buttons.ButtonFilter` in `Engine._run`), which takes the card's own `unit-restart` button out and leaves one dim
+  line, `button dropped: unit-restart <unit> <why>`. A word that can't be a unit name (a typo in the type, `.servise`: a
+  name with a dot must end in one of systemd's eleven unit types, systemd.unit(5)) or a file that can't be read turns every
+  restart off and says which word, in the case's drop line and on each card. The core ships no list. A template in the list
+  (`backup@.service`) names its instances. `hk run unit-restart` by hand and the page's Tools list still restart a listed
+  unit on the user's word, as they do a host-stopping one; a tap on a fix or a button does not, since it may have been
+  made before the list named the unit (`not run: ...`). The 2026-11-13 entry below moved where the list is asked: the
+  verdict's fix check asks only the stop-the-host part, and a refused tap or run says `not run: ...`.
+- Why we had to change: a nightly backup unit failed once and kept its failed mark after the user finished the night by
+  hand. Its case offered `Restart <unit>`, and for that unit a restart starts a whole night's run at once (an array's
+  disks spun up, every backup job, a scrub), not a reset. The core can't know which of a site's units behave so. The
+  first version checked only the model's fix, and the offer stayed: a finding case takes its fix from the host card's
+  own button before the model's, so the list was never read for it. The second version took the card's button out of the
+  run's text, and the offer still stayed for a case that already held a code made before the list: a stored code or a
+  button on a page outlives the rule, so a tap ran it.
+- Original design was wrong because: it put the rule at one reader of a thing that has several (a case, a finding row, a
+  push, the safe list's offer and its auto-run, the card's detail), and the reader it picked was the one that doesn't
+  decide. It also made the list fail closed on one bad line for every host without saying where an operator would see it,
+  and it read a mistyped type as a name that matches nothing. Its second form had the rule only where offers are made,
+  and an offer made before the rule changed kept working at the tap.
+- Lesson: a rule about what may be offered goes where the offers are made (here the run's text, which every reader
+  takes its buttons from), decided from the record there, never at each reader, and is asked again where a stored offer
+  is used and shown, since a code or a button made before the rule changed outlives it (2026-11-13: at the one door every
+  run but a card's own passes, and where a restart is drawn; nothing stored). When only the site knows which items
+  the rule names, it names them in one small list, read through the same overlay as its other data files; every word is
+  an item, a word that can't be one is an error that says so where the operator looks and turns the feature off, and
+  a list that can't be read does the same. The person's own run still works.
+
+## 2026-11-12 The band under iOS's glass shows the document, not fixed boxes
+- Changed: on a phone nothing is drawn behind an open case panel (the page's own content is `visibility: hidden`, the body
+  and the dialog's backdrop take the panel's colour), and Send stands on its box's row (the case's reply box and the home
+  page's ask box, which are one `.words` box). The code that sized the panel from `window.visualViewport` is gone, and with
+  it the page-guard test's allowance for a script to set custom properties. The sticky Resolve bar is hidden by CSS
+  (`:has(textarea:focus, ...)`) while a text field in the panel has focus; the script that scrolled a focused field above it
+  is gone.
+- Why we had to change: a real iPhone (2026-11-12; its controls are iOS 26's, the compact address pill and the floating
+  form controls, and the exact version wasn't recorded) showed, in two rounds, a band between the panel and the keyboard
+  that held the home page, with its own Allow, Deny and reason fields. Round 1 sized the panel by `100dvh`, round 2 from
+  the visual viewport, and the panel's bottom edge was at the same place both times: `100dvh` already equalled the
+  visible height. A design check of the screenshots found the band is the document, which Safari draws below the visible
+  area under its translucent keyboard controls and address pill (and behind the clock), where a fixed box, which a modal
+  dialog and its backdrop are, does not reach: the working explanation, since no documentation was found for it.
+- Original design was wrong because: it took the band for a panel that was too short, so it fixed the panel's size, twice,
+  and checked in a desktop WebKit and Chromium, which have no iOS glass and no keyboard and passed both times. The panel
+  was never what was drawn there; the second page, the home page, was, behind a panel that covers the whole screen on a
+  phone, where nothing of it is wanted. The fix removed that state (nothing drawn behind) instead of guarding it.
+- Lesson: the band under iOS's glass shows the document, not fixed boxes: a fixed box stops at the visible edge, so no size
+  or place given to a full-screen overlay covers it. Draw nothing behind the overlay on a phone and give what is behind it
+  the overlay's colour. Put a button on its field's row, so the browser's scroll to the focused field takes it along, and
+  let a bar that covers a field stand aside by CSS (`:has(:focus)`), never by a script at the focus event (that runs before
+  the keyboard opens and loses to the browser's later scroll). A desktop browser can't show the glass or the keyboard: when
+  a phone shows a fault a desktop check passed, find the cause on the device's screenshots before sizing anything.
+
+## 2026-11-13 The no-restart list is asked at the one door and where a restart is shown, never stored
+- Changed: `Engine.run_now` takes a required keyword `by_hand` and refuses a `unit-restart` that `triage.refused_restart`
+  names (a unit that stops the host, one on the site's list, any unit while that list can't be read) unless it is True:
+  `ValueError("not run: unit-restart <unit> ...")`, which `/api/run` answers 400. `POST /api/run` takes an optional boolean
+  `by_hand` (absent is false, read as the other flags are). `hk run` and the page's Tools form send it; a button's tap never
+  does, and a run that names a case (a Claude turn's: `hk` sends the case from `HK_CASE`) is never taken as by hand,
+  whatever it says (a turn that clears `HK_CASE` is not seen: the agent's notes are the control there). The rule is
+  also asked where a stored restart is shown (a finding row's buttons, the case page's fix and the code a push gets, the
+  safe list's offers), and nothing is written for it. `CaseBook.void_refused`, `Engine._refuse_restart`, the checks in
+  `run_fix` and `run_from_finding`, and `fix_of`'s list logic are gone. The verdict's fix check asks only the
+  stop-the-host part, so a model's fix for a listed unit stays in the verdict and no `fix dropped` line is written for
+  it. A tap on a fix code made before the list answers 202 and then the case says `Restart <unit> failed: not run:
+  ...`, where it answered 410 at once. A safe-list rule for a listed unit stays and says `can't run: ...`.
+- Why we had to change: three review rounds on one list kept finding a place that did not ask it: the case page, a finding
+  row, the safe list's stored offers, and a button drawn from a card's detail view, which `/api/run` without `for` ran as
+  "by hand". The answer written into stored fix codes (a void) also went stale: a typo in the list voided a valid code for an
+  unlisted unit for good, and fixing the typo did not bring it back.
+- Original design was wrong because: it copied a rule into stored state, a void in each code, and put its check at each door
+  a stored thing could use, so every reader, tap or stored thing needed a check of its own and a forgotten one ran the
+  restart. It also made "by hand" whatever request lacked a `for`, so a detail view's button looked like the user's own word.
+- Lesson: ask a rule at the one place an action starts and again wherever the thing it forbids is drawn, and store no answer
+  to it: a stored answer outlives the rule and goes stale. "By hand" is said by the request that is the user's own word,
+  never read from what a request lacks, and an argument that carries a safety rule has no default.

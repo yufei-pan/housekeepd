@@ -1397,7 +1397,7 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(args, dict):
             raise _Reply(400, "args: expected an object of name: value")
         flags = {}
-        for name in ("detail", "confirm"):
+        for name in ("detail", "confirm", "by_hand"):
             try:
                 flags[name] = parse_bool(req.get(name, False))
             except ValueError as e:
@@ -1417,8 +1417,10 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 out = lambda text: items.put(("out", text))
                 if finding is None:
+                    # a run that names its case is a Claude turn's (hk sends HK_CASE): never by hand, whatever it says
                     r = self.server.engine.run_now(tool.strip(), (host or "").strip() or None, args, flags["detail"],
-                                                   out, confirm=flags["confirm"], case=case)
+                                                   out, by_hand=flags["by_hand"] and case is None,
+                                                   confirm=flags["confirm"], case=case)
                     offer = None
                 else:
                     r, offer = self.server.engine.run_from_finding(tool.strip(), (host or "").strip() or None, args,

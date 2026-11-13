@@ -1676,7 +1676,7 @@ def test_thin_keeps_a_closed_finding_an_open_case_reads(store):
 
 
 def test_an_inventory_read_gives_every_row_by_default(store):
-    """No default cap (2026-11-07): the old 2,000 already cut the largest watched host's 2,925 rows. 3,000 rows come back
+    """No default cap (2026-11-07): the old 2,000 already cut a real host's rows. 3,000 rows come back
     whole and uncut; a reader that wants fewer still asks, and is told it was cut."""
     rows = [("package", "dpkg", "pkg-%04d" % n, "1.%d" % n, "") for n in range(3000)]
     store.inventory_apply("hub", rows, True, NOW)

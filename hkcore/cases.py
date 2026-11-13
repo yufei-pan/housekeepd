@@ -24,7 +24,7 @@ from hkcore.config import find_host
 from hkcore.notify import ACTIONS_MAX, BODY_MAX, PRIORITY, clean_text, cut_marked
 from hkcore.store import IDEA_PREFIX, MODEL
 from hkcore.toolspec import canonical_args, fix_label, overlay_file
-from hkcore.triage import cap_output, decides_push
+from hkcore.triage import cap_output, decides_push, refused_restart
 
 WAIT_S = 180    # from the case opening to its push, at the latest
 #   at xhigh, every triage's level: a simulation of the 110 real alerts of 2026-11-03 to 11-07, with xhigh replay times,
@@ -1100,7 +1100,8 @@ class CaseBook:
     @staticmethod
     def fix_of(case, verdict):
         """(tool, host, args, source) the case's fix button runs, or None: the card's own action for the finding comes
-        first (source `card`; planted text cannot steer it), then the triage model's checked fix (source `model`)."""
+        first (source `card`; planted text cannot steer it), then the triage model's checked fix (source `model`).
+        What the case's stored state says, whatever the site's list says today: `offered` asks that."""
         for a in _json_of(case.get("actions"), []):
             if isinstance(a, dict) and isinstance(a.get("tool"), str) and a["tool"].strip():
                 return a["tool"].strip(), a.get("host") or case["host"], dict(a.get("args") or {}), "card"
@@ -1109,6 +1110,17 @@ class CaseBook:
         if isinstance(fx, dict) and isinstance(fx.get("tool"), str) and fx["tool"].strip():
             return fx["tool"].strip(), fx.get("host") or case["host"], dict(fx.get("args") or {}), "model"
         return None
+
+    def offered(self, tool, host, args):
+        """Whether a fix may be shown or sent as a button now: not a restart triage.refused_restart names, asked now
+        and stored nowhere (docs/design.md, "Units whose restart is no fix"). Whether one runs is run_now's door."""
+        return refused_restart(self.tools, tool, host, args) is None
+
+    def _shown(self, code):
+        """The stored code (a row, or None) as it may be shown now: None while `offered` says no."""
+        if code is None or not self.offered(code["tool"], code["host"], _json_of(code["args"], {})):
+            return None
+        return code
 
     @staticmethod
     def _same_fix(code, fix):
@@ -1122,14 +1134,15 @@ class CaseBook:
         """The case's valid fix code ({"code", "label"}), issued now when it has a fix and none is valid; None when
         it has no fix or is closed. A code runs exactly that one fix, once, until the case closes, its card's button
         changes (refresh_actions) or FIX_TTL_S. The code keeps where the fix came from and, for a card's button on a
-        finding's case, which finding it fixes."""
+        finding's case, which finding it fixes. A code the site's list hides (`_shown`) is still the case's one code:
+        while it is hidden the case has no fix to send and gets no other."""
         if case.get("closed") is not None:
             return None
         have = self.store.case_fix_code(case["id"], now)
-        if have is not None:
-            return {"code": have["code"], "label": have["label"]}
+        if have is not None:    # one code a case: while the list refuses it, the case has no fix to send
+            return {"code": have["code"], "label": have["label"]} if self._shown(have) else None
         fix = self.fix_of(case, verdict)
-        if fix is None:
+        if fix is None or not self.offered(*fix[:3]):
             return None
         tool, host, args, source = fix
         args = {str(k): v if isinstance(v, (str, int, float, bool)) or v is None else str(v) for k, v in args.items()}
@@ -1154,7 +1167,8 @@ class CaseBook:
         """The finding's card ran again: its open case takes the card's current buttons. When the fix that follows
         from them (fix_of) is no longer the one its valid code runs, that code is void (`changed`, so a tap on a
         push that already went out says so), and a decided case gets a code for the new fix at once. A decided case
-        whose code was used gets a new one only when the card's first button changed."""
+        whose code was used gets a new one only when the card's first button changed. A code the list hides is kept
+        as it is, whatever the card shows."""
         with self._locked():
             case = self.store.case(case_id)
             if case is None or case["closed"] is not None or case["source"] != "finding":
@@ -1165,7 +1179,9 @@ class CaseBook:
             want = self.fix_of(case, _verdict_of(case))
             have = self.store.case_fix_code(case_id, now)
             if have is not None:
-                if self._same_fix(have, want):
+                # a code the list hides stays as made, never voided for the list (a typo hides every restart): it shows
+                # again once the list allows it, and until then the case offers Resolve only
+                if not self._shown(have) or self._same_fix(have, want):
                     return
                 self.store.void_fix_code(have["code"], "changed", now)
                 self.store.add_line(case_id, now, "fix", "fix changed: %s no longer matches the card's button"
@@ -1802,7 +1818,7 @@ class CaseBook:
         are only those added since, the prompts are cut like the status's, and there is no `evidence`: a poll
         is not where a command or the evidence is read (it is up to 64 KB, every 1.5 s). LookupError for no such case."""
         case = self._case(case_id)
-        code = self.store.case_fix_code(case_id, now)
+        code = self._shown(self.store.case_fix_code(case_id, now))
         fix = None
         if code is not None:
             args = _json_of(code["args"], {})

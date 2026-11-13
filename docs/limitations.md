@@ -550,6 +550,35 @@ change takes it. Reviewers read this first and don't raise these again.
   neither has a fault today.
 - Revisit when: the next change to either, or a fault in one that the other didn't have.
 
+### A case's fix lags an edit of the no-restart list
+- Kind: known limitation.
+- What the operator sees: both need an edit of `unit-restart/no-fix.txt` while a case is open. (1) A case that
+  already held a `Restart <unit>` code when the list came to name the unit offers Resolve only while the unit is
+  listed, and no other fix, even when the triage model named one the list allows. That lasts until the unit leaves
+  the list (the same Restart is back), the case closes or the code expires (24 hours); after it expires the model's
+  fix still waits for a later verdict. (2) A restart that only the triage model named (the card prints no button
+  for it), in a verdict that came while the list refused it (the unit listed, or a typo in the list), gets no code
+  then and is not offered after the list lets it again, until a later verdict. `hk run unit-restart` does it by
+  hand. A restart the card offers is back at the card's next run.
+- Why: the list is asked each time and its answer is written into no code: an earlier version wrote a void into
+  each refused code, and a typo in the list then cost valid codes for good. A case holds one fix code, so a hidden
+  one keeps the place; and the list is a file read at each ask, so nothing runs when it changes and no code is
+  issued at a delist. Closing (1) needs that void back or a second code beside the hidden one; closing (2) needs a
+  write on the case page's read path or a new tick.
+- Revisit when: an operator meets either one, or a site edits its list often while cases are open.
+- Approved: 2026-11-13, the user picked "Accept (Recommended)" (the alternative was a separate fix: a second code or
+  a tick that watches the list).
+
+### Three streaming fence walkers
+- Kind: deferred.
+- What the operator sees: nothing. `InventoryFilter`, `ButtonFilter` and `ImageFilter` each walk a run's output as it
+  streams, every one with its own `feed`, `end` and line reader and the same fence rules (`blocks._OPEN` and `_CLOSE`,
+  the held `\r`, an unclosed fence read as closed), and `blocks.Settler` reads them a fourth time. A fix to the fence
+  rules has to be made in each.
+- Why: each was built when its block needed one, and none has a known fault; one walker with a per-kind hook for what
+  to do with a fence is its own change.
+- Revisit when: the next core change: the three become one shared walker.
+
 ### A known-exploited CVE in a program run from a terminal doesn't push
 - Kind: known limitation.
 - What the operator sees: a program started from a terminal that listens on no TCP or UDP port doesn't count as running,

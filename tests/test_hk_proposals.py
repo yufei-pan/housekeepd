@@ -675,7 +675,7 @@ def test_swap_turns_off_and_runs_as_one_step(engine):
     off = engine.status(NOW + 1)["tools_off"]
     assert [(o["name"], o["why"]) for o in off] == [("updates", "replaced by mine")]
     with pytest.raises(ToolOff):
-        engine.run_now("updates", "hub", {}, False, None)
+        engine.run_now("updates", "hub", {}, False, None, by_hand=False)
 
 
 def test_swap_review_says_it_in_plain_words_with_the_diff_and_what_follows(engine):

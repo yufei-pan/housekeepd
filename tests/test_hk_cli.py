@@ -402,6 +402,7 @@ def test_run_changes_tool_sends_confirm(srv):
     code, out, _ = run_hk(["run", "unit-restart", "--host", "hub", "unit=smbd"], srv)
     assert code == 0 and out == "restarted\n"
     assert srv.engine.calls[-1] == ("run_now", "unit-restart", "hub", {"unit": "smbd"}, False, True)
+    assert srv.engine.by_hand[-1] is True    # typed: the user's own word, so a unit on the site's no-fix list restarts too
 
 
 def test_run_raw_when_not_a_tty(srv):
@@ -1290,6 +1291,7 @@ def test_read_runs_a_reading_tool_with_a_host_word(srv):
     code, out, _ = run_hk(["read", "disk", "hub", "path=/x", "--detail"], srv)
     assert code == 0 and out == "fine\n"
     assert srv.engine.calls[-1] == ("run_now", "disk", "hub", {"path": "/x"}, True, False)    # no confirm
+    assert srv.engine.by_hand[-1] is False
     assert run_hk(["read", "disk", "--host", "router"], srv)[0] == 0
     assert srv.engine.calls[-1] == ("run_now", "disk", "router", {}, False, False)
     assert run_hk(["read", "disk"], srv)[0] == 0
@@ -2693,7 +2695,22 @@ def test_hk_run_sends_the_case_from_hk_case(srv):
                       ({"HK_CASE": "-1"}, None), ({"HK_CASE": "1.5"}, None)):
         for verb in ("run", "read"):    # every hk run of a tool sends the case
             assert run_hk([verb, "t"], srv, env=env)[0] == 0, (verb, env)
+            # a run that names its case (a turn's, digits in HK_CASE) is never by hand; any other HK_CASE names no case, so
+            # `hk run` is by hand
+            assert srv.engine.by_hand[-1] is (verb == "run" and want is None), (verb, env)
             assert srv.engine.run_cases[-1] == want, (verb, env)
+
+
+def test_a_turns_hk_run_of_a_restart_the_door_refuses_exits_2_with_its_words_and_runs_nothing(srv):
+    """Pick 4: a Claude turn's `hk run unit-restart` of a unit on the site's list. The turn names its case, so the
+    server never takes the run as by hand and the door (Engine.run_now) refuses it: a 400 that hk turns into exit 2
+    and the door's words, which is what Claude reads and tells the user. (The door itself: test_hk_buttons.py.)"""
+    words = ("not run: unit-restart night.service is on your site's list of units whose restart is no fix "
+             "(unit-restart/no-fix.txt)")
+    srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True, error=ValueError(words))
+    code, out, err = run_hk(["run", "unit-restart", "unit=night.service"], srv, env={"HK_CASE": "7"})
+    assert (code, out, err) == (2, "", "hk: " + words + "\n")
+    assert srv.engine.by_hand[-1] is False and srv.engine.run_cases[-1] == 7
 
 
 def test_hk_read_says_it_takes_a_confirm(srv):

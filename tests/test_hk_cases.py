@@ -525,12 +525,12 @@ def test_a_late_fix_lands_on_the_case_page(store, book, notifier):
 APP_RESTART = [{"label": "Restart", "tool": "unit-restart", "host": "vps", "args": {"unit": "app.service"}}]
 
 
-def test_fix_of_says_where_the_fix_came_from():
+def test_fix_of_says_where_the_fix_came_from(book):
     case = {"host": "vps", "actions": json.dumps(APP_RESTART)}
-    assert CaseBook.fix_of(case, {"fix": MODEL_FIX}) == ("unit-restart", "vps", {"unit": "app.service"}, "card")
-    assert CaseBook.fix_of({"host": "vps", "actions": None}, {"fix": MODEL_FIX}) == (
+    assert book.fix_of(case, {"fix": MODEL_FIX}) == ("unit-restart", "vps", {"unit": "app.service"}, "card")
+    assert book.fix_of({"host": "vps", "actions": None}, {"fix": MODEL_FIX}) == (
         "unit-restart", "vps", {"unit": "coturn.service"}, "model")
-    assert CaseBook.fix_of({"host": "vps", "actions": None}, None) is None
+    assert book.fix_of({"host": "vps", "actions": None}, None) is None
 
 
 def labelled_tools(tmp_path):
