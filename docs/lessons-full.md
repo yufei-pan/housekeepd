@@ -909,11 +909,13 @@ entries go last, in the same commit as the change:
   watch's `Facts.tunnels_unknown` holds the pairs, its words built where the card is. `hkinv.Ctr` has `addresses` (a
   running container's own addresses on its networks), and `hkinv.container_flags` is the one rule for what reaches a
   container on a bridge of its own, the inventory's and the CVE watch's. The Security card has a new finding key,
-  `tunnel:no-list`, and a card line for a tunnel whose config changed since it started; the three cards share a line for
-  the missing list (`hkinv.TUNNEL_NO_LIST`).
+  `tunnel:no-list`; the three cards share a line for the missing list (`hkinv.TUNNEL_NO_LIST`) and one for a tunnel whose
+  config changed since it started (`hkinv.changed_line`, its words `hkinv.CHANGED_WORDS`, moved from the Security card
+  with `hkinv.CMDLINE_MAX`; the CVE watch's `Facts.tunnels_changed` holds the line). `hkinv.tunnel_programs` reads
+  UTF-8 with a byte order mark allowed and gives None for a file in any other encoding.
 - Why we had to change: a host whose deploy didn't carry the list read exactly as a host with no tunnel: no target
   reviewed, no `tunnel:unknown`, no line. The card stopped showing a service taken out of a config while frpc, never
-  restarted, kept publishing it (on the one host measured, a config was a day newer than its frpc). And a
+  restarted, kept publishing it. And a
   target at a container's bridge address was "at another machine's address", with the container's CVEs never counted
   as exposed.
 - Original design was wrong because: "a missing file means none" turned "no one has said" into an answer, which is the
@@ -922,7 +924,7 @@ entries go last, in the same commit as the change:
   container's exposure was read from its published ports alone, which a tunnel on the same host passes by. And the
   first build of the change check also took in each includes folder's own time, to see an included file removed: a
   folder holds many files, of which the pattern takes a few, and its time moved with the others, so on the one host
-  measured it made three false lines beside the one file that had changed.
+  measured most of its lines were false, beside the one file that had changed.
 - Lesson: a site file that says "none" is told apart from no file from its first version, and the absence is a state of
   its own, said on every card that reads it (a finding where it hides a security review, a line elsewhere; a whole run,
   as a state that lasts), and counted toward a push wherever "none" would have hidden something (the user's pick,

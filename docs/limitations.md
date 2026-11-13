@@ -275,7 +275,8 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: when a tunnel program's targets stop being readable (a config or an include the reader
   doesn't fully read, or can't read at all, or the program started with no config, with more than the one config flag
-  (`-c <file>`, `-c=<file>`, `--config <file>` or `--config=<file>`) or moved into a container), the Security card
+  (`-c <file>`, `-c=<file>`, `--config <file>` or `--config=<file>`) or moved into a container; or the tunnel-programs list
+  (`_lib/tunnel-programs.txt`) is missing or unreadable, so no program is looked at), the Security card
   raises one `tunnel:unknown:<program>` finding, the CVE watch counts every listener on the host as exposed through the
   tunnel for as long as the state lasts (each high-rated remote CVE in a loopback-only program there pushes as exposed),
   and both cards' runs stay whole, as does the inventory's (it says "Exposure not known: <program>" and flags every
@@ -289,13 +290,16 @@ change takes it. Reviewers read this first and don't raise these again.
   of the file. A file read whole that names no service publishes nothing, and that is known (a visitors-only frpc). A
   harmless config the reader doesn't take costs one push until the reader learns it. A `tunnel:<address>/<port>` finding
   still open when that starts, one not yet tapped Expected or put on the list, closes about 10 minutes (two runs) later,
-  saying it cleared.
+  saying it cleared, while frp may still be publishing it.
   When the config reads again it comes back amber, with no push. A publication first made during the state pushes then.
-  Expected taps and list lines are untouched: they are stored, not findings.
+  Expected taps and list lines are untouched: they are stored, not findings. With the list missing no program is looked
+  at, so the Security card raises one `tunnel:no-list` finding (it pushes, once) in place of any `tunnel:unknown:<program>`
+  one, and the CVE watch and the inventory count every listener as exposed through a tunnel, as above.
 - Why: the engine's only "not answered" is the whole run (exit 3), which closes nothing but also takes no baseline,
   so a state that lasts would have held every finding on the card, and a new host's first baseline, for as long as it
   lasted. One finding for the state and whole runs keep every other answer working.
-- Revisit when: the engine gets a per-key "not answered" for another reason.
+- Revisit when: the engine gets a per-key "not answered" for another reason, or a per-finding "couldn't look" (for the
+  closing findings, the missing list's too).
 - Approved: 2026-11-11: asked "If you pick 'One finding, whole runs': a tunnel finding that is still open (a new
   publication you haven't tapped yet) when the tunnel's config stops reading closes about 10 minutes later as cleared.
   When the config reads again it comes back amber, without a push. It needs both rare things at once. (…) Revisit if the
@@ -310,6 +314,16 @@ change takes it. Reviewers read this first and don't raise these again.
   (Recommended)" the inventory's rows say what the CVE watch counts while the state lasts. An earlier pick the same day,
   "Accept (Recommended)" for a gap of the exit-3 design on a new host, was given on a question that understated that
   design; the design it was about is gone, so it is not written here.
+  Added 2026-11-12, the missing tunnel-programs list among the causes ("Accept both (Recommended)"): asked "housekeepd
+  tunnel cards: the reviews found two states where the Security card closes an open tunnel finding (a publication you
+  haven't tapped Expected yet) about 10 minutes later, while frp may still be publishing it. (a) The tunnel-programs
+  list goes missing: your T1 pick made that 'targets not known', the state whose closing you approved on 11-11 for an
+  unreadable config. The CVE watch still counts every listener as exposed then. (b) An include file is removed without
+  restarting frpc: your T3 pick accepted 'no config-changed line', but the question didn't say its findings close. Both
+  are warn findings, so closing sends no push. Keeping them open needs a per-finding 'couldn't look' in the engine,
+  which doesn't exist: its only one is a whole incomplete run, which also blocks a new host's first baseline. What
+  should happen?", where that option read "Written as known limitations with today's date: (a) added to the 11-11
+  entry's causes, (b) added to the T3 entry. Revisit when the engine gets a per-finding 'couldn't look'.".
 
 ### A different program on a published port doesn't push by its tunnel key
 - Kind: known limitation.
@@ -405,28 +419,30 @@ change takes it. Reviewers read this first and don't raise these again.
 ### After a hot reload of a tunnel's config, the card still says it changed since the tunnel started
 - Kind: known limitation.
 - What the operator sees: the cards read frp's config files, not what frpc runs. When a file a tunnel program's config
-  reading took in changed after the program started, the Security card says "Tunnel config changed since the tunnel
-  started, so what runs may differ (only a restart clears this line, not a reload)" (no finding, no push). frp can also
-  reload a config without a restart, through its admin API (`frpc reload`, which a unit's `ExecReload` may run, so
-  `systemctl reload` is such a reload); after one the line stays until frpc next restarts, though what runs then
-  matches the file.
+  reading took in changed after the program started, the cards (Security, CVE, inventory) say "Tunnel config changed
+  since the tunnel started, so what runs may differ (a restart clears this line, a reload doesn't)" (no finding, no
+  push). frp can also reload a config without a restart, through its admin API (`frpc reload`, which a unit's
+  `ExecReload` may run, so `systemctl reload` is such a reload); after one the line stays until frpc next restarts,
+  though what runs then matches the file.
 - Why: only frp's admin API knows what runs, and using it means holding a login that can stop frpc and rewrite its
   config. The start time from /proc is the cheap sign, and it can't see a reload.
-- Revisit when: a site reloads frpc through its API, or the line shows where nothing changed.
+- Revisit when: an operator is bothered by the line staying after a reload (not after a permission change or a touch: the
+  next entry), or frp gets a way to read what it runs without a login that can change it.
 - Approved: 2026-11-11, "Say so on the card (Recommended)": asked "The watch reads frp's config files, not what frpc is
   running. (…) Only frp's admin API knows what runs. What should the watch do?", where that option read "When a config
   file is newer than its frpc, the card says the config changed since the tunnel started and what runs may differ. No
   push. Built as its own small change after this merge. Its flaw: after a hot reload through frp's API the line stays
   until the next restart (the frpc logs on [the host] show no reload since 2026-11-08)." The host's name is left out
-  here: the public core names no host. The card's words "(only a restart clears this line, not a reload)" came with the
+  here: the public core names no host. The card's words "(a restart clears this line, a reload doesn't)" came with the
   user's pick of 2026-11-12 below ("ctime, touch shows (Recommended)").
 
 ### A chmod, chown, touch or new hard link of a tunnel's config shows the "changed" line
 - Kind: known limitation.
 - What the operator sees: a tunnel program's config file, or an included one, had its change time (ctime) moved after
-  the program started with no change to what it holds: a `chmod`, `chown`, `setfacl`, `touch` or a new hard link. The
-  Security card says "Tunnel config changed since the tunnel started, so what runs may differ (only a restart clears
-  this line, not a reload)" (no finding, no push), until the program next restarts.
+  the program started with no change to what it holds: a `chmod`, `chown`, `setfacl`, `touch`, a new hard link, or a
+  symlink on the way to it re-pointed at identical content (a link has a ctime of its own, and it counts). The cards
+  (Security, CVE, inventory) say "Tunnel config changed since the tunnel started, so what runs may differ (a restart
+  clears this line, a reload doesn't)" (no finding, no push), until the program next restarts.
 - Why: the line compares the file's ctime with the program's start. ctime is the one time that also catches a config
   restored with `cp -p` or `rsync -t` (they set the mtime back, and nothing sets the ctime back); mtime would miss those,
   and can't tell a chmod from such a restore. Telling a change of content needs the bytes frp read when it started, and
@@ -437,27 +453,55 @@ change takes it. Reviewers read this first and don't raise these again.
   the tunnel started' line you picked: it compares a config file's change time with when frpc started. It uses the
   file's ctime, which also moves on chmod, chown, touch or a new hard link with no content change; mtime would avoid
   those but miss a config restored with 'cp -p' or 'rsync -t' (they set mtime back). Either way the line is words only,
-  no push. Also new: (…) 'systemctl reload' is exactly the hot reload the line can't see, so the card will say a
-  restart (not a reload) clears it. Which time?", where that option read "Keep ctime: a cp -p or rsync -t restore is
-  caught; a chmod or touch with no change shows the line until the next restart. Written as a known limitation with your
-  words and today's date." The site's counts are left out here (…): the public core names no host.
+  no push. Also new: (…) frpc units reload with 'frpc reload', and 'systemctl reload' is exactly the hot reload the
+  line can't see, so the card will say a restart (not a reload) clears it. Which time?", where that option read "Keep
+  ctime: a cp -p or rsync -t restore is caught; a chmod or touch with no change shows the line until the next restart.
+  Written as a known limitation with your words and today's date." The host's name and the site's counts are left out
+  here (…): the public core names no host.
 
 ### An include file removed after a tunnel started gives no "changed" line
 - Kind: known limitation.
 - What the operator sees: a tunnel program's config names include files (`includes`), one is deleted after the program
   started, and the program isn't restarted. frp keeps publishing the services that file held, the Security card stops
   showing their targets, and no "Tunnel config changed since the tunnel started" line appears. Editing an included
-  file, or adding one the pattern now takes, is seen.
+  file, or adding one the pattern now takes, is seen. A `tunnel:<address>/<port>` finding for one of those services,
+  still open (not yet tapped Expected or put on the list), closes about 10 minutes (two runs) later, saying it cleared,
+  while frp may still be publishing it (a warn: no push). The CVE watch drops the same services from what a tunnel
+  exposes, so a high-rated remote CVE in one stops counting as exposed: its open `cve:net` finding closes about 10 minutes
+  later (a Resolved push if it had pushed), while the service stays reachable until the program restarts, when it is
+  really gone. The inventory's rows lose its `exposed:tunnel/<port>` flag the same way.
 - Why: the line is read off the files the reading took in, and a removed file isn't read, so it has no time to compare.
-  The includes folder's own time would show a removal, but it moves with every file in the folder: measured on one host,
-  it made three false lines out of four (the pattern takes a few of the folder's many files), so it was taken out.
-- Revisit when: a removal without a restart ever matters.
+  The includes folder's own time would show a removal, but it moves whenever an entry in the folder is created, removed
+  or renamed: measured on one host, most of its lines were false (the pattern takes a few of the folder's many files),
+  so it was taken out. Keeping the findings open needs a per-finding "couldn't look" in the engine, whose only one is a
+  whole incomplete run.
+- Revisit when: a removal without a restart ever matters, or the engine gets a per-finding "couldn't look" (for the
+  closing findings).
 - Approved: 2026-11-12, "Accept (Recommended)": asked "housekeepd, tunnel cards: an include file deleted from frpc's
   config folder after frpc started gives no 'config changed' line, while frp keeps publishing the services it held. (…)
-  Watching the folder's own time would catch it, but measured on [the host] it made 3 false lines out of 4 (…), so it
-  was taken out. Accept the miss as a known limitation? I'd revisit if a removal without a restart ever matters.",
+  Watching the folder's own time would catch it, but measured on [the host] it made (…) false lines (…), so it was
+  taken out. Accept the miss as a known limitation? I'd revisit if a removal without a restart ever matters.",
   where that option read "Written in docs/limitations.md with your words and today's date, and a README line." The
   host's name and its counts are left out here (…): the public core names no host.
+  Added 2026-11-12, what the removal does to the open findings ("Accept both (Recommended)"): asked "housekeepd tunnel
+  cards: the reviews found two states where the Security card closes an open tunnel finding (a publication you haven't
+  tapped Expected yet) about 10 minutes later, while frp may still be publishing it. (a) The tunnel-programs list goes
+  missing: your T1 pick made that 'targets not known', the state whose closing you approved on 11-11 for an unreadable
+  config. The CVE watch still counts every listener as exposed then. (b) An include file is removed without restarting
+  frpc: your T3 pick accepted 'no config-changed line', but the question didn't say its findings close. Both are warn
+  findings, so closing sends no push. Keeping them open needs a per-finding 'couldn't look' in the engine, which doesn't
+  exist: its only one is a whole incomplete run, which also blocks a new host's first baseline. What should happen?",
+  where that option read "Written as known limitations with today's date: (a) added to the 11-11 entry's causes, (b)
+  added to the T3 entry. Revisit when the engine gets a per-finding 'couldn't look'.".
+  Added 2026-11-12, the CVE side ("Accept it too (Recommended)"): asked "housekeepd tunnel cards, the CVE side of your
+  'Accept both' case (b), which my question left out: when an include file is deleted but frpc isn't restarted, frp
+  keeps publishing that include's services, yet the CVE watch also stops counting them as reachable through the tunnel.
+  So a high-rated remote CVE in such a service stops counting as exposed: its open cve:net finding closes about 10
+  minutes later (a Resolved push if it had pushed), while the service is still reachable until frpc restarts. After the
+  restart the service is really gone, so the window is from the delete to the restart. Case (a), the missing list,
+  doesn't have this problem: there every listener counts. What should happen?", where that option read "Written into the
+  same known limitation with today's date. The window only lasts until frpc restarts, and someone removing an include
+  usually restarts it. Revisit with the per-finding 'couldn't look'.".
 
 ### A container that shares another's network is never counted as exposed
 - Kind: deferred.

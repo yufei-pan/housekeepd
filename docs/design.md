@@ -197,7 +197,7 @@ it doesn't know:
   in the container's own namespace, which isn't read (`hkinv.container_flags`, one function for the CVE watch and the
   inventory). A target written as a name is never placed at a container, nor is an address this host holds (the Security
   card says "nothing listens there now" for it, so no two cards name two owners). While a tunnel's targets aren't known
-  (a config the reader can't read, or no tunnel-programs list) every listener counts as exposed, and so does every running
+  (for any reason, below, or no tunnel-programs list) every listener counts as exposed, and so does every running
   container with an address of its own: `exposed:tunnel/*`, whatever it listens on and publishes. A container that shares
   another's network has no address of its own and isn't counted (docs/limitations.md, deferred). When
   those can't be matched the card says `Exposure not known: <names>`. So it does for an exposed
@@ -305,14 +305,17 @@ it doesn't know:
   tunnel-programs list (_lib/tunnel-programs.txt) is missing or unreadable, so what a tunnel publishes here isn't
   reviewed"; no `/`, so no target's key, and no `unknown:`, so no program's), beside the line all three cards give it. It
   pushes once when it is new after the host's baseline; on a new host it is in the baseline (amber, no push). An
-  Expected tap covers it, and so does a list with no name in it. The run stays whole: the targets aren't known, so a
-  `tunnel:<address>/<port>` finding open when the list goes is as the approved entry above says.
+  Expected tap covers it, and so does a list with no name in it. The run stays whole, and no target is read: a
+  `tunnel:<address>/<port>` finding open when the list goes closes after two runs, as for a config that stops reading,
+  while frp may still publish it (a cause in the approved entry above, the user's pick of 2026-11-12, "Accept both
+  (Recommended)"). `tunnel:unknown` doesn't push then, since no program is looked at; `tunnel:no-list` pushes, once.
 - The watch reads the config files, not what frpc runs. When a file its reading took in (the `-c` file and each
   included file it read) changed after the program started, the Security card says so in a line, "Tunnel config
-  changed since the tunnel started, so what runs may differ (only a restart clears this line, not a reload): <program>
-  (<its command line, masked>)", with no finding and no push (the user's pick, 2026-11-11, "Say so on the card
-  (Recommended)"). The start is field 22 of /proc/<pid>/stat, in clock ticks since boot, set against the boot moment
-  (`time.time()` less `CLOCK_BOOTTIME`; not `btime`, whole seconds). "Changed" means the file's ctime moved, which a copy
+  changed since the tunnel started, so what runs may differ (a restart clears this line, a reload doesn't): <program>
+  (<its command line, masked>)", with no finding and no push, on the CVE watch and the inventory as on the Security card
+  (`hkinv.changed_line`, one answer: each exposure there rests on the config it read; the user's pick, 2026-11-11, "Say
+  so on the card (Recommended)"). The start is field 22 of /proc/<pid>/stat, in clock ticks since boot, set against the
+  boot moment (`time.time()` less `CLOCK_BOOTTIME`; not `btime`, whole seconds). "Changed" means the file's ctime moved, which a copy
   that keeps the mtime (`cp -p`, `rsync -t`) and a rename into place do, and nothing can set back; so do a `chmod`, a
   `chown`, a `touch` and a new hard link, with no change to the content; and so does re-pointing a symlink on the way to
   the file, whose own ctime counts (`_changed_at`, the walker's `ctimes`). A change counts only more than a second after
@@ -321,7 +324,9 @@ it doesn't know:
   wasn't read is already "targets not known", so it is never also "changed". Three things the line doesn't say, each its
   own entry in docs/limitations.md: a hot reload leaves the line until a restart (a unit's `ExecReload` running
   `frpc reload` is one), a permission change or a touch shows it, and an included file removed since the start gives no
-  line.
+  line (and the findings for its services, the Security card's and the CVE watch's, close about 10 minutes later though
+  frp may still publish them, until the program restarts: the user's picks of 2026-11-12, "Accept both" and "Accept it
+  too").
 - A process name is anyone's text: `parse_ss` reads a pid only from `",pid=N,fd=N)` followed by `,(` or `)`, joins a line
   to the one before when that one's `users:(` list is not finished (it doesn't end in `)`) or when it doesn't look like a
   socket, and a crafted name can add a pid, never take the real one away.
@@ -502,9 +507,11 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   (`hkinv.EVERY_LISTENER` added to the targets, the user's pick of 2026-11-11, "One finding, whole runs"), each exposed
   CVE is a finding in its program's group as usual, and the card says "Tunnel targets not known, so every listener here
   counts as exposed through it: <program> (<why>)". With no tunnel-programs list (missing or unreadable) every listener
-  counts as exposed through a tunnel just so, the card gives the line `hkinv.TUNNEL_NO_LIST`, and the run stays whole. A tunnel program with a config the reader doesn't fully read (a
-  store, YAML, JSON or INI, a template, a wrapped list, an empty main config; a file read whole that names no service
-  publishes nothing) or started with more than the one config flag is in that state too, and so every listener on the host counts as exposed until the config reads cleanly
+  counts as exposed through a tunnel, the card gives the line `hkinv.TUNNEL_NO_LIST`, and the run stays whole. A tunnel
+  whose config changed since it started has a card line too (`hkinv.changed_line`: words only, as on the Security card).
+  A tunnel program with a config the reader doesn't fully read (a store, YAML, JSON or INI, a template, a wrapped list,
+  an empty main config; a file read whole that names no service publishes nothing) or started with more than the one
+  config flag is in that state too, and so every listener on the host counts as exposed until the config reads cleanly
   again. An `osv_detail` answer over its size is that
   package's alone: its IDs are read one by one and `ratings of <name>` goes on Not asked; a spent budget stays not
   answered. A source that failed isn't asked again in that run. A `dnf` cache whose newest `repodata` file is over 3 days
