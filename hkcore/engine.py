@@ -37,7 +37,7 @@ from hkcore.proposals import Proposals
 from hkcore.runner import INCOMPLETE, RunResult, run_tool
 from hkcore.safelist import SafeList
 from hkcore.toolspec import HOSTS_TOOL, INVENTORY_TOOL
-from hkcore.triage import button_note
+from hkcore.triage import button_note, refused_restart
 
 GREY_WARN_S = 600
 #   ten 60 s runs: nothing stayed grey that long in the measured week, so it never misfired
@@ -136,6 +136,9 @@ def _core_ident(ident):
 FIX_REASON_MAX = 200    # UTF-8 bytes of the reason in a fix result, cut by scrub.cut: never into a secret
 FIXING = "a fix is already running for this problem"    # a second tap while a tapped fix runs for it (409)
 BUSY = "an auto-fix is running for this problem"    # a tap on a fix while the safe list fixes its problem (409)
+# A tap on a restart the site's list refuses, which says "unit-restart <unit> <why>" after it: a finding's button
+# answers 400, a fix's code 410 (and the code is void)
+NOT_RUN = "not run: %s"
 CUT_OFF = "its output was cut off"
 OFF_WHY_MAX = 200    # characters of the reason a tool is off
 OFF_NO_WHY = "turned off"    # the reason when nobody gave one: Tool.off is never empty while it's off
@@ -598,8 +601,9 @@ class Engine:
         decoded into that folder on the way through (images.ImageFilter, once per run), and an inventory block's
         rows leave the text ahead of that (inventory.InventoryFilter) for the result's `rows`: `on_output` and the
         returned output both carry the filtered text, never the base64 or a row. A `unit-restart` button that is no fix
-        leaves the same way (buttons.ButtonFilter, `_button_note`), so no card, finding, case, push, offer, auto-run or
-        detail view ever has one. Only a local tool learns the folder. A `run_on = "local"` tool runs here for every
+        leaves the same way (buttons.ButtonFilter, `_button_note`), so no card, finding, case, push, offer or auto-run
+        is made with one from this run on; a button stored before the rule changed is held to it where it is used
+        (run_fix, run_from_finding). Only a local tool learns the folder. A `run_on = "local"` tool runs here for every
         host, as that host (HK_HOST); a tool with an `expected` param gets the host's Expected item keys in it. An
         agent tool that isn't as approved raises LookupError instead."""
         self._verify_agent_tool(tool)
@@ -665,8 +669,16 @@ class Engine:
     def _button_note(self, action, host_name):
         """Why a card's button goes (buttons.ButtonFilter's `refuse`), or None: a restart that is no fix
         (triage.restart_refusal), read at the run, so no later reader asks."""
-        tool = self._tool_named(action.tool)
-        return button_note(tool, action, host_name) if tool is not None and tool.name == "unit-restart" else None
+        return button_note(self.tools, action, host_name)
+
+    def _refuse_restart(self, tool_name, host_name, raw_args):
+        """The taps' door (run_from_finding): a button's restart that triage.refused_restart names is not run, however
+        long ago the button was drawn: ValueError saying so, before anything runs or earns an offer. Only a button's
+        tap asks: `hk run unit-restart` and the Tools list's form (run_now) restart on the user's own word."""
+        tool, host = self._instance(tool_name, host_name)    # as run_now would: an unknown tool or host says so first
+        refused = refused_restart(self.tools, tool.name, host.name, raw_args)
+        if refused:
+            raise ValueError(NOT_RUN % refused)
 
     def _tool_named(self, tool_name):
         """The installed tool by name, case-insensitively, or None."""
@@ -1191,12 +1203,16 @@ class Engine:
         """The tap on a fix button: uses the code (once) and runs exactly the fix it was issued for, confirmed, on a
         thread of its own; the result goes on the case and in a `fixresult` push. Returns the case id. LookupError
         for an unknown code (an offer's code is not a fix code), PermissionError for one used or expired (FIX_GONE)
-        or whose case's fix has changed since (FIX_CHANGED), RuntimeError(BUSY) while an auto-fix runs or is being
-        checked for the case's problem, RuntimeError(FIXING) while another tapped fix runs for it (the code is kept
-        in both); nothing runs."""
+        or whose case's fix has changed since (FIX_CHANGED) or is a restart the site's list refuses now (NOT_RUN: the
+        code goes void, whenever it was made), RuntimeError(BUSY) while an auto-fix runs or is being checked for the
+        case's problem, RuntimeError(FIXING) while another tapped fix runs for it (the code is kept in both); nothing
+        runs."""
         code = str(code)
         with self._lock:    # against an auto-fix starting in between: one problem, one fix
             known = self.store.fix_code(code)
+            refused = self.cases.void_refused(known, now) if known is not None else None
+            if refused:    # a code made before the list named the unit: void now, with its line on the case
+                raise PermissionError(NOT_RUN % refused)
             problem = self._problem(self.store.case(known["case_id"])) if known and known["kind"] == "fix" else None
             if problem is not None and self.store.safe_busy(*problem, now) is not None:
                 raise RuntimeError(BUSY)    # the code stays unused: it works once the auto-fix is judged
@@ -1287,9 +1303,11 @@ class Engine:
         The run goes ahead as run_now's would (a `changes` tool needs `confirm`: `for` never implies it). It can lead
         to an offer only when the finding ({tool, host, key}) is open, one of its card's current buttons is this very
         fix (tool, host and canonical arguments), and the fix worked; SafeList.offer_for_fix decides the rest.
-        RuntimeError(BUSY) while an auto-fix runs or is being checked for the finding, RuntimeError(FIXING)
-        while another tapped fix runs for it (as run_fix); nothing runs.
+        ValueError(NOT_RUN) for a restart the site's list refuses now, even if the button was drawn before the list
+        named the unit. RuntimeError(BUSY) while an auto-fix runs or is being checked for the finding,
+        RuntimeError(FIXING) while another tapped fix runs for it (as run_fix); nothing runs.
         While it runs, the finding's problem is in `_fixing`, so no auto-fix for it starts (as run_fix)."""
+        self._refuse_restart(tool_name, host_name, raw_args)    # nothing runs, and no offer follows
         fix = self._button_fix(tool_name, host_name, raw_args, finding)
         f_host = find_host(self.hosts, str(finding.get("host") or ""))
         problem = (f_host.name, str(finding.get("key"))) if f_host is not None else None

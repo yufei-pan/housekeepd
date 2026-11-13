@@ -3,9 +3,11 @@
 A tool prints a fix button as an ```action fence: one JSON object a line (or one JSON document), `{"label", "tool",
 "args", "for"}`. ButtonFilter sits on a run's output stream, between inventory.InventoryFilter and images.ImageFilter,
 and asks `refuse` about each button: a note (a string) takes it out, None leaves it. So a refused button never reaches
-`latest`, blocks.parse, a stream, /api/detail or /api/status: no finding row, case, push, offer or auto-run ever has
-it. Where it stood, one dim line says why (a card's page and `hk read` show it), as images.DROPPED does for an image.
-Triage's own fix is checked where the model proposes it (triage._check_fix); both ask triage.restart_refusal.
+`latest`, blocks.parse, a stream, /api/detail or /api/status from a run made after the rule: no finding row, case,
+push, offer or auto-run is made with it. Where it stood, one dim line says why (a card's page and `hk read` show it),
+as images.DROPPED does for an image. Triage's own fix is checked where the model proposes it (triage._check_fix), and
+a button or code stored before the rule changed is held to it where it is used (cases.CaseBook.void_refused, the
+taps in engine.Engine); all ask triage.refused_restart, which asks triage.restart_refusal.
 
 Fence rules are blocks.segments()'s, so an action fence inside a `log` or `code` fence stays text, and a fence that is
 never closed reads as closed at the end of the text. Anything in an action fence that is not a button (a line that is

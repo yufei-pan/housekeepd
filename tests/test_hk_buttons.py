@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from hk_testlib import make_tool
+from hk_testlib import make_tool, wait_until
 from hkcore.blocks import parse
 from hkcore.buttons import ButtonFilter
 from hkcore.toolspec import load_tools
@@ -52,10 +52,44 @@ def test_a_refused_button_goes_with_its_fence_and_leaves_one_dim_line(size):
                    + GONE % "a.service" + "\n```action\n" + act("b.service") + "\n```\n\ntext\n")
 
 
-def test_a_fence_keeps_the_buttons_that_stay_and_one_dim_line_follows_it():
+def test_a_fence_keeps_the_buttons_that_stay_and_a_dim_line_for_each_that_goes_follows_it():
     text = "```action\n" + act("a") + "\n" + act("b") + "\nnot json\n" + act("c") + "\n```\nafter\n"
     assert run_through(drop("a", "c"), text) == ("```action\n" + act("b") + "\nnot json\n```\n" + GONE % "a" + GONE % "c"
                                            + "after\n")
+
+
+# Every opening parse() reads as an action fence: either marker, an indent of up to 3, any case of the word, words after it
+OPENINGS = ["```action", "~~~action", "```ACTION", "~~~Action", "   ```action", "```action extra words", "````action",
+            "~~~~ ACTION  x"]
+
+
+@pytest.mark.parametrize("opening", OPENINGS)
+@pytest.mark.parametrize("size", [0, 1, 4])
+def test_a_refused_button_is_filtered_from_every_fence_form_parse_reads(opening, size):
+    closing = opening.strip()[0] * 4
+    for eol in ("\n", "\r\n"):
+        text = eol.join([opening, act("a"), act("b"), closing, "after", ""])
+        assert [x.args["unit"] for x in parse(text).actions] == ["a", "b"], text    # the form is one parse() reads
+        out = run_through(drop("a"), text, size)
+        assert [x.args["unit"] for x in parse(out).actions] == ["b"], (opening, eol, out)
+        assert out == eol.join([opening, act("b"), closing, ""]) + GONE % "a" + "after" + eol, (opening, eol, size)
+        assert run_through(drop("a", "b"), text, size) == GONE % "a" + GONE % "b" + "after" + eol
+
+
+def test_a_closing_marker_shorter_than_the_opening_one_or_of_the_other_kind_closes_nothing():
+    for opening, inner in [("````action", "```"), ("~~~~action", "~~~"), ("```action", "~~~"), ("~~~action", "```")]:
+        closing = opening.strip()[0] * 4
+        text = "\n".join([opening, act("a"), inner, act("b"), closing, ""])
+        assert [x.args["unit"] for x in parse(text).actions] == ["a", "b"]    # parse() reads both in the one fence
+        out = run_through(drop("a"), text, 3)
+        assert out == "\n".join([opening, inner, act("b"), closing, ""]) + GONE % "a", opening
+        assert [x.args["unit"] for x in parse(out).actions] == ["b"]
+
+
+def test_a_filter_that_refuses_nothing_leaves_for_parse_what_parse_reads_of_the_input():
+    for opening in OPENINGS:
+        text = opening + "\n" + act("a") + "\n" + act("b") + "\n" + opening.strip()[0] * 4 + "\n"
+        assert parse(run_through(drop(), text)).actions == parse(text).actions
 
 
 def test_one_json_document_is_written_a_button_a_line_once_one_goes():
@@ -125,13 +159,14 @@ def restarts(e):
     return [c for c in e.runner.calls if c[0] == "unit-restart"]
 
 
-def decide(e):
-    """Every open rule case is decided now (the triage's verdict, with no fix of its own): {ident: case id}."""
+def decide(e, fix=None):
+    """Every open rule case is decided now (the triage's verdict, with `fix` as its own, none by default):
+    {ident: case id}."""
     from hkcore.triage import Verdict
     out = {}
     for case in e.store.cases(limit=10):
         if case["kind"] == "rule":
-            e.cases.verdict(case["id"], Verdict(["it is stuck"], fix=None), None, e.clock.t)
+            e.cases.verdict(case["id"], Verdict(["it is stuck"], fix=fix), None, e.clock.t)
             out[case["ident"]] = case["id"]
     return out
 
@@ -183,12 +218,117 @@ def test_the_user_can_still_restart_a_listed_unit_by_hand(site):
     e, listed = site
     listed.write_text(LIST)
     scheduled(e, [NIGHT], night())
-    finding = {"tool": "host", "host": "vps", "key": "unit:night.service"}
-    r, offer = e.run_from_finding("unit-restart", "vps", {"unit": "night.service"}, False, None, finding,
-                                  confirm=True)    # the home page's tap, or one typed as `hk run`
-    assert r.ok and offer is None and [c[2] for c in restarts(e)] == [{"unit": "night.service"}]
-    e.run_now("unit-restart", "vps", {"unit": "night.service"}, False, None, confirm=True)
+    e.run_now("unit-restart", "vps", {"unit": "night.service"}, False, None, confirm=True)    # `hk run`, the Tools list
+    assert [c[2] for c in restarts(e)] == [{"unit": "night.service"}]
+    e.run_now("Unit-Restart", "VPS", {"UNIT": "night.service"}, False, None, confirm=True)
     assert len(restarts(e)) == 2
+
+
+FINDING = {"tool": "host", "host": "vps", "key": "unit:night.service"}
+NIGHT_FIX = {"tool": "unit-restart", "host": "vps", "args": {"unit": "night.service"}}
+CANT = "not run: unit-restart night.service is on your site's list of units whose restart is no fix (unit-restart/no-fix.txt)"
+
+
+@pytest.mark.parametrize("listed_unit", [True, False])
+def test_a_finding_rows_stored_button_is_refused_at_the_tap_once_the_list_names_it_and_earns_no_offer(site, listed_unit):
+    e, listed = site
+    scheduled(e, [NIGHT], night())    # the row's button is stored from this run
+    assert [a["fix_label"] for a in e.status(e.clock.t)["findings"][0]["actions"]] == ["Restart night.service"]
+    if listed_unit:
+        listed.write_text(LIST)    # no card run since: the row still shows it
+        assert [a["fix_label"] for a in e.status(e.clock.t)["findings"][0]["actions"]] == ["Restart night.service"]
+    args = {"unit": "night.service"}
+    if listed_unit:
+        with pytest.raises(ValueError) as refused:
+            e.run_from_finding("unit-restart", "vps", args, False, None, FINDING, confirm=True)
+        assert str(refused.value) == CANT
+        assert restarts(e) == [] and e.store.offers(e.clock.t) == []
+        with pytest.raises(ValueError):    # the tool and its argument written another way: the run reads them alike
+            e.run_from_finding("Unit-Restart", "VPS", {"UNIT": " NIGHT.service "}, False, None, FINDING, confirm=True)
+        assert restarts(e) == []
+    else:    # the control: with no list the same tap runs and earns its offer, so the refusal above is what stops it
+        r, offer = e.run_from_finding("unit-restart", "vps", args, False, None, FINDING, confirm=True)
+        assert r.ok and offer is not None and len(restarts(e)) == 1
+
+
+@pytest.mark.parametrize("listed_unit", [True, False])
+def test_a_restart_the_model_proposed_before_the_list_is_void_and_refused_at_the_tap(site, listed_unit):
+    e, listed = site
+    scheduled(e, [NIGHT])    # the card has no button of its own, so the model's fix is the case's only one
+    scheduled(e, [NIGHT])
+    [cid] = decide(e, fix=NIGHT_FIX).values()
+    code = e.store.case_fix_code(cid, e.clock.t)["code"]
+    assert e.store.fix_code(code)["source"] == "model"
+    if not listed_unit:    # the control: the tap runs the restart
+        e.run_fix(code, e.clock.t)
+        wait_until(lambda: len(restarts(e)) == 1)
+        return
+    listed.write_text(LIST)    # the list comes after the code, and the card has not run since
+    with pytest.raises(PermissionError) as refused:
+        e.run_fix(code, e.clock.t)
+    assert str(refused.value) == CANT
+    assert restarts(e) == [] and e.store.offers(e.clock.t) == []
+    assert e.store.fix_code(code)["void"] == "changed" and e.store.fix_code(code)["used"] is None
+    assert e.cases.detail(cid, e.clock.t, with_code=True)["fix"] is None    # the case offers Resolve only now
+    assert [ln["text"] for ln in e.store.lines(cid) if ln["kind"] == "fix"] == [
+        "fix offered: Restart night.service", "fix dropped: unit-restart night.service is on " + triage_words()]
+    with pytest.raises(PermissionError, match="this fix has changed"):    # the code is void: a second tap says so
+        e.run_fix(code, e.clock.t)
+    scheduled(e, [NIGHT])    # nor does the card's next run give the case the fix back
+    assert e.cases.detail(cid, e.clock.t, with_code=True)["fix"] is None and restarts(e) == []
+
+
+def test_a_late_verdict_after_the_list_voids_the_stored_code_and_makes_no_new_one(site):
+    from hkcore.triage import Verdict
+    e, listed = site
+    scheduled(e, [NIGHT])
+    scheduled(e, [NIGHT])
+    [cid] = decide(e, fix=NIGHT_FIX).values()
+    code = e.store.case_fix_code(cid, e.clock.t)["code"]
+    listed.write_text(LIST)
+    e.cases.verdict(cid, Verdict(["still stuck"], fix=NIGHT_FIX), None, e.clock.t + 5)    # a late fix is made on the case page
+    assert e.store.fix_code(code)["void"] == "changed" and e.store.case_fix_code(cid, e.clock.t + 5) is None
+    assert e.store.lines(cid)[-1]["text"] == "fix dropped: unit-restart night.service is on " + triage_words()
+
+
+def triage_words():
+    from hkcore.triage import LIST_WORDS
+    return LIST_WORDS
+
+
+def test_a_card_code_the_model_repeats_is_voided_by_the_next_run_with_the_reason_on_the_timeline(site):
+    e, listed = site
+    scheduled(e, [NIGHT], night())
+    scheduled(e, [NIGHT], night())
+    [cid] = decide(e, fix=NIGHT_FIX).values()    # the verdict proposes the very restart the card's button is
+    code = e.store.case_fix_code(cid, e.clock.t)["code"]
+    assert e.store.fix_code(code)["source"] == "card"
+    listed.write_text(LIST)
+    scheduled(e, [NIGHT], night())    # the button is dropped; the verdict's fix is the same restart, and is no fix either
+    assert e.store.fix_code(code)["void"] == "changed"
+    assert e.cases.detail(cid, e.clock.t, with_code=True)["fix"] is None and e.store.case_fix_code(cid, e.clock.t) is None
+    assert e.store.lines(cid)[-1]["text"] == "fix dropped: unit-restart night.service is on " + triage_words()
+    with pytest.raises(PermissionError):
+        e.run_fix(code, e.clock.t)
+    assert restarts(e) == []
+
+
+def test_a_listed_model_fix_is_no_fix_for_the_case_but_another_unit_the_model_names_is(site):
+    e, listed = site
+    listed.write_text(LIST)
+    scheduled(e, [NIGHT], night())    # a card button that is listed: it never reaches the case, so the verdict decides
+    scheduled(e, [NIGHT], night())
+    [cid] = decide(e, fix=NIGHT_FIX).values()
+    assert e.cases.detail(cid, e.clock.t, with_code=True)["fix"] is None    # a verdict that arrives after the list
+    case = e.store.case(cid)
+    other = {**NIGHT_FIX, "args": {"unit": "app.service"}}
+    both = {**case, "actions": json.dumps([{"label": "R", "tool": "unit-restart", "host": "vps",
+                                            "args": {"unit": "night.service"}}])}
+    assert e.cases.fix_of(case, {"fix": NIGHT_FIX}) is None
+    assert e.cases.fix_of(both, {"fix": NIGHT_FIX}) is None    # the card's own, listed
+    assert e.cases.fix_of(both, {"fix": other}) == ("unit-restart", "vps", {"unit": "app.service"}, "model")
+    listed.unlink()
+    assert e.cases.fix_of(both, {"fix": other})[3] == "card"    # no list: the card's first, as ever
 
 
 @pytest.mark.parametrize("listed_unit", [True, False])

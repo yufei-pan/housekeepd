@@ -497,7 +497,8 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   out on the way through, between the inventory and the image filter and on every run, and leaves one dim line,
   `button dropped: unit-restart <unit> <why>`, where it stood. So no finding row, case, push, safe-list offer or
   auto-run, no card detail and no `hk read` has it. The rule is `triage.restart_refusal`, which triage's own fix check
-  asks too (see Triage); `hk run unit-restart` and the page's tap on a button still run one on the user's word.
+  asks too (see Triage). No tap on a button runs one either, even one drawn before the list named the unit (see One-tap
+  fixes); `hk run unit-restart` by hand, and unit-restart in the page's Tools list, still run one on the user's word.
 - `image`: a PNG or JPEG in base64. `images.py` decodes it into the run's output folder and puts a markdown image
   in its place, so the base64 never reaches the store or the API.
 - `detail`: markdown for the detail view alone (`Report.detail`). A card leaves it out (`blocks.drop_detail`, in
@@ -1117,7 +1118,17 @@ keeps the deadline and puts a running triage back in the queue.
 **One-tap fixes.** A case's fix is its finding's own `action`, or one the model proposed. A model fix must name an
 installed `changes = true` tool, the case's own host, and arguments the tool's params accept; anything else is
 dropped. Neither is ever a `unit-restart` that is no fix (a unit that stops the host, one on the site's list): see
-Triage, and The markdown stream for the card's button. The model proposes none on a look, a review or a security case: no fix tool ends a CVE or an unexpected
+Triage, and The markdown stream for the card's button. The list is read again wherever a stored fix is used, since a
+code or a button made before the list named the unit outlives it: `CaseBook.fix_of` skips a restart the list refuses
+(`triage.refused_restart`, which reads the unit as the run does), so a case offers none however it was proposed or
+when; `CaseBook.void_refused` voids such an unused code (`changed`, with a timeline line `fix dropped: unit-restart <unit>
+...`) at the card's next run, when the case's fix is made again, and at the tap, which answers 410 `not run: ...`; a
+finding's button tapped on the home page (`Engine.run_from_finding`) answers 400 the same words and runs nothing, so
+neither earns a safe-list offer. Until the card's next run (60 s on a healthy host) the page may still draw such a
+button; a tap on it is refused. A button the card's filter judged per line but `parse()` read as one document (no
+shipped tool prints one) reaches a row and a case and is refused at the same doors. A button inside a `detail` block,
+drawn only by a live detail view, names no finding, so a tap on it is a plain run, as by hand (no shipped tool prints
+one). The model proposes none on a look, a review or a security case: no fix tool ends a CVE or an unexpected
 listener. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`). `POST
 /api/fix/<code>` from a page device runs it once. The code dies when its case closes or after 24 hours. An open case
 follows its card's current button: when the button changes, the old code is void and a tap on it is 410 "this fix has
@@ -2049,16 +2060,17 @@ task); then the main action, filled and last (Resolve green, Accept blue). A des
 the rest at the right edge, the main action rightmost; at 600 px or less each group takes the width and the closing
 taps share a row. A case's Resolve is not in that row: it is in `.taps-bar`, after everything else, with `say`, the line the
 taps' words go to (`caseEls`; a reply's go under its own box). A case with no Resolve has no bar and its `say` stays last,
-except while a draw carries a message: a tap that closes the case (Resolve does) draws it again with no Resolve, and the
-answer would drop to the case's end, out of view, so the bar stays with just the words until the next plain draw. At
+except while a closed case's draw carries a message: a tap that closes the case (Resolve does) draws it again with no
+Resolve, and the answer would drop to the case's end, out of view, so the bar stays with just the words until the next
+plain draw. The words of a tap on an open case (Look into it, Stop, a fix's Started) stay under their buttons. At
 `max-width: 600px` the bar is `position: sticky` at the panel body's bottom edge (`bottom: -16px` and a -16px bottom
 margin take back the body's padding, which a sticky bottom otherwise keeps under it; measured), full width, 69 px with
 no words, so Resolve and what a tap said are on screen at every scroll position (the user's pick, 2026-11-12, after a
 long case's Resolve sat 1 to 4.5 phone screens down); the content scrolls under it. The bar grows with the words, up to 4
 lines (`max-height: 4lh`, 147 px with Resolve, 17% of an 844 px screen); the rest scrolls inside them. Why 4: a Resolve
 check answers `<tool> on <host> still shows it: <level> <finding text>.` (`Engine.resolve_case`), and the finding texts
-of the 67 cases in one store had a 95th percentile of 192 characters (longest 201), so about 227 characters with the
-rest, which is 4 lines at 390 px and at 430 px in WebKit and Chromium; the longest answer, the superseded-run wording
+in one fleet's store had a 95th percentile of 192 characters (longest 201), so about 227 characters with the rest,
+which is 4 lines at 390 px and at 430 px in WebKit and Chromium; the longest answer, the superseded-run wording
 around the longest finding (310 characters), is 5. Uncapped, the answer of a long finding made the bar 235 px, 28% of a
 390x844 screen. A check's whole words are also the case's timeline `check` line. A browser's scroll-into-view ignores a
 sticky bar, so a text field that took focus partly under the bar stayed covered (round 1 measured it in both engines, the
@@ -2072,13 +2084,14 @@ desktop's bar is in the flow and stays.
 **Nothing is drawn behind the panel on a phone.** At `max-width: 600px` `dialog.panel` is the screen (`width: 100vw`,
 `height: 100dvh`, no radius or border). While it is open `html:has(dialog.panel[open]) body > :not(dialog)` is
 `visibility: hidden` (the home page keeps its layout, so it is where it was when the panel closes, with no script), and
-`body` and `dialog.panel::backdrop` take the panel's colour (`var(--surface)`). Why, from a real iPhone (iOS 26, checked
-2026-11-12; the exact version wasn't recorded): with the keyboard open the panel ended at the same place whether it was
+`body` and `dialog.panel::backdrop` take the panel's colour (`var(--surface)`). Why, from a real iPhone (checked
+2026-11-12; its controls are iOS 26's, the compact address pill and the floating form controls, and the exact version
+wasn't recorded): with the keyboard open the panel ended at the same place whether it was
 `100dvh` or sized from `visualViewport` (both were tried), and below it, in the band that holds iOS's floating field
 arrows, the check mark and the address pill, the home page showed, with its own Allow, Deny and reason fields; its lines
-also showed behind the clock above the panel, with no keyboard. iOS 26 Safari draws the document below the visible area,
-under its translucent controls (what the screenshots show, and web reports of iOS 26 say the same; none from WebKit covers
-the keyboard's band); a `position: fixed` box, which
+also showed behind the clock above the panel, with no keyboard. The working explanation, from the screenshots (no WebKit
+documentation or web report was found that covers the keyboard's band): Safari draws the document below the visible area,
+under its translucent controls; a `position: fixed` box, which
 a modal dialog and its backdrop are, stops at the visible edge, so no size or place given to the panel reaches that band.
 What can be changed is what the document draws there: on a phone nothing of the page is wanted behind a full-screen
 panel, so nothing is drawn and the band is the panel's colour. `100dvh` equalled the visible height on that phone (the

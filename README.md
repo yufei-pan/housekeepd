@@ -336,19 +336,21 @@ nothing, stand apart under "Tell <model>:". On a phone (600 px wide or less) Res
 edge, full width, on screen wherever you have scrolled to, with the line where the taps' words appear; the other taps stay
 at the end of the case. The bar is 69 px high with no words and grows with them, up to 4 lines of words (147 px): a longer
 answer scrolls inside the bar, and a check's whole answer is also in the case's timeline. A tap that closes the case
-(Resolve does) leaves the bar with just its answer, in view. While a text field in the case has focus (the reply box, a
+(Resolve does) leaves the bar with just its answer, in view; the words of a tap on an open case (Look into it, Stop, a
+fix's Started) stay under their buttons, and a case with no Resolve has no bar. While a text field in the case has focus (the reply box, a
 reason), the bar is hidden, so the box and its Send get its room; it comes back when the field loses focus. On a phone Send
 stands at the right of its box, on the box's row (the case's reply box and the home page's ask box alike), because the
 browser scrolls the focused box into view above the keyboard and takes what is on its row along; under the box it was cut off
-at the panel's edge. Nothing of the home page is drawn behind an open case on a phone, and what is behind it has the panel's colour: iOS 26
-Safari draws the document below the visible area, under its translucent keyboard controls, address pill and status bar,
-while a fixed box (the panel, its backdrop) stops at the visible edge, so no size given to the panel covers that band, and
-a page drawn behind it showed there, with its own buttons and fields. `100dvh` equalled the visible height on the phone, so
-the panel needs nothing more. Checked on a real iPhone on 2026-11-12 (iOS 26; the exact version wasn't recorded), with the
-keyboard up: the band under the panel was plain, and the box and Send were in view on one row, the bar hidden. Not
-recorded on the phone: the bar's return when the keyboard closes, and a tap on Send with the keyboard up. The rest is
-measured in Chromium and WebKit (Playwright, 390 and 420 px wide; a desktop browser has no keyboard and no iOS glass, so a
-shorter window stands in for the keyboard). On a desktop Resolve is on its own row at the right, under the other taps, and
+at the panel's edge. Nothing of the home page is drawn behind an open case on a phone, and what is behind it has the panel's colour. The best
+explanation of what the phone showed (an iPhone whose controls are iOS 26's: the compact address pill, the floating form
+controls) is that Safari draws the document below the visible area, under its translucent keyboard controls, address pill
+and status bar, while a fixed box (the panel, its backdrop) stops at the visible edge, so no size given to the panel
+covers that band, and a page drawn behind it showed there, with its own buttons and fields. `100dvh` equalled the visible
+height on the phone, so the panel needs nothing more. Checked on that iPhone on 2026-11-12 (the exact iOS version wasn't
+recorded), with the keyboard up: the band under the panel was plain, and the box and Send were in view on one row, the bar
+hidden. Not recorded on the phone: the bar's return when the keyboard closes, and a tap on Send with the keyboard up. The
+rest is measured in Chromium and WebKit (Playwright, 390 and 430 px wide and at the heights Safari's toolbar leaves; a
+desktop browser has no keyboard and no iOS glass, so a shorter window stands in for the keyboard). On a desktop Resolve is on its own row at the right, under the other taps, and
 the page stays, dimmed, around the panel. A case whose Claude
 turn is going or waits on you opens scrolled to its end, the prompt and the reply box in view.
 
@@ -373,12 +375,16 @@ anywhere but `triage_url`.
 and the like) is never offered. Your site can name more, in `unit-restart/no-fix.txt` in its tools folder: every word on a
 line that is not a comment names a unit (`.service` may be left off, any case, several to a line), `#` starts a comment;
 for example a unit that runs a whole nightly job when started, whose failed mark a restart would only trade for a new
-run. For a listed unit no `Restart <unit>` is offered anywhere: not the one the model proposes (the timeline says `fix
+run. A template (`backup@.service`) names each of its instances (`backup@disk1.service`); an instance names only itself.
+For a listed unit no `Restart <unit>` is offered anywhere: not the one the model proposes (the timeline says `fix
 dropped: unit-restart <unit> is on your site's list of units whose restart is no fix (unit-restart/no-fix.txt)`), and not
 the host card's own button either, which housekeepd takes out of the card's output when the run arrives. So the finding,
-its case, its push, the safe list's offer and an approved auto-restart never have it, the card's detail and `hk read`
-show one dim line, `button dropped: unit-restart <unit> ...`, where the button stood, and a case offers Resolve only.
-`hk run unit-restart` and the page's tap on a button still restart it on your word. A word that can't be a unit name
+its case, its push, the safe list's offer and an approved auto-restart never have it, the card (on the home page and in
+its detail) and `hk read` show one dim line, `button dropped: unit-restart <unit> ...`, where the button stood, and a case
+offers Resolve only. A fix or button drawn before the list named the unit is not run either: until the host card's next
+run (about a minute) the page may still draw it, and a tap answers `not run: unit-restart <unit> is on your site's
+list ...` and runs nothing; a case's stored fix for it goes void, and the timeline says why. No tap on a button restarts a
+listed unit. Only `hk run unit-restart` by hand, or unit-restart in the page's Tools list, restarts it, on your word. A word that can't be a unit name
 (`nightly-backup.servise`: a name with a dot must end in one of systemd's unit types, `.service`, `.socket`, `.device`,
 `.mount`, `.automount`, `.swap`, `.target`, `.path`, `.timer`, `.slice` or `.scope`), or a list that can't be read, turns
 every Restart off until it is fixed, since it may name that unit; each card says so in its dim line, with the line number

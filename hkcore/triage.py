@@ -352,9 +352,9 @@ def stops_host(unit):
 
 # The site's units whose restart is no fix (a unit that runs a whole job when started, whose failed mark a restart only
 # trades for a new run): in unit-restart's folder, so the site's layer of that tool holds the file. Every word on a
-# line that is not a comment names a unit. The core ships none. `hk run` and the page still run a restart on the user's
-# own word; restart_refusal is the one rule for a restart offered, which triage's fix check and Engine._run's door for
-# a card's buttons both ask.
+# line that is not a comment names a unit. The core ships none. `hk run unit-restart` and the page's Tools list still
+# run a restart on the user's own word; restart_refusal is the one rule for a restart offered or tapped as a fix, which
+# triage's fix check, Engine._run's door for a card's buttons, the case's fix and the taps (refused_restart) all ask.
 NO_FIX_FILE = "no-fix.txt"
 LIST_WORDS = "your site's list of units whose restart is no fix (unit-restart/%s)" % NO_FIX_FILE
 
@@ -363,6 +363,15 @@ def _compared(unit):
     """A unit's name for comparing: lower case, without `.service`, which systemd adds to a name with no suffix."""
     unit = str(unit).strip().lower()
     return unit[:-len(".service")] if unit.endswith(".service") else unit
+
+
+def _listable(unit):
+    """The names a list may hold to name `unit`, as _compared writes them: its own and, for an instance of a template
+    (`backup@disk1.service`), the template's (`backup@.service`)."""
+    unit = str(unit).strip().lower()
+    head, at, _ = unit.partition("@")
+    kind = _UNIT_SUFFIX.search(unit)
+    return {_compared(unit)} | ({_compared(head + "@" + (kind.group(0) if kind else ""))} if at else set())
 
 
 def _not_a_unit(word):
@@ -377,10 +386,11 @@ def _not_a_unit(word):
 
 
 def site_no_fix(tool, unit):
-    """Whether the winning copy of NO_FIX_FILE across `tool`'s layers lists `unit` (any case, `.service` or not). No
-    file lists nothing. One that is there and can't be read, or has a word that can't name a unit, raises ValueError
-    saying so: a list that may name the unit is never read as one that doesn't. Read as utf-8-sig (an editor's BOM)."""
-    path = overlay_file(tool.layers or (tool.path,), NO_FIX_FILE) if tool is not None else None
+    """Whether the winning copy of NO_FIX_FILE across `tool`'s (unit-restart's) layers lists `unit` (any case,
+    `.service` or not), or the template it is an instance of. No file lists nothing. One that is there and can't be
+    read, or has a word that can't name a unit, raises ValueError saying so: a list that may name the unit is never
+    read as one that doesn't. Read as utf-8-sig (an editor's BOM)."""
+    path = overlay_file(tool.layers or (tool.path,), NO_FIX_FILE)
     if path is None:
         return False
     try:
@@ -396,15 +406,15 @@ def site_no_fix(tool, unit):
                 raise ValueError("%s line %d: %s is not a unit name (%s)" % (
                     NO_FIX_FILE, n, re.sub(r"[^A-Za-z0-9@._:\-]", "?", word[:60]), why))
             names.add(_compared(word))
-    return _compared(unit) in names
+    return not names.isdisjoint(_listable(unit))
 
 
 def restart_refusal(tool, unit, host):
     """Why a restart of `unit` on `host` is no fix, as words that go after "unit-restart <unit>"; None when it may be
-    offered. `tool` is unit-restart (None when it is not installed: only the host-stopping units are then known). A
-    unit that stops or isolates the host, one on the site's list, and any unit while the site's list can't be read."""
+    offered. `tool` is unit-restart. A unit that stops or isolates the host, one on the site's list, and any unit
+    while the site's list can't be read."""
     if stops_host(unit):
-        return "would stop or isolate %s" % host
+        return "would stop or isolate %s" % _cut(_line(host), 60)
     try:
         listed = site_no_fix(tool, unit)
     except ValueError as e:    # it may have listed this unit: no restart until it can be read
@@ -412,16 +422,30 @@ def restart_refusal(tool, unit, host):
     return "is on %s" % LIST_WORDS if listed else None
 
 
-def button_note(tool, action, host):
-    """The dim line that takes a card's `unit-restart` button out of a run's text (buttons.ButtonFilter), or None when
-    the button stays: `action` is a blocks.Action, `tool` unit-restart, `host` the host the run read (the button's own
-    host, when it has one, wins). A button with no unit, or one that is no unit name, stays: the tool itself refuses
-    it."""
-    unit = next((v for k, v in action.args.items() if k.strip().lower() == "unit"), None)
-    if unit is None or not _unit_ok(unit):
+def refused_restart(tools, tool_name, host, args):
+    """"unit-restart <unit> <why>" when a run of `tool_name` with `args` on `host` restarts a unit that restart_refusal
+    names, else None: another tool, no unit-restart installed (nothing could run), or arguments the run itself refuses
+    (the tool says so). The unit is read as the run reads it (resolve_args: keys in any case, the last of two that read
+    alike wins) and shown as one line, so no outside text carries a line break into the words. A card's button
+    (button_note), the case's fix (cases.CaseBook) and the taps (Engine.run_fix, run_from_finding) all ask this one
+    rule."""
+    tool = find_tool(tools, tool_name)
+    if tool is None or tool.name != "unit-restart" or not isinstance(args, dict):
         return None
-    why = restart_refusal(tool, unit, action.host or host)
-    return "button dropped: unit-restart %s %s" % (unit.strip(), why) if why else None
+    try:
+        unit = resolve_args(tool, args, datetime.date.today()).get("unit")    # unit-restart has no date: any day will do
+    except ArgError:
+        return None
+    why = restart_refusal(tool, unit, host) if unit is not None else None
+    return "unit-restart %s %s" % (_cut(_line(unit), 60), why) if why else None
+
+
+def button_note(tools, action, host):
+    """The dim line that takes a card's `unit-restart` button out of a run's text (buttons.ButtonFilter), or None when
+    the button stays: `action` is a blocks.Action, `host` the host the run read (the button's own host, when it has
+    one, wins). A button whose arguments the tool refuses stays: the tool itself says so."""
+    refused = refused_restart(tools, action.tool, action.host or host, action.args)
+    return "button dropped: " + refused if refused else None
 
 
 def _bool(value):

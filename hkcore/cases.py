@@ -24,7 +24,7 @@ from hkcore.config import find_host
 from hkcore.notify import ACTIONS_MAX, BODY_MAX, PRIORITY, clean_text, cut_marked
 from hkcore.store import IDEA_PREFIX, MODEL
 from hkcore.toolspec import canonical_args, fix_label, overlay_file
-from hkcore.triage import cap_output, decides_push
+from hkcore.triage import cap_output, decides_push, refused_restart
 
 WAIT_S = 180    # from the case opening to its push, at the latest
 #   at xhigh, every triage's level: a simulation of the 110 real alerts of 2026-11-03 to 11-07, with xhigh replay times,
@@ -1097,18 +1097,34 @@ class CaseBook:
 
     # -- one-tap fixes --------------------------------------------------------------------------------
 
-    @staticmethod
-    def fix_of(case, verdict):
+    def fix_of(self, case, verdict):
         """(tool, host, args, source) the case's fix button runs, or None: the card's own action for the finding comes
-        first (source `card`; planted text cannot steer it), then the triage model's checked fix (source `model`)."""
+        first (source `card`; planted text cannot steer it), then the triage model's checked fix (source `model`). A
+        restart the site's list refuses (triage.refused_restart, read now) is no fix, so the case offers none however
+        it was proposed or when."""
+        fixes = []
         for a in _json_of(case.get("actions"), []):
             if isinstance(a, dict) and isinstance(a.get("tool"), str) and a["tool"].strip():
-                return a["tool"].strip(), a.get("host") or case["host"], dict(a.get("args") or {}), "card"
+                fixes.append((a["tool"].strip(), a.get("host") or case["host"], dict(a.get("args") or {}), "card"))
+                break
         v = _as_dict(verdict)
         fx = v.get("fix") if v else None
         if isinstance(fx, dict) and isinstance(fx.get("tool"), str) and fx["tool"].strip():
-            return fx["tool"].strip(), fx.get("host") or case["host"], dict(fx.get("args") or {}), "model"
-        return None
+            fixes.append((fx["tool"].strip(), fx.get("host") or case["host"], dict(fx.get("args") or {}), "model"))
+        return next((f for f in fixes if refused_restart(self.tools, *f[:3]) is None), None)
+
+    def void_refused(self, code, now):
+        """Voids the unused fix code `code` (a store row) when it runs a restart the site's list refuses now, with a
+        timeline line saying why, and returns those words ("unit-restart <unit> is on your site's list ..."); None
+        when it stands. The one place a stored code is held to the list: the card's next run, the case page and the
+        tap each ask it, so a code made before the list named the unit works at none of them."""
+        if code["kind"] != "fix" or code["used"] is not None or code["void"] is not None or code["expires"] <= now:
+            return None
+        refused = refused_restart(self.tools, code["tool"], code["host"], _json_of(code["args"], {}))
+        if refused is not None:
+            self.store.void_fix_code(code["code"], "changed", now)
+            self.store.add_line(code["case_id"], now, "fix", "fix dropped: " + refused)
+        return refused
 
     @staticmethod
     def _same_fix(code, fix):
@@ -1126,7 +1142,7 @@ class CaseBook:
         if case.get("closed") is not None:
             return None
         have = self.store.case_fix_code(case["id"], now)
-        if have is not None:
+        if have is not None and self.void_refused(have, now) is None:
             return {"code": have["code"], "label": have["label"]}
         fix = self.fix_of(case, verdict)
         if fix is None:
@@ -1165,11 +1181,12 @@ class CaseBook:
             want = self.fix_of(case, _verdict_of(case))
             have = self.store.case_fix_code(case_id, now)
             if have is not None:
-                if self._same_fix(have, want):
-                    return
-                self.store.void_fix_code(have["code"], "changed", now)
-                self.store.add_line(case_id, now, "fix", "fix changed: %s no longer matches the card's button"
-                                    % have["label"])
+                if self.void_refused(have, now) is None:    # (a restart the list refuses is void, with its own line)
+                    if self._same_fix(have, want):
+                        return
+                    self.store.void_fix_code(have["code"], "changed", now)
+                    self.store.add_line(case_id, now, "fix", "fix changed: %s no longer matches the card's button"
+                                        % have["label"])
             elif want is None or want[3] != "card" or (before is not None
                                                         and _fix_key(*before[:3]) == _fix_key(*want[:3])):
                 return

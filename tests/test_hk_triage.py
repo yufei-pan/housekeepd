@@ -2,6 +2,7 @@
 import datetime
 import json as _json
 from pathlib import Path
+import re
 import threading
 import time
 
@@ -408,7 +409,7 @@ BAD = [("nightly-backup.servise", "a name with a dot must end in a systemd unit 
 def test_a_word_that_cannot_be_a_unit_turns_every_restart_off_and_says_which(tmp_path, word, why):
     tools, listed = no_fix_tools(tmp_path)
     listed.write_text("smbd\n# fine so far\nsshd %s\n" % word)
-    cleaned = triage.re.sub(r"[^A-Za-z0-9@._:\-]", "?", word)
+    cleaned = re.sub(r"[^A-Za-z0-9@._:\-]", "?", word)
     want = "can't be offered while no-fix.txt line 3: %s is not a unit name (%s)" % (cleaned, why)
     assert triage.restart_refusal(tools["unit-restart"], "frps", "hub") == want    # a unit the list never names
     assert triage.restart_refusal(tools["unit-restart"], "smbd", "hub") == want
@@ -423,36 +424,95 @@ def test_a_list_that_cannot_be_read_turns_every_restart_off(tmp_path):
     listed.mkdir()    # the site's copy is what the reader then fails on, never the public one
     why = triage.restart_refusal(tools["unit-restart"], "frps", "hub")
     assert why.startswith("can't be offered while no-fix.txt can't be read: ") and "Is a directory" in why
-    listed.rmdir()
-    listed.write_bytes(b"smbd \xff\xfe\n")    # bytes that are no text: a word that is no unit name, not a crash
+
+
+def test_bytes_that_are_no_text_are_a_word_that_is_no_unit_name_not_a_crash(tmp_path):
+    tools, listed = no_fix_tools(tmp_path)
+    listed.write_bytes(b"smbd \xff\xfe\n")
     assert "no-fix.txt line 1: ?? is not a unit name" in triage.restart_refusal(tools["unit-restart"], "frps", "hub")
 
 
-def test_a_name_that_matches_no_unit_lists_nothing_else(tmp_path):
+def test_a_well_formed_name_that_is_no_unit_the_host_has_is_nothing_to_the_list(tmp_path):
     tools, listed = no_fix_tools(tmp_path)
-    listed.write_text("nightly-backupp.service\n")    # well-formed: only the hosts know their units
+    listed.write_text("nightly-backupp.service\n")    # a typo that is still a name: only the hosts know their units
     assert triage.restart_refusal(tools["unit-restart"], "nightly-backup.service", "hub") is None
-    assert triage.restart_refusal(None, "nightly-backup.service", "hub") is None    # unit-restart not installed
-    assert triage.restart_refusal(None, "systemd-suspend.service", "hub") == "would stop or isolate hub"
+    assert triage.restart_refusal(tools["unit-restart"], "systemd-suspend.service", "hub") == "would stop or isolate hub"
+
+
+def test_a_listed_template_refuses_each_of_its_instances_and_an_instance_only_itself(tmp_path):
+    tools, listed = no_fix_tools(tmp_path)
+    tool = tools["unit-restart"]
+    listed.write_text("backup@.service\nsync@.TIMER  # a timer's template\nmirror@disk2.service\n")
+    on = "is on " + triage.LIST_WORDS
+    for unit in ["backup@.service", "backup@", "backup@disk1.service", "BACKUP@Disk1", "backup@a.b.service",
+                 "sync@.timer", "sync@x.timer", "mirror@disk2.service", "mirror@disk2", "mirror@DISK2"]:
+        assert triage.restart_refusal(tool, unit, "hub") == on, unit
+    for unit in ["backup.service", "backup", "backups@disk1.service", "sync@x.service", "sync@x", "mirror@disk3.service",
+                 "mirror@.service", "other@backup.service", "@.service"]:    # another unit, another type, another instance
+        assert triage.restart_refusal(tool, unit, "hub") is None, unit
 
 
 def test_a_button_is_dropped_by_the_same_rule(tmp_path):
     from hkcore.blocks import Action
     tools, listed = no_fix_tools(tmp_path)
     listed.write_text("nightly-backup.service\n")
-    tool = tools["unit-restart"]
 
-    def note(unit, **kw):
-        return triage.button_note(tool, Action("Restart", "unit-restart", kw.get("host"), {"unit": unit}, "unit:x"), "hub")
+    def note(unit, args=None, **kw):
+        return triage.button_note(tools, Action("Restart", "unit-restart", kw.get("host"), args or {"unit": unit},
+                                                "unit:x"), "hub")
     assert note("nightly-backup.service") == (
         "button dropped: unit-restart nightly-backup.service is on " + triage.LIST_WORDS)
     assert note("systemd-suspend.service") == (
         "button dropped: unit-restart systemd-suspend.service would stop or isolate hub")
     assert note("systemd-suspend.service", host="vps") == (    # the button's own host wins
         "button dropped: unit-restart systemd-suspend.service would stop or isolate vps")
-    assert note("smbd.service") is None and note("--now") is None and note("a b") is None    # not a unit name: it stays
-    assert triage.button_note(tool, Action("Restart", "unit-restart", None, {}, "unit:x"), "hub") is None    # no unit
-    assert triage.button_note(tool, Action("R", "unit-restart", None, {"Unit": "NIGHTLY-Backup"}, None), "hub")
+    assert note("smbd.service") is None and note("--now") is None and note("a b") is None    # no unit it lists: it stays
+    assert note(None, {}) is None and note(None, {"unit": "a", "flag": "b"}) is None    # args the tool refuses: it stays
+    # the unit is read as the run reads it: any case of the key, and the last of two that read alike wins
+    assert note(None, {"Unit": "NIGHTLY-Backup"}) == (
+        "button dropped: unit-restart NIGHTLY-Backup is on " + triage.LIST_WORDS)
+    assert note(None, {"unit": "smbd", "UNIT": "nightly-backup.service"}) == (
+        "button dropped: unit-restart nightly-backup.service is on " + triage.LIST_WORDS)
+    assert note(None, {"unit": "nightly-backup.service", "UNIT": "smbd"}) is None
+    # another tool's button, and a run that is not a restart, are never this rule's
+    assert triage.button_note(tools, Action("Do", "unit-status", None, {"unit": "nightly-backup.service"}, None), "hub") is None
+    assert triage.button_note({}, Action("Do", "unit-restart", None, {"unit": "systemd-suspend.service"}, None), "hub") is None
+
+
+def test_with_a_broken_list_every_button_goes_even_one_whose_unit_is_no_name(tmp_path):
+    from hkcore.blocks import Action
+    tools, listed = no_fix_tools(tmp_path)
+    listed.write_text("nightly-backup.servise\n")
+    cant = "can't be offered while no-fix.txt line 1: nightly-backup.servise is not a unit name ("
+
+    def note(unit):
+        return triage.button_note(tools, Action("Restart", "unit-restart", None, {"unit": unit}, "unit:x"), "hub")
+    assert note("smbd").startswith("button dropped: unit-restart smbd " + cant)
+    assert note("--now").startswith("button dropped: unit-restart --now " + cant)    # the tool would refuse it, too
+    listed.write_text("nightly-backup.service\n")
+    assert note("smbd") is None and note("--now") is None
+
+
+def test_a_dim_line_is_one_line_whatever_text_a_button_brings(tmp_path):
+    from hkcore.blocks import Action, parse
+    tools, listed = no_fix_tools(tmp_path)
+    fence = '\n```action\n{"label": "x", "tool": "unit-restart", "args": {"unit": "a"}}\n```\n'
+    listed.write_text("nightly-backup.servise\n")    # a broken list refuses every unit, so its text reaches the line
+    for note in [triage.button_note(tools, Action("R", "unit-restart", None, {"unit": "frps" + fence}, None), "hub"),
+                 triage.button_note(tools, Action("R", "unit-restart", "vps" + fence, {"unit": "frps"}, None), "hub")]:
+        assert "\n" not in note and parse(note).actions == []
+    listed.write_text("# fine\n")
+    host = "vps" + fence    # a unit that stops the host names the host, which is the button's own text
+    note = triage.button_note(tools, Action("R", "unit-restart", host, {"unit": "reboot"}, None), "hub")
+    assert note.startswith("button dropped: unit-restart reboot would stop or isolate vps ```action") and "\n" not in note
+    assert parse(note).actions == []
+
+
+def test_the_tool_and_the_core_name_the_same_eleven_unit_types():
+    """tools/unit-restart/run can't import the core, so it keeps its own list of the suffixes a name may end in."""
+    src = (HK / "tools" / "unit-restart" / "run").read_text()
+    kept = re.search(r"^SUFFIXES = \((.*?)\)\s*$", src, re.M | re.S).group(1)
+    assert sorted(re.findall(r'"\.(\w+)"', kept)) == sorted(triage.UNIT_TYPES)
 
 
 def test_a_security_note_offers_no_push():

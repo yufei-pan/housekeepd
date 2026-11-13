@@ -1110,6 +1110,57 @@ def test_fix_code_runs_once_second_tap_and_fake_message_fail(tool_srv):
     assert [c[0] for c in tool_srv.engine.notifier.calls] == ["fail", "fixresult"]
 
 
+@pytest.fixture
+def listed_srv(tmp_path):
+    """tool_srv with unit-restart as the real tool is (labelled, auto) and a site layer that lists night.service
+    once `list_it()` has been called: (the namespace, list_it)."""
+    from test_hk_engine import HOSTS, LABELLED_RESTART, RUN, make_engine, make_tools
+    folder, layer = tmp_path / "tools", tmp_path / "site"
+    make_tools(folder)
+    make_tool(folder, "unit-restart", LABELLED_RESTART, RUN)
+    (layer / "unit-restart").mkdir(parents=True)
+    engine = make_engine(tmp_path, tools=load_tools([folder, layer], [h.name for h in HOSTS]))
+    engine.clock.t = time.time()
+    base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
+    try:
+        ns, stop = serve(engine, base)
+        ns.store = engine.store
+        try:
+            yield ns, lambda: (layer / "unit-restart" / "no-fix.txt").write_text("night.service\n")
+        finally:
+            stop()
+    finally:
+        engine.close()
+        engine.store.close()
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def test_a_tap_on_a_restart_the_list_refuses_answers_in_plain_words_and_by_hand_still_runs(listed_srv):
+    from hkcore.triage import Verdict
+    from test_hk_engine import button, feed
+    srv, list_it = listed_srv
+    engine, line = srv.engine, "fail [unit:night.service] night.service failed"
+    now = engine.clock.t
+    feed(engine, "host", "vps", [line], extra=button("night.service", key="unit:night.service"))    # the row's button
+    feed(engine, "host", "vps", [line], extra=button("night.service", key="unit:night.service"))
+    [case] = [c for c in srv.store.cases(limit=10) if c["kind"] == "rule"]
+    engine.cases.verdict(case["id"], Verdict(["it is stuck"], fix=None), None, engine.clock.t)
+    code = srv.store.case_fix_code(case["id"], engine.clock.t)["code"]    # the card's button is the case's fix
+    list_it()    # the list comes after both, and the card has not run since
+    cant = ("not run: unit-restart night.service is on your site's list of units whose restart is no fix "
+            "(unit-restart/no-fix.txt)")
+    tap = {"tool": "unit-restart", "host": "vps", "args": {"unit": "night.service"}, "confirm": True,
+           "for": {"tool": "host", "host": "vps", "key": "unit:night.service"}}
+    assert post(srv, "/api/run", tap) == (400, {"error": cant})    # the home page's tap on the finding's button
+    assert post(srv, "/api/fix/" + code, code=False) == (410, {"error": cant})    # the case's, or a push's, button
+    assert not [c for c in engine.runner.calls if c[0] == "unit-restart"]
+    assert post(srv, "/api/fix/" + code, code=False) == (410, {"error": "this fix has changed: open the case for the current one"})
+    status, _, body = unix_request(srv.sock, "POST", "/api/run", json.dumps(
+        {**{k: v for k, v in tap.items() if k != "for"}, "code": srv.servers[0].run_code}).encode(), NTFY_LIKE)
+    assert status == 200 and json.loads(body.splitlines()[-1])["done"]["exit"] == 0    # `hk run` and the Tools form: by hand
+    assert [c[2] for c in engine.runner.calls if c[0] == "unit-restart"] == [{"unit": "night.service"}]
+
+
 def test_a_fix_code_whose_button_changed_is_410_saying_so(tool_srv):
     from test_hk_engine import APP, app_case, button, feed
     cid, code = app_case(tool_srv.engine, unit="a.service")

@@ -906,19 +906,25 @@ entries go last, in the same commit as the change:
   (`buttons.ButtonFilter` in `Engine._run`), which takes the card's own `unit-restart` button out and leaves one dim
   line, `button dropped: unit-restart <unit> <why>`. A word that can't be a unit name (a typo in the type, `.servise`: a
   name with a dot must end in one of systemd's eleven unit types, systemd.unit(5)) or a file that can't be read turns every
-  restart off and says which word, in the case's drop line and on each card. The core ships no list. `hk run` and the page
-  still restart a listed unit on the user's word, as they do a host-stopping one.
+  restart off and says which word, in the case's drop line and on each card. The core ships no list. A template in the list
+  (`backup@.service`) names its instances. `hk run unit-restart` by hand and the page's Tools list still restart a listed
+  unit on the user's word, as they do a host-stopping one; a tap on a fix or a button does not, since it may have been
+  made before the list named the unit (`not run: ...`).
 - Why we had to change: a nightly backup unit failed once and kept its failed mark after the user finished the night by
   hand. Its case offered `Restart <unit>`, and for that unit a restart starts a whole night's run at once (an array's
   disks spun up, every backup job, a scrub), not a reset. The core can't know which of a site's units behave so. The
-  first version checked only the model's fix, and the offer stayed: case 391 was a finding case, which takes its fix
-  from the host card's own button before the model's, so the list was never read for it.
+  first version checked only the model's fix, and the offer stayed: a finding case takes its fix from the host card's
+  own button before the model's, so the list was never read for it. The second version took the card's button out of the
+  run's text, and the offer still stayed for a case that already held a code made before the list: a stored code or a
+  button on a page outlives the rule, so a tap ran it.
 - Original design was wrong because: it put the rule at one reader of a thing that has several (a case, a finding row, a
   push, the safe list's offer and its auto-run, the card's detail), and the reader it picked was the one that doesn't
   decide. It also made the list fail closed on one bad line for every host without saying where an operator would see it,
-  and it read a mistyped type as a name that matches nothing.
+  and it read a mistyped type as a name that matches nothing. Its second form had the rule only where offers are made,
+  and an offer made before the rule changed kept working at the tap.
 - Lesson: a rule about what may be offered goes where the offers are made (here the run's text, which every reader
-  takes its buttons from), decided from the record there, never at each reader. When only the site knows which items
+  takes its buttons from), decided from the record there, never at each reader, and is asked again where a stored offer
+  is used (the tap), since a code or a button made before the rule changed outlives it. When only the site knows which items
   the rule names, it names them in one small list, read through the same overlay as its other data files; every word is
   an item, a word that can't be one is an error that says so where the operator looks and turns the feature off, and
   a list that can't be read does the same. The person's own run still works.
@@ -930,12 +936,13 @@ entries go last, in the same commit as the change:
   it the page-guard test's allowance for a script to set custom properties. The sticky Resolve bar is hidden by CSS
   (`:has(textarea:focus, ...)`) while a text field in the panel has focus; the script that scrolled a focused field above it
   is gone.
-- Why we had to change: a real iPhone (iOS 26 Safari, 2026-11-12; the exact version wasn't recorded) showed, in two
-  rounds, a band between the panel and the keyboard that held the home page, with its own Allow, Deny and reason fields.
-  Round 1 sized the panel by `100dvh`, round 2 from the visual viewport, and the panel's bottom edge was at the same place
-  both times: `100dvh` already equalled the visible height. A design check of the screenshots found the band is the
-  document, which iOS 26 draws below the visible area under its translucent keyboard controls and address pill (and
-  behind the clock), where a fixed box, which a modal dialog and its backdrop are, does not reach.
+- Why we had to change: a real iPhone (2026-11-12; its controls are iOS 26's, the compact address pill and the floating
+  form controls, and the exact version wasn't recorded) showed, in two rounds, a band between the panel and the keyboard
+  that held the home page, with its own Allow, Deny and reason fields. Round 1 sized the panel by `100dvh`, round 2 from
+  the visual viewport, and the panel's bottom edge was at the same place both times: `100dvh` already equalled the
+  visible height. A design check of the screenshots found the band is the document, which Safari draws below the visible
+  area under its translucent keyboard controls and address pill (and behind the clock), where a fixed box, which a modal
+  dialog and its backdrop are, does not reach: the working explanation, since no documentation was found for it.
 - Original design was wrong because: it took the band for a panel that was too short, so it fixed the panel's size, twice,
   and checked in a desktop WebKit and Chromium, which have no iOS glass and no keyboard and passed both times. The panel
   was never what was drawn there; the second page, the home page, was, behind a panel that covers the whole screen on a

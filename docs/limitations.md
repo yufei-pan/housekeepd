@@ -458,6 +458,16 @@ change takes it. Reviewers read this first and don't raise these again.
   neither has a fault today.
 - Revisit when: the next change to either, or a fault in one that the other didn't have.
 
+### Three streaming fence walkers
+- Kind: deferred.
+- What the operator sees: nothing. `InventoryFilter`, `ButtonFilter` and `ImageFilter` each walk a run's output as it
+  streams, every one with its own `feed`, `end` and line reader and the same fence rules (`blocks._OPEN` and `_CLOSE`,
+  the held `\r`, an unclosed fence read as closed), and `blocks.Settler` reads them a fourth time. A fix to the fence
+  rules has to be made in each.
+- Why: each was built when its block needed one, and none has a known fault; one walker with a per-kind hook for what
+  to do with a fence is its own change.
+- Revisit when: the next core change: the three become one shared walker.
+
 ### The tunnel state's plumbing has two small tangles
 - Kind: deferred.
 - What the operator sees: nothing. `Facts.tunnels_unknown` holds text built in `gather` that `card_lines` only prints (it
