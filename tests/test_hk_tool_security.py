@@ -2,11 +2,13 @@
 list (tests/fixtures/expected) on made-up `ss -Hltnup` captures in the shape of real ones (tests/fixtures/sockets),
 and whole runs."""
 import io
+import json
 import os
 import re
 import shutil
 import subprocess
 import textwrap
+import time
 
 import pytest
 
@@ -314,6 +316,8 @@ def test_whole_tool_on_python_39(tmp_path):
         sys.path.insert(0, %(lib)r)
         sys.path.insert(0, %(tests)r)
         from hk_testlib import load_run
+        import hkinv
+        hkinv.tunnel_programs = lambda path=None: set()    # none runs here: the tunnel paths have a test of their own
         mod = load_run("security")
         SS = open(%(ss)r).read()
         def run(argv, timeout=10):
@@ -327,6 +331,46 @@ def test_whole_tool_on_python_39(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "warn [listen:tcp/10676:cockpit.socket] cockpit.socket listens on * port 10676/tcp, not on the expected list" in r.stdout
     assert r.stdout.startswith("44 listening ports")
+
+
+def test_the_tunnel_cards_paths_run_on_python_39(tmp_path):
+    """On Python 3.9, with the shipped list (it names frpc): a host tree with one, started a minute ago, whose config (read
+    through a link) was written after it started, and a target at a container's address: the stale line, the container
+    words and the engine's timeout."""
+    py = py39()
+    if py is None:
+        pytest.skip("no Python 3.9 (uv python find 3.9)")
+    from test_hk_tool_inventory import World, ctr
+    world = World(tmp_path / "root")
+    world.put("etc/f.toml", '[[proxies]]\nlocalIP = "198.51.100.5"\nlocalPort = 80\n')
+    (world.root / "etc/g.toml").symlink_to("f.toml")
+    world.proc(60, "/usr/bin/frpc", argv=["/usr/bin/frpc", "-c", "/etc/g.toml"],
+               start=int((time.clock_gettime(time.CLOCK_BOOTTIME) - 60) * os.sysconf("SC_CLK_TCK")))
+    item = ctr("shop", pid=70)
+    item["NetworkSettings"]["Networks"] = {"bridge": {"IPAddress": "198.51.100.5", "GlobalIPv6Address": ""}}
+    shim = textwrap.dedent('''
+        import json, sys
+        sys.path.insert(0, %(lib)r)
+        sys.path.insert(0, %(tests)r)
+        from hk_testlib import load_run
+        import hkinv
+        hkinv.hktool.off_limits = lambda path=None: []    # off-limits.txt is in a run's tar, not here
+        mod = load_run("security")
+        asked = []
+        def run(argv, timeout=10, **kw):
+            if argv[0] == "docker":
+                asked.append(timeout)
+                return (0, "id1\\n", "") if argv[1] == "ps" else (0, %(item)r, "")
+            return {"ss": (0, "", ""), "ip": (0, "1: lo    inet 127.0.0.1/8 scope host lo\\n", "")}.get(argv[0], (127, "", ""))
+        rc = mod.main([], run=run, expected_dir=%(exp)r, read_cmdline=lambda pid: None, root=%(root)r)
+        assert asked == [mod.ENGINE_WORDS_S] * 2, asked
+        sys.exit(rc)
+    ''') % {"lib": str(HK / "tools" / "_lib"), "tests": str(HK / "tests"), "exp": str(EXP), "root": str(world.root),
+             "item": json.dumps([item])}
+    r = subprocess.run([py, "-c", shim], capture_output=True, text=True, env=dict(os.environ, HK_HOST="web1"), timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert "Tunnel config changed since the tunnel started" in r.stdout
+    assert "a tunnel publishes 198.51.100.5:80 (the address of container shop), not on the expected list" in r.stdout
 
 
 def plain_line(matches):
@@ -514,8 +558,16 @@ def test_one_command_line_read_per_process_a_run(monkeypatch):
 
 # -- what a tunnel publishes -----------------------------------------------------------------------------------------
 
-from test_hk_tool_inventory import World    # noqa: E402
+from test_hk_tool_inventory import World, ctr, docker    # noqa: E402
 import hkinv    # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def no_tunnel_programs(monkeypatch):
+    """The core ships a list (`frpc`), and a test's host isn't looked at for a program of that name: the test fleet's list
+    is an empty one (no tunnel runs here), so a test that isn't about tunnels never reads the machine's own /proc for one.
+    A test about tunnels sets its own."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: set())
 
 
 @pytest.fixture
@@ -583,6 +635,7 @@ def test_a_target_with_a_listener_is_reviewed_and_the_finding_says_what_listens(
                                                        "1 target published by a tunnel, {{warn:1 not expected}}"]
     assert "```log targets published by a tunnel" in text and "9999" not in text
     assert "tunnel 127.0.0.1:6543  appd listens there  NOT EXPECTED" in text
+    assert hkinv.TUNNEL_NO_LIST not in text.splitlines() and mod.NO_LIST_KEY not in [f.key for f in parsed.findings]
 
 
 def test_a_target_nothing_listens_at_is_reviewed_all_the_same(tunnel_host):
@@ -608,11 +661,12 @@ def test_a_target_on_another_machine_or_a_name_is_reviewed_by_where_it_is(tunnel
     assert rc == 0 and target_keys(parsed) == [key] and shown in next(f.text for f in parsed.findings if f.key == key)
 
 
-def test_a_target_at_another_machines_address_says_so_and_ignores_the_listener_here(tunnel_host):
+def test_a_target_at_an_address_this_host_does_not_hold_says_only_that_and_ignores_the_listener_here(tunnel_host):
+    """Not "another machine's": this host's own public address behind NAT is on none of its interfaces either."""
     tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "192.0.2.50"\nlocalPort = 6543\n')
     rc, text, parsed = tunnel_go(tunnel_host, ss(tcp("0.0.0.0:6543", u("appd"))))
     assert sorted(f.key for f in parsed.findings) == ["listen:tcp/6543:appd", "tunnel:192.0.2.50/6543"]
-    assert "(at another machine's address)" in next(f.text for f in parsed.findings if f.key.startswith("tunnel:"))
+    assert "(at an address this host doesn't hold)" in next(f.text for f in parsed.findings if f.key.startswith("tunnel:"))
 
 
 def test_one_finding_per_target_keyed_by_address_and_port_whoever_listens(tunnel_host):
@@ -976,3 +1030,150 @@ def test_the_list_takes_a_tunnel_line():
     assert expect("Tunnel 6543  # why", "tunnel 127.0.0.1:6543", "tunnel [::1]:80", "tunnel localhost:81", "tunnel x", "tunnel 1:x") == [
         mod.Entry("tunnel", 6543, None, "why"), mod.Entry("tunnel", 6543, "127.0.0.1", ""), mod.Entry("tunnel", 80, "::1", ""),
         mod.Entry("tunnel", 81, "localhost", "")]    # no address is any (None, which no line spells); `localhost` a name, not 127.0.0.1
+
+
+# -- what the tunnel cards can't see --------------------------------------------------------------------------------
+
+BRIDGE = {"bridge": {"IPAddress": "198.51.100.5", "GlobalIPv6Address": ""}}
+
+
+def bridged(world, name="shop", networks=BRIDGE, pid=70, running=True):
+    """A container on a bridge of its own at 198.51.100.5, publishing no port."""
+    item = ctr(name, pid=pid, running=running)
+    item["NetworkSettings"]["Networks"] = networks
+    docker(world, [item])
+
+
+def asked_engines(world, ss_text):
+    asked = []
+    run = tunnel_run(world, ss_text)
+    out = io.StringIO()
+    mod.main(["--detail"], run=lambda argv, timeout=10: asked.append(argv[0]) or run(argv, timeout), expected_dir=EXP, out=out,
+             read_cmdline=lambda pid: None, root=str(world.root))
+    from hkcore import blocks
+    return sorted({a for a in asked if a in ("docker", "podman")}), out.getvalue(), blocks.parse(out.getvalue())
+
+
+def test_a_target_at_a_running_containers_address_names_the_container(tunnel_host):
+    """The engines are asked only for a target at an address this host doesn't hold: a loopback one asks neither."""
+    bridged(tunnel_host)
+    assert asked_engines(tunnel_host, ss(OTHER_LOOPBACK))[0] == []
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "198.51.100.5"\nlocalPort = 80\n')
+    asked, text, parsed = asked_engines(tunnel_host, ss(OTHER_LOOPBACK))
+    assert asked == ["docker", "podman"] and [(f.key, f.text) for f in parsed.findings] == [
+        ("tunnel:198.51.100.5/80", "a tunnel publishes 198.51.100.5:80 (the address of container shop), not on the expected list")]
+    assert "tunnel 198.51.100.5:80  the address of container shop  NOT EXPECTED" in text
+
+
+def test_a_stopped_container_holds_no_address_and_an_engine_that_does_not_answer_leaves_the_words_whole(tunnel_host):
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "198.51.100.5"\nlocalPort = 80\n')
+    bridged(tunnel_host, pid=0, running=False)
+    shown = []
+    for engine in ("stopped", "silent"):
+        if engine == "silent":
+            tunnel_host.answers[("docker", "ps")] = (1, "", "Cannot connect to the Docker daemon")
+            tunnel_host.answers[("dockerd",)] = (0, "Docker version 29.0.0\n", "")
+        rc, text, parsed = tunnel_go(tunnel_host, ss(OTHER_LOOPBACK))
+        shown.append((rc, [f.text for f in parsed.findings]))
+    assert shown == [(0, ["a tunnel publishes 198.51.100.5:80 (at an address this host doesn't hold), not on the expected list"])] * 2
+
+
+def test_the_list_is_read_once_a_run_so_one_answer_decides_everything(tunnel_host, monkeypatch):
+    reads = []
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: reads.append(path) or {"tunneld"})
+    assert tunnel_go(tunnel_host, ss(LOOPBACK_APP))[0] == 0 and len(reads) == 1
+
+
+@pytest.mark.parametrize("hung", ["ps", "inspect"])
+def test_an_engine_that_hangs_costs_the_words_and_never_the_run(tunnel_host, monkeypatch, hung):
+    """docker and podman are asked for the words alone, so a dockerd that doesn't answer (a wedged daemon, a storage lock)
+    must not take the Security run's own 30 s: each question gets ENGINE_WORDS_S, whichever of the two hangs (`ps` for the
+    ids, or `inspect` for the containers), the `dockerd --version` probe after a docker `ps` that fails included, and
+    the run is whole with the words that say only that this host doesn't hold the address."""
+    assert 2 * (mod.ENGINE_WORDS_S + 4) + 10.7 < 30    # two engines, run_cmd's return after a timeout, the longest run measured
+    monkeypatch.setattr(mod, "ENGINE_WORDS_S", 0.3)
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "198.51.100.5"\nlocalPort = 80\n')
+    bridged(tunnel_host)
+    run, asked = tunnel_run(tunnel_host, ss(OTHER_LOOPBACK)), []
+
+    def hang(argv, timeout=10, **kw):
+        if argv[0] in ("docker", "podman"):
+            asked.append((argv[0], argv[1], timeout))
+            if argv[1] == hung:
+                return hkinv.hktool.run_cmd(["sleep", "60"], timeout)    # blocks for the whole timeout, as a wedged engine does
+        if argv[0] == "dockerd":    # asked after a docker `ps` that failed: is a daemon installed at all? (no: 127)
+            asked.append(("dockerd", argv[1], timeout))
+            return 127, "", ""
+        return run(argv, timeout)
+    out, started_at = io.StringIO(), time.monotonic()
+    rc = mod.main([], run=hang, expected_dir=EXP, out=out, read_cmdline=lambda pid: None, root=str(tunnel_host.root))
+    from hkcore import blocks
+    assert time.monotonic() - started_at < 10 and rc == 0
+    #   a hung `ps` ends that engine's part, after the `dockerd --version` probe; a hung `inspect` follows an answered
+    #   `ps` (the fake answers 127 to anything it doesn't know, on any host, so podman's `ps` answers 127 and it is
+    #   asked no more): every question carries the short timeout
+    questions = {"ps": [("docker", "ps"), ("dockerd", "--version"), ("podman", "ps")],
+                 "inspect": [("docker", "ps"), ("docker", "inspect"), ("podman", "ps")]}[hung]
+    assert asked == [(engine, question, 0.3) for engine, question in questions]
+    assert [f.text for f in blocks.parse(out.getvalue()).findings] == [
+        "a tunnel publishes 198.51.100.5:80 (at an address this host doesn't hold), not on the expected list"]
+
+
+def started(world, pid, seconds_ago):
+    """A tunnel program that started `seconds_ago` (negative: in the future, so every file it read is older)."""
+    since_boot = time.clock_gettime(time.CLOCK_BOOTTIME) - seconds_ago
+    world.proc(pid, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"],
+               start=int(since_boot * os.sysconf("SC_CLK_TCK")))
+
+
+def changed_lines(text):
+    return [l for l in text.splitlines() if l.startswith("Tunnel config changed")]
+
+
+def test_a_config_that_changed_after_its_tunnel_started_says_so_and_nothing_else(tunnel_host):
+    """The user's pick (2026-11-11), "Say so on the card": a line, no finding, no push. The file was just written, so a
+    program started a minute ago runs what it read before."""
+    rc0, text0, parsed0 = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    started(tunnel_host, 61, 60)
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert rc == rc0 == 0 and parsed.findings == parsed0.findings
+    assert changed_lines(text) == ["Tunnel config changed since the tunnel started, so what runs may differ (a restart clears "
+                                   "this line, a reload doesn't): tunneld (/usr/bin/tunneld -c /etc/t.toml)"]
+    assert changed_lines(text0) == []    # pid 60's start can't be read: never changed
+    shutil.rmtree(str(tunnel_host.root / "proc/61"))
+    started(tunnel_host, 61, -60)    # it started after the file was written
+    assert changed_lines(tunnel_go(tunnel_host, ss(LOOPBACK_APP))[1]) == []
+    shutil.rmtree(str(tunnel_host.root / "proc/61"))
+    started(tunnel_host, 61, 60)
+    (tunnel_host.root / "etc/t.toml").unlink()    # not read: that is the state already, not a change
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert unknown_keys(parsed) == ["tunnel:unknown:tunneld"] and changed_lines(text) == []
+
+
+def test_the_readme_and_the_design_quote_the_changed_line_words():
+    for doc in ("README.md", "docs/design.md"):
+        assert hkinv.CHANGED_WORDS in " ".join((HK / doc).read_text().split()), doc
+
+
+def test_no_tunnel_programs_list_is_one_security_finding_and_a_line_and_the_run_stays_whole(tmp_path, monkeypatch):
+    """Not "this host runs no tunnel": the list is the site's, and with none no one has said. A state that lasts until the
+    list is put back: a finding of its own and a whole run, as `tunnel:unknown:<program>` is."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: None)
+    monkeypatch.setattr(hkinv, "read_procs", lambda *a: pytest.fail("read the processes"))
+    monkeypatch.setenv("HK_HOST", "web1")
+    out = io.StringIO()
+    rc = mod.main([], run=fake_run(ss(LOOPBACK_APP)), expected_dir=EXP, out=out, read_cmdline=lambda pid: None,
+                  root=str(tmp_path))
+    from hkcore import blocks
+    parsed = blocks.parse(out.getvalue())
+    assert rc == 0 and [(f.level, f.kind, f.known, f.key, f.text) for f in parsed.findings] == [
+        ("warn", "security", "warn", "tunnel:no-list", "the tunnel-programs list (_lib/tunnel-programs.txt) is missing or "
+         "unreadable, so what a tunnel publishes here isn't reviewed")]
+    assert hkinv.TUNNEL_NO_LIST in out.getvalue().splitlines()
+    key = mod.NO_LIST_KEY    # no target's key (they hold a `/`), no program's (`unknown:`), and a tap names it as it is
+    assert "/" not in key and not key.startswith("tunnel:unknown:") and hkinv.hktool.expected_keys(key) == {key}
+    out = io.StringIO()
+    mod.main(["expected=tunnel:no-list"], run=fake_run(ss(LOOPBACK_APP)), expected_dir=EXP, out=out,
+             read_cmdline=lambda pid: None, root=str(tmp_path))
+    assert not blocks.parse(out.getvalue()).findings and hkinv.TUNNEL_NO_LIST in out.getvalue()    # a tap: the line stays
+

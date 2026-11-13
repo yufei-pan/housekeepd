@@ -353,7 +353,7 @@ def test_bundle_keeps_modes_skips_pycache_and_adds_hktool(tmp_path):
     members = tar_members(bundle(tool_files(t), overlay_files([LIB]), []))
     tomli = {"tomli/" + n for n in ("__init__.py", "_parser.py", "_re.py", "_types.py", "LICENSE")}    # the parser the
     #   tunnel reader ships with, for hosts below Python 3.11
-    assert set(members) == {"run", "data/x.txt", "hktool.py", "hkinv.py", "off-limits.txt"} | tomli
+    assert set(members) == {"run", "data/x.txt", "hktool.py", "hkinv.py", "tunnel-programs.txt", "off-limits.txt"} | tomli
     assert members["run"][0].mode & 0o111 and members["run"][0].uname == "root" and members["run"][0].uid == 0
     assert members["hktool.py"][0].size == (LIB / "hktool.py").stat().st_size
 
