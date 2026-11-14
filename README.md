@@ -147,9 +147,10 @@ through a tunnel whose target is its own address (`tunnel/<port>`), or any tunne
 <name>"). A container on another's network (`--network container:<x>`, compose's `network_mode: service:<x>`, a podman
 pod's members, an app behind a VPN container) counts as exposed wherever its owner does, on the owner's published ports
 and address; the Security card's words name the owner. When a config file or an included one changed after its tunnel
-program started, the Security card, the CVE watch and the inventory each say "Tunnel config changed since the tunnel started, so what runs may differ (a restart clears this
-line, a reload doesn't)", naming the program and its command line, with no finding and no push; the file's change time
-counts, so a `chmod` or a `touch` shows it too (see Known limits).
+program started, the Security card, the CVE watch and the inventory each say "Tunnel config changed since the tunnel
+started, so what runs may differ (a restart clears this line, a reload doesn't)", naming the program and its command
+line, with no finding and no push; the file's change time counts, so a `chmod` or a `touch` shows it too (see Known
+limits).
 `security` reviews each target a tunnel's config names as published to the internet, one finding per
 address and port whether or not something listens there, on this machine or another: key
 `tunnel:<address>/<port>`, covered by a list line `tunnel 127.0.0.1:6543` (`tunnel 6543` for any address; a `tcp` line
@@ -990,12 +991,15 @@ Each is explained in `docs/limitations.md`.
 - The tunnel match doesn't read whether a frp service is tcp or udp: a tcp service's port also counts a udp listener on
   it at the same address as exposed through the tunnel, and the reverse (toward a push).
 - A process in a private root (a sandbox with the host's files bound into a root of its own, or a root reached through
-  a bind mount in its own mount namespace; a chroot into a folder of the host's tree is the host's) is judged by nothing
-  for the CVE watch: a known-exploited CVE only it uses stays on the card under "no service runs it" (deferred).
+  a bind mount in its own mount namespace; a chroot into a folder of the host's tree is the host's), that no kept
+  container claims and that is not in a throwaway container (the CVE watch leaves those out by design), is judged by
+  nothing for the CVE watch: a known-exploited CVE only it uses stays on the card under "no service runs it"
+  (deferred).
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
-- A kept container is one that isn't started with `--rm` and has a restart policy other than `no`, or that a unit runs (a
-  `PODMAN_SYSTEMD_UNIT` label); the CVE watch skips every other container as throwaway, and the card counts them.
+- A kept container is one that isn't started with `--rm` and has a restart policy other than `no` (or none), or that a
+  unit runs (a `PODMAN_SYSTEMD_UNIT` label); the CVE watch skips every other container as throwaway, and the card counts
+  them.
 - A known-exploited CVE pushes only for a package that a service, or a kept container's process, runs, maps, has open,
   or has a setuid or setgid file of as the tool runs (every 6 hours), or that is all scripts, jars or the like, or ships
   Python, Perl, PHP or Ruby code beside its library (those push whenever installed, unused bindings too); a library loaded per job or on demand stays on the card under "no service runs it", and a

@@ -216,9 +216,10 @@ change takes it. Reviewers read this first and don't raise these again.
   This trades a rare false push for not missing a real one. The distribution's own triage is what the feeds lag, so it
   is asked for the few hits that would push, not for every hit. One CVE on several things is a case each, so each case
   closes only when its own thing is fixed and a new thing with an old CVE pushes (the pick of 2026-11-14 below). At the
-  upgrade that gave each thing its own item, one rule is the exception, once: a carrier in the first whole run after it
-  inherits its CVE's old known or expected state (the CVEs hidden on the first run, and a tapped one, stay hidden), and
-  every old item goes then, so a carrier after that run is new.
+  upgrade that gave each thing its own item, one rule is the exception, once: a carrier printed in any run up to the
+  first whole run after it inherits its CVE's old known or expected state (the CVEs hidden on the first run, and a
+  tapped one, stay hidden), and every old item goes at that whole run, so a carrier after it is new. A CVE that doesn't
+  print in those runs (Ubuntu holding it in triage, say) loses its old state, and pushes once when it prints.
 - Revisit when: more than one false push a month. The first day had two, one of which the entry below stops. By
   2026-11-11 the line was passed: several pushes in a week for CVEs the distribution had already ruled on or not yet
   triaged, which asking the distribution's own status stops, and others for a listed library on an image's disk that no
@@ -527,11 +528,12 @@ change takes it. Reviewers read this first and don't raise these again.
 ### A process in a private root is judged by nothing for the CVE watch
 - Kind: deferred.
 - What the operator sees: a process whose root is not the host's and not a folder of the host's own tree, and that no
-  kept container claims: a sandbox (bwrap, flatpak) with the host's `/usr` bound into a root of its own, or a root
-  reached through a bind mount in the process's own mount namespace. It is not the host's, so the files it loads don't
-  make a host package run, and it is in no container: a known-exploited CVE only it uses stays on the card under "no
-  service runs it", and a listener of it is named under "Exposure not known". A daemon chrooted into a folder of the
-  host's own tree (a mail helper, avahi) is the host's, judged by the device and inode of its root.
+  kept container claims and is not in a throwaway container (the CVE watch leaves those out by design): a sandbox
+  (bwrap, say) with the host's `/usr` bound into a root of its own, or a root reached through a bind mount in the
+  process's own mount namespace. It is not the host's, so the files it loads don't make a host package run, and it is
+  in no container: a known-exploited CVE only it uses stays on the card under "no service runs it", and a listener of
+  it is named under "Exposure not known". A daemon chrooted into a folder of the host's own tree (a mail helper,
+  avahi) is the host's, judged by the device and inode of its root.
 - Why: the rule that makes a chrooted daemon the host's compares the device and inode of its root link's target with its
   root's, which a private root (a tmpfs, a mount of another namespace) fails. Judging such a process's files by their
   device and inode through `/proc/<pid>/root` would find the host package they come from: a new mechanism, so its own

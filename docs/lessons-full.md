@@ -1051,8 +1051,8 @@ entries go last, in the same commit as the change:
   exposure is (`(place, program)`). The engine copies an old `known` or `expected` item to each carrier's member with no
   item, in any run (`Store.copy_item`: its state, first sighting and time of change), never a `seen` one, and at the end
   of every whole run deletes every old item, in any state, its CVE printed or not: none waits.
-  `hk expected HOST cve cve:<tier>:<ID>` (the old form, named in `hk expected --help`) marks that CVE on every carrier, and
-  its `--undo` unmarks them all; the help now names the three forms. One CVE on N things on a host is N cases and N pushes
+  `hk expected HOST cve cve:<tier>:<ID>` (the old form, named in `hk expected --help`) marks that CVE on every carrier that has it now,
+  and its `--undo` unmarks them all; the help now names the three forms. One CVE on N things on a host is N cases and N pushes
   (the user's pick, "Per thing to fix (Recommended)").
 - Why we had to change: the group key was a function of who was present and the item a function of the CVE alone. When the
   program a CVE's group was named after stopped while another still carried it, the CVE moved to the other's group: the
@@ -1065,7 +1065,7 @@ entries go last, in the same commit as the change:
   member move.
 - Lesson: a record remembered per X but shown grouped by Y carries Y in its key, so its group is read off the key and it
   can never move; choosing one of several owners by a rule is state that moves when owners come and go. When the key
-  gains the owner, an old record that named none hands its decision (known, expected) to every owner the first whole run
-  shows, then goes, shown or not: one that waited for its CVE was copied to whatever carried it next, and hid a new owner
+  gains the owner, an old record that named none hands its decision (known, expected) to every owner a run shows up to the
+  first whole run, then goes, shown or not: one that waited for its CVE was copied to whatever carried it next, and hid a new owner
   of an old CVE (the review found it). This goes against 2026-11-03's "re-keying carries an old item over only to the
   same who" only because the old key named no who.
