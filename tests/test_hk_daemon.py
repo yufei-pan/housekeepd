@@ -37,6 +37,11 @@ def free_port():
         return s.getsockname()[1]
 
 
+PORT_TRIES = 3    # the port is free when picked and bound later, so another worker can take it in between: seen once at
+#   32 workers; three tries need three losses in a row
+TAKEN = "cannot listen: [Errno 98]"    # the daemon's start log for EADDRINUSE (bin/housekeepd)
+
+
 class Daemon:
     def __init__(self, base, ntfy_url):
         self.base = base
@@ -58,9 +63,27 @@ class Daemon:
         self.proc = None
 
     def start(self):
+        """Starts the daemon and waits for its start log. A start that died because another worker took its events port
+        in the meantime starts again on a new one."""
+        for _ in range(PORT_TRIES - 1):
+            if self._start():
+                return self
+            self._new_port()
+        assert self._start(), self.log.read_text()
+        return self
+
+    def _new_port(self):
+        cfg = self.base / "hk.toml"
+        old, self.port = self.port, free_port()
+        cfg.write_text(cfg.read_text().replace('events_listen = "127.0.0.1:%d"' % old,
+                                               'events_listen = "127.0.0.1:%d"' % self.port))
+
+    def _start(self):
+        """True when it started; False when it exited because its events port was taken."""
         # Today's digest counts as sent, so it is never the push a test waits for, whatever the time of day.
         (self.base / "db").mkdir(exist_ok=True)
-        started = self.log.read_text().count("started: ") if self.log.exists() else 0
+        before = self.log.read_text() if self.log.exists() else ""
+        started = before.count("started: ")
         zone = zoneinfo.ZoneInfo(_system_timezone())    # the zone the daemon reads its day in
         store = Store(self.base / "db" / "h.sqlite")
         store.meta_set("digest_day", datetime.datetime.now(zone).date().isoformat())
@@ -71,11 +94,13 @@ class Daemon:
                                          start_new_session=True)
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
-            assert self.proc.poll() is None, self.log.read_text()
+            if self.proc.poll() is not None:
+                assert TAKEN in self.log.read_text()[len(before):], self.log.read_text()
+                return False
             try:
                 if (unix_request(self.sock, "GET", "/api/health", timeout=2)[0] == 200
                         and self.log.read_text().count("started: ") > started):    # the web comes up before the start log
-                    return self
+                    return True
             except OSError:
                 pass
             time.sleep(0.1)
@@ -301,6 +326,19 @@ def test_sigterm_mid_turn_continues_after_the_next_start(daemon):
     assert daemon.proc.wait(10) == 0
     log = daemon.log.read_text()
     assert "Traceback" not in log and "some threads did not finish" not in log
+
+
+def test_a_start_whose_events_port_another_worker_took_starts_on_a_new_one(daemon):
+    """The harness's own retry: a port taken between free_port and the daemon's bind (another worker's) costs a start."""
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", daemon.port))
+        taken.listen()
+        daemon.start()
+        assert daemon.port != taken.getsockname()[1] and daemon.log.read_text().count(TAKEN) == 1
+    conn = http.client.HTTPConnection("127.0.0.1", daemon.port, timeout=5)
+    conn.request("GET", "/api/health")
+    assert conn.getresponse().status == 200
+    conn.close()
 
 
 def test_daemon_bad_config_exits_with_the_reason(tmp_path):

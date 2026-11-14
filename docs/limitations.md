@@ -1115,15 +1115,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-10, the maintainer picked "Both" (the name opens Remote Control, a small link opens zellij) after
   a question that said zellij web might not jump to one tab, so every click could land on the same page.
 
-### The daemon test's free port can be taken by another worker
-- Kind: deferred.
-- What the operator sees: nothing: a test. With the suite at 32 workers, `test_paths_that_cant_be_made_arent_fatal`
-  failed once with "cannot listen: [Errno 98] Address already in use"; run alone it passes.
-- Why: `free_port` (tests/test_hk_daemon.py) binds port 0, closes the socket and hands the number to a daemon that binds
-  it later, so another worker can take it in between. The fix is in the harness: retry a start that died on EADDRINUSE
-  with a new port, or give the daemon port 0 and read the port back.
-- Revisit when: a harness fix on master after this merge.
-
 ### The public tests don't check a fixture for real addresses
 - Kind: known limitation.
 - What the operator sees: no test in this repo checks that a test fixture holds only made-up addresses. The
