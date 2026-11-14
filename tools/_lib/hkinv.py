@@ -1458,10 +1458,11 @@ def chrooted(procs, host_key, proc="/proc", root="/"):
     """The processes of `procs` whose root is a folder of the host's own tree, not the host's root: a daemon that chroots
     into one (avahi into /etc/avahi, postfix's pickup into its queue, rtkit into /proc). Its `/proc/<pid>/root` link,
     read from the host, names that folder, and the folder found there (under `root`) has the process's root's device
-    and inode. A container's root is the root of a mount in another namespace: its link names `/` or nothing the host
-    has, so it never is one, nor is a folder deleted since (`(deleted)` names nothing). Judged by identity, so no
-    container listing is needed and nothing else in a root of its own (a throwaway container, a sandbox) becomes the
-    host's. Its exe and maps read as the host's paths, since the kernel draws them from the reader's root."""
+    and inode. A container's, or a sandbox's, root is the root of a mount in another namespace: its link reads `/`, or a
+    path of the host's tree (a mount point) where the host finds another folder, so the device and inode differ and it
+    never is one; nor is a folder deleted since (`(deleted)` names nothing). Judged by identity, so no container listing
+    is needed and nothing else in a root of its own (a throwaway container, a sandbox) becomes the host's. Its exe and
+    maps read as the host's paths, since the kernel draws them from the reader's root."""
     found = []
     for p in procs:
         if host_key is None or p.root_key == host_key:
