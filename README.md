@@ -989,8 +989,6 @@ Each is explained in `docs/limitations.md`.
   tailnet address) is missed.
 - The tunnel match doesn't read whether a frp service is tcp or udp: a tcp service's port also counts a udp listener on
   it at the same address as exposed through the tunnel, and the reverse (toward a push).
-- A process in a root of its own that no kept container claims (a sandboxed daemon, a chrooted mail helper) is judged by
-  nothing for the CVE watch: a known-exploited CVE only it uses stays on the card under "no service runs it" (deferred).
 - A CVE that several programs carry sits in the group of the first of them by name that is exposed or running; when that
   program is gone for two runs, the CVE moves to another's group: the old case closes as resolved and the CVE stays amber
   with no case and no push (deferred).

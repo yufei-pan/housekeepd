@@ -7,7 +7,7 @@ this host's history, with no state here. --detail shows every row but packages a
 
 - Packages, and the kernel. A package's row takes `running` and `exposed:*` from the processes it owns.
 - A host process no package owns is a `binary` row, named so it doesn't churn (hkinv.row_name). A process in a container's
-  root is left to that container. Its version is what the path's cut parts held, a hand-installed Node's header, a Go
+  root is left to that container; one chrooted into a folder of the host's tree is the host's (hkinv.chrooted). Its version is what the path's cut parts held, a hand-installed Node's header, a Go
   binary's build info, or a hash of what runs: --version is never run, since that runs unknown code as root.
 - Hand-written units: regular files in /etc/systemd/system.
 - Named places, by name only: /usr/local/{bin,sbin,lib}, /opt and root's bin, one level, and nothing under a listed
@@ -242,6 +242,8 @@ def main(argv=None, root="/", run=run_cmd, out=None):
     procs, host_procs, host_key = hkinv.read_procs(at(root, "/proc"), silent)
     host_pids = {p.pid for p in host_procs}
     socks, tunnels = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, silent)
+    host_procs = host_procs + hkinv.chrooted(procs, host_key, at(root, "/proc"), root)    # after the tunnels, as the CVE
+    #   watch's gather: a chrooted tunnel stays in a root of its own
     targets, ips = tunnels.targets, tunnels.ips
     unclear = {program for program, _ in tunnels.unknown}    # whatever the why: a state that lasts is not exit 3
     by_pid = hkinv.exposed_flags(socks, targets, ips)

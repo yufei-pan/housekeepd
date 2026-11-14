@@ -653,16 +653,6 @@ change takes it. Reviewers read this first and don't raise these again.
   rarely upgraded in place, so it's rare. It fails toward a push. Accept as a known limitation?", the user picked "Accept
   (Recommended)": "Written down as a known limitation. Restarting the container clears it. Revisit if it pushes falsely."
 
-### A process in a root of its own that no container claims runs nothing for the CVE watch
-- Kind: deferred.
-- What the operator sees: a process whose root differs from the host's (pid 1's) and that no kept container's main
-  process shares (a sandboxed daemon such as rtkit-daemon, a chrooted mail helper such as postfix's pickup) is judged by
-  nothing: it is not the host's, so its files don't make a host package run, and it is in no container. A
-  known-exploited CVE only it uses stays on the card under "no service runs it". This predates the container test.
-- Why: `read_procs` takes only pid 1's root as the host's, and nothing else feeds the judgment.
-- Revisit when: the next change to the CVE watch: a process belongs to a container only when it shares a kept
-  container's main root, and anything else is the host's.
-
 ### A push spent on one program silences a later one on the same CVE
 - Kind: deferred.
 - What the operator sees: a CVE's item names the CVE and no program. Once it has pushed for one program and cleared, a

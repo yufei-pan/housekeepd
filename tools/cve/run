@@ -886,6 +886,9 @@ def gather(os_info, feeds, run, root="/", expected=()):
     host_pids = {p.pid for p in host_procs}
     unseen = []
     socks, tunnels = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, unseen)
+    host_procs = host_procs + hkinv.chrooted(procs, host_key, r.proc, root)    # after the tunnels: a chrooted tunnel names
+    #   its config by the chroot's paths, so it stays in a root of its own there
+    host_pids = {p.pid for p in host_procs}
     targets, ips = tunnels.targets, tunnels.ips
     facts.tunnels_unknown = tunnels.unknown    # read_exposure counts every listener here as exposed through such a
     #   tunnel, and the run is whole (the user's pick, 2026-11-11, "One finding, whole runs")

@@ -737,6 +737,40 @@ def test_unrated_is_counted_and_reads_its_alias_once(tool, host, fake):
     assert sum(q[1] == "/v1/vulns/" + A for q in fake.requests) == 2    # once a run
 
 
+# -- a daemon chrooted into a folder of the host's tree ----------------------------------------------------------------
+
+def chrooted_daemon(host, fake, kev=False):
+    """`mdnsd` of package `mdnsd`, chrooted into /etc/mdnsd (as avahi chroots), listening beyond loopback and mapping
+    the host's libssl; its own CVE is rated high, libssl's is on the list."""
+    openssl_on_kev(host, fake)
+    host.package("mdnsd", "0.8-1")
+    host.owned["/usr/sbin/mdnsd"] = "mdnsd"
+    host.chrooted(90, "/usr/sbin/mdnsd", "etc/mdnsd")
+    write_maps(host, 90, ["/usr/lib/libssl.so.3"])
+    host.ss = listener("0.0.0.0", 41353, "mdnsd", 90)
+    hit(fake, record("DEBIAN-" + B, name="mdnsd", vector=HIGH), name="mdnsd", version="0.8-1")
+
+
+def test_a_chrooted_daemon_runs_and_is_exposed_as_the_hosts(tool, host, fake):
+    """Judged by nothing before: not the host's (its root isn't pid 1's) and in no container, so libssl's known-exploited
+    CVE read "no service runs it" and the daemon's listener "Exposure not known"."""
+    chrooted_daemon(host, fake)
+    r = go(tool, host, fake)
+    assert "cve:kev:" + A in r.findings and "cve:net:" + B in r.findings
+    assert "mdnsd (exposed tcp/41353)" in r.findings["cve:net:" + B].text
+    assert "Exposure not known" not in r.text
+
+
+def test_a_chrooted_tunnel_program_is_still_in_a_root_of_its_own(tool, host, fake, monkeypatch):
+    """It names its config by the chroot's paths, so the tunnel reading keeps it out: its targets aren't known."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
+    host.chrooted(60, "/usr/bin/tunneld", "srv/tunnel", argv=["/usr/bin/tunneld", "-c", "/t.toml"])
+    host.owned["/usr/bin/tunneld"] = "systemd"
+    r = go(tool, host, fake)
+    assert "Tunnel targets not known, so every listener here counts as exposed through it: tunneld (%s)" \
+        % hkinv.TUNNEL_OWN_ROOT in r.text
+
+
 def container_with_programs(host, fake, name="svc", network="bridge", ports=None, pid=70):
     root = host.container_root(name)
     (root / "var/lib/dpkg/status").write_text(

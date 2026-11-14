@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 import textwrap
 import time
 
@@ -62,6 +63,18 @@ class World:
         if start is not None:    # field 22, after a comm that may hold anything, a ")" included
             name = (comm or os.path.basename(exe))[:15]
             (base / "stat").write_text("%d (%s) S %s %d\n" % (pid, name, " ".join(["1"] * 18), start))
+
+    def chrooted(self, pid, exe, folder, **kw):
+        """A process chrooted into `folder` of the host's tree (`etc/avahi`). The kernel's root link names the folder as
+        the host sees it and resolves to it; a test's symlink can do both only by naming a real path: the folder's real
+        one, with a link at that path under the temp root back to the folder, as the host's tree would hold it."""
+        target = self.root / folder
+        target.mkdir(parents=True, exist_ok=True)
+        self.proc(pid, exe, root=target, **kw)
+        mirror = self.root / str(target).lstrip("/")
+        if not mirror.exists():
+            mirror.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(str(target), str(mirror))
 
     def container_root(self, name, database=True):
         root = self.root / "containers" / name
@@ -197,6 +210,61 @@ def test_a_process_in_a_container_root_is_skipped(tool, world):
     assert "/opt/outside/server" in r.names("binary")
     assert "/opt/inside/server" not in r.names("binary")
     assert not any("/opt/inside/server" in c for call in world.calls for c in call)    # no owner is asked of it
+
+
+def test_a_process_chrooted_into_a_folder_of_the_hosts_tree_is_the_hosts(world):
+    world.chrooted(90, "/usr/sbin/avahi-daemon", "etc/avahi")
+    procs, host_procs, key = hkinv.read_procs(str(world.root / "proc"), [])
+    assert 90 not in {p.pid for p in host_procs}    # its root isn't pid 1's
+    assert [p.pid for p in hkinv.chrooted(procs, key, str(world.root / "proc"), str(world.root))] == [90]
+
+
+def test_a_container_shaped_root_or_one_whose_link_names_nothing_here_is_not_the_hosts(world):
+    """What the kernel showed on a real host (2026-11-14): a container's process's root link reads `/`, with another
+    device and inode than the host's root; a chrooted daemon's names its folder, with that folder's. A link to a folder
+    the host's tree doesn't hold (here: a real path outside the temp root) names nothing of it."""
+    world.proc(91, "/usr/bin/app", root=Path("/"))    # `/`, resolving to another root than the host's (the temp root)
+    world.proc(92, "/usr/bin/worker", root=world.container_root("c1"))    # a folder outside the host's tree as read here
+    procs, host_procs, key = hkinv.read_procs(str(world.root / "proc"), [])
+    assert {91, 92} & {p.pid for p in host_procs} == set()
+    assert hkinv.chrooted(procs, key, str(world.root / "proc"), str(world.root)) == []
+    assert hkinv.chrooted(procs, None, str(world.root / "proc"), str(world.root)) == []    # pid 1's root not read
+
+
+def test_a_real_process_chrooted_into_a_folder_is_the_hosts_until_the_folder_goes(tmp_path):
+    """The real kernel and /proc: a child that chroots into a folder is returned; once the folder is removed its link
+    reads `<folder> (deleted)`, which names nothing, and it is not. The child chroots in a user namespace of its own,
+    where it holds CAP_SYS_CHROOT, so the test needs no root."""
+    jail = tmp_path / "jail"
+    jail.mkdir()
+    code = "import os, time; os.chroot(%r); os.chdir('/'); print('in', flush=True); time.sleep(60)" % str(jail)
+    if shutil.which("unshare") is None:
+        pytest.skip("no unshare here")
+    child = subprocess.Popen(["unshare", "-r", sys.executable, "-c", code], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+    try:
+        if child.stdout.readline().strip() != "in":
+            pytest.skip("no user namespace here: %s" % child.stderr.read().strip()[:200])
+        key = hkinv.host_root_key("/proc")
+        procs = hkinv.processes("/proc")
+        assert next(p for p in procs if p.pid == child.pid).root_key != key
+        assert child.pid in {p.pid for p in hkinv.chrooted(procs, key)}
+        jail.rmdir()
+        assert os.readlink("/proc/%d/root" % child.pid) == str(jail) + " (deleted)"
+        assert child.pid not in {p.pid for p in hkinv.chrooted(hkinv.processes("/proc"), key)}
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_the_inventory_gives_a_chrooted_daemon_its_packages_row(tool, world):
+    world.packages.append(("avahi-daemon", "0.8-16", "Debian"))
+    world.owned["/usr/sbin/avahi-daemon"] = "avahi-daemon"
+    world.chrooted(90, "/usr/sbin/avahi-daemon", "etc/avahi")
+    world.ss = listener("0.0.0.0", 41353, "avahi-daemon", 90)
+    r = world.go(tool)
+    assert {"running", "exposed:tcp/41353"} <= set(r.flags("package", "dpkg", "avahi-daemon"))
+    assert "Exposure not known" not in r.text
 
 
 def test_a_hardened_unit_with_its_own_mount_namespace_is_kept(tool, world):
