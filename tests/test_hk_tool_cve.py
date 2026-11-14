@@ -3210,7 +3210,7 @@ def test_a_debian_unimportant_kev_on_the_host_and_in_a_loading_container_pushes_
     both["affected"].append(record("DEBIAN-" + A, eco="Debian:12", name="libc6")["affected"][1])
     hit(fake, both, name="libc6", version="2.36-9", eco="Debian:12")
     r = go(tool, host, fake, ["--detail"])
-    assert r.findings[kev_key("openssl")].text.endswith(": openssl 3.0-1")    # both push, each its own carrier's
-    assert r.findings[kev_key("container/db")].text.endswith(": libc6 2.36-9 in container db")
+    assert r.findings[kev_key("openssl")].text.endswith(": openssl 3.0-1")    # both push: the host's package and the container
+    assert r.findings[kev_key("container/db")].text.endswith(": libc6 2.36-9 in container db")    # are two carriers
     assert "Known exploited, Debian rates it unimportant: %s (openssl)" % A in r.text.splitlines()    # the host's copy alone
     assert "- %s (openssl)" % A in r.text.split("**Known exploited, Debian rates it unimportant**")[1]
