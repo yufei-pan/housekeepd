@@ -440,7 +440,7 @@ def cmdlines(table):
 def go_with(host, ss_text, argv=(), table=None):
     out = io.StringIO()
     rc = mod.main(list(argv), run=fake_run(ss_text), expected_dir=EXP, out=out,
-                  read_cmdline=cmdlines(table or {}))
+                  read_cmdline=cmdlines(table or {}), root=BOOTED.name)
     return rc, out.getvalue()
 
 
@@ -598,7 +598,7 @@ def test_one_command_line_read_per_process_a_run(monkeypatch):
         return ["python3", "-m", "http.server"]
     text = ss(tcp("0.0.0.0:11079", 'users:(("python3",pid=42,fd=3))'), tcp("[::]:11079", 'users:(("python3",pid=42,fd=3))'))
     out = io.StringIO()
-    mod.main(["--detail"], run=fake_run(text), expected_dir=EXP, out=out, read_cmdline=read)
+    mod.main(["--detail"], run=fake_run(text), expected_dir=EXP, out=out, read_cmdline=read, root=BOOTED.name)
     assert reads == [42] and "warn [listen:tcp/11079:python3+http.server]" in out.getvalue()
 
 

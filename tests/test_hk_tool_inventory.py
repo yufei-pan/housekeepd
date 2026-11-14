@@ -225,7 +225,7 @@ def test_a_container_shaped_root_or_one_whose_link_names_nothing_here_is_not_the
     the host's tree holds nothing at names nothing of it. (A real container-shaped root can't be made here: it takes a
     mount, which the test harness's seccomp refuses.)"""
     world.proc(91, "/usr/bin/app", root=Path("/"))    # `/`, resolving to another root than the host's (the temp root)
-    world.proc(92, "/usr/bin/worker", root=world.container_root("c1"))    # a link whose path, under the temp root, is none
+    world.proc(92, "/usr/bin/worker", root=world.container_root("c1"))    # a link that names no folder under the temp root
     procs, host_procs, key = hkinv.read_procs(str(world.root / "proc"), [])
     assert {91, 92} & {p.pid for p in host_procs} == set()
     assert hkinv.chrooted(procs, key, str(world.root / "proc"), str(world.root)) == []
