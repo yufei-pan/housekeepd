@@ -679,7 +679,7 @@ def subject(tool, name, version, eco=ALPINE, fixed=(), fix=None, **where):
 
 
 def test_kev_words_by_package_place_and_fix(tool):
-    """One CVE on the host's two packages and in five containers (one package loaded by two of them): --detail's line names
+    """One CVE in the host's two running packages and in five containers (one package loaded by two of them): --detail's line names
     every place, and each carrier is a member of its own whose words name its place alone."""
     subjects = [
         subject(tool, "libfoo", "1.2-r3", fixed={"1.2-r4"}, containers={"db"}),
@@ -1099,7 +1099,7 @@ def test_a_carrier_that_stops_leaves_the_others_keys_and_groups_as_they_were(too
 
 def test_a_package_and_a_program_of_one_name_are_two_carriers(tool, host, fake, tmp_path):
     """A distro package `server` and a newer download of the same tool that no package owns: two members in two groups, so
-    a tap on one, or a fix of one, leaves the other, and a program never inherits a package's state."""
+    a tap on one leaves the other, and a program never inherits a package's state."""
     go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A]))
     host.package("server", "1.0-1")
     host.files["server"] = ["/usr/lib/libserver.so"]
@@ -1110,6 +1110,7 @@ def test_a_package_and_a_program_of_one_name_are_two_carriers(tool, host, fake, 
     assert r.of("kev", A) == {kev_key("server"), kev_key("program/server")}
     assert {r.findings[k].group for k in r.of("kev", A)} == {"cve:kev/server", "cve:kev/program/server"}
     assert go(tool, host, fake, ["expected=" + kev_key("program/server")]).of("kev", A) == {kev_key("server")}
+    assert go(tool, host, fake, ["expected=" + kev_key("server")]).of("kev", A) == {kev_key("program/server")}
 
 
 def test_a_container_that_newly_loads_a_told_cve_is_a_new_key(tool, host, fake):
@@ -1163,6 +1164,7 @@ IDS = [A, "RHSA-2026:1234", "GHSA-a/b", "X:Y:Z"]
 def test_every_member_key_is_its_group_key_a_colon_and_its_id_and_reads_back_alone(tool):
     keys = {}
     heads = ("", tool.PROGRAM, tool.CONTAINER)    # a host package, a program no package owns, a kept container
+    assert len(set(heads)) == 3    # three different heads: an empty PROGRAM would pass the clash check below
     for tier in ("kev", "net"):
         for name in NAMES:
             for head in heads:
@@ -1311,6 +1313,22 @@ def test_two_binaries_of_one_source_rpm_are_one_carrier(tool, host, fake):
     assert set(r.findings) == {key} and r.findings[key].group == "cve:kev/kernel"
     assert "kernel 5.14.0-1" in r.findings[key].text and "kernel-core 5.14.0-1" in r.findings[key].text
     assert r.findings[key].head == "CVEs known exploited: kernel, kernel-core"
+
+
+def test_an_exposed_binary_of_a_source_rpm_is_the_source_carrier_on_the_network_tier(tool, host, fake):
+    """The same rule as the known-exploited tier's: sshd runs from openssh-server, built from the source RPM openssh, so its
+    member is `cve:net/openssh:<ID>` (not the binary package's name), and one update of that source is one case."""
+    rocky(host)
+    host.answers[("rpm", "-qa")] = (0, RPM_QA + "openssh-server\t0:9.0-1\topenssh-9.0-1.src.rpm\n", "")
+    host.answers[("rpm", "-q", "--qf")] = (0, host.answers[("rpm", "-q", "--qf")][1] + "openssh-server\tx86_64\n", "")
+    host.answers[("dnf", "-C", "-q", "updateinfo", "list")] = (0, "RLSA-2026:86033 Important/Sec. openssh-server-9.0-2.el9.x86_64\n", "")
+    host.proc(50, "/usr/sbin/sshd")
+    host.answers[("rpm", "-qf")] = (0, RPM_OWNERS + "openssh-server\t/usr/sbin/sshd\n", "")
+    host.ss = listener("0.0.0.0", 22, "sshd", 50)
+    r = go(tool, host, fake)
+    key = net_key("openssh", "CVE-2026-52935")
+    assert key in r.findings and all(k.startswith("cve:net/openssh:") for k in r.findings)    # the notice names several CVEs
+    assert {f.group for f in r.findings.values()} == {"cve:net/openssh"}
 
 
 def test_rocky_severity_rates_an_exposed_program(tool, host, fake):
@@ -3073,6 +3091,19 @@ def test_a_known_exploited_tap_skips_the_question(tool, uhost, fake):
     fake.add_kev(A)
     r = go(tool, uhost, fake, ["expected=" + kev_key("webd")])
     assert not r.findings and not ubuntu_asked(fake)
+
+
+@pytest.mark.parametrize("tier", ["net", "kev"])
+def test_a_tap_in_the_old_form_is_not_asked_of_ubuntu(tool, uhost, fake, tier):
+    """`cve:<tier>:<ID>`, as stored before the carriers, is a tap of every carrier's member of that CVE: Ubuntu isn't asked
+    about it, and its member prints, so the engine can copy the tap (it would be lost if Ubuntu's `needs-triage` held the
+    member back and nothing printed)."""
+    ubuntu_daemon(uhost, fake, A, vector=LOW if tier == "kev" else HIGH)    # kev: rated low, so its net member isn't asked
+    if tier == "kev":
+        fake.add_kev(A)
+    ubuntu_says(fake, A, "needs-triage")
+    r = go(tool, uhost, fake, ["expected=cve:%s:%s" % (tier, A)])
+    assert r.of(tier, A) == {"cve:%s/webd:%s" % (tier, A)} and not ubuntu_asked(fake)
 
 
 def test_a_kept_container_on_another_release_is_not_cleared_by_the_hosts(tool, uhost, fake):

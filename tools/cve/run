@@ -780,10 +780,14 @@ def judge_running(r, kev, served, maps):
 
 def would_push(subjects, kev, expected):
     """{(CVE, subject's question)} of each member that would print as a finding (judge's rule), less the members in
-    `expected`: one carrier's tap leaves another's question."""
+    `expected`: one carrier's tap leaves another's question. A member whose CVE is tapped in the old form
+    (`cve:<tier>:<ID>`, from before the carriers) is left out too: it prints, so the engine can copy the tap, and Ubuntu
+    isn't asked about a CVE the user tapped."""
     listed, net = tiers(subjects, kev)
-    return {(cve, (s.ecosystem, s.name, s.version)) for members in (members_of("kev", listed, kev_carriers), members_of("net", net, net_carriers))
-            for key, (cve, copies) in members.items() if key not in expected for s in copies}
+    return {(cve, (s.ecosystem, s.name, s.version))
+            for tier, members in (("kev", members_of("kev", listed, kev_carriers)), ("net", members_of("net", net, net_carriers)))
+            for key, (cve, copies) in members.items() if key not in expected and "cve:%s:%s" % (tier, cve) not in expected
+            for s in copies}
 
 
 def ask_ubuntu(r, subjects, kev, expected):

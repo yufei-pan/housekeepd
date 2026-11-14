@@ -490,7 +490,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
 - **Ubuntu's own status** (`ask_ubuntu`, after `judge_running` and `judge_loaded`, which decide what would push). OSV's Ubuntu
   records lag Ubuntu's tracker and list
   every release as affected until it triages, so on an Ubuntu host each CVE that would print as a finding (and isn't in
-  `expected`), in a package of the host's own release, is asked of `https://ubuntu.com/security/cves/<CVE>.json`
+  `expected`, a tap of the old form `cve:<tier>:<ID>` included: its members print, so the engine can copy the tap), in a
+  package of the host's own release, is asked of `https://ubuntu.com/security/cves/<CVE>.json`
   (`Feeds.ubuntu_record`), for the subject's source package and the release's codename (`VERSION_CODENAME`, else
   `UBUNTU_CODENAME`, as written: it is only compared). The IDs of those CVEs leave the host for ubuntu.com, from the
   host's own address. A kept container on the same release shares the subject, so the answer; one on another release or
