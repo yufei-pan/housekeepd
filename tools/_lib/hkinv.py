@@ -886,7 +886,7 @@ def containers(run=run_cmd, command="docker", dates=True, timeout=COMMAND_S):
     dates are then not asked for, and every `built` is "". `timeout` is each question about the containers' (the dates'
     are COMMAND_S): a caller that wants the answer only for some words on the side asks with a short one.
     A container gone between the two questions just isn't listed.
-    Config.Env is never read: `throwaway` is AutoRemove or restart policy `no`, with no unit running it."""
+    Config.Env is never read: `throwaway` is AutoRemove or restart policy `no` or none, with no unit running it."""
     rc, out, _ = run([command, "ps", "-aq", "--no-trunc"], timeout)
     if rc == 127:
         return [], True

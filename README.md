@@ -992,9 +992,11 @@ Each is explained in `docs/limitations.md`.
   it at the same address as exposed through the tunnel, and the reverse (toward a push).
 - A process in a private root (a sandbox with the host's files bound into a root of its own, or a root reached through
   a bind mount in its own mount namespace; a chroot into a folder of the host's tree is the host's), that no kept
-  container claims and that is not in a throwaway container (the CVE watch leaves those out by design), is judged by
-  nothing for the CVE watch: a known-exploited CVE only it uses stays on the card under "no service runs it"
-  (deferred).
+  container claims and that is not in a throwaway container (the CVE watch leaves those out of its judgement by
+  design, and names an exposed listener of one under "Exposure not known"), is judged by nothing for the CVE watch: a
+  known-exploited CVE only it uses stays on the card under "no service runs it" (deferred).
+- A run whose output passes the output cap is cut off; a finding past the cut counts as missing, so two such runs in
+  a row close it as resolved (deferred).
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
 - A kept container is one that isn't started with `--rm` and has a restart policy other than `no` (or none), or that a

@@ -528,12 +528,13 @@ change takes it. Reviewers read this first and don't raise these again.
 ### A process in a private root is judged by nothing for the CVE watch
 - Kind: deferred.
 - What the operator sees: a process whose root is not the host's and not a folder of the host's own tree, and that no
-  kept container claims and is not in a throwaway container (the CVE watch leaves those out by design): a sandbox
-  (bwrap, say) with the host's `/usr` bound into a root of its own, or a root reached through a bind mount in the
-  process's own mount namespace. It is not the host's, so the files it loads don't make a host package run, and it is
-  in no container: a known-exploited CVE only it uses stays on the card under "no service runs it", and a listener of
-  it is named under "Exposure not known". A daemon chrooted into a folder of the host's own tree (a mail helper,
-  avahi) is the host's, judged by the device and inode of its root.
+  kept container claims and is not in a throwaway container (the CVE watch leaves those out of its judgement by
+  design, and names an exposed listener of one under "Exposure not known"): a sandbox (bwrap, say) with the host's
+  `/usr` bound into a root of its own, or a root reached through a bind mount in the process's own mount namespace. It
+  is not the host's, so the files it loads don't make a host package run, and it is in no container: a known-exploited
+  CVE only it uses stays on the card under "no service runs it", and a listener of it is named under "Exposure not
+  known". A daemon chrooted into a folder of the host's own tree (a mail helper, avahi) is the host's, judged by the
+  device and inode of its root.
 - Why: the rule that makes a chrooted daemon the host's compares the device and inode of its root link's target with its
   root's, which a private root (a tmpfs, a mount of another namespace) fails. Judging such a process's files by their
   device and inode through `/proc/<pid>/root` would find the host package they come from: a new mechanism, so its own
@@ -578,6 +579,15 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: each was built when its block needed one, and none has a known fault; one walker with a per-kind hook for what
   to do with a fence is its own change.
 - Revisit when: the next core change after cve-groups: the three become one shared walker.
+
+### A run cut off at the output cap can close a finding it didn't print
+- Kind: deferred.
+- What the operator sees: a run whose output passes the output cap is cut off there. A finding past the cut isn't
+  printed, and the engine counts it as missing as it would after a whole run, so two cut-off runs in a row close it as
+  resolved, and the next run that prints it opens it again.
+- Why: the close of a missing finding skips incomplete runs but not cut-off ones, while the group and inventory rules
+  skip both. Found while the group rule was fixed; it predates that change.
+- Revisit when: the next core change after cve-groups: the close of a missing finding skips cut-off runs too.
 
 ### A known-exploited CVE in a program run from a terminal doesn't push
 - Kind: known limitation.
