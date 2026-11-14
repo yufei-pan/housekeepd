@@ -994,8 +994,6 @@ Each is explained in `docs/limitations.md`.
 - A CVE that several programs carry sits in the group of the first of them by name that is exposed or running; when that
   program is gone for two runs, the CVE moves to another's group: the old case closes as resolved and the CVE stays amber
   with no case and no push (deferred).
-- A failed `systemctl list-sockets` leaves a socket-activated listener without its unit name, so an expected one pushes as
-  new; a `ss` that fails with some output is read as the whole listing (deferred).
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
 - A known-exploited CVE pushes only for a package that a service, or a kept container's process, runs, maps, has open,

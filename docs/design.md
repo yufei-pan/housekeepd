@@ -254,6 +254,11 @@ it doesn't know:
   `[::ffff:0.0.0.0]` (not taken as any address) and for `localhost` (all of 127.0.0.0/8). A target is this host's when
   an address frp dials is one of its addresses or on loopback, or it is a name; an address of another machine is that
   machine's to judge, for the CVE watch and the inventory. A value may be quoted either way.
+- The Security card's listeners are `ss -Hltnup` and, for a socket only systemd holds, its unit's name from `systemctl
+  list-sockets` (the key's `cockpit.socket`). Either failing fails the run (exit 1, the reason on stderr): what a failed
+  `ss` printed may end on a cut line, which reads as a listener the kernel holds, and a failed list leaves a socket
+  unit's listener keyed `systemd`, so either would push a false new listener. A failed run opens and closes nothing,
+  and the card greys and warns after 10 minutes. `systemctl` not found (127) is a host with no socket units.
 - The Security card reads tunnels through the same `hkinv.read_tunnels`, so a config is parsed by one rule for both. It
   reads the processes only when the site names a tunnel program. It reviews **each target the config names**, one
   finding per address and port whether or not something listens there, on this machine or another (the user's pick,

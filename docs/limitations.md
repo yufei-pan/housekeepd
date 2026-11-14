@@ -529,18 +529,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: the next change, right after tunnel-cards (the one that designs "A CVE's group follows its first
   exposed or running program").
 
-### A failed `systemctl list-sockets` or `ss` is read as an answer
-- Kind: deferred.
-- What the operator sees: the Security tool ignores the exit code of `systemctl list-sockets`. When it fails (the bus
-  can't be reached), a socket-activated listener loses its unit name and is keyed by its process (`listen:tcp/22:systemd`
-  for `ssh.socket`), so an expected one pushes as a new warn, and the run is whole. A `ss` that fails with some output
-  is read as the whole listing: a cut last line (no process on it) shows as a listener held by the kernel and pushes. It
-  holds on master too.
-- Why: both are read as answers when they could not look; a check that could not look should say so, and nothing should
-  push or close on it. Saying so means a failed read becomes "not answered" in the tool's run, with the exit code and
-  card line that go with it.
-- Revisit when: the same change as "A CVE's group follows its first exposed or running program".
-
 ### Two readers of a container's package database
 - Kind: deferred.
 - What the operator sees: nothing. `hkinv.container_file_owners` (which package lists a deleted file) and
