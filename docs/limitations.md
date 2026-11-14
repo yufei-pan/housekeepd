@@ -215,7 +215,10 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: telling whether a CVE truly reaches this use takes reading the code, and Ask Claude is one tap on the push.
   This trades a rare false push for not missing a real one. The distribution's own triage is what the feeds lag, so it
   is asked for the few hits that would push, not for every hit. One CVE on several things is a case each, so each case
-  closes only when its own thing is fixed and a new thing with an old CVE pushes (the pick of 2026-11-14 below).
+  closes only when its own thing is fixed and a new thing with an old CVE pushes (the pick of 2026-11-14 below). At the
+  upgrade that gave each thing its own item, one rule is the exception, once: a carrier in the first whole run after it
+  inherits its CVE's old known or expected state (the CVEs hidden on the first run, and a tapped one, stay hidden), and
+  every old item goes then, so a carrier after that run is new.
 - Revisit when: more than one false push a month. The first day had two, one of which the entry below stops. By
   2026-11-11 the line was passed: several pushes in a week for CVEs the distribution had already ruled on or not yet
   triaged, which asking the distribution's own status stops, and others for a listed library on an image's disk that no
@@ -224,9 +227,7 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)"; a record's conditions, 2026-11-06, the pick below, which
   said such pushes stay possible; a program with no terminal, 2026-11-06, "Accept, write it down (Recommended)".
   One CVE on N things is N pushes, 2026-11-14: asked how CVE cases should be cut, the user picked "Per thing to fix
-  (Recommended)": "Each host package, each Go binary and each container gets its own case for its CVEs. A case closes
-  only when its own thing is fixed, and a new thing with an old CVE pushes. Cost: one CVE on three things is three
-  pushes."
+  (Recommended)".
   Ubuntu's own status, 2026-11-11: asked "Cause: OSV lists a CVE Ubuntu hasn't evaluated as hitting every version, and
   lags Ubuntu's verdicts (…). Change the CVE watch?", the user picked "Ask Ubuntu's status (Recommended)": "For the few
   hits that would push, read ubuntu.com's CVE record. 'not-affected' clears the hit. 'needs-triage' stays on the card
@@ -522,6 +523,21 @@ change takes it. Reviewers read this first and don't raise these again.
   first nothing closes wrongly. Does your pick stand with these facts?", where that option read "Written into the same
   known limitation with these facts (6 to 12 hours, a silent close, the inventory flag too), today's date and both
   questions quoted. Revisit with the per-finding 'couldn't look'.".
+
+### A process in a private root is judged by nothing for the CVE watch
+- Kind: deferred.
+- What the operator sees: a process whose root is not the host's and not a folder of the host's own tree, and that no
+  kept container claims: a sandbox (bwrap, flatpak) with the host's `/usr` bound into a root of its own, or a root
+  reached through a bind mount in the process's own mount namespace. It is not the host's, so the files it loads don't
+  make a host package run, and it is in no container: a known-exploited CVE only it uses stays on the card under "no
+  service runs it", and a listener of it is named under "Exposure not known". A daemon chrooted into a folder of the
+  host's own tree (a mail helper, avahi) is the host's, judged by the device and inode of its root.
+- Why: the rule that makes a chrooted daemon the host's compares the device and inode of its root link's target with its
+  root's, which a private root (a tmpfs, a mount of another namespace) fails. Judging such a process's files by their
+  device and inode through `/proc/<pid>/root` would find the host package they come from: a new mechanism, so its own
+  change.
+- Revisit when: the next version of the CVE watch: judge a process's files by device and inode through
+  `/proc/<pid>/root`.
 
 ### Two readers of a container's package database
 - Kind: deferred.
