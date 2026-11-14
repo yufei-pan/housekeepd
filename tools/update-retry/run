@@ -28,11 +28,10 @@ import sys
 import time
 
 import hktool
-from hktool import REBOOT_UPDATER, ONLY_FILE, Report, read_journal, run_cmd
+from hktool import REBOOT_UPDATER, ONLY_FILE, RUNNING, Report, read_journal, run_cmd
 
 START_TIMEOUT = 85 * 60    # under the tool's 90m, so the result is still read and reported
 RETRY_LINE = "== retry of: "    # what the update script prints when it took the hand-off, then the steps joined by ", "
-RUNNING = ("active", "activating", "reloading", "deactivating")
 
 
 def show(run, unit, props):

@@ -1,0 +1,14 @@
+title = "Reboot"
+description = "Reboots the host into what was installed since it booted, once a running daily update has ended. Its cards show it unreachable until it answers again."
+changes = true
+person_only = true
+label = "Reboot"
+host = "any"
+# 120 s: the worst case is its commands' limits plus run_cmd's wait after each one that times out. Limits: dnf's
+# needs-restarting 30 s, three update units' systemctl show 3 x 10 s, the scheduled-reboot check 10 s, systemd-run 10 s,
+# and the re-check after a failed systemd-run 10 s = 90 s (no host has both pacman, 10 s, and dnf). run_cmd returns
+# up to 4 s after a timeout (2 s of TERM grace, then up to 2 s to collect the pipes): 7 calls x 4 s = 28 s. 118 s.
+timeout = "120s"
+
+[params]
+if_pending = { type = "bool", default = false, description = "true: reboot only if a reboot is still pending, else answer already done and do nothing (the pending-reboot note's button sends it)" }

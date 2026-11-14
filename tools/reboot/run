@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Reboot the host (housekeepd fix tool `reboot`; Python 3.9). Only a person starts it (tool.toml `person_only`): its
+button on the Updates card's reboot-pending note, the Tools list, or `hk run reboot --host HOST`.
+
+The run reads what the host will boot into (hktool.pending_reboot, as the Updates card reads it), the daily update
+units (hktool.UPDATE_UNITS) that are loaded here, whether a reboot is already scheduled, and the host's console link.
+Then, as its last command, it hands the reboot to systemd: a transient timer and service, `housekeepd-reboot`, made by
+systemd-run, that run `systemctl reboot` DELAY_S later, ordered after each loaded daily update unit. A oneshot update
+that runs now holds the reboot's start job until it ends, so a reboot never cuts a package update. The run never
+reboots anything itself, so its answer reaches the page before the host goes down; housekeepd's own unreachable
+handling and card refresh then say whether the host came back.
+
+`if_pending=true` (the note's button sends it) makes the run act only if a reboot is still pending: after a quick reboot
+the button stays until the Updates card's next run on the new boot and the note until the one after (every 10 minutes),
+so a tap meanwhile would otherwise reboot the host again. With nothing pending it schedules nothing and answers "already done". A check that
+could not run (hktool.pending_reboot gives None: the package manager's check gave no answer, or none is known) is not "nothing pending": the person
+asked for the reboot from a note that said one was, so the run goes ahead and says in one line that it could not check.
+The Tools list and `hk run reboot --host HOST` leave `if_pending` out, and reboot unconditionally.
+
+A second run while one waits (in its timer's DELAY_S, or behind a running update) starts nothing new: the service is
+loaded from the moment systemd-run makes it until it has run (and the host went down) or was stopped. `systemctl stop
+housekeepd-reboot.timer housekeepd-reboot.service` on the host drops a reboot in either phase: both names, since
+stopping only the service before the timer fires does nothing (the timer then fires).
+
+Probed on systemd 257 (2026-11-13), with `sleep 20` (Type=oneshot) standing in for the update and `date` for the
+reboot, in this argv's shape:
+- A running oneshot reads ActiveState=activating (SubState=start), and the timer's service waits behind it ("start
+  waiting" in list-jobs): it started 2 ms after the oneshot finished.
+- The service reads LoadState=loaded while its timer waits and while its job waits, and not-found once it has run.
+- A second systemd-run of the same name while either waits fails ("Unit ... .timer was already loaded"): no second
+  unit. The run then re-checks the service, and answers "already scheduled" when it is loaded.
+- `systemctl stop` on the service while its job waits cancels the job: it never runs, and both units unload.
+- With nothing to wait for, the service ran 2.3 s after a 2 s timer; an After= naming a unit that does not exist is
+  ignored.
+- `-p JobTimeoutSec=` is refused on every transient unit ("Cannot set property JobTimeoutUSec, or unknown property"),
+  and `JobRunningTimeoutSec` counts only once a job runs, not while it waits: see reboot_argv.
+"""
+import os
+import re
+import shutil
+import sys
+import time
+
+import hktool
+from hktool import Report, run_cmd
+
+UNIT = "housekeepd-reboot"    # the transient timer's and service's name: a fixed name makes a second tap "already scheduled"
+# The run's answer must reach the page before the host goes down. A whole `hk read unit-status` run took 0.24 to
+# 0.71 s end to end from the hub to five hosts (2026-11-13); the wrapper's grace after `run` exits (end_group, 2 s,
+# runner.py) and the runner's DRAIN_S (2 s) bound the hub's side. 10 s covers those, plus a slow mobile link to the phone.
+DELAY_S = 10    # so the run's answer reaches the page first: see the comment above, and reboot_argv's `--on-active`
+# One systemctl show or systemd-run call: they answer in a few ms (systemctl show took 0.00 s, timed 2026-11-13), and
+# update-retry's `show` and hktool.pending_reboot's pacman give the same calls the same 10 s.
+CMD_S = 10
+# The cut for systemd-run's first error line in the status line: the messages seen are one sentence, the longest known
+# ("Failed to start transient timer unit: Unit housekeepd-reboot.timer was already loaded.") is 86 characters, so 200
+# shows one whole with room for a longer name in it, and only a runaway text is cut. update-retry cuts the same kind of
+# line (systemctl's one-line error) at 200 too.
+ERROR_CELL = 200
+DESCRIPTION = "housekeepd: a reboot asked for on its page or with hk run"
+# The words that cancel a reboot in either phase, probed 2026-11-13 with `date` and `sleep` standing in: while the timer
+# waits, stopping the service alone does nothing (the timer then fires); once the timer has elapsed and the service's
+# job waits behind an update, stopping the timer alone does nothing (the job waits on). Both names, timer first: the
+# phase that waits long (behind an update) exits 0, and in the DELAY_S phase the stop of the timer unloads the
+# service, so systemctl prints "Failed to stop ...: not loaded" for it and exits 5, with the reboot cancelled.
+CANCEL = "systemctl stop %s.timer %s.service" % (UNIT, UNIT)
+CONSOLES_FILE = "consoles.txt"    # site data beside this file: `<host> <url>` a line (see console_for)
+_URL = re.compile(r"https?://[^\s()\[\]<>`]+", re.I)    # nothing that would end the markdown link it goes in
+
+
+def show(run, unit, props):
+    """{property: value} from `systemctl show -p A,B -- unit`, or None when systemctl did not answer (as update-retry's)."""
+    rc, out, _ = run(["systemctl", "show", "-p", ",".join(props), "--", unit], CMD_S)
+    if rc != 0:
+        return None
+    values = {}
+    for line in out.splitlines():
+        k, sep, v = line.partition("=")
+        if sep:
+            values[k.strip()] = v.strip()
+    return values
+
+
+def update_units(run):
+    """[(unit, ActiveState)] for each daily update unit (hktool.UPDATE_UNITS) whose LoadState is `loaded` here, or None
+    when systemctl did not answer for one: a reboot must not guess that no update is running."""
+    out = []
+    for unit in hktool.UPDATE_UNITS:
+        st = show(run, unit, ("LoadState", "ActiveState"))
+        if st is None:
+            return None
+        if st.get("LoadState") == "loaded":
+            out.append((unit, st.get("ActiveState", "")))
+    return out
+
+
+def already_scheduled(run):
+    """A reboot this tool scheduled is still to come: its service is loaded (from systemd-run until it has run, or
+    was stopped: probed, see above). systemctl not answering reads as not scheduled: systemd-run then says so."""
+    return (show(run, UNIT + ".service", ("LoadState",)) or {}).get("LoadState") == "loaded"
+
+
+def boot_time(path="/proc/stat"):
+    """When the host booted, as `2026-11-13 14:02 PST` in its zone, or "" when the kernel's btime can't be read."""
+    try:
+        with open(path) as f:
+            for line in f:
+                if line.startswith("btime "):
+                    return time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(int(line.split()[1])))
+    except (OSError, ValueError, IndexError, OverflowError):
+        pass
+    return ""
+
+
+def console_for(host, path):
+    """(the host's console URL or None, [problem words]) from the site's consoles file: one `<host> <url>` a line,
+    `#` comments and blank lines skipped, the host in any case, the URL http(s):// with no whitespace and none of
+    ( ) [ ] < > ` (it goes in a markdown link). The first line naming the host wins. A line of any other shape is a
+    problem, named by its number; no file is no console and no problem."""
+    try:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        return None, []
+    except OSError as e:
+        return None, ["%s can't be read: %s" % (CONSOLES_FILE, e.strerror or e)]
+    url, problems = None, []
+    for n, line in enumerate(lines, 1):
+        words = line.split()
+        if not words or words[0].startswith("#"):
+            continue
+        if len(words) != 2 or not _URL.fullmatch(words[1]):
+            problems.append('%s line %d: not "<host> <url>"' % (CONSOLES_FILE, n))
+        elif url is None and words[0].lower() == host.lower():
+            url = words[1]
+    return url, problems
+
+
+def reboot_argv(after_units):
+    """The systemd-run that reboots the host DELAY_S from now, once each of `after_units` has no start job running.
+    AccuracySec=1s, since the default of 1 min could delay it a minute; RemainAfterElapse=no and --collect, so nothing
+    stays loaded once it ends or is stopped. `After=` only orders: it waits for a unit's start job (a oneshot that runs
+    now) and needs no unit to run. There is no bound on that wait: systemd refuses JobTimeoutSec on a transient unit,
+    and the daily update units have none of their own (TimeoutStartUSec=infinity), so a hung update holds the reboot
+    until the update ends or the reboot is stopped by hand (CANCEL)."""
+    return (["systemd-run", "--unit=" + UNIT, "--description=" + DESCRIPTION,
+             "--on-active=%ds" % DELAY_S,    # DELAY_S: the run's answer reaches the page before the host goes down
+             "--timer-property=AccuracySec=1s", "--timer-property=RemainAfterElapse=no", "--collect"]
+            + ["--property=After=" + u for u in after_units] + ["--", "systemctl", "reboot"])
+
+
+def _and(words):
+    return " and ".join(words)
+
+
+def main(argv=None, run=run_cmd, has=shutil.which, release=None, out=None, consoles=None, boot_dir="/boot",
+         flag_dir="/var/run", proc_stat="/proc/stat"):
+    """Exit 0 in every case, with a status line saying how it went (as unit-restart does); 2 for an `if_pending` that is
+    not true or false. Its one parameter is `if_pending` (default false), see the module's words."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    only_if_pending = hktool.args(argv).get("if_pending", "false").strip().lower()
+    if only_if_pending not in ("true", "false"):
+        sys.stderr.write("reboot: if_pending must be true or false\n")
+        return 2
+    name = hktool.host()
+    release = release or os.uname().release
+    pending = hktool.pending_reboot(has, run, release, boot_dir, flag_dir)
+    report = Report()
+    if only_if_pending == "true" and pending == "":    # the host rebooted since the note was drawn: nothing to do
+        since = boot_time(proc_stat)
+        report.status("ok", "already done: %s runs %s%s" % (name, release, " since " + since if since else ""), "reboot")
+        report.emit(out)
+        return 0
+    if pending is None:    # no answer is not "nothing pending": the one line that says so
+        reason = "could not check whether a reboot is pending%s (it runs %s)" % (
+            ", so it goes ahead" if only_if_pending == "true" else "", release)
+    else:
+        reason = pending or "no reboot is pending (it runs %s)" % release
+    units = update_units(run)
+    if units is None:
+        report.md("%s: %s" % (name, reason))
+        report.status("fail", "systemctl did not answer, so nothing was scheduled: can't tell whether a daily update is "
+                      "running, and a reboot could cut it", "reboot")
+        report.emit(out)
+        return 0
+    running = [u for u, state in units if state in hktool.RUNNING]
+    path = consoles if consoles is not None else os.path.join(os.path.dirname(os.path.abspath(__file__)), CONSOLES_FILE)
+    url, problems = console_for(name, str(path))
+    scheduled, failed = already_scheduled(run), None
+    if not scheduled:
+        rc, _, err = run(reboot_argv([u for u, _ in units]), CMD_S)    # the last command: the reboot is systemd's now
+        if rc != 0:
+            scheduled = already_scheduled(run)    # a tap that raced this one made the unit first: its reboot is to come
+            if not scheduled:
+                failed = (err.strip().splitlines() or ["exit %d" % rc])[0]
+        else:
+            report.md("Rebooting %s %s: %s" % (name, "once %s %s" % (_and(running), "ends" if len(running) == 1 else "end")
+                                               if running else "in %d s" % DELAY_S, reason))
+            if running:
+                report.md("%s running now, so the reboot waits for %s, however long that takes. `%s` on the host cancels "
+                          "it." % ("It is" if len(running) == 1 else "They are", "it" if len(running) == 1 else "them",
+                                   CANCEL))
+                report.status("ok", "reboot once %s %s" % (_and(running), "ends" if len(running) == 1 else "end"),
+                              "reboot")
+            else:
+                report.status("ok", "reboot in %d s" % DELAY_S, "reboot")
+    if failed is not None:
+        report.md("%s: %s" % (name, reason))
+        report.status("fail", "systemd-run failed: %s" % hktool.cell(failed, ERROR_CELL), "reboot")
+        url = None    # nothing goes down
+    elif scheduled:
+        report.md("%s: %s" % (name, reason))
+        report.md("Nothing new was started. `%s` on the host cancels the reboot that is scheduled." % CANCEL)
+        report.status("note", "a reboot is already scheduled here%s: nothing new was started" % (
+            ", waiting for %s to end" % _and(running) if running else ""), "reboot")
+    if url:
+        report.md("If it doesn't come back: [open its console](%s)" % url)
+    for p in problems:
+        report.status("warn", p, "console")
+    report.emit(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -27,7 +27,12 @@ DEFAULTS = {
     "state": "/var/lib/hk-watchdog/state.json",
     "fail_after": "3",
     "timeout": "10",
+    "console_url": "",    # the watched host's console (a KVM over IP): every push but "back" gets an Open console button
 }
+BACK_PRIORITY = 3    # the "back" push's ntfy priority (the default); a down push is 5
+# The ntfy simple Actions format's separators and quotes. ntfy allows quoted values, but this watchdog doesn't quote: a
+# URL with one gets no button (and a log line), and the push goes out without it.
+NOT_IN_A_BUTTON = ",;\"'"
 FRESH = {"fails": 0, "down_since": None, "pushed": False, "pending": None}
 
 
@@ -120,6 +125,11 @@ def load_config(paths):
     for key in URLS:
         if not _http_url(cfg[key]):    # never the value: the topic is a secret
             raise ConfigError("%s is not an http(s) URL (files read: %s)" % (key, ", ".join(used)))
+    url = cfg["console_url"]
+    if url and (not _http_url(url) or any(c in url for c in NOT_IN_A_BUTTON)):    # the push matters more than its button
+        log("console_url is not an http(s) URL this watchdog can put in an ntfy button (no , ; or quotes); pushes go "
+            "without the Open console button")
+        cfg["console_url"] = ""
     for key in ("fail_after", "timeout"):
         try:
             cfg[key] = max(1, int(float(cfg[key])))
@@ -245,12 +255,20 @@ def _header(text):
     return text if text.isascii() else "=?UTF-8?B?%s?=" % base64.b64encode(text.encode()).decode()
 
 
-def push(cfg, pending):
-    """POST the pending push to ntfy, anonymously. Returns None when ntfy took it, else the error."""
+def has_console_button(cfg, pending):
+    """The push carries the Open console button: every one but "back" (for when the host doesn't come back)."""
+    return bool(cfg["console_url"]) and int(pending["priority"]) != BACK_PRIORITY
+
+
+def push(cfg, pending, button=True):
+    """POST the pending push to ntfy, anonymously, with its Open console button unless `button` is False. Returns None
+    when ntfy took it, else the error."""
     headers = {"Title": _header(pending["title"]), "Priority": str(int(pending["priority"])),
                "Content-Type": "text/plain; charset=utf-8"}
     if cfg["page_url"]:
         headers["Click"] = _header(cfg["page_url"])
+    if button and has_console_button(cfg, pending):
+        headers["Actions"] = _header("view, Open console, %s" % cfg["console_url"])
     request = urllib.request.Request(cfg["ntfy_url"], data=str(pending["body"]).encode(), headers=headers,
                                      method="POST")
     try:
@@ -269,6 +287,13 @@ def flush(cfg, state):
         return None
     tries = (pending.get("tries") or 0) + 1
     error = push(cfg, pending)
+    if (isinstance(error, urllib.error.HTTPError) and 400 <= error.code < 500 and has_console_button(cfg, pending)):
+        # ntfy refused a request that carries the button (an Actions value it won't take): the same request would be
+        # refused every minute, and a host that comes back meanwhile drops this push, so the phone would get neither.
+        # Send it once, now, without the button. The value is never quoted: it is the console's address.
+        log("ntfy refused the push with its Open console button (HTTP %d); sending it without: %s"
+            % (error.code, pending["title"]))
+        error = push(cfg, pending, button=False)
     if error is None:
         log("pushed: %s" % pending["title"] if tries == 1 else "pushed after %d tries: %s" % (tries, pending["title"]))
         state["pending"] = None
@@ -295,10 +320,10 @@ def run(cfg, now):
             took = duration(now - state["down_since"]) if state["down_since"] is not None else duration(0)
             if state["pushed"] and state["pending"] is None:
                 state["pending"] = {"title": "%s: housekeepd is back (down %s)" % (cfg["name"], took),
-                                    "body": "housekeepd answers again after %s." % took, "priority": 3}
+                                    "body": "housekeepd answers again after %s." % took, "priority": BACK_PRIORITY}
             log("housekeepd is back (down %s)" % took)
             state.update(fails=0, down_since=None, pushed=False)
-            if state["pending"] and state["pending"]["priority"] != 3:
+            if state["pending"] and state["pending"]["priority"] != BACK_PRIORITY:
                 state["pending"] = None    # the down push never got out; nobody needs to hear both
     else:
         internet_ok = tcp_ok(cfg["internet"], cfg["timeout"])
@@ -312,7 +337,7 @@ def run(cfg, now):
             if state["fails"] >= cfg["fail_after"] and not state["pushed"]:
                 why = reason(cfg, kind, internet_ok)
                 state["pushed"] = True
-                if state["pending"] and state["pending"]["priority"] == 3:
+                if state["pending"] and state["pending"]["priority"] == BACK_PRIORITY:
                     # a back push is still waiting: the last message the phone got says "down" already
                     state["pending"] = None
                     log("down again before the back push got out: " + why)

@@ -81,7 +81,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | Tool | What it does |
 |---|---|
 | `host` | one card per host: CPU, memory, disks (space and inodes), NVMe and SSD health, network, top processes, failed units, core services |
-| `updates` | each host's daily update: when it last ran, whether it worked, which step failed, a pending reboot |
+| `updates` | each host's daily update: when it last ran, whether it worked, which step failed, a pending reboot (its note has a Reboot button) |
 | `security` | listening sockets reachable beyond loopback and the tailnet, or published by a tunnel, checked against each host's expected list |
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
 | `guests` | Proxmox VMs and containers on a host |
@@ -92,6 +92,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `journal`, `unit-status` | read-only evidence the triage model may ask for |
 | `unit-restart` | restarts one unit, on your tap or by a rule you approved |
 | `update-retry` | reruns a failed daily update, only its failed steps, on your tap or by a rule you approved |
+| `reboot` | reboots a host, only on your tap on its pending-reboot note, the Tools list or `hk run reboot --host H`; it waits for a running daily update |
 
 A tap on a card opens its detail, each host's tool run live with `--detail`. A tool that keeps its detail
 (`keep_detail`: `cve`) shows its last scheduled run's at once instead, saying when it ran and how long ago (and, while
@@ -103,6 +104,19 @@ Some tools read site data from their folder: `host/hosts.txt` (each host's purpo
 that the host has no list, and the host card shows no purpose or core units. You add them through the site layer.
 The daemon alone reads `unit-restart/no-fix.txt`, the units whose restart is no fix (see Triage); without it no unit is
 on the list.
+`reboot/consoles.txt` (site data, the core ships none) gives a host's console link for its reboot's output: one
+`<host> <url>` a line, `#` comments; a line of another shape is a warn in the run, and the reboot still goes ahead. The
+reboot itself is systemd's: a transient timer and service, `housekeepd-reboot`, run `systemctl reboot` 10 s after the
+run (so its answer reaches the page first), once a daily update that runs now has ended (however long that takes;
+`systemctl stop housekeepd-reboot.timer housekeepd-reboot.service` on the host drops a reboot in either phase). The
+note's button passes `if_pending=true`: with nothing pending any more the run answers "already done" and reboots
+nothing; if the check could not run (the package manager's check gave no answer, or the host has none it knows) the run goes ahead, since the note said a reboot was
+pending, and says in one line that it could not check. The button goes at the next Updates run after the host answers
+again and the note at the one after (the card runs every 10 minutes and a finding closes after 2 clean runs, so up to
+about 20 minutes after the host answers again), so a note still there after a quick reboot is no sign that it failed,
+and a tap meanwhile is harmless. The Tools list and `hk run reboot --host H` reboot unconditionally. If the note is
+still there two Updates runs after the host answers again (about 20 minutes: by then the card has run twice on the new
+boot) and no update is running, the reboot did not happen, and `hk read journal <host> unit=housekeepd-reboot` says why.
 `_lib/tunnel-programs.txt` names the programs that carry a tunnel to this host, one a line; the core ships it with `frpc`
 (the one program the reader understands), and a site may replace it with its own list, or with one of comments only to say
 no tunnel runs there. A running one's config, named by `-c <file>`, `-c=<file>`, `--config <file>` or `--config=<file>`
@@ -282,7 +296,8 @@ once, from a `page_devices` device, until its case closes or 24 hours pass. An o
 button: when the button changes, an older push's button answers "this fix has changed" and the case page has the
 new one. A second push says whether the fix worked, failed, or is not confirmed (it exited 0 but said `note` or
 `warn`, such as "still restarting", or its output was cut off). With `fix_buttons = "view"` the button opens the
-case instead, where the fix runs after one confirm.
+case instead, where the fix runs after one confirm. A tool marked `person_only` (the shipped `reboot`) is never a
+case's fix, a push's button or an auto-fix: only its button on the finding, the Tools list or `hk run` start it.
 
 **The safe list.** When a card's own fix button worked, with a tool that says `auto = true`, the result push offers
 that exact rule with one more button, **Do this automatically next time**, and says it in one line: "From now on,
@@ -387,8 +402,8 @@ The model gets one case at a time and may run only read-only tools: the cards wi
 installed tool that changes something, on the case's own host, with arguments that tool accepts. Nothing is sent
 anywhere but `triage_url`.
 
-**Units whose restart is no fix.** A restart of a unit that stops the host (`reboot.target`, `systemd-suspend.service`
-and the like) is never offered. Your site can name more, in `unit-restart/no-fix.txt` in its tools folder, for example
+**Units whose restart is no fix.** A restart of a unit that stops the host (`reboot.target`, `systemd-suspend.service`,
+the reboot tool's own `housekeepd-reboot` and the like) is never offered. Your site can name more, in `unit-restart/no-fix.txt` in its tools folder, for example
 a unit that runs a whole nightly job when started, whose failed mark a restart would only trade for a new run. Every
 word on a line that is not a comment names a unit (`.service` may be left off, any case, several to a line), `#` starts
 a comment, and a template (`backup@.service`) names each of its instances. For a listed unit housekeepd offers no
@@ -749,6 +764,7 @@ A tool is a folder in a tools folder: `tool.toml` and an executable `run`. Copy 
     #                     # --detail part with Report.detail, which the card leaves out); needs a schedule
     # run_on = "local"    # each host's instance runs on the hub (for tools that read housekeepd's history)
     # auto = true         # with changes = true: the safe list may run it by itself, once you approve a rule
+    # person_only = true  # with changes = true: only a person starts it (its button on a finding, the Tools list, hk run); never auto
     # label = "Restart {unit}"   # its words on buttons and pushes; {name} is a param's value, {{ }} a brace
 
     [params]
@@ -870,7 +886,8 @@ It reads two files, the later one winning key by key:
   line.
 
 The required keys are `health_url`, `host`, `internet`, `name` and `ntfy_url`. Without one the unit fails (exit 2)
-and names the key. `watchdog/hk-watchdog.conf.example` shows every key. To install it on the other host, copy
+and names the key. With `console_url` (the watched host's console, a KVM over IP) every push but "back" also carries
+an **Open console** button, for when the host doesn't come back. `watchdog/hk-watchdog.conf.example` shows every key. To install it on the other host, copy
 `hk-watchdog` to `/usr/local/sbin/`, the two units to `/etc/systemd/system/`, and run
 `systemctl enable --now hk-watchdog.timer`. It needs Python 3.9 and nothing else.
 
@@ -1023,6 +1040,9 @@ Each is explained in `docs/limitations.md`.
 - The public tests don't check a test fixture for real addresses. The maintainer's private leak gate does, before a push
   from the maintainer's machine; a checkout without that gate (another machine, an outside contributor) could commit a
   real capture with every test green.
+- A Reboot tapped while a daily update runs waits for the update with no limit: a hung update holds it (`systemctl stop
+  housekeepd-reboot.timer housekeepd-reboot.service` on the host drops it).
+- A package update started by hand (pacman, apt or dnf in a shell) is not waited for: a Reboot tap cuts it.
 
 ## More
 

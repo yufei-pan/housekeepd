@@ -796,6 +796,71 @@ def retry_refusal(rules, host, unit, steps, reboot_updater=REBOOT_UPDATER):
     return None
 
 
+# A unit's ActiveState while it runs: a oneshot such as the daily update is `activating` until it ends
+RUNNING = ("active", "activating", "reloading", "deactivating")
+# A pacman kernel version as uname prints it: the dot between the version and the distribution's tag is a dash
+# (1.2.3.tag1-1 becomes 1.2.3-tag1-1)
+PACMAN_KERNEL = re.compile(r"^(\d+(?:\.\d+)*)\.(?=[A-Za-z])")
+
+
+def clean_step(text, limit=60):
+    """A failed step's name as one short printable line (it came from a journal)."""
+    s = "".join(c if c.isprintable() else " " for c in str(text))
+    s = " ".join(s.split())
+    return s if len(s) <= limit else s[:limit - 1] + "…"
+
+
+def version_key(name):
+    """A sort key that orders kernel versions the way `sort -V` does."""
+    return [(0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.findall(r"\d+|\D+", name)]
+
+
+def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run"):
+    """Why a reboot is pending, "" when none is, None when the check could not run: the Updates card's note, and what
+    the reboot tool says it boots into. A source that did not answer (pacman failing, dnf timing out or not found, a /boot
+    or reboot-required file that can't be read, no package manager here) is never "nothing pending": the card shows no
+    note for None, as for "", and the reboot tool's `if_pending` goes ahead on it (tools/reboot/run)."""
+    if has("pacman"):
+        rc, out, _ = run(["pacman", "-Q", "linux"], 10)
+        fields = out.split()
+        if rc != 0 or len(fields) < 2:
+            return None
+        k = PACMAN_KERNEL.sub(r"\1-", fields[1], count=1)
+        if k != release and k + "-rpi" != release:
+            return "kernel %s -> %s" % (release, k)
+        return ""
+    if has("apt-get"):
+        # Proxmox kernels never set reboot-required, so the newest kernel in /boot is compared too
+        try:
+            names = [n[len("vmlinuz-"):] for n in os.listdir(boot_dir) if n.startswith("vmlinuz-")]
+        except OSError:
+            names = None    # /boot did not answer: the kernels are not compared
+        k = sorted(names, key=version_key)[-1] if names else ""
+        if k and k != release:
+            return "kernel %s -> %s" % (release, k)
+        try:
+            with open(os.path.join(flag_dir, "reboot-required")):
+                pass
+        except FileNotFoundError:
+            return "" if names is not None else None    # no flag: an answer, but /boot may have said otherwise
+        except OSError:
+            return None    # the flag can't be read (no permission, a folder in its place)
+        try:
+            with open(os.path.join(flag_dir, "reboot-required.pkgs"), errors="replace") as f:
+                pkgs = sorted(set(line.strip() for line in f if line.strip()))
+        except OSError:
+            pkgs = []
+        if not pkgs:    # the flag with no package file: a hand-made flag, or a file that can't be read
+            return "reboot-required is set, no package named"
+        return "for " + ",".join(clean_step(p, 40) for p in pkgs)
+    if has("dnf"):
+        rc, _, _ = run(["dnf", "-q", "needs-restarting", "-r"], 30)
+        if rc == 1:    # dnf's own words: 1 = a reboot is needed, 0 = none is; anything else (124 timeout, 127 not found) is no answer
+            return "core packages updated since boot"
+        return "" if rc == 0 else None
+    return None    # no package manager the Updates tool knows: nothing was asked
+
+
 def read_journal(run, unit, invocation):
     """The unit's last run's journal text: its invocation when systemd knows the id, else its last 400 lines. Even
     the invocation is capped (2000 lines, newest kept) so a runaway unit cannot flood the tool."""

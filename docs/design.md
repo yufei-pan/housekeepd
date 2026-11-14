@@ -42,10 +42,12 @@ folder at start. A tool with a bad `tool.toml` is kept as a broken tool with its
 the tools it turned off, which removing it turns on again.
 
 The keys: `title`, `description`, `card` (false, true or `"per-host"`), `order`, `every`, `timeout`, `changes`,
-`host`, `user`, `run_on`, `auto`, `label`, `triage`, `needs_confirm`, `events`, `keep_detail` and `[params]`. `runs_per_case` is read as
+`host`, `user`, `run_on`, `auto`, `person_only`, `label`, `triage`, `needs_confirm`, `events`, `keep_detail` and `[params]`. `runs_per_case` is read as
 nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 - `auto = true` (needs `changes = true`) lets an approved safe-list entry run the tool on its own; `label` is the
   words for its fix button, such as `"Restart {unit}"`, with each `{param}` filled from the button's arguments.
+- `person_only = true` (needs `changes = true`, and never with `auto`): only a person starts it: see Tools only a
+  person starts, under Cases.
 - `host` is a name, a list, `"all"` or `"any"` (the caller picks). With no `host`, the tool runs on the host marked
   `local = true`. With no local host that is an error on the tool.
 - A tool with `changes = true` is never scheduled. It runs only from a tap, `hk run`, or a checked fix.
@@ -56,7 +58,7 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
   read `changes` alone, so a run refreshes no card and the tool is never offered as a fix.
 - `hk run` and `hk read` send `case` from `HK_CASE`, `/api/run` passes it on, and `_run` keeps it in `runs.case_id`, so
   a run's row names the case it was for. Nothing counts by it, except that a run which names a case is a Claude turn's and
-  is never `by_hand` (see Units whose restart is no fix).
+  is never `by_hand` (see Units whose restart is no fix), nor a person's tap (see Tools only a person starts).
 - `events = true` (default false) says what the tool finds happened and stays in its window (`logins`: a login in the last
   24 h), so no fix clears it: its findings' cases get no Resolve check (`CaseBook.check_of`). Nothing else reads it.
 - `keep_detail = true` (default false): its scheduled runs pass `--detail`, so the output the store keeps is the whole
@@ -1236,6 +1238,43 @@ sections point to it.
   soon after a rule's last auto-run pauses it, listed or not, and a paused rule waits for Resume.
 - The list is about `unit-restart` only: a tool that starts its own unit (the updates' Retry) follows its own rules.
 
+**Tools only a person starts.** A tool whose tool.toml says `person_only = true` (the shipped `reboot`) is kept off
+every automatic path. It runs only when asked by hand (`hk run <tool> --host <host>`, the Tools list) or by a tap on its
+button on an open finding. Each check below reads the mark from the tool it found by name, in any case, at each ask,
+and stores its answer nowhere.
+- **At load** (`toolspec`): it needs `changes = true` (a card's scheduled run never passes the door, so the mark would
+  mean nothing there), and `auto` beside it makes a broken tool. So the safe list, which runs only `auto` tools, can
+  never hold it, and a run of it earns no offer (`SafeList.offer_for_fix`).
+- **Triage:** `fix_tools` never lists it, and `_check_fix` drops a fix that names it anyway: `fix dropped: <tool> runs
+  only when a person asks`.
+- **Where a fix is shown or sent:** `CaseBook.offered` says no, so no case gets a code for it, whether from its card's
+  button (Look into it copies the finding's buttons onto its case, as data) or from a verdict. The case page shows no fix
+  button for it, no push carries it as a one-tap action, and the case offers Resolve only.
+- **At the door** (`Engine.run_now`): unless the run is `by_hand`, it raises `ValueError("not run: <tool> runs only when
+  a person asks: …")`, except for a tap on a finding's own button, which the door checks itself. `run_from_finding` passes
+  its finding on, and the door runs the tool only when that finding is open, this very run (tool, host, canonical
+  arguments) is one of its card's current buttons (`_button_fix`, as `_actions` draws them now), and the request names no
+  case. A button drawn before its finding closed, or a run on another finding or host, is refused. Leaving `finding` out
+  can only refuse. The arguments are part of the match: the Updates note's Reboot button carries `if_pending=true` (the
+  tool then reboots only if a reboot is still pending, or when its check could not run: `hktool.pending_reboot` gives
+  None, not ""), so the tap must send it back, and a tap with none is refused.
+
+  What each caller gets:
+  - the finding's button on the home page: it runs, after its one confirm, with no offer;
+  - `hk run` and the page's Tools form (`by_hand`): it runs;
+  - a Claude turn's `hk run` (it names its case), by hand or not: 400, exit 2, with the words;
+  - a fix code's tap (a code can't be made for it; one kept from before the mark): 202, the code is used, and the
+    case's timeline and the result push say `<label> failed: not run: …`;
+  - an auto-run: none can exist, since the tool can't be `auto`.
+
+  As with the no-restart list, any other `hk run`, one typed in a Claude Code session in the user's own terminal
+  included, is by hand.
+
+  What the rule guards: triage's fixes, the safe list, a case's fix codes, a push's one-tap actions, and the `hk run` of
+  a housekeepd turn (it names its case). What it does not: it is no wall against a root process. A Claude turn runs as
+  root, and with the user's approval of its command it can reboot a host, as it could already with `ssh` or `systemctl
+  reboot`. The rule keeps the automatic paths off the tool; it does not claim a person is behind every `by_hand` run.
+
 The model proposes none on a look, a review or a security case: no fix tool ends a CVE or an unexpected
 listener. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`). `POST
 /api/fix/<code>` from a page device runs it once. The code dies when its case closes or after 24 hours. An open case
@@ -2403,4 +2442,10 @@ fails `fail_after` times in a row it probes `internet` and `host` to tell the ca
 housekeepd is stuck (it answers, but its checks stopped), the host's network is offline, the host is down, or
 housekeepd is not answering. When the watchdog's own host has no network, the check is not counted. It pushes
 again when housekeepd is back. A missing required key, or a file it cannot parse, exits 2 so the unit fails where
-it can be seen; errors never quote the file, which holds the topic. Its state is one JSON file.
+it can be seen; errors never quote the file, which holds the topic. Its state is one JSON file. An optional
+`console_url` puts an ntfy view action, "Open console", on every push but the back one (`BACK_PRIORITY`), beside its
+Click; a value an ntfy button can't carry (not http(s), whitespace or a control character in it (`_http_url`), or a `,`
+`;` or quote, the simple Actions format's separators) is dropped with a log line that never quotes it, and the push goes
+without the button. A push that ntfy still refuses with a 4xx while it carries the button (a value it won't take after
+all) is sent again at once, once, without the button, with a log line that never quotes the value: refused every minute
+with the same headers, it would never arrive, and a host that comes back meanwhile drops the pending down push.

@@ -351,6 +351,21 @@ def test_a_fix_that_stops_the_host_is_dropped():
         assert v.fix is not None and note is None, unit
 
 
+def test_the_reboot_tools_own_units_stop_the_host_too():
+    """housekeepd-reboot (tools/reboot/run UNIT) runs `systemctl reboot`: a restart of its service reboots the host at
+    once, skipping its delay and its wait for a running update. The timer, and the name with no suffix, count as well."""
+    from hk_testlib import load_run
+    unit = load_run("reboot").UNIT    # the entry follows the tool's own name
+    assert unit in triage.HOST_STOPPING_UNITS
+    for name in [unit, unit + ".service", unit + ".timer", unit.upper() + ".SERVICE", " " + unit + ".timer "]:
+        assert triage.stops_host(name), name
+        note = drop({"tool": "unit-restart", "args": {"unit": name}})
+        assert note.startswith("fix dropped: unit-restart") and "stop or isolate hub" in note, name
+        assert triage.restart_refusal(TOOLS["unit-restart"], name, "hub") == "would stop or isolate hub", name
+    for name in [unit + "-helper.service", "x-" + unit, unit + "@a.service"]:
+        assert not triage.stops_host(name), name    # only its own two names, not what merely starts with them
+
+
 def no_fix_tools(tmp_path):
     """unit-restart as installed, with a site layer whose unit-restart folder holds only the list: (tools, the list's path)."""
     site = tmp_path / "site"

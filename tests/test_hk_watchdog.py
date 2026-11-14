@@ -402,15 +402,105 @@ def test_example_config_has_every_key():
     assert cfg["state"] == module.DEFAULTS["state"]
     assert cfg["host"] == "100.64.0.1:22" and cfg["internet"] == "router.example.net:443" and cfg["name"] == "hub"
     assert cfg["health_url"] == "https://hub.example.ts.net:8443/api/health"
+    assert cfg["console_url"] == "https://kvm.example.ts.net/"
 
 
 def test_no_site_defaults_in_the_code():
     module = load_module()
-    assert set(module.DEFAULTS) == {"page_url", "state", "fail_after", "timeout"}
-    assert module.DEFAULTS["page_url"] == ""
+    assert set(module.DEFAULTS) == {"page_url", "state", "fail_after", "timeout", "console_url"}
+    assert module.DEFAULTS["page_url"] == "" and module.DEFAULTS["console_url"] == ""
     assert module.REQUIRED == ("health_url", "host", "internet", "name", "ntfy_url")
     assert module.ALIASES == {"internet": "home"}
     assert module.CONFIGS == ("/etc/hk-watchdog.site.conf", "/etc/hk-watchdog.conf")
+
+
+def test_console_url_puts_an_open_console_button_on_every_push_but_back(env):
+    env.write_conf(site={"console_url": "https://kvm.example.ts.net/"})
+    env.health.mode = "broken"
+    env.run_n(3)
+    assert env.ntfy.posts[0][1]["Actions"] == "view, Open console, https://kvm.example.ts.net/"
+    assert env.ntfy.posts[0][1]["Click"] == "https://hub.example/"    # beside the Click it opens today
+    env.health.mode = "ok"
+    env.run()
+    assert "Actions" not in env.ntfy.posts[1][1]    # the back push
+    env.health.mode = "stuck"
+    env.run_n(3)
+    assert env.titles()[2] == STUCK and env.ntfy.posts[2][1]["Actions"] == "view, Open console, https://kvm.example.ts.net/"
+
+
+def test_a_push_ntfy_refuses_for_its_button_goes_out_at_once_without_it(env):
+    """An Actions value ntfy won't take is refused (400) every time: the push is sent again at once without it, so the
+    phone gets the down push, and no retry loop starts."""
+    env.write_conf(site={"console_url": "https://kvm.example.ts.net/"})
+    env.ntfy.refuse_headers = ["Actions"]
+    env.health.mode = "broken"
+    env.run_n(3)
+    [refused, resent] = env.ntfy.posts
+    assert refused[1]["Actions"] == "view, Open console, https://kvm.example.ts.net/" and "Actions" not in resent[1]
+    assert (resent[1]["Title"], resent[1]["Click"], resent[1]["Priority"], resent[2]) == (
+        refused[1]["Title"], refused[1]["Click"], refused[1]["Priority"], refused[2])    # the same push, minus the button
+    assert env.saved()["pending"] is None and env.titles() == [HK_DOWN, HK_DOWN]
+    assert ("ntfy refused the push with its Open console button (HTTP 400); sending it without: " + HK_DOWN) in env.stderr
+    assert "pushed: " + HK_DOWN in env.stderr and "kvm.example" not in env.stderr    # never the value
+    env.run()    # still down: nothing more goes out, and nothing waits
+    assert len(env.ntfy.posts) == 2
+
+
+def test_a_refused_button_does_not_lose_the_down_push_when_the_host_comes_back_meanwhile(env):
+    """The resend without the button fails too (ntfy 500): the push waits, and the next run, with the host up again,
+    refuses and resends it once more, so the phone gets the down push and then the back one, not neither."""
+    env.write_conf(site={"console_url": "https://kvm.example.ts.net/"})
+    env.ntfy.refuse_headers = ["Actions"]
+    env.ntfy.statuses = [500]    # the first resend
+    env.health.mode = "broken"
+    env.run_n(3)
+    assert env.saved()["pending"]["tries"] == 1
+    env.health.mode = "ok"
+    env.run()
+    assert env.saved()["pending"] is None
+    delivered = [(p[1]["Title"], "Actions" in p[1]) for p in env.ntfy.posts[2:]]
+    assert delivered == [(HK_DOWN, True), (HK_DOWN, False), ("hub: housekeepd is back (down 1 min)", False)]
+
+
+def test_a_refusal_of_a_push_with_no_button_is_not_resent(env):
+    """A 4xx for a push that has no Open console button (the back push) is not about the button: one request, and the
+    retry logic as it was (the next run tries again)."""
+    env.write_conf(site={"console_url": "https://kvm.example.ts.net/"})
+    env.health.mode = "broken"
+    env.run_n(3)
+    env.health.mode = "ok"
+    env.ntfy.statuses = [403]    # the back push is refused
+    env.run()
+    assert len(env.ntfy.posts) == 2 and "Actions" not in env.ntfy.posts[1][1]
+    assert env.saved()["pending"]["tries"] == 1 and "refused the push with its Open console button" not in env.stderr
+    env.run()    # the retry, as it always was
+    assert len(env.ntfy.posts) == 3 and env.saved()["pending"] is None
+
+
+def test_a_refusal_with_no_console_url_is_not_resent(env):
+    env.ntfy.statuses = [400]
+    env.health.mode = "broken"
+    env.run_n(3)
+    assert len(env.ntfy.posts) == 1 and env.saved()["pending"]["tries"] == 1
+    assert "refused the push with its Open console button" not in env.stderr
+
+
+def test_no_console_url_sends_no_actions_header(env):
+    env.health.mode = "broken"
+    env.run_n(3)
+    assert "Actions" not in env.ntfy.posts[0][1]
+
+
+@pytest.mark.parametrize("bad", ["https://kvm.example/a,b", "https://kvm.example/;x", "https://kvm.example/\"q",
+                                 "https://kvm.example/'q", "ftp://kvm.example/", "kvm.example"])
+def test_a_console_url_no_button_can_carry_is_dropped_and_the_push_still_goes(env, bad):
+    env.write_conf(site={"console_url": bad})
+    env.health.mode = "broken"
+    env.run_n(3)    # exit 0 each time: the unit never fails for it
+    # the words, not just the key: the tmp state path holds this test's name, which has "console_url" in it
+    assert ("console_url is not an http(s) URL this watchdog can put in an ntfy button (no , ; or quotes); pushes go "
+            "without the Open console button") in env.stderr and bad not in env.stderr
+    assert len(env.ntfy.posts) == 1 and "Actions" not in env.ntfy.posts[0][1]
 
 
 def test_two_conf_files_later_wins(env):

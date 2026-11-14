@@ -128,11 +128,49 @@ def test_apt_reboot_required_names_the_packages(tmp_path):
     assert got == "for libc6,linux-image-6.1"
 
 
+@pytest.mark.parametrize("pkgs", [None, "", "\n \n"])    # no package file, an empty one, one of blank lines
+def test_apt_reboot_required_with_no_package_named_reads_right_on_the_card_and_in_the_run(tmp_path, pkgs):
+    boot = tmp_path / "boot"
+    boot.mkdir()
+    (tmp_path / "reboot-required").write_text("*** System restart required ***\n")
+    if pkgs is not None:
+        (tmp_path / "reboot-required.pkgs").write_text(pkgs)
+    got = mod.pending_reboot(has_only("apt-get"), fake_run({}), "6.1.0", boot_dir=str(boot), flag_dir=str(tmp_path))
+    assert got == "reboot-required is set, no package named"
+    assert tuples(mod.judge_updates([row(reboot=got)])) == [
+        ("note", "reboot", "reboot pending (reboot-required is set, no package named)")]
+
+
 def test_vps_needs_restarting_rc_1_is_a_reboot():
     cmd = ("dnf", "-q", "needs-restarting", "-r")
     assert mod.pending_reboot(has_only("dnf"), fake_run({cmd: (1, "", "")}), "6.1") == "core packages updated since boot"
     assert mod.pending_reboot(has_only("dnf"), fake_run({cmd: (0, "", "")}), "6.1") == ""
-    assert mod.pending_reboot(has_only("dnf"), fake_run({}), "6.1") == ""    # dnf not answering is not a reboot
+    assert mod.pending_reboot(has_only("dnf"), fake_run({}), "6.1") is None    # dnf not answering is no answer: not "none"
+
+
+def test_a_check_that_could_not_run_is_none_never_nothing_pending(tmp_path):
+    """"" says "asked, and nothing is pending"; None says "no answer". The reboot tool's if_pending tells them apart."""
+    pacman = ("pacman", "-Q", "linux")
+    for answer in [(1, "", "error: could not open the database"), (124, "", ""), (127, "", "pacman: not found"),
+                   (0, "", ""), (0, "linux\n", "")]:    # no rc 0, or no version to read
+        assert mod.pending_reboot(has_only("pacman"), fake_run({pacman: answer}), "7.2.11-arch1-1") is None, answer
+    cmd = ("dnf", "-q", "needs-restarting", "-r")
+    for rc in (2, 124, 126, 127):
+        assert mod.pending_reboot(has_only("dnf"), fake_run({cmd: (rc, "", "")}), "6.1") is None, rc
+    assert mod.pending_reboot(lambda name: None, fake_run({}), "6.1") is None    # no package manager: nothing was asked
+    boot = tmp_path / "boot"
+    flags = tmp_path / "flags"
+    flags.mkdir()
+    apt = lambda boot_dir, flag_dir: mod.pending_reboot(has_only("apt-get"), fake_run({}), "6.1.0", boot_dir=str(boot_dir),
+                                                        flag_dir=str(flag_dir))
+    assert apt(boot, flags) is None    # /boot can't be listed, and no flag says otherwise
+    boot.mkdir()
+    assert apt(boot, flags) == ""    # /boot listed (no newer kernel), no flag: asked and answered
+    (flags / "reboot-required").mkdir()    # a folder where the flag file is: it can't be read
+    assert apt(boot, flags) is None
+    (flags / "reboot-required").rmdir()
+    (flags / "reboot-required").write_text("")
+    assert apt(tmp_path / "no-boot", flags) == "reboot-required is set, no package named"    # a flag answers on its own
 
 
 # -- stale, never, units -------------------------------------------------------------------------------
@@ -206,7 +244,7 @@ class Systemd:
             if argv[1] == "-u":
                 return 0, self.journals.get(argv[2], ""), ""
         if argv[:3] == ["pacman", "-Q", "linux"]:
-            return 0, self.pacman, ""
+            return (0, self.pacman, "") if self.pacman is not None else (1, "", "error: could not open the database\n")
         return 127, "", "not found"
 
 
@@ -277,6 +315,37 @@ def test_a_healthy_host_prints_one_line_and_no_findings(monkeypatch):
     assert strip_spans(text).splitlines()[0] == "update ok · Sun 04:01 PST"
     assert blocks(text)["status"] == ["note [reboot] reboot pending (kernel 7.2.11-arch1-1 -> 7.2.12-arch1-1)"]
     assert not [c for c in sd.calls if c[0] == "journalctl"]    # a good run reads no journal
+
+
+HEALTHY = {"update.service": {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN}}
+
+
+@pytest.mark.parametrize("pacman, button", [("linux 7.2.12.arch1-1\n", True), ("linux 7.2.11.arch1-1\n", False)])
+def test_a_pending_reboot_and_only_a_pending_reboot_gives_its_note_a_reboot_button(monkeypatch, pacman, button):
+    monkeypatch.setenv("HK_HOST", "vm1")
+    rc, text = go([], Systemd(HEALTHY, pacman=pacman))    # go's release is 7.2.11-arch1-1
+    from hkcore import blocks as hkblocks
+    actions = [(a.label, a.tool, a.args, a.for_key, a.host) for a in hkblocks.parse(text).actions]
+    assert actions == ([("Reboot", "reboot", {"if_pending": "true"}, "reboot", None)] if button else [])    # on the run's own host
+
+
+def test_a_pending_check_that_could_not_run_changes_nothing_on_the_card(monkeypatch):
+    """pacman failing reads as "no note and no button", as it did before pending_reboot told "no answer" from "none"."""
+    monkeypatch.setenv("HK_HOST", "vm1")
+    quiet = go([], Systemd(HEALTHY, pacman="linux 7.2.11.arch1-1\n"))    # the control: nothing pending (go's release)
+    silent = go([], Systemd(HEALTHY, pacman=None))
+    assert silent == quiet and "reboot" not in silent[1] and actions_of(silent[1]) == []
+    sd = Systemd(GPU1_UNITS, {"0123456789abcdef0123456789abcdef": GPU1_JOURNAL}, pacman=None)
+    failed = go([], sd)    # a failed update, and no pending note, no Reboot button: Retry only
+    assert [(a.tool, a.for_key) for a in actions_of(failed[1])] == [("update-retry", "update:update.service")]
+    assert "reboot pending" not in failed[1]
+
+
+def test_a_failed_update_with_a_pending_reboot_has_both_buttons(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    sd = Systemd(GPU1_UNITS, {"0123456789abcdef0123456789abcdef": GPU1_JOURNAL}, pacman="linux 7.2.12.arch1-1\n")
+    rc, text = go([], sd)
+    assert [(a.tool, a.for_key) for a in actions_of(text)] == [("reboot", "reboot"), ("update-retry", "update:update.service")]
 
 
 def test_timer_stands_in_when_the_unit_forgot_its_last_run(monkeypatch):

@@ -24,7 +24,7 @@ from hkcore.config import find_host
 from hkcore.notify import ACTIONS_MAX, BODY_MAX, PRIORITY, clean_text, cut_marked
 from hkcore.store import IDEA_PREFIX, MODEL
 from hkcore.toolspec import canonical_args, fix_label, overlay_file
-from hkcore.triage import cap_output, decides_push, refused_restart
+from hkcore.triage import cap_output, decides_push, find_tool, refused_restart
 
 WAIT_S = 180    # from the case opening to its push, at the latest
 #   at xhigh, every triage's level: a simulation of the real alerts of 2026-11-03 to 11-07, with xhigh replay times,
@@ -1112,8 +1112,13 @@ class CaseBook:
         return None
 
     def offered(self, tool, host, args):
-        """Whether a fix may be shown or sent as a button now: not a restart triage.refused_restart names, asked now
-        and stored nowhere (docs/design.md, "Units whose restart is no fix"). Whether one runs is run_now's door."""
+        """Whether a fix may be shown or sent as a button now: not a `person_only` tool (only a person starts it, never
+        a case's fix or a push's button: docs/design.md, "Tools only a person starts"), and not a restart
+        triage.refused_restart names, asked now and stored nowhere (docs/design.md, "Units whose restart is no fix").
+        Whether one runs is run_now's door."""
+        found = find_tool(self.tools, tool)
+        if found is not None and found.person_only:
+            return False
         return refused_restart(self.tools, tool, host, args) is None
 
     def _shown(self, code):

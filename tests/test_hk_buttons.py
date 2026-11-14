@@ -547,6 +547,25 @@ def test_a_unit_that_stops_the_host_gets_no_button_either(site):
         e.store.latest("host", "vps")["output"])
 
 
+@pytest.mark.parametrize("unit", ["housekeepd-reboot.service", "housekeepd-reboot.timer", "HOUSEKEEPD-REBOOT"])
+def test_the_reboot_tools_own_unit_is_never_restarted_unless_by_hand_never_offered_and_its_button_goes(site, unit):
+    """housekeepd-reboot runs `systemctl reboot`: a restart from a button, a code or a rule would reboot the host at
+    once, with no tap on a Reboot button and no wait for a running update."""
+    e, _ = site
+    args = {"unit": unit}
+    with pytest.raises(ValueError, match="^not run: unit-restart %s would stop or isolate vps$" % unit):
+        e.run_now("unit-restart", "vps", args, False, None, by_hand=False, confirm=True)
+    with pytest.raises(ValueError, match="would stop or isolate vps"):
+        e.run_from_finding("unit-restart", "vps", args, False, None, FINDING, confirm=True)
+    assert restarts(e) == []
+    assert not e.cases.offered("unit-restart", "vps", args) and e.cases.offered("unit-restart", "vps", {"unit": "app.service"})
+    key = "unit:housekeepd-reboot.service"
+    scheduled(e, ["warn [%s] housekeepd-reboot.service failed" % key], button(unit, key=key))
+    row = [f for f in e.status(e.clock.t)["findings"] if f["key"] == key][0]
+    assert row["actions"] == []    # the card's button is dropped before any row, case or push can hold it
+    assert "button dropped: unit-restart %s would stop or isolate vps" % unit in e.store.latest("host", "vps")["output"]
+
+
 def test_a_list_with_a_bad_word_takes_every_restart_button_off_and_says_why(site):
     e, listed = site
     listed.write_text("night.servise\n")    # a typo in the type: no unit's restart is offered until it is fixed

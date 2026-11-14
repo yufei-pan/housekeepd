@@ -298,6 +298,8 @@ def _check_fix(fix, case, tools, hosts, today, seen="", known=()):
         return None, "fix dropped: %s is off: %s" % (tool.name, tool.off)
     if tool.error or not tool.changes:
         return None, "fix dropped: %s is not a fix tool" % tool.name
+    if tool.person_only:    # fix_tools never lists it; a model that names it anyway gets nothing
+        return None, "fix dropped: %s runs only when a person asks" % tool.name
     if not runs_on(tool, host, hosts):
         return None, "fix dropped: %s does not run on %s" % (tool.name, host)
     if named and "host" not in tool.params:
@@ -339,7 +341,11 @@ HOST_STOPPING_UNITS = frozenset((
     "poweroff", "reboot", "halt", "kexec", "shutdown", "ctrl-alt-del", "soft-reboot", "rescue", "emergency",
     "final", "exit", "umount", "sleep", "suspend", "hibernate", "hybrid-sleep", "suspend-then-hibernate",
     "systemd-poweroff", "systemd-reboot", "systemd-halt", "systemd-kexec", "systemd-soft-reboot", "systemd-exit",
-    "systemd-suspend", "systemd-hibernate", "systemd-hybrid-sleep", "systemd-suspend-then-hibernate"))
+    "systemd-suspend", "systemd-hibernate", "systemd-hybrid-sleep", "systemd-suspend-then-hibernate",
+    # the reboot tool's own transient timer and service (tools/reboot/run UNIT): its ExecStart is `systemctl reboot`, so a
+    # restart of the service reboots the host at once, with no 10 s delay and no wait for a running update. The suffix is
+    # stripped, so its .timer counts too: restarting it only re-arms the delay, but it is the reboot's own part.
+    "housekeepd-reboot"))
 # systemd.unit(5), "Valid unit names": "The unit type suffix must be one of .service, .socket, .device, .mount, .automount,
 # .swap, .target, .path, .timer, .slice, or .scope". `systemctl --type=help` lists the same eleven.
 UNIT_TYPES = ("service", "socket", "device", "mount", "automount", "swap", "target", "path", "timer", "slice", "scope")
@@ -577,9 +583,9 @@ def belt(tools):
 
 
 def fix_tools(tools, host, hosts):
-    """The fix tools the model may propose for a case on `host`."""
+    """The fix tools the model may propose for a case on `host`: never a `person_only` one."""
     return [_describe(t) for _, t in sorted(tools.items())
-            if t.changes and not t.error and not t.off and runs_on(t, host, hosts)]
+            if t.changes and not t.person_only and not t.error and not t.off and runs_on(t, host, hosts)]
 
 
 _FIELDS = {

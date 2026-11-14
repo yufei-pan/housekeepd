@@ -1169,6 +1169,50 @@ def test_a_tap_on_a_restart_the_list_refuses_answers_in_plain_words_and_by_hand_
     assert [c[2] for c in engine.runner.calls if c[0] == "unit-restart"] == [{"unit": "night.service"}]
 
 
+@pytest.fixture
+def person_srv(tmp_path):
+    """tool_srv with a `person_only` reboot tool beside the usual ones (built as listed_srv is, with no list)."""
+    from test_hk_engine import HOSTS, RUN, make_engine, make_tools
+    from test_hk_toolspec import PERSON
+    folder = tmp_path / "tools"
+    make_tools(folder)
+    make_tool(folder, "reboot", PERSON + '[params]\nif_pending = { type = "bool", default = false }\n', RUN)
+    engine = make_engine(tmp_path, tools=load_tools(folder, [h.name for h in HOSTS]))
+    engine.clock.t = time.time()
+    base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
+    try:
+        ns, stop = serve(engine, base)
+        ns.store = engine.store
+        try:
+            yield ns
+        finally:
+            stop()
+    finally:
+        engine.close()
+        engine.store.close()
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def test_api_run_runs_it_for_the_page_tap_and_hk_run_but_never_for_a_turn(person_srv):
+    from test_hk_engine import feed
+    from test_hk_person_only import BUTTON, NOTE, TAP
+    srv, engine = person_srv, person_srv.engine
+    feed(engine, "host", "vps", ["note [reboot] reboot pending (kernel 1 -> 2)"], extra=BUTTON)
+    cid = engine.finding_case(srv.store.open_finding("host", "vps", "reboot")["id"], engine.clock.t)
+    tap = {"tool": "reboot", "host": "vps", "args": TAP, "confirm": True, "for": NOTE}    # as the button sends it
+    plain = {k: v for k, v in tap.items() if k != "for"}
+    assert post(srv, "/api/run", {**tap, "case": cid})[0] == 400    # a turn naming its case: never a person's tap
+    assert post(srv, "/api/run", plain)[1]["error"].startswith("not run: reboot runs only when a person asks")
+    assert post(srv, "/api/run", {**plain, "by_hand": True, "case": cid})[0] == 400    # a turn's hk run
+    assert not [c for c in engine.runner.calls if c[0] == "reboot"]
+    # a 200 streams ndjson, which post() can't read whole: unix_request, as the listed_srv test does
+    ran = lambda body: unix_request(srv.sock, "POST", "/api/run",
+                                    json.dumps({**body, "code": srv.servers[0].run_code}).encode(), NTFY_LIKE)[0]
+    assert ran(tap) == 200    # the note's button on the home page
+    assert ran({**plain, "by_hand": True}) == 200    # hk run, the Tools form
+    assert len([c for c in engine.runner.calls if c[0] == "reboot"]) == 2
+
+
 def test_a_rule_approved_before_its_unit_was_listed_says_so_where_rules_are_shown(listed_srv):
     """The page's safe list and `hk safe` both draw `cant_run` from /api/safe: it names the list (that it goes when the
     list does: test_hk_buttons.py)."""

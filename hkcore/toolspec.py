@@ -26,6 +26,8 @@ DEFAULT_TIMEOUT = 30.0
 #   the host tool's own 30 s (p99 1.7 s on all but one big host); every shipped tool sets its own
 DEFAULT_ORDER = 1000
 CONFIRM_REQUIRED = "confirm required"    # a run that takes `confirm`, without it; `hk read` knows these words
+# Why a `person_only` tool did not run (Engine.run_now's door), filled with the tool's name twice and the host's name
+PERSON_ONLY = "%s runs only when a person asks: its button on an open finding, the Tools list, or hk run %s --host %s"
 HOSTS_TOOL = "hosts"    # the core's own findings about whole hosts: a tool can't take the name (they share the key)
 INVENTORY_TOOL = "inventory"    # the one tool whose `inventory` block is the host's whole inventory (Engine._apply_ok)
 TAMPERED = "changed since you approved it"    # an agent tool whose folder isn't what its row in the store says
@@ -93,6 +95,7 @@ class Tool:
     run_on: str = ""    # "" (on each of its hosts) or "local": each host's instance runs on this daemon's host
     layers: tuple = ()    # the tool's own folders, public first; empty means (path,). path is the first layer.
     auto: bool = False    # the safe list may run it by itself (needs changes = true)
+    person_only: bool = False    # only a person starts it (needs changes = true, never auto): see Engine.run_now
     label: str = ""    # the fix's words, with {param} placeholders; "" means the "Run: tool args" form
     layer: str = "repo"    # "repo" (paths.tools) or "agent" (paths.agent_tools)
     off: str = ""    # why it's turned off; "" means it's on
@@ -242,6 +245,11 @@ def _fill(tool, data, host_names, today, local=None):
     tool.auto = _flag(data, "auto")
     if tool.auto and not tool.changes:
         raise _SpecError("auto needs changes = true")
+    tool.person_only = _flag(data, "person_only")
+    if tool.person_only and not tool.changes:    # a scheduled card run never passes run_now's door: no mark there
+        raise _SpecError("person_only needs changes = true")
+    if tool.person_only and tool.auto:
+        raise _SpecError("person_only can't have auto: the safe list would run it with no person")
     tool.label = _label(data.get("label", ""), tool.params)
     tool.triage = _flag(data, "triage", True)
     tool.needs_confirm = _flag(data, "needs_confirm")

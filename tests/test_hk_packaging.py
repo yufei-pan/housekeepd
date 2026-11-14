@@ -12,7 +12,7 @@ def test_every_public_tool_folder_is_valid():
     tools = load_tools(HK / "tools", HOST_NAMES, local="hub")
     assert {n: t.error for n, t in tools.items() if t.error} == {}
     assert {"host", "updates", "security", "guests", "gpus", "housekeepd", "unit-restart", "journal", "unit-status",
-            "setuid", "logins", "disk-trend", "inventory", "cve"} <= set(tools)
+            "setuid", "logins", "disk-trend", "inventory", "cve", "reboot"} <= set(tools)
     assert "web" not in tools    # the scout's web reader is gone (2026-11-07): the scout has WebSearch and WebFetch
     # with no host given, gpus and guests run on the local host; a site overlay names other hosts or a user
     assert (tools["gpus"].hosts, tools["gpus"].user) == (["hub"], "root")

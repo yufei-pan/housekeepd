@@ -442,6 +442,27 @@ def test_auto_without_changes_is_a_spec_error(tmp_path):
     assert "auto" in tools["junk"].error
 
 
+PERSON = 'title = "Reboot"\nchanges = true\nperson_only = true\nlabel = "Reboot"\nhost = "any"\n'
+
+
+def test_person_only_is_read_and_defaults_to_false(tmp_path):
+    make_tool(tmp_path, "reboot", PERSON, RUN)
+    make_tool(tmp_path, "plain", 'title = "P"\nchanges = true\n', RUN)
+    tools = load_tools(tmp_path, HOSTS)
+    assert (tools["reboot"].person_only, tools["reboot"].error) == (True, None)
+    assert tools["plain"].person_only is False
+
+
+def test_person_only_needs_changes_and_refuses_auto(tmp_path):
+    make_tool(tmp_path, "ro", 'title = "T"\nperson_only = true\n', RUN)
+    make_tool(tmp_path, "both", PERSON + "auto = true\n", RUN)
+    make_tool(tmp_path, "junk", 'title = "T"\nchanges = true\nperson_only = "maybe"\n', RUN)
+    tools = load_tools(tmp_path, HOSTS)
+    assert tools["ro"].error == "person_only needs changes = true"
+    assert tools["both"].error == "person_only can't have auto: the safe list would run it with no person"
+    assert "person_only" in tools["junk"].error
+
+
 def test_label_naming_an_unknown_param_is_a_spec_error(tmp_path):
     make_tool(tmp_path, "t", 'title = "T"\nchanges = true\nlabel = "Restart {x}"\n[params]\nunit = {}\n', RUN)
     make_tool(tmp_path, "pos", 'title = "T"\nlabel = "Restart {}"\n', RUN)

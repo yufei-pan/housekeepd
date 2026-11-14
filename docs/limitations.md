@@ -1177,3 +1177,24 @@ change takes it. Reviewers read this first and don't raise these again.
   blocked. You didn't ask for the public check; the split's plan added it. Accept as a known limitation? I'd revisit
   when the public repo is worked on anywhere the gate isn't installed.", beside "Rule in the gate, drop test check
   (Recommended)" for the check itself.
+
+### A hung daily update holds a waiting reboot
+- Kind: known limitation.
+- What the operator sees: a Reboot tapped while a daily update runs waits for the update to end, with no limit. If the
+  update hangs, the reboot waits with it: it runs when the update ends, or never. The run said it waits for the update
+  ("reboot once update.service ends"); the page shows nothing more until the host answers. `systemctl stop
+  housekeepd-reboot.timer housekeepd-reboot.service` on the host drops the reboot.
+- Why: systemd refuses `JobTimeoutSec` on a transient unit, and the update units have no start timeout of their own
+  (probed on systemd 257, 2026-11-13). A second timer to give up the wait would add parts to the tool for a rare hang.
+- Revisit when: a hung update is seen holding a reboot.
+- Approved: 2026-11-13, "Accept it (Recommended)".
+
+### A package update started by hand is not waited for
+- Kind: known limitation.
+- What the operator sees: a Reboot tapped while a package update that someone started in a shell (pacman, apt, dnf) runs
+  reboots the host in 10 s, and the update is cut. Only the daily update units (`update.service`,
+  `apt-daily-upgrade.service`, `dnf-automatic.service`) are waited for.
+- Why: the person starts both: it is the same as typing `reboot` in another shell, and the tool can't tell a person's
+  package manager from the system's own.
+- Revisit when: it happens once.
+- Approved: 2026-11-13, "Known limitation (Recommended)".

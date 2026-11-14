@@ -732,13 +732,20 @@ class Engine:
         today = datetime.datetime.fromtimestamp(self.clock(), self.zone).date()
         return "From the run at %s" % when.strftime("%H:%M" if when.date() == today else "%Y-%m-%d %H:%M")
 
-    def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, by_hand, confirm=False, case=None):
+    def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, by_hand, confirm=False, case=None,
+                finding=None):
         """The one door every run passes but a card's own (its scheduled run and the Resolve check's, with no
         arguments, which restart nothing): a button's tap, a fix code, a safe-list rule, triage's reads, `hk run` and
         the Tools form. A restart that triage.refused_restart names (asked here, now) runs only `by_hand`: otherwise
         ValueError(NOT_RUN), whatever stored button, code, offer or rule asked for it and whenever that was made.
         `by_hand` has no default, so a new caller has to say it: True only for the user's own word, which only `hk run`
         and the Tools form send (`/api/run`'s `by_hand`), never a button, a code or a rule.
+        A `person_only` tool (a reboot) runs only `by_hand`, or for a tap on its button, which the door checks itself
+        (it keeps the automatic paths off the tool; it is no wall against a root process): `finding` ({tool, host, key},
+        run_from_finding's) is open, this very run (tool, host, canonical arguments) is one of its card's current buttons
+        (`_button_fix`, asked here, now), and the request names no case (a run that names one is a Claude turn's).
+        Otherwise ValueError(NOT_RUN % PERSON_ONLY), so a fix code, a rule, triage or a button drawn before its finding
+        closed never runs it. Leaving `finding` out can only refuse.
         An unscheduled (manual) run, by hand or not: never touches findings or the card's latest output, except the
         scheduled run's twin: a detail run, with no arguments, of a tool that keeps its detail (`keep_detail`) runs
         exactly as its scheduled run does, so it is applied as one, and the card, its findings and the stored detail all
@@ -753,6 +760,10 @@ class Engine:
         refused = None if by_hand else refused_restart(self.tools, tool.name, host.name, raw_args)
         if refused:
             raise ValueError(NOT_RUN % refused)
+        if tool.person_only and not by_hand and not (
+                case is None and isinstance(finding, dict)
+                and self._button_fix(tool.name, host.name, raw_args, finding) is not None):
+            raise ValueError(NOT_RUN % (toolspec.PERSON_ONLY % (tool.name, tool.name, host.name)))
         key = (tool.name, host.name)
         twin = False
         if tool.keep_detail and detail and not raw_args:
@@ -1302,7 +1313,9 @@ class Engine:
         to an offer only when the finding ({tool, host, key}) is open, one of its card's current buttons is this very
         fix (tool, host and canonical arguments), and the fix worked; SafeList.offer_for_fix decides the rest.
         ValueError(NOT_RUN) from run_now's door for a restart the site's list refuses now, even if the button was drawn
-        before the list named the unit: nothing ran, so no offer follows. RuntimeError(BUSY) while an auto-fix runs or
+        before the list named the unit: nothing ran, so no offer follows. The finding goes on to that door, which runs
+        a `person_only` tool only for this very button on the open finding, from a request that names no case.
+        RuntimeError(BUSY) while an auto-fix runs or
         is being checked for the finding, RuntimeError(FIXING) while another tapped fix runs for it (as run_fix);
         nothing runs.
         While it runs, the finding's problem is in `_fixing`, so no auto-fix for it starts (as run_fix)."""
@@ -1318,7 +1331,7 @@ class Engine:
                 self._fixing.add(problem)    # no auto-fix for the same problem starts while this one runs
         try:
             r = self.run_now(tool_name, host_name, raw_args, detail, on_output, by_hand=False, confirm=confirm,
-                             case=case)
+                             case=case, finding=finding)
         finally:
             if problem is not None:
                 with self._lock:
