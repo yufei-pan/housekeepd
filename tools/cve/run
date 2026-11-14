@@ -9,8 +9,8 @@ from a repository no feed covers is not asked, and the card says so.
 
 What prints as a finding, `known=hide again=warn`, so the first whole run is a silent baseline and an item that closed
 and came back shows amber, with no new push, one per CVE and thing that carries it, the carrier: what you fix, a host
-package (by its source name), a host program no package owns (a Go binary, a uv, npm or cargo tool, by its name), or a
-kept container (`container/<name>`):
+package (by its source name; pacman's tracker names no source, so its package name), a host program no package owns (a
+Go binary, a uv, npm or cargo tool: `program/<name>`), or a kept container (`container/<name>`):
 - `cve:kev/<carrier>:<CVE>`: on CISA's known-exploited list, and a service or a kept running container's process runs,
   maps or has open a file of it, or one of its files is setuid;
 - `cve:net/<carrier>:<CVE>`: remote, no login, high impact, on a program exposed beyond loopback and the tailnet, or by a
@@ -78,6 +78,7 @@ GROUP_NAME_MAX = 103
 #   the group key's own limit (blocks.GROUP_KEY, 121 characters) less its longest head, `cve:kev/container/` (18): the
 #   carrier is in every member's key, so two names cut alike (compose replicas `-1`, `-2`) would share one memory
 CONTAINER = "container/"    # a container carrier's head: a host package's or program's name holds no `/`
+PROGRAM = "program/"    # a host program no package owns: a package called `program` is still the plain name
 UBUNTU_CLEARS = ("not-affected",)    # Ubuntu's word for "not in this release": the hit is off both tiers
 UBUNTU_NO_PACKAGE = "DNE"    # no such package in this release: a hit on one is a mismatch to see, so it pushes
 UBUNTU_WAITS = "needs-triage"    # Ubuntu hasn't looked: off the `net` tier, still on the known-exploited one
@@ -122,6 +123,7 @@ class Subject:
     ecosystem: str = ""
     version: str = ""
     packages: set = dataclasses.field(default_factory=set)    # the host's own packages from it
+    source: str = ""    # the source package they are built from, when `name` is a binary's (dnf's notices name binaries)
     orphans: set = dataclasses.field(default_factory=set)    # those in no repository
     containers: set = dataclasses.field(default_factory=set)
     loaded: set = dataclasses.field(default_factory=set)    # of `containers`, those that load it: set for a hit on the list
@@ -392,6 +394,7 @@ def dnf_subjects(r, pkgs):
     r.facts.asked = len(asked)
     r.facts.no_repository = sum(p.name in orphans for p in asked)
     installed = {}    # name: its versions as dnf spells them, an epoch of 0 left out
+    sources = {p.name: p.source for p in pkgs}    # dnf lists a notice once per binary (kernel, kernel-core): one source
     for p in pkgs:
         installed.setdefault(p.name, set()).add(re.sub(r"^0:", "", p.version))
     for notice, severity, package in notices:
@@ -401,6 +404,7 @@ def dnf_subjects(r, pkgs):
         versions = installed.get(name, ())
         s = r.subject("", name, min(versions) if len(versions) == 1 else "")    # kernels side by side: no one version
         s.packages.add(name)
+        s.source = sources.get(name, name)
         if name in orphans:
             s.orphans.add(name)
         rating = "high" if severity in DNF_HIGH else "low" if severity else None
@@ -778,7 +782,7 @@ def would_push(subjects, kev, expected):
     """{(CVE, subject's question)} of each member that would print as a finding (judge's rule), less the members in
     `expected`: one carrier's tap leaves another's question."""
     listed, net = tiers(subjects, kev)
-    return {(cve, question_of(s)) for members in (members_of("kev", listed, kev_carriers), members_of("net", net, net_carriers))
+    return {(cve, (s.ecosystem, s.name, s.version)) for members in (members_of("kev", listed, kev_carriers), members_of("net", net, net_carriers))
             for key, (cve, copies) in members.items() if key not in expected for s in copies}
 
 
@@ -796,7 +800,7 @@ def ask_ubuntu(r, subjects, kev, expected):
         return
     pushing = would_push(subjects, kev, expected)
     asked = [(key, s) for key in sorted({cve for cve, _ in pushing})
-             for s in subjects if s.ecosystem == ecosystem and (key, question_of(s)) in pushing]
+             for s in subjects if s.ecosystem == ecosystem and (key, (s.ecosystem, s.name, s.version)) in pushing]
     records, compared = {}, {}
 
     def at_or_above(installed, fixed):
@@ -1038,11 +1042,12 @@ def exposed_where(subjects):
 
 # -- carriers: one item per CVE and thing that carries it, one group per thing -----------------------------------------
 
-def carrier(name, contained=False):
-    """A carrier's part of a key: a host package's source or a host program's name, or `container/<name>`. The name is
-    outside text, so anything past our set is `_`: it holds no `/` or `:`, so no name reaches another carrier, the ID or
-    another tier, and a host program called `container` is not a container."""
-    return (CONTAINER if contained else "") + _GROUP_NAME.sub("_", name)[:GROUP_NAME_MAX]
+def carrier(name, head=""):
+    """A carrier's part of a key: a host package's source name (`openssh`), `program/<name>` for a host program no package
+    owns or `container/<name>` for a kept container (`head`). The name is outside text, so anything past our set is `_`:
+    it holds no `/` or `:`, so no name reaches another carrier, the ID or another tier, and a package called `container`
+    or `program` is not one."""
+    return head + _GROUP_NAME.sub("_", name)[:GROUP_NAME_MAX]
 
 
 def member_key(tier, part, cve):
@@ -1057,10 +1062,6 @@ def group_of(key):
     return head + "/" + rest.partition(":")[0]
 
 
-def question_of(s):
-    return s.ecosystem, s.name, s.version
-
-
 def kev_carriers(s):
     """[(carrier, s cut down to it)] on the known-exploited tier: when the host runs it, each program it is known by
     (a Go binary, a tool), else its package; and each kept container that loads it. A copy holds only its carrier's
@@ -1068,11 +1069,13 @@ def kev_carriers(s):
     out = []
     if s.runs:
         host = dataclasses.replace(s, loaded=set(), held=s.held & {""}, untold=s.untold & {""})
-        out += [(carrier(p), dataclasses.replace(host, programs={p})) for p in sorted(s.programs)] or \
-            [(carrier(s.name), host)]
+        if s.programs:
+            out += [(carrier(p, PROGRAM), dataclasses.replace(host, programs={p})) for p in sorted(s.programs)]
+        else:
+            out.append((carrier(s.source or s.name), host))
     for c in sorted(s.loaded):
-        out.append((carrier(c, True), dataclasses.replace(s, runs=False, programs=set(), loaded={c}, held=s.held & {c},
-                                                          untold=s.untold & {c})))
+        out.append((carrier(c, CONTAINER), dataclasses.replace(s, runs=False, programs=set(), loaded={c}, held=s.held & {c},
+                                                               untold=s.untold & {c})))
     return out
 
 
@@ -1082,7 +1085,12 @@ def net_carriers(s):
     exposes is that container's."""
     by = {}
     for (place, program), how in s.exposed.items():
-        part = carrier(place, True) if place else carrier(s.name if s.packages else program)
+        if place:
+            part = carrier(place, CONTAINER)
+        elif s.packages:
+            part = carrier(s.source or s.name)
+        else:
+            part = carrier(program, PROGRAM)
         by.setdefault(part, {})[(place, program)] = how
     return [(part, dataclasses.replace(s, exposed=exposed)) for part, exposed in sorted(by.items())]
 
@@ -1313,7 +1321,8 @@ def judge(facts, kev, expected, rows=False):
     """Judged from what was gathered; reads nothing else. A member in `expected` prints no finding and counts. Each tier's
     members are each CVE's carriers, each member's words and its group's head from its own carrier alone, so a tap or
     another carrier moves no one's group or words; the card's "Debian rates it unimportant" line follows the findings,
-    so a tapped member leaves it. The card's other counts, the metrics and --detail stay per CVE."""
+    so a tapped member leaves it. The card's other counts, the metrics and --detail stay per CVE, but --detail's Expected,
+    which lists the members' keys, the ones Undo takes."""
     expected = set(expected)
     listed, net = tiers(facts.subjects, kev)
     live = {k for k, subjects in listed.items() if where_of(subjects)}

@@ -1042,8 +1042,9 @@ entries go last, in the same commit as the change:
 
 ## 2026-11-14 A record remembered per thing but shown grouped carries its group in its key
 - Changed: the CVE watch's item keys gained their carrier, the thing you fix: `cve:<tier>:<ID>` became
-  `cve:<tier>/<carrier>:<ID>`, the carrier a host package by its source name, a host program no package owns (a Go binary, a
-  uv, npm or cargo tool) by its name, or a kept container as `container/<name>`, cleaned to `[A-Za-z0-9._+@-]` and cut at
+  `cve:<tier>/<carrier>:<ID>`, the carrier a host package by its source name (a dnf host's by its source RPM's), a host
+  program no package owns (a Go binary, a uv, npm or cargo tool) as `program/<name>`, or a kept container as
+  `container/<name>`, cleaned to `[A-Za-z0-9._+@-]` and cut at
   103 characters (was 40). Each tier prints one group per carrier, `cve:<tier>/<carrier>`, which is the start of each of its
   members' keys; the network tier's host groups are named by source package (`cve:net/sshd` became `cve:net/openssh`). The
   `min(names)` rule that chose one of several programs as a CVE's group is gone, and `Subject.exposed` records where each

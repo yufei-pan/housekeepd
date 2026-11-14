@@ -524,8 +524,10 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   that gets an answer (6 hours), a known-exploited one too. `--detail` has a section of each answer.
 - **Groups: one per thing to fix** (the user's pick, 2026-11-14, "Per thing to fix (Recommended)"). Each CVE prints once
   per carrier, what you fix: a host package by its source name (`openssh`, which fixes sshd and its other programs at
-  once), a host program no package owns by its name (a Go binary, a uv, npm or cargo tool), or a kept container
-  (`container/<name>`). On the known-exploited tier the carriers are, when the host runs it, each program it is known by,
+  once; on a dnf host the source RPM's name, from `rpm -qa`'s SOURCERPM, since dnf lists a notice once per binary, kernel
+  and kernel-core alike, and pacman's tracker names no source, so there it is the package), a host program no package
+  owns as `program/<name>` (a Go binary, a uv, npm or cargo tool: a distro package and a download of one name are two
+  carriers), or a kept container as `container/<name>`. On the known-exploited tier the carriers are, when the host runs it, each program it is known by,
   else its package, and each kept container that loads it; on the network tier, what the host exposes of a package is the
   package's, of a program no package owns the program's, and what a container exposes is the container's. Each tier
   prints one block per carrier: `status security known=hide again=warn group`, the head `warn [cve:net/<carrier>] CVEs
