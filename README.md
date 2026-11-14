@@ -144,7 +144,9 @@ that aren't known; the runs stay whole. No target is read then, so a `tunnel:<ad
 after two runs, while frp may still publish it (see Known limits). A container on a bridge of its own counts as exposed
 through a tunnel whose target is its own address (`tunnel/<port>`), or any tunnel while the targets aren't known
 (`tunnel/*`), on the inventory and the CVE watch, and the Security card's words name it ("the address of container
-<name>"). When a config file or an included one changed after its tunnel program started, the Security card, the CVE watch
+<name>"). A container on another's network (`--network container:<x>`, compose's `network_mode: service:<x>`, an app
+behind a VPN container) counts as exposed wherever its owner does, on the owner's published ports and address; the
+Security card's words name the owner. When a config file or an included one changed after its tunnel program started, the Security card, the CVE watch
 and the inventory each say "Tunnel config changed since the tunnel started, so what runs may differ (a restart clears this
 line, a reload doesn't)", naming the program and its command line, with no finding and no push; the file's change time
 counts, so a `chmod` or a `touch` shows it too (see Known limits).
@@ -978,8 +980,6 @@ Each is explained in `docs/limitations.md`.
   watch stops counting the service as exposed, so an open `cve:net` finding for a high-rated remote CVE in it closes
   6 to 12 hours later, silently (the watch runs every 6 hours, and a warning's close pushes nothing); the inventory's
   `exposed:tunnel/<port>` flag for it goes at its next run (also every 6 hours).
-- A container that shares another's network (`--network container:<x>`) is never counted as exposed, for a tunnel or a
-  published port (planned, with the CVE-group change that follows).
 - A different program taking over an approved published port doesn't push by its tunnel key (the key is the address and
   port); a socket bound beyond loopback still pushes by its own key, and the CVE watch still counts it exposed through the
   tunnel, so its high-rated remote CVEs push.

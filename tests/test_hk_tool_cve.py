@@ -19,7 +19,7 @@ import hkinv
 from hkinv import OsInfo
 from hkcore import blocks
 from test_hk_hkinv import go_binary
-from test_hk_tool_inventory import World, ctr, docker, listener, uv_tool
+from test_hk_tool_inventory import World, ctr, ctr_id, docker, listener, uv_tool
 
 sys.path.insert(0, str(HK / "tools" / "cve"))
 import cvefeeds    # noqa: E402
@@ -773,6 +773,17 @@ def test_a_container_whose_file_lists_do_not_read_is_not_asked_for_its_programs(
     (host.root / "containers/svc/var/lib/dpkg/info/webd.list").unlink()
     r = go(tool, host, fake)
     assert "programs of svc" in r and r.rc == 0
+
+
+def test_a_container_on_anothers_network_counts_its_programs_on_the_owners_ports(tool, host, fake):
+    """An app behind a VPN container (`network_mode: service:<vpn>`): what reaches the owner's published port reaches it."""
+    container_with_programs(host, fake, network="container:" + ctr_id("vpn-gw"))
+    assert "cve:net:" + A not in go(tool, host, fake).findings    # its owner not listed: nothing reaches it
+    host.proc(80, "/usr/sbin/vpnd", root=host.container_root("vpn-gw", database=False))
+    item = json.loads(host.answers[("docker", "inspect")][1]) + [ctr("vpn-gw", pid=80, ports=PUBLISHED)]
+    host.answers[("docker", "inspect")] = (0, json.dumps(item), "")
+    r = go(tool, host, fake)
+    assert "webd (exposed tcp/8443)" in r.findings["cve:net:" + A].text and "cve:net:" + B not in r.findings
 
 
 def bridged_address(host):

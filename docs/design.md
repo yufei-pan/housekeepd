@@ -201,8 +201,13 @@ it doesn't know:
   inventory). A target written as a name is never placed at a container, nor is an address this host holds (the Security
   card says "nothing listens there now" for it, so no two cards name two owners). While a tunnel's targets aren't known
   (for any reason, below, or no tunnel-programs list) every listener counts as exposed, and so does every running
-  container with an address of its own: `exposed:tunnel/*`, whatever it listens on and publishes. A container that shares
-  another's network has no address of its own and isn't counted (docs/limitations.md, deferred). When
+  container with an address of its own: `exposed:tunnel/*`, whatever it listens on and publishes. A container on another's
+  network (`NetworkMode` `container:<id or name>`: `--network container:<x>`, compose's `network_mode: service:<x>`, an
+  app behind a VPN container) has no port or address of its own: `hkinv.containers` gives it the network, ports and
+  addresses of the running container of the same engine that owns it (a chain followed to its end), and `Ctr.shares`
+  names that one, so every reader counts it as its owner (a loop, or an owner gone or stopped, leaves it with none).
+  `container_at` names the owner, never one on its network, so the Security card's words name the owner. What listens
+  inside isn't read, so it counts as exposed on all of its owner's ports, as any bridge container does. When
   those can't be matched the card says `Exposure not known: <names>`. So it does for an exposed
   listener no row took the flag of (a daemon with a root of its own that no container claims, a socket the kernel holds:
   `name:port`), and for a tunnel program whose targets aren't known, whatever the reason (by program name): it names no

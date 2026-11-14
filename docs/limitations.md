@@ -517,18 +517,6 @@ change takes it. Reviewers read this first and don't raise these again.
   known limitation with these facts (6 to 12 hours, a silent close, the inventory flag too), today's date and both
   questions quoted. Revisit with the per-finding 'couldn't look'.".
 
-### A container that shares another's network is never counted as exposed
-- Kind: deferred.
-- What the operator sees: a container started with `--network container:<x>` (compose `network_mode: service:<x>`, a
-  podman pod's members) has no address or published port of its own: what reaches it arrives at its owner's address or
-  ports. A tunnel target at the owner's address counts the owner's programs as exposed through the tunnel, and a port
-  the owner publishes counts the owner's, never the sharer's, so a high-rated remote CVE in the sharer (an app behind a
-  VPN sidecar) gets no `cve:net` push for being exposed. The published-port half was so before the tunnel cards.
-- Why: one rule in `hkinv.container_flags`, giving a sharing container its owner's addresses and ports, would fix both
-  halves; it changes what a container's exposure is, so it comes with the change that designs the CVE groups.
-- Revisit when: the next change, right after tunnel-cards (the one that designs "A CVE's group follows its first
-  exposed or running program").
-
 ### Two readers of a container's package database
 - Kind: deferred.
 - What the operator sees: nothing. `hkinv.container_file_owners` (which package lists a deleted file) and

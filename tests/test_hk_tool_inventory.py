@@ -163,11 +163,16 @@ def world(tmp_path):
     return World(tmp_path)
 
 
+def ctr_id(name):
+    """A made-up full container id, 64 hex digits as docker's, one a name."""
+    return (name.encode().hex() * 64)[:64]
+
+
 def ctr(name="web", image="vendor/web:1", digest="sha256:" + "ab" * 32, built="2025-03-04", pid=0, network="bridge",
         ports=None, restart="unless-stopped", auto_remove=False, labels=None, running=None):
     """One item of `docker inspect`, in docker's shape."""
     running = bool(pid) if running is None else running
-    return {"Name": "/" + name, "Image": digest,
+    return {"Id": ctr_id(name), "Name": "/" + name, "Image": digest,
             "Config": {"Image": image, "Labels": labels or {}},
             "HostConfig": {"RestartPolicy": {"Name": restart}, "AutoRemove": auto_remove, "NetworkMode": network,
                            "PortBindings": {}},
@@ -1414,6 +1419,84 @@ def test_a_running_container_on_a_bridge_has_its_addresses_and_a_stopped_one_non
                    bridge_ctr("stopped", pid=0)])
     ctrs, ok = hkinv.containers(world)
     assert ok and [(c.name, c.addresses) for c in ctrs] == [("shop", ("198.51.100.2", "2001:db8::2")), ("stopped", ())]
+
+
+# -- a container on another's network ----------------------------------------------------------------------------------
+
+def sharer(name, owner, pid=81):
+    """A container on `owner`'s network (`--network container:<owner>`, compose's `network_mode: service:<owner>`), as a
+    real one's inspect reads: docker names the owner by its full id, and the sharer has no port, binding or network of
+    its own."""
+    item = ctr(name, pid=pid, network="container:" + owner)
+    item["HostConfig"]["PortBindings"] = {}
+    item["NetworkSettings"]["Networks"] = {}
+    return item
+
+
+def shared_pair(world, **owner):
+    """`vpn-gw` publishes 8443 to everyone and holds a bridge address; `app-behind` is on its network."""
+    docker(world, [bridge_ctr("vpn-gw", pid=80, ports={"8001/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8443"}]}, **owner),
+                   sharer("app-behind", ctr_id("vpn-gw"))])
+    return {c.name: c for c in hkinv.containers(world)[0]}
+
+
+def test_a_container_on_anothers_network_holds_its_owners_ports_and_addresses(world):
+    ctrs = shared_pair(world)
+    gw, app = ctrs["vpn-gw"], ctrs["app-behind"]
+    assert (app.network, app.ports, app.addresses, app.shares) == (gw.network, gw.ports, gw.addresses, "vpn-gw")
+    assert (gw.shares, app.pid) == ("", 81)    # its own processes stay its own
+    targets = {("198.51.100.5", 80)}
+    assert hkinv.container_flags(app, targets, set()) == hkinv.container_flags(gw, targets, set()) == \
+        ["exposed:tcp/8443", "exposed:tunnel/80"]
+
+
+def test_a_container_named_by_name_is_its_owner_too(world):
+    docker(world, [bridge_ctr("vpn-gw", pid=80), sharer("app-behind", "vpn-gw")])
+    assert {c.name: c.shares for c in hkinv.containers(world)[0]} == {"vpn-gw": "", "app-behind": "vpn-gw"}
+
+
+def test_a_container_on_a_host_network_owners_network_is_on_the_hosts(world):
+    docker(world, [ctr("vpn-gw", pid=80, network="host"), sharer("app-behind", ctr_id("vpn-gw"))])
+    app = {c.name: c for c in hkinv.containers(world)[0]}["app-behind"]
+    assert (app.network, app.ports, app.addresses, app.shares) == ("host", [], (), "vpn-gw")
+
+
+def test_a_chain_of_shared_networks_ends_at_its_owner(world):
+    docker(world, [sharer("front", ctr_id("middle"), pid=82), sharer("middle", ctr_id("vpn-gw")),
+                   bridge_ctr("vpn-gw", pid=80, ports={"80/tcp": [{"HostIp": "", "HostPort": "8080"}]})])
+    ctrs = {c.name: c for c in hkinv.containers(world)[0]}
+    assert [(ctrs[n].shares, ctrs[n].ports) for n in ("front", "middle")] == [("vpn-gw", ctrs["vpn-gw"].ports)] * 2
+
+
+@pytest.mark.parametrize("items", [
+    [sharer("a", ctr_id("b"), pid=81), sharer("b", ctr_id("a"), pid=82)],    # a loop
+    [sharer("a", ctr_id("b"), pid=81), sharer("b", ctr_id("c"), pid=82), sharer("c", ctr_id("b"), pid=83)],    # one later on
+    [sharer("a", ctr_id("gone"), pid=81)],    # the owner is gone: its way in went with it
+    [sharer("a", ctr_id("b"), pid=81), bridge_ctr("b", pid=0, ports={"80/tcp": [{"HostIp": "", "HostPort": "8080"}]})],
+    #   stopped: its ports reach nothing
+], ids=["loop", "loop-later", "owner-gone", "owner-stopped"])
+def test_a_shared_network_with_no_running_owner_is_left_as_it_was(world, items):
+    docker(world, items)
+    a = {c.name: c for c in hkinv.containers(world)[0]}["a"]
+    assert (a.network.startswith("container:"), a.ports, a.addresses, a.shares) == (True, [], (), "")
+    assert hkinv.container_flags(a, {hkinv.EVERY_LISTENER}, set()) == []
+
+
+def test_the_container_at_an_owners_address_is_the_owner(world):
+    """Both hold the address, so the Security card's words ("the address of container <name>") name the owner."""
+    ctrs = shared_pair(world)
+    for order in ([ctrs["app-behind"], ctrs["vpn-gw"]], [ctrs["vpn-gw"], ctrs["app-behind"]]):
+        assert hkinv.container_at(order, "198.51.100.5", set()).name == "vpn-gw"
+    assert hkinv.container_at([ctrs["app-behind"]], "198.51.100.5", set()).name == "app-behind"
+
+
+def test_the_inventory_row_of_a_container_on_anothers_network_has_its_owners_flags(tool, world):
+    world.proc(80, "/usr/sbin/vpnd", root=world.container_root("vpn-gw"))
+    world.proc(81, "/usr/bin/app", root=world.container_root("app-behind"))
+    shared_pair(world)
+    r = world.go(tool)
+    assert "exposed:tcp/8443" in r.flags("container", "docker", "app-behind")
+    assert "exposed:tcp/8443" in r.flags("container", "docker", "vpn-gw")
 
 
 def test_a_tunnel_target_at_a_containers_address_flags_the_container_and_a_name_never_does(world):
