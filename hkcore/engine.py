@@ -126,8 +126,6 @@ def old_key(key):
 # carrier's member (_item_keys). Only the CVE watch's own items: no other tool's key is touched.
 CVE_TOOL = "cve"
 COPIED = ("cve:kev", "cve:net")    # the CVE watch's tiers
-COPIED_STATES = ("known", "expected")
-#   what an old item hands on: a `seen` one would only turn a new carrier's push into amber
 
 
 def copied_from(key):
@@ -866,7 +864,7 @@ class Engine:
             self._close(rows[GREY], now)
         expected = self._baseline(tool, host, current, rows, r.incomplete, now)
         if tool.name == CVE_TOOL and not r.incomplete and not r.truncated:
-            self._drop_copied(tool.name, host.name)
+            self._drop_copied(host.name)
         groups = _fold(current)
         quick = tool.every is not None and tool.every >= NO_DEBOUNCE_EVERY_S
         for ident, f in current.items():
@@ -874,7 +872,8 @@ class Engine:
                           now=now, kind=f.kind, hold=f.hold if f.kind == "hog" else None,
                           debounce=not (quick and f.kind == "security"), members=groups.get(ident))
             if ident in groups:
-                self.store.set_group(tool.name, host.name, ident, [m.ident for m in groups[ident]], not r.incomplete)
+                self.store.set_group(tool.name, host.name, ident, [m.ident for m in groups[ident]],
+                                     not r.incomplete and not r.truncated)
         for ident, row in rows.items():
             if ident in expected:
                 self._close(row, now, resolve=False)    # an Expected item never counts as missing: it goes quietly
@@ -976,21 +975,22 @@ class Engine:
         """A copy of the old `known` or `expected` item of the CVE member ident (copied_from), with its state, first
         sighting and time of change (an Expected's date on the page) and ident's own text, or None. In any run, an
         incomplete one too: without it each carrier would be new, a case and a push. The old item stays for the carriers
-        still to print. A `seen` one is never copied (COPIED_STATES), and a key of the old form has no old item."""
+        still to print. A `seen` one is never copied: it would only turn a new carrier's push into amber. A key of the old
+        form has no old item."""
         old = self.store.item(tool, host, copied_from(ident))
-        if old is None or old["state"] not in COPIED_STATES:
+        if old is None or old["state"] not in ("known", "expected"):
             return None
         self.store.copy_item(tool, host, old["key"], ident, text)
         return self.store.item(tool, host, ident)
 
-    def _drop_copied(self, tool, host):
+    def _drop_copied(self, host):
         """At the end of a whole CVE run: every old-form item on the host goes, in any state and printed or not. The
         carriers this run showed took their copies first, and a later carrier has nothing to copy, so it is new, however
         long its CVE was absent. An incomplete or cut-off run deletes nothing: a carrier it didn't print can still
         inherit."""
         for i in self.store.items(host=host):
-            if i["tool"] == tool and is_old_cve(i["key"]):
-                self.store.delete_item(tool, host, i["key"])
+            if i["tool"] == CVE_TOOL and is_old_cve(i["key"]):
+                self.store.delete_item(CVE_TOOL, host, i["key"])
 
     def _reached(self, tool, host, now):
         """A run the host answered (any exit, or a timeout) proves it is up, whatever the tool did."""
@@ -1168,7 +1168,7 @@ class Engine:
 
     def _item_keys(self, tool, host, key, state=None):
         """The keys of the items `key` names (in `state`, when given): the item of that key; for a CVE key in its old
-        form (`cve:net:<ID>`), that item if it is still there and every member copied from it, one a carrier; for a
+        form (`cve:net:<ID>`), that item if it is still there and every member whose key derives from it, one a carrier; for a
         listener's in its old form (REKEYED: `listen:tcp/9090`), the one item that has it as its old key, when exactly
         one does. [] when none."""
         key = str(key).strip()

@@ -1738,10 +1738,10 @@ def watch(tmp_path):
 CVE_AGAIN = "status security known=hide again=warn"    # what tools/cve/run prints
 
 
-def cve_run(engine, items=(), note=None, exit=0, info=CVE_INFO):
+def cve_run(engine, items=(), note=None, exit=0, info=CVE_INFO, truncated=False):
     """One scheduled run, shaped as tools/cve/run prints it: the plain block with the note, then the security block."""
     extra = "Asked 3 of 3\n\n" + (block("status", [note]) if note else "") + (block(info, list(items)) if items else "")
-    return feed(engine, "cve", "hub", [], extra=extra, exit=exit, step=SIX_H)
+    return feed(engine, "cve", "hub", [], extra=extra, exit=exit, step=SIX_H, truncated=truncated)
 
 
 def cve_items(engine):
@@ -2360,8 +2360,8 @@ def kev(*n):
     return ["warn [cve:kev/webd:CVE-2026-%d] CVE-2026-%d known exploited (VendorA Widget): webd" % (1000 + i, 1000 + i) for i in n]
 
 
-def grouped(engine, *n, head=HEAD, exit=0):
-    return cve_run(engine, [head, *net(*n)], exit=exit, info=GROUP)
+def grouped(engine, *n, head=HEAD, exit=0, truncated=False):
+    return cve_run(engine, [head, *net(*n)], exit=exit, info=GROUP, truncated=truncated)
 
 
 def pushed_group(engine, *n):
@@ -2476,6 +2476,16 @@ def test_an_incomplete_run_closes_nothing_and_clears_no_member(watch):
         cve_run(watch, exit=3)
     assert group_row(watch) is not None and watch.store.case(case["id"])["closed"] is None
     assert watch.store.item("cve", "hub", cve_key(2))["grp"] == GROUP_KEY and kinds(watch) == ["security"]
+
+
+def test_a_cut_off_run_clears_no_member(watch):
+    """Its output may stop before a member that is still there, so it is not whole for the group: the member stays in it
+    (as in an incomplete run's), and the next whole run takes it out."""
+    pushed_group(watch, 1, 2, 3)
+    grouped(watch, 1, truncated=True)
+    assert watch.store.item("cve", "hub", cve_key(3))["grp"] == GROUP_KEY
+    grouped(watch, 1)
+    assert watch.store.item("cve", "hub", cve_key(3))["grp"] == "" and watch.store.item("cve", "hub", cve_key(2))["grp"] == ""
 
 
 def closed_group(engine, *n):
@@ -2685,7 +2695,7 @@ def test_an_old_item_whose_cve_was_not_printed_is_gone_after_the_first_whole_run
 
 
 @pytest.mark.parametrize("state", ["known", "expected"])
-def test_an_incomplete_first_run_leaves_no_old_item_to_hand_its_state_to_a_later_carrier(watch, state):
+def test_the_whole_run_after_an_incomplete_first_one_removes_the_old_item_so_a_later_carrier_is_new(watch, state):
     """The incomplete run copies the old item to webd, whose CVE the tool then no longer prints (it is hidden, or tapped).
     The next whole run deletes the old item all the same, so a container that brings the CVE three runs later is new."""
     stored_by_an_older_housekeepd(watch, state)
