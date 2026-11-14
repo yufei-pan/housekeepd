@@ -1843,8 +1843,11 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
 
 ## The page and the API
 
-`web.py` serves HTTP/1.1 on a unix socket that only root can reach (folder 0700, socket 0600). `tailscale serve`
-proxies to it. A connection silent for `IDLE_S` (120 s) is closed: longer than the proxy's 90 s idle keep-alive, so the
+`web.py` serves HTTP/1.1 on a unix socket that only root can reach (folder 0700, socket 0600). A socket folder with a
+wider mode is set to 0700 at start, and logged, when it is housekeepd's own (a real folder, not a link; root's; holding
+only the socket, the CLI token and its temp file: a folder made by hand or by an older unit); a folder owned by anyone
+else, a link, or a shared one (`/run`, `/tmp`, any with other files in it) is refused with the fix named, since a chmod
+there would change what other programs see. `tailscale serve` proxies to it. A connection silent for `IDLE_S` (120 s) is closed: longer than the proxy's 90 s idle keep-alive, so the
 proxy, not this server, closes the connections it keeps spare. An optional loopback TCP listener serves only
 `/api/health` and `/api/events`, with no cap on connections at once (its one client sends about ten events a day;
 `IDLE_S` frees a silent one).

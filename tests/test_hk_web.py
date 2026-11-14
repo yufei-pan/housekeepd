@@ -930,12 +930,55 @@ def test_a_second_server_does_not_take_a_live_socket(srv):
     assert web.socket_in_use(srv.sock) and not web.socket_in_use(srv.base / "nothing.sock")
 
 
+def test_a_socket_folder_of_the_daemons_own_with_a_wider_mode_is_set_to_0700(capfd):
+    """A folder made by hand (umask 022) or by an older unit, holding only housekeepd's own files (the stale socket,
+    the CLI token and its temp file): the daemon sets it to 0700 and says so, instead of refusing to start."""
+    base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
+    try:
+        run = base / "run"
+        run.mkdir()
+        (run / "cli.token").write_text("t")
+        (run / "cli.token.new").write_text("t")
+        old = socket.socket(socket.AF_UNIX)
+        old.bind(str(run / "web.sock"))
+        old.close()
+        os.chmod(run, 0o755)
+        servers = web.make_servers(FakeEngine(), Config(socket=run / "web.sock", cli_token=run / "cli.token",
+                                                        events_listen=None))
+        assert stat.S_IMODE(os.stat(run).st_mode) == 0o700
+        assert "the socket's folder %s was 0755 and holds only housekeepd's own files: set to 0700" % run \
+            in capfd.readouterr().err
+        servers[0].server_close()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def test_a_wider_socket_folder_that_is_not_the_daemons_own_is_refused_and_left_as_it_is():
+    """With another file in it (a shared folder), or through a link (the chmod would land on the link's target), the
+    folder keeps its mode and the daemon refuses: only a folder that is housekeepd's own is changed."""
+    base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
+    try:
+        (base / "shared").mkdir()
+        (base / "shared" / "someone-else.pid").write_text("1")
+        (base / "target").mkdir()
+        os.symlink(base / "target", base / "link")
+        for folder in ("shared", "target"):
+            os.chmod(base / folder, 0o755)
+        for folder in ("shared", "link"):
+            with pytest.raises(ValueError, match="must be root's and 0700"):
+                web.make_servers(FakeEngine(), Config(socket=base / folder / "web.sock", events_listen=None))
+            assert stat.S_IMODE(os.stat(base / folder).st_mode) == 0o755 and not (base / folder / "web.sock").exists()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def test_a_socket_folder_that_is_not_private_is_refused():
     if os.geteuid() != 0:
         pytest.skip("needs root: it hands a folder to another user, and only a folder root does not own is refused")
     base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
     try:
         (base / "open").mkdir()
+        (base / "open" / "other-file").write_text("x")    # not the daemon's own folder: the mode is left alone
         os.chmod(base / "open", 0o750)
         with pytest.raises(ValueError, match="must be root's and 0700"):
             web.make_servers(FakeEngine(), Config(socket=base / "open" / "web.sock", events_listen=None))
