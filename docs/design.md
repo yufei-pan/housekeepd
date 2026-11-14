@@ -209,11 +209,14 @@ it doesn't know:
   card says "nothing listens there now" for it, so no two cards name two owners). While a tunnel's targets aren't known
   (for any reason, below, or no tunnel-programs list) every listener counts as exposed, and so does every running
   container with an address of its own: `exposed:tunnel/*`, whatever it listens on and publishes. A container on another's
-  network (`NetworkMode` `container:<id or name>`: `--network container:<x>`, compose's `network_mode: service:<x>`, an
-  app behind a VPN container) has no port or address of its own: `hkinv.containers` gives it the network, ports and
+  network (`NetworkMode` `container:<id or name>`: `--network container:<x>`, compose's `network_mode: service:<x>`, a
+  podman pod's members, which name the pod's infra container by its full id, an app behind a VPN container) has no port
+  or address of its own: `hkinv.containers` gives it the network, ports and
   addresses of the running container of the same engine that owns it (a chain followed to its end), and `Ctr.shares`
-  names that one, so every reader counts it as its owner (a loop, or an owner gone or stopped, leaves it with none).
-  `container_at` names the owner, never one on its network, so the Security card's words name the owner. What listens
+  names that one, so the readers that work from `Ctr` see its owner's (a loop, or an owner gone or stopped, leaves it
+  with none). `container_at` over the whole list names the owner, not one on its network, so the Security card's words
+  name the owner; asked of the sharer alone (`container_flags` works one container at a time) it holds the address too,
+  and counts it, as it should. What listens
   inside isn't read, so it counts as exposed on all of its owner's ports, as any bridge container does. When
   those can't be matched the card says `Exposure not known: <names>`. So it does for an exposed
   listener no row took the flag of (a process in a root of its own that is neither a folder of the host's tree nor a kept
@@ -534,9 +537,9 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   103 characters, the group key's own 121 (`GROUP_KEY`) less the longest head, `cve:kev/container/` (18). A member's words
   and its group's head come from its carrier's places alone (each subject cut down to that carrier), so another carrier
   changes neither. The card's counts, the metrics and `--detail` stay per CVE; `N expected` counts members.
-- A member in the `expected` param prints no finding and counts: one carrier's tap leaves the others, and Ubuntu is still
-  asked about the CVE for a package a member that prints names. The tier is in the key, so an exposed CVE that joins the
-  list is new, and an Expected on one tier leaves the other.
+- A member in the `expected` param prints no finding and counts: one carrier's tap leaves the others. Ubuntu is asked,
+  per CVE, about the packages a member that prints names, so a package whose members are all tapped isn't asked. The tier
+  is in the key, so an exposed CVE that joins the list is new, and an Expected on one tier leaves the other.
 - Anything that didn't answer goes on `not_answered`: exit 3 and `note [cve:not-asked]`, so nothing closes and no baseline
   is taken. Only a source whose silence could hide something or wrongly close it: snap and flatpak failing is a label
   (`snaps not counted`), a container or host package whose file lists didn't read whole counts as live, with the card
@@ -829,21 +832,24 @@ list. Undo removes the item. On a group it marks every current member and closes
 member is a new item: a new case and a push. Undo by the group's key forgets all its expected members. `hk expected`
 takes either key. On a closed group case the tap marks only what that case listed, and it isn't offered while another case
 owns the group's open row. A member undone on its open case rejoins with no second push: that case told it. The CVE
-watch's key before the carrier, `cve:net:<CVE>`, still names that CVE on the host: `hk expected` and its Undo by it take
-the old item while it stands and every carrier's member copied from it (`Engine._item_keys`).
+watch's key before the carrier, `cve:net:<CVE>`, still names that CVE on everything that carries it now: `hk expected` and
+its Undo by it take the old item while it stands and every carrier's member that has an item (`Engine._item_keys`), not
+a carrier that brings the CVE later, which is new and pushes.
 
 **The CVE watch's carrier carry.** Its items were one per CVE per host until 2026-11-14 (`cve:<tier>:<CVE>`); they
 are one per CVE and carrier now. An old item named no carrier, so it stood for every one: in any run, a member with no
-item whose old key has one takes a copy (`Store.copy_item`: its state, first sighting and time of change, so an
-Expected's date holds, and the member's own words; `Engine._copy_old`). At the end of a whole run (not incomplete, not cut
-off) every old item whose tier and CVE the run printed goes, copied from in that run or before, so a carrier that
-brings the CVE later is new, and so does every old `seen` item, whatever printed: its carrier can't be known, and all it
-would do is turn a new carrier's push into amber (`Engine._drop_copied`). An old `known` or `expected` item whose CVE
-doesn't print waits for the run that prints it. An incomplete run copies and deletes nothing, so a carrier it didn't print
-can still inherit. Only the CVE watch's items (`CVE_TOOL`) are touched. This goes against "re-keying carries an old item
-over only to the same who" (2026-11-03): the old key named no who, so the old item did cover every carrier until then,
-and reading the carriers back out of stored words would parse text that was cut. A closed case's `listed` keeps the old
-keys; its Expected tap then marks nothing, as when its items are gone.
+item whose old key has a `known` or `expected` one takes a copy (`Store.copy_item`: its state, first sighting and time of
+change, so an Expected's date holds, and the member's own words; `Engine._copy_old`). A `seen` item is never copied: it
+says an old push was told, not for which carrier, and copied it would only turn a new carrier's push into amber. At the
+end of every whole run (not incomplete, not cut off) every old item on the host goes, in any state, its CVE printed or
+not (`Engine._drop_copied`), so a carrier after that run is new, however long its CVE was absent. None waits for its CVE:
+a waiting one would be copied to whatever carried the CVE next, and hide a new thing with an old CVE (a CVE held back
+by Ubuntu's triage pushes once when it prints, if rated needed). An incomplete run copies but deletes nothing, so a
+carrier it didn't print can still inherit. Only the CVE watch's items (`CVE_TOOL`) are touched. This goes against
+"re-keying carries an old item over only to the same who" (2026-11-03): the old key named no who, so the old item did
+cover every carrier until then, and reading the carriers back out of stored words would parse text that was cut. A
+closed case's `listed` keeps the old keys, and its old items are gone after the first whole run, so its Expected tap then
+marks nothing.
 
 **Hogs.** The host tool reports a process at 90 % of a core for 30 minutes, or at 30 % of memory for 10 minutes,
 as a hog with a hold. It stays hidden until the hold passes, then opens at most one case per process name per day.

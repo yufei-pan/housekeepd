@@ -121,11 +121,13 @@ def old_key(key):
 
 # The CVE watch's items gained their carrier (2026-11-14): `cve:net:<ID>` became `cve:net/<carrier>:<ID>`, one item per
 # CVE and thing that carries it (tools/cve/run). An old item named no carrier, so until then it stood for every one: a
-# member with no item takes a copy of the old item's state, in any run (_copy_old); a whole run deletes the old item once
-# its tier and ID print, and every old `seen` one at once (_drop_copied); `hk expected` by the old key names every
+# member with no item takes a copy of an old `known` or `expected` item's state, in any run (_copy_old); every whole run
+# deletes every old item, so a carrier after that one is new (_drop_copied); `hk expected` by the old key names every
 # carrier's member (_item_keys). Only the CVE watch's own items: no other tool's key is touched.
 CVE_TOOL = "cve"
 COPIED = ("cve:kev", "cve:net")    # the CVE watch's tiers
+COPIED_STATES = ("known", "expected")
+#   what an old item hands on: a `seen` one would only turn a new carrier's push into amber
 
 
 def copied_from(key):
@@ -862,10 +864,9 @@ class Engine:
                 if row["tool"] == tool.name and row["host"] == host.name}
         if GREY in rows:
             self._close(rows[GREY], now)
-        printed = {copied_from(ident) for ident in current} - {None}    # before _baseline drops what it rules no finding
         expected = self._baseline(tool, host, current, rows, r.incomplete, now)
         if tool.name == CVE_TOOL and not r.incomplete and not r.truncated:
-            self._drop_copied(tool.name, host.name, printed)
+            self._drop_copied(tool.name, host.name)
         groups = _fold(current)
         quick = tool.every is not None and tool.every >= NO_DEBOUNCE_EVERY_S
         for ident, f in current.items():
@@ -972,22 +973,23 @@ class Engine:
         return self.store.item(tool, host, ident)
 
     def _copy_old(self, tool, host, ident, text):
-        """A copy of the item under the CVE member ident's old key (copied_from), with its state, first sighting and
-        time of change (an Expected's date on the page) and ident's own text, or None. In any run, an incomplete one too:
-        without it each carrier would be new, a case and a push. The old item stays for the carriers still to print."""
-        old = copied_from(ident)
-        if old is None or not self.store.copy_item(tool, host, old, ident, text):
+        """A copy of the old `known` or `expected` item of the CVE member ident (copied_from), with its state, first
+        sighting and time of change (an Expected's date on the page) and ident's own text, or None. In any run, an
+        incomplete one too: without it each carrier would be new, a case and a push. The old item stays for the carriers
+        still to print. A `seen` one is never copied (COPIED_STATES), and a key of the old form has no old item."""
+        old = self.store.item(tool, host, copied_from(ident))
+        if old is None or old["state"] not in COPIED_STATES:
             return None
+        self.store.copy_item(tool, host, old["key"], ident, text)
         return self.store.item(tool, host, ident)
 
-    def _drop_copied(self, tool, host, printed):
-        """At the end of a whole CVE run: each old-form item whose tier and ID it printed (`printed`, their old keys)
-        goes, copied from in this run or before, so a later carrier is new; and so does every old-form `seen` one,
-        whose carrier can't be known and which would only turn a new carrier's push into amber. An old `known` or
-        `expected` one whose CVE didn't print waits for the run that prints it. An incomplete run deletes nothing: a
-        carrier it didn't print can still inherit."""
+    def _drop_copied(self, tool, host):
+        """At the end of a whole CVE run: every old-form item on the host goes, in any state and printed or not. The
+        carriers this run showed took their copies first, and a later carrier has nothing to copy, so it is new, however
+        long its CVE was absent. An incomplete or cut-off run deletes nothing: a carrier it didn't print can still
+        inherit."""
         for i in self.store.items(host=host):
-            if i["tool"] == tool and is_old_cve(i["key"]) and (i["key"] in printed or i["state"] == "seen"):
+            if i["tool"] == tool and is_old_cve(i["key"]):
                 self.store.delete_item(tool, host, i["key"])
 
     def _reached(self, tool, host, now):
