@@ -868,7 +868,8 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
     same after the start as before (`ConditionACPower=` on `apt-daily-upgrade.service` does this), so the previous
     run's result and journal are never read and no offer follows;
   - `note systemctl did not answer, so nothing was started; the Updates card will judge it`, when the unit's state
-    couldn't be read: no start, no hand-off file, and no pause of an approved auto-fix (the finding decides);
+    couldn't be read: no start, no hand-off file, and no pause at once of an approved auto-fix (the finding decides
+    at the check deadline);
   - `fail the update script did not take the step hand-off, so every step ran`, for a run that otherwise ended
     success (a failed run gets its own text plus `; the step hand-off was not taken`);
   - `note could not tell whether the step hand-off was taken`, which is not a confirmation;
