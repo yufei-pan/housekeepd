@@ -1020,6 +1020,12 @@ Each is explained in `docs/limitations.md`.
   no automatic match can push for these.
 - A CVE push can be off target, or stale after a vendor patch, and one CVE on three hosts, or on three things to fix on
   one host (packages, programs, containers), pushes three times; one Expected tap per thing and tier per host ends each.
+- Two things of one name on a host (a Docker and a Podman container, or two copies of a program no package owns) are
+  one thing to the CVE watch: one case, and the second one's copy of a CVE doesn't push.
+- The upgrade to per-thing CVE keys has one-time effects up to each host's first whole CVE run: a CVE showing then
+  under a renamed key pushes once more, a thing first seen then takes its CVE's old state, a CVE held in Ubuntu's
+  triage then loses its old state and pushes once when it prints, and an Undo of a CVE Expected entry then may not
+  hold. Deploy with no CVE finding open, and wait for that run before an Undo.
 - When ubuntu.com doesn't answer, an Ubuntu host's hits it was to be asked about print nothing that run (the card says
   "Not answered: ubuntu.com did not answer", the run is exit 3, nothing closes), so a real new hit first seen during an
   outage waits for the next run that gets an answer, 6 hours later. A host that never reaches ubuntu.com keeps its CVE

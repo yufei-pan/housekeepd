@@ -215,11 +215,8 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: telling whether a CVE truly reaches this use takes reading the code, and Ask Claude is one tap on the push.
   This trades a rare false push for not missing a real one. The distribution's own triage is what the feeds lag, so it
   is asked for the few hits that would push, not for every hit. One CVE on several things is a case each, so each case
-  closes only when its own thing is fixed and a new thing with an old CVE pushes (the pick of 2026-11-14 below). At the
-  upgrade that gave each thing its own item, one rule is the exception, once: a carrier printed in any run up to the
-  first whole run after it inherits its CVE's old known or expected state (the CVEs hidden on the first run, and a
-  tapped one, stay hidden), and every old item goes at that whole run, so a carrier after it is new. A CVE that doesn't
-  print in those runs (Ubuntu holding it in triage, say) loses its old state, and pushes once when it prints.
+  closes only when its own thing is fixed and a new thing with an old CVE pushes (the pick of 2026-11-14 below). The
+  upgrade to these keys has one-time effects of its own: "Upgrading to per-thing CVE keys" below.
 - Revisit when: more than one false push a month. The first day had two, one of which the entry below stops. By
   2026-11-11 the line was passed: several pushes in a week for CVEs the distribution had already ruled on or not yet
   triaged, which asking the distribution's own status stops, and others for a listed library on an image's disk that no
@@ -250,6 +247,43 @@ change takes it. Reviewers read this first and don't raise these again.
   known-exploited one too." That pick replaced our own call that a hit pushes when ubuntu.com is silent. (Ours: the list
   of other statuses that push and the reasons the card gives were not in any of the questions; they are how the picks
   were built.)
+
+### Upgrading to per-thing CVE keys
+- Kind: known limitation.
+- What the operator sees: once, in the runs from the upgrade to each host's first whole CVE run (one 6-hour gap when
+  the first run is whole):
+  - a CVE that shows at the upgrade, in an open case or amber, under a key that changed shape (a container's, a
+    program's, a package now named by its source, a network-tier package once named by its program) pushes once more:
+    the old case closes as resolved with no push, and the renamed group opens a new case and pushes. A CVE in a group
+    whose key is kept joins its open case with one more push;
+  - a thing first printed in those runs takes its CVE's old known or expected state for good, so a new thing with an
+    old CVE stays quiet then;
+  - a CVE that doesn't print in those runs (Ubuntu holding it in triage, say, or a tapped network-tier CVE that is also
+    known exploited and untapped while Ubuntu hasn't triaged it) loses its old state, and pushes once when it prints;
+  - after an incomplete or cut-off first run, an Undo on a CVE Expected entry is redone by the next run (Undo on the
+    old-form entry removes both);
+  - the first run's card shows a tapped CVE as exposed without its "expected" count, with no push.
+
+  Deploying with no CVE finding open, and not tapping Undo on a CVE Expected entry until each host's first whole CVE
+  run, leaves only the CVEs held in triage.
+- Why: each fix is permanent code for an event that happens once per install: matching old keys when a group is
+  compared, copying old `seen` items with exceptions of their own, taking old taps into Ubuntu's triage hold.
+- Revisit when: another change renames CVE keys, so the upgrade would happen again, or an operator loses a tap to it.
+- Approved: 2026-11-14, asked how to handle the one-time effects of the new CVE keys at the deploy, the user picked
+  "Accept, write it down (Recommended)".
+
+### Two things of one name on a host share a CVE case
+- Kind: known limitation.
+- What the operator sees: a Docker container and a Podman container with the same name on one host, or two copies of a
+  program no package owns at two paths (two `gh` binaries, say), are one thing to the CVE watch: their CVEs share one
+  case, which closes only when neither has the CVE, and the second one gaining a CVE the first already has doesn't
+  push. A package and a program of one name are two things.
+- Why: the key carries the name the operator knows. The engine in a container's key and the path in a program's would
+  split them, but a program reinstalled at another path would then push again as new, and both shapes are rare.
+- Revisit when: an operator runs both container engines with one container name, or keeps two copies of a program at
+  different versions.
+- Approved: 2026-11-14, asked what should happen when two things with the same name on one host share one CVE case,
+  the user picked "Accept, write it down (Recommended)".
 
 ### A container on another release is judged by the feeds alone
 - Kind: known limitation.
