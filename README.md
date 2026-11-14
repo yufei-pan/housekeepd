@@ -144,10 +144,13 @@ that aren't known; the runs stay whole. No target is read then, so a `tunnel:<ad
 after two runs, while frp may still publish it (see Known limits). A container on a bridge of its own counts as exposed
 through a tunnel whose target is its own address (`tunnel/<port>`), or any tunnel while the targets aren't known
 (`tunnel/*`), on the inventory and the CVE watch, and the Security card's words name it ("the address of container
-<name>"). When a config file or an included one changed after its tunnel program started, the Security card, the CVE watch
-and the inventory each say "Tunnel config changed since the tunnel started, so what runs may differ (a restart clears this
-line, a reload doesn't)", naming the program and its command line, with no finding and no push; the file's change time
-counts, so a `chmod` or a `touch` shows it too (see Known limits).
+<name>"). A container on another's network (`--network container:<x>`, compose's `network_mode: service:<x>`, a podman
+pod's members, an app behind a VPN container) counts as exposed wherever its owner does, on the owner's published ports
+and address; the Security card's words name the owner. When a config file or an included one changed after its tunnel
+program started, the Security card, the CVE watch and the inventory each say "Tunnel config changed since the tunnel
+started, so what runs may differ (a restart clears this line, a reload doesn't)", naming the program and its command
+line, with no finding and no push; the file's change time counts, so a `chmod` or a `touch` shows it too (see Known
+limits).
 `security` reviews each target a tunnel's config names as published to the internet, one finding per
 address and port whether or not something listens there, on this machine or another: key
 `tunnel:<address>/<port>`, covered by a list line `tunnel 127.0.0.1:6543` (`tunnel 6543` for any address; a `tcp` line
@@ -978,8 +981,6 @@ Each is explained in `docs/limitations.md`.
   watch stops counting the service as exposed, so an open `cve:net` finding for a high-rated remote CVE in it closes
   6 to 12 hours later, silently (the watch runs every 6 hours, and a warning's close pushes nothing); the inventory's
   `exposed:tunnel/<port>` flag for it goes at its next run (also every 6 hours).
-- A container that shares another's network (`--network container:<x>`) is never counted as exposed, for a tunnel or a
-  published port (planned, with the CVE-group change that follows).
 - A different program taking over an approved published port doesn't push by its tunnel key (the key is the address and
   port); a socket bound beyond loopback still pushes by its own key, and the CVE watch still counts it exposed through the
   tunnel, so its high-rated remote CVEs push.
@@ -989,15 +990,18 @@ Each is explained in `docs/limitations.md`.
   tailnet address) is missed.
 - The tunnel match doesn't read whether a frp service is tcp or udp: a tcp service's port also counts a udp listener on
   it at the same address as exposed through the tunnel, and the reverse (toward a push).
-- A process in a root of its own that no kept container claims (a sandboxed daemon, a chrooted mail helper) is judged by
-  nothing for the CVE watch: a known-exploited CVE only it uses stays on the card under "no service runs it" (deferred).
-- A CVE that several programs carry sits in the group of the first of them by name that is exposed or running; when that
-  program is gone for two runs, the CVE moves to another's group: the old case closes as resolved and the CVE stays amber
-  with no case and no push (deferred).
-- A failed `systemctl list-sockets` leaves a socket-activated listener without its unit name, so an expected one pushes as
-  new; a `ss` that fails with some output is read as the whole listing (deferred).
+- A process in a private root (a sandbox with the host's files bound into a root of its own, or a root reached through
+  a bind mount in its own mount namespace; a chroot into a folder of the host's tree is the host's), that no kept
+  container claims and that is not in a throwaway container (the CVE watch leaves those out of its judgement by
+  design, and names an exposed listener of one under "Exposure not known"), is judged by nothing for the CVE watch: a
+  known-exploited CVE only it uses stays on the card under "no service runs it" (deferred).
+- A run whose output passes the output cap is cut off; a finding past the cut counts as missing, so two such runs in
+  a row close it as resolved (deferred).
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
+- A kept container is one that isn't started with `--rm` and has a restart policy other than `no` (or none), or that a
+  unit runs (a `PODMAN_SYSTEMD_UNIT` label); the CVE watch skips every other container as throwaway, and the card counts
+  them.
 - A known-exploited CVE pushes only for a package that a service, or a kept container's process, runs, maps, has open,
   or has a setuid or setgid file of as the tool runs (every 6 hours), or that is all scripts, jars or the like, or ships
   Python, Perl, PHP or Ruby code beside its library (those push whenever installed, unused bindings too); a library loaded per job or on demand stays on the card under "no service runs it", and a
@@ -1010,13 +1014,18 @@ Each is explained in `docs/limitations.md`.
   distribution says doesn't apply can still push; one Expected tap ends it.
 - A CVE is matched by source package, so a container that runs only one part of a source (the `ssh` client) is flagged
   for a flaw in another (`sshd`); one Expected tap on the CVE ends it.
-- A CVE that pushed for one program and cleared comes back amber, with no push, for a later program on the same CVE.
 - A word typed as a turn ends, or as Claude Code hits the usage limit, followed by a crash in that moment, leaves no trace.
 - After a crash, your last words go with your next message behind a note to check first, so they can reach Claude twice.
 - The CVE card's "Not asked" line names what no feed answers for, and a record with no rating is counted, never clear;
   no automatic match can push for these.
-- A CVE push can be off target, or stale after a vendor patch, and one CVE on three hosts pushes three times; one
-  Expected tap per program and tier per host ends each.
+- A CVE push can be off target, or stale after a vendor patch, and one CVE on three hosts, or on three things to fix on
+  one host (packages, programs, containers), pushes three times; one Expected tap per thing and tier per host ends each.
+- Two things of one name on a host (a Docker and a Podman container, or two copies of a program no package owns) are
+  one thing to the CVE watch: one case, and the second one's copy of a CVE doesn't push.
+- The upgrade to per-thing CVE keys has one-time effects up to each host's first whole CVE run: a CVE showing then
+  under a renamed key pushes once more, a thing first seen then takes its CVE's old state, a CVE held in Ubuntu's
+  triage then loses its old state and pushes once when it prints, and an Undo of a CVE Expected entry then may not
+  hold. Deploy with no CVE finding open, and wait for that run before an Undo.
 - When ubuntu.com doesn't answer, an Ubuntu host's hits it was to be asked about print nothing that run (the card says
   "Not answered: ubuntu.com did not answer", the run is exit 3, nothing closes), so a real new hit first seen during an
   outage waits for the next run that gets an answer, 6 hours later. A host that never reaches ubuntu.com keeps its CVE

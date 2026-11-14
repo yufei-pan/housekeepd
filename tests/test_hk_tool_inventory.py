@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 import textwrap
 import time
 
@@ -62,6 +63,18 @@ class World:
         if start is not None:    # field 22, after a comm that may hold anything, a ")" included
             name = (comm or os.path.basename(exe))[:15]
             (base / "stat").write_text("%d (%s) S %s %d\n" % (pid, name, " ".join(["1"] * 18), start))
+
+    def chrooted(self, pid, exe, folder, **kw):
+        """A process chrooted into `folder` of the host's tree (`etc/avahi`). The kernel's root link names the folder as
+        the host sees it and resolves to it; a test's symlink can do both only by naming a real path: the folder's real
+        one, with a link at that path under the temp root back to the folder, as the host's tree would hold it."""
+        target = self.root / folder
+        target.mkdir(parents=True, exist_ok=True)
+        self.proc(pid, exe, root=target, **kw)
+        mirror = self.root / str(target).lstrip("/")
+        if not mirror.exists():
+            mirror.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(str(target), str(mirror))
 
     def container_root(self, name, database=True):
         root = self.root / "containers" / name
@@ -163,11 +176,16 @@ def world(tmp_path):
     return World(tmp_path)
 
 
+def ctr_id(name):
+    """A made-up full container id, 64 hex digits as docker's, one a name."""
+    return (name.encode().hex() * 64)[:64]
+
+
 def ctr(name="web", image="vendor/web:1", digest="sha256:" + "ab" * 32, built="2025-03-04", pid=0, network="bridge",
         ports=None, restart="unless-stopped", auto_remove=False, labels=None, running=None):
     """One item of `docker inspect`, in docker's shape."""
     running = bool(pid) if running is None else running
-    return {"Name": "/" + name, "Image": digest,
+    return {"Id": ctr_id(name), "Name": "/" + name, "Image": digest,
             "Config": {"Image": image, "Labels": labels or {}},
             "HostConfig": {"RestartPolicy": {"Name": restart}, "AutoRemove": auto_remove, "NetworkMode": network,
                            "PortBindings": {}},
@@ -175,11 +193,11 @@ def ctr(name="web", image="vendor/web:1", digest="sha256:" + "ab" * 32, built="2
             "NetworkSettings": {"Ports": ports or {}}}
 
 
-def docker(world, items, built="2025-03-04T01:02:03Z"):
+def docker(world, items, built="2025-03-04T01:02:03Z", command="docker"):
     ids = sorted({i["Image"] for i in items})
-    world.answers[("docker", "ps")] = (0, "".join("id%d\n" % n for n in range(len(items))), "")
-    world.answers[("docker", "inspect")] = (0, json.dumps(items), "")
-    world.answers[("docker", "image", "inspect")] = (0, json.dumps([{"Id": i, "Created": built} for i in ids]), "")
+    world.answers[(command, "ps")] = (0, "".join("id%d\n" % n for n in range(len(items))), "")
+    world.answers[(command, "inspect")] = (0, json.dumps(items), "")
+    world.answers[(command, "image", "inspect")] = (0, json.dumps([{"Id": i, "Created": built} for i in ids]), "")
 
 
 # -- processes -------------------------------------------------------------------------------------------------------
@@ -192,6 +210,64 @@ def test_a_process_in_a_container_root_is_skipped(tool, world):
     assert "/opt/outside/server" in r.names("binary")
     assert "/opt/inside/server" not in r.names("binary")
     assert not any("/opt/inside/server" in c for call in world.calls for c in call)    # no owner is asked of it
+
+
+def test_a_process_chrooted_into_a_folder_of_the_hosts_tree_is_the_hosts(world):
+    world.chrooted(90, "/usr/sbin/avahi-daemon", "etc/avahi")
+    procs, host_procs, key = hkinv.read_procs(str(world.root / "proc"), [])
+    assert 90 not in {p.pid for p in host_procs}    # its root isn't pid 1's
+    assert [p.pid for p in hkinv.chrooted(procs, key, str(world.root / "proc"), str(world.root))] == [90]
+
+
+def test_a_container_shaped_root_or_one_whose_link_names_nothing_here_is_not_the_hosts(world):
+    """What the kernel showed on a real host (2026-11-14): a container's process's root link reads `/`, with another
+    device and inode than the host's root; a chrooted daemon's names its folder, with that folder's. A link whose path
+    the host's tree holds nothing at names nothing of it. (A real container-shaped root can't be made here: it takes a
+    mount, which the test harness's seccomp refuses.)"""
+    world.proc(91, "/usr/bin/app", root=Path("/"))    # `/`, resolving to another root than the host's (the temp root)
+    world.proc(92, "/usr/bin/worker", root=world.container_root("c1"))    # a link that names no folder under the temp root
+    procs, host_procs, key = hkinv.read_procs(str(world.root / "proc"), [])
+    assert {91, 92} & {p.pid for p in host_procs} == set()
+    assert hkinv.chrooted(procs, key, str(world.root / "proc"), str(world.root)) == []
+    assert hkinv.chrooted(procs, None, str(world.root / "proc"), str(world.root)) == []    # pid 1's root not read
+
+
+def test_a_real_process_chrooted_into_a_folder_is_the_hosts_until_the_folder_goes(tmp_path):
+    """The real kernel and /proc: a child that chroots into a folder is returned; once the folder is removed its link
+    reads `<folder> (deleted)`, which names nothing, and it is not. The child chroots in a user namespace of its own,
+    where it holds CAP_SYS_CHROOT, so the test needs no root."""
+    jail = tmp_path / "jail"
+    jail.mkdir()
+    code = "import os, time; os.chroot(%r); os.chdir('/'); print('in', flush=True); time.sleep(60)" % str(jail)
+    if shutil.which("unshare") is None:
+        pytest.skip("no unshare here")
+    child = subprocess.Popen(["unshare", "-r", sys.executable, "-c", code], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+    try:
+        if child.stdout.readline().strip() != "in":
+            pytest.skip("no user namespace here: %s" % child.stderr.read().strip()[:200])
+        key = hkinv.host_root_key("/proc")
+        procs = hkinv.processes("/proc")
+        assert next(p for p in procs if p.pid == child.pid).root_key != key
+        found = {p.pid for p in hkinv.chrooted(procs, key)}
+        assert child.pid in found
+        assert os.getpid() not in found and 1 not in found    # a process of the host's own root is the host's already
+        jail.rmdir()
+        assert os.readlink("/proc/%d/root" % child.pid) == str(jail) + " (deleted)"
+        assert child.pid not in {p.pid for p in hkinv.chrooted(hkinv.processes("/proc"), key)}
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_the_inventory_gives_a_chrooted_daemon_its_packages_row(tool, world):
+    world.packages.append(("avahi-daemon", "0.8-16", "Debian"))
+    world.owned["/usr/sbin/avahi-daemon"] = "avahi-daemon"
+    world.chrooted(90, "/usr/sbin/avahi-daemon", "etc/avahi")
+    world.ss = listener("0.0.0.0", 41353, "avahi-daemon", 90)
+    r = world.go(tool)
+    assert {"running", "exposed:tcp/41353"} <= set(r.flags("package", "dpkg", "avahi-daemon"))
+    assert "Exposure not known" not in r.text
 
 
 def test_a_hardened_unit_with_its_own_mount_namespace_is_kept(tool, world):
@@ -1416,6 +1492,97 @@ def test_a_running_container_on_a_bridge_has_its_addresses_and_a_stopped_one_non
     assert ok and [(c.name, c.addresses) for c in ctrs] == [("shop", ("198.51.100.2", "2001:db8::2")), ("stopped", ())]
 
 
+# -- a container on another's network ----------------------------------------------------------------------------------
+
+def sharer(name, owner, pid=81):
+    """A container on `owner`'s network (`--network container:<owner>`, compose's `network_mode: service:<owner>`), as a
+    real one's inspect reads: docker names the owner by its full id, and the sharer has no network of its own."""
+    item = ctr(name, pid=pid, network="container:" + owner)
+    item["NetworkSettings"]["Networks"] = {}
+    return item
+
+
+def shared_pair(world, **owner):
+    """`vpn-gw` publishes 8443 to everyone and holds a bridge address; `app-behind` is on its network."""
+    docker(world, [bridge_ctr("vpn-gw", pid=80, ports={"8001/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8443"}]}, **owner),
+                   sharer("app-behind", ctr_id("vpn-gw"))])
+    return {c.name: c for c in hkinv.containers(world)[0]}
+
+
+def test_a_container_on_anothers_network_holds_its_owners_ports_and_addresses(world):
+    ctrs = shared_pair(world)
+    gw, app = ctrs["vpn-gw"], ctrs["app-behind"]
+    assert (app.network, app.ports, app.addresses, app.shares) == (gw.network, gw.ports, gw.addresses, "vpn-gw")
+    assert (gw.shares, app.pid) == ("", 81)    # its own processes stay its own
+    targets = {("198.51.100.5", 80)}
+    assert hkinv.container_flags(app, targets, set()) == hkinv.container_flags(gw, targets, set()) == \
+        ["exposed:tcp/8443", "exposed:tunnel/80"]
+
+
+def test_a_podman_pods_members_hold_its_infra_containers_ports_and_addresses(world):
+    """The shape a real podman host reports: each member's NetworkMode is `container:<the pod's infra container's full
+    id>`, and that container, named `<id>-infra`, is on a bridge with the pod's published ports."""
+    infra_id = "d4" * 32    # made up: 64 hex digits
+    infra = bridge_ctr(infra_id[:12] + "-infra", pid=80, ports={"8080/tcp": [{"HostIp": "", "HostPort": "8080"}]})
+    infra["Id"] = infra_id
+    docker(world, [infra, sharer("web", infra_id), sharer("db", infra_id, pid=82)], command="podman")
+    ctrs, ok = hkinv.containers(world, "podman")
+    by = {c.name: c for c in ctrs}
+    assert ok and {n: c.shares for n, c in by.items()} == {infra["Id"][:12] + "-infra": "", "web": infra_id[:12] + "-infra",
+                                                          "db": infra_id[:12] + "-infra"}
+    assert by["web"].ports and all(c.ports == by["web"].ports for c in by.values())
+    assert all(c.addresses == ("198.51.100.5",) for c in by.values())
+    assert hkinv.container_flags(by["db"], set(), set()) == ["exposed:tcp/8080"]
+
+
+def test_a_container_named_by_name_is_its_owner_too(world):
+    docker(world, [bridge_ctr("vpn-gw", pid=80), sharer("app-behind", "vpn-gw")])
+    assert {c.name: c.shares for c in hkinv.containers(world)[0]} == {"vpn-gw": "", "app-behind": "vpn-gw"}
+
+
+def test_a_container_on_a_host_network_owners_network_is_on_the_hosts(world):
+    docker(world, [ctr("vpn-gw", pid=80, network="host"), sharer("app-behind", ctr_id("vpn-gw"))])
+    app = {c.name: c for c in hkinv.containers(world)[0]}["app-behind"]
+    assert (app.network, app.ports, app.addresses, app.shares) == ("host", [], (), "vpn-gw")
+
+
+def test_a_chain_of_shared_networks_ends_at_its_owner(world):
+    docker(world, [sharer("front", ctr_id("middle"), pid=82), sharer("middle", ctr_id("vpn-gw")),
+                   bridge_ctr("vpn-gw", pid=80, ports={"80/tcp": [{"HostIp": "", "HostPort": "8080"}]})])
+    ctrs = {c.name: c for c in hkinv.containers(world)[0]}
+    assert [(ctrs[n].shares, ctrs[n].ports) for n in ("front", "middle")] == [("vpn-gw", ctrs["vpn-gw"].ports)] * 2
+
+
+@pytest.mark.parametrize("items", [
+    [sharer("a", ctr_id("b"), pid=81), sharer("b", ctr_id("a"), pid=82)],    # a loop
+    [sharer("a", ctr_id("b"), pid=81), sharer("b", ctr_id("c"), pid=82), sharer("c", ctr_id("b"), pid=83)],    # one later on
+    [sharer("a", ctr_id("gone"), pid=81)],    # the owner is gone: its way in went with it
+    [sharer("a", ctr_id("b"), pid=81), bridge_ctr("b", pid=0)],    # stopped: no network of it is left to be on
+], ids=["loop", "loop-later", "owner-gone", "owner-stopped"])
+def test_a_shared_network_with_no_running_owner_is_left_as_it_was(world, items):
+    docker(world, items)
+    a = {c.name: c for c in hkinv.containers(world)[0]}["a"]
+    assert (a.network.startswith("container:"), a.ports, a.addresses, a.shares) == (True, [], (), "")
+    assert hkinv.container_flags(a, {hkinv.EVERY_LISTENER}, set()) == []
+
+
+def test_the_container_at_an_owners_address_is_the_owner(world):
+    """Both hold the address, so the Security card's words ("the address of container <name>") name the owner."""
+    ctrs = shared_pair(world)
+    for order in ([ctrs["app-behind"], ctrs["vpn-gw"]], [ctrs["vpn-gw"], ctrs["app-behind"]]):
+        assert hkinv.container_at(order, "198.51.100.5", set()).name == "vpn-gw"
+    assert hkinv.container_at([ctrs["app-behind"]], "198.51.100.5", set()).name == "app-behind"
+
+
+def test_the_inventory_row_of_a_container_on_anothers_network_has_its_owners_flags(tool, world):
+    world.proc(80, "/usr/sbin/vpnd", root=world.container_root("vpn-gw"))
+    world.proc(81, "/usr/bin/app", root=world.container_root("app-behind"))
+    shared_pair(world)
+    r = world.go(tool)
+    assert "exposed:tcp/8443" in r.flags("container", "docker", "app-behind")
+    assert "exposed:tcp/8443" in r.flags("container", "docker", "vpn-gw")
+
+
 def test_a_tunnel_target_at_a_containers_address_flags_the_container_and_a_name_never_does(world):
     docker(world, [bridge_ctr()])
     [c] = hkinv.containers(world)[0]
@@ -1607,7 +1774,7 @@ def test_a_later_passing_child_cannot_change_the_units_version(tool, world):
 
 # -- listeners no row took ---------------------------------------------------------------------------------------------
 
-def test_a_chrooted_listener_and_a_kernel_socket_say_exposure_is_not_known(tool, world):
+def test_a_listener_in_a_root_of_its_own_and_a_kernel_socket_say_exposure_is_not_known(tool, world):
     other = world.container_root("jail")
     world.proc(210, "/opt/jail/daemon", root=other)
     world.ss = listener("0.0.0.0", 41353, "daemon", 210) + "tcp LISTEN 0 64 0.0.0.0:41204 0.0.0.0:*\n"

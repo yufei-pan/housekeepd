@@ -32,9 +32,10 @@ OsInfo = namedtuple("OsInfo", "id version_id like pretty codename", defaults=(""
 Pkg = namedtuple("Pkg", "name version source source_version origin")
 # ports: (proto, host address, host port) each, no repeats: "" is any address (the engine's 0.0.0.0, :: and unset), and
 # 0 a port the engine picks; addresses: a running one's own addresses on the engine's networks (a bridge's), as `_ip`
-# spells them, () for none
-Ctr = namedtuple("Ctr", "engine name image digest built restart auto_remove ports network pid throwaway addresses",
-                 defaults=((),))
+# spells them, () for none; shares: the name of the container whose network it is on (`--network container:<x>`), whose
+# network, ports and addresses it then holds as its own, "" for none (containers, _shared)
+Ctr = namedtuple("Ctr", "engine name image digest built restart auto_remove ports network pid throwaway addresses shares",
+                 defaults=((), ""))
 GoInfo = namedtuple("GoInfo", "module version go")
 Proc = namedtuple("Proc", "pid exe comm argv unit deleted root_key start tty", defaults=(0, 0))    # deleted: of the exe alone; start: since boot, 0 unknown; tty: its number, 0 none
 
@@ -885,7 +886,7 @@ def containers(run=run_cmd, command="docker", dates=True, timeout=COMMAND_S):
     dates are then not asked for, and every `built` is "". `timeout` is each question about the containers' (the dates'
     are COMMAND_S): a caller that wants the answer only for some words on the side asks with a short one.
     A container gone between the two questions just isn't listed.
-    Config.Env is never read: `throwaway` is AutoRemove or restart policy `no`, with no unit running it."""
+    Config.Env is never read: `throwaway` is AutoRemove or restart policy `no` or none, with no unit running it."""
     rc, out, _ = run([command, "ps", "-aq", "--no-trunc"], timeout)
     if rc == 127:
         return [], True
@@ -900,7 +901,39 @@ def containers(run=run_cmd, command="docker", dates=True, timeout=COMMAND_S):
         return [], False
     items = [i for i in items if isinstance(i, dict)]
     built = _built(run, command, sorted({_str(i.get("Image")) for i in items} - {""})) if dates else {}
-    return [_ctr(i, command, built or {}) for i in items], built is not None
+    return _shared([_ctr(i, command, built or {}) for i in items], [_str(i.get("Id")) for i in items]), built is not None
+
+
+_SHARED = "container:"    # NetworkMode's head for a container on another's network: docker gives the other's full id
+
+
+def _shared(ctrs, ids):
+    """`ctrs` with each container on another's network (`NetworkMode` `container:<id or name>`, compose's
+    `network_mode: service:<x>`, a VPN sidecar's app) holding the network, ports and addresses of the running container
+    that owns it, and `shares` naming that one: what reaches the owner's address or published ports reaches it, so every
+    reader sees it as it sees its owner. A chain is followed to its end. A loop, or a name or id that names no running
+    container of this engine's listing (an owner gone or stopped, whose way in went with it), leaves it as it was: on a
+    network with no port and no address. `ids` are the containers' full ids, beside `ctrs`."""
+    named = {}
+    for c, cid in zip(ctrs, ids):
+        named.setdefault(c.name, c)
+        if cid:
+            named.setdefault(cid, c)
+
+    def owner(c):
+        seen = {c.name}
+        while c.network.lower().startswith(_SHARED):
+            c = named.get(c.network[len(_SHARED):])
+            if c is None or c.name in seen:
+                return None
+            seen.add(c.name)
+        return c if c.pid else None
+
+    out = []
+    for c in ctrs:
+        o = owner(c) if c.network.lower().startswith(_SHARED) else None
+        out.append(c._replace(network=o.network, ports=o.ports, addresses=o.addresses, shares=o.name) if o else c)
+    return out
 
 
 # -- Go build info ---------------------------------------------------------------------------------------------------
@@ -1419,6 +1452,28 @@ def read_procs(proc, silent):
     if not procs:
         silent.append("processes")
     return procs, [p for p in procs if p.root_key == key], key
+
+
+def chrooted(procs, host_key, proc="/proc", root="/"):
+    """The processes of `procs` whose root is a folder of the host's own tree, not the host's root: a daemon that chroots
+    into one (avahi into /etc/avahi, postfix's pickup into its queue, rtkit into /proc). Its `/proc/<pid>/root` link,
+    read from the host, names that folder, and the folder found there (under `root`) has the process's root's device
+    and inode. A container's, or a sandbox's, root is the root of a mount in another namespace: its link reads `/`, or a
+    path of the host's tree (a mount point) where the host finds another folder, so the device and inode differ and it
+    never is one; nor is a folder deleted since (`(deleted)` names nothing). Judged by identity, so no container listing
+    is needed and nothing else in a root of its own (a throwaway container, a sandbox) becomes the host's. Its exe and
+    maps read as the host's paths, since the kernel draws them from the reader's root."""
+    found = []
+    for p in procs:
+        if host_key is None or p.root_key == host_key:
+            continue
+        try:
+            st = os.stat(at(root, os.readlink("%s/%d/root" % (proc, p.pid))))
+        except OSError:
+            continue
+        if (st.st_dev, st.st_ino) == p.root_key:
+            found.append(p)
+    return found
 
 
 def mapped_files(pid, proc="/proc"):
@@ -2103,11 +2158,13 @@ def container_flags(c, targets, ips):
 def container_at(ctrs, ip, ips):
     """The running container of `ctrs` that holds a tunnel target's address (as target_address spells it), or None:
     for an address only, never a name, and never one this host holds itself (`here`, by its addresses `ips`: a container
-    on the host's network has no address of its own, and one that reports an address of the host's is the host's)."""
+    on the host's network has no address of its own, and one that reports an address of the host's is the host's). Of
+    an owner and those on its network (`shares`), all holding its address, it is the owner."""
     tries = dialled(ip)    # None for a name, and EVERY_LISTENER's `*` is none either; two for `localhost` and `::`
     if tries is None or len(tries) != 1 or here(ip, ips):
         return None
-    return next((c for c in ctrs if c.pid and str(tries[0]) in c.addresses), None)
+    held = [c for c in ctrs if c.pid and str(tries[0]) in c.addresses]
+    return next((c for c in held if not c.shares), held[0] if held else None)    # the owner, not one on its network
 
 
 def unknown_text(unknown):

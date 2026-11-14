@@ -1039,3 +1039,33 @@ entries go last, in the same commit as the change:
 - Lesson: ask a rule at the one place an action starts and again wherever the thing it forbids is drawn, and store no answer
   to it: a stored answer outlives the rule and goes stale. "By hand" is said by the request that is the user's own word,
   never read from what a request lacks, and an argument that carries a safety rule has no default.
+
+## 2026-11-14 A record remembered per thing but shown grouped carries its group in its key
+- Changed: the CVE watch's item keys gained their carrier, the thing you fix: `cve:<tier>:<ID>` became
+  `cve:<tier>/<carrier>:<ID>`, the carrier a host package by its source name (a dnf host's by its source RPM's), a host
+  program no package owns (a Go binary, a uv, npm or cargo tool) as `program/<name>`, or a kept container as
+  `container/<name>`, cleaned to `[A-Za-z0-9._+@-]` and cut at
+  103 characters (was 40). Each tier prints one group per carrier, `cve:<tier>/<carrier>`, which is the start of each of its
+  members' keys; the network tier's host groups are named by source package (`cve:net/sshd` became `cve:net/openssh`). The
+  `min(names)` rule that chose one of several programs as a CVE's group is gone, and `Subject.exposed` records where each
+  exposure is (`(place, program)`). The engine copies an old `known` or `expected` item to each carrier's member with no
+  item, in any run (`Store.copy_item`: its state, first sighting and time of change), never a `seen` one, and at the end
+  of every whole run deletes every old item, in any state, its CVE printed or not: none waits.
+  `hk expected HOST cve cve:<tier>:<ID>` (the old form, named in `hk expected --help`) marks that CVE on every carrier that has it now,
+  and its `--undo` unmarks them all; the help now names the three forms. One CVE on N things on a host is N cases and N pushes
+  (the user's pick, "Per thing to fix (Recommended)").
+- Why we had to change: the group key was a function of who was present and the item a function of the CVE alone. When the
+  program a CVE's group was named after stopped while another still carried it, the CVE moved to the other's group: the
+  old case closed as Resolved, and the CVE stayed amber with no case and no push. And once a CVE had pushed or was in the
+  baseline, a new program or container bringing it met a `seen` or `known` item and stayed silent. Neither had happened
+  yet; the host's daily updates against lagging images would make both routine.
+- Original design was wrong because: it remembered one thing (a CVE per host) and showed it grouped by another (one of the
+  programs that carry it, picked by a rule), so the grouping was state that moved when owners came and went, and the memory
+  could not tell owners apart. The engine's quiet move between groups was right as an engine rule; the tool was what let a
+  member move.
+- Lesson: a record remembered per X but shown grouped by Y carries Y in its key, so its group is read off the key and it
+  can never move; choosing one of several owners by a rule is state that moves when owners come and go. When the key
+  gains the owner, an old record that named none hands its decision (known, expected) to every owner a run shows up to the
+  first whole run, then goes, shown or not: one that waited for its CVE was copied to whatever carried it next, and hid a new owner
+  of an old CVE (the review found it). This goes against 2026-11-03's "re-keying carries an old item over only to the
+  same who" only because the old key named no who.

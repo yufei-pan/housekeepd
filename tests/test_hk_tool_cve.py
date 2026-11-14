@@ -19,7 +19,7 @@ import hkinv
 from hkinv import OsInfo
 from hkcore import blocks
 from test_hk_hkinv import go_binary
-from test_hk_tool_inventory import World, ctr, docker, listener, uv_tool
+from test_hk_tool_inventory import World, ctr, ctr_id, docker, listener, uv_tool
 
 sys.path.insert(0, str(HK / "tools" / "cve"))
 import cvefeeds    # noqa: E402
@@ -130,15 +130,33 @@ class Host(World):
         return super().__call__(argv, timeout, errors)
 
 
+def kev_key(carrier, cve=A):
+    """A known-exploited member's key: `cve:kev/<carrier>:<ID>`, a host package, `program/<name>` (one no package owns) or
+    `container/<name>`."""
+    return "cve:kev/%s:%s" % (carrier, cve)
+
+
+def net_key(carrier, cve=A):
+    return "cve:net/%s:%s" % (carrier, cve)
+
+
 class Out:
     def __init__(self, rc, text):
         self.rc, self.text = rc, text
         self.parsed = blocks.parse(text)
         self.findings = {f.key: f for f in self.parsed.findings}
         self.metrics = dict(self.parsed.metrics)
+        for f in self.parsed.findings:    # in every run of every test: a member's key is its group's, a `:` and its ID
+            if f.group:
+                assert f.key == f.group + ":" + f.text.split(" ", 1)[0] and blocks.GROUP_KEY.fullmatch(f.group), f
 
     def __contains__(self, words):
         return words in self.text
+
+    def of(self, tier, cve=A):
+        """The keys of this run's members of `tier` and `cve`, whatever carries it."""
+        head = "cve:%s/" % tier
+        return {k for k in self.findings if k.startswith(head) and k[len(head):].partition(":")[2] == cve}
 
 
 @pytest.fixture(autouse=True)
@@ -243,10 +261,10 @@ def test_kev_hit_something_runs_is_a_warn_with_hide(tool, host, fake):
     openssl_on_kev(host, fake, fixed="3.0-2")
     host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
     r = go(tool, host, fake)
-    f = r.findings["cve:kev:" + A]
+    f = r.findings[kev_key("openssl")]
     assert (f.level, f.kind, f.known) == ("warn", "security", "hide")
     assert f.text == "%s known exploited (OpenSSL OpenSSL): openssl 3.0-1; fixed in 3.0-2" % A    # the host's own update
-    assert (f.key, f.group) == ("cve:kev:" + A, "cve:kev/openssl")
+    assert (f.key, f.group) == (kev_key("openssl"), "cve:kev/openssl")
     assert r.rc == 0 and r.metrics["kev"] == 1 and r.metrics["known"] == 1
     assert [q[1] for q in fake.requests if q[1].startswith("/v1/vulns/")] == ["/v1/vulns/DEBIAN-" + A]
     assert not [q for q in fake.requests if q[1] == "/v1/query"]    # the fix came from the hit's own record
@@ -256,7 +274,7 @@ def test_a_security_finding_comes_back_amber_after_it_closes(tool, host, fake):
     openssl_on_kev(host, fake)
     host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
     assert "known=hide again=warn" in go(tool, host, fake).text    # the fence says what a returning item shows as
-    f = go(tool, host, fake).findings["cve:kev:" + A]
+    f = go(tool, host, fake).findings[kev_key("openssl")]
     assert (f.known, f.again) == ("hide", "warn")
 
 
@@ -278,7 +296,7 @@ def test_an_exe_a_terminal_started_is_not_something_that_runs(tool, host, fake):
     openssl_on_kev(host, fake)
     host.files["libssl3"].append("/usr/bin/ssl-tool")
     host.running(50, "/usr/bin/ssl-tool", "libssl3", tty=34825)
-    assert "cve:kev:" + A not in go(tool, host, fake).findings
+    assert not go(tool, host, fake).of("kev", A)
 
 
 def test_a_script_a_terminal_started_is_not_something_that_runs(tool, host, fake):
@@ -288,28 +306,28 @@ def test_a_script_a_terminal_started_is_not_something_that_runs(tool, host, fake
     host.running(50, "/usr/bin/python3.13", "python3.13", argv=["/usr/bin/python3.13", "/usr/bin/tool-svc"], tty=34825)
     hit(fake, record("DEBIAN-" + A, name="tool-svc"), name="tool-svc", version="1-1")
     fake.add_kev(A)
-    assert "cve:kev:" + A not in go(tool, host, fake).findings
+    assert not go(tool, host, fake).of("kev", A)
 
 
 def test_a_terminal_program_that_listens_runs(tool, host, fake):
     openssl_on_kev(host, fake)
     host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"], tty=34825)
     host.ss = listener("127.0.0.1", 8080, "webd", 50)
-    assert "cve:kev:" + A in go(tool, host, fake).findings
+    assert kev_key("openssl") in go(tool, host, fake).findings
 
 
 def test_a_service_beside_a_terminal_program_still_runs(tool, host, fake):
     openssl_on_kev(host, fake)
     host.running(50, "/usr/bin/clangd", "clangd", maps=["/usr/lib/libssl.so.3"], tty=34825)
     host.running(51, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
-    assert "cve:kev:" + A in go(tool, host, fake).findings
+    assert kev_key("openssl") in go(tool, host, fake).findings
 
 
 def test_an_open_file_counts_as_running(tool, host, fake):
     openssl_on_kev(host, fake)
     host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/locale/C.utf8/LC_CTYPE"],
                  fds=["/usr/lib/libssl.so.3", "socket:[9]", "/dev/null"])
-    assert "cve:kev:" + A in go(tool, host, fake).findings
+    assert kev_key("openssl") in go(tool, host, fake).findings
 
 
 def test_open_files_are_files_not_sockets_or_devices(tool, host):
@@ -353,9 +371,9 @@ def test_a_folder_held_open_is_not_a_file_of_its_package(tool, host, fake):
     openssl_on_kev(host, fake)
     host.files["libssl3"] += ["/usr/lib/ssl", "/usr/lib/ssl/openssl.cnf"]    # a dpkg list names its folders too
     host.running(50, "/usr/sbin/webd", "webd", maps=[LOCALE], fds=["/usr/lib/ssl"])
-    assert "cve:kev:" + A not in go(tool, host, fake).findings
+    assert not go(tool, host, fake).of("kev", A)
     host.running(51, "/usr/sbin/other", "other", maps=[LOCALE], fds=["/usr/lib/ssl/openssl.cnf"])    # a file of it still counts
-    assert "cve:kev:" + A in go(tool, host, fake).findings
+    assert kev_key("openssl") in go(tool, host, fake).findings
 
 
 def test_setuid_file_counts_as_running(tool, host, fake):
@@ -363,7 +381,7 @@ def test_setuid_file_counts_as_running(tool, host, fake):
     helper = host.put("usr/lib/ssl-helper", "elf")
     helper.chmod(0o4755)
     host.files["libssl3"].append("/usr/lib/ssl-helper")
-    assert "cve:kev:" + A in go(tool, host, fake).findings
+    assert kev_key("openssl") in go(tool, host, fake).findings
     assert tool.runs({"/usr/bin/x"}, set(), {"/usr/bin/x"}) and not tool.runs({"/usr/bin/x"}, set(), set())
 
 
@@ -374,7 +392,7 @@ def test_a_usr_merged_file_matches_what_runs(tool):
 def test_running_kernel_always_counts(tool, host, fake):
     hit(fake, record("DEBIAN-" + A, name="linux"), name="linux", version=NEVER_RAN)
     fake.add_kev(A, "Linux", "Kernel")
-    assert "cve:kev:" + A in go(tool, host, fake).findings
+    assert kev_key("linux") in go(tool, host, fake).findings
 
 
 def test_kev_in_a_kept_container_is_a_warn_naming_it(tool, host, fake):
@@ -382,8 +400,11 @@ def test_kev_in_a_kept_container_is_a_warn_naming_it(tool, host, fake):
     for pid in (70, 71):
         kept(host, "c%d" % pid, pid)    # the map's /usr/lib is the list's /lib
     libc_on_kev(fake)
-    f = go(tool, host, fake).findings["cve:kev:" + A]
-    assert f.text == "%s known exploited (GNU glibc): libc6 2.36-9 in containers other, webapp" % A    # no fix: no fix words
+    r = go(tool, host, fake)
+    assert set(r.findings) == {kev_key("container/other"), kev_key("container/webapp")}    # one case a container
+    assert r.findings[kev_key("container/webapp")].text == \
+        "%s known exploited (GNU glibc): libc6 2.36-9 in container webapp" % A    # no fix: no fix words
+    assert "%s known exploited (GNU glibc): libc6 2.36-9 in containers other, webapp" % A in go(tool, host, fake, ["--detail"])
 
 
 def test_a_kev_a_kept_container_holds_and_nothing_in_it_loads_is_no_warn(tool, host, fake):
@@ -391,7 +412,7 @@ def test_a_kev_a_kept_container_holds_and_nothing_in_it_loads_is_no_warn(tool, h
     member(host, kept(host, "c", 70, maps=(LOCALE,)), 71)    # a second process of it, mapping the same
     libc_on_kev(fake)
     r = go(tool, host, fake, ["--detail"])
-    assert "cve:kev:" + A not in r.findings and r.rc == 0
+    assert not r.of("kev", A) and r.rc == 0
     assert "1 known exploited, no service runs any" in r.text.splitlines()[0]
     unloaded = r.text.split("**Known exploited, no service runs it**")[1].split("**")[0]
     assert "- %s (GNU glibc): libc6 (container db)" % A in unloaded
@@ -401,7 +422,7 @@ def test_a_kev_a_kept_container_loads_through_another_of_its_processes_is_a_warn
     docker(host, [ctr("db", pid=70)])
     member(host, kept(host, "c", 70, maps=(LOCALE,)), 71, maps=(LOCALE, LIBC))
     libc_on_kev(fake)
-    assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith(" in container db")
+    assert go(tool, host, fake).findings[kev_key("container/db")].text.endswith(" in container db")
 
 
 @pytest.mark.parametrize("digest", ["sha256:" + "ab" * 32, "sha256:" + "cd" * 32])    # one image, or one release
@@ -410,9 +431,11 @@ def test_of_two_containers_holding_a_kev_only_the_one_that_loads_it_is_named(too
     kept(host, "c70", 70, maps=(LOCALE,))
     kept(host, "c71", 71, maps=(LOCALE, LIBC))
     libc_on_kev(fake)
-    f = go(tool, host, fake).findings["cve:kev:" + A]
+    r = go(tool, host, fake)
+    assert set(r.findings) == {kev_key("container/db2")}    # the one that holds it without loading it is no carrier
+    f = r.findings[kev_key("container/db2")]
     assert f.text == "%s known exploited (GNU glibc): libc6 2.36-9 in container db2" % A
-    assert (f.group, f.head) == ("cve:kev/db2", "CVEs known exploited: container db2")
+    assert (f.group, f.head) == ("cve:kev/container/db2", "CVEs known exploited: container db2")
 
 
 @pytest.mark.parametrize("lists, maps", [(False, (LOCALE,)), (True, ())], ids=["file lists not whole", "no maps read"])
@@ -420,7 +443,7 @@ def test_a_container_whose_loads_cannot_be_told_counts_as_loading_what_it_holds(
     docker(host, [ctr("db", pid=70)])
     kept(host, "c", 70, maps=maps, lists=lists)
     libc_on_kev(fake)
-    assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith(" in container db")
+    assert go(tool, host, fake).findings[kev_key("container/db")].text.endswith(" in container db")
 
 
 def test_a_container_with_no_hit_on_the_list_has_its_loads_left_unread(tool, host, fake, monkeypatch):
@@ -446,7 +469,7 @@ def test_a_container_whose_main_process_cannot_be_told_counts_as_running_what_it
         host.proc(70, "/usr/bin/server")
         hit(fake, record("DEBIAN-" + A, name="libc6"), name="libc6", version="2.36-9")
         fake.add_kev(A, "GNU", "glibc")
-    assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith(" in container db")
+    assert go(tool, host, fake).findings[kev_key("container/db")].text.endswith(" in container db")
 
 
 @pytest.mark.parametrize("how", ["its exe", "its script", "an open file", "a setuid file"])
@@ -464,7 +487,7 @@ def test_a_container_runs_a_package_by_what_the_host_counts(tool, host, fake, ho
         helper.write_text("elf")
         helper.chmod(0o4755)
     app_on_kev(fake)
-    assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith(" in container db")
+    assert go(tool, host, fake).findings[kev_key("container/db")].text.endswith(" in container db")
 
 
 def test_a_container_package_none_of_those_ways_reach_does_not_run(tool, host, fake):
@@ -473,7 +496,7 @@ def test_a_container_package_none_of_those_ways_reach_does_not_run(tool, host, f
     (root / "usr/bin").mkdir(parents=True)
     (root / "usr/bin/app-helper").write_text("elf")    # no setuid bit
     app_on_kev(fake)
-    assert "cve:kev:" + A not in go(tool, host, fake).findings
+    assert not go(tool, host, fake).of("kev", A)
 
 
 @pytest.mark.parametrize("console, shell, state, warns", [
@@ -490,7 +513,7 @@ def test_a_terminal_counts_in_a_container_only_as_its_console_or_with_a_listener
     if state:
         write_socket(host, 71, 4242, state=state)
     libc_on_kev(fake)
-    assert ("cve:kev:" + A in go(tool, host, fake).findings) == warns
+    assert (kev_key("container/db") in go(tool, host, fake).findings) == warns
 
 
 def podman(world, items):
@@ -508,7 +531,7 @@ def test_a_container_name_two_engines_share_counts_as_running_what_it_holds(tool
     for pid in (70, 71):
         kept(host, "c%d" % pid, pid, maps=(LOCALE,))
     libc_on_kev(fake)
-    assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith(" in container db")
+    assert go(tool, host, fake).findings[kev_key("container/db")].text.endswith(" in container db")
 
 
 @pytest.mark.parametrize("gone, perms, warns", [
@@ -520,7 +543,7 @@ def test_a_deleted_code_mapping_no_package_lists_counts_as_running_what_it_holds
     docker(host, [ctr("db", pid=70)])
     kept(host, "c", 70, maps=(LOCALE, (gone + " (deleted)", "r--p"), (gone + " (deleted)", perms)))
     libc_on_kev(fake)
-    assert ("cve:kev:" + A in go(tool, host, fake).findings) == warns
+    assert (kev_key("container/db") in go(tool, host, fake).findings) == warns
 
 
 def test_a_container_patched_in_place_is_judged_by_its_own_list(tool, host, fake):
@@ -529,7 +552,8 @@ def test_a_container_patched_in_place_is_judged_by_its_own_list(tool, host, fake
     kept(host, "c71", 71, libc="2.36-10")
     libc_on_kev(fake)
     r = go(tool, host, fake)
-    assert r.findings["cve:kev:" + A].text.endswith(" in container db")
+    assert set(r.findings) == {kev_key("container/db")}    # db2 holds the patched libc6: its own list clears it
+    assert r.findings[kev_key("container/db")].text.endswith(" in container db")
     assert {("Debian:12", "libc6", "2.36-9"), ("Debian:12", "libc6", "2.36-10")} <= asked(fake)
 
 
@@ -555,7 +579,7 @@ def test_same_digest_is_one_question(tool, host, fake):
     libc_on_kev(fake)
     r = go(tool, host, fake)
     sent = [q for b in fake.batches() for q in b if q["package"]["name"] == "libc6"]
-    assert len(sent) == 1 and "containers one, two" in r.findings["cve:kev:" + A].text
+    assert len(sent) == 1 and set(r.findings) == {kev_key("container/one"), kev_key("container/two")}
 
 
 def test_a_stopped_or_unread_container_is_counted_never_clear(tool, host, fake):
@@ -609,16 +633,16 @@ def test_kev_only_in_a_container_names_the_package_its_fix_and_a_rebuilt_image(t
     docker(host, [alpine(host, "db", 70, [("libfoo", "1.2-r3"), ("musl", "1.2.5-r21")])])
     hit(fake, record("ALPINE-" + A, eco=ALPINE, name="libfoo", fixed="1.2-r4"), name="libfoo", version="1.2-r3", eco=ALPINE)
     fake.add_kev(A, "VendorB", "Browser")    # the list files it under a product that bundles the library
-    f = go(tool, host, fake).findings["cve:kev:" + A]
+    f = go(tool, host, fake).findings[kev_key("container/db")]
     assert f.text == "%s known exploited (VendorB Browser): libfoo 1.2-r3 in container db; fixed in 1.2-r4, needs a rebuilt image" % A
-    assert (f.key, f.group, f.head) == ("cve:kev:" + A, "cve:kev/db", "CVEs known exploited: container db")
+    assert (f.key, f.group, f.head) == (kev_key("container/db"), "cve:kev/container/db", "CVEs known exploited: container db")
 
 
 def test_kev_in_a_program_no_package_owns_names_the_module_then_the_program(tool, host, fake, tmp_path):
     go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A], fixed="1.2.4"))
     fake.add_kev(A)
-    f = go(tool, host, fake).findings["cve:kev:" + A]
-    assert f.text.endswith("): example.com/tool 1.2.3 in server; fixed in 1.2.4") and f.group == "cve:kev/server"
+    f = go(tool, host, fake).findings[kev_key("program/server")]
+    assert f.text.endswith("): example.com/tool 1.2.3 in server; fixed in 1.2.4") and f.group == "cve:kev/program/server"
 
 
 def test_a_fix_with_no_version_it_is_sure_of_says_a_fix_exists(tool, host, fake):
@@ -629,20 +653,21 @@ def test_a_fix_with_no_version_it_is_sure_of_says_a_fix_exists(tool, host, fake)
     hit(fake, two_branches)
     fake.add_kev(A)
     host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
-    assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith("): openssl 3.0-1; a fix exists")
+    assert go(tool, host, fake).findings[kev_key("openssl")].text.endswith("): openssl 3.0-1; a fix exists")
 
 
 def test_no_fix_is_no_fix_words(tool, host, fake):
     openssl_on_kev(host, fake)
     host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
-    assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith("): openssl 3.0-1")
+    assert go(tool, host, fake).findings[kev_key("openssl")].text.endswith("): openssl 3.0-1")
 
 
-def kev_line(tool, *subjects):
+KEV_ENTRY = {A: {"vendorProject": "VendorB", "product": "Browser", "dateAdded": "2020-01-02", "cveID": A}}
+
+
+def kev_findings(tool, *subjects):
     facts = tool.Facts(subjects=list(subjects), packages=4, asked=4, now=1793520000.0)
-    kev = {A: {"vendorProject": "VendorB", "product": "Browser", "dateAdded": "2020-01-02", "cveID": A}}
-    [f] = tool.judge(facts, kev, set()).findings
-    return f
+    return {f.key: f for f in tool.judge(facts, KEV_ENTRY, set()).findings}
 
 
 def subject(tool, name, version, eco=ALPINE, fixed=(), fix=None, **where):
@@ -654,8 +679,9 @@ def subject(tool, name, version, eco=ALPINE, fixed=(), fix=None, **where):
 
 
 def test_kev_words_by_package_place_and_fix(tool):
-    f = kev_line(
-        tool,
+    """One CVE in the host's two running packages and in five containers (one package loaded by two of them): --detail's line names
+    every place, and each carrier is a member of its own whose words name its place alone."""
+    subjects = [
         subject(tool, "libfoo", "1.2-r3", fixed={"1.2-r4"}, containers={"db"}),
         subject(tool, "libfoo", "1.2-r3", "Alpine:v3.23", fixed={"1.2-r4"}, containers={"web"}),    # alike: once
         subject(tool, "libfoo", "1.1-2", "Debian:12", fix=True, containers={"api"}),
@@ -663,20 +689,41 @@ def test_kev_words_by_package_place_and_fix(tool):
         subject(tool, "libfoo", "1.3-1", "Debian:13", packages={"libfoo1"}, runs=True),    # no fix
         subject(tool, "libbaz", "4.0-1", "Debian:13", fixed={"4.0-2"}, packages={"libbaz4"}, runs=True, containers={"web"}),
         subject(tool, "libqux", "5.0-1", "Debian:13", fixed={"5.0-2"}, packages={"libqux5"}),    # nothing runs it
-    )
-    assert f.text.split(": ", 1)[1].split(" · ") == [
+        subject(tool, "libquux", "6.0-1", "Debian:13", fixed={"6.0-2"}, containers={"cache", "queue"}),    # one subject, two
+    ]
+    assert tool.kev_text(A, KEV_ENTRY[A], subjects).split(": ", 1)[1].split(" · ") == [
         "libbaz 4.0-1; fixed in 4.0-2",    # the host's update fixes the host: no rebuild
         "libfoo 1.3-1",
         "libbar 3.0-1 in container db; a fix exists, needs a rebuilt image",
         "libbaz 4.0-1 in container web; fixed in 4.0-2, needs a rebuilt image",
         "libfoo 1.1-2 in container api; a fix exists, needs a rebuilt image",
         "libfoo 1.2-r3 in containers db, web; fixed in 1.2-r4, needs a rebuilt image",
+        "libquux 6.0-1 in containers cache, queue; fixed in 6.0-2, needs a rebuilt image",
     ]
-    assert (f.key, f.group) == ("cve:kev:" + A, ("cve:kev/libbaz", "CVEs known exploited: libbaz, libfoo, containers api, db, web"))
+    found = kev_findings(tool, *subjects)
+    assert {k: f.text.split(": ", 1)[1] for k, f in found.items()} == {
+        kev_key("libbaz"): "libbaz 4.0-1; fixed in 4.0-2",
+        kev_key("libfoo"): "libfoo 1.3-1",
+        kev_key("container/api"): "libfoo 1.1-2 in container api; a fix exists, needs a rebuilt image",
+        kev_key("container/cache"): "libquux 6.0-1 in container cache; fixed in 6.0-2, needs a rebuilt image",    # not queue
+        kev_key("container/db"): "libbar 3.0-1 in container db; a fix exists, needs a rebuilt image · "
+                                 "libfoo 1.2-r3 in container db; fixed in 1.2-r4, needs a rebuilt image",
+        kev_key("container/queue"): "libquux 6.0-1 in container queue; fixed in 6.0-2, needs a rebuilt image",
+        kev_key("container/web"): "libbaz 4.0-1 in container web; fixed in 4.0-2, needs a rebuilt image · "
+                                  "libfoo 1.2-r3 in container web; fixed in 1.2-r4, needs a rebuilt image",
+    }
+    assert {f.group for f in found.values()} == {
+        ("cve:kev/libbaz", "CVEs known exploited: libbaz"), ("cve:kev/libfoo", "CVEs known exploited: libfoo"),
+        ("cve:kev/container/api", "CVEs known exploited: container api"),
+        ("cve:kev/container/cache", "CVEs known exploited: container cache"),
+        ("cve:kev/container/db", "CVEs known exploited: container db"),
+        ("cve:kev/container/queue", "CVEs known exploited: container queue"),
+        ("cve:kev/container/web", "CVEs known exploited: container web")}
 
 
 def test_a_kev_line_names_eight_packages_and_counts_the_rest(tool):
-    f = kev_line(tool, *[subject(tool, "lib%02d" % n, "1.0-r0", fixed={"1.0-r%d" % (n + 1)}, containers={"db"}) for n in range(10)])
+    [f] = kev_findings(tool, *[subject(tool, "lib%02d" % n, "1.0-r0", fixed={"1.0-r%d" % (n + 1)}, containers={"db"})
+                                for n in range(10)]).values()
     parts = f.text.split(": ", 1)[1].split(" · ")
     assert len(parts) == tool.LINE_MAX + 1 and parts[-1] == "and 2 more"
     assert parts[0] == "lib00 1.0-r0 in container db; fixed in 1.0-r1, needs a rebuilt image"
@@ -694,7 +741,7 @@ def exposed_daemon(host, fake, *records, addr="0.0.0.0"):
 def test_exposed_remote_no_login_high_is_a_net_warn(tool, host, fake):
     exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH, fixed="1.0-2"))
     r = go(tool, host, fake)
-    f = r.findings["cve:net:" + A]
+    f = r.findings[net_key("webd")]
     assert (f.level, f.kind, f.known) == ("warn", "security", "hide")
     assert f.text == "%s remote, no login, high impact: webd (exposed tcp/8443); a fix exists" % A
     assert r.metrics["exposed"] == 1
@@ -706,7 +753,7 @@ def test_exposed_through_a_tunnel_counts(tool, host, fake, monkeypatch):
     host.put("etc/t.toml", "[[proxies]]\nlocalPort = 8443\n")
     host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
     host.owned["/usr/bin/tunneld"] = "systemd"
-    assert "webd (exposed tunnel/8443)" in go(tool, host, fake).findings["cve:net:" + A].text
+    assert "webd (exposed tunnel/8443)" in go(tool, host, fake).findings[net_key("webd")].text
 
 
 def test_exposed_low_is_no_finding(tool, host, fake):
@@ -730,11 +777,45 @@ def test_unrated_is_counted_and_reads_its_alias_once(tool, host, fake):
     exposed_daemon(host, fake, record("GO-2026-1", name="webd", aliases=[A]), record("GHSA-aaaa-bbbb-cccc", name="webd", aliases=[B]))
     fake.vulns[A] = {"id": A, "severity": [{"type": "CVSS_V3", "score": HIGH}]}
     r = go(tool, host, fake)
-    assert "cve:net:" + A in r.findings
-    assert "cve:net:" + B not in r.findings and "webd: 1 unrated" in r
+    assert net_key("webd") in r.findings
+    assert not r.of("net", B) and "webd: 1 unrated" in r
     assert sum(q[1].startswith("/v1/vulns/") for q in fake.requests) == 2
     r = go(tool, host, fake)
     assert sum(q[1] == "/v1/vulns/" + A for q in fake.requests) == 2    # once a run
+
+
+# -- a daemon chrooted into a folder of the host's tree ----------------------------------------------------------------
+
+def chrooted_daemon(host, fake):
+    """`mdnsd` of package `mdnsd`, chrooted into /etc/mdnsd (as avahi chroots), listening beyond loopback and mapping
+    the host's libssl; its own CVE is rated high, libssl's is on the list."""
+    openssl_on_kev(host, fake)
+    host.package("mdnsd", "0.8-1")
+    host.owned["/usr/sbin/mdnsd"] = "mdnsd"
+    host.chrooted(90, "/usr/sbin/mdnsd", "etc/mdnsd")
+    write_maps(host, 90, ["/usr/lib/libssl.so.3"])
+    host.ss = listener("0.0.0.0", 41353, "mdnsd", 90)
+    hit(fake, record("DEBIAN-" + B, name="mdnsd", vector=HIGH), name="mdnsd", version="0.8-1")
+
+
+def test_a_chrooted_daemon_runs_and_is_exposed_as_the_hosts(tool, host, fake):
+    """Judged by nothing before: not the host's (its root isn't pid 1's) and in no container, so libssl's known-exploited
+    CVE read "no service runs it" and the daemon's listener "Exposure not known"."""
+    chrooted_daemon(host, fake)
+    r = go(tool, host, fake)
+    assert kev_key("openssl") in r.findings and net_key("mdnsd", B) in r.findings
+    assert "mdnsd (exposed tcp/41353)" in r.findings[net_key("mdnsd", B)].text
+    assert "Exposure not known" not in r.text
+
+
+def test_a_chrooted_tunnel_program_is_still_in_a_root_of_its_own(tool, host, fake, monkeypatch):
+    """It names its config by the chroot's paths, so the tunnel reading keeps it out: its targets aren't known."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
+    host.chrooted(60, "/usr/bin/tunneld", "srv/tunnel", argv=["/usr/bin/tunneld", "-c", "/t.toml"])
+    host.owned["/usr/bin/tunneld"] = "systemd"
+    r = go(tool, host, fake)
+    assert "Tunnel targets not known, so every listener here counts as exposed through it: tunneld (%s)" \
+        % hkinv.TUNNEL_OWN_ROOT in r.text
 
 
 def container_with_programs(host, fake, name="svc", network="bridge", ports=None, pid=70):
@@ -758,14 +839,14 @@ PUBLISHED = {"443/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8443"}]}
 def test_a_container_programs_enter_net_and_its_image_does_not(tool, host, fake):
     container_with_programs(host, fake, ports=PUBLISHED)
     r = go(tool, host, fake)
-    assert "webd (exposed tcp/8443)" in r.findings["cve:net:" + A].text
-    assert "cve:net:" + B not in r.findings
+    assert "webd (exposed tcp/8443)" in r.findings[net_key("container/svc")].text
+    assert not r.of("net", B)
 
 
 def test_a_host_network_container_programs_enter_net(tool, host, fake):
     container_with_programs(host, fake, network="host")
     host.ss = listener("0.0.0.0", 9443, "webd", 70)
-    assert "webd (exposed tcp/9443)" in go(tool, host, fake).findings["cve:net:" + A].text
+    assert "webd (exposed tcp/9443)" in go(tool, host, fake).findings[net_key("container/svc")].text
 
 
 def test_a_container_whose_file_lists_do_not_read_is_not_asked_for_its_programs(tool, host, fake):
@@ -773,6 +854,18 @@ def test_a_container_whose_file_lists_do_not_read_is_not_asked_for_its_programs(
     (host.root / "containers/svc/var/lib/dpkg/info/webd.list").unlink()
     r = go(tool, host, fake)
     assert "programs of svc" in r and r.rc == 0
+
+
+def test_a_container_on_anothers_network_counts_its_programs_on_the_owners_ports(tool, host, fake):
+    """An app behind a VPN container (`network_mode: service:<vpn>`): what reaches the owner's published port reaches it."""
+    container_with_programs(host, fake, network="container:" + ctr_id("vpn-gw"))
+    assert not go(tool, host, fake).of("net", A)    # its owner not listed: nothing reaches it
+    host.proc(80, "/usr/sbin/vpnd", root=host.container_root("vpn-gw", database=False))
+    item = json.loads(host.answers[("docker", "inspect")][1]) + [ctr("vpn-gw", pid=80, ports=PUBLISHED)]
+    host.answers[("docker", "inspect")] = (0, json.dumps(item), "")
+    r = go(tool, host, fake)
+    assert "webd (exposed tcp/8443)" in r.findings[net_key("container/svc")].text and not r.of("net", B)
+    assert r.of("net", A) == {net_key("container/svc")}    # of() answers (every other use of it is a negative one)
 
 
 def bridged_address(host):
@@ -793,11 +886,11 @@ def tunnel_to_bridge(host, monkeypatch, port=80):
 
 def test_a_tunnel_target_at_a_containers_bridge_address_puts_its_programs_in_net(tool, host, fake, monkeypatch):
     container_with_programs(host, fake)
-    assert "cve:net:" + A not in go(tool, host, fake).findings    # no port published, no tunnel: not exposed
+    assert not go(tool, host, fake).of("net", A)    # no port published, no tunnel: not exposed
     tunnel_to_bridge(host, monkeypatch)
     r = go(tool, host, fake)
-    assert r.rc == 0 and "webd (exposed tunnel/80)" in r.findings["cve:net:" + A].text
-    assert "cve:net:" + B not in r.findings    # the image's other packages stay out, as for a published port
+    assert r.rc == 0 and "webd (exposed tunnel/80)" in r.findings[net_key("container/svc")].text
+    assert not r.of("net", B)    # the image's other packages stay out, as for a published port
 
 
 def test_a_container_a_tunnel_reaches_whose_processes_are_not_seen_is_exposure_not_known(tool, host, fake, monkeypatch):
@@ -816,10 +909,10 @@ def test_with_no_tunnel_programs_list_every_listener_counts_as_exposed_the_card_
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: None)
     r = go(tool, host, fake)
     assert r.rc == 0 and hkinv.TUNNEL_NO_LIST in r.text.splitlines() and "Not answered" not in r
-    assert "webd (exposed tunnel/8443)" in r.findings["cve:net:" + A].text
+    assert "webd (exposed tunnel/8443)" in r.findings[net_key("webd")].text
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: set())
     r = go(tool, host, fake)
-    assert hkinv.TUNNEL_NO_LIST not in r.text and "cve:net:" + A not in r.findings
+    assert hkinv.TUNNEL_NO_LIST not in r.text and not r.of("net", A)
 
 
 def test_the_cve_card_says_a_tunnels_config_changed_since_it_started_in_the_security_cards_words(tool, host, fake, monkeypatch):
@@ -837,7 +930,7 @@ def test_the_cve_card_says_a_tunnels_config_changed_since_it_started_in_the_secu
     r = go(tool, host, fake)
     line = ("Tunnel config changed since the tunnel started, so what runs may differ (a restart clears this line, a reload "
             "doesn't): tunneld (/usr/bin/tunneld -c /etc/t.toml)")
-    assert r.rc == 0 and line in r.text.splitlines() and "webd (exposed tunnel/8443)" in r.findings["cve:net:" + A].text
+    assert r.rc == 0 and line in r.text.splitlines() and "webd (exposed tunnel/8443)" in r.findings[net_key("webd")].text
     shutil.rmtree(str(host.root / "proc/60"))
     host.proc(60, "/usr/bin/tunneld", argv=argv, start=int((since_boot + 60) * tick))    # started after the file was written
     again = go(tool, host, fake)
@@ -858,8 +951,8 @@ def test_while_a_tunnels_targets_are_not_known_a_bridge_containers_programs_are_
         host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/gone.toml"])
         host.owned["/usr/bin/tunneld"] = "systemd"
     r = go(tool, host, fake)
-    assert r.rc == 0 and "webd (exposed tunnel/*)" in r.findings["cve:net:" + A].text
-    assert "cve:net:" + B not in r.findings    # the image's other packages stay out, as for a published port
+    assert r.rc == 0 and "webd (exposed tunnel/*)" in r.findings[net_key("container/svc")].text
+    assert not r.of("net", B)    # the image's other packages stay out, as for a published port
     (host.root / "proc/70/exe").unlink()    # its root reads, its process isn't listed
     assert "Exposure not known: svc" in go(tool, host, fake)
 
@@ -872,12 +965,15 @@ def test_exposure_that_cannot_be_told_is_counted_not_clear(tool, host, fake):
 
 # -- one finding per CVE ---------------------------------------------------------------------------------------------
 
+GO_PID = 80
+
+
 def go_program(host, fake, tmp_path, *records, module="example.com/tool", version="1.2.3"):
     exe = "/opt/tool/server"
     data = Path(go_binary(tmp_path)).read_bytes()
     host.put("opt/tool/server").write_bytes(data)
-    host.running(80, exe)
-    host.ss = listener("0.0.0.0", 41700, "server", 80)
+    host.running(GO_PID, exe)
+    host.ss = listener("0.0.0.0", 41700, "server", GO_PID)
     hit(fake, *records, name=module, version=version, eco="Go")
     return exe
 
@@ -886,13 +982,13 @@ def test_ghsa_and_go_ids_are_one_cve(tool, host, fake):
     exposed_daemon(host, fake, record("GO-2026-1", name="webd", aliases=[A]),
                    record("GHSA-aaaa-bbbb-cccc", name="webd", aliases=[A], vector=HIGH))
     r = go(tool, host, fake)
-    assert [k for k in r.findings] == ["cve:net:" + A] and r.metrics["known"] == 1    # rated by the better record
+    assert [k for k in r.findings] == [net_key("webd")] and r.metrics["known"] == 1    # rated by the better record
 
 
 def test_id_with_no_cve_alias_keys_by_itself(tool, host, fake):
     exposed_daemon(host, fake, record("GHSA-aaaa-bbbb-cccc", name="webd", vector=HIGH))
     r = go(tool, host, fake)
-    assert "cve:net:GHSA-aaaa-bbbb-cccc" in r.findings and "1 advisory names no CVE" in r
+    assert net_key("webd", "GHSA-aaaa-bbbb-cccc") in r.findings and "1 advisory names no CVE" in r
 
 
 def test_usn_cves_count_for_kev_and_an_advisory_with_none_is_counted(tool, host, fake):
@@ -902,26 +998,29 @@ def test_usn_cves_count_for_kev_and_an_advisory_with_none_is_counted(tool, host,
     hit(fake, record("DSA-5460-1", upstream=[A, "UBUNTU-" + B]), record("DSA-5460-2"))
     fake.add_kev(B)
     r = go(tool, host, fake)
-    assert "cve:kev:" + B in r.findings and "1 advisory names no CVE" in r
+    assert kev_key("openssl", B) in r.findings and "1 advisory names no CVE" in r
 
 
-def test_a_new_place_changes_the_text_not_the_key(tool, host, fake):
+def test_a_new_place_is_a_member_of_its_own_and_leaves_the_others_words(tool, host, fake):
+    """A carrier's words are its own: the host starting to run the CVE is a new member, and the container's stays as it
+    was, its words too, so its open case isn't told anything new."""
     docker(host, [ctr("one", pid=70)])
     kept(host, "c", 70)
     libc_on_kev(fake)
-    first = go(tool, host, fake).findings["cve:kev:" + A]
+    first = go(tool, host, fake).findings
     host.package("libc6", "2.40-1")
     host.files["libc6"] = ["/usr/lib/libc.so.6"]
     hit(fake, record("DEBIAN-" + A, name="libc6"), name="libc6", version="2.40-1")
     host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libc.so.6"])
-    second = go(tool, host, fake).findings["cve:kev:" + A]
-    assert first.key == second.key and first.text != second.text
-    assert second.text.endswith("libc6 2.40-1 · libc6 2.36-9 in container one")
+    second = go(tool, host, fake).findings
+    assert set(second) - set(first) == {kev_key("libc6")}
+    assert second[kev_key("container/one")] == first[kev_key("container/one")]
+    assert second[kev_key("libc6")].text.endswith("): libc6 2.40-1")
 
 
 def test_expected_item_prints_no_finding_and_counts(tool, host, fake):
     exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH))
-    r = go(tool, host, fake, ["expected=cve:net:%s,other" % A])
+    r = go(tool, host, fake, ["expected=%s,other" % net_key("webd")])
     assert not r.findings and "1 expected" in r
 
 
@@ -929,10 +1028,10 @@ def test_expected_on_one_tier_leaves_the_other(tool, host, fake):
     exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH))
     host.files["webd"] = ["/usr/sbin/webd"]
     fake.add_kev(A)
-    assert list(go(tool, host, fake, ["expected=cve:net:" + A]).findings) == ["cve:kev:" + A]
+    assert list(go(tool, host, fake, ["expected=" + net_key("webd")]).findings) == [kev_key("webd")]
 
 
-# -- one group per program and tier ----------------------------------------------------------------------------------
+# -- one group per carrier and tier ----------------------------------------------------------------------------------
 
 NET_HEAD = "CVEs remote, no login, high impact: webd (exposed tcp/8443)"
 
@@ -940,7 +1039,7 @@ NET_HEAD = "CVEs remote, no login, high impact: webd (exposed tcp/8443)"
 def test_exposed_cves_of_one_program_are_one_group(tool, host, fake):
     exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH), record("DEBIAN-" + B, name="webd", vector=HIGH))
     r = go(tool, host, fake)
-    assert set(r.findings) == {"cve:net:" + A, "cve:net:" + B}
+    assert set(r.findings) == {net_key("webd"), net_key("webd", B)}
     assert {(f.group, f.head) for f in r.findings.values()} == {("cve:net/webd", NET_HEAD)}
     assert "```status security known=hide again=warn group\nwarn [cve:net/webd] " + NET_HEAD in r and not r.parsed.bad_lines
 
@@ -950,7 +1049,7 @@ def test_known_exploited_is_a_group_of_its_own(tool, host, fake):
     host.files["webd"] = ["/usr/sbin/webd"]
     fake.add_kev(A)
     r = go(tool, host, fake)
-    assert r.findings["cve:kev:" + A].group == "cve:kev/webd" and r.findings["cve:net:" + A].group == "cve:net/webd"
+    assert r.findings[kev_key("webd")].group == "cve:kev/webd" and r.findings[net_key("webd")].group == "cve:net/webd"
     assert r.text.count("again=warn group") == 2
 
 
@@ -958,27 +1057,142 @@ def test_a_kev_in_a_container_groups_by_the_container(tool, host, fake):
     docker(host, [ctr("one", pid=70)])
     kept(host, "c", 70)
     libc_on_kev(fake)
-    f = go(tool, host, fake).findings["cve:kev:" + A]
-    assert (f.group, f.head) == ("cve:kev/one", "CVEs known exploited: container one")
+    f = go(tool, host, fake).findings[kev_key("container/one")]
+    assert (f.group, f.head) == ("cve:kev/container/one", "CVEs known exploited: container one")
 
 
-def test_a_cve_on_two_programs_sits_in_one_group(tool, host, fake):
+def three_carriers(host, fake, tmp_path):
+    """One CVE, rated high, exposed in three things to fix: the host's package `webd` (tcp/8443), the Go program
+    `server` (tcp/41700) and the container `svc`'s `webd` (9443 published to everyone)."""
     exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH))
-    host.package("apid", "2.0-1")
-    host.running(51, "/usr/sbin/apid", "apid")
-    host.ss += listener("0.0.0.0", 9443, "apid", 51)
-    hit(fake, record("DEBIAN-" + A, name="apid", vector=HIGH), name="apid", version="2.0-1")
+    daemon_ss = host.ss
+    go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A], vector=HIGH))
+    host.ss += daemon_ss
+    container_with_programs(host, fake, ports={"443/tcp": [{"HostIp": "0.0.0.0", "HostPort": "9443"}]})
+
+
+def test_a_cve_on_a_host_package_a_go_program_and_a_container_is_three_members_in_three_groups(tool, host, fake,
+                                                                                               tmp_path):
+    three_carriers(host, fake, tmp_path)
     r = go(tool, host, fake)
-    assert r.text.count("[cve:net:%s]" % A) == 1 and r.findings["cve:net:" + A].group == "cve:net/apid"
-    assert r.findings["cve:net:" + A].head.startswith("CVEs remote, no login, high impact: apid (exposed tcp/9443), webd")
+    assert {k: (f.group, f.head) for k, f in r.findings.items()} == {
+        net_key("webd"): ("cve:net/webd", "CVEs remote, no login, high impact: webd (exposed tcp/8443)"),
+        net_key("program/server"): ("cve:net/program/server",
+                                    "CVEs remote, no login, high impact: server (exposed tcp/41700)"),
+        net_key("container/svc"): ("cve:net/container/svc",
+                                   "CVEs remote, no login, high impact: webd (exposed tcp/9443) in container svc")}
+    assert r.findings[net_key("container/svc")].text == \
+        "%s remote, no login, high impact: webd (exposed tcp/9443) in container svc" % A
+    assert r.text.count("again=warn group") == 3 and r.metrics["exposed"] == 1    # the card's counts stay per CVE
+
+
+def test_a_carrier_that_stops_leaves_the_others_keys_and_groups_as_they_were(tool, host, fake, tmp_path):
+    """The group a CVE sits in is read off its own key: one carrier going moves nothing. The others keep their keys and
+    groups, and only its own member is gone."""
+    three_carriers(host, fake, tmp_path)
+    before = {k: f.group for k, f in go(tool, host, fake).findings.items()}
+    assert set(before) == {net_key("webd"), net_key("program/server"), net_key("container/svc")}
+    shutil.rmtree(str(host.root / ("proc/%d" % GO_PID)))    # the Go program stops
+    after = {k: f.group for k, f in go(tool, host, fake).findings.items()}
+    assert after == {k: g for k, g in before.items() if k != net_key("program/server")}
+
+
+def test_a_package_and_a_program_of_one_name_are_two_carriers(tool, host, fake, tmp_path):
+    """A distro package `server` and a newer download of the same tool that no package owns: two members in two groups, so
+    a tap on one leaves the other, and a program never inherits a package's state."""
+    go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A]))
+    host.package("server", "1.0-1")
+    host.files["server"] = ["/usr/lib/libserver.so"]
+    host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libserver.so"])
+    hit(fake, record("DEBIAN-" + A, name="server"), name="server", version="1.0-1")
+    fake.add_kev(A)
+    r = go(tool, host, fake)
+    assert r.of("kev", A) == {kev_key("server"), kev_key("program/server")}
+    assert {r.findings[k].group for k in r.of("kev", A)} == {"cve:kev/server", "cve:kev/program/server"}
+    assert go(tool, host, fake, ["expected=" + kev_key("program/server")]).of("kev", A) == {kev_key("server")}
+    assert go(tool, host, fake, ["expected=" + kev_key("server")]).of("kev", A) == {kev_key("program/server")}
+
+
+def test_a_container_that_newly_loads_a_told_cve_is_a_new_key(tool, host, fake):
+    openssl_on_kev(host, fake)
+    host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
+    told = set(go(tool, host, fake).findings)
+    docker(host, [ctr("one", pid=70)])
+    kept(host, "c", 70)
+    libc_on_kev(fake)    # the same CVE, in the container's libc
+    assert set(go(tool, host, fake).findings) - told == {kev_key("container/one")}
+
+
+def source_daemons(host, fake, *daemons):
+    """Each of `daemons`, (program, binary package, port), a host package built from the source `samba`, running and
+    exposed beyond loopback; one CVE on the source, rated high."""
+    for pid, (program, package, port) in enumerate(daemons, 51):
+        host.package(package, "4.1-1", source="samba")
+        host.running(pid, "/usr/sbin/" + program, package)
+        host.ss += listener("0.0.0.0", port, program, pid)
+    hit(fake, record("DEBIAN-" + A, name="samba", vector=HIGH), name="samba", version="4.1-1")
+
+
+def test_two_exposed_programs_of_one_source_are_one_member_named_by_the_source(tool, host, fake):
+    """smbd and nmbd are built from one source: one update fixes both, so one case, not two."""
+    source_daemons(host, fake, ("smbd", "samba-smb", 445), ("nmbd", "samba-nmb", 139))
+    r = go(tool, host, fake)
+    f = r.findings[net_key("samba")]
+    assert set(r.findings) == {net_key("samba")} and f.group == "cve:net/samba"
+    assert f.head == "CVEs remote, no login, high impact: nmbd (exposed tcp/139), smbd (exposed tcp/445)"
+
+
+def test_an_exposed_program_is_named_by_its_packages_source_not_by_the_program_or_the_package(tool, host, fake):
+    source_daemons(host, fake, ("smbd", "samba-smb", 445))
+    r = go(tool, host, fake)
+    assert set(r.findings) == {net_key("samba")}    # neither `smbd` nor `samba-smb`
+    assert r.findings[net_key("samba")].group == "cve:net/samba"
+
+
+def test_expected_on_one_carrier_leaves_the_other(tool, host, fake, tmp_path):
+    three_carriers(host, fake, tmp_path)
+    r = go(tool, host, fake, ["expected=" + net_key("program/server")])
+    assert set(r.findings) == {net_key("webd"), net_key("container/svc")} and "1 expected" in r
+
+
+# What a key's parts can be: names, each tried as a host package's, a program's and a container's, one called `container`
+# or `program`, outside text with every character our rule changes, and IDs with `:` and `/` (a dnf notice's has `:`)
+NAMES = ["webd", "container", "program", "we]b d:x/y\u00e9", "a:b", "a/b", "x" * 200]
+IDS = [A, "RHSA-2026:1234", "GHSA-a/b", "X:Y:Z"]
+
+
+def test_every_member_key_is_its_group_key_a_colon_and_its_id_and_reads_back_alone(tool):
+    keys = {}
+    heads = ("", tool.PROGRAM, tool.CONTAINER)    # a host package, a program no package owns, a kept container
+    assert len(set(heads)) == 3    # three different heads: an empty PROGRAM would pass the clash check below
+    for tier in ("kev", "net"):
+        for name in NAMES:
+            for head in heads:
+                part = tool.carrier(name, head)
+                group = "cve:%s/%s" % (tier, part)
+                assert blocks.GROUP_KEY.fullmatch(group) and ":" not in part and part.count("/") == head.count("/"), group
+                for ident in IDS:
+                    key = tool.member_key(tier, part, ident)
+                    assert key == group + ":" + ident and tool.group_of(key) == group
+                    keys.setdefault(key, []).append((tier, name, head, ident))
+    clashes = {k: v for k, v in keys.items() if len({(t, h, i) for t, _, h, i in v}) > 1}
+    assert clashes == {}    # no package is a program or a container, no tier is another, no ID is another
+    assert len(tool.carrier("x" * 500, tool.CONTAINER)) == len("container/") + tool.GROUP_NAME_MAX
+    assert len("cve:kev/" + tool.carrier("x" * 500, tool.CONTAINER)) == 121    # GROUP_KEY's own limit
+    assert max(len(h) for h in heads) == len(tool.CONTAINER)    # the longest head is what GROUP_NAME_MAX is sized for
+
+
+def test_a_carrier_names_that_differ_only_outside_our_set_are_one(tool):
+    """Not an issue: a package's or a container's name can't hold such characters, and two hand-built programs so named
+    are one case for two."""
+    assert tool.carrier("we]b") == tool.carrier("we:b") == "we_b"
 
 
 def test_a_program_name_stays_inside_the_group_key(tool):
-    group = tool.group_key("net", "we]b d:x/y\u00e9")
-    assert blocks.GROUP_KEY.fullmatch(group) and group.startswith("cve:net/") and group.count("/") == 1
-    assert group == "cve:net/we_b_d_x_y_" and len(tool.group_key("net", "x" * 500)) == len("cve:net/") + tool.GROUP_NAME_MAX
+    group = "cve:net/" + tool.carrier("we]b d:x/y\u00e9")
+    assert blocks.GROUP_KEY.fullmatch(group) and group.count("/") == 1 and group == "cve:net/we_b_d_x_y_"
     report = tool.Report()
-    report.status("warn", "text", key="cve:net:" + A, kind="security", group=(group, "CVEs: we]b d"))
+    report.status("warn", "text", key=tool.member_key("net", "we_b_d_x_y_", A), kind="security", group=(group, "CVEs: we]b d"))
     out = io.StringIO()
     report.emit(out)
     parsed = blocks.parse(out.getvalue())
@@ -987,10 +1201,10 @@ def test_a_program_name_stays_inside_the_group_key(tool):
 
 def test_a_tapped_cve_leaves_the_group_as_it_was(tool, host, fake):
     exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH), record("DEBIAN-" + B, name="webd", vector=HIGH))
-    untapped = go(tool, host, fake).findings["cve:net:" + B]
-    r = go(tool, host, fake, ["expected=cve:net:" + A])
-    assert list(r.findings) == ["cve:net:" + B] and "1 expected" in r
-    assert (r.findings["cve:net:" + B].group, r.findings["cve:net:" + B].head) == (untapped.group, untapped.head)
+    untapped = go(tool, host, fake).findings[net_key("webd", B)]
+    r = go(tool, host, fake, ["expected=" + net_key("webd")])
+    assert list(r.findings) == [net_key("webd", B)] and "1 expected" in r
+    assert (r.findings[net_key("webd", B)].group, r.findings[net_key("webd", B)].head) == (untapped.group, untapped.head)
 
 
 # -- what's asked ----------------------------------------------------------------------------------------------------
@@ -1063,7 +1277,7 @@ def test_rocky_uses_dnf_not_osv(tool, host, fake):
     r = go(tool, host, fake)
     assert not fake.batches() and not osv_bodies(fake)
     # dnf's update names the fix; the installed version is rpm's, its epoch 0 left out as dnf leaves it
-    assert r.findings["cve:kev:CVE-2026-52935"].text.endswith("kernel-core 5.14.0-1; fixed in 5.14.0-687.59.1.el9_8")
+    assert r.findings[kev_key("kernel", "CVE-2026-52935")].text.endswith("kernel-core 5.14.0-1; fixed in 5.14.0-687.59.1.el9_8")
     assert r.rc == 0, r.text
     assert "Asked 7 of 8" in r
 
@@ -1073,7 +1287,7 @@ def test_a_dnf_update_with_no_machine_names_no_fix_version_and_kernels_side_by_s
     host.answers[("rpm", "-qa")] = (0, RPM_QA + "kernel-core\t0:5.14.0-2\tkernel-5.14.0-2.src.rpm\n", "")
     host.answers[("dnf", "-C", "-q", "updateinfo", "list")] = (0, "RLSA-2026:86033 Important/Sec. kernel-core-5.14.0-687.59.1.el9_8\n", "")
     fake.add_kev("CVE-2026-52935", "Linux", "Kernel")
-    assert go(tool, host, fake).findings["cve:kev:CVE-2026-52935"].text.endswith("): kernel-core; a fix exists")
+    assert go(tool, host, fake).findings[kev_key("kernel", "CVE-2026-52935")].text.endswith("): kernel-core; a fix exists")
 
 
 def test_a_dnf_update_with_an_epoch_names_it_on_both_versions(tool, host, fake):
@@ -1082,8 +1296,39 @@ def test_a_dnf_update_with_an_epoch_names_it_on_both_versions(tool, host, fake):
     host.answers[("dnf", "-C", "-q", "updateinfo", "list")] = (
         0, "RLSA-2026:86033 Important/Sec. kernel-core-1:5.14.0-687.59.1.el9_8.x86_64\n", "")
     fake.add_kev("CVE-2026-52935", "Linux", "Kernel")
-    text = go(tool, host, fake).findings["cve:kev:CVE-2026-52935"].text
+    text = go(tool, host, fake).findings[kev_key("kernel", "CVE-2026-52935")].text
     assert text.endswith("): kernel-core 1:5.14.0-1; fixed in 1:5.14.0-687.59.1.el9_8")
+
+
+def test_two_binaries_of_one_source_rpm_are_one_carrier(tool, host, fake):
+    """dnf lists each notice once per binary (kernel and kernel-core, both built from the kernel's source RPM): one update
+    fixes both, so they are one member named by the source, its words naming both."""
+    rocky(host)
+    host.answers[("rpm", "-qa")] = (0, RPM_QA + "kernel\t0:5.14.0-1\tkernel-5.14.0-1.src.rpm\n", "")
+    host.running(60, "/usr/sbin/webd", maps=["/usr/lib/modules/x"])    # the one file every package lists: both run
+    host.answers[("rpm", "-qf")] = (0, RPM_OWNERS + "webd\t/usr/sbin/webd\n", "")
+    fake.add_kev("CVE-2026-52935", "Linux", "Kernel")
+    r = go(tool, host, fake)
+    key = kev_key("kernel", "CVE-2026-52935")
+    assert set(r.findings) == {key} and r.findings[key].group == "cve:kev/kernel"
+    assert "kernel 5.14.0-1" in r.findings[key].text and "kernel-core 5.14.0-1" in r.findings[key].text
+    assert r.findings[key].head == "CVEs known exploited: kernel, kernel-core"
+
+
+def test_an_exposed_binary_of_a_source_rpm_is_the_source_carrier_on_the_network_tier(tool, host, fake):
+    """The same rule as the known-exploited tier's: sshd runs from openssh-server, built from the source RPM openssh, so its
+    member is `cve:net/openssh:<ID>` (not the binary package's name), and one update of that source is one case."""
+    rocky(host)
+    host.answers[("rpm", "-qa")] = (0, RPM_QA + "openssh-server\t0:9.0-1\topenssh-9.0-1.src.rpm\n", "")
+    host.answers[("rpm", "-q", "--qf")] = (0, host.answers[("rpm", "-q", "--qf")][1] + "openssh-server\tx86_64\n", "")
+    host.answers[("dnf", "-C", "-q", "updateinfo", "list")] = (0, "RLSA-2026:86033 Important/Sec. openssh-server-9.0-2.el9.x86_64\n", "")
+    host.proc(50, "/usr/sbin/sshd")
+    host.answers[("rpm", "-qf")] = (0, RPM_OWNERS + "openssh-server\t/usr/sbin/sshd\n", "")
+    host.ss = listener("0.0.0.0", 22, "sshd", 50)
+    r = go(tool, host, fake)
+    key = net_key("openssh", "CVE-2026-52935")
+    assert key in r.findings and all(k.startswith("cve:net/openssh:") for k in r.findings)    # the notice names several CVEs
+    assert {f.group for f in r.findings.values()} == {"cve:net/openssh"}
 
 
 def test_rocky_severity_rates_an_exposed_program(tool, host, fake):
@@ -1094,7 +1339,7 @@ def test_rocky_severity_rates_an_exposed_program(tool, host, fake):
     host.answers[("rpm", "-qf")] = (0, RPM_OWNERS + "webd\t/usr/sbin/webd\n", "")
     host.ss = listener("0.0.0.0", 443, "webd", 50)
     r = go(tool, host, fake)
-    assert "cve:net:CVE-2026-52935" in r.findings
+    assert net_key("webd", "CVE-2026-52935") in r.findings
     assert not [k for k in r.findings if "CVE-2026-63899" in k]
 
 
@@ -1141,7 +1386,7 @@ def test_a_repoquery_that_fails_is_not_answered_but_keeps_the_notices(tool, host
     host.answers[("dnf", "-C", "-q", "repoquery")] = (1, "", "Cache-only enabled but no cache\n")
     r = go(tool, host, fake)
     assert r.rc == 3 and "dnf did not answer" in r.findings["cve:not-asked"].text
-    assert "cve:kev:CVE-2026-52935" in r.findings    # dnf's notices were in hand: they are not thrown away
+    assert kev_key("kernel", "CVE-2026-52935") in r.findings    # dnf's notices were in hand: they are not thrown away
     assert "Asked 8 of 8" in r and "Not answered:" in r    # the split is what failed: every package went to dnf
     assert "Not asked: package origins not read" in r    # and the card says the count is of a split that failed
     assert "package origins not read" in go(tool, host, fake, ["--detail"]).text.split("**Not asked**")[1]
@@ -1207,7 +1452,7 @@ def test_pacman_uses_the_tracker(tool, host, fake):
     host.answers[("pacman", "-Qo")] = (0, PACMAN_OWNERS + "/usr/bin/x is owned by other 1-1\n", "")
     r = go(tool, host, fake)
     assert not fake.batches()
-    assert r.rc == 0 and r.findings["cve:kev:" + A].text.endswith(": openssl 3.6.5-1; fixed in 3.6.6-1")
+    assert r.rc == 0 and r.findings[kev_key("openssl")].text.endswith(": openssl 3.6.5-1; fixed in 3.6.6-1")
     assert "1 undecided" in r and "Asked 3 of 4" in r and "1 packages no repository has" not in r
     assert "1 package no repository has" in r and "0 known CVEs" not in r
     assert "Not asked: 1 vendor-kvm" in r    # only core, extra and multilib are the tracker's
@@ -1221,7 +1466,7 @@ def test_pacman_tracker_severity_rates_an_exposed_program(tool, host, fake):
     host.answers[("pacman", "-Qo")] = (0, PACMAN_OWNERS + "/usr/sbin/webd is owned by webd 1.0-1\n", "")
     host.ss = listener("0.0.0.0", 443, "webd", 50)
     r = go(tool, host, fake)
-    assert list(r.findings) == ["cve:net:" + A] and "webd: 1 unrated" in r
+    assert list(r.findings) == [net_key("webd")] and "webd: 1 unrated" in r
 
 
 def test_a_pacman_that_cannot_list_its_repositories_is_not_answered_but_asks_the_tracker(tool, host, fake):
@@ -1234,7 +1479,7 @@ def test_a_pacman_that_cannot_list_its_repositories_is_not_answered_but_asks_the
     host.answers[("pacman", "-Qo")] = (0, PACMAN_OWNERS + "/usr/bin/x is owned by other 1-1\n", "")
     r = go(tool, host, fake)
     assert r.rc == 3 and "pacman did not answer" in r.findings["cve:not-asked"].text
-    assert "cve:kev:" + A in r.findings and "Asked 4 of 4" in r    # the tracker was asked of every package
+    assert kev_key("openssl") in r.findings and "Asked 4 of 4" in r    # the tracker was asked of every package
     assert "Not asked: package origins not read" in r
     assert "package origins not read" in go(tool, host, fake, ["--detail"]).text.split("**Not asked**")[1]
 
@@ -1305,7 +1550,7 @@ def test_a_go_program_asks_its_module_and_stdlib(tool, host, fake, tmp_path):
     go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A], vector=HIGH))
     r = go(tool, host, fake)
     assert ("Go", "example.com/tool", "1.2.3") in asked(fake) and ("Go", "stdlib", "1.26.10") in asked(fake)
-    assert "server (exposed tcp/41700)" in r.findings["cve:net:" + A].text
+    assert "server (exposed tcp/41700)" in r.findings[net_key("program/server")].text
     assert "Go dependencies" in r
 
 
@@ -1316,9 +1561,9 @@ def test_a_go_program_a_terminal_started_is_asked_and_does_not_run(tool, host, f
     stat = host.root / "proc/80/stat"
     stat.write_text("80 (server) S 1 1 1 34825 %s\n" % " ".join(["1"] * 15))
     r = go(tool, host, fake)
-    assert ("Go", "example.com/tool", "1.2.3") in asked(fake) and "cve:kev:" + A not in r.findings
+    assert ("Go", "example.com/tool", "1.2.3") in asked(fake) and not r.of("kev", A)
     stat.write_text("80 (server) S 1 1 1 0 %s\n" % " ".join(["1"] * 15))
-    assert "cve:kev:" + A in go(tool, host, fake).findings
+    assert kev_key("program/server") in go(tool, host, fake).findings
 
 
 def test_a_go_program_counts_by_any_process_and_names_only_what_serves(tool, host, fake, tmp_path):
@@ -1328,11 +1573,13 @@ def test_a_go_program_counts_by_any_process_and_names_only_what_serves(tool, hos
     stat = host.root / "proc/80/stat"
     stat.write_text("80 (server) S 1 1 1 34825 %s\n" % " ".join(["1"] * 15))
     host.running(81, "/opt/tool/server")
-    assert "cve:kev:" + A in go(tool, host, fake).findings    # a second process of the exe serves
+    assert kev_key("program/server") in go(tool, host, fake).findings    # a second process of the exe serves
     other = host.put("opt/tool/aaa-lsp")
     other.write_bytes((host.root / "opt/tool/server").read_bytes())
     host.running(82, "/opt/tool/aaa-lsp", tty=34825)
-    assert "aaa-lsp" not in go(tool, host, fake).findings["cve:kev:" + A].text
+    r = go(tool, host, fake)
+    assert r.of("kev", A) == {kev_key("program/server")}    # `aaa-lsp`, a terminal's process, is no carrier of it
+    assert "aaa-lsp" not in r.findings[kev_key("program/server")].text
 
 
 @pytest.mark.parametrize("version, sent", [("v0.72.0", "0.72.0"), ("v2.1.0+incompatible", "2.1.0+incompatible"),
@@ -1353,7 +1600,7 @@ def test_a_language_tool_a_terminal_started_does_not_run(tool, host, fake):
         version="2.3.4", eco="PyPI")
     host.running(50, "/usr/bin/python3.13", "python3", argv=["python3", "/usr/local/bin/sample-tool"], tty=34825)
     fake.add_kev(A)
-    assert "cve:kev:" + A not in go(tool, host, fake).findings
+    assert not go(tool, host, fake).of("kev", A)
 
 
 def test_a_tool_of_a_language_is_asked_and_its_program_found(tool, host, fake):
@@ -1365,8 +1612,8 @@ def test_a_tool_of_a_language_is_asked_and_its_program_found(tool, host, fake):
     fake.add_kev(A)
     r = go(tool, host, fake)
     assert ("PyPI", "sample-tool", "2.3.4") in asked(fake)
-    assert "cve:kev:" + A in r.findings
-    assert "sample-tool (exposed tcp/8000)" in r.findings["cve:net:" + A].text
+    assert kev_key("program/sample-tool") in r.findings
+    assert "sample-tool (exposed tcp/8000)" in r.findings[net_key("program/sample-tool")].text
 
 
 def test_snaps_and_unowned_programs_are_labelled(tool, host, fake):
@@ -1402,7 +1649,7 @@ def test_a_silent_container_release_leaves_the_host_asked(tool, host, fake):
     old_container(host, fake)
     fake.hits[("Debian:12", "openssl", "0.9.8")] = []    # OSV has nothing for that release
     r = go(tool, host, fake)
-    assert r.rc == 0 and "cve:kev:" + A in r.findings
+    assert r.rc == 0 and kev_key("openssl") in r.findings
     assert "no feed for the OS of: old" in r and "Not answered" not in r
     assert len(fake.batches()) == 1
 
@@ -1412,7 +1659,7 @@ def test_a_silent_control_with_the_hosts_release_answering_is_exit_0(tool, host,
     host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
     fake.hits[("Go", "stdlib", "1.20.0")] = []    # OSV is up; only Go's data changed
     r = go(tool, host, fake)
-    assert r.rc == 0 and "cve:kev:" + A in r.findings and "Not answered" not in r
+    assert r.rc == 0 and kev_key("openssl") in r.findings and "Not answered" not in r
 
 
 def test_a_silent_control_with_an_unpackaged_go_binary_is_exit_3(tool, host, fake, tmp_path):
@@ -1422,7 +1669,7 @@ def test_a_silent_control_with_an_unpackaged_go_binary_is_exit_3(tool, host, fak
     fake.hits[("Go", "stdlib", "1.20.0")] = []
     r = go(tool, host, fake)
     assert r.rc == 3 and "the Go canary had too few hits" in r.findings["cve:not-asked"].text
-    assert "cve:kev:" + A in r.findings    # the Debian answers are kept
+    assert kev_key("openssl") in r.findings    # the Debian answers are kept
 
 
 def test_a_silent_control_beside_a_silent_container_release_is_exit_3(tool, host, fake):
@@ -1434,7 +1681,7 @@ def test_a_silent_control_beside_a_silent_container_release_is_exit_3(tool, host
     r = go(tool, host, fake)
     assert r.rc == 3 and "Not answered" in r and "no feed for the OS of" not in r
     assert "the Debian:12 canary had too few hits" in r and "no canary had enough hits" not in r    # OSV is up: not said down
-    assert "cve:kev:" + A in r.findings    # the host's own answer is kept, not thrown away
+    assert kev_key("openssl") in r.findings    # the host's own answer is kept, not thrown away
     fake.hits[("Go", "stdlib", "1.20.0")] = [FakeFeeds.ANCIENT_ID]    # Go answering again: the release is only its own
     r = go(tool, host, fake)
     assert r.rc == 0 and "no feed for the OS of: old" in r and "Not answered" not in r
@@ -1450,7 +1697,7 @@ def test_a_new_exposed_hit_with_no_vector_is_rated_beside_a_silent_container_rel
     fake.hits[("Debian:12", "openssl", "0.9.8")] = []
     r = go(tool, host, fake)
     assert r.rc == 3 and "the Debian:12 canary had too few hits" in r
-    assert "cve:net:" + A in r.findings and "unrated" not in r
+    assert net_key("webd") in r.findings and "unrated" not in r
     assert sum(q[1] == "/v1/vulns/" + A for q in fake.requests) == 1
 
 
@@ -1464,7 +1711,7 @@ def test_a_new_exposed_hit_with_no_vector_is_rated_beside_a_silent_control_and_a
     fake.hits[("Go", "stdlib", "1.20.0")] = []
     r = go(tool, host, fake)
     assert r.rc == 3 and "the Go canary had too few hits" in r.findings["cve:not-asked"].text
-    assert "cve:net:" + A in r.findings and "unrated" not in r
+    assert net_key("webd") in r.findings and "unrated" not in r
 
 
 def test_every_canary_silent_is_exit_3(tool, host, fake):
@@ -1549,7 +1796,7 @@ def test_a_tunnel_whose_targets_cannot_be_read_counts_every_listener_exposed_in_
     host.ss = listener("127.0.0.1", 6543, "webd", 50)
     hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
     r = go(tool, host, fake)
-    f = r.findings["cve:net:" + A]
+    f = r.findings[net_key("webd")]
     assert r.rc == 0 and "webd (exposed tunnel/6543)" in f.text and f.group == "cve:net/webd"
     assert "Not answered" not in r
     assert ("Tunnel targets not known, so every listener here counts as exposed through it: tunneld (%s)" % why
@@ -1583,10 +1830,10 @@ def test_a_store_beside_a_service_counts_every_listener_as_exposed_until_the_con
     host.ss = listener("127.0.0.1", 9999, "webd", 50)    # nothing in the config names 9999
     hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
     host.put("etc/t.toml", '[[proxies]]\nname = "app"\nlocalPort = 6543\n')
-    assert "cve:net:" + A not in go(tool, host, fake).findings    # read whole: 9999 is not published
+    assert not go(tool, host, fake).of("net", A)    # read whole: 9999 is not published
     host.put("etc/t.toml", '[store]\npath = "/var/lib/frp/store.json"\n[[proxies]]\nname = "app"\nlocalPort = 6543\n')
     r = go(tool, host, fake)
-    assert "cve:net:" + A in r.findings    # not read whole: whatever listens here may be published
+    assert net_key("webd") in r.findings    # not read whole: whatever listens here may be published
     assert ("Tunnel targets not known, so every listener here counts as exposed through it: tunneld (%s)" % hkinv.SHAPE_NAME
             in r.text.splitlines())
 
@@ -1617,7 +1864,7 @@ def test_a_frp_config_with_visitors_only_publishes_nothing_so_no_listener_counts
     host.ss = listener("127.0.0.1", 6543, "webd", 50)
     hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
     r = go(tool, host, fake)
-    assert r.rc == 0 and "Tunnel targets not known" not in r and "cve:net:" + A not in r.findings
+    assert r.rc == 0 and "Tunnel targets not known" not in r and not r.of("net", A)
 
 
 def test_a_plugin_beside_a_leftover_local_port_counts_every_listener_exposed(tool, host, fake, monkeypatch):
@@ -1631,7 +1878,7 @@ def test_a_plugin_beside_a_leftover_local_port_counts_every_listener_exposed(too
     host.ss = listener("127.0.0.1", 6544, "webd", 50)
     hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
     r = go(tool, host, fake)
-    assert "cve:net:" + A in r.findings
+    assert net_key("webd") in r.findings
     assert ("Tunnel targets not known, so every listener here counts as exposed through it: tunneld (%s)" % hkinv.SHAPE_NO_TARGET
             in r.text.splitlines())
 
@@ -1647,7 +1894,7 @@ def test_a_target_named_by_a_host_name_we_cannot_place_counts_as_this_hosts(tool
     hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
     for target, flagged in (("some-other-box", True), ("192.0.2.50", False)):
         host.put("etc/t.toml", '[[proxies]]\nlocalIP = "%s"\nlocalPort = 6543\n' % target)
-        assert ("cve:net:" + A in go(tool, host, fake).findings) is flagged
+        assert (net_key("webd") in go(tool, host, fake).findings) is flagged
 
 
 def test_an_image_whose_date_is_gone_does_not_stop_the_run(tool, host, fake):
@@ -1670,8 +1917,8 @@ def test_a_script_daemon_runs_and_its_package_is_exposed(tool, host, fake):
     hit(fake, record("DEBIAN-" + A, name="salt-master", vector=HIGH), name="salt-master", version="3007-1")
     fake.add_kev(A, "SaltStack", "Salt")
     r = go(tool, host, fake)
-    assert "salt-master (exposed tcp/4505)" in r.findings["cve:net:" + A].text
-    assert "cve:kev:" + A in r.findings and "no service runs any" not in r
+    assert "salt-master (exposed tcp/4505)" in r.findings[net_key("salt-master")].text
+    assert kev_key("salt-master") in r.findings and "no service runs any" not in r
 
 
 def test_a_script_daemon_that_is_not_exposed_still_runs_for_kev(tool, host, fake):
@@ -1681,7 +1928,7 @@ def test_a_script_daemon_that_is_not_exposed_still_runs_for_kev(tool, host, fake
     host.running(50, "/usr/bin/python3.13", "python3.13", argv=["/usr/bin/python3.13", "/usr/bin/tool-svc"])
     hit(fake, record("DEBIAN-" + A, name="tool-svc"), name="tool-svc", version="1-1")
     fake.add_kev(A)
-    assert "cve:kev:" + A in go(tool, host, fake).findings
+    assert kev_key("tool-svc") in go(tool, host, fake).findings
 
 
 def test_python_dash_m_names_no_script(tool, host, fake):
@@ -1698,7 +1945,7 @@ def test_a_file_a_program_was_handed_is_no_script(tool, host, fake):
     host.running(50, "/usr/bin/less", "less", argv=["less", "/usr/share/doc/libssl3/README"])
     host.running(51, "/usr/bin/find", "findutils", argv=["find", "/usr", "-name", "x"])
     r = go(tool, host, fake)
-    assert "cve:kev:" + A not in r.findings and "1 known exploited, no service runs any" in r
+    assert not r.of("kev", A) and "1 known exploited, no service runs any" in r
 
 
 def test_a_daemons_config_credits_no_package(tool, host, fake):
@@ -1709,7 +1956,7 @@ def test_a_daemons_config_credits_no_package(tool, host, fake):
     host.ss = listener("0.0.0.0", 80, "nginx", 50)
     hit(fake, record("DEBIAN-" + A, name="nginx-common", vector=HIGH), name="nginx-common", version="1.26-1")
     r = go(tool, host, fake)
-    assert "cve:net:" + A not in r.findings and r.rc == 0
+    assert not r.of("net", A) and r.rc == 0
     assert not [c for c in host.calls if c[:2] == ["dpkg-query", "-S"] and "/etc/nginx/nginx.conf" in c]
 
 
@@ -1746,7 +1993,7 @@ def test_a_detail_answer_over_its_size_is_that_packages_alone(tool, host, fake, 
         return real(self, query, ids)
     monkeypatch.setattr(cvefeeds.Feeds, "osv_detail", too_big)
     r = go(tool, host, fake)
-    assert r.rc == 0 and "ratings of webd" in r and "cve:kev:" + B in r.findings
+    assert r.rc == 0 and "ratings of webd" in r and kev_key("openssl", B) in r.findings
 
 
 # -- the card's words -------------------------------------------------------------------------------------------------
@@ -1792,7 +2039,7 @@ def test_a_known_exploited_hit_in_a_container_outranks_no_package_asked(tool, ho
     r = go(tool, host, fake)    # the host's own packages go unasked, the container was asked and answered
     head = r.text.splitlines()[0]
     assert head.startswith("Asked 0 of") and "; 1 known exploited, " in head and "no package asked" not in head
-    assert "cve:kev:" + A in r.findings
+    assert kev_key("container/webapp") in r.findings
 
 
 def test_a_running_kernel_with_no_ids_is_named_not_clear(tool, host, fake):
@@ -1874,8 +2121,8 @@ def test_the_kernel_is_never_a_query(tool, host, fake):
     fake.add_kev(A)
     fake.add_kev(B)
     r = go(tool, host, fake)
-    assert r.rc == 0 and {"cve:kev:" + A, "cve:kev:" + B} == set(r.findings)
-    assert r.findings["cve:kev:" + B].text.endswith(": linux 6.8.0-147.147; fixed in 6.8.0-148.148")
+    assert r.rc == 0 and {kev_key("linux"), kev_key("linux", B)} == set(r.findings)
+    assert r.findings[kev_key("linux", B)].text.endswith(": linux 6.8.0-147.147; fixed in 6.8.0-148.148")
     assert not [q for q in fake.requests if q[1] == "/v1/query"]
 
 
@@ -1907,7 +2154,7 @@ def test_a_host_package_whose_file_list_does_not_read_counts_as_live_and_says_so
     """As a kept container's: the fallback pushes, so nothing closes on it, and the run is whole."""
     openssl_on_kev(host, fake)
     r = go(tool, FailingFiles(host), fake, ["--detail"])
-    assert r.rc == 0 and "cve:kev:" + A in r.findings and "cve:not-asked" not in r.findings
+    assert r.rc == 0 and kev_key("openssl") in r.findings and "cve:not-asked" not in r.findings
     assert "File lists not read whole, so all they hold counts as live: host packages libssl3" in r
     assert "1 known exploited, 1 of them counted live, not read" in r and "running" not in r.text.splitlines()[0]
     assert "**Known exploited, counted live: what runs it couldn't be read**" in r
@@ -1919,7 +2166,7 @@ def test_an_independent_package_never_needs_its_file_list(tool, host, fake):
     hit(fake, record("DEBIAN-" + A, name="foo"), name="foo", version="1.0-1")
     fake.add_kev(A, "VendorF", "Foo")
     r = go(tool, FailingFiles(host), fake)
-    assert r.rc == 0 and "cve:kev:" + A in r.findings and "held as interpreted code" in r
+    assert r.rc == 0 and kev_key("foo") in r.findings and "held as interpreted code" in r
     assert "File lists not read whole" not in r
 
 
@@ -1930,7 +2177,7 @@ def test_interpreted_code_that_a_service_holds_open_is_running(tool, host, fake)
     fake.add_kev(A, "VendorF", "Foo")
     host_live_by_open_file(host)
     r = go(tool, host, fake, ["--detail"])
-    assert "cve:kev:" + A in r.findings
+    assert kev_key("foo") in r.findings
     assert "1 known exploited, 1 of them running" in r and "interpreted" not in r.text.splitlines()[0]
 
 
@@ -1959,7 +2206,7 @@ def test_a_file_list_read_in_part_still_shows_what_runs(tool, host, fake):
     openssl_on_kev(host, fake)
     host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
     r = go(tool, PartialFiles(host), fake)
-    assert r.rc == 0 and "cve:kev:" + A in r.findings
+    assert r.rc == 0 and kev_key("openssl") in r.findings
     assert "1 known exploited, 1 of them running" in r and "File lists not read whole" not in r
 
 
@@ -1969,7 +2216,7 @@ def test_a_container_counted_live_unread_is_not_called_running(tool, host, fake)
     kept(host, "c", 70, maps=())
     libc_on_kev(fake)
     r = go(tool, host, fake, ["--detail"])
-    assert r.findings["cve:kev:" + A].text.endswith(" in container db")
+    assert r.findings[kev_key("container/db")].text.endswith(" in container db")
     assert "1 known exploited, 1 of them counted live, not read" in r and "running" not in r.text.splitlines()[0]
     assert "**Known exploited, counted live: what runs it couldn't be read**" in r
 
@@ -2025,10 +2272,10 @@ def test_judge_is_pure(tool):
     facts = tool.Facts(subjects=[s], packages=4, asked=4, now=1793520000.0)
     kev = {A: {"vendorProject": "OpenSSL", "product": "OpenSSL", "dateAdded": "2020-01-02", "cveID": A}}
     judged = tool.judge(facts, kev, set())
-    assert [(f.key, f.text) for f in judged.findings] == [("cve:kev:" + A, "%s known exploited (OpenSSL OpenSSL): openssl; a fix exists" % A)]
+    assert [(f.key, f.text) for f in judged.findings] == [(kev_key("openssl"), "%s known exploited (OpenSSL OpenSSL): openssl; a fix exists" % A)]
     assert judged.card[0].startswith("Asked 4 of 4; 1 known exploited, 1 of them running")
     assert judged.metrics == {"kev": 1, "exposed": 0, "known": 1}
-    assert tool.judge(facts, kev, {"cve:kev:" + A}).findings == []
+    assert tool.judge(facts, kev, {kev_key("openssl")}).findings == []
 
 
 def test_unloaded_kev_detail_names_where_each_package_sits(tool):
@@ -2109,14 +2356,14 @@ FOO_FILES = ["/usr/lib/x86_64-linux-gnu/libfoo.so.1", JAR, "/usr/bin/food", "/us
 def test_a_container_package_that_is_all_architecture_independent_is_live_held_at_all(tool, host, fake):
     image(host, "blog", 70, {"foo-php": ("foo", "all", ["/usr/share/foo/index.php"]), "foo-l10n": ("foo", "all", [])})
     foo_on_kev(fake)
-    assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith("foo 1.0-1 in container blog")
+    assert go(tool, host, fake).findings[kev_key("container/blog")].text.endswith("foo 1.0-1 in container blog")
 
 
 def test_a_source_with_a_machine_package_held_is_not_live_for_its_independent_ones(tool, host, fake):
     image(host, "app", 70, {"libfoo1": ("foo", "amd64", ["/usr/lib/libfoo.so.1"]), "foo-data": ("foo", "all", ["/usr/share/foo/x"])})
     foo_on_kev(fake)
     r = go(tool, host, fake)
-    assert "cve:kev:" + A not in r.findings and "1 known exploited, no service runs any" in r
+    assert not r.of("kev", A) and "1 known exploited, no service runs any" in r
 
 
 def test_a_mixed_sources_script_package_installed_and_unused_is_held(tool, host, fake):
@@ -2125,7 +2372,7 @@ def test_a_mixed_sources_script_package_installed_and_unused_is_held(tool, host,
                             "python3-foo": ("foo", "amd64", ["/usr/lib/python3/dist-packages/foo/__init__.py"])})
     foo_on_kev(fake)
     r = go(tool, host, fake, ["--detail"])
-    assert r.findings["cve:kev:" + A].text.endswith("foo 1.0-1 in container app")
+    assert r.findings[kev_key("container/app")].text.endswith("foo 1.0-1 in container app")
     assert "held as interpreted code" in r
 
 
@@ -2133,7 +2380,7 @@ def test_a_source_whose_only_independent_package_is_data_or_docs_is_not_held(too
     image(host, "app", 70, {"libfoo1": ("foo", "amd64", ["/usr/lib/libfoo.so.1"]),
                             "foo-doc": ("foo", "all", ["/usr/share/doc/foo/examples/demo.py", "/usr/share/foo/x"])})
     foo_on_kev(fake)
-    assert "cve:kev:" + A not in go(tool, host, fake).findings
+    assert not go(tool, host, fake).of("kev", A)
 
 
 def test_an_alpine_noarch_package_is_live_held_at_all(tool, host, fake):
@@ -2146,7 +2393,7 @@ def test_an_alpine_noarch_package_is_live_held_at_all(tool, host, fake):
     docker(host, [ctr("app", pid=70)])
     hit(fake, record("ALPINE-" + A, eco=ALPINE, name="foo"), name="foo", version="1.0-r1", eco=ALPINE)
     fake.add_kev(A, "VendorF", "Foo")
-    assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith("foo 1.0-r1 in container app")
+    assert go(tool, host, fake).findings[kev_key("container/app")].text.endswith("foo 1.0-r1 in container app")
 
 
 def test_file_lists_over_the_budget_count_as_loading_all_and_say_which_container(tool, host, fake, monkeypatch):
@@ -2157,7 +2404,7 @@ def test_file_lists_over_the_budget_count_as_loading_all_and_say_which_container
     kept(host, "c", 70, maps=(LOCALE, ("/usr/share/app/app.jar (deleted)", "r-xp")))
     libc_on_kev(fake)
     r = go(tool, host, fake)
-    assert r.findings["cve:kev:" + A].text.endswith("libc6 2.36-9 in container db")
+    assert r.findings[kev_key("container/db")].text.endswith("libc6 2.36-9 in container db")
     assert r.rc == 0 and "File lists not read whole, so all they hold counts as live: container db" in r
 
 
@@ -2165,7 +2412,7 @@ def test_interpreted_code_held_is_not_called_running(tool, host, fake):
     image(host, "blog", 70, {"foo-php": ("foo", "all", ["/usr/share/foo/index.php"])})
     foo_on_kev(fake)
     r = go(tool, host, fake, ["--detail"])
-    assert "cve:kev:" + A in r.findings
+    assert kev_key("container/blog") in r.findings
     assert "1 known exploited, 1 of them held as interpreted code" in r and "running" not in r.text.splitlines()[0]
     assert "**Known exploited, held as interpreted code" in r and "**Known exploited, something runs**" not in r
 
@@ -2185,7 +2432,7 @@ def test_one_running_and_one_held_are_each_called_what_they_are(tool, host, fake
     openssl_on_kev(host, fake, cve=B)
     host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
     r = go(tool, host, fake, ["--detail"])
-    assert {"cve:kev:" + A, "cve:kev:" + B} <= set(r.findings)
+    assert {kev_key("foo"), kev_key("openssl", B)} <= set(r.findings)
     assert "2 known exploited, 1 of them running, 1 held as interpreted code" in r
     runs = r.text.split("**Known exploited, something runs**")[1].split("**")[0]
     held = r.text.split("**Known exploited, held as interpreted code")[1].split("**")[1]
@@ -2199,7 +2446,7 @@ def test_a_pacman_package_built_for_any_machine_is_held_interpreted_code(tool, h
     fake.add_kev(A)
     host.answers[("pacman", "-Qlq")] = (0, "/usr/share/openssl/x\n", "")
     r = go(tool, host, fake)
-    assert "cve:kev:" + A in r.findings and "held as interpreted code" in r
+    assert kev_key("openssl") in r.findings and "held as interpreted code" in r
 
 
 def test_a_file_a_terminal_program_holds_open_is_not_running(tool, host, fake):
@@ -2209,7 +2456,7 @@ def test_a_file_a_terminal_program_holds_open_is_not_running(tool, host, fake):
     host.running(50, "/usr/bin/java", "openjdk", tty=34825)    # a person's, serving no one
     held_open(host, 50, JAR)
     r = go(tool, host, fake)
-    assert "cve:kev:" + A not in r.findings and "1 known exploited, no service runs any" in r
+    assert not r.of("kev", A) and "1 known exploited, no service runs any" in r
 
 
 def test_maps_of_any_length_are_read_to_the_libraries_at_their_end(tool, host, fake):
@@ -2220,7 +2467,7 @@ def test_maps_of_any_length_are_read_to_the_libraries_at_their_end(tool, host, f
     body = line * ((17 << 20) // len(line)) + "7f0000-7f1000 r-xp 00000000 08:01 1 /usr/lib/x86_64-linux-gnu/libfoo.so.1\n"
     (host.root / "proc/70/maps").write_text(body)
     foo_on_kev(fake)
-    assert "cve:kev:" + A in go(tool, host, fake).findings
+    assert kev_key("container/search") in go(tool, host, fake).findings
 
 
 def test_a_container_process_whose_maps_did_not_read_counts_through_its_exe(tool, host, fake):
@@ -2229,7 +2476,7 @@ def test_a_container_process_whose_maps_did_not_read_counts_through_its_exe(tool
     (root / "var/lib/dpkg/info/libc6.list").write_text("/.\n/lib/x86_64-linux-gnu/libc.so.6\n/sbin/ldconfig\n")
     host.proc(71, "/sbin/ldconfig", root=root)    # no maps
     libc_on_kev(fake)
-    assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith("libc6 2.36-9 in container db")
+    assert go(tool, host, fake).findings[kev_key("container/db")].text.endswith("libc6 2.36-9 in container db")
 
 
 def host_foo(host, machine="amd64"):
@@ -2272,9 +2519,11 @@ def test_a_host_package_runs_where_a_service_runs_maps_or_holds_open_a_file_of_i
     hit(fake, record("DEBIAN-" + A, name="foo"), name="foo", version="1.0-1")
     fake.add_kev(A, "VendorF", "Foo")
     r = go(tool, host, fake)
-    assert "cve:kev:" + A not in r.findings and "1 known exploited, no service runs any" in r
+    assert not r.of("kev", A) and "1 known exploited, no service runs any" in r
     HOST_LIVE[how](host)
-    assert go(tool, host, fake).findings["cve:kev:" + A].text.startswith("%s known exploited (VendorF Foo): foo 1.0-1" % A)
+    r = go(tool, host, fake)
+    assert r.of("kev", A) == {kev_key("foo")}
+    assert r.findings[kev_key("foo")].text.startswith("%s known exploited (VendorF Foo): foo 1.0-1" % A)
 
 
 def test_a_host_source_with_a_machine_package_is_not_live_for_its_independent_ones(tool, host, fake):
@@ -2283,7 +2532,7 @@ def test_a_host_source_with_a_machine_package_is_not_live_for_its_independent_on
     host.machines["foo-data"] = "all"
     hit(fake, record("DEBIAN-" + A, name="foo"), name="foo", version="1.0-1")
     fake.add_kev(A, "VendorF", "Foo")
-    assert "cve:kev:" + A not in go(tool, host, fake).findings
+    assert not go(tool, host, fake).of("kev", A)
 
 
 def test_a_host_sources_script_package_installed_and_unused_is_held(tool, host, fake):
@@ -2294,7 +2543,7 @@ def test_a_host_sources_script_package_installed_and_unused_is_held(tool, host, 
     hit(fake, record("DEBIAN-" + A, name="foo"), name="foo", version="1.0-1")
     fake.add_kev(A, "VendorF", "Foo")
     r = go(tool, host, fake)
-    assert "cve:kev:" + A in r.findings and "held as interpreted code" in r
+    assert kev_key("foo") in r.findings and "held as interpreted code" in r
 
 
 def test_package_machines_that_do_not_answer_are_exit_3(tool, host, fake):
@@ -2387,7 +2636,7 @@ def test_runs_on_python_39(tmp_path, fake):
             "tracker": fake.tracker, "root": str(root), "release": RELEASE}
     r = subprocess.run([py, "-I", "-c", shim], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr + r.stdout
-    assert "warn [cve:kev:%s]" % A in r.stdout and ": systemd 257-1; fixed in 257-2" in r.stdout
+    assert "warn [%s]" % kev_key("systemd") in r.stdout and ": systemd 257-1; fixed in 257-2" in r.stdout
 
 
 # -- hkinv's readers -------------------------------------------------------------------------------------------------
@@ -2641,7 +2890,7 @@ def test_ubuntu_no_such_package_in_this_release_pushes_and_says_so(tool, uhost, 
         fake.add_kev(A)
     ubuntu_says(fake, A, "DNE")
     r = go(tool, uhost, fake, ["--detail"])
-    assert ("cve:kev:" if kev else "cve:net:") + A in r.findings
+    assert (kev_key if kev else net_key)("webd") in r.findings
     assert "Ubuntu's status didn't clear it (Ubuntu has no such package in this release): %s (webd)" % A in r
     assert "%s (webd): DNE (Ubuntu has no such package in this release)" % A in r
 
@@ -2657,14 +2906,14 @@ def test_ubuntu_needs_triage_keeps_an_exposed_hit_on_the_card_with_no_push(tool,
 def test_the_wait_is_this_hosts_releases_and_a_container_of_another_release_still_pushes_the_same_cve(tool):
     """The host's package waits on Ubuntu's triage of this host's release; a kept container on another release isn't asked
     and pushes the same CVE. The card says what waits, so the line doesn't read as the CVE not pushing."""
-    host = tool.Subject("webd", UBUNTU, "1.0-1", packages={"webd"}, exposed={"webd": {"tcp/8443"}}, runs=True)
-    old = tool.Subject("webd", DEBIAN, "1.0-1", containers={"old"}, exposed={"old": {"tcp/8443"}})
+    host = tool.Subject("webd", UBUNTU, "1.0-1", packages={"webd"}, exposed={("", "webd"): {"tcp/8443"}}, runs=True)
+    old = tool.Subject("webd", DEBIAN, "1.0-1", containers={"old"}, exposed={("old", "webd"): {"tcp/8443"}})
     for s in (host, old):
         v = s.vuln(A)
         v.rating, v.read = "high", True
     host.vulns[A].ubuntu = "needs-triage"
     judged = tool.judge(tool.Facts(subjects=[host, old], now=1793520000.0), {}, set())
-    assert [f.key for f in judged.findings] == ["cve:net:" + A]    # the container's push
+    assert [f.key for f in judged.findings] == [net_key("container/old")]    # the container's push
     assert "Waiting on Ubuntu's triage for this host's release, so these packages don't push for being exposed: %s (webd)" % A \
         in judged.card
 
@@ -2674,7 +2923,7 @@ def test_ubuntu_needs_triage_on_a_known_exploited_hit_still_pushes(tool, uhost, 
     fake.add_kev(A)
     ubuntu_says(fake, A, "needs-triage")
     r = go(tool, uhost, fake)
-    assert "cve:kev:" + A in r.findings and "cve:net:" + A not in r.findings
+    assert kev_key("webd") in r.findings and not r.of("net", A)
 
 
 def test_ubuntu_needs_triage_on_the_list_alone_says_no_wait(tool, uhost, fake):
@@ -2682,7 +2931,7 @@ def test_ubuntu_needs_triage_on_the_list_alone_says_no_wait(tool, uhost, fake):
     fake.add_kev(A)
     ubuntu_says(fake, A, "needs-triage")
     r = go(tool, uhost, fake, ["--detail"])
-    assert "cve:kev:" + A in r.findings and "Waiting" not in r and "%s (webd): needs-triage" % A in r
+    assert kev_key("webd") in r.findings and "Waiting" not in r and "%s (webd): needs-triage" % A in r
 
 
 def test_ubuntu_needs_triage_on_a_high_hit_no_listener_reaches_says_no_wait(tool, uhost, fake):
@@ -2692,7 +2941,7 @@ def test_ubuntu_needs_triage_on_a_high_hit_no_listener_reaches_says_no_wait(tool
     fake.add_kev(A)
     ubuntu_says(fake, A, "needs-triage")
     r = go(tool, uhost, fake, ["--detail"])
-    assert "cve:kev:" + A in r.findings and "cve:net:" + A not in r.findings
+    assert kev_key("webd") in r.findings and not r.of("net", A)
     assert "Waiting" not in r and "%s (webd): needs-triage" % A in r
 
 
@@ -2701,7 +2950,7 @@ def test_ubuntu_saying_affected_pushes_as_before(tool, uhost, fake, word):
     ubuntu_daemon(uhost, fake, A)
     ubuntu_says(fake, A, word)
     r = go(tool, uhost, fake, ["--detail"])
-    assert "cve:net:" + A in r.findings
+    assert net_key("webd") in r.findings
     assert "Waiting" not in r and "Ubuntu says not affected or fixed" not in r    # no wait, and not on the cleared line
     assert "%s (webd): %s\n" % (A, word) in r.text
 
@@ -2713,7 +2962,7 @@ def test_the_card_says_what_ubuntu_said_when_it_leaves_the_hit_pushing(tool, uho
     ubuntu_daemon(uhost, fake, A)
     ubuntu_says(fake, A, word)
     r = go(tool, uhost, fake)
-    assert "cve:net:" + A in r.findings
+    assert net_key("webd") in r.findings
     assert "Ubuntu's status didn't clear it (Ubuntu says %s): %s (webd)" % (word, A) in r
     assert "%s (webd): %s" % (A, word) not in r    # that row is --detail's: the line is on the card itself
 
@@ -2733,7 +2982,7 @@ def test_ubuntu_released_above_the_installed_version_pushes(tool, uhost, fake):
     ubuntu_daemon(uhost, fake, A)
     ubuntu_says(fake, A, "released", fixed="1.0-2")
     r = go(tool, uhost, fake, ["--detail"])
-    assert "cve:net:" + A in r.findings
+    assert net_key("webd") in r.findings
     assert "%s (webd): released in 1.0-2, above the installed 1.0-1" % A in r
 
 
@@ -2742,7 +2991,7 @@ def test_dpkg_that_cannot_compare_pushes_and_says_why(tool, uhost, fake):
     ubuntu_says(fake, A, "released", fixed="1.0-1")
     uhost.dpkg_fails = True
     r = go(tool, uhost, fake)
-    assert "cve:net:" + A in r.findings
+    assert net_key("webd") in r.findings
     assert "Ubuntu's status didn't clear it (dpkg could not compare the versions): %s (webd)" % A in r
 
 
@@ -2781,7 +3030,7 @@ def test_a_tapped_hit_is_never_asked_into_the_silence(tool, uhost, fake):
     """A tapped hit is not asked about and prints nothing either way: only A's tries are spent."""
     ubuntu_daemon(uhost, fake, A, B)
     fake.replies["/ubuntu"] = [("status", 503)] * 3
-    r = go(tool, uhost, fake, ["expected=cve:net:" + B])
+    r = go(tool, uhost, fake, ["expected=" + net_key("webd", B)])
     assert r.rc == 3 and set(r.findings) == {"cve:not-asked"} and ubuntu_asked(fake) == ["/ubuntu/%s.json" % A] * 3
 
 
@@ -2790,7 +3039,7 @@ def test_a_record_of_an_unknown_shape_costs_that_cve_alone(tool, uhost, fake):
     fake.replies["/ubuntu"] = [("json", [])]    # A's answer: a list
     ubuntu_says(fake, B, "not-affected")
     r = go(tool, uhost, fake)
-    assert "cve:net:" + A in r.findings and "cve:net:" + B not in r.findings and r.rc == 0
+    assert net_key("webd") in r.findings and not r.of("net", B) and r.rc == 0
     assert "Ubuntu's status didn't clear it (Ubuntu's record has an unknown shape): %s (webd)" % A in r
     assert ubuntu_asked(fake) == ["/ubuntu/%s.json" % A, "/ubuntu/%s.json" % B]    # once each, no tries again
 
@@ -2809,7 +3058,7 @@ def test_ubuntu_record_that_cannot_tell_pushes_and_says_why(tool, uhost, fake, s
     ubuntu_daemon(uhost, fake, A)
     setup(fake)
     r = go(tool, uhost, fake)
-    assert "cve:net:" + A in r.findings
+    assert net_key("webd") in r.findings
     assert "Ubuntu's status didn't clear it (%s): %s (webd)" % (why, A) in r
 
 
@@ -2818,21 +3067,21 @@ def test_a_body_that_is_no_record_never_crashes_the_run(tool, uhost, fake, body)
     ubuntu_daemon(uhost, fake, A)
     fake.replies["/ubuntu"] = [("json", body)]
     r = go(tool, uhost, fake)
-    assert r.rc == 0 and "cve:net:" + A in r.findings and "Ubuntu's record has an unknown shape" in r
+    assert r.rc == 0 and net_key("webd") in r.findings and "Ubuntu's record has an unknown shape" in r
 
 
 def test_an_id_that_starts_cve_but_is_none_is_not_asked_and_says_so(tool, uhost, fake):
     ubuntu_daemon(uhost, fake)
     hit(fake, record("CVE-2026-1", eco=UBUNTU, name="webd", vector=HIGH), name="webd", version="1.0-1", eco=UBUNTU)
     r = go(tool, uhost, fake)
-    assert r.rc == 0 and "cve:net:CVE-2026-1" in r.findings and not ubuntu_asked(fake)
+    assert r.rc == 0 and net_key("webd", "CVE-2026-1") in r.findings and not ubuntu_asked(fake)
     assert "Ubuntu's status didn't clear it (its ID names no CVE): CVE-2026-1 (webd)" in r
 
 
 def test_ubuntu_is_asked_only_for_what_would_push(tool, uhost, fake):
     ubuntu_daemon(uhost, fake, A, B, C)
     fake.records[(UBUNTU, "webd", "1.0-1")][2]["severity"] = [{"type": "CVSS_V3", "score": LOW}]    # C: exposed, rated low
-    r = go(tool, uhost, fake, ["expected=cve:net:" + B])
+    r = go(tool, uhost, fake, ["expected=" + net_key("webd", B)])
     assert ubuntu_asked(fake) == ["/ubuntu/%s.json" % A]    # B is tapped, C would not push
     assert "Ubuntu's status didn't clear it (Ubuntu has no record of it): %s (webd)" % A in r
 
@@ -2840,13 +3089,28 @@ def test_ubuntu_is_asked_only_for_what_would_push(tool, uhost, fake):
 def test_a_known_exploited_tap_skips_the_question(tool, uhost, fake):
     ubuntu_daemon(uhost, fake, A, vector=LOW)
     fake.add_kev(A)
-    r = go(tool, uhost, fake, ["expected=cve:kev:" + A])
+    r = go(tool, uhost, fake, ["expected=" + kev_key("webd")])
     assert not r.findings and not ubuntu_asked(fake)
+
+
+@pytest.mark.parametrize("tier", ["net", "kev"])
+def test_a_tap_in_the_old_form_is_not_asked_of_ubuntu(tool, uhost, fake, tier):
+    """`cve:<tier>:<ID>`, as stored before the carriers, is a tap of every carrier's member of that CVE: Ubuntu isn't asked
+    about it, and its member prints, so the engine can copy the tap (it would be lost if Ubuntu's `needs-triage` held the
+    member back and nothing printed)."""
+    ubuntu_daemon(uhost, fake, A, vector=LOW if tier == "kev" else HIGH)    # kev: rated low, so its net member isn't asked
+    if tier == "kev":
+        fake.add_kev(A)
+    ubuntu_says(fake, A, "needs-triage")
+    r = go(tool, uhost, fake, ["expected=cve:%s:%s" % (tier, A)])
+    assert r.of(tier, A) == {"cve:%s/webd:%s" % (tier, A)} and not ubuntu_asked(fake)
 
 
 def test_a_kept_container_on_another_release_is_not_cleared_by_the_hosts(tool, uhost, fake):
     """The host's libc6 and a kept Debian 12 container's: Ubuntu's answer for this release is the host's alone."""
     uhost.package("libc6", "2.39-0ubuntu8", "Ubuntu")
+    uhost.files["libc6"] = ["/usr/lib/libc.so.6"]
+    uhost.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libc.so.6"])    # the host runs it: it would push too
     docker(uhost, [ctr("webapp", pid=70)])
     uhost.proc(70, "/usr/sbin/app", root=uhost.container_root("c70"))
     hit(fake, record("UBUNTU-" + A, eco=UBUNTU, name="libc6"), name="libc6", version="2.39-0ubuntu8", eco=UBUNTU)
@@ -2854,7 +3118,8 @@ def test_a_kept_container_on_another_release_is_not_cleared_by_the_hosts(tool, u
     fake.add_kev(A, "GNU", "glibc")
     ubuntu_says(fake, A, "not-affected", package="libc6")
     r = go(tool, uhost, fake)
-    assert r.findings["cve:kev:" + A].text == "%s known exploited (GNU glibc): libc6 2.36-9 in container webapp" % A
+    assert set(r.findings) == {kev_key("container/webapp")}    # the host's cleared, the container's not
+    assert r.findings[kev_key("container/webapp")].text == "%s known exploited (GNU glibc): libc6 2.36-9 in container webapp" % A
     assert "Ubuntu says not affected or fixed in this release: %s (libc6)" % A in r
     assert ubuntu_asked(fake) == ["/ubuntu/%s.json" % A]
 
@@ -2864,7 +3129,7 @@ def test_ubuntu_with_no_release_name_is_not_asked_and_says_so(tool, host, fake):
     host.__class__ = UbuntuHost
     ubuntu_daemon(host, fake, A)
     r = go(tool, host, fake)
-    assert "cve:net:" + A in r.findings and not ubuntu_asked(fake)
+    assert net_key("webd") in r.findings and not ubuntu_asked(fake)
     assert "Ubuntu's status didn't clear it (this release's name not known): %s (webd)" % A in r
 
 
@@ -2874,7 +3139,7 @@ def test_a_debian_host_never_asks_ubuntu(tool, host, fake):
     fake.ubuntu_records[A] = {"id": A, "packages": [{"name": "webd", "statuses": [
         {"release_codename": "trixie", "status": "not-affected", "description": ""}]}]}
     r = go(tool, host, fake)
-    assert "cve:net:" + A in r.findings and not ubuntu_asked(fake) and "Ubuntu" not in r
+    assert net_key("webd") in r.findings and not ubuntu_asked(fake) and "Ubuntu" not in r
 
 
 def test_debian_unimportant_on_the_list_pushes_with_a_note(tool, host, fake):
@@ -2882,11 +3147,11 @@ def test_debian_unimportant_on_the_list_pushes_with_a_note(tool, host, fake):
     openssl_on_kev(host, fake, urgency="unimportant")
     host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
     r = go(tool, host, fake, ["--detail"])
-    assert r.findings["cve:kev:" + A].text.endswith(": openssl 3.0-1") and r.metrics["kev"] == 1
+    assert r.findings[kev_key("openssl")].text.endswith(": openssl 3.0-1") and r.metrics["kev"] == 1
     assert "1 known exploited, 1 of them running" in r
     assert "Known exploited, Debian rates it unimportant: %s (openssl)" % A in r.text.splitlines()
     assert "**Known exploited, Debian rates it unimportant**\n\n- %s (openssl)" % A in r and "(no push)" not in r
-    tapped = go(tool, host, fake, ["--detail", "expected=cve:kev:" + A])
+    tapped = go(tool, host, fake, ["--detail", "expected=" + kev_key("openssl")])
     assert not tapped.findings and "Debian rates it unimportant" not in tapped    # the tap ends the push and its note
 
 
@@ -2899,7 +3164,7 @@ def test_the_unimportant_note_names_only_what_a_push_names(tool, host, fake):
     both["affected"].append(record("DEBIAN-" + A, eco="Debian:12", name="libc6")["affected"][1])
     hit(fake, both, name="libc6", version="2.36-9", eco="Debian:12")
     r = go(tool, host, fake, ["--detail"])
-    assert r.findings["cve:kev:" + A].text.endswith(": libc6 2.36-9 in container db")
+    assert r.findings[kev_key("container/db")].text.endswith(": libc6 2.36-9 in container db")
     assert "Debian rates it unimportant" not in r
 
 
@@ -2911,7 +3176,7 @@ def test_the_unimportant_note_names_a_containers_push_alone(tool, host, fake):
         version="2.36-9", eco="Debian:12")
     fake.add_kev(A, "GNU", "glibc")
     r = go(tool, host, fake)
-    assert r.findings["cve:kev:" + A].text.endswith(": libc6 2.36-9 in container db")
+    assert r.findings[kev_key("container/db")].text.endswith(": libc6 2.36-9 in container db")
     assert "Known exploited, Debian rates it unimportant: %s (libc6)" % A in r.text.splitlines()
 
 
@@ -2920,7 +3185,7 @@ def test_debian_unimportant_still_keeps_an_exposed_hit_off_net_while_its_kev_pus
     host.files["webd"] = ["/usr/sbin/webd"]
     fake.add_kev(A, "VendorW", "Webd")
     r = go(tool, host, fake)
-    assert sorted(r.findings) == ["cve:kev:" + A]
+    assert sorted(r.findings) == [kev_key("webd")]
 
 
 # -- Ubuntu's status beside the known-exploited words and a container's loads -----------------------------------------
@@ -2953,7 +3218,7 @@ def test_a_kev_line_names_ubuntus_own_fix_for_this_release(tool, uhost, fake, os
     ubuntu_kept(uhost, "c", 70)
     libc_on_kev_ubuntu(fake, fixed=osv_fix)
     ubuntu_says(fake, A, "released", package="libc6", fixed="2.36-10")
-    f = go(tool, uhost, fake).findings["cve:kev:" + A]
+    f = go(tool, uhost, fake).findings[kev_key("container/db")]
     assert f.text == "%s known exploited (GNU glibc): libc6 2.36-9 in container db; fixed in 2.36-10, needs a rebuilt image" % A
 
 
@@ -2976,5 +3241,7 @@ def test_a_debian_unimportant_kev_on_the_host_and_in_a_loading_container_pushes_
     both["affected"].append(record("DEBIAN-" + A, eco="Debian:12", name="libc6")["affected"][1])
     hit(fake, both, name="libc6", version="2.36-9", eco="Debian:12")
     r = go(tool, host, fake, ["--detail"])
-    assert r.findings["cve:kev:" + A].text.endswith(": openssl 3.0-1 · libc6 2.36-9 in container db")    # both push now
+    assert r.findings[kev_key("openssl")].text.endswith(": openssl 3.0-1")    # both push: the host's package and the container
+    assert r.findings[kev_key("container/db")].text.endswith(": libc6 2.36-9 in container db")    # are two carriers
+    assert "Known exploited, Debian rates it unimportant: %s (openssl)" % A in r.text.splitlines()    # the host's copy alone
     assert "- %s (openssl)" % A in r.text.split("**Known exploited, Debian rates it unimportant**")[1]

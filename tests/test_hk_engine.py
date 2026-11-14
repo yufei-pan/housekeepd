@@ -131,13 +131,16 @@ def status_block(lines):
     return ("```status\n" + "\n".join(lines) + "\n```\n") if lines else "all quiet\n"
 
 
-def feed(engine, tool, host, lines, *, extra="", exit=0, unreachable=False, reason=None, timed_out=False, step=60):
-    """One scheduled run of `tool` on `host`, `step` seconds after the previous one."""
+def feed(engine, tool, host, lines, *, extra="", exit=0, unreachable=False, reason=None, timed_out=False, step=60,
+         truncated=False):
+    """One scheduled run of `tool` on `host`, `step` seconds after the previous one; `truncated`: its output was cut."""
     engine.clock.t += step
     now = engine.clock.t
     run_id = engine.store.start_run(tool, host, True, now - 1)
     r = result(tool, host, now, status_block(lines) + extra, exit=exit, unreachable=unreachable, reason=reason,
                timed_out=timed_out)
+    if truncated:
+        r = dataclasses.replace(r, truncated=True)
     engine.apply(engine.tools[tool], host_of(host), run_id, r, now)
     return run_id
 
@@ -1715,9 +1718,9 @@ def test_incomplete_first_run_takes_no_baseline(engine):
 
 CVE_INFO = "status security known=hide"
 SIX_H = 6 * 3600
-KEV_A = "warn [cve:kev:CVE-2026-1001] CVE-2026-1001 known exploited (VendorA Widget): webd"
-NET_A = "warn [cve:net:CVE-2026-1001] CVE-2026-1001 remote, no login, high impact: webd (exposed tcp/8443)"
-NET_B = "warn [cve:net:CVE-2026-1002] CVE-2026-1002 remote, no login, high impact: webd (exposed tcp/8443)"
+KEV_A = "warn [cve:kev/webd:CVE-2026-1001] CVE-2026-1001 known exploited (VendorA Widget): webd"
+NET_A = "warn [cve:net/webd:CVE-2026-1001] CVE-2026-1001 remote, no login, high impact: webd (exposed tcp/8443)"
+NET_B = "warn [cve:net/webd:CVE-2026-1002] CVE-2026-1002 remote, no login, high impact: webd (exposed tcp/8443)"
 FEED_DOWN = "note [cve:not-asked] OSV did not answer (HTTP 500)"
 
 
@@ -1735,10 +1738,10 @@ def watch(tmp_path):
 CVE_AGAIN = "status security known=hide again=warn"    # what tools/cve/run prints
 
 
-def cve_run(engine, items=(), note=None, exit=0, info=CVE_INFO):
+def cve_run(engine, items=(), note=None, exit=0, info=CVE_INFO, truncated=False):
     """One scheduled run, shaped as tools/cve/run prints it: the plain block with the note, then the security block."""
     extra = "Asked 3 of 3\n\n" + (block("status", [note]) if note else "") + (block(info, list(items)) if items else "")
-    return feed(engine, "cve", "hub", [], extra=extra, exit=exit, step=SIX_H)
+    return feed(engine, "cve", "hub", [], extra=extra, exit=exit, step=SIX_H, truncated=truncated)
 
 
 def cve_items(engine):
@@ -1749,7 +1752,7 @@ def test_first_whole_run_pushes_nothing_and_shows_nothing(watch):
     cve_run(watch, [KEV_A, NET_B])
     wait(watch)
     assert calls(watch) == [] and watch.store.cases(limit=10) == [] and findings(watch) == []
-    assert cve_items(watch) == {"cve:kev:CVE-2026-1001": "known", "cve:net:CVE-2026-1002": "known"}
+    assert cve_items(watch) == {"cve:kev/webd:CVE-2026-1001": "known", "cve:net/webd:CVE-2026-1002": "known"}
     assert watch.status(watch.clock.t)["verdict"]["text"] == "All good"
 
 
@@ -1769,19 +1772,19 @@ def test_a_new_exposed_item_stays_amber_until_it_clears(watch):
     for _ in range(3):
         cve_run(watch, [NET_A])
         wait(watch)
-        assert level_of(watch, "hub", "cve:net:CVE-2026-1001") == "warn"
+        assert level_of(watch, "hub", "cve:net/webd:CVE-2026-1001") == "warn"
     assert kinds(watch) == ["security"]
     cve_run(watch)
-    assert level_of(watch, "hub", "cve:net:CVE-2026-1001") == "warn"    # one whole run without it isn't enough
+    assert level_of(watch, "hub", "cve:net/webd:CVE-2026-1001") == "warn"    # one whole run without it isn't enough
     cve_run(watch)
-    assert level_of(watch, "hub", "cve:net:CVE-2026-1001") is None
+    assert level_of(watch, "hub", "cve:net/webd:CVE-2026-1001") is None
 
 
 def test_exposed_joining_kev_pushes(watch):
     cve_run(watch, [NET_A])    # known at the baseline, so silent
     cve_run(watch, [NET_A, KEV_A])
     wait(watch)
-    assert [c["ident"] for c in sec_cases(watch)] == ["cve/cve:kev:CVE-2026-1001"] and kinds(watch) == ["security"]
+    assert [c["ident"] for c in sec_cases(watch)] == ["cve/cve:kev/webd:CVE-2026-1001"] and kinds(watch) == ["security"]
 
 
 def test_a_new_place_changes_the_text_alone(watch):
@@ -1791,7 +1794,7 @@ def test_a_new_place_changes_the_text_alone(watch):
     cve_run(watch, [KEV_A + ", containers one, two"])
     wait(watch)
     assert kinds(watch) == ["security"] and len(sec_cases(watch)) == 1
-    assert next(f for f in findings(watch) if f["key"] == "cve:kev:CVE-2026-1001")["text"].endswith("containers one, two")
+    assert next(f for f in findings(watch) if f["key"] == "cve:kev/webd:CVE-2026-1001")["text"].endswith("containers one, two")
 
 
 def test_expected_then_undo_on_a_cve_item(watch):
@@ -1802,10 +1805,10 @@ def test_expected_then_undo_on_a_cve_item(watch):
     watch.mark_expected(case["id"], watch.clock.t)
     assert findings(watch) == []
     watch.run_now("cve", "hub", {}, False, None, by_hand=False)
-    assert watch.runner.calls[-1][2]["expected"] == "cve:kev:CVE-2026-1001"    # the tool hears of it
+    assert watch.runner.calls[-1][2]["expected"] == "cve:kev/webd:CVE-2026-1001"    # the tool hears of it
     cve_run(watch, [KEV_A])
     assert findings(watch) == [] and kinds(watch) == ["security"]
-    assert watch.unexpect("cve", "hub", "cve:kev:CVE-2026-1001") is True
+    assert watch.unexpect("cve", "hub", "cve:kev/webd:CVE-2026-1001") is True
     cve_run(watch, [KEV_A])
     wait(watch)
     assert kinds(watch) == ["security", "security"]
@@ -1817,20 +1820,20 @@ def test_a_closed_item_comes_back_amber_with_no_second_push(watch):
     wait(watch)
     assert kinds(watch) == ["security"] and len(sec_cases(watch)) == 1
     cve_run(watch, info=CVE_AGAIN)    # its release goes silent: the tool prints nothing, whole
-    assert level_of(watch, "hub", "cve:kev:CVE-2026-1001") == "warn"
+    assert level_of(watch, "hub", "cve:kev/webd:CVE-2026-1001") == "warn"
     cve_run(watch, info=CVE_AGAIN)
-    assert level_of(watch, "hub", "cve:kev:CVE-2026-1001") is None    # closed after two whole runs
+    assert level_of(watch, "hub", "cve:kev/webd:CVE-2026-1001") is None    # closed after two whole runs
     for _ in range(2):
         cve_run(watch, [KEV_A], info=CVE_AGAIN)    # it comes back
         wait(watch)
-        assert level_of(watch, "hub", "cve:kev:CVE-2026-1001") == "warn"
-        assert next(f["kind"] for f in findings(watch) if f["key"] == "cve:kev:CVE-2026-1001") == ""    # plain: no case
+        assert level_of(watch, "hub", "cve:kev/webd:CVE-2026-1001") == "warn"
+        assert next(f["kind"] for f in findings(watch) if f["key"] == "cve:kev/webd:CVE-2026-1001") == ""    # plain: no case
     assert kinds(watch) == ["security"] and len(sec_cases(watch)) == 1    # no second push, no second case
     cve_run(watch, info=CVE_AGAIN)
     cve_run(watch, info=CVE_AGAIN)
-    assert level_of(watch, "hub", "cve:kev:CVE-2026-1001") is None    # and it closes when it clears
+    assert level_of(watch, "hub", "cve:kev/webd:CVE-2026-1001") is None    # and it closes when it clears
     cve_run(watch, [KEV_A], info=CVE_AGAIN)
-    assert level_of(watch, "hub", "cve:kev:CVE-2026-1001") == "warn" and kinds(watch) == ["security"]
+    assert level_of(watch, "hub", "cve:kev/webd:CVE-2026-1001") == "warn" and kinds(watch) == ["security"]
 
 
 def test_expected_on_the_old_closed_case_closes_the_returned_amber_at_once(watch):
@@ -1841,15 +1844,15 @@ def test_expected_on_the_old_closed_case_closes_the_returned_amber_at_once(watch
     cve_run(watch, info=CVE_AGAIN)
     cve_run(watch, info=CVE_AGAIN)    # closed after two whole runs, its case with it
     cve_run(watch, [KEV_A], info=CVE_AGAIN)    # it returns: a plain amber row, no case
-    assert level_of(watch, "hub", "cve:kev:CVE-2026-1001") == "warn"
+    assert level_of(watch, "hub", "cve:kev/webd:CVE-2026-1001") == "warn"
     assert "expected" in watch.cases.taps(watch.store.case(case["id"]))    # the old case still offers it
-    [amber] = [f for f in findings(watch) if f["key"] == "cve:kev:CVE-2026-1001"]
+    [amber] = [f for f in findings(watch) if f["key"] == "cve:kev/webd:CVE-2026-1001"]
     look = watch.finding_case(amber["id"], watch.clock.t)    # a Look on the returned amber opens its own case
     assert look != case["id"] and watch.store.case(look)["closed"] is None
     watch.mark_expected(case["id"], watch.clock.t)
     assert findings(watch) == []    # the amber closes with the tap, not after two more whole runs
     assert watch.store.case(look)["close_reason"] == "expected"    # and the Look's case with it, not as `resolved`
-    assert watch.expected_items()["hub"][0]["key"] == "cve:kev:CVE-2026-1001"
+    assert watch.expected_items()["hub"][0]["key"] == "cve:kev/webd:CVE-2026-1001"
 
 
 def test_the_default_again_leaves_a_closed_item_hidden(watch):
@@ -1889,7 +1892,7 @@ def test_the_card_draws_no_line_of_an_expected_item(watch):
     cve_run(watch)
     cve_run(watch, [KEV_A, NET_B])
     wait(watch)
-    [case] = [c for c in sec_cases(watch) if c["ident"].endswith("kev:CVE-2026-1001")]
+    [case] = [c for c in sec_cases(watch) if c["ident"].endswith("kev/webd:CVE-2026-1001")]
     assert "CVE-2026-1001" in "\n".join(card_lines(watch))    # new: it is a finding, so it draws
     watch.mark_expected(case["id"], watch.clock.t)    # before the tool runs again
     text = "\n".join(card_lines(watch))
@@ -1913,12 +1916,12 @@ def test_the_card_draws_a_seen_item_with_an_open_finding_and_hides_a_returned_on
     cve_run(watch, info=CVE_AGAIN)
     cve_run(watch, [KEV_A], info=CVE_AGAIN)    # new: pushed, item seen, finding open
     wait(watch)
-    assert watch.store.item("cve", "hub", "cve:kev:CVE-2026-1001")["state"] == "seen"
+    assert watch.store.item("cve", "hub", "cve:kev/webd:CVE-2026-1001")["state"] == "seen"
     assert KEV_A in "\n".join(card_lines(watch))
     cve_run(watch, info=CVE_AGAIN)
     cve_run(watch, info=CVE_AGAIN)    # closed
     cve_run(watch, [KEV_A], info=CVE_AGAIN)    # back, again=warn: a plain amber finding, which draws
-    assert level_of(watch, "hub", "cve:kev:CVE-2026-1001") == "warn" and KEV_A in "\n".join(card_lines(watch))
+    assert level_of(watch, "hub", "cve:kev/webd:CVE-2026-1001") == "warn" and KEV_A in "\n".join(card_lines(watch))
     quiet = "status security known=hide again=hide"
     cve_run(watch, info=quiet)
     cve_run(watch, info=quiet)
@@ -1936,7 +1939,7 @@ def test_the_card_hides_a_security_line_until_the_baseline_is_taken(watch):
 
 def test_the_card_keeps_an_ok_line_and_a_core_key_before_the_baseline(watch):
     """Neither is a finding (`_apply_ok` skips both), so neither has a ruling: as written, even while all else reads known."""
-    ok, core = "ok [cve:kev:CVE-2026-1009] checked", "warn [hk:planted] words"
+    ok, core = "ok [cve:kev/webd:CVE-2026-1009] checked", "warn [hk:planted] words"
     cve_run(watch, [ok, core, KEV_A], note=FEED_DOWN, exit=3)
     lines = card_lines(watch)
     assert ok in lines and core in lines and KEV_A not in lines
@@ -1970,7 +1973,7 @@ def test_a_feed_down_closes_nothing_and_takes_no_baseline(watch):
     assert kinds(watch) == ["security"]
     for _ in range(3):
         cve_run(watch, note=FEED_DOWN, exit=3)    # nothing printed, and nothing closes
-    assert level_of(watch, "hub", "cve:net:CVE-2026-1001") == "warn"
+    assert level_of(watch, "hub", "cve:net/webd:CVE-2026-1001") == "warn"
     assert level_of(watch, "hub", "cve:not-asked") == "note"
 
 
@@ -2001,12 +2004,12 @@ def test_a_half_outage_closes_no_kev_in_a_kept_container(watch, tmp_path, monkey
         assert run().rc == 0
         wait(watch)
         [case] = sec_cases(watch)
-        assert kinds(watch) == ["security"] and level_of(watch, "hub", "cve:kev/webapp") == "warn"
+        assert kinds(watch) == ["security"] and level_of(watch, "hub", "cve:kev/container/webapp") == "warn"
         fake.hits[("Go", "stdlib", "1.20.0")] = []
         fake.hits[("Debian:12", "openssl", "0.9.8")] = []
         for _ in range(3):
             assert run().rc == 3
-        assert level_of(watch, "hub", "cve:kev/webapp") == "warn" and watch.store.case(case["id"])["closed"] is None
+        assert level_of(watch, "hub", "cve:kev/container/webapp") == "warn" and watch.store.case(case["id"])["closed"] is None
         assert "the finding cleared" not in [l["text"] for l in watch.store.lines(case["id"], 0)]
         del fake.hits[("Go", "stdlib", "1.20.0")]    # Go answers again: the container's release is only its own
         assert run().rc == 0
@@ -2084,7 +2087,7 @@ def test_incomplete_first_run_then_a_whole_one_pushes_nothing(watch):
     cve_run(watch, [KEV_A, NET_B])
     wait(watch)
     assert calls(watch) == [] and watch.store.cases(limit=10) == []
-    assert cve_items(watch) == {"cve:kev:CVE-2026-1001": "known", "cve:net:CVE-2026-1002": "known"}
+    assert cve_items(watch) == {"cve:kev/webd:CVE-2026-1001": "known", "cve:net/webd:CVE-2026-1002": "known"}
 
 
 def test_not_asked_note_goes_after_two_whole_runs(watch):
@@ -2107,7 +2110,7 @@ def test_cve_and_inventory_are_off_the_belt_and_queue_no_review(tmp_path):
     e = make_engine(tmp_path, tools=tools, triage_url="http://127.0.0.1:9/v1", triage_model="m")
     try:
         feed_kind(e, "cve", "hub", CVE_INFO, [KEV_A])
-        assert cve_items(e) == {"cve:kev:CVE-2026-1001": "known"}
+        assert cve_items(e) == {"cve:kev/webd:CVE-2026-1001": "known"}
         e.cases.maybe_look(e.clock.t + 2 * 86400)
         assert not [c for c in e.store.cases(limit=100) if c["title"].startswith("Security review")]
     finally:
@@ -2346,7 +2349,7 @@ GROUP_KEY = "cve:net/webd"
 
 
 def cve_key(n):
-    return "cve:net:CVE-2026-%d" % (1000 + n)
+    return "cve:net/webd:CVE-2026-%d" % (1000 + n)
 
 
 def net(*n):
@@ -2354,11 +2357,11 @@ def net(*n):
 
 
 def kev(*n):
-    return ["warn [cve:kev:CVE-2026-%d] CVE-2026-%d known exploited (VendorA Widget): webd" % (1000 + i, 1000 + i) for i in n]
+    return ["warn [cve:kev/webd:CVE-2026-%d] CVE-2026-%d known exploited (VendorA Widget): webd" % (1000 + i, 1000 + i) for i in n]
 
 
-def grouped(engine, *n, head=HEAD, exit=0):
-    return cve_run(engine, [head, *net(*n)], exit=exit, info=GROUP)
+def grouped(engine, *n, head=HEAD, exit=0, truncated=False):
+    return cve_run(engine, [head, *net(*n)], exit=exit, info=GROUP, truncated=truncated)
 
 
 def pushed_group(engine, *n):
@@ -2475,6 +2478,16 @@ def test_an_incomplete_run_closes_nothing_and_clears_no_member(watch):
     assert watch.store.item("cve", "hub", cve_key(2))["grp"] == GROUP_KEY and kinds(watch) == ["security"]
 
 
+def test_a_cut_off_run_clears_no_member(watch):
+    """Its output may stop before a member that is still there, so it is not whole for the group: the member stays in it
+    (as in an incomplete run's), and the next whole run takes it out."""
+    pushed_group(watch, 1, 2, 3)
+    grouped(watch, 1, truncated=True)
+    assert watch.store.item("cve", "hub", cve_key(3))["grp"] == GROUP_KEY
+    grouped(watch, 1)
+    assert watch.store.item("cve", "hub", cve_key(3))["grp"] == "" and watch.store.item("cve", "hub", cve_key(2))["grp"] == ""
+
+
 def closed_group(engine, *n):
     case = pushed_group(engine, *n)
     cve_run(engine)
@@ -2580,14 +2593,225 @@ def test_kev_and_net_stay_apart(watch):
     [on_kev] = [c for c in sec_cases(watch) if c["ident"] == "cve/cve:kev/webd"]
     watch.mark_expected(on_net["id"], watch.clock.t)
     assert watch.store.case(on_kev["id"])["closed"] is None and open_idents(watch) == {"cve:kev/webd"}
-    assert watch.store.item("cve", "hub", "cve:kev:CVE-2026-1001")["state"] == "seen"
+    assert watch.store.item("cve", "hub", "cve:kev/webd:CVE-2026-1001")["state"] == "seen"
+
+
+# -- the carrier in the key (2026-11-14): what an older housekeepd stored, copied to each carrier ---------------------
+
+OLD_KEV = "cve:kev:CVE-2026-1001"    # a member's key before the carrier was in it: one item per CVE per host
+OLD_TEXT = "CVE-2026-1001 known exploited (VendorA Widget): webd, container db"
+OLD_HEAD = "warn [cve:kev/webd] CVEs known exploited: webd"    # the old tool's group: the first program's name
+WHERE = {"webd": "webd", "container/db": "container db"}
+
+
+def old_line(n=1001):
+    """A known-exploited line as tools/cve/run printed it before the carrier was in its key."""
+    return "warn [cve:kev:CVE-2026-%d] CVE-2026-%d known exploited (VendorA Widget): webd" % (n, n)
+
+
+def member(carrier, n=1001):
+    return "cve:kev/%s:CVE-2026-%d" % (carrier, n)
+
+
+def carried_run(engine, carriers, cves=(1001,), exit=0, truncated=False):
+    """One run of tools/cve/run as it prints now: a group block per carrier, its members `cve:kev/<carrier>:<ID>`."""
+    blocks = "".join(block(GROUP, ["warn [cve:kev/%s] CVEs known exploited: %s" % (c, WHERE[c])] + [
+        "warn [%s] CVE-2026-%d known exploited (VendorA Widget): %s" % (member(c, n), n, WHERE[c]) for n in cves])
+        for c in carriers)
+    return feed(engine, "cve", "hub", [], extra="Asked 3 of 3\n\n" + blocks, exit=exit, step=SIX_H, truncated=truncated)
+
+
+def stored_by_an_older_housekeepd(engine, state, key=OLD_KEV, text=OLD_TEXT):
+    """The host's baseline taken, and the CVE's one item in `state`, as an older housekeepd left them: first seen an
+    hour before it changed (an Expected's tap), a day ago. Returns when it changed. Each run of the new tool is the
+    update path."""
+    when = engine.clock.t - 86400
+    engine.store.meta_set("baseline:cve:hub", repr(when))
+    engine.store.set_item("cve", "hub", key, "known", text, when - 3600)
+    engine.store.set_item("cve", "hub", key, state, text, when)
+    return when
+
+
+def old_items(engine):
+    return {i["key"] for i in engine.store.items() if i["tool"] == "cve" and i["key"].startswith(("cve:kev:", "cve:net:"))}
+
+
+@pytest.mark.parametrize("carriers", [["webd"], ["webd", "container/db"]], ids=["one", "two"])
+@pytest.mark.parametrize("state", ["known", "expected"])
+def test_an_old_known_or_expected_item_is_copied_to_each_carrier_and_goes_after_the_whole_run(watch, state, carriers):
+    """It named no carrier, so it stood for every one: each takes its state, first sighting and time of change (an
+    Expected's date on the page: not the first sighting), with its own words. Nothing pushes and nothing shows."""
+    when = stored_by_an_older_housekeepd(watch, state)
+    carried_run(watch, carriers)
+    wait(watch)
+    items = {i["key"]: i for i in watch.store.items()}
+    assert set(items) == {member(c) for c in carriers}
+    for c in carriers:
+        i = items[member(c)]
+        assert (i["state"], i["first_seen"], i["changed"]) == (state, when - 3600, when)
+        assert i["grp"] == ""    # a hidden one is in no row, as a baseline's
+        assert i["text"] == "CVE-2026-1001 known exploited (VendorA Widget): " + WHERE[c]
+    assert calls(watch) == [] and sec_cases(watch) == [] and findings(watch) == []
+    if state == "expected":
+        assert {e["key"]: e["since"] for e in watch.expected_items()["hub"]} == {member(c): when for c in carriers}
+
+
+@pytest.mark.parametrize("exit, left", [(0, set()), (3, {OLD_KEV})], ids=["whole", "incomplete"])
+def test_an_old_seen_item_is_never_copied_so_each_carrier_is_new_and_pushes(watch, exit, left):
+    """A `seen` item says what an old push told, not which carrier: copied, it would only turn a new carrier's push into
+    amber. So the carriers are new, in an incomplete run too, and the whole run deletes the old item."""
+    when = stored_by_an_older_housekeepd(watch, "seen")
+    carried_run(watch, ["webd", "container/db"], exit=exit)
+    wait(watch)
+    assert {c["ident"] for c in sec_cases(watch)} == {"cve/cve:kev/webd", "cve/cve:kev/container/db"}
+    assert kinds(watch) == ["security", "security"]
+    items = {i["key"]: i for i in watch.store.items()}
+    assert set(items) == {member("webd"), member("container/db")} | left
+    assert {items[member(c)]["state"] for c in ("webd", "container/db")} == {"seen"}
+    assert all(items[member(c)]["first_seen"] > when for c in ("webd", "container/db"))    # this run's, not the old one's
+
+
+def test_after_the_whole_run_a_later_carrier_of_the_cve_is_new(watch):
+    """"A new thing with an old CVE pushes" (the user's pick, 2026-11-14): the old item is gone after the whole run that
+    printed its CVE, so a container that brings it later has nothing to copy."""
+    stored_by_an_older_housekeepd(watch, "known")
+    carried_run(watch, ["webd"])
+    carried_run(watch, ["webd", "container/db"])
+    wait(watch)
+    assert kinds(watch) == ["security"] and [c["ident"] for c in sec_cases(watch)] == ["cve/cve:kev/container/db"]
+    assert watch.store.item("cve", "hub", member("webd"))["state"] == "known"
+
+
+def test_an_old_item_whose_cve_was_not_printed_is_gone_after_the_first_whole_run_and_a_later_carrier_pushes(watch):
+    """No old item waits for its CVE (one waiting on Ubuntu's triage, say): a waiting one was copied to any carrier that
+    came later, hiding a new thing with an old CVE. Its cost is one push, once, when the CVE does print."""
+    stored_by_an_older_housekeepd(watch, "known")
+    carried_run(watch, [])    # a whole run that prints nothing of it
+    assert old_items(watch) == set()
+    carried_run(watch, ["container/db"])    # a new container brings it
+    wait(watch)
+    assert kinds(watch) == ["security"] and [c["ident"] for c in sec_cases(watch)] == ["cve/cve:kev/container/db"]
+    assert watch.store.item("cve", "hub", member("container/db"))["state"] == "seen"
+
+
+@pytest.mark.parametrize("state", ["known", "expected"])
+def test_the_whole_run_after_an_incomplete_first_one_removes_the_old_item_so_a_later_carrier_is_new(watch, state):
+    """The incomplete run copies the old item to webd, whose CVE the tool then no longer prints (it is hidden, or tapped).
+    The next whole run deletes the old item all the same, so a container that brings the CVE three runs later is new."""
+    stored_by_an_older_housekeepd(watch, state)
+    carried_run(watch, ["webd"], exit=3)
+    assert watch.store.item("cve", "hub", member("webd"))["state"] == state
+    for _ in range(3):
+        carried_run(watch, [])
+    carried_run(watch, ["container/db"])
+    wait(watch)
+    assert kinds(watch) == ["security"] and [c["ident"] for c in sec_cases(watch)] == ["cve/cve:kev/container/db"]
+
+
+def test_an_incomplete_run_copies_but_deletes_nothing_so_the_next_whole_run_still_carries(watch):
+    stored_by_an_older_housekeepd(watch, "known")
+    carried_run(watch, ["webd"], exit=3)    # a source didn't answer: what it would have printed may carry the CVE too
+    assert watch.store.item("cve", "hub", member("webd"))["state"] == "known"
+    assert watch.store.item("cve", "hub", OLD_KEV) is not None
+    carried_run(watch, ["webd", "container/db"])
+    wait(watch)
+    assert calls(watch) == [] and watch.store.item("cve", "hub", member("container/db"))["state"] == "known"
+    assert watch.store.item("cve", "hub", OLD_KEV) is None
+
+
+@pytest.mark.parametrize("how", ["incomplete", "cut off"])
+def test_a_run_that_may_not_have_shown_every_carrier_deletes_no_old_item(watch, how):
+    """Only a whole run deletes: one whose output was cut off may be missing the carriers still to inherit."""
+    when = stored_by_an_older_housekeepd(watch, "known")
+    for state, n in (("expected", 1002), ("seen", 1003)):
+        watch.store.set_item("cve", "hub", "cve:net:CVE-2026-%d" % n, state, OLD_TEXT, when)
+    carried_run(watch, ["webd"], exit=3 if how == "incomplete" else 0, truncated=how == "cut off")
+    assert old_items(watch) == {OLD_KEV, "cve:net:CVE-2026-1002", "cve:net:CVE-2026-1003"}
+    carried_run(watch, ["webd"], cves=(1009,))    # a whole one
+    assert old_items(watch) == set()
+
+
+def test_a_whole_run_deletes_the_cve_watchs_old_items_and_no_other_tools(watch):
+    """Every state, in both tiers, printed or not. A tool's items of its own, under a key of that shape, stay."""
+    when = stored_by_an_older_housekeepd(watch, "known")
+    for state, key in (("expected", "cve:kev:CVE-2026-1002"), ("seen", "cve:net:CVE-2026-1003"),
+                       ("known", "cve:net:RHSA-2026:1234")):
+        watch.store.set_item("cve", "hub", key, state, OLD_TEXT, when)
+    watch.store.set_item("security", "hub", "cve:kev:CVE-2026-1003", "seen", "its own", when)
+    carried_run(watch, ["webd"], cves=(1009,))
+    assert old_items(watch) == set()
+    assert watch.store.item("security", "hub", "cve:kev:CVE-2026-1003")["state"] == "seen"
+
+
+def test_a_copy_is_for_the_cve_watch_alone(engine):
+    """Another tool's item under an old CVE key, and a line of its own in a new CVE key's shape: nothing is copied, so
+    the line is new and pushes."""
+    engine.store.meta_set("baseline:security:hub", repr(engine.clock.t))
+    engine.store.set_item("security", "hub", OLD_KEV, "known", "its own", engine.clock.t - 86400)
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, ["warn [%s] CVE-2026-1001 in a tool of its own" % member("webd")])
+    wait(engine)
+    assert kinds(engine) == ["security"]
+    assert engine.store.item("security", "hub", member("webd"))["state"] == "seen"
+
+
+def test_a_notice_id_holding_colons_finds_its_old_item(watch):
+    """dnf's notice IDs hold `:`: the carrier ends at the first one after the tier's `/`, and the old key is the tier
+    and the whole ID."""
+    notice = "RHSA-2026:1234"
+    stored_by_an_older_housekeepd(watch, "known", key="cve:net:" + notice)
+    cve_run(watch, [HEAD, "warn [cve:net/webd:%s] %s remote: webd" % (notice, notice)], info=GROUP)
+    wait(watch)
+    assert calls(watch) == [] and cve_items(watch) == {"cve:net/webd:" + notice: "known"}
+
+
+def test_an_old_seen_member_of_an_open_group_whose_key_is_kept_is_new_and_joins_its_case_once(watch):
+    """The old tool's case on `cve:kev/webd`, open: the host package's group keeps its key, so its row and case go on.
+    A seen item isn't copied (it names no carrier), so the member under its new key is new to the open case: one `joined`
+    line and one more push, at the upgrade, once. The release gate (no CVE case open) is what keeps it from happening."""
+    cve_run(watch)    # the baseline
+    cve_run(watch, [OLD_HEAD, old_line()], info=GROUP)    # the old tool: a case, a push, the item seen
+    wait(watch)
+    [case] = sec_cases(watch)
+    for _ in range(2):
+        carried_run(watch, ["webd"])
+    wait(watch)
+    assert kinds(watch) == ["security", "security"] and len(lines_of(watch, case, "joined")) == 1
+    assert watch.store.case(case["id"])["closed"] is None and group_row(watch, "cve:kev/webd")["case_id"] == case["id"]
+    assert [c["id"] for c in sec_cases(watch)] == [case["id"]]
+    assert watch.store.item("cve", "hub", member("webd"))["state"] == "seen"
+    assert watch.store.item("cve", "hub", OLD_KEV) is None
+    assert member("webd") in json.loads(watch.store.case(case["id"])["listed"])
+
+
+@pytest.mark.parametrize("carriers", [["webd"], ["webd", "container/db"]], ids=["one", "two"])
+def test_hk_expected_by_the_old_key_marks_that_cve_on_every_carrier_and_undo_unmarks_them_all(watch, carriers):
+    """`hk expected HOST cve cve:kev:<ID>` meant that CVE on this host: an accepted form stays accepted."""
+    stored_by_an_older_housekeepd(watch, "known")
+    carried_run(watch, carriers)
+    assert watch.expect("cve", "hub", OLD_KEV, watch.clock.t) == (member("webd") if len(carriers) == 1 else OLD_KEV)
+    assert {i["key"]: i["state"] for i in watch.store.items()} == {member(c): "expected" for c in carriers}
+    assert watch.unexpect("cve", "hub", OLD_KEV) is True and watch.store.items() == []
+    assert watch.unexpect("cve", "hub", OLD_KEV) is False
+    with pytest.raises(LookupError):
+        watch.expect("cve", "hub", OLD_KEV, watch.clock.t)
+
+
+def test_hk_expected_by_the_old_key_before_the_new_tool_runs_is_carried(watch):
+    stored_by_an_older_housekeepd(watch, "known")
+    assert watch.expect("cve", "hub", OLD_KEV, watch.clock.t) == OLD_KEV    # the old item itself, still there
+    carried_run(watch, ["webd", "container/db"])
+    wait(watch)
+    assert {i["key"]: i["state"] for i in watch.store.items()} == {member("webd"): "expected",
+                                                                     member("container/db"): "expected"}
+    assert calls(watch) == [] and findings(watch) == []
 
 
 def test_the_card_shows_a_group_as_one_row(watch):
     pushed_group(watch, 1, 2, 3)
     lines = card_lines(watch)
     assert "warn [cve:net/webd] 3 " + HEAD_WORDS in lines and "Asked 3 of 3" in lines
-    assert not [ln for ln in lines if "cve:net:" in ln] and "group" not in "\n".join(lines)
+    assert not [ln for ln in lines if "cve:net/webd:" in ln] and "group" not in "\n".join(lines)
     assert KEV_A not in lines and section(watch, "cve", "hub")["color"] == "amber"
 
 
@@ -2783,8 +3007,9 @@ def test_a_tool_update_rewording_a_known_exploited_line_is_no_news(watch, member
     its version and its fix) on the same keys: the open case takes the new words, and nothing opens or pushes again."""
     def run(head, where):
         cves = range(1001, 1001 + members)
-        cve_run(watch, ["warn [cve:kev/db] CVEs known exploited: " + head] + [
-            "warn [cve:kev:CVE-2026-%d] CVE-2026-%d known exploited (VendorA Widget): %s" % (n, n, where) for n in cves],
+        cve_run(watch, ["warn [cve:kev/container/db] CVEs known exploited: " + head] + [
+            "warn [cve:kev/container/db:CVE-2026-%d] CVE-2026-%d known exploited (VendorA Widget): %s" % (n, n, where)
+            for n in cves],
             info=GROUP)
         wait(watch)
     cve_run(watch)

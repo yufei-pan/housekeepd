@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import textwrap
 import time
 
@@ -246,20 +247,24 @@ def test_detail_lists_every_beyond_socket_with_its_entry():
 
 # -- whole runs -------------------------------------------------------------------------------------------------
 
-def fake_run(ss_text, sockets_text=SOCKET_UNITS, rc=0):
+def fake_run(ss_text, sockets_text=SOCKET_UNITS, rc=0, sockets_rc=0):
     def run(argv, timeout=10):
         if argv[0] == "ss":
             return rc, ss_text, "" if rc == 0 else "ss: boom"
         if argv[:2] == ["systemctl", "list-sockets"]:
-            return 0, sockets_text, ""
+            return sockets_rc, sockets_text, "" if sockets_rc == 0 else "Failed to connect to bus"
         return 127, "", "not found"
     return run
 
 
-def go(host, ss_text, argv=(), expected_dir=None, **kw):
+BOOTED = tempfile.TemporaryDirectory(prefix="hk-booted-")    # a host's root where systemd is the init (sd_booted(3)'s test)
+os.makedirs(os.path.join(BOOTED.name, "run", "systemd", "system"))
+
+
+def go(host, ss_text, argv=(), expected_dir=None, root=BOOTED.name, **kw):
     out = io.StringIO()
     rc = mod.main(list(argv), run=fake_run(ss_text, **kw), expected_dir=expected_dir or EXP, out=out,
-                  read_cmdline=lambda pid: None)
+                  read_cmdline=lambda pid: None, root=root)
     return rc, out.getvalue()
 
 
@@ -289,6 +294,47 @@ def test_ss_failing_fails_the_tool(monkeypatch, capsys):
     monkeypatch.setenv("HK_HOST", "hub")
     rc, text = go("hub", "", rc=127)
     assert rc == 1 and text == "" and "ss -Hltnup failed" in capsys.readouterr().err
+
+
+# What `ss` printed before it failed, its last line cut before its process: read as a listing, that line would push as a
+# listener the kernel holds (`listen:tcp/10676:kernel`)
+CUT_SS = ss(tcp("0.0.0.0:22", u("sshd")), tcp("0.0.0.0:10676"))
+
+
+@pytest.mark.parametrize("rc", [1, 124])    # a failure, and the 10 s timeout (run_cmd's 124)
+@pytest.mark.parametrize("ss_text", ["", CUT_SS])
+def test_ss_failing_with_or_without_output_fails_the_run(monkeypatch, capsys, rc, ss_text):
+    monkeypatch.setenv("HK_HOST", "hub")
+    assert go("hub", ss_text, rc=rc) == (1, "")    # nothing printed, so no finding opens or closes
+    assert "ss -Hltnup failed (%d)" % rc in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("rc", [1, 124])
+@pytest.mark.parametrize("sockets_text", ["", SOCKET_UNITS.splitlines(True)[0]])    # nothing, or the list cut short
+def test_list_sockets_failing_with_or_without_output_fails_the_run(monkeypatch, capsys, rc, sockets_text):
+    """Read as an answer, a failed list left cockpit's socket without its unit: `listen:tcp/10676:systemd`, a new push."""
+    monkeypatch.setenv("HK_HOST", "hub")
+    assert go("hub", fixture("hub"), sockets_text=sockets_text, sockets_rc=rc) == (1, "")
+    assert "systemctl list-sockets failed (%d): Failed to connect to bus" % rc in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("sockets_rc", [1, 127], ids=["not booted: systemctl says it can't operate", "no systemctl"])
+def test_where_systemd_is_not_the_init_there_are_no_socket_units_and_the_run_is_whole(monkeypatch, capsys, tmp_path,
+                                                                                    sockets_rc):
+    """No `/run/systemd/system` under the root (sd_booted(3)'s test): list-sockets isn't run, so what it would answer
+    fails nothing; the card works, and a socket systemd would hold is keyed by its process."""
+    monkeypatch.setenv("HK_HOST", "hub")
+    asked = []
+
+    def run(argv, timeout=10):
+        asked.append(argv[:2])
+        return fake_run(ss(tcp("0.0.0.0:10676", u("systemd"))), sockets_text="", sockets_rc=sockets_rc)(argv, timeout)
+
+    out = io.StringIO()
+    rc = mod.main([], run=run, expected_dir=EXP, out=out, read_cmdline=lambda pid: None, root=str(tmp_path))
+    from hkcore import blocks
+    assert rc == 0 and [f.key for f in blocks.parse(out.getvalue()).findings] == ["listen:tcp/10676:systemd"]
+    assert ["systemctl", "list-sockets"] not in asked and capsys.readouterr().err == ""
 
 
 def test_process_name_with_backticks_stays_text(monkeypatch):
@@ -324,9 +370,9 @@ def test_whole_tool_on_python_39(tmp_path):
             if argv[0] == "ss":
                 return 0, SS, ""
             return 0, "[::]:10676  cockpit.socket  cockpit.service\\n", ""
-        sys.exit(mod.main(["--detail"], run=run, expected_dir=%(exp)r))
+        sys.exit(mod.main(["--detail"], run=run, expected_dir=%(exp)r, root=%(root)r))
     ''') % {"lib": str(HK / "tools" / "_lib"), "tests": str(HK / "tests"), "ss": str(HK / "tests" / "fixtures" / "sockets" / "hub.txt"),
-           "exp": str(EXP)}
+           "exp": str(EXP), "root": BOOTED.name}
     r = subprocess.run([py, "-c", shim], capture_output=True, text=True, env=dict(os.environ, HK_HOST="hub"), timeout=60)
     assert r.returncode == 0, r.stderr
     assert "warn [listen:tcp/10676:cockpit.socket] cockpit.socket listens on * port 10676/tcp, not on the expected list" in r.stdout
@@ -394,7 +440,7 @@ def cmdlines(table):
 def go_with(host, ss_text, argv=(), table=None):
     out = io.StringIO()
     rc = mod.main(list(argv), run=fake_run(ss_text), expected_dir=EXP, out=out,
-                  read_cmdline=cmdlines(table or {}))
+                  read_cmdline=cmdlines(table or {}), root=BOOTED.name)
     return rc, out.getvalue()
 
 
@@ -552,7 +598,7 @@ def test_one_command_line_read_per_process_a_run(monkeypatch):
         return ["python3", "-m", "http.server"]
     text = ss(tcp("0.0.0.0:11079", 'users:(("python3",pid=42,fd=3))'), tcp("[::]:11079", 'users:(("python3",pid=42,fd=3))'))
     out = io.StringIO()
-    mod.main(["--detail"], run=fake_run(text), expected_dir=EXP, out=out, read_cmdline=read)
+    mod.main(["--detail"], run=fake_run(text), expected_dir=EXP, out=out, read_cmdline=read, root=BOOTED.name)
     assert reads == [42] and "warn [listen:tcp/11079:python3+http.server]" in out.getvalue()
 
 

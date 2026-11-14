@@ -209,11 +209,14 @@ change takes it. Reviewers read this first and don't raise these again.
   record carries Debian's urgency) doesn't push for being exposed; a known-exploited one still pushes, and the card
   says "Known exploited, Debian rates it unimportant". A
   program run by hand with no terminal (what an agent's shell starts, `setsid`, `nohup` after its session closes) counts
-  as running, so it can push too. One CVE on three hosts is three pushes. One Expected tap per program and tier per host
-  ends each.
+  as running, so it can push too. One CVE on three hosts is three pushes, and one CVE on N things to fix on a host (a
+  host package, a program no package owns, a kept container) is N pushes, each its own case. One Expected tap per
+  package, program or container and tier per host ends each.
 - Why: telling whether a CVE truly reaches this use takes reading the code, and Ask Claude is one tap on the push.
   This trades a rare false push for not missing a real one. The distribution's own triage is what the feeds lag, so it
-  is asked for the few hits that would push, not for every hit.
+  is asked for the few hits that would push, not for every hit. One CVE on several things is a case each, so each case
+  closes only when its own thing is fixed and a new thing with an old CVE pushes (the pick of 2026-11-14 below). The
+  upgrade to these keys has one-time effects of its own: "Upgrading to per-thing CVE keys" below.
 - Revisit when: more than one false push a month. The first day had two, one of which the entry below stops. By
   2026-11-11 the line was passed: several pushes in a week for CVEs the distribution had already ruled on or not yet
   triaged, which asking the distribution's own status stops, and others for a listed library on an image's disk that no
@@ -221,6 +224,8 @@ change takes it. Reviewers read this first and don't raise these again.
   starts again on 2026-11-11.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)"; a record's conditions, 2026-11-06, the pick below, which
   said such pushes stay possible; a program with no terminal, 2026-11-06, "Accept, write it down (Recommended)".
+  One CVE on N things is N pushes, 2026-11-14: asked how CVE cases should be cut, the user picked "Per thing to fix
+  (Recommended)".
   Ubuntu's own status, 2026-11-11: asked "Cause: OSV lists a CVE Ubuntu hasn't evaluated as hitting every version, and
   lags Ubuntu's verdicts (…). Change the CVE watch?", the user picked "Ask Ubuntu's status (Recommended)": "For the few
   hits that would push, read ubuntu.com's CVE record. 'not-affected' clears the hit. 'needs-triage' stays on the card
@@ -242,6 +247,43 @@ change takes it. Reviewers read this first and don't raise these again.
   known-exploited one too." That pick replaced our own call that a hit pushes when ubuntu.com is silent. (Ours: the list
   of other statuses that push and the reasons the card gives were not in any of the questions; they are how the picks
   were built.)
+
+### Upgrading to per-thing CVE keys
+- Kind: known limitation.
+- What the operator sees: once, in the runs from the upgrade to each host's first whole CVE run (one 6-hour gap when
+  the first run is whole):
+  - a CVE that shows at the upgrade, in an open case or amber, under a key that changed shape (a container's, a
+    program's, a package now named by its source, a network-tier package once named by its program) pushes once more:
+    the old case closes as resolved with no push, and the renamed group opens a new case and pushes. A CVE in a group
+    whose key is kept joins its open case with one more push;
+  - a thing first printed in those runs takes its CVE's old known or expected state for good, so a new thing with an
+    old CVE stays quiet then;
+  - a CVE that doesn't print in those runs (Ubuntu holding it in triage, say, or a tapped network-tier CVE that is also
+    known exploited and untapped while Ubuntu hasn't triaged it) loses its old state, and pushes once when it prints;
+  - after an incomplete or cut-off first run, an Undo on a CVE Expected entry is redone by the next run (Undo on the
+    old-form entry removes both);
+  - the first run's card shows a tapped CVE as exposed without its "expected" count, with no push.
+
+  Deploying with no CVE finding open, and not tapping Undo on a CVE Expected entry until each host's first whole CVE
+  run, leaves only the CVEs held in triage.
+- Why: each fix is permanent code for an event that happens once per install: matching old keys when a group is
+  compared, copying old `seen` items with exceptions of their own, taking old taps into Ubuntu's triage hold.
+- Revisit when: another change renames CVE keys, so the upgrade would happen again, or an operator loses a tap to it.
+- Approved: 2026-11-14, asked how to handle the one-time effects of the new CVE keys at the deploy, the user picked
+  "Accept, write it down (Recommended)".
+
+### Two things of one name on a host share a CVE case
+- Kind: known limitation.
+- What the operator sees: a Docker container and a Podman container with the same name on one host, or two copies of a
+  program no package owns at two paths (two `gh` binaries, say), are one thing to the CVE watch: their CVEs share one
+  case, which closes only when neither has the CVE, and the second one gaining a CVE the first already has doesn't
+  push. A package and a program of one name are two things.
+- Why: the key carries the name the operator knows. The engine in a container's key and the path in a program's would
+  split them, but a program reinstalled at another path would then push again as new, and both shapes are rare.
+- Revisit when: an operator runs both container engines with one container name, or keeps two copies of a program at
+  different versions.
+- Approved: 2026-11-14, asked what should happen when two things with the same name on one host share one CVE case,
+  the user picked "Accept, write it down (Recommended)".
 
 ### A container on another release is judged by the feeds alone
 - Kind: known limitation.
@@ -517,29 +559,22 @@ change takes it. Reviewers read this first and don't raise these again.
   known limitation with these facts (6 to 12 hours, a silent close, the inventory flag too), today's date and both
   questions quoted. Revisit with the per-finding 'couldn't look'.".
 
-### A container that shares another's network is never counted as exposed
+### A process in a private root is judged by nothing for the CVE watch
 - Kind: deferred.
-- What the operator sees: a container started with `--network container:<x>` (compose `network_mode: service:<x>`, a
-  podman pod's members) has no address or published port of its own: what reaches it arrives at its owner's address or
-  ports. A tunnel target at the owner's address counts the owner's programs as exposed through the tunnel, and a port
-  the owner publishes counts the owner's, never the sharer's, so a high-rated remote CVE in the sharer (an app behind a
-  VPN sidecar) gets no `cve:net` push for being exposed. The published-port half was so before the tunnel cards.
-- Why: one rule in `hkinv.container_flags`, giving a sharing container its owner's addresses and ports, would fix both
-  halves; it changes what a container's exposure is, so it comes with the change that designs the CVE groups.
-- Revisit when: the next change, right after tunnel-cards (the one that designs "A CVE's group follows its first
-  exposed or running program").
-
-### A failed `systemctl list-sockets` or `ss` is read as an answer
-- Kind: deferred.
-- What the operator sees: the Security tool ignores the exit code of `systemctl list-sockets`. When it fails (the bus
-  can't be reached), a socket-activated listener loses its unit name and is keyed by its process (`listen:tcp/22:systemd`
-  for `ssh.socket`), so an expected one pushes as a new warn, and the run is whole. A `ss` that fails with some output
-  is read as the whole listing: a cut last line (no process on it) shows as a listener held by the kernel and pushes. It
-  holds on master too.
-- Why: both are read as answers when they could not look; a check that could not look should say so, and nothing should
-  push or close on it. Saying so means a failed read becomes "not answered" in the tool's run, with the exit code and
-  card line that go with it.
-- Revisit when: the same change as "A CVE's group follows its first exposed or running program".
+- What the operator sees: a process whose root is not the host's and not a folder of the host's own tree, and that no
+  kept container claims and is not in a throwaway container (the CVE watch leaves those out of its judgement by
+  design, and names an exposed listener of one under "Exposure not known"): a sandbox (bwrap, say) with the host's
+  `/usr` bound into a root of its own, or a root reached through a bind mount in the process's own mount namespace. It
+  is not the host's, so the files it loads don't make a host package run, and it is in no container: a known-exploited
+  CVE only it uses stays on the card under "no service runs it", and a listener of it is named under "Exposure not
+  known". A daemon chrooted into a folder of the host's own tree (a mail helper, avahi) is the host's, judged by the
+  device and inode of its root.
+- Why: the rule that makes a chrooted daemon the host's compares the device and inode of its root link's target with its
+  root's, which a private root (a tmpfs, a mount of another namespace) fails. Judging such a process's files by their
+  device and inode through `/proc/<pid>/root` would find the host package they come from: a new mechanism, so its own
+  change.
+- Revisit when: the next version of the CVE watch: judge a process's files by device and inode through
+  `/proc/<pid>/root`.
 
 ### Two readers of a container's package database
 - Kind: deferred.
@@ -577,7 +612,16 @@ change takes it. Reviewers read this first and don't raise these again.
   rules has to be made in each.
 - Why: each was built when its block needed one, and none has a known fault; one walker with a per-kind hook for what
   to do with a fence is its own change.
-- Revisit when: the next core change: the three become one shared walker.
+- Revisit when: the next core change after cve-groups: the three become one shared walker.
+
+### A run cut off at the output cap can close a finding it didn't print
+- Kind: deferred.
+- What the operator sees: a run whose output passes the output cap is cut off there. A finding past the cut isn't
+  printed, and the engine counts it as missing as it would after a whole run, so two cut-off runs in a row close it as
+  resolved, and the next run that prints it opens it again.
+- Why: the close of a missing finding skips incomplete runs but not cut-off ones, while the group and inventory rules
+  skip both. Found while the group rule was fixed; it predates that change.
+- Revisit when: the next core change after cve-groups: the close of a missing finding skips cut-off runs too.
 
 ### A known-exploited CVE in a program run from a terminal doesn't push
 - Kind: known limitation.
@@ -676,39 +720,6 @@ change takes it. Reviewers read this first and don't raise these again.
   in that container pushes, marked 'counted live, not read', used or not. Hosts don't do this, and Docker containers are
   rarely upgraded in place, so it's rare. It fails toward a push. Accept as a known limitation?", the user picked "Accept
   (Recommended)": "Written down as a known limitation. Restarting the container clears it. Revisit if it pushes falsely."
-
-### A process in a root of its own that no container claims runs nothing for the CVE watch
-- Kind: deferred.
-- What the operator sees: a process whose root differs from the host's (pid 1's) and that no kept container's main
-  process shares (a sandboxed daemon such as rtkit-daemon, a chrooted mail helper such as postfix's pickup) is judged by
-  nothing: it is not the host's, so its files don't make a host package run, and it is in no container. A
-  known-exploited CVE only it uses stays on the card under "no service runs it". This predates the container test.
-- Why: `read_procs` takes only pid 1's root as the host's, and nothing else feeds the judgment.
-- Revisit when: the next change to the CVE watch: a process belongs to a container only when it shares a kept
-  container's main root, and anything else is the host's.
-
-### A push spent on one program silences a later one on the same CVE
-- Kind: deferred.
-- What the operator sees: a CVE's item names the CVE and no program. Once it has pushed for one program and cleared, a
-  real service on the same CVE comes back amber with no push.
-- Why: the item's key was chosen so one CVE is one memory per host. Telling programs apart needs a change to the key and
-  to how a group's item returns, which older items must survive.
-- Revisit when: the next change to the CVE watch's items.
-
-### A CVE's group follows its first exposed or running program
-- Kind: deferred.
-- What the operator sees: a CVE that several programs carry sits in the group named after the first of them by name that
-  is exposed (the network tier) or running (the known-exploited tier): `cve:net/<program>` or `cve:kev/<program>`. When
-  that program is gone for two runs (a stopped service, a removed container) while another still carries the CVE, the CVE
-  moves to the other program's group. The old group's open case closes as "resolved", and the new group is plain amber
-  with no case and no push, so the CVE stays on the card, still exposed, with nothing open for it. It holds on master
-  too.
-- Why: the group's key is a program name, and the engine moves a member between groups quietly by design
-  (`test_a_member_moving_to_another_group_is_quiet` in tests/test_hk_engine.py), so the move closes the old group's case.
-  Grouping by source package, or carrying the case across the move, changes what a group is and how its case follows it:
-  its own design.
-- Revisit when: the next change, right after tunnel-cards, which designs it (group by source package, or
-  carry the case across the move).
 
 ### The scout can't watch a video
 - Kind: known limitation.
@@ -1148,15 +1159,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: zellij's web client can open a given tab or pane.
 - Approved: 2026-11-10, the maintainer picked "Both" (the name opens Remote Control, a small link opens zellij) after
   a question that said zellij web might not jump to one tab, so every click could land on the same page.
-
-### The daemon test's free port can be taken by another worker
-- Kind: deferred.
-- What the operator sees: nothing: a test. With the suite at 32 workers, `test_paths_that_cant_be_made_arent_fatal`
-  failed once with "cannot listen: [Errno 98] Address already in use"; run alone it passes.
-- Why: `free_port` (tests/test_hk_daemon.py) binds port 0, closes the socket and hands the number to a daemon that binds
-  it later, so another worker can take it in between. The fix is in the harness: retry a start that died on EADDRINUSE
-  with a new port, or give the daemon port 0 and read the port back.
-- Revisit when: a harness fix on master after this merge.
 
 ### The public tests don't check a fixture for real addresses
 - Kind: known limitation.

@@ -119,6 +119,30 @@ def old_key(key):
     return None
 
 
+# The CVE watch's items gained their carrier (2026-11-14): `cve:net:<ID>` became `cve:net/<carrier>:<ID>`, one item per
+# CVE and thing that carries it (tools/cve/run). An old item named no carrier, so until then it stood for every one: a
+# member with no item takes a copy of an old `known` or `expected` item's state, in any run (_copy_old); every whole run
+# deletes every old item, so a carrier after that one is new (_drop_copied); `hk expected` by the old key names every
+# carrier's member (_item_keys). Only the CVE watch's own items: no other tool's key is touched.
+CVE_TOOL = "cve"
+COPIED = ("cve:kev", "cve:net")    # the CVE watch's tiers
+
+
+def copied_from(key):
+    """The old key `cve:<tier>:<ID>` of a CVE member key `cve:<tier>/<carrier>:<ID>`, or None. The carrier holds no `:`,
+    so the first one after the tier's `/` ends it, whatever the ID holds."""
+    for tier in COPIED:
+        part, sep, ident = key[len(tier) + 1:].partition(":") if key.startswith(tier + "/") else ("", "", "")
+        if part and sep and ident:
+            return tier + ":" + ident
+    return None
+
+
+def is_old_cve(key):
+    """A CVE item's key in its form before the carrier, `cve:<tier>:<ID>`."""
+    return any(key.startswith(tier + ":") for tier in COPIED)
+
+
 def carry_who(new_key, old_text):
     """The old item, whose text is `old_text`, names the same who as `new_key`'s tail: only then it carries over."""
     for prefix, who_of in REKEYED.items():
@@ -839,6 +863,8 @@ class Engine:
         if GREY in rows:
             self._close(rows[GREY], now)
         expected = self._baseline(tool, host, current, rows, r.incomplete, now)
+        if tool.name == CVE_TOOL and not r.incomplete and not r.truncated:
+            self._drop_copied(host.name)
         groups = _fold(current)
         quick = tool.every is not None and tool.every >= NO_DEBOUNCE_EVERY_S
         for ident, f in current.items():
@@ -846,7 +872,8 @@ class Engine:
                           now=now, kind=f.kind, hold=f.hold if f.kind == "hog" else None,
                           debounce=not (quick and f.kind == "security"), members=groups.get(ident))
             if ident in groups:
-                self.store.set_group(tool.name, host.name, ident, [m.ident for m in groups[ident]], not r.incomplete)
+                self.store.set_group(tool.name, host.name, ident, [m.ident for m in groups[ident]],
+                                     not r.incomplete and not r.truncated)
         for ident, row in rows.items():
             if ident in expected:
                 self._close(row, now, resolve=False)    # an Expected item never counts as missing: it goes quietly
@@ -903,7 +930,8 @@ class Engine:
         - anything else is new: it stays a security finding, and its case marks the item seen (_observe).
         A group's member is ruled as any line, by its group's open row; _fold makes one finding of what is left.
         Until the baseline is taken (only incomplete runs so far) every one is treated as known. An item stored under
-        a key's old form (REKEYED) that names the same who is moved to the new key first, so it keeps its state."""
+        a key's old form (REKEYED) that names the same who is moved to the new key first, so it keeps its state; a CVE
+        member with no item takes a copy of its old key's (_copy_old)."""
         sec = {i: f for i, f in current.items() if f.kind == "security"}
         mark = "baseline:%s:%s" % (tool.name, host.name)
         taken = self.store.meta_get(mark) is not None
@@ -918,6 +946,8 @@ class Engine:
             item = self.store.item(tool.name, host.name, ident) if taken else None
             if taken and item is None:
                 item = self._carry_over(tool.name, host.name, ident, rows)
+            if taken and item is None and tool.name == CVE_TOOL:
+                item = self._copy_old(tool.name, host.name, ident, f.text)
             state = item["state"] if item else ("known" if not taken else None)
             row = rows.get(f.group or ident)
             ruling = _ruling(state, f, row)
@@ -940,6 +970,27 @@ class Engine:
         if old in rows:
             rows[ident] = {**rows.pop(old), "ident": ident, "key": ident}
         return self.store.item(tool, host, ident)
+
+    def _copy_old(self, tool, host, ident, text):
+        """A copy of the old `known` or `expected` item of the CVE member ident (copied_from), with its state, first
+        sighting and time of change (an Expected's date on the page) and ident's own text, or None. In any run, an
+        incomplete one too: without it each carrier would be new, a case and a push. The old item stays for the carriers
+        still to print. A `seen` one is never copied: it would only turn a new carrier's push into amber. A key of the old
+        form has no old item."""
+        old = self.store.item(tool, host, copied_from(ident))
+        if old is None or old["state"] not in ("known", "expected"):
+            return None
+        self.store.copy_item(tool, host, old["key"], ident, text)
+        return self.store.item(tool, host, ident)
+
+    def _drop_copied(self, host):
+        """At the end of a whole CVE run: every old-form item on the host goes, in any state and printed or not. The
+        carriers this run showed took their copies first, and a later carrier has nothing to copy, so it is new, however
+        long its CVE was absent. An incomplete or cut-off run deletes nothing: a carrier it didn't print can still
+        inherit."""
+        for i in self.store.items(host=host):
+            if i["tool"] == CVE_TOOL and is_old_cve(i["key"]):
+                self.store.delete_item(CVE_TOOL, host, i["key"])
 
     def _reached(self, tool, host, now):
         """A run the host answered (any exit, or a timeout) proves it is up, whatever the tool did."""
@@ -1092,9 +1143,10 @@ class Engine:
         """Expected by item, for one that has no case (a known listener such as Cockpit, a Security review's
         entry): the item is expected from now on, and its open finding and case close as mark_expected's do. A group's
         key marks every member not yet expected. A member's key marks that one, and its group stands with one fewer, unless
-        it was the last: then the group goes as an item does. The tool and host are matched in any case, and a listener's
-        old port-only key names its one item on that port. Returns the key. LookupError when there is no such baseline
-        item."""
+        it was the last: then the group goes as an item does. The tool and host are matched in any case, a listener's
+        old port-only key names its one item on that port, and a CVE's old key (`cve:net:<ID>`, before the carrier)
+        names every carrier's member of that tier and ID: it meant that CVE on this host. Returns the key, the item's
+        when it names one. LookupError when there is no such baseline item."""
         tool_name, host_name = self._item_names(tool, host)
         with self._lock:
             members = self.store.group_items(tool_name, host_name, str(key).strip())
@@ -1102,28 +1154,35 @@ class Engine:
                 self._expect_all(tool_name, host_name, str(key).strip(),
                                  [i for i in members if i["state"] != "expected"], now)
                 return str(key).strip()
-            item = self.store.item(tool_name, host_name, self._item_key(tool_name, host_name, key))
-            if item is None:
+            keys = self._item_keys(tool_name, host_name, key)
+            if not keys:
                 raise LookupError("no baseline item %s on %s: %s" % (tool_name, host_name, str(key).strip()[:100]))
-            if any(i["key"] != item["key"] and i["state"] != "expected"
-                   for i in self.store.group_items(tool_name, host_name, item["grp"])):
-                self._expect_item(item, now)
-            else:
-                self._expect_all(tool_name, host_name, item["grp"] or item["key"], [item], now)
-            return item["key"]
+            for k in keys:    # each in its own group: a carrier's members are its group
+                item = self.store.item(tool_name, host_name, k)
+                if any(i["key"] != item["key"] and i["state"] != "expected"
+                       for i in self.store.group_items(tool_name, host_name, item["grp"])):
+                    self._expect_item(item, now)
+                else:
+                    self._expect_all(tool_name, host_name, item["grp"] or item["key"], [item], now)
+            return keys[0] if len(keys) == 1 else str(key).strip()
 
-    def _item_key(self, tool, host, key, state=None):
-        """The key as given when it names an item (in `state`, when given); else, for a key in its old form
-        (REKEYED: `listen:tcp/9090`), the one such item's new key when exactly one has it as its old key."""
+    def _item_keys(self, tool, host, key, state=None):
+        """The keys of the items `key` names (in `state`, when given): the item of that key; for a CVE key in its old
+        form (`cve:net:<ID>`), that item if it is still there and every member whose key derives from it, one a carrier; for a
+        listener's in its old form (REKEYED: `listen:tcp/9090`), the one item that has it as its old key, when exactly
+        one does. [] when none."""
         key = str(key).strip()
-        if any(i["tool"] == tool and i["key"] == key for i in self.store.items(host=host, state=state)):
-            return key
+        mine = [i["key"] for i in self.store.items(host=host, state=state) if i["tool"] == tool]
+        named = [k for k in mine if k == key]
+        if tool == CVE_TOOL and is_old_cve(key):
+            return named + [k for k in mine if copied_from(k) == key]
+        if named:
+            return named
         if any(key.startswith(p) and ":" not in key[len(p):] for p in REKEYED):
-            hits = [i["key"] for i in self.store.items(host=host, state=state)
-                    if i["tool"] == tool and old_key(i["key"]) == key]
+            hits = [k for k in mine if old_key(k) == key]
             if len(hits) == 1:
-                return hits[0]
-        return key
+                return hits
+        return []
 
     def _expect_item(self, item, now):
         self.store.set_item(item["tool"], item["host"], item["key"], "expected", item["text"], now)
@@ -1141,7 +1200,7 @@ class Engine:
         tool_name, host_name = self._item_names(tool, host)
         with self._lock:
             members = self.store.group_items(tool_name, host_name, str(key).strip())
-            keys = [i["key"] for i in members] or [self._item_key(tool_name, host_name, key, "expected")]
+            keys = [i["key"] for i in members] or self._item_keys(tool_name, host_name, key, "expected")
             gone = any([self.store.delete_item(tool_name, host_name, k, state="expected") for k in keys])
             if gone:
                 self._run_soon(tool_name, host_name)
