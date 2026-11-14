@@ -970,6 +970,9 @@ def test_a_smart_read_that_times_out_is_an_incomplete_run(tmp_path, monkeypatch,
     assert host.main(["--detail"], root=root, run=fake_run({**RUN_TABLE, cmd: answer}), interval=0, out=out) == want
     if cmd[0] == "smartctl" and want == 3:
         assert "| sda | timed out |" in out.getvalue()
+    if cmd[0] == "nvme":    # the NVMe table says so too: "timed out" for a timeout, "unknown" for no answer
+        assert ("| nvme0 | NV1 | timed out |" in out.getvalue()) == (want == 3)
+        assert ("| nvme0 | NV1 | unknown |" in out.getvalue()) == (want == 0)
 
 
 def test_a_failing_ssd_whose_smartctl_exits_124_is_still_failing():    # smartctl's exit is a bit mask: 124 can be real
