@@ -8,12 +8,17 @@ OS packages, running Go binaries, and uv, npm and cargo tools through OSV. Only 
 from a repository no feed covers is not asked, and the card says so.
 
 What prints as a finding, `known=hide again=warn`, so the first whole run is a silent baseline and an item that closed
-and came back shows amber, with no new push:
-- `cve:kev:<CVE>`: on CISA's known-exploited list, and a service or a kept running container's process runs, maps or has
-  open a file of it, or one of its files is setuid;
-- `cve:net:<CVE>`: remote, no login, high impact, on a program exposed beyond loopback and the tailnet, or by a tunnel.
-Each tier prints one `group` block per program, `cve:kev/<program>` and `cve:net/<program>`: a program's CVEs in a tier are
-one finding, one case and one push, and each CVE keeps its own key. Everything else is a count on the card and a line per package in --detail; `rows=all` prints every ID.
+and came back shows amber, with no new push, one per CVE and thing that carries it, the carrier: what you fix, a host
+package (by its source name), a host program no package owns (a Go binary, a uv, npm or cargo tool, by its name), or a
+kept container (`container/<name>`):
+- `cve:kev/<carrier>:<CVE>`: on CISA's known-exploited list, and a service or a kept running container's process runs,
+  maps or has open a file of it, or one of its files is setuid;
+- `cve:net/<carrier>:<CVE>`: remote, no login, high impact, on a program exposed beyond loopback and the tailnet, or by a
+  tunnel.
+Each tier prints one `group` block per carrier, `cve:kev/<carrier>` and `cve:net/<carrier>`, the start of its members'
+keys: a carrier's CVEs in a tier are one finding, one case and one push, and each keeps its own key. A carrier's group
+closes when it is fixed, whatever else carries its CVEs, and a new carrier of an old CVE is new. Everything else is a
+count on the card and a line per package in --detail; `rows=all` prints every ID.
 
 On an Ubuntu host, a hit that would print as one of those is asked of Ubuntu's own record for this release, so the IDs
 of those CVEs go from the host to ubuntu.com: Ubuntu saying `not-affected`, or `released` at or below the installed
@@ -69,7 +74,10 @@ _RPM = re.compile(r"(.+)-([^-]+-[^-]+?)(\.(?:noarch|x86_64|i686|aarch64|ppc64le|
 _PSEUDO = re.compile(r"\d{14}-[0-9a-f]{12}")    # a commit's stamp: no release of the module has it
 _STDLIB = re.compile(r"go(\d+\.\d+)(\.\d+)?")
 _GROUP_NAME = re.compile(r"[^A-Za-z0-9._+@-]")
-GROUP_NAME_MAX = 40
+GROUP_NAME_MAX = 103
+#   the group key's own limit (blocks.GROUP_KEY, 121 characters) less its longest head, `cve:kev/container/` (18): the
+#   carrier is in every member's key, so two names cut alike (compose replicas `-1`, `-2`) would share one memory
+CONTAINER = "container/"    # a container carrier's head: a host package's or program's name holds no `/`
 UBUNTU_CLEARS = ("not-affected",)    # Ubuntu's word for "not in this release": the hit is off both tiers
 UBUNTU_NO_PACKAGE = "DNE"    # no such package in this release: a hit on one is a mismatch to see, so it pushes
 UBUNTU_WAITS = "needs-triage"    # Ubuntu hasn't looked: off the `net` tier, still on the known-exploited one
@@ -108,7 +116,8 @@ class Vuln:
 @dataclasses.dataclass
 class Subject:
     """One question: a package, module or tool at a version, and where it is on this host. `ecosystem` is OSV's; "" is
-    the distribution's own answer. `exposed` is {program: how}, how being words like `tcp/443`."""
+    the distribution's own answer. `exposed` is {(place, program): how}, how being words like `tcp/443` and place ""
+    for the host, else a kept container's name."""
     name: str
     ecosystem: str = ""
     version: str = ""
@@ -131,8 +140,8 @@ class Subject:
     def query(self):
         return {"ecosystem": self.ecosystem, "name": self.name, "version": self.version}
 
-    def expose(self, program, how):
-        self.exposed.setdefault(program, set()).update(how)
+    def expose(self, program, how, place=""):
+        self.exposed.setdefault((place, program), set()).update(how)
 
 
 @dataclasses.dataclass
@@ -557,7 +566,7 @@ def container_programs(r, c, ecosystem, members, how):
         r.named.append("programs of " + c.name)
     for exe, (source, version) in owners.items():
         if source != "linux":
-            r.subject(ecosystem, source, version).expose(os.path.basename(exe), how)
+            r.subject(ecosystem, source, version).expose(os.path.basename(exe), how, c.name)
 
 
 # -- OSV -------------------------------------------------------------------------------------------------------------
@@ -664,7 +673,7 @@ def rate_exposed(r):
                     ratings[v.key] = cvefeeds.rating(record) if record else None
                 v.rating = ratings[v.key]
             if v.rating is None:
-                for program in s.exposed:
+                for program in {program for _, program in s.exposed}:
                     r.facts.unrated[program] = r.facts.unrated.get(program, 0) + 1
 
 
@@ -766,10 +775,11 @@ def judge_running(r, kev, served, maps):
 
 
 def would_push(subjects, kev, expected):
-    """The CVEs that would print as a finding (judge's rule), less those in `expected`."""
+    """{(CVE, subject's question)} of each member that would print as a finding (judge's rule), less the members in
+    `expected`: one carrier's tap leaves another's question."""
     listed, net = tiers(subjects, kev)
-    keys = {k for k, found in listed.items() if where_of(found) and "cve:kev:" + k not in expected}
-    return keys | {k for k in net if "cve:net:" + k not in expected}
+    return {(cve, question_of(s)) for members in (members_of("kev", listed, kev_carriers), members_of("net", net, net_carriers))
+            for key, (cve, copies) in members.items() if key not in expected for s in copies}
 
 
 def ask_ubuntu(r, subjects, kev, expected):
@@ -784,8 +794,9 @@ def ask_ubuntu(r, subjects, kev, expected):
     ecosystem = hkinv.ecosystem(r.info)
     if r.info.id != "ubuntu" or not ecosystem:
         return
-    asked = [(key, s) for key in sorted(would_push(subjects, kev, expected))
-             for s in subjects if s.ecosystem == ecosystem and key in s.vulns]
+    pushing = would_push(subjects, kev, expected)
+    asked = [(key, s) for key in sorted({cve for cve, _ in pushing})
+             for s in subjects if s.ecosystem == ecosystem and (key, question_of(s)) in pushing]
     records, compared = {}, {}
 
     def at_or_above(installed, fixed):
@@ -996,11 +1007,6 @@ def kev_where(subjects, key):
     return " · ".join(words[:LINE_MAX]) + (" · and %d more" % len(words[LINE_MAX:]) if words[LINE_MAX:] else "")
 
 
-def live_names(subjects):
-    """Programs that run it, else the kept containers that load it."""
-    return {p for s in subjects if s.runs for p in (s.programs or {s.name})} or {c for s in subjects for c in s.loaded}
-
-
 def held_of(subjects):
     """`libxslt (containers db, db2), openssl`: each package, and the kept containers that hold it; `the host, container
     db` when the host's own package is the same question."""
@@ -1014,36 +1020,90 @@ def held_of(subjects):
     return ", ".join(words[:LINE_MAX]) + (" and %d more" % len(words[LINE_MAX:]) if words[LINE_MAX:] else "")
 
 
-def exposed_names(subjects):
-    return {p for s in subjects for p in s.exposed}
-
-
 def exposed_where(subjects):
-    """`webd (exposed tcp/8443)`, for each program exposed."""
+    """`webd (exposed tcp/8443)` for each program the host exposes, then `nginx (exposed tcp/443) in container web` for
+    each kept container's."""
     how = {}
     for s in subjects:
-        for program, words in s.exposed.items():
-            how.setdefault(program, set()).update(words)
-    return ", ".join("%s (exposed %s)" % (cell(p, NAME_MAX), ", ".join(sorted(how[p]))) for p in sorted(how)[:LINE_MAX])
+        for (place, program), words in s.exposed.items():
+            how.setdefault(place, {}).setdefault(program, set()).update(words)
+    parts = []
+    for place in sorted(how):    # "", the host, first
+        programs = how[place]
+        text = ", ".join("%s (exposed %s)" % (cell(p, NAME_MAX), ", ".join(sorted(programs[p])))
+                         for p in sorted(programs)[:LINE_MAX])
+        parts.append(text + (" in container " + cell(place, NAME_MAX) if place else ""))
+    return ", ".join(parts[:LINE_MAX]) + (" and %d more" % len(parts[LINE_MAX:]) if parts[LINE_MAX:] else "")
 
 
-def group_key(tier, name):
-    """`cve:<tier>/<name>`. The name is outside text, so anything past our set is `_`. It holds no `/` or `:`, so no name
-    can reach a member's key or another tier."""
-    return "cve:%s/%s" % (tier, _GROUP_NAME.sub("_", name)[:GROUP_NAME_MAX])
+# -- carriers: one item per CVE and thing that carries it, one group per thing -----------------------------------------
+
+def carrier(name, contained=False):
+    """A carrier's part of a key: a host package's source or a host program's name, or `container/<name>`. The name is
+    outside text, so anything past our set is `_`: it holds no `/` or `:`, so no name reaches another carrier, the ID or
+    another tier, and a host program called `container` is not a container."""
+    return (CONTAINER if contained else "") + _GROUP_NAME.sub("_", name)[:GROUP_NAME_MAX]
 
 
-def groups_of(tier, cves, names, words):
-    """{CVE: (group key, head)}. A CVE sits in one group, min(names(subjects)), so one tap marks it once. `words(subjects)`
-    is built from every member's subjects."""
-    members = {}
-    for key, subjects in cves.items():
-        members.setdefault(min(names(subjects)), []).append(key)
-    out = {}
-    for name, keys in members.items():
-        head = words([s for key in keys for s in cves[key]])
-        out.update((key, (group_key(tier, name), head)) for key in keys)
+def member_key(tier, part, cve):
+    """`cve:<tier>/<carrier>:<ID>`: an item's key, which starts with its group's (group_of)."""
+    return "cve:%s/%s:%s" % (tier, part, cve)
+
+
+def group_of(key):
+    """A member's group key, cut off its key: up to the first `:` after the tier's `/`, which ends the carrier whatever
+    the ID holds (a dnf notice's ID holds `:`)."""
+    head, _, rest = key.partition("/")
+    return head + "/" + rest.partition(":")[0]
+
+
+def question_of(s):
+    return s.ecosystem, s.name, s.version
+
+
+def kev_carriers(s):
+    """[(carrier, s cut down to it)] on the known-exploited tier: when the host runs it, each program it is known by
+    (a Go binary, a tool), else its package; and each kept container that loads it. A copy holds only its carrier's
+    places, so its words (kev_where, where_of, running) name only that carrier."""
+    out = []
+    if s.runs:
+        host = dataclasses.replace(s, loaded=set(), held=s.held & {""}, untold=s.untold & {""})
+        out += [(carrier(p), dataclasses.replace(host, programs={p})) for p in sorted(s.programs)] or \
+            [(carrier(s.name), host)]
+    for c in sorted(s.loaded):
+        out.append((carrier(c, True), dataclasses.replace(s, runs=False, programs=set(), loaded={c}, held=s.held & {c},
+                                                          untold=s.untold & {c})))
     return out
+
+
+def net_carriers(s):
+    """[(carrier, s cut down to it)] on the exposed tier: what the host exposes of a package is that package's, by its
+    source name (one update fixes smbd and nmbd), and of a program no package owns that program's; what a kept container
+    exposes is that container's."""
+    by = {}
+    for (place, program), how in s.exposed.items():
+        part = carrier(place, True) if place else carrier(s.name if s.packages else program)
+        by.setdefault(part, {})[(place, program)] = how
+    return [(part, dataclasses.replace(s, exposed=exposed)) for part, exposed in sorted(by.items())]
+
+
+def members_of(tier, cves, carriers):
+    """{member key: (CVE, [its subjects, each cut down to the carrier])} for {CVE: subjects} of one tier. Two subjects
+    of one carrier (kernels side by side, two packages of one container) are one member."""
+    out = {}
+    for cve, subjects in cves.items():
+        for s in subjects:
+            for part, copy in carriers(s):
+                out.setdefault(member_key(tier, part, cve), (cve, []))[1].append(copy)
+    return out
+
+
+def heads(members, words):
+    """{group key: its head's words}, built from all its members' subjects, Expected ones too: a tap changes no words."""
+    groups = {}
+    for key, (_, subjects) in members.items():
+        groups.setdefault(group_of(key), []).extend(subjects)
+    return {group: words(subjects) for group, subjects in groups.items()}
 
 
 def fix_words(subjects, key):
@@ -1113,12 +1173,13 @@ def ubuntu_lines(facts):
     return lines
 
 
-def unimportant_names(listed, pushed):
-    """`CVE (package)` for each package a push names (`pushed`: live, not Expected; a host program that runs it, or a
-    container that loads it) whose hit Debian rates unimportant: it pushes all the same, so the card says so beside the
-    push. A tapped CVE, or a package the push doesn't name, is left out: the line must never invite a tap for another."""
-    return sorted({"%s (%s)" % (k, cell(s.name, NAME_MAX)) for k in pushed for s in listed[k]
-                   if s.vulns[k].unimportant and (s.runs or s.loaded)})
+def unimportant_names(members, tapped):
+    """`CVE (package)` for each package a known-exploited push names (a member not in `tapped`: a host program that runs
+    it, or a container that loads it) whose hit Debian rates unimportant: it pushes all the same, so the card says so
+    beside the push. A tapped member, or a package no push names, is left out: the line must never invite a tap for
+    another."""
+    return sorted({"%s (%s)" % (cve, cell(s.name, NAME_MAX)) for key, (cve, subjects) in members.items()
+                   if key not in tapped for s in subjects if s.vulns[cve].unimportant})
 
 
 def kev_text(key, entry, subjects):
@@ -1170,7 +1231,7 @@ def head_line(facts, kev, listed, live, net, tapped):
     return "; ".join(words)
 
 
-def card_lines(facts, kev, listed, live, net, tapped):
+def card_lines(facts, kev, listed, live, net, tapped, unimportant):
     lines = []
     if facts.not_answered:
         lines.append("Not answered: " + "; ".join(facts.not_answered))
@@ -1190,7 +1251,6 @@ def card_lines(facts, kev, listed, live, net, tapped):
                                      else "%d advisories name" % len(facts.advisories)))
     if counts:
         lines.append(", ".join(counts))
-    unimportant = unimportant_names(listed, live - {k[len("cve:kev:"):] for k in tapped if k.startswith("cve:kev:")})
     if unimportant:
         lines.append("Known exploited, Debian rates it unimportant: " + names_of(unimportant))
     lines += ubuntu_lines(facts)
@@ -1212,7 +1272,7 @@ def card_lines(facts, kev, listed, live, net, tapped):
     return lines
 
 
-def detail_lines(facts, kev, listed, live, net, tapped_keys, all_rows):
+def detail_lines(facts, kev, listed, live, net, tapped_keys, unimportant, all_rows):
     lines = []
 
     def section(title, rows):
@@ -1230,8 +1290,7 @@ def detail_lines(facts, kev, listed, live, net, tapped_keys, all_rows):
                               held_of(listed[k])) for k in sorted(set(listed) - set(live))])
     section("Expected", sorted(tapped_keys))
     section("Ubuntu's own status", ["%s (%s): %s" % (k, cell(name, NAME_MAX), said) for k, name, said in ubuntu_rows(facts)])
-    section("Known exploited, Debian rates it unimportant",
-            unimportant_names(listed, live - {k[len("cve:kev:"):] for k in tapped_keys if k.startswith("cve:kev:")}))
+    section("Known exploited, Debian rates it unimportant", unimportant)
     since = (datetime.date.fromtimestamp(facts.now) - datetime.timedelta(days=RECENT_DAYS)).isoformat()
     recent = sorted((e for e in kev.values() if e["dateAdded"] >= since), key=lambda e: e["dateAdded"], reverse=True)
     section("Added to the list in the last %d days" % RECENT_DAYS,
@@ -1251,31 +1310,33 @@ def package_line(s, all_rows):
 
 
 def judge(facts, kev, expected, rows=False):
-    """Judged from what was gathered; reads nothing else. An item in `expected` prints no finding and counts. The groups
-    are built before that check, so a tapped CVE moves no one's group or a finding's words; the card's "Debian rates it
-    unimportant" line follows the findings, so a tapped CVE leaves it."""
+    """Judged from what was gathered; reads nothing else. A member in `expected` prints no finding and counts. Each tier's
+    members are each CVE's carriers, each member's words and its group's head from its own carrier alone, so a tap or
+    another carrier moves no one's group or words; the card's "Debian rates it unimportant" line follows the findings,
+    so a tapped member leaves it. The card's other counts, the metrics and --detail stay per CVE."""
     expected = set(expected)
     listed, net = tiers(facts.subjects, kev)
     live = {k for k, subjects in listed.items() if where_of(subjects)}
-    kev_groups = groups_of("kev", {k: listed[k] for k in live}, live_names, lambda s: "CVEs known exploited: " + where_of(s))
-    net_groups = groups_of("net", net, exposed_names, lambda s: "CVEs remote, no login, high impact: " + exposed_where(s))
+    tiered = [(members_of("kev", listed, kev_carriers), lambda cve, s: kev_text(cve, kev[cve], s),
+               lambda s: "CVEs known exploited: " + where_of(s)),
+              (members_of("net", net, net_carriers), net_text,
+               lambda s: "CVEs remote, no login, high impact: " + exposed_where(s))]
     findings, tapped = [], set()
-    for key in sorted(live):
-        if "cve:kev:" + key in expected:
-            tapped.add("cve:kev:" + key)
-        else:
-            findings.append(Finding("warn", "cve:kev:" + key, kev_text(key, kev[key], listed[key]), "security", kev_groups[key]))
-    for key in sorted(net):
-        if "cve:net:" + key in expected:
-            tapped.add("cve:net:" + key)
-        else:
-            findings.append(Finding("warn", "cve:net:" + key, net_text(key, net[key]), "security", net_groups[key]))
+    for members, text, head in tiered:
+        group_heads = heads(members, head)
+        for key, (cve, subjects) in sorted(members.items()):
+            if key in expected:
+                tapped.add(key)
+            else:
+                findings.append(Finding("warn", key, text(cve, subjects), "security",
+                                        (group_of(key), group_heads[group_of(key)])))
     if facts.not_answered:
         findings.append(Finding("note", "cve:not-asked", "; ".join(facts.not_answered), ""))
     metrics = {} if facts.not_answered else {
         "kev": len(listed), "exposed": len(net), "known": len({k for s in facts.subjects for k in s.vulns})}
-    return Judged(findings, card_lines(facts, kev, listed, live, net, tapped),
-                  detail_lines(facts, kev, listed, live, net, tapped, rows), metrics)
+    unimportant = unimportant_names(tiered[0][0], tapped)
+    return Judged(findings, card_lines(facts, kev, listed, live, net, tapped, unimportant),
+                  detail_lines(facts, kev, listed, live, net, tapped, unimportant, rows), metrics)
 
 
 def main(argv=None, run=run_cmd, feeds=None, out=None, root="/"):

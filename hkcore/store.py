@@ -637,6 +637,15 @@ class Store:
                              ("%s/%s" % (tool, new), host, "%s/%s" % (tool, old)))
             return True
 
+    def copy_item(self, tool: str, host: str, old: str, new: str, text: str) -> bool:
+        """A new item `new` with the state, first sighting and time of change of `old`, and `text`, in no group yet;
+        `old` stays. False (and nothing changes) when there is no `old` item, or a `new` one exists already."""
+        with self._lock, self._db:
+            return self._db.execute(
+                "INSERT INTO items (tool, host, key, state, first_seen, text, changed, grp) "
+                "SELECT tool, host, ?, state, first_seen, ?, changed, '' FROM items WHERE tool=? AND host=? AND key=? "
+                "ON CONFLICT (tool, host, key) DO NOTHING", (new, text, tool, host, old)).rowcount > 0
+
     def set_group(self, tool: str, host: str, group: str, keys, whole: bool) -> None:
         """`keys` are the group's members, in one transaction. A whole run also says who no longer is: a `seen` member
         it didn't name leaves. An expected member stays for Undo, and a member's memory is the item's own."""

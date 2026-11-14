@@ -209,11 +209,13 @@ change takes it. Reviewers read this first and don't raise these again.
   record carries Debian's urgency) doesn't push for being exposed; a known-exploited one still pushes, and the card
   says "Known exploited, Debian rates it unimportant". A
   program run by hand with no terminal (what an agent's shell starts, `setsid`, `nohup` after its session closes) counts
-  as running, so it can push too. One CVE on three hosts is three pushes. One Expected tap per program and tier per host
-  ends each.
+  as running, so it can push too. One CVE on three hosts is three pushes, and one CVE on N things to fix on a host (a
+  host package, a program no package owns, a kept container) is N pushes, each its own case. One Expected tap per
+  package, program or container and tier per host ends each.
 - Why: telling whether a CVE truly reaches this use takes reading the code, and Ask Claude is one tap on the push.
   This trades a rare false push for not missing a real one. The distribution's own triage is what the feeds lag, so it
-  is asked for the few hits that would push, not for every hit.
+  is asked for the few hits that would push, not for every hit. One CVE on several things is a case each, so each case
+  closes only when its own thing is fixed and a new thing with an old CVE pushes (the pick of 2026-11-14 below).
 - Revisit when: more than one false push a month. The first day had two, one of which the entry below stops. By
   2026-11-11 the line was passed: several pushes in a week for CVEs the distribution had already ruled on or not yet
   triaged, which asking the distribution's own status stops, and others for a listed library on an image's disk that no
@@ -221,6 +223,10 @@ change takes it. Reviewers read this first and don't raise these again.
   starts again on 2026-11-11.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)"; a record's conditions, 2026-11-06, the pick below, which
   said such pushes stay possible; a program with no terminal, 2026-11-06, "Accept, write it down (Recommended)".
+  One CVE on N things is N pushes, 2026-11-14: asked how CVE cases should be cut, the user picked "Per thing to fix
+  (Recommended)": "Each host package, each Go binary and each container gets its own case for its CVEs. A case closes
+  only when its own thing is fixed, and a new thing with an old CVE pushes. Cost: one CVE on three things is three
+  pushes."
   Ubuntu's own status, 2026-11-11: asked "Cause: OSV lists a CVE Ubuntu hasn't evaluated as hitting every version, and
   lags Ubuntu's verdicts (…). Change the CVE watch?", the user picked "Ask Ubuntu's status (Recommended)": "For the few
   hits that would push, read ubuntu.com's CVE record. 'not-affected' clears the hit. 'needs-triage' stays on the card
@@ -553,7 +559,7 @@ change takes it. Reviewers read this first and don't raise these again.
   rules has to be made in each.
 - Why: each was built when its block needed one, and none has a known fault; one walker with a per-kind hook for what
   to do with a fence is its own change.
-- Revisit when: the next core change: the three become one shared walker.
+- Revisit when: the next core change after cve-groups: the three become one shared walker.
 
 ### A known-exploited CVE in a program run from a terminal doesn't push
 - Kind: known limitation.
@@ -652,29 +658,6 @@ change takes it. Reviewers read this first and don't raise these again.
   in that container pushes, marked 'counted live, not read', used or not. Hosts don't do this, and Docker containers are
   rarely upgraded in place, so it's rare. It fails toward a push. Accept as a known limitation?", the user picked "Accept
   (Recommended)": "Written down as a known limitation. Restarting the container clears it. Revisit if it pushes falsely."
-
-### A push spent on one program silences a later one on the same CVE
-- Kind: deferred.
-- What the operator sees: a CVE's item names the CVE and no program. Once it has pushed for one program and cleared, a
-  real service on the same CVE comes back amber with no push.
-- Why: the item's key was chosen so one CVE is one memory per host. Telling programs apart needs a change to the key and
-  to how a group's item returns, which older items must survive.
-- Revisit when: the next change to the CVE watch's items.
-
-### A CVE's group follows its first exposed or running program
-- Kind: deferred.
-- What the operator sees: a CVE that several programs carry sits in the group named after the first of them by name that
-  is exposed (the network tier) or running (the known-exploited tier): `cve:net/<program>` or `cve:kev/<program>`. When
-  that program is gone for two runs (a stopped service, a removed container) while another still carries the CVE, the CVE
-  moves to the other program's group. The old group's open case closes as "resolved", and the new group is plain amber
-  with no case and no push, so the CVE stays on the card, still exposed, with nothing open for it. It holds on master
-  too.
-- Why: the group's key is a program name, and the engine moves a member between groups quietly by design
-  (`test_a_member_moving_to_another_group_is_quiet` in tests/test_hk_engine.py), so the move closes the old group's case.
-  Grouping by source package, or carrying the case across the move, changes what a group is and how its case follows it:
-  its own design.
-- Revisit when: the next change, right after tunnel-cards, which designs it (group by source package, or
-  carry the case across the move).
 
 ### The scout can't watch a video
 - Kind: known limitation.

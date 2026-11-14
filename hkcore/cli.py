@@ -1411,9 +1411,10 @@ def cmd_expected(client, argv):
             "never pushes),\nor with --undo forgets that mark: its next sighting counts it again, and pushes unless its case is still open. KEY is "
             "the item's\nkey as the page lists it (security: listen:tcp/9090:cockpit.socket, setuid: "
             "setuid:/usr/bin/sudo,\nlogins: login:root@203.0.113.9); a listener's port alone (listen:tcp/9090) "
-            "names it when one program\nholds that port; cve: cve:net/webd (all of a program's CVEs) or "
-            "cve:net:CVE-2026-1001 (one). --undo\ntakes the same keys. Words after TOOL are joined by spaces. Exit: 0 "
-            "done, 2 no such item or a wrong\ncommand line, 3 housekeepd not answering.\n")
+            "names it when one program\nholds that port; cve: cve:net/openssl (all of one package's, program's or "
+            "container's CVEs),\ncve:net/openssl:CVE-2026-1001 (one), or cve:net:CVE-2026-1001 (that CVE on all that "
+            "carries it). --undo\ntakes the same keys. Words after TOOL are joined by spaces. Exit: 0 done, 2 no such item "
+            "or a wrong\ncommand line, 3 housekeepd not answering.\n")
         return 0
     if len(positional) < 3:
         raise UsageError("HOST, TOOL and KEY are needed", EXPECTED_USAGE)

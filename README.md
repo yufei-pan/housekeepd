@@ -989,9 +989,6 @@ Each is explained in `docs/limitations.md`.
   tailnet address) is missed.
 - The tunnel match doesn't read whether a frp service is tcp or udp: a tcp service's port also counts a udp listener on
   it at the same address as exposed through the tunnel, and the reverse (toward a push).
-- A CVE that several programs carry sits in the group of the first of them by name that is exposed or running; when that
-  program is gone for two runs, the CVE moves to another's group: the old case closes as resolved and the CVE stays amber
-  with no case and no push (deferred).
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
 - A known-exploited CVE pushes only for a package that a service, or a kept container's process, runs, maps, has open,
@@ -1006,13 +1003,12 @@ Each is explained in `docs/limitations.md`.
   distribution says doesn't apply can still push; one Expected tap ends it.
 - A CVE is matched by source package, so a container that runs only one part of a source (the `ssh` client) is flagged
   for a flaw in another (`sshd`); one Expected tap on the CVE ends it.
-- A CVE that pushed for one program and cleared comes back amber, with no push, for a later program on the same CVE.
 - A word typed as a turn ends, or as Claude Code hits the usage limit, followed by a crash in that moment, leaves no trace.
 - After a crash, your last words go with your next message behind a note to check first, so they can reach Claude twice.
 - The CVE card's "Not asked" line names what no feed answers for, and a record with no rating is counted, never clear;
   no automatic match can push for these.
-- A CVE push can be off target, or stale after a vendor patch, and one CVE on three hosts pushes three times; one
-  Expected tap per program and tier per host ends each.
+- A CVE push can be off target, or stale after a vendor patch, and one CVE on three hosts, or on three things to fix on
+  one host (packages, programs, containers), pushes three times; one Expected tap per thing and tier per host ends each.
 - When ubuntu.com doesn't answer, an Ubuntu host's hits it was to be asked about print nothing that run (the card says
   "Not answered: ubuntu.com did not answer", the run is exit 3, nothing closes), so a real new hit first seen during an
   outage waits for the next run that gets an answer, 6 hours later. A host that never reaches ubuntu.com keeps its CVE
