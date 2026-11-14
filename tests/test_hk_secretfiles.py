@@ -614,6 +614,19 @@ def test_no_value_of_any_reader_holds_a_line_feed():
     assert "TOKEN=%s" % tok in values and "PASSWORD=%s" % pw in values, "vt, ff, nel"
 
 
+def test_a_name_value_pair_ends_at_every_line_end_form():
+    """A value ends at its line's end, whichever line-end form the file writes (LF, CRLF or CR only). In a file with
+    CR-only line ends the value used to run on past its line, so the password alone was never a known value (made-up
+    values: a password with spaces and no digit is not key-shaped, so only the name-value reader can find it alone)."""
+    pw = "correct horse battery staple"
+    for end in ("\n", "\r\n", "\r"):
+        for text in ("PASSWORD=%s%sUSER=alice%s" % (pw, end, end), "password: %s%sother: 1%s" % (pw, end, end),
+                     "PASSWORD=%s%sUSER=alice" % (pw, end)):
+            values = values_of(text)
+            assert pw in values, (end, text, values)
+            assert not [v for v in values if "\r" in v or "\n" in v], (end, text, values)
+
+
 def test_a_multi_line_dotenv_keys_quoted_armour_is_no_value():
     """python-dotenv and node's dotenv take a key across lines in quotes: the BEGIN line then holds the name and the
     opening quote, the END line the closing one. Kept as values, those lines hid their own text wherever code or a doc
