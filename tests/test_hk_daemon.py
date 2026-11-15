@@ -373,19 +373,25 @@ def test_daemon_startup_errors_name_the_file(daemon):
     assert "Traceback" not in r.stderr
 
 
-def test_a_store_named_as_the_cli_token_is_refused_at_load_and_left_whole(daemon):
-    # R27: the start wrote a fresh token over paths.cli_token, so a store named there became a 43-byte token
-    db = daemon.base / "db" / "h.sqlite"
+@pytest.mark.parametrize("token, store_name, keys", [
+    ("h.sqlite", "h.sqlite", "paths.cli_token and paths.db"),
+    ("h", "h.new", "paths.db and paths.cli_token's temp file")])    # a start unlinks <cli_token>.new first
+def test_a_store_named_as_the_cli_token_or_its_temp_is_refused_at_load_and_left_whole(daemon, token, store_name, keys):
+    # R27: the start wrote a fresh token over paths.cli_token, so a store named there became a 43-byte token; and it
+    # unlinked <cli_token>.new first, so a store named that was gone
+    db = daemon.base / "db" / store_name
     db.parent.mkdir()
     store = Store(db)
     store.meta_set("digest_day", "2026-11-14")
     store.close()
     before = db.read_bytes()
     cfg = daemon.base / "hk.toml"
-    cfg.write_text(cfg.read_text().replace('cli_token = "%s"' % daemon.token_file, 'cli_token = "%s"' % db))
+    cfg.write_text(cfg.read_text().replace('cli_token = "%s"' % daemon.token_file,
+                                           'cli_token = "%s"' % (db.parent / token))
+                   .replace('db = "%s"' % (daemon.base / "db" / "h.sqlite"), 'db = "%s"' % db))
     r = subprocess.run([sys.executable, str(DAEMON), "--config", str(cfg)], capture_output=True, text=True, timeout=30)
-    assert (r.returncode, r.stderr.strip()) == (2, "housekeepd: %s: paths.cli_token and paths.db name the same file %s: "
-                                                   "give each a file of its own" % (cfg, os.path.realpath(db)))
+    assert (r.returncode, r.stderr.strip()) == (2, "housekeepd: %s: %s name the same file %s: "
+                                                   "give each a file of its own" % (cfg, keys, os.path.realpath(db)))
     assert db.read_bytes() == before and not daemon.token_file.exists() and not daemon.sock.exists()
 
 

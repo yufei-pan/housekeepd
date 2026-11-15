@@ -1086,18 +1086,23 @@ entries go last, in the same commit as the change:
 
 ## 2026-11-14 Two config keys never name one file
 - Changed: `load_config` refuses a config where two of the file keys (`paths.socket`, `paths.cli_token`, `paths.db`,
-  `paths.hosts`), or one of them and the config file itself, resolve to one real path, with a message naming the keys
-  and the path. Such a config loaded before. The folder keys (`out`, `web`, `tools`, `agent_tools`, `proposals`) aren't
-  compared: a folder that holds another key's file is the default layout.
-- Why we had to change: a start writes a fresh token over `paths.cli_token` (`write_token` replaces whatever is there)
-  and unlinks what sits at `paths.socket` before it binds. A design check probed a config naming the store as
-  `paths.cli_token`: the start replaced the store with a 43-byte token, and the next start failed loudly with "file is
-  not a database", the store gone.
+  `paths.hosts`), or one of them and the config file itself, or the token's temp file (`<paths.cli_token>.new`, which
+  `config.token_temp` names for both `write_token` and this check) and any of them, resolve to one real path, with a
+  message naming the keys and the path. Such a config loaded before. The folder keys (`out`, `web`, `tools`,
+  `agent_tools`, `proposals`) aren't compared: a folder that holds another key's file is the default layout.
+- Why we had to change: a start writes a fresh token over `paths.cli_token` (`write_token` replaces whatever is there,
+  after unlinking its temp file, `<cli_token>.new`) and unlinks what sits at `paths.socket` before it binds. A design
+  check probed a config naming the store as `paths.cli_token`: the start replaced the store with a 43-byte token, and
+  the next start failed loudly with "file is not a database", the store gone. A second opinion on the first fix found
+  `paths.db = <dir>/h.new` beside `paths.cli_token = <dir>/h`, which the first check let through: the start unlinked
+  the store as the token's temp file and the daemon started on an empty one.
 - Original design was wrong because: each key was read on its own, so nothing asked whether two of them named one file,
-  and a file the program writes over at every start is a delete of whatever another key keeps there.
+  and a file the program writes over at every start is a delete of whatever another key keeps there. The first check
+  listed the keys, not every file the start touches, so a file the start derives from a key (its temp file) was missed.
 - Lesson: when config names several files and the program writes over or removes any of them, check the file keys
   against each other at load, by real path (a symlinked folder or a `..` names the same file), and refuse naming both
-  keys and the path. A folder that holds another key's file is no clash.
+  keys and the path. The check covers every file the start touches, the ones it derives from a key too (a temp name),
+  named by the function the writer uses. A folder that holds another key's file is no clash.
 
 ## 2026-11-14 A Stop's line names what it drops from where the words wait
 - Changed: a Stop's timeline line, `stopped: <why>; dropped what was waiting: <words>`, now names every word the Stop

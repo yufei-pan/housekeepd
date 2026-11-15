@@ -424,6 +424,12 @@ class Config:
 _LINE_FEED = "holds a line feed (a key or token is one line)"
 
 
+def token_temp(path):
+    """The file write_token makes the token in, then renames over `path`, unlinking whatever is there first."""
+    path = Path(path)
+    return path.with_name(path.name + ".new")
+
+
 def _one_line(v):
     if isinstance(v, (dict, list)):
         raise ValueError("expected text")
@@ -501,12 +507,14 @@ def load_config(path=None):
         return found
 
     get("tools", folders, lambda v: setattr(c, "tools_dirs", v), table=paths, prefix="paths.")
-    # Each file the daemon keeps needs a path of its own: a start writes the token over paths.cli_token and unlinks what
-    # sits at paths.socket, so the store named there became a 43-byte token (R27). Compared by real path; the folder
-    # keys aren't, since a folder holding another key's file is the default layout.
+    # Each file the daemon keeps needs a path of its own: a start writes the token over paths.cli_token (through its
+    # temp file, which it unlinks first) and unlinks what sits at paths.socket, so a store named at any was lost
+    # (R27). Compared by real path; the folder keys aren't, since a folder holding another key's file is the default
+    # layout.
     named = {}
     for key, file in (("paths.socket", c.socket), ("paths.cli_token", c.cli_token), ("paths.db", c.db),
-                      ("paths.hosts", c.hosts_file), ("the config file", c.path)):
+                      ("paths.hosts", c.hosts_file), ("the config file", c.path),
+                      ("paths.cli_token's temp file", token_temp(c.cli_token))):
         if file is not None:
             named.setdefault(os.path.realpath(file), []).append(key)
     for real, keys in named.items():

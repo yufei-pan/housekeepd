@@ -121,6 +121,24 @@ def test_two_paths_keys_naming_one_file_are_refused_naming_both_and_the_path(tmp
     assert load_config(None) == load_config(tmp_path / "none.toml")    # the defaults still load
 
 
+def test_the_token_files_temp_name_is_a_file_of_its_own_too(tmp_path):
+    # a start unlinks <cli_token>.new before it writes the token there (write_token), so a store named that is gone
+    (tmp_path / "d").mkdir()
+    real = os.path.realpath(tmp_path / "d" / "h.new")
+    for key in ("db", "socket", "hosts"):
+        f = write(tmp_path, "hk.toml", '[paths]\ncli_token = "%s"\n%s = "%s"\n' % (tmp_path / "d" / "h", key,
+                                                                               tmp_path / "d" / "h.new"))
+        with pytest.raises(ValueError) as e:
+            load_config(f)
+        assert str(e.value) == ("%s: paths.%s and paths.cli_token's temp file name the same file %s: give each a file "
+                                "of its own" % (f, key, real)), key
+    f = write(tmp_path, "hk.toml", '[paths]\ncli_token = "%s"\n' % (tmp_path / "hk"))
+    assert load_config(f).cli_token == tmp_path / "hk"    # hk.new is no file of the config's
+    f = write(tmp_path, "hk.new", '[paths]\ncli_token = "%s"\n' % (tmp_path / "hk"))    # but here the config is hk.new
+    with pytest.raises(ValueError, match="the config file and paths.cli_token's temp file name the same file"):
+        load_config(f)
+
+
 def test_default_tools_dirs_is_the_public_folder_only():
     assert config_mod.Config().tools_dirs == (Path("/usr/local/lib/housekeepd/tools"),)
 
