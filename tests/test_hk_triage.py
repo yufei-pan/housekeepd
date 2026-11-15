@@ -163,6 +163,7 @@ def test_messages_name_the_fields_for_each_kind():
     assert '"push": true or false' in system({"kind": "note", "urgent": 1})
     assert '"push"' not in system({"kind": "note"}) and '"security"' in system({"kind": "note"})
     assert '"digest"' in system({"kind": "look"}) and '"attention"' in system({"kind": "look"})
+    assert "a security problem the user must hear about now" not in system({"kind": "look"})    # per item only
     assert '"suggestions"' in system({"kind": "review"})
     assert "only for entries that need the user's attention" in system({"kind": "review"})
     assert "key, copied exactly from the evidence, without its tool name" in system({"kind": "review"})
@@ -198,7 +199,7 @@ def test_fields_kept_only_for_their_kinds():
     deferred, _ = check_verdict(full, {"kind": "note", "host": "hub", "urgent": 0}, TOOLS, W_HOSTS, TODAY)
     assert (deferred.push, deferred.settled, deferred.security) == (None, True, True)
     look, _ = check_verdict(full, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
-    assert look.security and look.push is None and look.digest == ["d1", "d2", "d3"] and not look.suggestions
+    assert not look.security and look.push is None and look.digest == ["d1", "d2", "d3"] and not look.suggestions
     assert [a["title"] for a in look.attention] == ["t" * 79 + "…", "b", "c"]
     assert look.attention[0] == {"title": "t" * 79 + "…", "why": ["because"], "security": True}
     assert look.attention[1]["security"] is False

@@ -563,7 +563,7 @@ def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
         verdict.push = _bool(v.get("push"))
     if kind == "note":
         verdict.settled = _bool(v.get("settled"))
-    if kind == "look" or deferred_note:
+    if deferred_note:    # a look names security per attention item (_KIND_FIELDS)
         verdict.security = v.get("security") is True
     if kind == "look":
         verdict.digest = _lines(v.get("digest"), DIGEST_LINES)
@@ -639,7 +639,11 @@ _FIELDS = {
 }
 _KIND_FIELDS = {
     "capture": ("why", "push", "fix"), "hog": ("why", "push", "fix"),
-    "look": ("why", "security", "digest", "attention", "resolved"),    # read-only: no fix
+    # read-only: no fix. No "security": a look names a security problem as an attention item with "security": true,
+    # which has its own title. A mark on the whole verdict had none (its title was the summary's first line) and the
+    # local model set it for what it only listed: 4 of the 7 security cases looks opened from 2026-11-05 to 11-14 were
+    # such marks on a host it called healthy ("nothing new"), each pushed; the 3 real ones were all attention items.
+    "look": ("why", "digest", "attention", "resolved"),
     "review": ("why", "suggestions"),
 }
 

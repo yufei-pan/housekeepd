@@ -1397,7 +1397,8 @@ class CaseBook:
         """What a verdict does beyond the push, by kind: a note closes when settled and otherwise needs Claude Code;
         a daily look closes the items its check found gone (_look_resolved), opens its attention cases and closes with
         its digest lines; a review keeps its suggestions, stays open for the user and marks the host reviewed. Security
-        in a deferred note or a look opens a security case, which pushes."""
+        in a deferred note, or a look's attention item marked security, opens a security case, which pushes (a look's
+        verdict has no `security` of its own: triage._KIND_FIELDS)."""
         kind, cid = case["kind"], case["id"]
         if kind == "note":
             if v.get("security") and not case.get("urgent"):
@@ -1424,13 +1425,6 @@ class CaseBook:
                     continue
                 self._open_from(case, "look", "security" if sec else "look", (LOOK_SECURITY if sec else "") + title,
                                 "attention:%d:%d" % (cid, n), a.get("why") or [], now)
-            if v.get("security") and not any(a.get("security") is True for a in attention):
-                why = v.get("why") or []
-                title = LOOK_SECURITY + (str(why[0])[:NOTE_TITLE] if why else "?")
-                if _same_title(title) in already_sec:
-                    self.store.add_line(cid, now, "attention", "still open: %s" % title)
-                else:
-                    self._open_from(case, "look", "security", title, "attention:%d:security" % cid, why, now)
             self._close(self.store.case(cid), "looked", now)
         elif kind == "review":
             known = {i["key"]: i for i in self.store.items(host=case["host"])}

@@ -1044,10 +1044,13 @@ def test_look_attention_security_opens_a_pushing_security_case(store, book, noti
     assert all(c["kind"] == "look" and c["ident"] == "daily" for c in store.triage_rows(("queued",)))
     book.tick(NOW + 3600)
     assert len(notifier.calls) == 1    # pushed once
-    # a look's own security mark with no security item still pushes
+    # a mark on the whole verdict opens nothing: a look names a security problem as an item (4 of 7 live look security
+    # cases were such marks on a healthy host, titled by the summary, each pushed)
     [other] = [c for c in store.triage_rows(("queued",)) if c["host"] == "web1"]
-    book.verdict(other["id"], Verdict(["an unknown root cron job"], security=True), None, NOW + 70)
-    assert notifier.calls[-1][:2] == ("security", "web1: a security problem in the daily look: an unknown root cron job")
+    pushes = len(notifier.calls)
+    book.verdict(other["id"], Verdict(["web1 is healthy: nothing new"], security=True), None, NOW + 70)
+    assert len(notifier.calls) == pushes
+    assert not [c for c in store.cases(open_only=True, limit=1000) if c["host"] == "web1" and c["kind"] == "security"]
 
 
 def test_digest_parts_reads_answers_since_the_last_digest(store, book, notifier):
