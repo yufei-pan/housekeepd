@@ -837,8 +837,9 @@ def browser_child(host, fake, **where):
 
 
 def test_a_process_in_pid_1s_mount_namespace_runs_and_is_exposed_as_the_hosts(tool, host, fake):
-    """Judged by nothing before: its root link names an exited helper's `/proc/<pid>/fdinfo`, which the host's tree
-    holds nothing at, so libvpx read "no service runs it" and the listener "Exposure not known"."""
+    """Judged by nothing before: its root link names a folder the host's tree holds nothing at (here an empty folder
+    under the temp root; a real browser's is an exited helper's `/proc/<pid>/fdinfo`, the shape of the inventory's
+    second real-kernel test), so libvpx read "no service runs it" and the listener "Exposure not known"."""
     browser_child(host, fake)
     r = go(tool, host, fake)
     assert r.findings[kev_key("libvpx")].group == "cve:kev/libvpx"

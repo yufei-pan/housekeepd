@@ -258,16 +258,23 @@ def test_a_container_shaped_root_or_one_whose_link_names_nothing_here_is_not_the
 @contextlib.contextmanager
 def real_child(code, unshare=("-r",)):
     """A real child running `code` under `unshare <unshare>`, once it printed `in`, and the words after it. It chroots
-    in a user namespace of its own, where it holds CAP_SYS_CHROOT, so the test needs no root. Skips where it can't
-    start."""
+    in a user namespace of its own, where it holds CAP_SYS_CHROOT, so the test needs no root. Skips only where
+    `unshare <unshare> true` itself fails (no unshare, or no such namespace here); a child that then dies before it
+    prints `in` fails the test, with what it wrote to stderr."""
     if shutil.which("unshare") is None:
         pytest.skip("no unshare here")
+    start = subprocess.run(["unshare"] + list(unshare) + ["true"], capture_output=True, text=True)
+    if start.returncode != 0:
+        pytest.skip("unshare %s refused here: %s" % (" ".join(unshare), start.stderr.strip()[:200]))
     child = subprocess.Popen(["unshare"] + list(unshare) + [sys.executable, "-c", code], stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True)
     try:
         words = child.stdout.readline().split()
         if words[:1] != ["in"]:
-            pytest.skip("unshare %s refused here: %s" % (" ".join(unshare), child.stderr.read().strip()[:200]))
+            child.kill()    # it may be alive, with something else said; stderr is read to its end
+            child.wait()
+            pytest.fail("the child died before it said `in` (said %r): %s" % (" ".join(words),
+                                                                              child.stderr.read().strip()[-500:]))
         yield child, words[1:]
     finally:
         child.kill()
@@ -314,10 +321,19 @@ def test_a_real_process_chrooted_into_an_exited_helpers_proc_folder_is_the_hosts
     ` (deleted)`, and the host's tree holds nothing there; a stat of its root still works, and it is in pid 1's mount
     namespace."""
     host_ns = pid1_mount_ns()
-    code = ("import os, subprocess, sys, time; "
-            "h = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
-            "os.chroot('/proc/%d/fdinfo' % h.pid); os.chdir('/'); h.kill(); h.wait(); "
-            "print('in', h.pid, flush=True); time.sleep(60)")
+    code = textwrap.dedent("""\
+        import os, subprocess, sys, time
+        h = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)    # the child's pipes stay its own
+        try:
+            os.chroot('/proc/%d/fdinfo' % h.pid)
+            os.chdir('/')
+        finally:
+            h.kill()
+            h.wait()
+        print('in', h.pid, flush=True)
+        time.sleep(60)
+        """)
     with real_child(code) as (child, words):
         folder = "/proc/%s/fdinfo" % words[0]
         assert os.readlink("/proc/%d/root" % child.pid) == folder and not os.path.exists(folder)
@@ -1958,6 +1974,22 @@ def test_a_tunnel_program_in_a_root_of_its_own_says_so(tool, world, monkeypatch)
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
     r = world.go(tool)
     assert r.rc == 0 and "Exposure not known: tunnelc" in r.text
+
+
+def test_a_tunnel_program_in_pid_1s_mount_namespace_off_its_root_is_still_in_a_root_of_its_own(tool, world,
+                                                                                                monkeypatch):
+    """The tunnels are read before `chrooted` makes such a process the host's (`tools/inventory/run`): it names its
+    config by its root's paths, so a config that reads whole at the host's paths must not be taken for it. The twin of
+    the CVE watch's test of the same name: with the calls the other way round the program's targets read, nothing is
+    "Exposure not known" and the stand-in flag is gone."""
+    world.put("run/tunnel.toml", CONFIG)    # whole at the host's paths
+    world.own_root(300, "/opt/tun/tunnelc", argv=["/opt/tun/tunnelc", "-c", "/run/tunnel.toml"])
+    world.proc(301, "/opt/web/server")
+    world.ss = listener("127.0.0.1", 41020, "server", 301)    # a port no target of the config names
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    r = world.go(tool)
+    assert_exposure_not_known(r)
+    assert r.flags("binary", "proc", "/opt/web/server") == STAND_IN
 
 
 def test_a_config_that_could_not_be_read_is_exposure_not_known_and_the_run_is_whole(tool, world, monkeypatch):
