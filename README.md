@@ -934,15 +934,28 @@ Each is explained in `docs/limitations.md`.
   base64url token in ten) shows its piece; the whole token is always hidden.
 - A stored host under a private suffix of 19 or more letters, with a hash-like run, hides text naming its start too.
 - A `secret_paths` value cut by `head -c` or `tail -c` with more output glued straight on (`head -c 20 f; echo ---`)
-  shows the cut piece (not planned).
-- Leaks the next version fixes (deferred, in `docs/limitations.md`): a known value encoded whole as base64 or hex
-  (docker `config.json`'s `auths`, `kubectl get secret -o yaml` under a plain name) shows, and so does one written
-  through some mixes of character encodings (`\&quot;`, a backslash run part raw and part encoded, HTML then URL as
-  `%26%2392%3B`) or holding a backslash (or a character written as a reference ending in `92;` or `5c;`, such as
-  `&#192;`) then `x5c`, `134` or `u005c` right before its own backslash, that one encoded. A cut of a stored token with `%` in it and no
-  token rule of its own can show a piece, and a token right after a URL-encoded delimiter (`%3D`, `%20`) shows unless
-  it is a `Bearer` value, an X app bearer token after one of the eight delimiters its rule reads (after `%0A`, `%0D` or
-  `%09` only when stored), or its rule has no edge (GitHub's, Google's `AIza`).
+  shows the cut piece.
+- A known value or a key file in `secret_paths` encoded whole shows: as base64 (docker `config.json`'s `auths`,
+  `kubectl get secret -o yaml` under a plain name, GitHub's contents API), as hex, or in an `xxd`, `hexdump` or `od`
+  dump, where only a head or tail slice of its text column is hidden. An `Authorization: Basic` line is hidden.
+- A Python bytes literal is read only as the text it is: a known value with its letters as `\x` escapes, or split
+  across adjacent literals (`pprint`), shows, and so does a private key printed as bytes (`print(der)`).
+- A private key printed raw, as binary (`cat key.der`, `base64 -d` of its body, a binary OpenPGP export), shows about
+  half its private bytes, keys in `secret_paths` included.
+- A private key printed as its numbers (`openssl pkey -text`, `asn1parse`, a JWK's `d`, a decimal private exponent)
+  shows every secret digit, keys in `secret_paths` included.
+- `cat -v` or `cat -A` of a binary key, a key's bytes as decimal numbers (`print(list(der))`), and `basenc --base32`
+  or `--base2msbf` of a key file or a file holding a known value show it whole.
+- A PuTTY `.ppk` or SSH2 (four-dash armour) private key not in `secret_paths` shows its private lines.
+- A known value written through some mixes of character encodings (`\&quot;`, a backslash run part raw and part
+  encoded, HTML then URL as `%26%2392%3B`) or holding a backslash (or a character written as a reference ending in
+  `92;` or `5c;`, such as `&#192;`) then `x5c`, `134` or `u005c` right before its own backslash, that one encoded,
+  shows.
+- A cut of a stored token with `%` or other punctuation in it (a password with symbols) and no token rule of its own
+  can show a piece; the whole token is hidden.
+- A token right after a URL-encoded delimiter (`%3D`, `%20`) shows unless it is a `Bearer` value, an X app bearer token
+  after one of the eight delimiters its rule reads (after `%0A`, `%0D` or `%09` only when stored), or its rule has no
+  edge (GitHub's, Google's `AIza`).
 - A private key not in `secret_paths` shows where nothing marks it as a key (a plain `diff` of two keys, a pasted
   middle, a copy with its first lines cut off), where every line is cut under 48 characters behind a prefix, where
   other services' journal records sit between its lines, where a short format's key has no END line, or where it is
