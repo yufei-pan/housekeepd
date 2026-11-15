@@ -501,6 +501,18 @@ def load_config(path=None):
         return found
 
     get("tools", folders, lambda v: setattr(c, "tools_dirs", v), table=paths, prefix="paths.")
+    # Each file the daemon keeps needs a path of its own: a start writes the token over paths.cli_token and unlinks what
+    # sits at paths.socket, so the store named there became a 43-byte token (R27). Compared by real path; the folder
+    # keys aren't, since a folder holding another key's file is the default layout.
+    named = {}
+    for key, file in (("paths.socket", c.socket), ("paths.cli_token", c.cli_token), ("paths.db", c.db),
+                      ("paths.hosts", c.hosts_file), ("the config file", c.path)):
+        if file is not None:
+            named.setdefault(os.path.realpath(file), []).append(key)
+    for real, keys in named.items():
+        if len(keys) > 1:
+            raise ValueError("%s: %s name the same file %s: give each a file of its own"
+                             % (path, " and ".join(keys), real))
     agent = data.get("agent", {})
     if not isinstance(agent, dict):
         raise ValueError("%s: agent: expected a table" % path)

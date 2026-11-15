@@ -1083,3 +1083,18 @@ entries go last, in the same commit as the change:
   what 2026-11-03's "a finding's class and 'needs you' are fields, set once at the source" warns against.
 - Lesson: when several clients show one record, the server sends the words to show, built once beside the rule that
   decides them; a stored reason is input to that rule, never shown raw.
+
+## 2026-11-14 Two config keys never name one file
+- Changed: `load_config` refuses a config where two of the file keys (`paths.socket`, `paths.cli_token`, `paths.db`,
+  `paths.hosts`), or one of them and the config file itself, resolve to one real path, with a message naming the keys
+  and the path. Such a config loaded before. The folder keys (`out`, `web`, `tools`, `agent_tools`, `proposals`) aren't
+  compared: a folder that holds another key's file is the default layout.
+- Why we had to change: a start writes a fresh token over `paths.cli_token` (`write_token` replaces whatever is there)
+  and unlinks what sits at `paths.socket` before it binds. A design check probed a config naming the store as
+  `paths.cli_token`: the start replaced the store with a 43-byte token, and the next start failed loudly with "file is
+  not a database", the store gone.
+- Original design was wrong because: each key was read on its own, so nothing asked whether two of them named one file,
+  and a file the program writes over at every start is a delete of whatever another key keeps there.
+- Lesson: when config names several files and the program writes over or removes any of them, check the file keys
+  against each other at load, by real path (a symlinked folder or a `..` names the same file), and refuse naming both
+  keys and the path. A folder that holds another key's file is no clash.

@@ -1,4 +1,5 @@
 from datetime import time
+import os
 from pathlib import Path
 
 import pytest
@@ -96,6 +97,28 @@ def test_paths_tools_takes_a_list_or_one_string(tmp_path):
 def test_paths_tools_empty_list_is_an_error(tmp_path, value):
     with pytest.raises(ValueError, match="paths.tools"):
         load_config(write(tmp_path, "hk.toml", "[paths]\ntools = %s\n" % value))
+
+
+def test_two_paths_keys_naming_one_file_are_refused_naming_both_and_the_path(tmp_path):
+    # R27: a start writes the token over paths.cli_token, so the store named there became a token. Judged by real path
+    db = tmp_path / "db" / "h.sqlite"
+    (tmp_path / "db").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "db")
+    real = os.path.realpath(db)
+    for body, keys in (('db = "%s"\ncli_token = "%s"\n' % (db, db), "paths.cli_token and paths.db"),
+                       ('db = "%s"\nsocket = "%s/link/../db/h.sqlite"\n' % (db, tmp_path), "paths.socket and paths.db"),
+                       ('db = "%s"\nhosts = "%s/link/h.sqlite"\n' % (db, tmp_path), "paths.db and paths.hosts")):
+        f = write(tmp_path, "hk.toml", "[paths]\n" + body)
+        with pytest.raises(ValueError) as e:
+            load_config(f)
+        assert str(e.value) == "%s: %s name the same file %s: give each a file of its own" % (f, keys, real), body
+    f = write(tmp_path, "hk.toml", '[paths]\ncli_token = "%s"\n' % (tmp_path / "hk.toml"))
+    with pytest.raises(ValueError, match="paths.cli_token and the config file name the same file"):
+        load_config(f)
+    # a folder that holds another key's file is the default layout
+    f = write(tmp_path, "hk.toml", '[paths]\ndb = "%s"\nout = "%s"\nagent_tools = "%s"\n' % (db, db.parent, db.parent))
+    assert load_config(f).db == db
+    assert load_config(None) == load_config(tmp_path / "none.toml")    # the defaults still load
 
 
 def test_default_tools_dirs_is_the_public_folder_only():

@@ -767,6 +767,13 @@ is missing therefore still fails the start, only after the database has been ope
 `paths.proposals` are made at start, 0700; one that can't be made is logged and isn't fatal, and there are then no agent
 tools. Neither is touched by `make install`.
 
+**Each file has a path of its own.** A start writes a fresh token over `paths.cli_token` and unlinks what sits at
+`paths.socket`, so a store named there became a 43-byte token (R27, 2026-11-14). `load_config` therefore refuses a
+config where two of the file keys (`paths.socket`, `paths.cli_token`, `paths.db`, `paths.hosts`), or one of them and
+the config file itself, resolve to one real path, naming the keys and the path: `paths.cli_token and paths.db name the
+same file /x/h.sqlite: give each a file of its own`. The folder keys aren't compared: a folder that holds another key's
+file is the default layout.
+
 ## The site layer
 
 `paths.tools` is a list of folders, public first. A tool is the same-named subfolder of each.

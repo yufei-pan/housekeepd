@@ -373,6 +373,22 @@ def test_daemon_startup_errors_name_the_file(daemon):
     assert "Traceback" not in r.stderr
 
 
+def test_a_store_named_as_the_cli_token_is_refused_at_load_and_left_whole(daemon):
+    # R27: the start wrote a fresh token over paths.cli_token, so a store named there became a 43-byte token
+    db = daemon.base / "db" / "h.sqlite"
+    db.parent.mkdir()
+    store = Store(db)
+    store.meta_set("digest_day", "2026-11-14")
+    store.close()
+    before = db.read_bytes()
+    cfg = daemon.base / "hk.toml"
+    cfg.write_text(cfg.read_text().replace('cli_token = "%s"' % daemon.token_file, 'cli_token = "%s"' % db))
+    r = subprocess.run([sys.executable, str(DAEMON), "--config", str(cfg)], capture_output=True, text=True, timeout=30)
+    assert (r.returncode, r.stderr.strip()) == (2, "housekeepd: %s: paths.cli_token and paths.db name the same file %s: "
+                                                   "give each a file of its own" % (cfg, os.path.realpath(db)))
+    assert db.read_bytes() == before and not daemon.token_file.exists() and not daemon.sock.exists()
+
+
 def use_tools(daemon, folders):
     """paths.tools as a list of folders."""
     cfg = daemon.base / "hk.toml"
