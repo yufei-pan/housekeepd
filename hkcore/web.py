@@ -7,8 +7,7 @@ Who may act as the user: a request carrying the CLI token (a file only root can 
 device with its owner's login, so on a tailnet whose servers are untagged and owned by the user, any process
 on any of them would carry the user's login: the device list is what keeps them out. A request with an
 identity header that is not let in gets a 403 naming its device, so adding a new phone is one line. Only root
-can reach the socket at all (it is 0600, in a folder nobody else can write), so no local process can forge the
-headers.
+can reach the socket at all (its folder is 0700, the socket 0600), so no local process can forge the headers.
 Event clients (firewatcher) send their own token from `[tokens]`; the client name is its key.
 
 Every POST must say `Content-Type: application/json` and must not come from another web origin (`Origin`
@@ -1493,27 +1492,16 @@ class _UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         super().__init__(str(path), _Handler)
 
     def server_bind(self):
-        """Binds the socket, 0600 from its first moment. Its folder must be one nobody else can change: a folder (a link is
-        followed, and what it points to must qualify) that is the daemon's own and not writable by group or others,
-        whatever its other bits (a 0755 folder made by hand works, as it is; nobody's folder is chmodded). Connecting to
-        a unix socket needs write permission on it, and the CLI token is 0600 too, so a folder others can read and enter
-        lets them see the socket's name and nothing more. One others can write could have the socket or the token
-        replaced: refused."""
         path = Path(self.server_address)
         try:
             path.parent.mkdir(mode=0o700, parents=True)
         except FileExistsError:
             pass
-        try:
-            st = os.stat(path.parent)
-            seen = "%s, owner uid %d" % (stat.filemode(st.st_mode), st.st_uid)
-            ok = stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and not st.st_mode & 0o022
-        except FileNotFoundError:    # a link to nothing
-            seen, ok = "a link to nothing", False
-        if not ok:
-            raise ValueError("%s: the socket's folder %s must be a folder of the daemon's user (uid %d) that group and "
-                             "others can't write (it is %s): fix it, or set paths.socket to a folder of its own"
-                             % (path, path.parent, os.geteuid(), seen))
+        st = os.stat(path.parent)
+        if st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) & 0o077:
+            raise ValueError("%s: the socket's folder %s must be root's and 0700 (it is %04o, owner uid %d): "
+                             "fix it, or set paths.socket to a folder of its own"
+                             % (path, path.parent, stat.S_IMODE(st.st_mode), st.st_uid))
         try:    # only a socket is ever removed below: a file of the operator's at this path is never ours to delete
             kind = os.lstat(path).st_mode
             if not stat.S_ISSOCK(kind):
@@ -1527,14 +1515,8 @@ class _UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             path.unlink()    # a dead socket of an earlier run
         except FileNotFoundError:
             pass
-        # bind creates the socket as 0777 less the umask, so under 0o177 it is born 0600: no moment when it is wider. The
-        # umask is the whole process's, and is changed for this call only: make_servers runs at start, before this
-        # process has a thread of its own or a child that could make a file under it
-        old = os.umask(0o177)
-        try:
-            super().server_bind()
-        finally:
-            os.umask(old)
+        super().server_bind()
+        os.chmod(path, 0o600)
         self._inode = os.stat(path).st_ino
 
     def server_close(self):

@@ -362,7 +362,7 @@ def test_a_second_daemon_leaves_the_live_one_alone(daemon):
 def test_a_file_where_the_socket_should_be_stops_the_start_and_is_kept(daemon):
     """The real start order: the first check (socket_in_use) finds nothing listening at a regular file, the token is
     written, then make_servers refuses: the journal line names the fix, the exit is 1, the file is not touched."""
-    (daemon.base / "run").mkdir()
+    (daemon.base / "run").mkdir(mode=0o700)
     daemon.sock.write_bytes(b"not a socket\n")
     r = subprocess.run([sys.executable, str(DAEMON), "--config", str(daemon.base / "hk.toml")], capture_output=True,
                        text=True, timeout=30)
