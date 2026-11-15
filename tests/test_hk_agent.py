@@ -3394,6 +3394,23 @@ class Booted:
             self.runner.store.close()
             self.runner = None
 
+    def crash(self, **agent):
+        """A daemon killed outright (SIGKILL, an OOM kill, power loss) runs no end path: the next start has what the store
+        had committed at that moment and nothing else. Its copy is taken first; the old daemon then stops on its own
+        file, which the next one never reads."""
+        self.crashes = getattr(self, "crashes", 0) + 1
+        after = self.tmp_path / ("crash-%d" % self.crashes)
+        (after / "db").mkdir(parents=True)
+        src, dst = sqlite3.connect(self.runner.config.db), sqlite3.connect(after / "db" / "h.sqlite")
+        try:
+            src.backup(dst)
+        finally:
+            src.close()
+            dst.close()
+        self.down()
+        self.tmp_path = after
+        return self.boot(**agent)
+
 
 @pytest.fixture
 def daemon(tmp_path, fake, clock):
@@ -4443,6 +4460,71 @@ def test_a_reply_during_a_long_tool_is_sent_again_after_a_stop(tmp_path, fake, c
     wait_until(lambda: said(fake, 1))
     assert said(fake, 1) == [agentrules.restart_message("and also do Y")]
     settle(runner, clock, cid)
+
+
+def test_a_reply_to_a_live_turn_survives_a_hard_kill(tmp_path, fake, clock, daemon):
+    """R6 (a): a reply typed to a live turn that the CLI hasn't shown it took is in the row from the moment it is typed,
+    so a daemon killed outright, with no end path run, still gives it to the turn its restart carries on."""
+    play(fake, [LONG_TOOL], GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: runner._procs[cid].tools)
+    runner.ask(cid, "and also do Y", clock.t)
+    wait_until(lambda: len(runner._procs[cid].sent) == 2)
+    runner = daemon.crash()
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1) == [agentrules.restart_message("and also do Y")]
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"    # typed to a typed turn: typed again
+    settle(runner, clock, cid)
+
+
+def test_a_reply_the_cli_took_is_not_sent_again_after_a_hard_kill(tmp_path, fake, clock, daemon, gate):
+    """The row's copy of a reply goes once a result shows the CLI took it: a hard kill then holds what a stop would."""
+    play(fake, [{"text": "working"}, {"wait_message": True}, {"text": "on it"}, {"result": "success", "text": "done"},
+                {"wait_file": str(gate)}], GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    runner.ask(cid, "and also do Y", clock.t)
+    wait_until(lambda: runner._procs[cid].result is not None)
+    assert row(runner, cid)["agent_held"] is None
+    runner = daemon.crash()
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1) == [agentrules.restart_message(None)]
+    settle(runner, clock, cid)
+
+
+def test_the_close_takes_the_copy_so_the_exit_holds_each_word_once(runner, fake, clock, gate, monkeypatch):
+    """A result with no init before it proves nothing, so the words are still unseen at the close. A `closing` row holds
+    only words for after the close: the close takes the copy away, and the exit holds each word once."""
+    unseen_init(monkeypatch)
+    play(fake, [{"text": "working"}, {"wait_message": True}, {"result": "success", "text": "done"},
+                {"wait_file": str(gate)}])
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    runner.ask(cid, "and also do Y", clock.t)
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "go\n\nand also do Y"    # the copy
+    in_closing(runner, clock, cid)
+    assert row(runner, cid)["agent_held"] is None
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert len(fake.spawns()) == 1
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "go\n\nand also do Y"
+
+
+def test_a_stop_after_a_reply_drops_no_words_it_told(runner, fake, clock):
+    """A reply told to a live turn is that process's, so its copy in the row is no word waiting: the Stop's line names
+    none."""
+    play(fake, [LONG_TOOL], GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: runner._procs[cid].tools)
+    runner.ask(cid, "and also do Y", clock.t)
+    wait_until(lambda: len(runner._procs[cid].sent) == 2)
+    runner.stop_turn(cid, "the user", clock.t)
+    assert [t for t in texts(runner, cid, "agent") if t.startswith("stopped")] == ["stopped: the user"]
+    assert row(runner, cid)["agent_held"] is None
+    settle(runner, clock, cid)
+    assert len(fake.spawns()) == 1 and row(runner, cid)["agent_last"] == "stopped"
 
 
 def test_a_verdict_the_cli_may_not_have_seen_is_sent_again_strict(tmp_path, fake, clock, daemon):
