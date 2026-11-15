@@ -990,11 +990,12 @@ Each is explained in `docs/limitations.md`.
   tailnet address) is missed.
 - The tunnel match doesn't read whether a frp service is tcp or udp: a tcp service's port also counts a udp listener on
   it at the same address as exposed through the tunnel, and the reverse (toward a push).
-- A process in a private root (a sandbox with the host's files bound into a root of its own, or a root reached through
-  a bind mount in its own mount namespace; a chroot into a folder of the host's tree is the host's), that no kept
-  container claims and that is not in a throwaway container (the CVE watch leaves those out of its judgement by
-  design, and names an exposed listener of one under "Exposure not known"), is judged by nothing for the CVE watch: a
-  known-exploited CVE only it uses stays on the card under "no service runs it" (deferred).
+- A process in a sandbox with a root and mount namespace of its own (bwrap, Flatpak, a snap), a container of an
+  engine the watch doesn't ask (LXC, nspawn), a `RootDirectory=`/`RootImage=` unit, or a kept container's own
+  sandboxed child is judged by nothing for the CVE watch: a known-exploited CVE only it loads stays on the card
+  under "no service runs it", with no push, and an exposed listener of it reads "Exposure not known". A chroot into
+  a tree with a system of its own counts as the host's, but the tree's own packages are never judged. A process in
+  the host's mount namespace (a packaged browser's sandboxed children) is the host's whatever its root.
 - A run whose output passes the output cap is cut off; a finding past the cut counts as missing, so two such runs in
   a row close it as resolved (deferred).
 - A known CVE that goes and later comes back stays silent.

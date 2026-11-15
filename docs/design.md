@@ -103,14 +103,21 @@ none closes for being missing); 124 is a timeout; 255 from ssh is an unreachable
 
 **The inventory** (`tools/inventory`, its readers in `hkinv.py`). Rows of `inventory.KINDS`, read without running anything
 it doesn't know:
-- A host process is one whose `/proc/<pid>/root` is pid 1's by `(st_dev, st_ino)`. Mount namespaces can't tell: a hardened
-  unit has its own. So is one chrooted into a folder of the host's tree (avahi into `/etc/avahi`, postfix's pickup into
-  its queue, rtkit into `/proc`: `hkinv.chrooted`): its root link, read from the host, names that folder, and the folder
-  has the process's root's device and inode. A container's root link names `/` (another device and inode: the root of a
-  mount in its own namespace), and a removed folder's `<folder> (deleted)` names nothing, so neither is the host's; the
-  rule needs no container listing, so a throwaway container's or a sandbox's process never becomes the host's. The
-  kernel draws such a process's exe, maps and open files from the reader's root, so they read as the host's paths. The
-  tunnel reading keeps pid 1's root alone: a chrooted tunnel program names its config by the chroot's paths.
+- A host process is one whose `/proc/<pid>/root` is pid 1's by `(st_dev, st_ino)`. A mount namespace of its own doesn't
+  make a container (a hardened unit has one), and pid 1's makes the host's: so is one off pid 1's root whose `ns/mnt`
+  link reads as pid 1's (`hkinv.chrooted`, which answers both rules here). In pid 1's mount namespace a root of its own
+  can only come from `chroot`, since a container or a bwrap sandbox always has a mount namespace of its own, and while
+  that root sits on a mount of the host's tree the kernel prints the process's files by the host's paths, whatever its
+  root link names: a packaged browser's sandboxed children (rooted in an exited helper's `/proc/<pid>/fdinfo`), a chroot
+  whose folder is gone. A root on a mount the host's root doesn't reach prints by that tree's paths: rare, and not
+  guarded. So is one chrooted into a folder of the host's tree in a mount namespace of its own (avahi into
+  `/etc/avahi`, postfix's pickup into its queue, rtkit into `/proc`, each in a hardened unit's): its root link, read
+  from the host, names that folder, and the folder has the process's root's device and inode. A container's root link
+  names `/` (another device and inode: the root of a mount in its own namespace), and a removed folder's
+  `<folder> (deleted)` names nothing, so neither is the host's by its folder; neither rule needs a container listing,
+  and a throwaway container's or a bwrap sandbox's process, in a mount namespace of its own, never becomes the host's.
+  The kernel draws such a process's exe, maps and open files from the reader's root, so they read as the host's paths.
+  The tunnel reading keeps pid 1's root alone: a chrooted tunnel program names its config by the chroot's paths.
   Owners are asked in one call (`hkinv.owners`: `dpkg-query -S`, `pacman -Qo`, `rpm -qf`). pacman's `-q`
   isn't used, since bare names don't say which path each answers. `ok` False means no `binary` row at all, because nobody
   can then say a process has no owner.
@@ -219,8 +226,8 @@ it doesn't know:
   and counts it, as it should. What listens
   inside isn't read, so it counts as exposed on all of its owner's ports, as any bridge container does. When
   those can't be matched the card says `Exposure not known: <names>`. So it does for an exposed
-  listener no row took the flag of (a process in a root of its own that is neither a folder of the host's tree nor a kept
-  container's, such as a sandboxed browser's helper, or a socket the kernel holds:
+  listener no row took the flag of (a process in a root and a mount namespace of its own that is neither a folder of the
+  host's tree nor a kept container's, such as a bwrap sandbox's, or a socket the kernel holds:
   `name:port`), and for a tunnel program whose targets aren't known, whatever the reason (by program name): it names no
   config or more than the one config flag, it runs off the host's root, or a config the reader doesn't fully read (a
   store, YAML, JSON or INI, a template, a key from a newer frp, a plugin with no `localAddr`). While that lasts, every

@@ -1069,3 +1069,26 @@ entries go last, in the same commit as the change:
   first whole run, then goes, shown or not: one that waited for its CVE was copied to whatever carried it next, and hid a new owner
   of an old CVE (the review found it). This goes against 2026-11-03's "re-keying carries an old item over only to the
   same who" only because the old key named no who.
+
+## 2026-11-14 A process in the host's mount namespace is the host's
+- Changed: which processes count as the host's. `hkinv.chrooted`, which the CVE watch and the inventory both ask after
+  the tunnels are read, also returns a process off pid 1's root whose `/proc/<pid>/ns/mnt` link reads as pid 1's,
+  whatever its root link names; the folder rule (a chroot into a folder of the host's tree, by device and inode) stays
+  for the rest. What such a process runs, maps or has open makes a host package run, and its listeners flag that
+  package's row and leave "Exposure not known"; no key, card line, fence word or exit code changed (the user's pick
+  2026-11-14, "The small rule (Recommended)"). The deferred note "A process in a private root is judged by nothing for
+  the CVE watch" became the known limitation "A sandbox, an unasked container or a chroot tree is judged by nothing for
+  the CVE watch", approved the same day.
+- Why we had to change: a packaged browser's sandboxed children have a root of their own (an exited helper's
+  `/proc/<pid>/fdinfo`) and were judged by nothing. On one desktop 9 of them alone held files of 26 host packages, among
+  them codec libraries the known-exploited list names for browsers (libvpx, libwebp), so a known-exploited CVE in one
+  would have stayed on the card under "no service runs it", with no push.
+- Original design was wrong because: cve-groups' `hkinv.chrooted` judged a process by its root alone, as its docstring
+  said ("nothing else in a root of its own (a throwaway container, a sandbox) becomes the host's"), so a chroot whose
+  root names nothing on the host (a packaged browser's sandboxed child, rooted in an empty folder of `/proc`) was judged
+  by nothing, though the kernel prints its files by the host's paths; and the deferred note then named a mechanism
+  (reading files through `/proc/<pid>/root`) that opens none of those files (0 of 923 mapped paths), before anyone
+  counted the processes.
+- Lesson: decide whose a process is by what makes the paths the kernel prints for it true, in the one function every
+  tool asks: in pid 1's mount namespace a root of its own can only come from `chroot`, and its files print by the host's
+  paths. Count the real processes before choosing a mechanism.

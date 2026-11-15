@@ -1,5 +1,7 @@
 """The inventory tool (tools/inventory/run) and what it adds to hkinv, on a made-up /proc tree under a temp root, with a
-fake `run`. Rows are read back through the real InventoryFilter. No test reads the real /proc or asks a real program."""
+fake `run`. Rows are read back through the real InventoryFilter. No test reads the real /proc or asks a real program
+but the few named real, which start a child to read the kernel's answer."""
+import contextlib
 import io
 import json
 import os
@@ -25,6 +27,7 @@ ROCKY = OsInfo("rocky", "9.8", "rhel centos fedora", "Rocky Linux 9.8")
 ROLLING = OsInfo("rolling", "", "", "A rolling distribution")
 USER_SCOPE = "0::/user.slice/user-1000.slice/session-3.scope\n"
 TOKEN = "hk-test-not-a-secret"
+HOST_MNT = "mnt:[4026531841]"    # pid 1's mount namespace as the kernel names it; only equality counts
 LISTEN = 'tcp LISTEN 0 128 %s:%d %s:* users:(("%s",pid=%d,fd=7))\n'
 
 
@@ -75,6 +78,26 @@ class World:
         if not mirror.exists():
             mirror.parent.mkdir(parents=True, exist_ok=True)
             os.symlink(str(target), str(mirror))
+
+    def mount_ns(self, pid, text=HOST_MNT):
+        """/proc/<pid>/ns/mnt, the link that names the process's mount namespace."""
+        ns = self.root / "proc" / str(pid) / "ns"
+        ns.mkdir(exist_ok=True)
+        os.symlink(text, str(ns / "mnt"))
+
+    def own_root(self, pid, exe, mount_ns=HOST_MNT, root=None, **kw):
+        """A process in a root of its own, in the mount namespace `mount_ns` (None: no link), pid 1 in HOST_MNT. Its
+        root link names `root`, by default an empty folder that the temp root holds nothing at, as a packaged browser's
+        sandboxed child's names an exited helper's `/proc/<pid>/fdinfo`; `/` (another device and inode than the temp
+        root's) is a bwrap sandbox's."""
+        if root is None:
+            root = self.root / "roots" / str(pid)
+            root.mkdir(parents=True)
+        self.proc(pid, exe, root=root, **kw)
+        if not os.path.lexists(str(self.root / "proc" / "1" / "ns" / "mnt")):
+            self.mount_ns(1)
+        if mount_ns is not None:
+            self.mount_ns(pid, mount_ns)
 
     def container_root(self, name, database=True):
         root = self.root / "containers" / name
@@ -232,20 +255,48 @@ def test_a_container_shaped_root_or_one_whose_link_names_nothing_here_is_not_the
     assert hkinv.chrooted(procs, None, str(world.root / "proc"), str(world.root)) == []    # pid 1's root not read
 
 
-def test_a_real_process_chrooted_into_a_folder_is_the_hosts_until_the_folder_goes(tmp_path):
-    """The real kernel and /proc: a child that chroots into a folder is returned; once the folder is removed its link
-    reads `<folder> (deleted)`, which names nothing, and it is not. The child chroots in a user namespace of its own,
-    where it holds CAP_SYS_CHROOT, so the test needs no root."""
-    jail = tmp_path / "jail"
-    jail.mkdir()
-    code = "import os, time; os.chroot(%r); os.chdir('/'); print('in', flush=True); time.sleep(60)" % str(jail)
+@contextlib.contextmanager
+def real_child(code, unshare=("-r",)):
+    """A real child running `code` under `unshare <unshare>`, once it printed `in`, and the words after it. It chroots
+    in a user namespace of its own, where it holds CAP_SYS_CHROOT, so the test needs no root. Skips where it can't
+    start."""
     if shutil.which("unshare") is None:
         pytest.skip("no unshare here")
-    child = subprocess.Popen(["unshare", "-r", sys.executable, "-c", code], stdout=subprocess.PIPE,
+    child = subprocess.Popen(["unshare"] + list(unshare) + [sys.executable, "-c", code], stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True)
     try:
-        if child.stdout.readline().strip() != "in":
-            pytest.skip("no user namespace here: %s" % child.stderr.read().strip()[:200])
+        words = child.stdout.readline().split()
+        if words[:1] != ["in"]:
+            pytest.skip("unshare %s refused here: %s" % (" ".join(unshare), child.stderr.read().strip()[:200]))
+        yield child, words[1:]
+    finally:
+        child.kill()
+        child.wait()
+
+
+def pid1_mount_ns():
+    """pid 1's mount namespace, which must be the test's own for its child to be in it. Skips where it can't be read (a
+    runner that is neither root nor pid 1's user) or is another (a runner in a mount namespace of its own)."""
+    try:
+        host = os.readlink("/proc/1/ns/mnt")
+    except OSError as e:
+        pytest.skip("pid 1's mount namespace can't be read here: %s" % e)
+    if os.readlink("/proc/self/ns/mnt") != host:
+        pytest.skip("the test runs in another mount namespace than pid 1's")
+    return host
+
+
+def jailed(jail):
+    return "import os, time; os.chroot(%r); os.chdir('/'); print('in', flush=True); time.sleep(60)" % str(jail)
+
+
+def test_a_real_process_chrooted_in_pid_1s_mount_namespace_is_the_hosts_when_its_folder_goes(tmp_path):
+    """The real kernel and /proc: a child that chroots into a folder is returned, and once the folder is removed, its
+    link reading `<folder> (deleted)`, which names nothing, it still is: it is in pid 1's mount namespace."""
+    pid1_mount_ns()
+    jail = tmp_path / "jail"
+    jail.mkdir()
+    with real_child(jailed(jail)) as (child, _):
         key = hkinv.host_root_key("/proc")
         procs = hkinv.processes("/proc")
         assert next(p for p in procs if p.pid == child.pid).root_key != key
@@ -254,10 +305,58 @@ def test_a_real_process_chrooted_into_a_folder_is_the_hosts_until_the_folder_goe
         assert os.getpid() not in found and 1 not in found    # a process of the host's own root is the host's already
         jail.rmdir()
         assert os.readlink("/proc/%d/root" % child.pid) == str(jail) + " (deleted)"
+        assert child.pid in {p.pid for p in hkinv.chrooted(hkinv.processes("/proc"), key)}
+
+
+def test_a_real_process_chrooted_into_an_exited_helpers_proc_folder_is_the_hosts(tmp_path):
+    """A packaged browser's sandboxed child, as seen on a real host (2026-11-14): it chroots into a helper's
+    `/proc/<pid>/fdinfo` in a user namespace alone, and the helper exits. Its root link names that folder, with no
+    ` (deleted)`, and the host's tree holds nothing there; a stat of its root still works, and it is in pid 1's mount
+    namespace."""
+    host_ns = pid1_mount_ns()
+    code = ("import os, subprocess, sys, time; "
+            "h = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+            "os.chroot('/proc/%d/fdinfo' % h.pid); os.chdir('/'); h.kill(); h.wait(); "
+            "print('in', h.pid, flush=True); time.sleep(60)")
+    with real_child(code) as (child, words):
+        folder = "/proc/%s/fdinfo" % words[0]
+        assert os.readlink("/proc/%d/root" % child.pid) == folder and not os.path.exists(folder)
+        key = hkinv.host_root_key("/proc")
+        procs = hkinv.processes("/proc")
+        assert next(p for p in procs if p.pid == child.pid).root_key != key
+        assert os.readlink("/proc/%d/ns/mnt" % child.pid) == host_ns
+        assert child.pid in {p.pid for p in hkinv.chrooted(procs, key)}
+
+
+def test_a_real_process_chrooted_in_a_mount_namespace_of_its_own_is_the_hosts_until_its_folder_goes(tmp_path):
+    """The folder rule alone, the shape of the chrooting daemons seen on real hosts, each in a hardened unit's mount
+    namespace: the child is returned while its folder is there, and not once its link reads `<folder> (deleted)`."""
+    jail = tmp_path / "jail"
+    jail.mkdir()
+    with real_child(jailed(jail), ("-rm", "--propagation", "unchanged")) as (child, _):
+        assert os.readlink("/proc/%d/ns/mnt" % child.pid) != os.readlink("/proc/self/ns/mnt")
+        key = hkinv.host_root_key("/proc")
+        assert child.pid in {p.pid for p in hkinv.chrooted(hkinv.processes("/proc"), key)}
+        jail.rmdir()
+        assert os.readlink("/proc/%d/root" % child.pid) == str(jail) + " (deleted)"
         assert child.pid not in {p.pid for p in hkinv.chrooted(hkinv.processes("/proc"), key)}
-    finally:
-        child.kill()
-        child.wait()
+
+
+def test_a_process_in_pid_1s_mount_namespace_is_the_hosts_whatever_its_root(world):
+    """Firefox's remote data decoder (where the codec libraries load), as a real host showed it (2026-11-14): its root
+    link names an exited helper's `/proc/<pid>/fdinfo`, a folder the host's tree holds nothing at, and its mount
+    namespace is pid 1's. Only the link's text is compared."""
+    world.own_root(80, "/usr/lib/firefox/firefox", comm="RDD Process")
+    world.own_root(81, "/usr/lib/firefox/firefox", comm="Web Content", mount_ns="mnt:[4026532999]")
+    world.own_root(82, "/usr/lib/firefox/firefox", comm="Web Content", mount_ns=None)    # its link not read: it ended
+    world.proc(83, "/usr/bin/app")
+    world.mount_ns(83)
+    proc = str(world.root / "proc")
+    procs, host_procs, key = hkinv.read_procs(proc, [])
+    assert {p.pid for p in host_procs} == {1, 83}
+    assert [p.pid for p in hkinv.chrooted(procs, key, proc, str(world.root))] == [80]    # never one on pid 1's root
+    os.unlink(proc + "/1/ns/mnt")
+    assert hkinv.chrooted(procs, key, proc, str(world.root)) == []    # pid 1's link not read: the rule claims no one
 
 
 def test_the_inventory_gives_a_chrooted_daemon_its_packages_row(tool, world):
@@ -267,6 +366,16 @@ def test_the_inventory_gives_a_chrooted_daemon_its_packages_row(tool, world):
     world.ss = listener("0.0.0.0", 41353, "avahi-daemon", 90)
     r = world.go(tool)
     assert {"running", "exposed:tcp/41353"} <= set(r.flags("package", "dpkg", "avahi-daemon"))
+    assert "Exposure not known" not in r.text
+
+
+def test_the_inventory_gives_a_process_in_pid_1s_mount_namespace_its_packages_row(tool, world):
+    world.packages.append(("firefox", "140.0-1", "Debian"))
+    world.owned["/usr/lib/firefox/firefox"] = "firefox"
+    world.own_root(80, "/usr/lib/firefox/firefox", comm="RDD Process")
+    world.ss = listener("0.0.0.0", 41353, "RDD Process", 80)
+    r = world.go(tool)
+    assert {"running", "exposed:tcp/41353"} <= set(r.flags("package", "dpkg", "firefox"))
     assert "Exposure not known" not in r.text
 
 
