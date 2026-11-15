@@ -3414,21 +3414,21 @@ def test_the_stream_holds_a_prefixed_key_and_reads_like_the_door():
 
 
 def test_a_hold_is_sent_once_no_key_rule_can_reach_past_it():
-    """A lone head line, then journal lines with no body run: once more than PEM_REACH characters have passed and the
-    lines are no block's body (`[`), no key rule can reach further, so the stream sends what it held, before the run
-    ends, as the door reads it: the head shows."""
+    """A lone head line, then journal lines with no body run: once more than HOLD_REACH characters (the journal
+    rule's reach, the longer one) have passed and the lines are no block's body (`[`), no key rule can reach further,
+    so the stream sends what it held, before the run ends, as the door reads it: the head shows."""
     from hkcore import scrub, web
     door = web._LineDoor(lambda: ())
     head = "2026-11-08T10:00:00+0000 host-01 app[3]: found " "-----BEGIN " "PRIVATE KEY-----\n"
     assert door.feed(head) == []
-    log = _journal(["request %d done in 12 ms, all fine" % i for i in range(30)], unit="app[3]")
+    log = _journal(["request %d done in 12 ms, all fine" % i for i in range(300)], unit="app[3]")
     sent, fed = [], [head]
     for line in log:
         fed.append(line)
         sent += door.feed(line)
         if sent:
             break
-    assert sent and len("".join(fed)) - len(head) > scrub.PEM_REACH and len(fed) < len(log) + 1
+    assert sent and len("".join(fed)) - len(head) > web.HOLD_REACH and len(fed) < len(log) + 1
     assert "".join(sent) == scrub.redact("".join(fed)) == "".join(fed)
 
 
