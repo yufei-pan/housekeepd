@@ -1069,3 +1069,25 @@ entries go last, in the same commit as the change:
   first whole run, then goes, shown or not: one that waited for its CVE was copied to whatever carried it next, and hid a new owner
   of an old CVE (the review found it). This goes against 2026-11-03's "re-keying carries an old item over only to the
   same who" only because the old key named no who.
+
+## 2026-11-14 What a read raised, the next read can end
+- Changed: a daily look's verdict gained `resolved`, a list of `{"id", "why"}` naming open attention items on its host
+  whose cause its read-only check found gone. Its evidence lists each open attention item with its id, and its task and
+  field words say to name one only after checking with the tools and to leave it open when unsure. `triage._resolved`
+  keeps an id written as an integer or a string of digits, with a why; anything else is counted in an `attention` line on
+  the look's case. `CaseBook._look_resolved` closes only an attention case open on the look's host that the user's own
+  Resolve would close by word (`resolve_refused`), as `resolved by the daily look: <why>`, with a `resolved` line on it and
+  a line on the look's case for every id, closed or not. The digest's Daily look lines say `<host>: resolved: <title>`
+  after what still needs you. Before, only a person's Resolve or Dismiss closed an attention item.
+- Why we had to change: of 41 attention items in the live store, 35 had closed, every one by hand, most after their cause
+  had gone (a reboot done, a failed update that later ran, a load back to normal); a reboot-pending item stayed under
+  Needs you after the reboot. Each morning's look saw these items open in its evidence and often said in its why that the
+  cause was gone, but its verdict had no way to say so, so Needs you only grew.
+- Original design was wrong because: a finding, a measured record, closes when its tool's next run no longer shows it;
+  an attention item, a judged record raised from the same kind of read, had no such end, so the reader that raised it
+  could re-read it every day and never retire it. The rule that a security item can't be silenced before it has pushed
+  is right, and stays: the look asks the one rule a person's Resolve asks.
+- Lesson: whatever raises a record from a recurring read gets a way to end it from the next read, from the first
+  version: show the reader each open record by an id, accept back only ids it was shown and only where a person's own
+  close would pass (the same rule, never a copy), and close with words that name who closed it, so a wrong close is seen
+  in the digest and the next read raises the record again.

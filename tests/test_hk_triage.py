@@ -207,6 +207,42 @@ def test_fields_kept_only_for_their_kinds():
     assert not review.attention and not review.digest and review.security is False
 
 
+def test_a_look_names_the_open_items_whose_cause_is_gone_by_id_and_why():
+    look = {"kind": "look", "host": "hub"}
+    given = {"why": "w", "resolved": [
+        {"id": 241, "why": "rebooted at 03:00; nothing pending"}, {"id": " 17 ", "why": ["load 0.4 now.", "It was 31."]},
+        {"id": 5}, {"id": "x", "why": "w"}, {"id": True, "why": "w"}, {"id": 2.0, "why": "w"}, 9, {"id": "²", "why": "w"},
+        {"id": 8, "why": " \n "}, {"case": 4, "why": "w"}]}
+    v, note = check_verdict(given, look, TOOLS, W_HOSTS, TODAY)
+    assert v.resolved == [{"id": 241, "why": "rebooted at 03:00; nothing pending"},
+                          {"id": 17, "why": "load 0.4 now. It was 31."}]
+    # nothing else is an item, and the look's case says what was left out (CaseBook.verdict gives the line its kind)
+    assert note == ('attention: not resolved: 8 without a case id and a why: {"id": 5}, {"id": "x", "why": "w"}, '
+                    '{"id": true, "why": "w"}, …')
+    one, note = check_verdict({"why": "w", "resolved": {"id": 3, "why": "gone"}}, look, TOOLS, W_HOSTS, TODAY)
+    assert one.resolved == [{"id": 3, "why": "gone"}] and note is None    # one object for a list of one
+    _, note = check_verdict({"why": "w", "resolved": "241"}, look, TOOLS, W_HOSTS, TODAY)
+    assert note == 'attention: not resolved: 1 without a case id and a why: "241"'
+    assert check_verdict({"why": "w", "resolved": None}, look, TOOLS, W_HOSTS, TODAY) == (Verdict(why=["w"]), None)
+    for kind in ("rule", "capture", "note", "review"):    # only a daily look closes what it raised
+        v, note = check_verdict(given, {"kind": kind, "host": "hub"}, TOOLS, W_HOSTS, TODAY)
+        assert v.resolved == [] and note is None
+
+
+def test_a_look_is_told_to_close_only_what_its_check_found_gone():
+    def texts(kind):
+        system, user = (m["content"] for m in messages_for(dict(RULE, kind=kind), "", "", [], [], "m"))
+        return system, user
+    system, user = texts("look")
+    assert ('"resolved" (optional): items {"id", "why"} for open items with an id in the evidence whose cause you '
+            'checked with the read-only tools and found gone') in system
+    assert "Leave out any you are not sure of: it stays open for the user" in system
+    assert ("An open item a daily look raised has its id in the evidence: when the tools show that its cause is gone, "
+            "name it under resolved; when you are not sure, leave it open.") in user
+    for kind in ("capture", "review", "note", "rule"):
+        assert '"resolved"' not in texts(kind)[0] and "under resolved" not in texts(kind)[1]
+
+
 REVIEW = {"kind": "review", "host": "hub"}
 REVIEW_ITEMS = [{"tool": "setuid", "key": "setuid:/usr/bin/su"}, {"tool": "security", "key": "listen:tcp/40404:python3"}]
 
@@ -852,6 +888,26 @@ def test_daily_look_reads_open_findings_and_the_last_days_cases(world):
     assert case["close_reason"] == "looked" and _json.loads(case["verdict"])["digest"] == ["frps restarted at 03:00"]
     assert notifier.calls == [("fail", "vps: frps failed", "frps lost its config\nvps · since 08:00")]    # the rule only
     assert store.case(note)["triage"] == "queued"
+
+
+def test_a_daily_look_closes_an_item_whose_cause_its_check_found_gone(world):
+    store, book, engine, llm, t, notifier = world
+    first = store.add_case(host="vps", source="look", kind="look", title="Daily look: vps", ident="daily",
+                           opened=NOW - 86400, triage="running")
+    book.verdict(first, Verdict(["x"], attention=[{"title": "Reboot pending on vps", "why": ["kernel updated"]}]), None,
+                 NOW - 86000)
+    [item] = [c for c in store.cases(open_only=True, limit=50) if c["ident"].startswith("attention:")]
+    look = store.add_case(host="vps", source="look", kind="look", title="Daily look: vps", ident="daily", opened=NOW,
+                          triage="queued")
+    llm.replies = [run_req("host", host="vps"),
+                   _json.dumps({"why": "vps is fine", "resolved": [{"id": str(item["id"]), "why": "rebooted at 03:00"}]})]
+    t.run_one(store.case(look))
+    system, user = (m["content"] for m in llm.bodies()[0]["messages"])
+    assert "- look, open, id %d: Reboot pending on vps (triage: kernel updated)" % item["id"] in user
+    assert '"resolved" (optional)' in system
+    closed = store.case(item["id"])
+    assert (closed["closed"], closed["close_reason"]) == (NOW, "resolved by the daily look: rebooted at 03:00")
+    assert store.case(look)["close_reason"] == "looked" and notifier.calls == []
 
 
 

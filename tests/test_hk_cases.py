@@ -1121,8 +1121,10 @@ def test_the_look_sees_old_open_cases_and_does_not_raise_them_again(store, book,
     book.maybe_look(day)
     [look2] = [c for c in store.triage_rows(("queued",)) if c["host"] == "vps"]
     ev = book.evidence_for(look2, day)
-    assert "security, open: a security problem in the daily look: sshd allows passwords" in ev
-    assert "look, open: frps restarts hourly" in ev
+    old = {c["title"]: c["id"] for c in store.cases(open_only=True, limit=100) if c["ident"].startswith("attention:")}
+    assert "security, open, id %d: a security problem in the daily look: sshd allows passwords" % old[
+        "a security problem in the daily look: sshd allows passwords"] in ev
+    assert "look, open, id %d: frps restarts hourly" % old["frps restarts hourly"] in ev
     book.verdict(look2["id"], Verdict(["x"], attention=[{"title": "SSHD allows  passwords", "security": True},
                                                         {"title": "frps restarts hourly"},
                                                         {"title": "a new thing"}]), None, day + 60)
@@ -1168,6 +1170,155 @@ def test_a_security_item_open_only_as_a_plain_case_still_pushes(store, book, not
     book.verdict(look3["id"], Verdict(["x"], attention=[{"title": "sshd allows passwords", "security": True}]),
                  None, day + 86460)
     assert len(notifier.calls) == 1
+
+
+# -- the daily look closes what its check found gone --------------------------------------------------------------
+
+def look_of(store, book, host, day):
+    """The daily look queued for `host` at `day`."""
+    book.maybe_look(day)
+    [look] = [c for c in store.triage_rows(("queued",)) if c["host"] == host and c["kind"] == "look"]
+    return look
+
+
+def items_on(store, host="vps"):
+    """The items the daily looks raised on `host`, open or closed, by title."""
+    return {c["title"]: c for c in store.cases(limit=100) if c["host"] == host and c["ident"].startswith("attention:")}
+
+
+def test_a_look_closes_the_items_whose_cause_its_check_found_gone(store, book, notifier):
+    look = look_of(store, book, "vps", NOW)
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "Reboot pending on vps", "why": ["kernel updated"]},
+                                                       {"title": "frps restarts hourly"},
+                                                       {"title": "sshd allows passwords", "security": True}]),
+                 None, NOW + 60)
+    assert len(notifier.calls) == 1    # the security item pushed
+    items = items_on(store)
+    reboot, frps = items["Reboot pending on vps"], items["frps restarts hourly"]
+    sshd = items["a security problem in the daily look: sshd allows passwords"]
+    day = NOW + DAY
+    look2 = look_of(store, book, "vps", day)
+    ev = book.evidence_for(look2, day)    # each open item has its id, so the look can name it
+    assert "- look, open, id %d: Reboot pending on vps (triage: kernel updated)" % reboot["id"] in ev
+    assert "- security, open, id %d: a security problem in the daily look: sshd allows passwords" % sshd["id"] in ev
+    whys = {reboot["id"]: "rebooted at 03:00; nothing pending", sshd["id"]: "PasswordAuthentication no since 02:10"}
+    book.verdict(look2["id"], Verdict(["vps is fine"], resolved=[{"id": i, "why": w} for i, w in whys.items()]),
+                 None, day + 60)
+    for cid, why in whys.items():
+        row = store.case(cid)
+        assert (row["closed"], row["close_reason"]) == (day + 60, "resolved by the daily look: " + why)
+        assert [(ln["kind"], ln["text"]) for ln in store.lines(cid)][-2:] == [
+            ("resolved", "by the daily look, case %d: %s" % (look2["id"], why)),
+            ("closed", "resolved by the daily look: " + why)]
+    assert store.case(frps["id"])["closed"] is None    # not named: it stays the user's
+    assert [ln["text"] for ln in store.lines(look2["id"]) if ln["kind"] == "attention"] == [
+        "resolved case %d: Reboot pending on vps" % reboot["id"],
+        "resolved case %d: a security problem in the daily look: sshd allows passwords" % sshd["id"]]
+    assert len(notifier.calls) == 1 and store.case(look2["id"])["close_reason"] == "looked"    # a close pushes nothing
+    later = day + DAY
+    ev = book.evidence_for(look_of(store, book, "vps", later), later)    # the next look reads how they closed
+    assert ("- look, closed (resolved by the daily look: rebooted at 03:00; nothing pending): Reboot pending on vps"
+            in ev)
+    assert "- look, open, id %d: frps restarts hourly" % frps["id"] in ev and "id %d" % reboot["id"] not in ev
+
+
+def test_a_look_closes_only_what_the_users_resolve_would_close_on_its_host(store, book, notifier):
+    for host in ("vps", "web1"):
+        look = look_of(store, book, host, NOW)
+        book.verdict(look["id"], Verdict(["x"], attention=[{"title": "%s: disk 91%%" % host}, {"title": "old item"}]),
+                     None, NOW + 60)
+    vps, web1 = items_on(store), items_on(store, "web1")
+    book.dismiss(vps["old item"]["id"], NOW + 70)    # closed already
+    note = book.open_note("is the fan loud", host="vps", now=NOW)    # an open case on vps, but no look's item
+    # a security item whose push could not be queued yet: the user's Resolve refuses it too
+    unpushed = store.add_case(host="vps", source="look", kind="security", ident="attention:1:9", opened=NOW,
+                              title="a security problem in the daily look: x", priority=0, deadline=NOW + 9000,
+                              triage="done", security=1)
+    day = NOW + DAY
+    look2 = look_of(store, book, "vps", day)
+    named = [web1["web1: disk 91%"]["id"], vps["old item"]["id"], note, unpushed, 999999, 2 ** 70]
+    book.verdict(look2["id"], Verdict(["x"], resolved=[{"id": i, "why": "gone"} for i in named]), None, day + 60)
+    assert [store.case(i)["closed"] for i in (named[0], note, unpushed, vps["vps: disk 91%"]["id"])] == [None] * 4
+    assert store.case(vps["old item"]["id"])["close_reason"] == "dismissed"
+    assert store.case(unpushed)["decided"] is None and notifier.calls == []
+    theirs = "not an open item a daily look raised on vps"
+    assert [ln["text"] for ln in store.lines(look2["id"]) if ln["kind"] == "attention"] == [
+        "not resolved: case %d: %s" % (named[0], theirs), "not resolved: case %d: %s" % (named[1], theirs),
+        "not resolved: case %d: %s" % (note, theirs),
+        "not resolved: case %d: a security case pushes before it can be resolved: try again after its push at 10:30"
+        % unpushed,
+        "not resolved: case 999999: " + theirs, "not resolved: case %d: %s" % (2 ** 70, theirs)]
+    look3 = look_of(store, book, "vps", day + DAY)    # an item named twice closes once
+    disk = vps["vps: disk 91%"]["id"]
+    book.verdict(look3["id"], Verdict(["x"], resolved=[{"id": disk, "why": "84% now"}, {"id": disk, "why": "again"}]),
+                 None, day + DAY + 60)
+    assert store.case(disk)["close_reason"] == "resolved by the daily look: 84% now"
+    assert [ln["text"] for ln in store.lines(look3["id"]) if ln["kind"] == "attention"] == [
+        "resolved case %d: vps: disk 91%%" % disk, "not resolved: case %d: the case is closed" % disk]
+
+
+def test_a_looks_why_is_kept_as_a_resolves_reason_is(store, book):    # one line, redacted, then cut (_reason)
+    look = look_of(store, book, "vps", NOW)
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "frps restarts hourly"}]), None, NOW + 60)
+    item = items_on(store)["frps restarts hourly"]["id"]
+    look2 = look_of(store, book, "vps", NOW + DAY)
+    why = "its token tok-vps-123456 was\nrotated " + "y" * 600
+    book.verdict(look2["id"], Verdict(["x"], resolved=[{"id": item, "why": why}]), None, NOW + DAY + 60)
+    reason = store.case(item)["close_reason"]
+    assert reason.startswith("resolved by the daily look: its token [redacted") and "tok-vps" not in reason
+    assert "\n" not in reason and len(reason) == len("resolved by the daily look: ") + cases_module.DISMISS_REASON_MAX
+
+
+def test_a_looks_resolved_entries_it_could_not_read_are_named_on_its_case(store, book):
+    look = look_of(store, book, "vps", NOW)
+    verdict, note = check_verdict({"why": "x", "resolved": [{"id": "x"}]}, look, {}, HOSTS, None)
+    book.verdict(look["id"], verdict, note, NOW + 60)
+    assert [(ln["kind"], ln["text"]) for ln in store.lines(look["id"]) if ln["kind"] in ("attention", "closed")] == [
+        ("attention", 'not resolved: 1 without a case id and a why: {"id": "x"}'), ("closed", "looked")]
+
+
+def test_a_wrong_close_comes_back_the_next_morning(store, book):
+    look = look_of(store, book, "vps", NOW)
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "frps restarts hourly"}]), None, NOW + 60)
+    first = items_on(store)["frps restarts hourly"]
+    look2 = look_of(store, book, "vps", NOW + DAY)
+    book.verdict(look2["id"], Verdict(["x"], resolved=[{"id": first["id"], "why": "no restart since 04:00"}]), None,
+                 NOW + DAY + 60)
+    assert store.case(first["id"])["closed"] == NOW + DAY + 60
+    look3 = look_of(store, book, "vps", NOW + 2 * DAY)    # it was wrong: frps still restarts, and the look says so
+    book.verdict(look3["id"], Verdict(["x"], attention=[{"title": "frps restarts hourly"}]), None, NOW + 2 * DAY + 60)
+    [again] = [c for c in store.cases(open_only=True, limit=100) if c["title"] == "frps restarts hourly"]
+    assert again["ident"] == "attention:%d:0" % look3["id"] and again["decided"] == "digest"
+    assert not [ln for ln in store.lines(look3["id"]) if ln["kind"] == "attention"]    # no "still open"
+    # one verdict that closes an item and raises it again leaves it open for the user, as a new case
+    look4 = look_of(store, book, "vps", NOW + 3 * DAY)
+    book.verdict(look4["id"], Verdict(["x"], resolved=[{"id": again["id"], "why": "gone"}],
+                                      attention=[{"title": "frps restarts hourly"}]), None, NOW + 3 * DAY + 60)
+    [last] = [c for c in store.cases(open_only=True, limit=100) if c["title"] == "frps restarts hourly"]
+    assert last["ident"] == "attention:%d:0" % look4["id"]
+
+
+def test_the_digest_says_what_the_looks_closed_after_what_needs_you(store, book):
+    look = look_of(store, book, "vps", NOW)
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "Reboot pending on vps"}]), None, NOW + 60)
+    reboot = items_on(store)["Reboot pending on vps"]
+    day = NOW + DAY
+    book.maybe_look(day)
+    for c in store.triage_rows(("queued",)):    # every host writes 3 routine lines; kvm needs the user; vps closes one
+        att = [{"title": "kvm's disk is failing"}] if c["host"] == "kvm" else []
+        gone = [{"id": reboot["id"], "why": "rebooted at 03:00"}] if c["host"] == "vps" else []
+        book.verdict(c["id"], Verdict(["ok"], digest=["%s line %d" % (c["host"], i) for i in range(3)], attention=att,
+                                      resolved=gone), None, day + 60)
+    parts = book.digest_parts(day, day + 120)
+    assert parts["look_lines"][:3] == ["kvm: needs you: kvm's disk is failing", "vps: resolved: Reboot pending on vps",
+                                       "hub: hub line 0"]
+    from hkcore.notify import digest_text
+    lines = digest_text({"verdict": {"text": "x"}, "findings": []}, {}, 0, PAGE, extras=parts)[1].splitlines()
+    look = lines.index("Daily look:")
+    assert lines[look + 1:look + 3] == ["kvm: needs you: kvm's disk is failing", "vps: resolved: Reboot pending on vps"]
+    assert not [x for x in book.digest_parts(day + 100, day + 200)["look_lines"] if "resolved" in x]    # once
+    book.resolve(items_on(store, "kvm")["kvm's disk is failing"]["id"], day + 300, "a new disk")    # the user's own
+    assert book.digest_parts(day + 200, day + 400)["look_lines"] == []
 
 
 def test_detail_lists_the_taps_the_server_takes(store, book):    # the page and hk read these

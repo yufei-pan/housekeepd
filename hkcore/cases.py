@@ -95,6 +95,7 @@ IDEA_EXPIRE_S = 30 * 86400    # a waiting suggestion closes `expired` this long 
 #   a month, the scout design's line: no suggestion has been old enough yet
 DISMISS_REASON_MAX = 500    # characters of a Dismiss's (or a Resolve's) reason kept
 RESOLVED_BY_USER = "resolved by the user"    # a case the user's word closed as fixed: never `dismissed`
+RESOLVED_BY_LOOK = "resolved by the daily look"    # an item a look raised, which a later look's check found gone
 CHECK_LINE = "the user's check"    # the start of a Resolve check's timeline line
 NO_RESOLVE = {    # kinds that never take Resolve, and why: each has its own words for how it ends
     "tool": "a tool case is approved or rejected, not resolved",
@@ -839,9 +840,12 @@ class CaseBook:
             order = {name: i for i, name in enumerate(self._host_names())}
             cases = sorted(rows.values(), key=lambda c: (order.get(c["host"], len(order)), c["opened"], c["id"]))
             # what the looks opened that still needs the user comes first (the 8-line cap never cuts it before a
-            # routine line), then each look's own lines; both in host order
+            # routine line), then what they closed (it left Needs you), then each look's own lines; each in host order
             look_lines = ["%s: needs you: %s" % (c["host"], c["title"]) for c in cases
                           if _attention(c) and c["closed"] is None and c["opened"] >= since]
+            look_lines += ["%s: resolved: %s" % (c["host"], c["title"]) for c in cases
+                           if _attention(c) and (c["closed"] or 0) >= since
+                           and (c["close_reason"] or "").startswith(RESOLVED_BY_LOOK + ": ")]
             for c in cases:
                 if c["kind"] == "look" and c["ident"] == "daily" and (c["closed"] or 0) >= since:
                     look_lines += ["%s: %s" % (c["host"], line) for line in (_verdict_of(c) or {}).get("digest") or []]
@@ -1341,8 +1345,8 @@ class CaseBook:
                 self.store.add_line(case_id, now, "verdict", "\n".join(v.get("why") or []))
             else:
                 self.store.add_line(case_id, now, "no verdict", dropped or "no verdict")
-            if v and dropped:
-                kind = "suggestions" if case["kind"] == "review" else "fix dropped"    # a review takes no fix
+            if v and dropped:    # a review and a look take no fix
+                kind = {"review": "suggestions", "look": "attention"}.get(case["kind"], "fix dropped")
                 self.store.add_line(case_id, now, kind, dropped.removeprefix(kind + ": "))    # clients add the kind
             case = self.store.case(case_id)
             if case["closed"] is not None:
@@ -1373,9 +1377,9 @@ class CaseBook:
 
     def _after_verdict(self, case, v, now):
         """What a verdict does beyond the push, by kind: a note closes when settled and otherwise needs Claude Code;
-        a daily look opens its attention cases and closes with its digest lines; a review keeps its suggestions,
-        stays open for the user and marks the host reviewed. Security in a deferred note or a look opens a
-        security case, which pushes."""
+        a daily look closes the items its check found gone (_look_resolved), opens its attention cases and closes with
+        its digest lines; a review keeps its suggestions, stays open for the user and marks the host reviewed. Security
+        in a deferred note or a look opens a security case, which pushes."""
         kind, cid = case["kind"], case["id"]
         if kind == "note":
             if v.get("security") and not case.get("urgent"):
@@ -1385,6 +1389,7 @@ class CaseBook:
             else:
                 self._needs_claude(cid, now)
         elif kind == "look" and case["ident"] == "daily":
+            self._look_resolved(case, v.get("resolved") or [], now)    # first: one it also raises opens again, as new
             attention = [a for a in v.get("attention") or [] if isinstance(a, dict)]
             open_att = [c for c in self.store.cases(open_only=True, limit=1000000)
                         if _attention(c) and c["host"] == case["host"]]
@@ -1419,6 +1424,27 @@ class CaseBook:
             for tool in (case["ident"] or "").partition(":")[2].split(","):    # review:<tool>[,<tool>]
                 if tool:
                     self.store.meta_set("review:%s:%s" % (tool, case["host"]), repr(now))
+
+    def _look_resolved(self, look, items, now):
+        """A daily look's `resolved` items ({"id", "why"}, triage._resolved): an open item a look raised on the
+        look's host closes `resolved by the daily look: <why>` where the user's Resolve would close it by word
+        (resolve_refused, the one rule: a security item only once it has pushed). Each id, closed or not, gets a line
+        on the look's case, and nothing pushes. A wrong close comes back: the next look raises the item again, as a
+        new case."""
+        mine = {c["id"] for c in self.store.cases(open_only=True, limit=1000000)
+                if _attention(c) and c["host"] == look["host"]}
+        for item in items:
+            cid = item["id"]
+            case = self.store.case(cid) if cid in mine else None    # read now: an id named twice has closed by then
+            refused = (self.resolve_refused(case) if case is not None else
+                       "not an open item a daily look raised on %s" % look["host"])
+            if refused:
+                self.store.add_line(look["id"], now, "attention", "not resolved: case %d: %s" % (cid, refused))
+                continue
+            why = _reason(item["why"], self.config.secrets())
+            self.store.add_line(cid, now, "resolved", "by the daily look, case %d: %s" % (look["id"], why))
+            self._close(case, "%s: %s" % (RESOLVED_BY_LOOK, why), now)
+            self.store.add_line(look["id"], now, "attention", "resolved case %d: %s" % (cid, case["title"]))
 
     def _open_from(self, parent, source, kind, title, ident, why, now):
         """A case a verdict opened (a look's attention item, a security problem in a note or a look). It gets no
@@ -2013,6 +2039,8 @@ class CaseBook:
         for c in reversed(recent):    # the oldest first
             why = (_verdict_of(c) or {}).get("why") or []
             how = "open" if c["closed"] is None else "closed (%s)" % one_line(self.shown(c["close_reason"] or "?"))
+            if c["closed"] is None and _attention(c):    # the id its verdict's `resolved` names it by
+                how += ", id %d" % c["id"]
             lines.append("- %s, %s: %s%s" % (c["kind"], how,
                                               one_line(c["title"] or ""),
                                               " (triage: %s)" % one_line(str(why[0])) if why else ""))
