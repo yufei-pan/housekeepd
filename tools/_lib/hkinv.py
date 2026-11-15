@@ -1424,7 +1424,8 @@ def _tty(stat_text):
 def processes(proc="/proc"):
     """[Proc] for every process with an exe, by pid; a kernel thread has none, and one that ends meanwhile isn't listed.
     root_key tells a container's process from the host's: a hardened unit has a mount namespace of its own and the same
-    root, so namespaces can't. OSError when `proc` can't be listed."""
+    root, so a mount namespace of its own doesn't make a container (pid 1's makes the host's: `chrooted`). OSError when
+    `proc` can't be listed."""
     found = []
     for name in sorted((n for n in os.listdir(proc) if n.isdigit()), key=int):
         base = "%s/%s" % (proc, name)
@@ -1454,18 +1455,43 @@ def read_procs(proc, silent):
     return procs, [p for p in procs if p.root_key == key], key
 
 
+def _mount_ns(proc, pid):
+    """The process's mount namespace as the kernel names it (`mnt:[4026531841]`); None when it can't be read."""
+    try:
+        return os.readlink("%s/%s/ns/mnt" % (proc, pid))
+    except OSError:
+        return None
+
+
 def chrooted(procs, host_key, proc="/proc", root="/"):
-    """The processes of `procs` whose root is a folder of the host's own tree, not the host's root: a daemon that chroots
-    into one (avahi into /etc/avahi, postfix's pickup into its queue, rtkit into /proc). Its `/proc/<pid>/root` link,
-    read from the host, names that folder, and the folder found there (under `root`) has the process's root's device
-    and inode. A container's, or a sandbox's, root is the root of a mount in another namespace: its link reads `/`, or a
-    path of the host's tree (a mount point) where the host finds another folder, so the device and inode differ and it
-    never is one; nor is a folder deleted since (`(deleted)` names nothing). Judged by identity, so no container listing
-    is needed and nothing else in a root of its own (a throwaway container, a sandbox) becomes the host's. Its exe and
-    maps read as the host's paths, since the kernel draws them from the reader's root."""
+    """The processes of `procs` off the host's root that are the host's all the same, in two ways.
+
+    In pid 1's mount namespace, whatever its root link names. There a root of its own can only come from `chroot` (a
+    container or a bwrap sandbox always has a mount namespace of its own), and the kernel prints a file by the path the
+    reader's root reaches it by, so while that root sits on a mount of the host's tree (a folder of it, the host's
+    /proc) its exe, maps and open files print by the host's own paths: a packaged browser's sandboxed children, rooted
+    in an exited helper's `/proc/<pid>/fdinfo`, and a chroot whose folder is gone. A root on a mount the host's root
+    doesn't reach (`nsenter --root` without `--mount`, a chroot disk unmounted with `umount -l`, the initramfs's rootfs)
+    prints by that tree's paths: rare, left by an operator or the boot, and not guarded. Measured 2026-11-14 on a real
+    host: 9 of 9 sandboxed browser children were in pid 1's mount namespace, every path they mapped the host's file by
+    device and inode or one replaced since, and none opened through `/proc/<pid>/root`. The link texts are compared,
+    nothing else; with pid 1's unread this way claims no one.
+
+    Chrooted into a folder of the host's own tree, in any mount namespace: a daemon (avahi into /etc/avahi, postfix's
+    pickup into its queue, rtkit into /proc, each in a hardened unit's namespace). Its `/proc/<pid>/root` link, read
+    from the host, names that folder, and the folder found there (under `root`) has the process's root's device and
+    inode. A container's root, or a sandbox's own, is one its mount namespace was switched to (`pivot_root`, or a mount
+    moved onto `/`): its link reads `/`, which has the host's root's device and inode and not that root's, so it never
+    is one (a sandbox bound to the host's root has the host's root, which `read_procs` already counts); nor is a folder
+    deleted since (`(deleted)` names nothing). Judged by identity, so no container listing is needed; its exe
+    and maps read as the host's paths, since the kernel draws them from the reader's root."""
     found = []
+    host_ns = _mount_ns(proc, 1)
     for p in procs:
         if host_key is None or p.root_key == host_key:
+            continue
+        if host_ns is not None and _mount_ns(proc, p.pid) == host_ns:
+            found.append(p)
             continue
         try:
             st = os.stat(at(root, os.readlink("%s/%d/root" % (proc, p.pid))))
@@ -2176,8 +2202,13 @@ def unknown_text(unknown):
 
 
 def unclaimed(socks, procs, taken, targets, ips):
-    """`name:port` of each exposed listener no row took the flag of: a process with a root of its own that no container
-    claims, or a socket held by the kernel. A card line says so, since a row would be a false "not exposed"."""
+    """`name:port` of each exposed listener held by a pid not in `taken`, or by the kernel. `taken` is what the caller
+    has accounted for: the host's processes (the inventory leaves out an owned process whose package has no row, when
+    the package list was answered) and the members of a host-network container. What is left is a process with a root
+    and a mount namespace of its own that no container claims and that isn't chrooted into a folder of the host's tree,
+    and one whose root can't be read (`processes` and `chrooted` skip it). A card line says so, since a row would be a
+    false "not exposed". Only a listener in the host's network namespace is in `socks` at all: one in a network
+    namespace of its own (a container with an address of its own) is never seen."""
     comm = {p.pid: p.comm for p in procs}
     found = set()
     for sock in socks:

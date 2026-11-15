@@ -571,22 +571,61 @@ change takes it. Reviewers read this first and don't raise these again.
   known limitation with these facts (6 to 12 hours, a silent close, the inventory flag too), today's date and both
   questions quoted. Revisit with the per-finding 'couldn't look'.".
 
-### A process in a private root is judged by nothing for the CVE watch
-- Kind: deferred.
-- What the operator sees: a process whose root is not the host's and not a folder of the host's own tree, and that no
-  kept container claims and is not in a throwaway container (the CVE watch leaves those out of its judgement by
-  design, and names an exposed listener of one under "Exposure not known"): a sandbox (bwrap, say) with the host's
-  `/usr` bound into a root of its own, or a root reached through a bind mount in the process's own mount namespace. It
-  is not the host's, so the files it loads don't make a host package run, and it is in no container: a known-exploited
-  CVE only it uses stays on the card under "no service runs it", and a listener of it is named under "Exposure not
-  known". A daemon chrooted into a folder of the host's own tree (a mail helper, avahi) is the host's, judged by the
-  device and inode of its root.
-- Why: the rule that makes a chrooted daemon the host's compares the device and inode of its root link's target with its
-  root's, which a private root (a tmpfs, a mount of another namespace) fails. Judging such a process's files by their
-  device and inode through `/proc/<pid>/root` would find the host package they come from: a new mechanism, so its own
-  change.
-- Revisit when: the next version of the CVE watch: judge a process's files by device and inode through
-  `/proc/<pid>/root`.
+### A sandbox, an unasked container or a chroot tree is judged by nothing for the CVE watch
+- Kind: known limitation.
+- What the operator sees: three shapes.
+  - A process in a root and a mount namespace of its own that no kept container claims, that is in no throwaway
+    container and is not chrooted into a folder of the host's own tree (below): a sandbox built with bwrap (a game
+    launcher's runtime container and the games in it, a Flatpak app, a coding agent's command sandbox), a snap app, a
+    container of an engine the watch doesn't ask (LXC, systemd-nspawn, containerd alone), a unit with
+    `RootDirectory=` or `RootImage=`. It is judged by nothing: a known-exploited CVE in a host package only it loads
+    stays on the card under "no service runs it", with no push, a package database in its root is never read, and
+    an exposed listener of it in the host's network namespace is named under "Exposure not known"; one in a network
+    namespace of its own (an LXC or nspawn container with its own address) is not seen at all. (A throwaway
+    container is left out by design.)
+  - A program a kept container runs in a sandbox of its own under that container (off the container's root) is not
+    one of the container's processes: a known-exploited CVE in a package of the container's own that only it loads
+    stays on the card under "no service runs it" (`--detail` names the container's package), with no push, as "A
+    known-exploited CVE in a container's library pushes only while it is live" says. On a container's host network
+    an exposed listener of the child reads "Exposure not known"; a bridge container's listeners are not read at all,
+    its published ports and tunnel targets count as exposure of the container's own programs, not of the child.
+  - A program chrooted into a folder of the host's tree that holds a system of its own (a debootstrap-style tree)
+    counts as the host's: its programs are named under "Not asked" by path (a Go binary is asked by its build
+    info), but the tree's own package database and libraries are never judged.
+
+  A process in the host's mount namespace is the host's whatever its root: a packaged browser's sandboxed children,
+  a chroot whose folder is gone. A process chrooted into a folder of the host's own tree is the host's in any mount
+  namespace while that folder stands (a daemon that chroots itself, as avahi does): its root link names the folder
+  and the folder has its root's device and inode; once the folder is gone, in a mount namespace of its own, nothing
+  judges it. A root that its mount namespace was switched to (a container's, a `RootDirectory=` unit's, a bwrap
+  sandbox's with a root of its own: `pivot_root`, or a mount moved onto `/`) reads `/` here and is not that.
+- Why: measured 2026-11-14 on a fleet of seven hosts and about 870 processes: 25 processes of the first shape, all
+  one desktop's game launcher and a game, which alone held files of three host packages (graphics libraries any
+  desktop program loads); none in a container of an unknown engine, a `RootDirectory=` unit, a container's own
+  sandbox or a chroot tree. The sandboxes' roots hold other files at the host's paths, so judging them takes a
+  second test of what runs, by device and inode through the kernel's per-mapping links, beside the path test; the
+  other two shapes would each be built for no process.
+- Revisit when: a host runs a service in such a root (an LXC or nspawn container, whose listeners are not seen at all
+  when it has an address of its own, a `RootDirectory=` or `RootImage=` unit, a chroot tree, a sandbox inside a kept
+  container), or a known-exploited CVE in a package only such a process had loaded is missed.
+- Approved: 2026-11-14. Asked "housekeepd CVE watch: with the small rule (or none), these stay judged by nothing: a
+  process in a sandbox with its own mount namespace (Steam's bwrap, Flatpak, a coding agent's sandbox), a container
+  of an engine the watch doesn't ask, and a systemd RootDirectory/RootImage unit. A known-exploited CVE only one of
+  them loads stays on the card with no push, and its listener reads 'Exposure not known'. Today that is 25
+  processes on one desktop and 3 packages; none of the other shapes exist anywhere. Revisit when a host runs a
+  service in such a root, or such a CVE is missed. Accept it?", the user picked "Accept, write it down
+  (Recommended)". Asked "A program inside a kept container that runs in its own sandbox under that container is
+  judged by nothing, so a known-exploited CVE in a package only it loads, from the container's own packages, is
+  missed. None runs on the fleet today. What should happen?", the user picked "Add it to the limitation
+  (Recommended)". Asked "since the cve-groups change, a program chrooted into a folder of the host's own tree (a
+  debootstrap-style tree) counts as the host's. Its programs show under 'Not asked' by path, but the tree's own
+  package database and libraries are never judged, and no limitation says so. None is on the fleet today. What
+  should happen?", the user picked "Add it to the limitation (Recommended)". Asked 2026-11-14 "the limitation says a
+  process the watch can't judge shows its listeners under 'Exposure not known'; true only when it shares the host's
+  network; an LXC or nspawn container with its own address is not seen at all; no fleet host has one.", the user
+  picked "Add it to the limitation (Recommended)": "Correct the entry and its README line: a listener in a network
+  namespace of its own (an LXC or nspawn container with its own address) is not seen at all. Revisit when a fleet
+  host first runs such a container."
 
 ### Two readers of a container's package database
 - Kind: deferred.

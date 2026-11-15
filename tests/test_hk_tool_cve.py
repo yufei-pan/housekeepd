@@ -818,6 +818,54 @@ def test_a_chrooted_tunnel_program_is_still_in_a_root_of_its_own(tool, host, fak
         % hkinv.TUNNEL_OWN_ROOT in r.text
 
 
+# -- a process in a root of its own, in pid 1's mount namespace ------------------------------------------------------
+
+def browser_child(host, fake, **where):
+    """Firefox's remote data decoder (comm `RDD Process`) in a root of its own (`where`: `World.own_root`'s, by default
+    a packaged browser's sandboxed child's), the only process that maps libvpx, whose CVE is on the known-exploited
+    list; here it also listens beyond loopback, and the browser's package has a high-rated CVE of its own."""
+    host.package("libvpx9", "1.13.0-1", source="libvpx")
+    host.files["libvpx9"] = ["/usr/lib/x86_64-linux-gnu/libvpx.so.9"]
+    hit(fake, record("DEBIAN-" + A, name="libvpx"), name="libvpx", version="1.13.0-1")
+    fake.add_kev(A, "Google", "Chromium libvpx")
+    host.package("firefox", "140.0-1")
+    host.owned["/usr/lib/firefox/firefox"] = "firefox"
+    hit(fake, record("DEBIAN-" + B, name="firefox", vector=HIGH), name="firefox", version="140.0-1")
+    host.own_root(80, "/usr/lib/firefox/firefox", comm="RDD Process", **where)
+    write_maps(host, 80, ["/usr/lib/x86_64-linux-gnu/libvpx.so.9"])
+    host.ss = listener("0.0.0.0", 41353, "RDD Process", 80)
+
+
+def test_a_process_in_pid_1s_mount_namespace_runs_and_is_exposed_as_the_hosts(tool, host, fake):
+    """Judged by nothing before: its root link names a folder the host's tree holds nothing at (here an empty folder
+    under the temp root; a real browser's is an exited helper's `/proc/<pid>/fdinfo`, the shape of the inventory's
+    second real-kernel test), so libvpx read "no service runs it" and the listener "Exposure not known"."""
+    browser_child(host, fake)
+    r = go(tool, host, fake)
+    assert r.findings[kev_key("libvpx")].group == "cve:kev/libvpx"
+    assert "firefox (exposed tcp/41353)" in r.findings[net_key("firefox", B)].text
+    assert "1 known exploited, 1 of them running" in r and "Exposure not known" not in r
+
+
+def test_a_process_in_a_root_and_mount_namespace_of_its_own_is_judged_by_nothing(tool, host, fake):
+    """A bwrap sandbox's shape, a known limitation: root link `/`, another device and inode, another mount namespace."""
+    browser_child(host, fake, root=Path("/"), mount_ns="mnt:[4026532999]")
+    r = go(tool, host, fake)
+    assert not r.findings and "1 known exploited, no service runs any" in r
+    assert "Exposure not known: RDD Process:41353" in r
+
+
+def test_a_tunnel_program_in_pid_1s_mount_namespace_off_its_root_is_still_in_a_root_of_its_own(tool, host, fake,
+                                                                                               monkeypatch):
+    """The tunnels are read before it becomes the host's: it names its config by its root's paths."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
+    host.own_root(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/t.toml"])
+    host.owned["/usr/bin/tunneld"] = "systemd"
+    r = go(tool, host, fake)
+    assert "Tunnel targets not known, so every listener here counts as exposed through it: tunneld (%s)" \
+        % hkinv.TUNNEL_OWN_ROOT in r.text
+
+
 def container_with_programs(host, fake, name="svc", network="bridge", ports=None, pid=70):
     root = host.container_root(name)
     (root / "var/lib/dpkg/status").write_text(
