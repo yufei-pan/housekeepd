@@ -557,7 +557,8 @@ class SafeList:
         """What the digest adds (Notifier.maybe_digest's `extras`, beside CaseBook.digest_parts):
         - `autofix_lines`: `<host>: <label> at <HH:MM> (<finding text> at <HH:MM>)`, one per run that worked (its
           start, then the finding's first sighting) judged worked (`judged`, the verdict time) within [since, now],
-          in host order then time;
+          in host order then time. A run whose tool ended `not confirmed` (it keeps the reason, as `_judge` reads it:
+          a retry that started nothing, say) has none: its finding cleared, but nothing says this fix cleared it;
         - `paused_lines`: `<host>: <label>: paused since <Mon DD HH:MM> (<why>)`, one per paused entry, in every
           digest until it is resumed or removed;
         - `autofixed_findings`: the finding ids of `autofix_lines`, in the same order. The digest drops a finding
@@ -572,7 +573,7 @@ class SafeList:
         fixed = []
         for run in self.store.safe_fixed(since, now):
             entry, finding = self.store.entry(run["entry_id"]), self.store.finding(run["finding_id"])
-            if entry is None or finding is None:
+            if entry is None or finding is None or run["ended"] is not None and run["reason"]:    # not confirmed
                 continue
             fixed.append(((order.get(run["host"], len(order)), run["host"], run["started"], run["id"]),
                           "%s: %s at %s (%s at %s)" % (run["host"], entry["label"], at(run["started"]),

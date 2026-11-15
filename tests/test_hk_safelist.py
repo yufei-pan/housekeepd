@@ -729,6 +729,25 @@ def test_not_confirmed_fix_that_leaves_the_finding_says_so_not_reported_ok(engin
     assert runs(engine)[0]["result"] == "failed"
 
 
+def test_a_fix_run_that_started_nothing_is_cleared_in_the_digest_not_fixed(engine):
+    """R6 (b): the tool answered with a note ("nothing was started") and the finding cleared inside the check window.
+    The run is judged worked by its finding, but nothing says this fix cleared it: no fixed line, and the finding stays
+    among the cleared ones."""
+    add_entry(engine)
+    restart_script(engine, "```status\nnote [retry] app.service is running now, so nothing was started\n```\n")
+    before = engine.clock.t
+    sight(engine)
+    settled(engine)
+    assert runs(engine)[0]["result"] == "checking"
+    gone(engine)
+    run = runs(engine)[0]
+    assert run["result"] == "worked" and run["reason"]
+    assert engine.safe.digest_parts(before, engine.clock.t + 60)["autofix_lines"] == []
+    body = digest_body(engine, before, engine.clock.t + 60)
+    assert "Fixed automatically:" not in body and "Cleared since the last digest:" in body
+    assert engine.store.entry(run["entry_id"])["state"] == "active" and fail_pushes(engine) == []
+
+
 def gated(e):
     e.runner.ungated = set()
     e.runner.gate = threading.Event()
