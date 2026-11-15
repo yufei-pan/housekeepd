@@ -1845,14 +1845,18 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
 
 ## The page and the API
 
-`web.py` serves HTTP/1.1 on a unix socket that only root can reach (folder 0700, socket 0600). A socket folder with a
-wider mode is set to 0700 at start, and logged, when it is housekeepd's own (a real folder, not a link; root's; holding
-only the socket, the CLI token and its temp file: a folder made by hand or by an older unit); a folder owned by anyone
-else, a link, or a shared one (`/run`, `/tmp`, any with other files in it) is refused with the fix named, since a chmod
-there would change what other programs see. `tailscale serve` proxies to it. A connection silent for `IDLE_S` (120 s) is closed: longer than the proxy's 90 s idle keep-alive, so the
-proxy, not this server, closes the connections it keeps spare. An optional loopback TCP listener serves only
-`/api/health` and `/api/events`, with no cap on connections at once (its one client sends about ten events a day;
-`IDLE_S` frees a silent one).
+`web.py` serves HTTP/1.1 on a unix socket that only root can reach: the socket is 0600, born so (it is bound under umask
+0o177, so there is no moment between bind and a chmod when it is wider), connecting to a unix socket takes write
+permission on it, and the CLI token is 0600 too. So its folder needs only to be one nobody else can change: a real
+folder (a link is refused, never followed), owned by the daemon's user, and not writable by group or others (no write
+bit for either), whatever its other bits. A folder others can read and enter, such as a hand-made 0755 or 0750, works as it
+is, and nobody's folder is ever chmodded; a missing one is made 0700 (the shipped unit's `RuntimeDirectoryMode` is 0700
+too). A folder of another owner, a link, or one that group or others can write (0775, 0777, `/tmp` and its sticky 1777,
+a setgid 2775, empty or not) is refused with the fix named, since another user could replace the socket or plant the
+token there. `tailscale serve` proxies to it. A connection silent for `IDLE_S` (120 s) is closed: longer than the
+proxy's 90 s idle keep-alive, so the proxy, not this server, closes the connections it keeps spare. An optional loopback
+TCP listener serves only `/api/health` and `/api/events`, with no cap on connections at once (its one client sends about
+ten events a day; `IDLE_S` frees a silent one).
 
 **Who may act as the user:**
 

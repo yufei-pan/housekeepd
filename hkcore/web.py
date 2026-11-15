@@ -7,7 +7,8 @@ Who may act as the user: a request carrying the CLI token (a file only root can 
 device with its owner's login, so on a tailnet whose servers are untagged and owned by the user, any process
 on any of them would carry the user's login: the device list is what keeps them out. A request with an
 identity header that is not let in gets a 403 naming its device, so adding a new phone is one line. Only root
-can reach the socket at all (its folder is 0700, the socket 0600), so no local process can forge the headers.
+can reach the socket at all (it is 0600, in a folder nobody else can write), so no local process can forge the
+headers.
 Event clients (firewatcher) send their own token from `[tokens]`; the client name is its key.
 
 Every POST must say `Content-Type: application/json` and must not come from another web origin (`Origin`
@@ -1490,48 +1491,36 @@ class _UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self._inode = None
         super().__init__(str(path), _Handler)
 
-    def _tightened(self, path):
-        """The socket's folder made 0700, when it is the daemon's own and safe to change: a real folder (a link is never
-        followed, so the chmod can't land on another folder), root's, and holding nothing but the daemon's own files
-        (the socket, the CLI token and its temp file). That is a folder made by hand with a wider umask or by an older
-        unit. Any other folder (/run, /tmp, a user's, one with other files in it) is left alone: False, and the caller
-        refuses it."""
-        token = Path(self.config.cli_token)
-        own = {path.name} | ({token.name, token.name + ".new"} if token.parent == path.parent else set())
-        try:
-            fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-        except OSError:    # a link, or a folder this process can't open
-            return False
-        try:
-            before = os.fstat(fd)
-            if before.st_uid != os.geteuid() or set(os.listdir(fd)) - own:
-                return False
-            os.fchmod(fd, 0o700)
-        finally:
-            os.close(fd)
-        sys.stderr.write("housekeepd: the socket's folder %s was %04o and holds only housekeepd's own files: set to 0700\n"
-                         % (path.parent, stat.S_IMODE(before.st_mode)))
-        return True
-
     def server_bind(self):
+        """Binds the socket, 0600 from its first moment. Its folder must be one nobody else can change: a real folder (a
+        link is not followed), the daemon's own, and not writable by group or others, whatever its other bits (a 0755
+        folder made by hand works, as it is; nobody's folder is chmodded). Connecting to a unix socket needs write
+        permission on it, and the CLI token is 0600 too, so a folder others can read and enter lets them see the
+        socket's name and nothing more. One others can write could have the socket or the token replaced: refused."""
         path = Path(self.server_address)
         try:
             path.parent.mkdir(mode=0o700, parents=True)
         except FileExistsError:
             pass
-        st = os.stat(path.parent)
-        if st.st_uid != os.geteuid() or (stat.S_IMODE(st.st_mode) & 0o077 and not self._tightened(path)):
-            raise ValueError("%s: the socket's folder %s must be root's and 0700 (it is %04o, owner uid %d): "
-                             "fix it, or set paths.socket to a folder of its own"
-                             % (path, path.parent, stat.S_IMODE(st.st_mode), st.st_uid))
+        st = os.lstat(path.parent)    # lstat, so a link is seen as a link
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o022:
+            raise ValueError("%s: the socket's folder %s must be a real folder (not a link) of root's that group and "
+                             "others can't write (it is %s, owner uid %d): fix it, or set paths.socket to a folder "
+                             "of its own" % (path, path.parent, stat.filemode(st.st_mode), st.st_uid))
         if socket_in_use(path):
             raise OSError("another housekeepd is listening on %s" % path)
         try:
             path.unlink()    # a dead socket of an earlier run
         except FileNotFoundError:
             pass
-        super().server_bind()
-        os.chmod(path, 0o600)
+        # bind creates the socket as 0777 less the umask, so under 0o177 it is born 0600: no moment when it is wider. The
+        # umask is the process's, set for this call only, at start before a request is served; a file another thread
+        # makes in that instant is only narrower
+        old = os.umask(0o177)
+        try:
+            super().server_bind()
+        finally:
+            os.umask(old)
         self._inode = os.stat(path).st_ino
 
     def server_close(self):
