@@ -841,15 +841,16 @@ class CaseBook:
             order = {name: i for i, name in enumerate(self._host_names())}
             cases = sorted(rows.values(), key=lambda c: (order.get(c["host"], len(order)), c["opened"], c["id"]))
             # what the looks opened that still needs the user comes first (the 8-line cap never cuts it before a
-            # routine line), then what they closed (it left Needs you), then each look's own lines; each in host order
+            # routine line), then each look's own lines, then what they closed (it left Needs you; the cap cuts these
+            # first, as the page lists them all); each in host order
             look_lines = ["%s: needs you: %s" % (c["host"], c["title"]) for c in cases
                           if _attention(c) and c["closed"] is None and c["opened"] >= since]
-            look_lines += ["%s: resolved: %s" % (c["host"], c["title"]) for c in cases
-                           if _attention(c) and (c["closed"] or 0) >= since
-                           and (c["close_reason"] or "").startswith(RESOLVED_BY_LOOK + ": ")]
             for c in cases:
                 if c["kind"] == "look" and c["ident"] == "daily" and (c["closed"] or 0) >= since:
                     look_lines += ["%s: %s" % (c["host"], line) for line in (_verdict_of(c) or {}).get("digest") or []]
+            look_lines += ["%s: resolved: %s" % (c["host"], c["title"]) for c in cases
+                           if _attention(c) and (c["closed"] or 0) >= since
+                           and (c["close_reason"] or "").startswith(RESOLVED_BY_LOOK + ": ")]
             inbox = []
             for c in sorted(cases, key=lambda c: (c["decided_at"] or c["opened"], c["id"])):
                 if c["kind"] != "note" or not any(ln["kind"] in ("verdict", "settled") and ln["ts"] >= since

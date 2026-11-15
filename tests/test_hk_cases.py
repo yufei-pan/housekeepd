@@ -1404,7 +1404,7 @@ def test_a_wrong_close_comes_back_the_next_morning(store, book):
     assert last["ident"] == "attention:%d:0" % look4["id"]
 
 
-def test_the_digest_says_what_the_looks_closed_after_what_needs_you(store, book):
+def test_the_digest_says_what_the_looks_closed_after_the_looks_own_lines(store, book):
     look = look_of(store, book, "vps", NOW)
     book.verdict(look["id"], Verdict(["x"], attention=[{"title": "Reboot pending on vps"}]), None, NOW + 60)
     reboot = items_on(store)["Reboot pending on vps"]
@@ -1416,15 +1416,36 @@ def test_the_digest_says_what_the_looks_closed_after_what_needs_you(store, book)
         book.verdict(c["id"], Verdict(["ok"], digest=["%s line %d" % (c["host"], i) for i in range(3)], attention=att,
                                       resolved=gone), None, day + 60)
     parts = book.digest_parts(day, day + 120)
-    assert parts["look_lines"][:3] == ["kvm: needs you: kvm's disk is failing", "vps: resolved: Reboot pending on vps",
-                                       "hub: hub line 0"]
+    lines = parts["look_lines"]
+    assert lines[0] == "kvm: needs you: kvm's disk is failing" and lines[1] == "hub: hub line 0"
+    assert lines[-1] == "vps: resolved: Reboot pending on vps" and len(lines) == 3 * len(HOSTS) + 2
     from hkcore.notify import digest_text
-    lines = digest_text({"verdict": {"text": "x"}, "findings": []}, {}, 0, PAGE, extras=parts)[1].splitlines()
-    look = lines.index("Daily look:")
-    assert lines[look + 1:look + 3] == ["kvm: needs you: kvm's disk is failing", "vps: resolved: Reboot pending on vps"]
+    text = digest_text({"verdict": {"text": "x"}, "findings": []}, {}, 0, PAGE, extras=parts)[1].splitlines()
+    assert text[text.index("Daily look:") + 1] == "kvm: needs you: kvm's disk is failing"
     assert not [x for x in book.digest_parts(day + 100, day + 200)["look_lines"] if "resolved" in x]    # once
     book.resolve(items_on(store, "kvm")["kvm's disk is failing"]["id"], day + 300, "a new disk")    # the user's own
     assert book.digest_parts(day + 200, day + 400)["look_lines"] == []
+
+
+def test_many_closes_never_push_the_looks_own_lines_out_of_the_digests_eight_lines(store, book):
+    look = look_of(store, book, "vps", NOW)
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "item %d" % n} for n in range(9)]), None, NOW + 60)
+    ids = [c["id"] for c in store.cases(open_only=True, limit=100) if c["ident"].startswith("attention:")]
+    day = NOW + DAY
+    book.maybe_look(day)
+    for c in store.triage_rows(("queued",)):
+        att = [{"title": "kvm's disk is failing"}] if c["host"] == "kvm" else []
+        gone = [{"id": i, "why": "gone"} for i in ids] if c["host"] == "vps" else []
+        book.verdict(c["id"], Verdict(["ok"], digest=["%s line %d" % (c["host"], i) for i in range(3)], attention=att,
+                                      resolved=gone), None, day + 60)
+    from hkcore.notify import digest_text
+    text = digest_text({"verdict": {"text": "x"}, "findings": []}, {}, 0, PAGE,
+                       extras=book.digest_parts(day, day + 120))[1].splitlines()
+    at = text.index("Daily look:")
+    shown = text[at + 1:at + 9]    # the 8 lines the digest keeps
+    assert shown == ["kvm: needs you: kvm's disk is failing", "hub: hub line 0", "hub: hub line 1", "hub: hub line 2",
+                     "router: router line 0", "router: router line 1", "router: router line 2", "vm1: vm1 line 0"]
+    assert text[at + 9] == "… %d more on the page" % (1 + 3 * len(HOSTS) + 9 - 8)    # the 9 closes are among the rest
 
 
 def test_detail_lists_the_taps_the_server_takes(store, book):    # the page and hk read these
