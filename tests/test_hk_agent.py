@@ -2803,7 +2803,7 @@ def test_typed_reply_on_a_queued_case_starts_now(one_slot, fake, clock, gate):
     runner.ask(cid, "now please", clock.t)
     wait_until(lambda: len(fake.spawns()) == 2)
     assert state(runner, cid) == "running"
-    assert row(runner, cid)["agent_held"] is None
+    wait_until(lambda: row(runner, cid)["agent_held"] is None)    # the row's copy goes at the init, not when the fake logs the spawn
     assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
     wait_until(lambda: said(fake, 1))
     assert said(fake, 1)[0].endswith("now please")
@@ -4895,7 +4895,7 @@ def a_word_a_result_cleared(runner, fake, clock, tmp_path, **kw):
     that releases it)."""
     before_result, hold = tmp_path / "before.result", tmp_path / "hold"
     play(fake, [{"wait_file": str(before_result)}, {"result": "success", "text": "one"}, {"wait_file": str(hold)},
-                {"wait_user": True}, {"result": "success", "text": "ran: also check X"}], **kw)
+                {"wait_user": True}, {"text": "ran: also check X"}, {"result": "success", "text": "ran: also check X"}], **kw)
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: runner._procs[cid].saw_init)
     runner.ask(cid, "also check X", clock.t)
@@ -4955,19 +4955,22 @@ def test_a_stop_after_the_turns_result_with_a_late_answer_says_the_word_may_stil
 
 def test_a_stop_names_every_word_the_cli_cancels_in_the_order_written_and_not_the_one_it_took(runner, fake, clock,
                                                                                             monkeypatch):
-    """"A" is folded into the turn (the fake's wait_message); "B", "C" and "D" wait in Claude Code's queue during its tool.
-    The answer lists B, C and D, and the line names them in the order written (a set's order is not it), never A."""
+    """"A" is folded into the turn (the fake's wait_message); seven more wait in Claude Code's queue during its tool. The
+    answer lists those seven, and the line names them in the order written, never A. A frozenset happens to read in write
+    order for 3 words in about 1 run in 6, and for 8 in none of 600 fresh interpreters, so seven words make a set's
+    order a failure."""
     play(fake, [{"wait_message": True}, LONG_TOOL])
     waits_for_the_answer(runner, monkeypatch)
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: runner._procs[cid].saw_init)
     runner.ask(cid, "A", clock.t)
     wait_until(lambda: runner._procs[cid].tools)    # the turn took A, then its tool began
-    for word in "BCD":
+    queued = "BCDEFGH"
+    for word in queued:
         runner.ask(cid, word, clock.t)
-    wait_until(lambda: len(runner._procs[cid].sent) == 5)
+    wait_until(lambda: len(runner._procs[cid].sent) == 2 + len(queued))
     runner.stop_turn(cid, "the user", clock.t)
-    assert stop_lines(runner, cid) == ["stopped: the user; dropped what was waiting: B\n\nC\n\nD"]
+    assert stop_lines(runner, cid) == ["stopped: the user; dropped what was waiting: " + "\n\n".join(queued)]
     assert stop_requests(fake) == [{"subtype": "interrupt", "cancel_queued": True}]
     settle(runner, clock, cid)
     assert not ran(runner, cid) and row(runner, cid)["agent_last"] == "stopped"
@@ -4988,6 +4991,23 @@ class NoAnswerYet:
 
     def is_set(self):
         return False
+
+
+class WaitSpy:
+    """A process's `answered` event as it is, recording the timeout of each wait on it."""
+
+    def __init__(self, event):
+        self.event, self.waits = event, []
+
+    def wait(self, timeout=None):
+        self.waits.append(timeout)
+        return self.event.wait(timeout)
+
+    def set(self):
+        self.event.set()
+
+    def is_set(self):
+        return self.event.is_set()
 
 
 def test_a_stop_waits_for_the_answer_only_once_a_follow_up_was_written(runner, fake, clock):
@@ -5028,14 +5048,17 @@ def test_a_second_stop_doesnt_name_the_words_again(runner, fake, clock):
 
 def test_a_second_stop_while_the_first_waits_for_the_answer_neither_waits_nor_takes_its_answer(runner, fake, clock,
                                                                                            monkeypatch):
-    """A double tap: the second Stop returns at once with no line, and the first's answer is still the one read, though
-    the CLI answers both interrupts (the first's, held back here, lists the word; the second's lists none)."""
+    """A double tap: the second Stop returns at once with no line and without waiting for an answer itself, and the
+    first's answer is still the one read, though the CLI answers both interrupts (the first's, held back here, lists the
+    word; the second's lists none)."""
     play(fake, [LONG_TOOL])
     cid = told_mid_tool(runner, clock)
     proc = runner._procs[cid]
-    real, hold = runner._on_answer, threading.Event()
+    proc.answered = spy = WaitSpy(proc.answered)    # before the first Stop: each wait is recorded
+    real, hold, read = runner._on_answer, threading.Event(), []
 
     def on_answer(p, event):
+        read.append(event)
         assert hold.wait(20)
         return real(p, event)
     monkeypatch.setattr(runner, "_on_answer", on_answer)
@@ -5043,13 +5066,34 @@ def test_a_second_stop_while_the_first_waits_for_the_answer_neither_waits_nor_ta
     first = threading.Thread(target=runner.stop_turn, args=(cid, "the user", clock.t))
     first.start()
     wait_until(lambda: proc.interrupt_id is not None)
+    wait_until(lambda: read)    # the CLI answered the first interrupt before the second goes out: written together, the two
+    # were answered in either order (the first answered first in 2 of 20 runs), and 1 to 15 ms apart the first always was
     runner.stop_turn(cid, "the user", clock.t)    # while the first waits: returns at once, adds no line
     assert texts(runner, cid, "agent") == ["started"]
+    assert spy.waits == [20]    # the first Stop's wait alone: the second made none
     hold.set()
     first.join(20)
     assert texts(runner, cid, "agent") == ["started", "stopped: the user; dropped what was waiting: also check X"]
     settle(runner, clock, cid)
     assert not ran(runner, cid)
+
+
+def test_a_word_told_between_two_stops_is_named_by_the_second(runner, fake, clock):
+    """A Stop on a turn that won't end, a word told while it closes (held for the `--resume` after the exit), a second Stop:
+    the second drops that word and names it, adds no `stopped` line of its own, and the first's line stands."""
+    play(fake, WONT_GO)
+    cid = runner.ask(None, "go", clock.t)
+    stuck(runner, cid)
+    start = clock.t
+    runner.stop_turn(cid, "the user", start)
+    assert stop_lines(runner, cid) == ["stopped: the user"]
+    runner.ask(cid, "told while it closes", clock.t)
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "told while it closes"
+    runner.stop_turn(cid, "the user", start + 1)
+    assert texts(runner, cid, "agent") == ["started", "stopped: the user", "dropped what was waiting: told while it closes"]
+    assert row(runner, cid)["agent_held"] is None
+    runner.tick(start + runner.STOP_TERM_S)
+    wait_until(lambda: fake.signals(0) == [15])
 
 
 def an_answer(request_id="int-9", body=None, **more):
@@ -6124,7 +6168,7 @@ def test_a_limit_with_no_result_and_nothing_waiting_says_it_is_out_of_limit(runn
     assert any(t.startswith("out of limit") for t in texts(runner, cid, "agent"))
 
 
-def test_a_stop_still_drops_a_written_word(runner, fake, clock, monkeypatch):
+def test_a_stop_holds_nothing_and_names_nothing_for_a_written_word_the_answer_doesnt_list(runner, fake, clock, monkeypatch):
     """The process's end holds none of what a Stop dropped. The word is stamped, as a written one is, but the fake never
     got it, so it lists nothing cancelled: the line doesn't name it, as for a word the turn took."""
     waits_for_the_answer(runner, monkeypatch)
