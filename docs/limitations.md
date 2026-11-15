@@ -872,22 +872,33 @@ change takes it. Reviewers read this first and don't raise these again.
 
 ### No anchor: a private key with no BEGIN line, first line or END line
 - Kind: known limitation.
-- What the operator sees: a plain `diff` of two OpenSSH, PGP or passphrase-encrypted keys that are not in `secret_paths`
-  shows the lines that differ (2,135 of 5,517 diff lines in the measurement). The same goes for a pasted middle of a
-  key, or a PuTTY key with every header line removed. Keys in `secret_paths` are known line by line, so a plain diff,
-  paste or copy of one is hidden (a pasted middle of each of 9 throwaway keys, 2026-11-14), but not in every shape: a
-  copy encoded whole shows, base64 of the key file in a JSON string as GitHub's contents API returns it included (9 of
-  9 throwaway keys came out unchanged, 2026-11-14; claude-scrub's decode view reads that copy, its R90, and this core
-  has none: "A base64, hex or dump copy of a known value or a key is not read"), and so do a slice from the middle of
-  its lines and a cut of one with more output glued on (their entries below). A cut copy of a key that is not in
-  `secret_paths` shows too (R86, R120: Haiku F9): base64 of a DER key with its first 1 to 3 lines dropped showed 100%,
-  and a cut OpenPGP export likewise, since the cut removes the start the rules read.
+- What the operator sees: a plain `diff` of two OpenSSH, PGP or traditional-PEM passphrase-encrypted (`Proc-Type:
+  4,ENCRYPTED`) keys that are not in `secret_paths` shows the lines that differ (2,135 of 5,517 diff lines in the
+  measurement; 2026-11-15, throwaway keys: OpenSSH Ed25519 16 of 16 differing lines and RSA-3072 140 of 140, a
+  stand-in for a GnuPG export 90 of 90, traditional encrypted RSA-2048 100 of 100). A diff of two passphrase-encrypted
+  OpenSSH keys, or of two PKCS#8 encrypted ones, comes out as one `[redacted]` line instead (0 of 24 and 0 of 112 lines
+  shown). The same goes for a pasted middle of a key, or a PuTTY key with every header line removed. Keys in
+  `secret_paths` are known line by line, so a plain diff, paste or copy of one is hidden (a pasted middle of each of 9
+  throwaway keys, 2026-11-14), but not in every shape: a copy encoded whole shows (base64 of the key file, as GitHub's
+  contents API returns it in a JSON string, included: the measurement is in "A base64, hex or dump copy of a known value
+  or a key is not read"), and so does a cut of one with more output glued on (its entry below). A slice from the middle
+  of its lines shows about half the time: a 40-character slice of a middle line showed in 212 of 405 lines of 21
+  throwaway keys, the rest hidden by the `/`-separated parts of a line that `secretfiles.values_of` stores as values of
+  their own (outside `secret_paths` all 405 showed, 2026-11-15; the stored-value side is in "A piece from the middle of
+  a stored value shows"). A cut copy of a key that is not in `secret_paths` shows too (R86, R120: Haiku F9): base64 of
+  a DER key with its first 1 to 3 lines dropped showed 100%, and a cut OpenPGP export likewise, since the cut removes
+  the start the rules read. With its END line kept a key is hidden without its BEGIN line, in the stored copy (15
+  throwaway keys, 2026-11-15: with its BEGIN line and 1, 2 or 3 body lines cut and its END line kept, 0 of 267, 252
+  and 237 body lines showed; with the END line cut too, every one did); the live stream is the exception ("A private
+  key whose BEGIN line is not in the output shows in a live run").
 - Why: such text has nothing that marks it as a key. A rule taking any two long base64 lines would hide every
   certificate and base64 output.
 - Revisit when: such a diff or paste of a real key shows.
 - Approved: 2026-11-09, the maintainer picked "Accept as a known limitation (Recommended)". Corrected 2026-11-14 to what
   this core hides, as claude-scrub's copy was corrected (the maintainer's pick of 2026-11-12, "Keep, corrected
-  (Recommended)"): it said keys in `secret_paths` were hidden in every shape measured.
+  (Recommended)"): it said keys in `secret_paths` were hidden in every shape measured. Three sentences corrected
+  2026-11-15 to what the code does, the rest as approved: the diff of passphrase-encrypted keys (only the traditional
+  PEM form shows), the share of a key file's slices that show, and the cut copy that keeps its END line.
 
 ### Key lines cut under 48 characters behind a prefix
 - Kind: known limitation.
@@ -983,6 +994,37 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: this hides text someone needed.
 - Approved: 2026-11-10, the maintainer picked "Accept (Recommended)".
 
+### A private key whose BEGIN line is not in the output shows in a live run
+- Kind: known limitation.
+- What the operator sees: while a run is live, the page and `hk run` show the lines of a private key outside
+  `secret_paths` whose BEGIN line is not in the output: a `tail`, a journal window or a grep that starts inside the key,
+  or a key's body with no armour. Every line of a tail shows (90 of 90 body lines of 20 throwaway keys, 2026-11-15, and
+  behind journal prefixes too), and every line after the first when the first body line is there (660 of 675, as `grep -v
+  BEGIN` leaves a key or as the base64 of its DER: only the first line is hidden, for the 15 PKCS#8 and traditional
+  keys, and an OpenSSH key's shows). The stored copy, pushes and the local model's input hide all of these (0 of 90 and
+  0 of 675 shown). A key with its BEGIN line is hidden in the stream too: a whole key, plain, in journal lines or in
+  `journalctl -o json`, came out as the stored copy does (20 of 20 each, 2026-11-15). A key in `secret_paths` is hidden
+  in the stream: a `tail -n 6` of one showed no key line (0 of 20). The stream and the stored copy differ in two
+  other places, harmlessly: for such a tail fed a line at a time the stream shows the END armour line, which the stored
+  copy hides inside its one marker (no body text shows), and the text that "Text between a long base64 run and a key's
+  END line named after it is hidden" loses is lost only in the stored copy (132 characters hidden there, 0 in the
+  stream).
+- Why: the stream sends each line as it comes and holds only from a BEGIN line (`_LineDoor`'s hold starts at a head),
+  and the runner hands it one line per call whatever the read held (5,980 pieces for 5,980 lines in the measurement),
+  so this is not a matter of timing. The rule that hides a key with no BEGIN line reads back from its END line (the
+  mirror), and its two forward branches that start at a first body line span lines too, so by the time the END line
+  arrives the earlier lines are out. Hiding them live means holding every line with a long base64 run until a reach of
+  1,024 characters (12,288 in journalctl's JSON) passes with no END line: a third reach tracker, and a delay on
+  certificates and other base64 output. That is the stream's one split rule (B10), which the maintainer dropped
+  2026-11-13. Joining the queued pieces before the door reads them is a few lines, but it helps only when the whole
+  tail is already queued, which is a race.
+- Revisit when: a key is seen in a live run that its stored copy hides.
+- Approved: 2026-11-14, the maintainer picked "Known limitation (Recommended)": "Write the limitation entry and a README
+  line, and correct the two code comments that wrongly say the live stream shows exactly what the saved copy does.
+  Revisit if a key is ever seen in a live run that its saved copy hides."; and by the maintainer's rule of 2026-11-13:
+  "we build to prevent accidental key leak. We do not cover every possible way to leak it. if it is geeting complicated,
+  drop it."
+
 ### A PKCS#7 certificate bundle in `secret_paths` is hidden wherever it shows
 - Kind: known limitation.
 - What the operator sees: a certificate bundle (`.p7b`, `.p7s`, PKCS#7) under `secret_paths` stays a known value,
@@ -999,8 +1041,11 @@ change takes it. Reviewers read this first and don't raise these again.
   with more output glued straight on, shows the cut piece on every door (the page, `hk`, pushes, the triage model's
   input) and in the live stream: with a made-up 40-character token in a file, `head -c 20 f; echo ---`, `head -c 20 f
   && echo ok` and `head -c 20 f; echo _end` show its first 20 characters (20 of 20 tokens each, 2026-11-14), and `echo
-  -n x; tail -c 20 f` its last 20 (19 of 20); plain `head -c 20 f; echo` is hidden (20 of 20). A line of a key file in
-  `secret_paths` is such a value.
+  -n x; tail -c 20 f` its last 20 (19 of 20); plain `head -c 20 f; echo` is hidden (20 of 20). A middle line of a key file
+  in `secret_paths` is such a value (381 of 405 glued 20-character heads showed, 21 throwaway keys, 2026-11-15). Its
+  first body line is not, for a PEM or DER key: the private-key rule takes it as the key's start and hides it with the
+  text glued after it (0 of 15 keys showed it, in or out of `secret_paths`), while an OpenSSH key's first line shows
+  like the others (6 of 6).
 - Why: dropped to build and maintain less. A piece counts only where the text's run of token characters ends after it
   (a tail piece, where it starts before it), and glued output continues the run; that guard keeps a shared header
   (every RSA-2048 key's first line starts alike, a vendor token its public prefix) from hiding other text, and counting
@@ -1022,18 +1067,25 @@ change takes it. Reviewers read this first and don't raise these again.
   page, `hk`, pushes, the triage model's input) and in the live stream: as base64 or base64url (`base64` of a file
   holding it, docker `config.json`'s `auths` with `"auth": "<base64 of user:password>"`, `kubectl get secret -o
   yaml`'s `data:` under a name that marks no secret), as hex (a hex string, `.hex()`, `xxd -p`), or in a file printed
-  by `xxd`, `hexdump` or `od` in any form (custom `hexdump -e` formats and `od -td4` included): a dump's hex columns
-  show whole, and its text column shows the value in 16-character slices, of which only a head or tail piece is
-  hidden. Measured 2026-11-14 on made-up 40-character tokens: a hex string, `xxd -p`, `od -An -tx1`, `od -c`, `od
-  -td4`, `base64` and the docker and kubectl shapes came out unchanged in 20 of 20 trials each, and `xxd` and `hexdump
-  -C` showed a 16-character slice of the token in 20 of 20. A key file in `secret_paths` printed so shows too: as
-  base64 (GitHub's contents API's JSON string included) and as `od -c` it came out unchanged for 9 of 9 throwaway
-  keys, and `xxd` shows the key as hex and the middle slices of its lines (reasoned from the tokens' text column, not
-  measured on keys). Each character's own encodings (`\uXXXX`, `%XX`, HTML entities, quote doubling) are matched, and
-  so is a `curl -v` `Authorization: Basic` line (the bearer and basic rule; 20 of 20 hidden).
+  by `xxd`, `hexdump` or `od` in any form (custom `hexdump -e` formats and `od -td4` included): a dump's hex digits show
+  whole, and a dump with a text column (`xxd`, `hexdump -C`, `od -tx1z`) also shows the value in 16-character slices, of
+  which only a head or tail piece is hidden; a dump with none (`od -c`, `od -a`, `od -An -tx1`, `od -td4`, `hexdump`
+  without `-C`) shows it whole. Measured 2026-11-14 on made-up 40-character tokens: a hex string, `xxd -p`, `od -An
+  -tx1`, `od -c`, `od -td4`, `base64`, the docker shape and the kubectl shape under a name that marks no secret
+  (`blob1:`; under `password:` it was hidden, 20 of 20) came out unchanged in 20 of 20 trials each, and `xxd` and
+  `hexdump -C` showed a 16-character slice of the token in 20 of 20; re-run 2026-11-15 with the real `xxd`, `hexdump` and
+  `od`: `od -tx1z` showed a slice in 20 of 20, and `od -a`, `od -tc` and `hexdump` without `-C` came out unchanged in 20
+  of 20. A key file in `secret_paths` printed so shows too: as base64 (GitHub's contents API's JSON string included) and
+  as `od -c` it came out unchanged for 9 of 9 throwaway keys; `xxd`, `hexdump -C` and `od -tx1z` showed the key as hex
+  (the hex digits held the whole file in 15 of 15 throwaway keys for each) and, in the text column, the middle slices of
+  its lines (770 of 1,252 `xxd` rows and 785 of 1,267 `hexdump -C` rows came out unchanged; half or more of the rows in
+  every key). A character that is no letter or digit, written as one of its own encodings (`\uXXXX`, `%XX`, HTML
+  entities, quote doubling), is matched (a letter or digit written so is not: see "A known value written through a mix
+  of character-level encodings can show"), and so is a `curl -v` `Authorization: Basic` line (the bearer and basic rule;
+  20 of 20 hidden).
 - Why: reading them needs a decoded view of the text with a map back to it: for base64 a region finder over wrapped,
-  cut and decorated blocks (claude-scrub's decode view), for hex and the dumps a row grammar of their own (one grammar
-  over 57 dump forms, both byte orders). Hex and the dumps were dropped from both repos, and the copy of claude-scrub's
+  cut and decorated blocks (claude-scrub's decode view, its R90), for hex and the dumps a row grammar of their own (one
+  grammar over 57 dump forms, both byte orders). Hex and the dumps were dropped from both repos, and the copy of claude-scrub's
   base64 view into this core was stopped with the rest of that plan, to build and maintain less. Base64 is the copy
   tools print of a secret on their own (`kubectl get secret -o yaml`, Docker's `auths`), so it is the likeliest of
   these to show.
@@ -1048,10 +1100,14 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: a `secret_paths` value written plainly inside a bytes literal is hidden as any text (8 of 8
   made-up values, 2026-11-14), but one with its letters and digits written as `\x` escapes (the `\x` escapes of its
-  other characters are read) shows (8 of 8), and one split across adjacent literals (implicit concatenation, `pprint`'s
-  continued lines, pytest's diff of them) shows its middle parts (8 or more of its characters in 8 of 8 `pprint`
-  splits), on every door (the page, `hk`, pushes, the triage model's input) and in the live stream. So does a private
-  key printed as bytes (`print(der)`, `repr` of a key): 6 of 6 throwaway keys in `secret_paths` came out unchanged.
+  other characters are read) shows (8 of 8), and one split across three or more adjacent literals (implicit concatenation,
+  `pprint`'s continued lines, pytest's diff of them) shows its middle parts (8 or more of its characters in 8 of 8
+  splits into three literals: `pprint` of a 60-character value at width 40, and of a 200-character one at width 80),
+  on every door (the page, `hk`, pushes, the triage model's input) and in the live stream. A split into two literals is
+  hidden (0 of 8 each for a 120-character value at `pprint`'s width 80, a 40-character one at width 40 and a
+  60-character one cut in two by hand). So does a private key's DER printed as bytes (`print(der)`, `repr` of its DER
+  bytes): 8 of 8 throwaway keys in `secret_paths` came out unchanged, 2026-11-15; the `repr` of the PEM text's bytes is
+  hidden (232 of 232 body lines of 9 keys).
 - Why: the decoding work was cut to base64 to build and maintain less, and then stopped for this core (the entry
   above); a literal is a region of its own (escapes, adjacent literals joined over lines).
 - Revisit when: a known value or a key is seen inside a bytes literal in a run's output, a push or a turn.
@@ -1063,11 +1119,12 @@ change takes it. Reviewers read this first and don't raise these again.
   triage model's input) and the live stream with about half its private bytes as they are (the runner decodes the rest
   to U+FFFD): `cat key.der`, `head -c` of a DER or OpenSSH binary key, `base64 -d` of a key's body, a binary OpenPGP
   export, and GnuPG's private-key files (their parameters as hex text). The design measured on throwaway keys 50% of an
-  RSA key's private bytes shown, 52-58% of an EC key's and 54% of an Ed25519 key's; for RSA that is enough to rebuild
-  the key. The doors change nothing of it: 9 of 9 throwaway keys' DER, decoded as the runner does, came out unchanged
-  (2026-11-14). Such a key inside base64 of other binary data, or inside a dump, shows too. A key in a `secret_paths`
-  file kept as PEM is known by its base64 lines, which its raw bytes don't hold, so its raw form shows as well; a binary
-  key file there is read as not text (DER holds a NUL byte) and gives no known value.
+  RSA key's private bytes shown, 52-58% of an EC key's and 54% of an Ed25519 key's; for RSA that is reasoned to be
+  enough to rebuild the key (a known-bits argument, not tried). The doors change nothing of it: 9 of 9 throwaway keys'
+  DER, decoded as the runner does, came out unchanged (2026-11-14). Such a key inside base64 of other binary data, or
+  inside a dump, shows too. A key in a `secret_paths` file kept as PEM is known by its base64 lines, which its raw bytes
+  don't hold, so its raw form shows as well; a binary key file there is read as not text (DER holds a NUL byte) and
+  gives no known value.
 - Why: dropped to build and maintain less. The shared rule would have hidden from a key's first byte to the end of the
   text, and the stream would have held every output from its first control byte to its end; with it, any readable text
   after binary output that held a key-packet start by chance (270 of 400 sampled system binaries) would have been
@@ -1078,12 +1135,17 @@ change takes it. Reviewers read this first and don't raise these again.
 ### A private key printed as its numbers shows
 - Kind: known limitation.
 - What the operator sees: a private key printed as its numbers shows every secret digit on every door (the page, `hk`,
-  pushes, the triage model's input) and in the live stream, keys in `secret_paths` files included (their known PEM
-  lines don't occur in these shapes): `openssl pkey|rsa|ec -text` and `openssl asn1parse` (its private INTEGERs and
-  OCTET STRINGs), both unchanged for 9 of 9 throwaway keys in `secret_paths` (2026-11-14); `certtool -k` and `puttygen
-  -O text` (every secret digit, in the design's measure); a decimal private exponent (`key.private_numbers().d`); and a
-  JWK's private members (`d`, `p`, `q`, `dp`, `dq`, `qi`) as JSON, a Python dict, Node's `console.log` or inside a JSON
-  string (a made-up JWK's `d` showed in 5 of 5).
+  pushes, the triage model's input) and in the live stream, keys in `secret_paths` files included, except the JWK
+  below: `openssl pkey|rsa|ec -text` and `openssl asn1parse` (its private INTEGERs and OCTET STRINGs), both unchanged
+  for 9 of 9 throwaway keys in `secret_paths` (2026-11-14; their known PEM lines don't occur in these shapes);
+  `certtool -k` and `puttygen -O text` (every secret digit, in the design's measure); a decimal private exponent
+  (`key.private_numbers().d`; unchanged for 9 of 9 keys); and a JWK's private members (`d`, `p`, `q`, `dp`, `dq`, `qi`)
+  as JSON, a Python dict, Node's `console.log` or inside a JSON string (a made-up JWK's `d` showed in 5 of 5). A JWK
+  made from a key in `secret_paths` is base64 of bytes that the key's PEM lines hold too, so the stretches of it that
+  fall on those lines are hidden and the rest shows (two sets of 8 throwaway keys of each kind, 2026-11-15): the six RSA
+  members came out whole for none of the PKCS#8 RSA-2048 keys and none of the traditional RSA-2048 ones; a PKCS#8
+  RSA-2048 key's `d` lost 87 to 207 of its 342 characters, a P-256 key's `d` 10 to 35 of its 43 (in 7 of 8), and a P-384
+  key's `d` came out whole in 8 of 8.
 - Why: dropped to build and maintain less: reading these shapes needs a rule of four parts (the `-text` labels,
   puttygen's fields, JWK members, asn1parse's long hex), shared with claude-scrub, and stream anchors for it.
 - Revisit when: a key printed this way is seen in a run's output, a push or a turn.
@@ -1109,7 +1171,9 @@ change takes it. Reviewers read this first and don't raise these again.
   private-sshcom` writes it), that is not in a `secret_paths` file shows its private lines on every door (the page,
   `hk`, pushes, the triage model's input) and in the live stream: as printed (both formats), and behind journal
   prefixes and cut by `tail` (the `.ppk`): 10 of 10 made-up keys in each of these shapes, built in the two formats from
-  random bytes (2026-11-14). A `.ppk` in a `secret_paths` file is known line by line and hidden (10 of 10).
+  random bytes (2026-11-14). A `.ppk` in a `secret_paths` file has its private lines hidden (140 of 140 lines of 10
+  made-up keys, printed and behind journal prefixes, and the tail's cut top line, 10 of 10) and its public lines shown
+  (0 of 60 hidden, 2026-11-15).
 - Why: dropped to build and maintain less: their armour (`Private-Lines:`, `Private-MAC:`, the four-dash SSH2 lines)
   needs starts, mirror tails and stream anchors of its own, shared with claude-scrub.
 - Revisit when: a PuTTY or SSH2 private key is seen in a run's output, a push or a turn.
@@ -1118,18 +1182,27 @@ change takes it. Reviewers read this first and don't raise these again.
 ### A known value written through a mix of character-level encodings can show
 - Kind: known limitation.
 - What the operator sees: a stored value is hidden in each character-level encoding (backslashes, `\uXXXX`, `%XX`,
-  HTML entities, doubled quotes) and in an escape whose backslash a URL or a page then encodes (`%5C%22`,
-  `&#92;u0022`), but some other mixes of these layers show it, whole or in part: a raw backslash before an encoded
-  character (`\&quot;`, `\&#34;`, `\\\&#34;`, `\&#39;`, `\%22`); a run of backslashes written part raw, part encoded
-  (`Ab\%5CCd...`); HTML and then URL encoding (`&#92;` written `%26%2392%3B`); and a value led by such a character
-  keeps its own escape's backslash outside the marker (the `%5C` of `%5C%22...`). So does a value holding a backslash
+  HTML entities, doubled quotes) of a character that is no ASCII letter or digit, and in an escape whose backslash a URL
+  or a page then encodes (`%5C%22`, `&#92;u0022`); a letter or digit written as an escape is not read (made-up
+  base64url tokens, 20 each, 2026-11-15: with only their `-` and `_` written as `\uXXXX`, `%XX`, `&#N;` or `\xHH` all
+  20 were hidden, with only their letters and digits written as `\uXXXX` or `%XX` all 20 showed). Some other mixes of
+  these layers show it, whole or in part: a raw backslash before an encoded character (`\&quot;`, `\&#34;`,
+  `\\\&#34;`, `\&#39;`, `\%22`); a run of backslashes written part raw, part encoded (`Ab\%5CCd...`); HTML and then URL
+  encoding (`&#92;` written `%26%2392%3B`); and a value led by such a character keeps its own escape's backslash
+  outside the marker (the `%5C` of `%5C%22...`). So does a value holding a backslash
   and then an escape's letters right before its own backslash, that backslash encoded (`\x5c\` or `\134\134`
   stored, `%5Cx5c%5C` written): the guard that keeps a long run of a backslash's escapes linear reads the text there
   as one more escape. Likewise a value holding a character whose HTML reference ends in `92;` or `5c;` (`À` as
   `&#192;`, `Ŝ` as `&#x15c;`) right before those letters and its own backslash, written by an encoder that writes
   the character and the backslash as references and leaves the letters raw: the guard reads that reference's end
-  as an escape's (R248). Checked 2026-11-14 on made-up values: `\&quot;`, `\%22` and `\&#34;` each showed a stored
-  value's part after its quote in 20 of 20, and `&quot;` alone was hidden in 20 of 20.
+  as an escape's (R248). Checked on made-up values held whole, as the config's triage key and event tokens are:
+  `\&quot;`, `\%22` and `\&#34;` each showed a stored value's part after its quote in 20 of 20 (2026-11-14), and so did
+  each of the ten mixes above, in the part before the escape as well (20 of 20 each, 2026-11-15; form (iii) with a value
+  that holds a backslash), while `&quot;` alone was hidden in 20 of 20. A value read from a `secret_paths` file also has
+  each of its key-shaped runs stored as a value of its own (a run of 12 or more letters and digits holding both a letter
+  and a digit, split at a quote, a backslash or an `&` for one), so such a part is hidden wherever it shows: through a
+  file, none of 20 values of two 20-character parts showed a part in any of the ten mixes (2026-11-15), while a
+  10-character part showed in each of the five mixes tried (20 of 20).
 - Why: the per-character pattern meets a new combination with each review round, and each alternative added to it
   costs compile time and needs its own check that a long run still costs linear time. Reading the layers whole would
   take decoded views of the URL, HTML and JSON layers with position maps (this core has no decoded view of any layer,
@@ -1220,13 +1293,19 @@ change takes it. Reviewers read this first and don't raise these again.
   version the maintainer's rule of 2026-11-13 ended ("we build to prevent accidental key leak. We do not cover every
   possible way to leak it. if it is geeting complicated, drop it.") are known limitations.
 
-### Stored tokens with `%`, `:`, `$` or `@` and no token rule can show under a cut
+### A stored value with punctuation in it and no token rule can show under a cut
 - Kind: known limitation.
 - What the operator sees: a stored token holding a character outside the key shape (a URL-encoded token of a format no
   rule knows holds `%2B` and `%3D`; a password with punctuation, `Tr0ub4dor&3!horse`) and no token rule of its own is
   hidden whole, and its key-shaped runs are values of their own with pieces, but a cut near a `%` or other punctuation
   can still show a short run, and a password's cut shows. Made-up values, 2026-11-14: whole, hidden in 20 of 20; cut at
-  12 or 14 characters, shown in 20 of 20.
+  12 or 14 characters from the head or the tail, shown in 20 of 20 when the value has no run of 12 or more letters and
+  digits holding both (short parts split by punctuation, and `Tr0ub4dor&3!horse` with three digits: 2026-11-15, 20 of 20
+  for each cut). A run of that kind is a stored value of its own, with pieces of its own, so a cut that falls in it is
+  hidden: of 200 random 20-character passwords of letters, digits and `%:$@&!` (a symbol, and each of lower case,
+  upper case and a digit, in every one), each of the four cuts (12 or 14 characters, from either end) showed in 158
+  (for the 12-character head: all 104 passwords with no such run, 54 of the 96 with one), and the whole password was
+  hidden in 200 of 200 (2026-11-15).
 - Why: pieces need the key shape or a token rule's whole match; those characters stay out of the shape because labels,
   paths and URLs hold them. The planned branch (pieces for a value with a symbol and two of lower case, upper case and
   digit) was dropped to build and maintain less; it would also have hidden such a password's first word in ordinary
@@ -1237,16 +1316,19 @@ change takes it. Reviewers read this first and don't raise these again.
   ended ("we build to prevent accidental key leak. We do not cover every possible way to leak it. if it is geeting
   complicated, drop it.") are known limitations.
 
-### A token right after a URL-encoded delimiter is hidden only by the X and bearer rules
+### A token right after a URL-encoded delimiter shows when its rule refuses a start after a letter or digit
 - Kind: known limitation.
 - What the operator sees: a token written right after a URL-encoded delimiter (`%3D`, `%20`, `%22`, `%26`, `%3A`...)
   shows when its rule refuses a start after a letter or digit, as an escape ends in one: in a query string
   (`?next=%2Fx%3Ftoken%3D<token>`) or a header written into a URL (`Authorization%3A%20token%20<token>`), Hugging
-  Face, Stripe, xAI, Replicate, AWS key id and OpenAI `sk-` tokens show, and a Telegram bot token after `%20` (a
-  made-up token of each). X's app bearer token is hidden after exactly eight delimiters, `%20`, `%22`, `%26`, `%27`,
-  `%2C`, `%3A`, `%3D` and `%3F`, in either case; after an encoded line break or tab (`%0A`, `%0D`, `%09`) it shows
-  unless it is stored. A `Bearer%20` or `Bearer+` value is hidden; tokens whose rule has no such edge (GitHub's,
-  Google's `AIza`) and the same text unencoded are hidden too.
+  Face, Stripe, xAI, Replicate, AWS key id and the legacy OpenAI `sk-` form (`sk-` and 32 or more letters and digits)
+  show, and a Telegram bot token after `%20` (a made-up token of each: 10 of 10 after each of `%3D`, `%20`, `%3A` and
+  `%22`, the Telegram one after `%20` and `%22` only, 2026-11-15). X's app bearer token is hidden after exactly eight
+  delimiters, `%20`, `%22`, `%26`, `%27`, `%2C`, `%3A`, `%3D` and `%3F`, in either case; after an encoded line break or
+  tab (`%0A`, `%0D`, `%09`) it shows unless it is stored (10 of 10 each, 2026-11-15). A `Bearer%20` or `Bearer+` value
+  is hidden; tokens whose rule has no such edge (GitHub's, Anthropic's, GitLab's, Slack's, Groq's, npm's and Google's
+  `AIza`, and OpenAI's `sk-proj-`, `sk-svcacct-` and `sk-admin-` forms: 0 of 10 shown after each of those four
+  delimiters) and the same text unencoded are hidden too.
 - Why: each rule's edge reads only the character before the match; only the X rule and the bearer rule read the
   escapes so far (claude-scrub's R221). The X rule leaves `%0A`, `%0D` and `%09` out: URL-encoded base64 wrapped in
   lines puts a line of zero bytes' `A`s right after `%0A`, which would read as an X token, so those need a boundary
