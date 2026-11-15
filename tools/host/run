@@ -40,8 +40,8 @@ LOAD_PER_THREAD_PCT = 90    # 90% of the threads: amber on 0 to 0.9% of samples 
 # most of its samples, with nothing wrong. The line is the kernel's memory pressure, `full avg60` over 5: the share of
 # the last minute every task stalled on memory, the line the operator's own rules use for "memory is under pressure".
 MEM_PRESSURE_FULL = 5.0
-SWAP_PCT = 50    # 50% of swap: no host reached it but one, for 3 h on 2026-11-07; the host that swaps most has p99 29%,
-# peak 34% (2026-11-02 to 11-14, swap sizes read 2026-11-14)
+SWAP_PCT = 50    # 50% of swap: no host reached it but one, for 3 h on 2026-11-07; the hub's p99 is 29%, its peak 34%
+# (2026-11-02 to 11-14, swap sizes read 2026-11-14)
 DIMM_TEMP_C = 50    # 4.6% on a host with DIMM sensors (its p95 49.5 °C)
 TOP_N = 30    # processes per detail table
 # A disk health read's own timeout. At 8 s (smartctl) and 10 s (nvme) they made runs on a big host

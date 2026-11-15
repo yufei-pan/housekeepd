@@ -37,7 +37,7 @@ WAIT_S = 180    # from the case opening to its push, at the latest
 LATE_PUSH_S = 1800    # a capture or hog that went to the digest still pushes on a late push verdict this long
 #   half an hour, the user kept it (2026-11-14): of 178 capture and hog cases (2026-11-02 to 11-14) 5 verdicts came
 #   after WAIT_S: one push at 188 s, the only late one, and quiet ones at 233 s and 39 to 54 min, the last three held
-#   by daemon stops (21 of 25 stops took 0 to 3 s); the verdicts no daemon stop held came at p95 98 s, longest 188 s
+#   by daemon stops (21 of 25 stops took 0 to 3 s); the verdicts no daemon stop held came at p95 98 s, longest 233 s
 P_ALERT, P_URGENT, P_JUDGE, P_LOOK = 0, 1, 2, 3    # triage queue priorities, the lowest first
 HOG_AGAIN_S = 86400    # at most one hog case per (host, key) per day
 #   a day: of 189 gaps between stretches of one hog (2026-11-02 to 11-14) 93% are inside 24 h with no break that splits
