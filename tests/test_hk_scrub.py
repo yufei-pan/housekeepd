@@ -908,9 +908,9 @@ def test_a_known_value_holding_a_tab_is_hidden_however_it_is_escaped(form):
 
 def test_a_long_run_of_backslashes_costs_one_scan():
     import time
-    start = time.perf_counter()
+    start = time.process_time()    # this process's CPU time: a loaded host stretches the wall clock, not the work
     scrub.redact("\\" * 200000, ('"ab' + "\\" + "cdefg",))
-    assert time.perf_counter() - start < 2    # linear is ~0.1 s here; a scan per position would take minutes
+    assert time.process_time() - start < 2    # linear is ~0.1 s here; a scan per position would take minutes
 
 
 # Every encoding a writer gives a character that is no ASCII letter or digit (claude-scrub's encoder block, copied):
