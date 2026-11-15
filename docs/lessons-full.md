@@ -1322,8 +1322,9 @@ entries go last, in the same commit as the change:
   answer-level flag had no title of its own, so its case was titled by the summary, which changes every morning and so
   never matched an open case; and the model read "is this a security matter the user must hear about" as "does this
   host have one", which an item still open answers yes.
-- Lesson: ask a model to flag a problem on the item it raises, never on its whole answer. A flag on the answer has no
-  title of its own (one taken from the summary never matches an open record, so it opens and pushes again), and the
-  model sets it for what it only mentions as still open; where items already carry the flag, the answer-level one only
-  adds false alarms.
+- Lesson: where a model's answer names several things, ask it to flag a problem on the item it raises, never on the
+  whole answer (an answer about one thing, such as a note's, may keep its flag: its title is its own). A flag on the
+  answer has no title of its own (one taken from the summary never matches an open record, so it opens and pushes
+  again), and the model sets it for what it only mentions as still open; where items already carry the flag, the
+  answer-level one only adds false alarms.
 
