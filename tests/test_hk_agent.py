@@ -3976,7 +3976,9 @@ def test_a_store_failure_at_the_close_loses_no_process(runner, fake, clock, monk
     play(fake, GOOD, GOOD)
     first = runner.ask(None, "one", clock.t)
     second = runner.ask(None, "two", clock.t)
-    wait_until(lambda: all(runner._procs.get(c) is None or runner._procs[c].result for c in (first, second)))
+    # each grace armed, not just each result in: the reader sets the result, writes the turn's lines, then arms the
+    # grace, and a tick between the two passes that process by (2 or 3 in 480 runs on a loaded host; R26)
+    wait_until(lambda: all(getattr(runner._procs.get(c), "close_at", None) is not None for c in (first, second)))
     FailOnce(runner, monkeypatch, lambda f: f.get("agent_state") == "closing")
     clock.t += runner.CLOSE_GRACE_S + 0.5
     runner.tick(clock.t)    # one of the two fails its write; the other closes all the same
