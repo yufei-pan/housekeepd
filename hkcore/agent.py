@@ -349,12 +349,13 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
 
 
 class _Process:
-    """One spawn of the CLI. `outbox` holds (text, typed) until written; `sent` is every message it was given, so a
-    --resume that turns out to have no session can pass them on; `unseen` is the words (text, typed) written to it
-    that the CLI may not have taken in, which a stop that kills it may have cost them: they are held again. The oldest
-    leaves at each `init`, all of them at a `result`. The first message has its place too, even with no words (empty
-    text), so its `init` takes that and not the next word; an empty one is never held. `stamps` names the entry each
-    written line carried by the line's uuid, so a Stop can name what the CLI says it cancelled."""
+    """One spawn of the CLI. `outbox` holds (text, typed) until written, which is not before its first `init`; `sent` is
+    every message it was given, so a --resume that turns out to have no session can pass them on; `unseen` is the words
+    (text, typed) written to it that the CLI may not have taken in, which a stop that kills it may have cost them: they
+    are held again. The oldest leaves at each `init`, all of them at a `result`. The first message has its place too,
+    even with no words (empty text), so its `init` takes that and not the next word; an empty one is never held.
+    `stamps` names the entry each written line carried by the line's uuid, so a Stop can name what the CLI says it
+    cancelled."""
 
     def __init__(self, case_id, session, mode, resumed, words, typed):
         self.case_id, self.session, self.mode, self.resumed = case_id, session, mode, resumed
@@ -919,11 +920,12 @@ class AgentRunner:
 
     def stop_turn(self, case_id, why, now):
         """Ends what the case is doing, and drops what waits for it, saying so. The line names every word dropped, in
-        the order told: a live process's that were never written to it or that Claude Code says it cancelled, then the
-        row's held words; a word written to it and not cancelled was the stopped turn's, and isn't named; one Claude
-        Code was not asked to cancel, or didn't answer for, may still run, and the line says that (`_stop_process`).
-        None of housekeepd's own notes are named (`without_notes`). Nothing going on: nothing to do. Under no lock: it
-        writes to the process and the CaseBook, and waits up to CANCEL_WAIT_S for the process's answer."""
+        the order told: a live process's that were never written to it (before its first `init` every follow-up is one)
+        or that Claude Code says it cancelled, then the row's held words. A word written to it and not cancelled was the
+        stopped turn's, and isn't named; one written to a Claude Code that was not asked to cancel, or didn't answer in
+        time, may still run, and the line says that (`_stop_process`). None of housekeepd's own notes are named
+        (`without_notes`). Nothing going on: nothing to do. Under no lock: it writes to the process and the CaseBook,
+        and waits up to CANCEL_WAIT_S for the process's answer."""
         with self._lock:
             case = self._case(case_id)
             proc = self._procs.get(case["id"])
@@ -961,12 +963,15 @@ class AgentRunner:
         the model would go on. `tick` escalates from `stop_at`.
         The interrupt says `cancel_queued` when this process's `init` listed CANCELS: Claude Code then drops the
         messages waiting, and its answer lists their uuids (`stamps`); a plain interrupt leaves them to run once the
-        turn is over (both probed on 2.1.325). `drops`, the Stop that dropped the words: returns (gone, sent), each
-        [(text, typed)] in the order told. `gone` is what is dropped for sure: what was never written (a first message
-        the Stop beat, the outbox) and what the answer lists. A written word the answer doesn't list was the stopped
-        turn's, and is in neither; so is the first message before any `init`, whose turn a plain interrupt aborts
-        (probed). `sent` is the rest of what was written, which may still run: no cancel was asked, or no answer came
-        in CANCEL_WAIT_S."""
+        turn is over (both probed on 2.1.325). Nothing but the first message is written before the first `init`
+        (`_flush`), so a Stop before it has only that one in Claude Code, and its plain interrupt aborts that turn.
+        `drops`, the Stop that dropped the words: returns (gone, sent), each [(text, typed)] in the order told. `gone`
+        is what is dropped for sure: what was never written (a first message the Stop beat, the outbox) and what the
+        answer lists, read from `stamps` in the order written, since a `result` may have cleared the word from
+        `unseen` before the Stop. A written word the answer doesn't list was the stopped turn's, and is in neither; so
+        is the first message before the `init` (`began`). `sent` is the rest of what was written (`unseen`, after an
+        `init`), which may still run: no cancel was asked, or no answer came in CANCEL_WAIT_S. The wait for the answer
+        is made only when a follow-up was ever written."""
         with self._lock:
             if proc.stop_at is None:
                 proc.stop_at = now
@@ -976,7 +981,7 @@ class AgentRunner:
         self._void_prompts(proc, outcome)
         with proc.write_lock:    # no flush is half-way under it, so each word is in one place
             given, outbox = tuple(proc.unseen), tuple(proc.outbox)
-            stamps = {id(entry): stamp for stamp, entry in proc.stamps.items()}
+            written = tuple(proc.stamps.items())    # (uuid, entry) in the order written: `unseen` loses entries, this not
             began, cancel, asked = proc.saw_init, proc.cancels, False
             if proc.dropped:
                 proc.outbox.clear()
@@ -991,15 +996,13 @@ class AgentRunner:
         if not drops:
             return (), ()
         cancelled = None    # the uuids Claude Code says it cancelled; None when it said nothing of them
-        if cancel and asked and any(id(entry) in stamps for entry in given) and proc.answered.wait(self.CANCEL_WAIT_S):
+        if cancel and asked and len(written) > 1 and proc.answered.wait(self.CANCEL_WAIT_S):    # a follow-up was written
             cancelled = proc.cancelled
-        gone, sent = [], []
-        for entry in given:
-            stamp = stamps.get(id(entry))
-            if stamp is None or cancelled is not None and stamp in cancelled:
-                gone.append(entry)
-            elif cancelled is None and not (asked and not began and entry is given[0]):
-                sent.append(entry)
+        stamped = {id(entry) for _, entry in written}
+        gone = [entry for entry in given if id(entry) not in stamped]    # never written: a first message the Stop beat
+        if cancelled is not None:    # the words it lists, in the order written: a `result` may have cleared one from `unseen`
+            gone += [entry for stamp, entry in written if stamp in cancelled]
+        sent = [entry for entry in given if id(entry) in stamped] if cancelled is None and began else []
         return [*gone, *outbox], sent
 
     def _push(self, case_id, title, body, security=False):
@@ -1482,10 +1485,10 @@ class AgentRunner:
                 **({"BASH_DEFAULT_TIMEOUT_MS": SCOUT_BASH_TIMEOUT_MS} if proc.scout else {})}
 
     def _launch(self, proc, now):
-        """Starts the claimed process and writes its first line, then whatever came meanwhile; its words go to the row
-        first (`_hold_words`), so a hard kill in its start-up keeps them. A process that can't start is a failure line,
-        like one that dies at once: `ask` still answers with its case. One the daemon's stop caught never ran, and its
-        words wait for the next start."""
+        """Starts the claimed process and writes its first line; what is told before its first `init` waits in the
+        outbox (`_flush`). Its words go to the row first (`_hold_words`), so a hard kill in its start-up keeps them. A
+        process that can't start is a failure line, like one that dies at once: `ask` still answers with its case. One
+        the daemon's stop caught never ran, and its words wait for the next start."""
         if self._stopping():
             self._hold_words(proc, False)
             return
@@ -1521,11 +1524,10 @@ class AgentRunner:
                 except Exception as e:    # no thread to be had
                     failure = e
                 else:
-                    if proc.stop_at is None:
+                    if proc.stop_at is None:    # only this one line: the words told meanwhile go at the first `init`
                         stamp = _stamp(proc, entry)
                         if not self._write(proc, _user_line(first, proc.session, stamp)):
                             proc.stamps.pop(stamp)
-                        self._flush(proc)
                     else:    # a Stop came during the Popen: no message, so it has nothing to do but leave
                         self._drop_stdin(proc)
         if caught or failure is not None:
@@ -1647,10 +1649,13 @@ class AgentRunner:
 
     def _flush(self, proc):
         """What waits in the outbox, in order, each line with its uuid. A line leaves it only once written, so `_finish`
-        finds what didn't get through. Nothing is written before the process exists (`_launch` flushes then), nor once
-        a Stop has dropped its words: a line after the interrupt would be a turn of its own."""
+        finds what didn't get through (a process that ends before its first `init` hands it all over). Nothing is
+        written before the process's first `init` (`_on_system` flushes then): the CLI holds only the first message
+        until then, so a Stop's plain interrupt leaves no follow-up queued in it to run, and the words told meanwhile
+        are named as never written. Nor once a Stop has dropped the words: a line after the interrupt would be a turn
+        of its own."""
         with proc.write_lock:
-            while proc.stdin is not None and proc.outbox and not proc.dropped:
+            while proc.stdin is not None and proc.outbox and proc.saw_init and not proc.dropped:
                 text, typed = proc.outbox[0]
                 seen = (text, _typed_to(proc, typed))
                 proc.unseen.append(seen)    # before the write: a `result` read between the two would clear it, not miss it
@@ -1669,7 +1674,8 @@ class AgentRunner:
                     proc.typed_at = self.clock()
 
     def _close_stdin(self, proc):
-        """Write and then close loses nothing: the CLI still takes what was queued."""
+        """Write and then close loses nothing: the CLI still takes what was queued. Before the first `init` nothing is
+        written (`_flush`), and the outbox goes to `_finish` with the process's end."""
         with proc.write_lock:
             self._flush(proc)
             self._drop_stdin(proc)
@@ -1796,6 +1802,8 @@ class AgentRunner:
                 proc.tasks = [t for t in tasks if not (isinstance(t, dict) and t.get("ambient"))] \
                     if isinstance(tasks, list) else []
                 self._arm_close(proc)
+        if subtype == "init":    # what was told before the first one is written now, behind the turn it starts
+            self._flush(proc)
         if failed is not None:
             self._say(proc, "agent", result_words(failed).strip() or "the turn failed (%s)" % failed.get("subtype"))
 
@@ -2015,7 +2023,7 @@ class AgentRunner:
                 missing = limited = False
             case = _own_row(self._case(proc.case_id))
             held = _held_of(case)
-            told = _left(proc, () if missing else unseen, held)
+            told = _left(proc, () if missing else unseen, held, goes_on=missing)    # the new session carries on this one
             typed = any(t for _, t in told)
             words = _joined(*(w for w, _ in told))
             if missing:

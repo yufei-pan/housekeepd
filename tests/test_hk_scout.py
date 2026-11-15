@@ -868,7 +868,7 @@ def test_a_session_gone_on_a_resume_with_a_persons_word_starts_the_look_over_as_
     proc = runner._procs[cid]
     wait_until(lambda: (folder / "called.2").exists())
     runner.ask(cid, "and the backups too", clock.t)
-    wait_until(lambda: "and the backups too" in proc.sent)
+    assert [w for w, _ in proc.outbox] == ["and the backups too"]    # a process that has said nothing is written no word
     (folder / "go.2").write_text("")
     wait_until(lambda: len(fake.spawns()) == 3)    # the first look, the --resume that found no session, the new one
     assert "--session-id" in fake.spawns()[2]["argv"] and is_the_scouts(fake.spawns()[2])
