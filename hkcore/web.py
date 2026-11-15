@@ -252,10 +252,10 @@ class _LineDoor:
     Its invariant: no known value holds a line feed. It sends at line feeds, and only the private-key rules are held
     across them, so a known value across a line feed, or a cut piece of one, would go out a line at a time where the
     door hides it. secretfiles.values_of never yields one (each line of a key file is a value of its own;
-    test_no_value_of_any_reader_holds_a_line_feed pins it over every reader), and load_config refuses a triage key or
-    an event token that holds one (config._one_line), so it holds by construction. A `\r` is another matter: no value
-    read from a secret file holds one (a CR ends a name-value pair and a line as a line feed does), but a config token
-    can (_one_line refuses a line feed only). The stream doesn't send at one."""
+    test_no_value_of_any_reader_holds_a_line_feed pins it over every reader), and load_config refuses a triage key
+    (config._one_line) or an event token (an inline check in load_config) that holds one, so it holds by construction.
+    A `\r` is another matter: no value read from a secret file holds one (a CR ends a name-value pair and a line as a
+    line feed does), but a config token can (neither check refuses a `\r`). The stream doesn't send at one."""
 
     def __init__(self, known):
         self.known, self.held, self.partial = known, [], ""
@@ -1511,9 +1511,9 @@ class _UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         except FileNotFoundError:    # a link to nothing
             seen, ok = "a link to nothing", False
         if not ok:
-            raise ValueError("%s: the socket's folder %s must be a folder of root's that group and others can't write "
-                             "(it is %s): fix it, or set paths.socket to a folder of its own"
-                             % (path, path.parent, seen))
+            raise ValueError("%s: the socket's folder %s must be a folder of the daemon's user (uid %d) that group and "
+                             "others can't write (it is %s): fix it, or set paths.socket to a folder of its own"
+                             % (path, path.parent, os.geteuid(), seen))
         try:    # only a socket is ever removed below: a file of the operator's at this path is never ours to delete
             kind = os.lstat(path).st_mode
             if not stat.S_ISSOCK(kind):
@@ -1528,8 +1528,8 @@ class _UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         except FileNotFoundError:
             pass
         # bind creates the socket as 0777 less the umask, so under 0o177 it is born 0600: no moment when it is wider. The
-        # umask is the process's, set for this call only, at start before a request is served; a file another thread
-        # makes in that instant is only narrower
+        # umask is the whole process's, and is changed for this call only: make_servers runs at start, before this
+        # process has a thread of its own or a child that could make a file under it
         old = os.umask(0o177)
         try:
             super().server_bind()

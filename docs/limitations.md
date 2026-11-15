@@ -1109,8 +1109,8 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: the next version: release at a carriage return as at a line feed. Then `_LineDoor`'s invariant (no known
   value holds a line feed) must cover `\r` too, with its test. No value read from a secret file holds one (a carriage
   return ends a name-value pair and a line as a line feed does, and `test_no_value_of_any_reader_holds_a_line_feed`
-  pins it), but a config token can: `config._one_line` refuses a line feed only. So the invariant also needs
-  `_one_line` to refuse a `\r`.
+  pins it), but a config token can: `config._one_line` (a triage key) and `load_config`'s inline check (an event
+  token) refuse a line feed only. So the invariant also needs both to refuse a `\r`.
 
 ### Stored tokens with `%`, `:`, `$` or `@` and no token rule can show under a cut
 - Kind: deferred.

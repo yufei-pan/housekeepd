@@ -1846,7 +1846,7 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
 ## The page and the API
 
 `web.py` serves HTTP/1.1 on a unix socket that only root can reach: the socket is 0600, born so (it is bound under umask
-0o177, so there is no moment between bind and a chmod when it is wider), connecting to a unix socket takes write permission on it, and the CLI
+0o177, so it is never wider, not for a moment), connecting to a unix socket takes write permission on it, and the CLI
 token is 0600 too. So its folder needs only to be one nobody else can change: a folder owned by the daemon's user and not
 writable by group or others (no write bit for either), whatever its other bits. A link to such a folder works too (it is
 followed, as it always was, and what it points to must qualify). A folder others can read and enter, such as a hand-made
