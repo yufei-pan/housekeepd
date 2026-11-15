@@ -862,16 +862,20 @@ def test_a_word_that_joined_a_queued_look_keeps_the_look_the_scouts_across_a_res
 def test_a_session_gone_on_a_resume_with_a_persons_word_starts_the_look_over_as_the_scout(build, fake, clock, tmp_path):
     command, folder = gated(tmp_path, fake, 2)
     runner = build(command=command)
-    cid = failed_scout(runner, fake, clock, [], GOOD)
+    release = tmp_path / "release"    # the new session's turn waits, so its mark can be read while it runs
+    cid = failed_scout(runner, fake, clock, [], [{"wait_file": str(release)}] + GOOD)
     fake.forget_sessions()
     runner.tell(cid, "carry on", clock.t)    # the second call: a --resume, held at the gate
     proc = runner._procs[cid]
     wait_until(lambda: (folder / "called.2").exists())
     runner.ask(cid, "and the backups too", clock.t)
-    wait_until(lambda: "and the backups too" in proc.sent)
+    assert [w for w, _ in proc.outbox] == ["and the backups too"]    # a process that has said nothing is written no word
     (folder / "go.2").write_text("")
     wait_until(lambda: len(fake.spawns()) == 3)    # the first look, the --resume that found no session, the new one
     assert "--session-id" in fake.spawns()[2]["argv"] and is_the_scouts(fake.spawns()[2])
+    # the person's word is still typed: past TYPED_PUSH_S this turn pushes its result, as the word would on a live look
+    assert runner._procs[cid].typed_at is not None
+    release.write_text("")
     settle(runner, clock, cid)
     assert row(runner, cid)["close_reason"] == "looked"
 

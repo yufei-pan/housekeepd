@@ -287,17 +287,20 @@ def scout_message(brief, *, now, zone, known):
     return "\n".join(parts + ["", _data_rule(marker), "", "Do today's look."])
 
 
+RESTART_NOTE = ("housekeepd restarted, which ended your last turn. Carry on from where you were. A command you had "
+                "running may or may not have finished, so check before repeating one that changes something.")
+UNPROVED_NOTE = ("Claude Code ended before it showed it had taken the words below, so they may or may not have reached "
+                 "you. Check what was done before repeating anything that changes something.")
+
+
 def restart_message(held):
     """What carries on a turn housekeepd's restart cut off, with whatever waited for it."""
-    text = ("housekeepd restarted, which ended your last turn. Carry on from where you were. A command you had running "
-            "may or may not have finished, so check before repeating one that changes something.")
-    return "%s\n\n%s" % (text, held) if held else text
+    return "%s\n\n%s" % (RESTART_NOTE, held) if held else RESTART_NOTE
 
 
 def unproved_message(words):
     """Words a process ended on with nothing to show it took them: they go again, and say so."""
-    return ("Claude Code ended before it showed it had taken the words below, so they may or may not have reached you. "
-            "Check what was done before repeating anything that changes something.\n\n%s" % words)
+    return "%s\n\n%s" % (UNPROVED_NOTE, words)
 
 
 def kept_words_line(checked):
@@ -307,6 +310,18 @@ def kept_words_line(checked):
 
 def limit_message():
     return "The usage limit that stopped your last turn may have lifted. Carry on from where you were."
+
+
+def without_notes(words):
+    """`words` without housekeepd's own notes at its start (the carry-on's, the restart's, the caution's): they are said
+    to Claude, but they are no words of the person's or the agent's, so a line that quotes the words doesn't."""
+    while True:
+        for note in (limit_message(), RESTART_NOTE, UNPROVED_NOTE):
+            if words.startswith(note):
+                words = words[len(note):].lstrip("\n")
+                break
+        else:
+            return words
 
 
 def tool_verdict_message(name, approved, reason):

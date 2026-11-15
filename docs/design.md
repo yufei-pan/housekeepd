@@ -786,6 +786,23 @@ is missing therefore still fails the start, only after the database has been ope
 `paths.proposals` are made at start, 0700; one that can't be made is logged and isn't fatal, and there are then no agent
 tools. Neither is touched by `make install`.
 
+**Each file has a path of its own.** A start writes a fresh token over `paths.cli_token`, in a temp file beside it
+(`<cli_token>.new`) that it unlinks first, and unlinks what sits at `paths.socket`, so a store named at any of them was
+lost: a 43-byte token where `paths.cli_token` named it (R27, 2026-11-14), an empty store where `<cli_token>.new` did.
+`load_config` therefore refuses a config where two of the file keys (`paths.socket`, `paths.cli_token`, `paths.db`,
+`paths.hosts`), or one of them and the config file itself, or the token's temp file and any of them, resolve to one real
+path, naming the keys and the path, such as `<config path>: paths.cli_token and paths.db name the same file /x/h.sqlite:
+give each a file of its own`. The folder keys aren't compared: housekeepd makes nothing in `paths.out` but run folders,
+which are all `clean_out` takes from it (digit-named ones), and `recover` takes from the agent tools and proposals
+folders only the `.new-*`, `.old-*` and `.approving-<id>` leftovers of a propose or an Approve it made there (and puts an
+`.old-<name>` back where the new copy never landed). The default layout has `paths.out` beside the database
+(`/var/lib/housekeepd/out`, `/var/lib/housekeepd/history.sqlite`), not on it.
+
+`clean_out` (at start, then hourly) removes a run's output folder after 7 days, or the oldest ones when the run folders
+together pass 1 GiB, never one a card's latest output names. A run's folder is named by its id, digits only
+(`Engine._run`); every other entry of `paths.out` is left alone and doesn't count toward the cap (R27 round 1: a
+`paths.out` set to the state folder had removed `agent-tools` and `proposals` at the next hourly clean).
+
 ## The site layer
 
 `paths.tools` is a list of folders, public first. A tool is the same-named subfolder of each.
@@ -1105,7 +1122,14 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
 - *The lock* is a leaf: under it only memory and the store. Upcalls to the CaseBook, pipe writes and `Popen` come after
   its release, since `status` and `detail` read through it. A spawn marks the case `running` and registers the process
   under the lock first, so a message that arrives during `Popen` waits in that process's outbox. Each process has its
-  own write lock, held across the first line, so nothing overtakes it. A line leaves the outbox only once written.
+  own write lock, held across the first line, so nothing overtakes it. A line leaves the outbox only once written, and
+  none is written before the process's first `init`, which flushes it (`_on_system`): until then Claude Code holds only
+  the first message, so a Stop has no follow-up in its queue to cancel and names the words told meanwhile as never
+  written. A process that ends with no `init` hands its whole outbox to its end (`_left`); a word told to one before its
+  `init` doesn't cancel a close that waits (`_deliver`), since it starts no turn whose result would close again.
+  Every user line carries a `uuid` of its own (`_stamp`), and the process keeps which uuid carried which words
+  (`stamps`), so an interrupt's answer can name what Claude Code cancelled (*Stop*). Once a Stop has dropped a
+  process's words, `_flush` writes none: a line after the interrupt would be a turn of its own.
 - *Delivery* goes by whether a process exists, not by the row, which can outlive one: `running` or `waiting` goes to
   stdin; `closing` goes to `agent_held` in the store, and starts `--resume` at exit, so two processes never share a
   session. A `tell` on a `queued` or `limited` case is held too. A spawn that gets going takes what the case holds
@@ -1122,12 +1146,42 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   queued, goes `queued` with `agent_held`, and so do words held for a process's exit when no slot is free. `tick`
   starts the oldest by `held.at`. A queued case that closed meanwhile still starts: a turn on a closed case goes on.
 - *Stop* (`stop_turn`, called under no lock). `queued` or `limited`: `idle`, `stopped`, what it held is dropped, and the
-  line names it. A live process: `stop_at` is set and the state goes `closing` in the same lock block that drops the
+  line names it. The line names every word a Stop drops, live process or not (R28, the user's pick 2026-11-14, "Name
+  them"): `stopped: <why>; dropped what was waiting: <words>`, in the order told, then the row's own held words (a
+  `closing` row's; a live row's copy reads as nothing, so nothing is named twice). A word written to Claude Code waits
+  in its own queue, where forgetting it drops nothing: a plain interrupt ends the turn and the CLI then runs what was
+  queued, even with stdin closed at once (probed on 2.1.325, 2026-11-14). So when this process's `init` listed
+  `interrupt_cancel_queued_v1` (`CANCELS`, not in the public docs), the interrupt says `cancel_queued: true`; the CLI
+  then drops what waits and answers `{"still_queued": [], "cancelled": [<uuids>]}`, and no queued turn runs (the user's
+  pick 2026-11-14, "Cancel queued words"). Nothing but the first message is written before the first `init`
+  (`_flush`), so before it nothing has listed the capability and the interrupt goes plain: it aborts the first
+  message's turn before any model call (probed, 2.1.325), which is the stopped turn's, and the CLI ends with its
+  stdin. Words told meanwhile wait in the outbox and are dropped unwritten. `_stop_process` sorts the process's words
+  under its write lock, where no flush is half-way, so each is in one place: never written (the outbox, and a first
+  message the Stop beat) or listed as `cancelled` is dropped and named. A listed word is found by its uuid in `stamps`,
+  the words in the order written, not in `unseen`: a `result` clears that, and a word the turn did not fold in is still
+  queued in the CLI then. A written word the answer doesn't list was taken by a turn that has ended or by the stopped one (a
+  word the CLI folded into it, or the first message just started), so it isn't named. With no answer read (no cancel asked, as with
+  an older CLI, or none within `CANCEL_WAIT_S`) and a follow-up line ever written, nothing says which of the sent words
+  still wait, and any list would be a guess (three reviews each found a wrong one): the line names none of the sent words, and adds
+  `Claude Code didn't confirm the cancel: what it was already sent may still run`. The condition is not narrowed by
+  whether the interrupt could be written: stdin shut says nothing of what waits. `stop_turn` waits up to `CANCEL_WAIT_S`
+  (1 s; 2.1.325 answered 6 of 6 probes within 9 ms, five during a running Bash tool and one during model output) for
+  the answer, when the process's `init` listed the capability, the interrupt went out and a follow-up line was ever
+  written to it. The first Stop, or one with no live process, with nothing waiting says `stopped: <why>` alone; a
+  repeat Stop writes a line only for what was held since the first, so with nothing new it writes none. The sentence's
+  known limitation is in `docs/limitations.md` (chief's decision C31, 2026-11-15). The words
+  are the person's and the agent's own: `agentrules.without_notes` takes housekeepd's own notes off the start of each
+  (the carry-on's, the restart's, the caution's `_unproved` adds), as `_finish` keeps the carry-on out of what it
+  holds, so a Stop during a carry-on's start-up or a retry's names the words behind the note, or none (round 1 of R28's
+  review).
+  A live process: `stop_at` is set and the state goes `closing` in the same lock block that drops the
   held words, so a message landing meanwhile is held for the resume, not sent and then voided; `stop_at` makes the
   interrupt's error `result` no failure; prompts are voided through the one path that also forgets their raw input and
   their tool, so a `control_cancel_request` and a cut `tool_result` add no line; unwritten words are dropped;
   `interrupt` goes in, and stdin closes when the interrupt's `result` comes, or at once when no turn is running
-  (SIGTERM is the backstop). `tick` sends SIGTERM to the group 10 s after `stop_at`, SIGKILL 5 s after that. A stop
+  (SIGTERM is the backstop). Only the answer to that interrupt is read of the `control_response`s; the
+  `command_lifecycle` frames uuid-stamped lines bring are ignored. `tick` sends SIGTERM to the group 10 s after `stop_at`, SIGKILL 5 s after that. A stop
   beats a missing session and a limit, also one that lands while the exit's lines are being written (`_finish` looks
   again under its last lock). A message after a Stop is new intent: it is held, and starts `--resume` at exit. A Stop
   during the `Popen` sends no first message. No process is stopped for its age (the 6-hour stop went on 2026-11-07:

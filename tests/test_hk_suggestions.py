@@ -1197,7 +1197,7 @@ def test_accept_in_the_start_up_seconds_is_held_by_a_stop_before_the_cli_took_it
     wait_until(lambda: log())    # the first message is read
     assert live.accept_case(cid, time.time()) is True
     proc = live.agent._procs[cid]
-    wait_until(lambda: ACCEPT_WORDS in proc.sent)
+    assert [w for w, _ in proc.outbox] == [ACCEPT_WORDS] and not proc.saw_init    # nothing is written before the init
     gate.write_text("")
     wait_until(lambda: proc.saw_init)
     live.agent.close()    # the daemon stops

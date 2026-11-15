@@ -6,7 +6,7 @@ until it closes, and replaces it with one markdown line. A PNG or JPEG (checked 
 is written into the run's own output folder under a safe name of ours and becomes `![alt](name)`; anything else
 becomes a dim "dropped" line. The base64 text never passes through, so it never reaches the card's stored text
 or /api/status. The block is bounded by the runner's output cap (runner.OUTPUT_CAP), a run by IMAGES_MAX images,
-and the whole out folder by the daemon's clean_out.
+and the run folders together by the daemon's clean_out.
 
 The walker reads the fences, with blocks.segments()'s rules, so an image fence inside a `log` or `code` fence stays
 text."""

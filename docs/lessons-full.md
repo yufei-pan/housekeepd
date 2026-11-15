@@ -1180,3 +1180,81 @@ entries go last, in the same commit as the change:
 - Lesson: decide whose a process is by what makes the paths the kernel prints for it true, in the one function the CVE
   watch and the inventory ask: in pid 1's mount namespace a root of its own can only come from `chroot`, and its files
   print by the host's paths. Count the real processes before choosing a mechanism.
+
+## 2026-11-14 Two config keys never name one file
+- Changed: `load_config` refuses a config where two of the file keys (`paths.socket`, `paths.cli_token`, `paths.db`,
+  `paths.hosts`), or one of them and the config file itself, or the token's temp file (`<paths.cli_token>.new`, which
+  `config.token_temp` names for both `write_token` and this check) and any of them, resolve to one real path, with a
+  message naming the keys and the path. Such a config loaded without error before this change. The folder keys (`out`,
+  `web`, `tools`, `agent_tools`, `proposals`) aren't compared: housekeepd makes nothing in `out` but run folders, and
+  `recover` takes from `agent_tools` and `proposals` only the leftovers of a propose or an Approve it made. `clean_out` now takes
+  only folders named as run folders are (the run id, digits), and counts only those toward its cap: a final review had
+  probed `paths.out` set to the state folder, and the hourly clean removed `agent-tools`, `proposals` and `agent`
+  there, each older than 7 days and no card's run id.
+- Why we had to change: a start writes a fresh token over `paths.cli_token` (`write_token` replaces whatever is there,
+  after unlinking its temp file, `<cli_token>.new`) and unlinks what sits at `paths.socket` before it binds. A design
+  check probed a config naming the store as `paths.cli_token`: the start replaced the store with a 43-byte token, and
+  the next start failed loudly with "file is not a database", the store gone. A second opinion on the first fix found
+  `paths.db = <dir>/h.new` beside `paths.cli_token = <dir>/h`, which the first check let through: the start unlinked
+  the store as the token's temp file and the daemon started on an empty one.
+- Original design was wrong because: each key was read on its own, so nothing asked whether two of them named one file,
+  and a file the program writes over at every start is a delete of whatever another key keeps there. The first check
+  listed the keys, not every file the start touches, so a file the start derives from a key (its temp file) was missed.
+- Lesson: when config names several files and the program writes over or removes any of them, check the file keys
+  against each other at load, by real path (a symlinked folder or a `..` names the same file), and refuse naming both
+  keys and the path. The check covers every file the start touches, the ones it derives from a key too (a temp name),
+  named by the function the writer uses. A remover takes only what the program made, by a name it gives itself and
+  tests whole, never "whatever is old" (`clean_out` took any old folder); and a layout is not "the default" unless the
+  defaults say so.
+
+## 2026-11-14 A Stop's line names what it drops from where the words wait
+- Changed: a Stop's timeline line, `stopped: <why>; dropped what was waiting: <words>`, now names every word the Stop
+  drops on a live process too, in the order told: the words never written to it (its outbox, a first message the Stop
+  beat) and the ones Claude Code's answer lists as cancelled, then the row's own held words. Before, it named only the
+  row's held words, which a running row holds none of, so a Stop mid-turn said `stopped` alone, and a test pinned that
+  ("the Stop's line names none"). The user picked "Name them (Recommended)". Later that day, after a probe of Claude
+  Code 2.1.325, the user picked "Cancel queued words (Recommended)", which changed how housekeepd talks to the CLI:
+  every user line carries a `uuid`; the Stop's interrupt says `cancel_queued: true` when the process's `init` listed
+  `interrupt_cancel_queued_v1` (not in the public docs), and housekeepd reads that interrupt's `control_response`; and
+  no follow-up line is written before the process's first `init`, which flushes the words told meanwhile, so until
+  then Claude Code holds only the first message. A written word is named only when the answer lists it as `cancelled`,
+  found by its uuid among every line the process wrote, not among those `unseen` still holds (a `result` clears
+  that); a written word the answer doesn't list was taken by a turn that has ended or by the stopped one and isn't named; after an `init`,
+  with no cancel asked (an older CLI) or no answer in time, and a follow-up ever written, the line names none of the words it sent and
+  says `Claude Code didn't confirm the cancel: what it was already sent may still run`. The line waits up to
+  `CANCEL_WAIT_S` for the answer when the process's `init` listed the capability, the interrupt went out and a
+  follow-up line was ever written, and `_flush` writes nothing once a Stop has dropped the words.
+- Why we had to change: a follow-up typed during a turn that Claude hadn't read yet is dropped by a Stop, which is what
+  Stop means, but the case said only "stopped", while `stop_turn`'s docstring promised it said what it dropped. Then the
+  probe showed the words the line called dropped still ran: after a plain interrupt the CLI ran a turn on a message
+  written mid-turn about 30 ms after the stopped one, even with stdin closed at once, and of two messages written
+  before `init` it aborted the first's turn and ran the second. The final review found the same for a follow-up
+  written before the first `init`: nothing had said it could be cancelled, and it ran after the Stop.
+- Original design was wrong because: the line read what waits from the row, through `_own_row`, a reading built for
+  another question (what a process's end finds held besides its own words), which blanks a live row's copy on purpose;
+  the words a Stop drops were in the process's memory, which the line never read. Its first fix then quoted more than
+  the words: a Stop during a carry-on's start-up named "The usage limit that stopped your last turn may have
+  lifted...", and one during a spawn carrying the caution named "Claude Code ended before it showed it had taken the
+  words below...", as dropped words, because `stop_turn` read `proc.unseen` raw where `_finish` strips the carry-on
+  (`_no_carry_on`); a queued carry-on's or restart's held text had the same note in it (round 1 of its review). And
+  the place it missed was the other program's: a word written to the CLI waits in the CLI's own queue, which only the
+  CLI can empty, so forgetting it in housekeepd dropped nothing, and a line built before the CLI had answered could not
+  know what it did. The probe found the CLI had the fix (ids on messages, `cancel_queued`) all along. The first cancel
+  still read the answer's list only against `unseen`, which a `result` clears, so a word the CLI cancelled after its
+  turn had ended was named nowhere (the final review), and it wrote follow-ups before the first `init`, which no
+  cancel covers; writing none then leaves the CLI one message, whose turn a plain interrupt aborts. The line for a
+  Stop with no answer then went wrong three reviews in a row, each time the other way, because every list of "words
+  that may still run" was built from state made for other questions (`unseen`, which a `result` clears; `stamps`, a
+  write log never pruned): the first named a word nowhere, the next a word long done or the stopped turn's own. After a
+  design check the line names none of the words it sent on that path and says what is known (chief's decision C31, 2026-11-15); a known
+  limitation in `docs/limitations.md` is the price.
+- Lesson: a line that says what an action dropped reads every place the words wait (what was never written, and what
+  the other program lists), never through a reading built for another question; a copy kept for crash safety is not
+  a place of its own, so the words are named once. What it quotes is the words themselves: the notes the program put
+  before them (a carry-on's, a restart's, the caution of a retry) come off, with the one function that knows them
+  (`agentrules.without_notes`), as `_finish` already does for the carry-on. A word written to another program waits in
+  that program's queue: only that program can drop it. Give every message an id from the first version, ask it to
+  cancel what waits where it says it can, have its answer list by id what it cancelled, name as dropped only what it
+  lists but all of it, wherever you kept the word meanwhile, write it no follow-up before its first `init` (before it
+  has said whether it can cancel), and where it gave no answer say that and name none of the words it sent, since any list is a guess;
+  read what it was written and what waits in one moment, under the lock every write takes, so no word is half-way.

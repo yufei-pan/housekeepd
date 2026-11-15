@@ -1,4 +1,5 @@
 from datetime import time
+import os
 from pathlib import Path
 
 import pytest
@@ -96,6 +97,48 @@ def test_paths_tools_takes_a_list_or_one_string(tmp_path):
 def test_paths_tools_empty_list_is_an_error(tmp_path, value):
     with pytest.raises(ValueError, match="paths.tools"):
         load_config(write(tmp_path, "hk.toml", "[paths]\ntools = %s\n" % value))
+
+
+def test_two_paths_keys_naming_one_file_are_refused_naming_both_and_the_path(tmp_path):
+    # R27: a start writes the token over paths.cli_token, so the store named there became a token. Judged by real path
+    db = tmp_path / "db" / "h.sqlite"
+    (tmp_path / "db").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "db")
+    real = os.path.realpath(db)
+    for body, keys in (('db = "%s"\ncli_token = "%s"\n' % (db, db), "paths.cli_token and paths.db"),
+                       ('db = "%s"\nsocket = "%s/link/../db/h.sqlite"\n' % (db, tmp_path), "paths.socket and paths.db"),
+                       ('db = "%s"\nhosts = "%s/link/h.sqlite"\n' % (db, tmp_path), "paths.db and paths.hosts")):
+        f = write(tmp_path, "hk.toml", "[paths]\n" + body)
+        with pytest.raises(ValueError) as e:
+            load_config(f)
+        assert str(e.value) == "%s: %s name the same file %s: give each a file of its own" % (f, keys, real), body
+    f = write(tmp_path, "hk.toml", '[paths]\ncli_token = "%s"\n' % (tmp_path / "hk.toml"))
+    with pytest.raises(ValueError, match="paths.cli_token and the config file name the same file"):
+        load_config(f)
+    # a folder key naming the db's folder is no clash: the daemon removes from a folder only what it made there (clean_out
+    # takes only digit-named run folders). It is not the default layout: the default out is /var/lib/housekeepd/out, beside
+    # /var/lib/housekeepd/history.sqlite
+    f = write(tmp_path, "hk.toml", '[paths]\ndb = "%s"\nout = "%s"\nagent_tools = "%s"\n' % (db, db.parent, db.parent))
+    assert load_config(f).db == db
+    assert load_config(None) == load_config(tmp_path / "none.toml")    # the defaults still load
+
+
+def test_the_token_files_temp_name_is_a_file_of_its_own_too(tmp_path):
+    # a start unlinks <cli_token>.new before it writes the token there (write_token), so a store named that is gone
+    (tmp_path / "d").mkdir()
+    real = os.path.realpath(tmp_path / "d" / "h.new")
+    for key in ("db", "socket", "hosts"):
+        f = write(tmp_path, "hk.toml", '[paths]\ncli_token = "%s"\n%s = "%s"\n' % (tmp_path / "d" / "h", key,
+                                                                               tmp_path / "d" / "h.new"))
+        with pytest.raises(ValueError) as e:
+            load_config(f)
+        assert str(e.value) == ("%s: paths.%s and paths.cli_token's temp file name the same file %s: give each a file "
+                                "of its own" % (f, key, real)), key
+    f = write(tmp_path, "hk.toml", '[paths]\ncli_token = "%s"\n' % (tmp_path / "hk"))
+    assert load_config(f).cli_token == tmp_path / "hk"    # hk.new is no file of the config's
+    f = write(tmp_path, "hk.new", '[paths]\ncli_token = "%s"\n' % (tmp_path / "hk"))    # but here the config is hk.new
+    with pytest.raises(ValueError, match="the config file and paths.cli_token's temp file name the same file"):
+        load_config(f)
 
 
 def test_default_tools_dirs_is_the_public_folder_only():

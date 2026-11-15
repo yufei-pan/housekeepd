@@ -424,6 +424,12 @@ class Config:
 _LINE_FEED = "holds a line feed (a key or token is one line)"
 
 
+def token_temp(path):
+    """The file write_token makes the token in, then renames over `path`, unlinking whatever is there first."""
+    path = Path(path)
+    return path.with_name(path.name + ".new")
+
+
 def _one_line(v):
     if isinstance(v, (dict, list)):
         raise ValueError("expected text")
@@ -501,6 +507,21 @@ def load_config(path=None):
         return found
 
     get("tools", folders, lambda v: setattr(c, "tools_dirs", v), table=paths, prefix="paths.")
+    # Each file the daemon keeps needs a path of its own: a start writes the token over paths.cli_token (through its
+    # temp file, which it unlinks first) and unlinks what sits at paths.socket, so a store named at any was lost
+    # (R27). Compared by real path. The folder keys aren't: the daemon makes nothing in `out` but run folders, which are
+    # all `clean_out` removes from it, and `recover` takes from agent_tools and proposals only the `.new-*`, `.old-*` and
+    # `.approving-*` leftovers of a propose or an Approve it made.
+    named = {}
+    for key, file in (("paths.socket", c.socket), ("paths.cli_token", c.cli_token), ("paths.db", c.db),
+                      ("paths.hosts", c.hosts_file), ("the config file", c.path),
+                      ("paths.cli_token's temp file", token_temp(c.cli_token))):
+        if file is not None:
+            named.setdefault(os.path.realpath(file), []).append(key)
+    for real, keys in named.items():
+        if len(keys) > 1:
+            raise ValueError("%s: %s name the same file %s: give each a file of its own"
+                             % (path, " and ".join(keys), real))
     agent = data.get("agent", {})
     if not isinstance(agent, dict):
         raise ValueError("%s: agent: expected a table" % path)

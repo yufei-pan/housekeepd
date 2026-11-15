@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))    # hkcore beside 
 
 from hkcore import agentrules, scrub, triage, web    # noqa: E402
 from hkcore.cases import CaseBook    # noqa: E402
-from hkcore.config import load_config, load_hosts    # noqa: E402
+from hkcore.config import load_config, load_hosts, token_temp    # noqa: E402
 from hkcore.engine import Engine, tree_bytes    # noqa: E402
 from hkcore.llm import LLM    # noqa: E402
 from hkcore.notify import PUMP_S, Notifier    # noqa: E402
@@ -30,7 +30,7 @@ from hkcore.toolspec import approved_digests, load_all, overlay_summary    # noq
 DEFAULT_CONFIG = "/etc/housekeepd/housekeepd.toml"
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 OUT_KEEP_S = 7 * 86400
-OUT_MAX_BYTES = 1 << 30    # the whole out folder: a host sending images every run cannot fill the disk
+OUT_MAX_BYTES = 1 << 30    # the run folders together: a host sending images every run cannot fill the disk
 TERM_GRACE_S = 3    # running tools get this long after SIGTERM, then SIGKILL
 
 
@@ -42,7 +42,7 @@ def write_token(path):
     """A fresh random CLI token, 0600, replaced atomically."""
     path = Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".new")
+    tmp = token_temp(path)
     try:
         tmp.unlink()
     except FileNotFoundError:
@@ -56,8 +56,9 @@ def write_token(path):
 
 
 def clean_out(out_dir, store, now, max_bytes=OUT_MAX_BYTES):
-    """Removes run output folders older than OUT_KEEP_S, then the oldest ones (by mtime) until the out folder
-    holds at most max_bytes, never one that a card's latest output names."""
+    """Removes run output folders older than OUT_KEEP_S, then the oldest ones (by mtime) until they hold at most
+    max_bytes, never one that a card's latest output names. A run's folder is named by its id (Engine._run: digits
+    only), and housekeepd makes nothing else in the out folder: anything else there is left alone and uncounted."""
     keep = {str(r["run_id"]) for r in store.all_latest() if r["run_id"] is not None}
     try:
         entries = list(os.scandir(out_dir))
@@ -65,17 +66,20 @@ def clean_out(out_dir, store, now, max_bytes=OUT_MAX_BYTES):
         return
     folders, total = [], 0
     for e in entries:
+        if not (e.name.isascii() and e.name.isdigit()):
+            continue
         try:
-            is_dir = e.is_dir(follow_symlinks=False)
+            if not e.is_dir(follow_symlinks=False):
+                continue
             mtime = e.stat(follow_symlinks=False).st_mtime
-            size = tree_bytes(e.path) if is_dir else e.stat(follow_symlinks=False).st_size
+            size = tree_bytes(e.path)
         except OSError:
             continue
-        if is_dir and e.name not in keep and mtime < now - OUT_KEEP_S:
+        if e.name not in keep and mtime < now - OUT_KEEP_S:
             shutil.rmtree(e.path, ignore_errors=True)
             continue
         total += size
-        if is_dir and e.name not in keep:
+        if e.name not in keep:
             folders.append((mtime, e.path, size))
     for _, path, size in sorted(folders):
         if total <= max_bytes:

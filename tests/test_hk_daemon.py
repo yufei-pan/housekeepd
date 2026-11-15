@@ -386,6 +386,28 @@ def test_daemon_startup_errors_name_the_file(daemon):
     assert "Traceback" not in r.stderr
 
 
+@pytest.mark.parametrize("token, store_name, keys", [
+    ("h.sqlite", "h.sqlite", "paths.cli_token and paths.db"),
+    ("h", "h.new", "paths.db and paths.cli_token's temp file")])    # a start unlinks <cli_token>.new first
+def test_a_store_named_as_the_cli_token_or_its_temp_is_refused_at_load_and_left_whole(daemon, token, store_name, keys):
+    # R27: the start wrote a fresh token over paths.cli_token, so a store named there became a 43-byte token; and it
+    # unlinked <cli_token>.new first, so a store named that was gone
+    db = daemon.base / "db" / store_name
+    db.parent.mkdir()
+    store = Store(db)
+    store.meta_set("digest_day", "2026-11-14")
+    store.close()
+    before = db.read_bytes()
+    cfg = daemon.base / "hk.toml"
+    cfg.write_text(cfg.read_text().replace('cli_token = "%s"' % daemon.token_file,
+                                           'cli_token = "%s"' % (db.parent / token))
+                   .replace('db = "%s"' % (daemon.base / "db" / "h.sqlite"), 'db = "%s"' % db))
+    r = subprocess.run([sys.executable, str(DAEMON), "--config", str(cfg)], capture_output=True, text=True, timeout=30)
+    assert (r.returncode, r.stderr.strip()) == (2, "housekeepd: %s: %s name the same file %s: "
+                                                   "give each a file of its own" % (cfg, keys, os.path.realpath(db)))
+    assert db.read_bytes() == before and not daemon.sock.exists()
+
+
 def use_tools(daemon, folders):
     """paths.tools as a list of folders."""
     cfg = daemon.base / "hk.toml"
@@ -505,6 +527,36 @@ def test_clean_out_keeps_the_out_folder_under_its_cap_oldest_first_sparing_lates
     assert sorted(p.name for p in out.iterdir()) == ["1", "5", "6"]    # 600 bytes: 2, 3, 4 go
     d.clean_out(out, store, now, max_bytes=50)
     assert sorted(p.name for p in out.iterdir()) == ["1"]
+
+
+def test_clean_out_takes_only_digit_named_run_folders_and_counts_only_those_toward_the_cap(tmp_path):
+    """R27 round 1: a run's folder is named by its id, digits only (Engine._run), so `clean_out` removes, and counts toward
+    the cap, only an ASCII digit-named real folder; the entries a state folder holds beside it, which are no run's, stay."""
+    from hkcore.store import Store
+    d = _daemon_module()
+    now = time.time()
+    state = tmp_path / "state"
+    old = now - d.OUT_KEEP_S - 10
+    others = ["agent-tools", "proposals", "agent", "7x", "x7", "-7", "7.5", "\u0663"]    # no digits-only ASCII name
+    for name in others:
+        (state / name).mkdir(parents=True)
+        (state / name / "tool.toml").write_bytes(b"x" * 100)
+        os.utime(state / name, (old, old))
+    (state / "history.sqlite").write_bytes(b"x" * 5000)    # a file: never a run's folder, and bigger than the cap
+    (state / "5").write_bytes(b"x")    # a file named like a run
+    for name in ("5", "history.sqlite"):
+        os.utime(state / name, (old, old))
+    (state / "8").mkdir()
+    (state / "8" / "x.png").write_bytes(b"x" * 100)
+    os.utime(state / "8", (old, old))    # a run's, older than the keep time: goes
+    (state / "9").mkdir()
+    (state / "9" / "x.png").write_bytes(b"x" * 100)    # a run's, recent: stays, as the others don't count toward the cap
+    store = Store(tmp_path / "h.sqlite")
+    d.clean_out(state, store, now, max_bytes=150)
+    assert sorted(p.name for p in state.iterdir()) == sorted(others + ["5", "9", "history.sqlite"])
+    assert (state / "agent-tools" / "tool.toml").read_bytes() == b"x" * 100
+    d.clean_out(state, store, now, max_bytes=50)    # over the cap: a run's folder goes, nothing else
+    assert sorted(p.name for p in state.iterdir()) == sorted(others + ["5", "history.sqlite"])
 
 
 def test_digest_extras_merge_the_cases_and_the_safe_list_for_the_same_window():

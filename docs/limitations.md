@@ -850,6 +850,27 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: Claude Code confirms the messages it took.
 - Approved: 2026-11-06, "Keep and resend, write it down (Recommended)".
 
+### A Stop that gets no answer to its cancel names none of the words it sent
+- Kind: known limitation.
+- What the operator sees: Stop asks Claude Code to cancel the words waiting in its own queue, and the line names the
+  words its answer lists. With no answer after a follow-up was sent (an older Claude Code that can't cancel, an answer later than 1 s, or its input
+  already closed) the line says `Claude Code didn't confirm the cancel: what it was already sent may still run`, and
+  names none of the words it sent, though Claude Code may have cancelled some: a word it did cancel isn't named. The same sentence can show
+  in the second after a good turn closes, when nothing waits and nothing will run. The words are on the case already,
+  each as a line, and whatever Claude Code does run shows there as its own lines.
+- Why: with no answer housekeepd has no source for which sent words still wait. Three reviews each found a wrong list
+  there (names of words long done, of the turn just stopped, or a false all-clear), because the lists were guesses from
+  state built for other questions. The sentence says what is known and no more; an exact list would need Claude Code's
+  `command_lifecycle` messages, which housekeepd doesn't read. On the 2.1.325 probes the answer came in 2 to 9 ms after
+  its init, during a running tool and during model output.
+- Revisit when: the cancel's answer is measured over 1 s during a tool, a Claude Code without the cancel is in use, or
+  `command_lifecycle` is read.
+- Approved: 2026-11-15, chief's decision C31 (the main session's, not the user's words; the user may reverse it): "On the
+  no-answer path the Stop line says the cancel wasn't confirmed and names nothing there; the normal case stays as built.
+  The known limitation that comes with it is approved as "chief's decision": on that path a word Claude Code did cancel
+  isn't named, and a tap in the second after a good turn closes can show the sentence when nothing will run; revisit when
+  the cancel answer is measured over 1 s during a tool, or a Claude Code without the cancel is in use."
+
 ### An agent turn can message your other live Claude sessions
 - Kind: known limitation.
 - What the operator sees: an agent turn can send a message to the user's other live Claude sessions with no tap, because
