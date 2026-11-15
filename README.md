@@ -434,9 +434,10 @@ lists only the entries that need you; a suggestion naming no item of the review 
 findings and cases, and the inbox notes that are due. It writes a few lines into the digest, which waits up to 15
 minutes for it. Anything that needs you opens a case. The next morning's look checks the ones still open: one whose
 cause its check found gone (a reboot done, a failed update that has since run) closes as `resolved by the daily look:
-<why>`, and the digest says so (`<host>: resolved: <title>`, after what still needs you). It closes only what your own
-Resolve would close, so a security item only once it has pushed. A wrong close comes back the next morning: the cause is
-still there, so the look raises the item again, as a new case.
+<why>`, and the digest says so (`<host>: resolved: <title>`, after the look's own lines). It never closes a security
+item, which stays for your own Resolve, or one with a turn at work on it, which your own Resolve stops. A wrong close can
+come back: the next look sees how it closed and may raise it again, as a new case, if its check finds the cause still
+there.
 
 **The inbox.** `hk tell` leaves the model a note, for example from an agent or a cron job:
 

@@ -1072,22 +1072,26 @@ entries go last, in the same commit as the change:
 
 ## 2026-11-14 What a read raised, the next read can end
 - Changed: a daily look's verdict gained `resolved`, a list of `{"id", "why"}` naming open attention items on its host
-  whose cause its read-only check found gone. Its evidence lists each open attention item with its id, and its task and
-  field words say to name one only after checking with the tools and to leave it open when unsure. `triage._resolved`
-  keeps an id written as an integer or a string of digits, with a why; anything else is counted in an `attention` line on
-  the look's case. `CaseBook._look_resolved` closes only an attention case open on the look's host that the user's own
-  Resolve would close by word (`resolve_refused`), as `resolved by the daily look: <why>`, with a `resolved` line on it and
-  a line on the look's case for every id, closed or not. The digest's Daily look lines say `<host>: resolved: <title>`
-  after what still needs you. Before, only a person's Resolve or Dismiss closed an attention item.
+  whose cause its read-only check found gone. Its evidence opens with each open attention item and its id, outside the
+  evidence's cap, and its task and field words say to name one only after checking with the tools and to leave it open
+  when unsure. `triage._resolved` keeps an id written as an integer or a string of up to 18 ASCII digits, with a why;
+  anything else is counted in an `attention` line on the look's case. `CaseBook._look_resolved` closes only an attention
+  case open on the look's host, as `resolved by the daily look: <why>`, with a `resolved` line on it and a line on the
+  look's case for every id, closed or not; it never closes a security item, or one with a turn at work, which close by the
+  user's own Resolve, and for the rest it asks that Resolve's rule (`resolve_refused`). The closed cases a look reads
+  reach back to the start of the host's last look when that is further than 24 h, so a close is read by the next look. The
+  digest's Daily look lines say `<host>: resolved: <title>` after what needs you and the looks' own lines. Before, only a
+  person's Resolve or Dismiss closed an attention item.
 - Why we had to change: of 41 attention items in the live store, 35 had closed, every one by hand, most after their cause
   had gone (a reboot done, a failed update that later ran, a load back to normal); a reboot-pending item stayed under
   Needs you after the reboot. Each morning's look saw these items open in its evidence and often said in its why that the
   cause was gone, but its verdict had no way to say so, so Needs you only grew.
 - Original design was wrong because: a finding, a measured record, closes when its tool's next run no longer shows it;
   an attention item, a judged record raised from the same kind of read, had no such end, so the reader that raised it
-  could re-read it every day and never retire it. The rule that a security item can't be silenced before it has pushed
-  is right, and stays: the look asks the one rule a person's Resolve asks.
+  could re-read it every day and never retire it. A security item is the exception: an event that has passed is not a fix,
+  and nothing raises it again once the reader sees it gone, so it stays for a person's close.
 - Lesson: whatever raises a record from a recurring read gets a way to end it from the next read, from the first
-  version: show the reader each open record by an id, accept back only ids it was shown and only where a person's own
-  close would pass (the same rule, never a copy), and close with words that name who closed it, so a wrong close is seen
-  in the digest and the next read raises the record again.
+  version: show the reader each open record by an id, outside any cap that could cut one, accept back only those ids and
+  only where a person's own close would pass (the same rule, never a copy), leave out a record whose cause is an event
+  that has passed, and close with words that name who closed it, so a wrong close is seen in the digest and may be raised
+  again by the next read.
