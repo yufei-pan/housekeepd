@@ -1980,16 +1980,19 @@ def test_a_tunnel_program_in_pid_1s_mount_namespace_off_its_root_is_still_in_a_r
                                                                                                 monkeypatch):
     """The tunnels are read before `chrooted` makes such a process the host's (`tools/inventory/run`): it names its
     config by its root's paths, so a config that reads whole at the host's paths must not be taken for it. The twin of
-    the CVE watch's test of the same name: with the calls the other way round the program's targets read, nothing is
-    "Exposure not known" and the stand-in flag is gone."""
-    world.put("run/tunnel.toml", CONFIG)    # whole at the host's paths
-    world.own_root(300, "/opt/tun/tunnelc", argv=["/opt/tun/tunnelc", "-c", "/run/tunnel.toml"])
+    the CVE watch's test of the same name. Pins the order against both ways of reversing it: the merge moved above
+    `host_pids`, which reads the program's targets (nothing is "Exposure not known", the stand-in flag is gone), and
+    the merge moved above `read_exposure` alone, which reads its config at the host's path, newer than the program's
+    start, so a "Tunnel config changed" line names a config it never reads."""
+    world.put("run/tunnel.toml", CONFIG)    # whole at the host's paths, written after the program started
+    world.own_root(300, "/opt/tun/tunnelc", argv=["/opt/tun/tunnelc", "-c", "/run/tunnel.toml"], start=100)
     world.proc(301, "/opt/web/server")
     world.ss = listener("127.0.0.1", 41020, "server", 301)    # a port no target of the config names
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
     r = world.go(tool)
     assert_exposure_not_known(r)
     assert r.flags("binary", "proc", "/opt/web/server") == STAND_IN
+    assert hkinv.CHANGED_WORDS not in r.text
 
 
 def test_a_config_that_could_not_be_read_is_exposure_not_known_and_the_run_is_whole(tool, world, monkeypatch):
