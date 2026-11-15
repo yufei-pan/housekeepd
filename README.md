@@ -325,7 +325,8 @@ hours of the last run ("again the next night" for a daily job; a different fix b
 different rule, not a comeback), or a fix that can't run (its tool is gone, broken or
 no longer `auto`) sends one push at fail priority and pauses the entry until you resume or remove it. A host that is
 down when the fix should run is no run: it is tried at the next card run that still shows the problem, and a
-second time down in the same episode counts as a failed run (a fix that cuts its own ssh session).
+second time down in the same episode counts as a failed run (a fix that cuts its own ssh session). A flapping link
+can pause an entry that way though its fix never ran: Resume makes it active again (docs/limitations.md).
 While a fix runs or is checked, the `fail` push of that problem is held until the verdict, so it never pushes when
 the fix works, and pushes once, with the failure as its first line, when it doesn't; a `warn` gets a case of its own
 (`autofix`) for that push; either push still goes out if the problem has cleared by then. After a fix worked, the

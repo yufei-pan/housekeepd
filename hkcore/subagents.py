@@ -59,7 +59,8 @@ RECORD = re.compile(r"([0-9]+)\.([0-9]+)\.(%s)" % ID.pattern)
 TASK = re.compile(r"([0-9]+)\.([0-9]+)\.(%s)\.(%s)(?:\.([0-9]+))?" % (ID.pattern, ID.pattern))
 # The tools whose PostToolUse names a background task the agent running them started, and the field naming it.
 # Measured with Bash's `run_in_background` and a Monitor (2026-11-11). Claude Code's own code also sets
-# `backgroundTaskId` for a command moved to the background at its timeout or by the user: not measured.
+# `backgroundTaskId` for a command moved to the background at its timeout, seen twice in the agent's transcripts
+# (2026-11-05 to 11-14) in the tool result (the hook's copy of it not checked), or by the user: not seen.
 STARTS = {"Bash": "backgroundTaskId", "Monitor": "taskId"}
 # A record this new, that no list has named yet, is kept by a list that doesn't name it: the agent may have started
 # after the list was made. The hook took 10 ms at load 20, and up to 0.97 s run 64 at once on 32 cores (320 runs,

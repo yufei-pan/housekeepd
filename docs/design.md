@@ -716,8 +716,9 @@ at any point ends the same, and the daemon tells the parent conversation once th
 does; a crash after the marker went but before the telling loses only that telling), renames back a `.old-<name>` that
 has no `<name>` (a crash before the install: the old version is in place and the proposal open), and drops every other
 `.new-*` and `.old-*`; it reloads if it changed anything. An open proposal that merely has the installed content, with
-no marker, is never approved by a restart. `thin()`, hourly, removes frozen copies of proposals decided over 30 days
-ago, except each tool's current approved one.
+no marker, is never approved by a restart. `thin()`, hourly, removes frozen copies of proposals decided over
+`CASES_KEEP_S` (365 days) ago, except each tool's current approved one: a copy stays as long as its case, whose page
+reads it (the user's pick, 2026-11-14).
 
 **Reject** closes the case with the reason. Dismiss on a `tool` case means Reject; `taps` leaves it out, since a tool case is
 decided by Approve and Reject. After either decision the parent conversation (`HK_CASE`, sent as `case`) gets a strict turn through
@@ -1127,10 +1128,16 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   the event. The words are still written: a message during a stop goes to `agent_held`, and so does what a dead
   process's outbox holds, and what it was given that it may not have taken (`proc.unseen`: the oldest leaves at each
   `init`, all at a `result`; each with whether it was typed, which a reply to a strict process never is; the first message has its place too, even with no words, so its `init`
-  takes that and not the next word), because the CLI has no ack and the stop may have killed it before it took them. The
+  takes that and not the next word; the spawn that replaces a `--resume` with no session carries every word the old
+  process was given in its one first line, so they are one entry), because the CLI has no ack and the stop may have killed it before it took them. The
   same holds when a process dies on its own after a good or limited result and before its next `init`: words written in
   between are held again, as a result older than they are proves nothing of them. The next start sends them again: a repeat is
-  better than a loss. A tool the stop cut gets its `claude-tool` line if its `tool_result` arrives,
+  better than a loss. A daemon killed outright (SIGKILL or an OOM kill) runs no exit, so the row has them
+  already: the same `_hold_words` writes what a stop would hold when a process is launched (the words that start it, before
+  its first line is written), each time a word is told to a `running` or `waiting` process (one store write per message,
+  before it is written to stdin) and each time an `init` or a `result` proves some of it taken. Such a row's
+  `agent_held` is only that copy, never words of its own (a message during a stop waits unwritten in the outbox), so the process's end reads it as nothing held, and the close and a Stop take it away: a
+  `closing` row holds only words for after the close. A tool the stop cut gets its `claude-tool` line if its `tool_result` arrives,
   unless the store is closed by then. An Allow or Deny during a stop is a `PromptGone`: the prompt is voided, with its
   line, at the next start. A spawn the stop catches, before or just after its `Popen`, never ran, so it goes `queued`
   with its words. At the next start every open prompt row is void, whatever its case's state: only the old daemon's
@@ -1175,14 +1182,17 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   typed, through the slots if not; then a stop is `idle`/`stopped`, and a good last result `idle`/`ok`; then a turn the
   limit refused is `limited`; then a failure line (the result's words, else stderr's last line, else how it ended) and
   `idle`/`failed`; the failure line comes even when words are waiting. Words written to the process and not proved taken
-  (`_left` lists them) start a turn of their own after a turn that closed. On a failed or capped end they go with whatever
+  (`_left` lists them) start a turn of their own after a turn that closed. On a failed end they go with whatever
   does start, or wait in `agent_held` for the next message: nothing retries for them, and a word the CLI did read can be sent
   again. After an `init` such a word may have been read, so it is held as one untyped message that says so and asks Claude
   to check what was done first (`agentrules.unproved_message`, `_unproved`): a look or a `tell` that carries it keeps its
   mode, a person's next word is typed as ever, and a line on the case says the words are kept. A process that never
   reached `init` took nothing, so its words stay bare and keep their mark. A limit retry's carry-on note is not a word: a failed end
-  holds what was told with it and never the note, and a daemon stop keeps it, since the next start is the retry. A Stop drops them, and a limit leaves them to the session its retry resumes. A new `init` forgets the last result, so a crash in
-  a later turn isn't taken for the earlier good one, and a failed result it forgets gets its failure line first (not one a
+  holds what was told with it and never the note, and a daemon stop keeps it, since the next start is the retry. A Stop drops them. A limit's end is the exception for what was written to the process: the refusal is
+  the CLI's own answer, so the session its retry resumes has the words, and only what never reached the process (its
+  outbox) goes with whatever does start; a word lost there, with the process dying before its result, is a known
+  limitation (docs/limitations.md, "A word typed as a turn ends, then a crash in that moment, leaves no trace"). A new
+  `init` forgets the last result, so a crash in a later turn isn't taken for the earlier good one, and a failed result it forgets gets its failure line first (not one a
   stop caused). A background task flagged `ambient` (a watcher the CLI starts itself) never keeps stdin open.
 - *A prompt.* A `can_use_tool` is a row in `agent_prompts` with the redacted command, plan or input (`shown`, and
   `differs` when that isn't what would run), a one-time code, and the case `waiting` until none is open. The raw input is
@@ -1589,7 +1599,16 @@ it; the scout reviews it, through `listeners:<host>`.
   (`SafeList.digest_parts`): "Fixed automatically", one line per run judged worked since the last digest
   (`safe_runs.judged`, the verdict time: the finding closing while the tool is still running is judged when the
   tool ends; a restarted run, at its deadline), and a finding leaves the cleared lines only while its fixed line is
-  shown in that digest. A fix still pending at a digest shows as cleared there, and as fixed in the next.
+  shown in that digest. A run whose tool ended `not confirmed` (an update retry that found its unit running, so it
+  started nothing; a restart still going; output cut at the cap) keeps its line, with the tool's own words after it:
+  `(not confirmed: <the words>)`, so a no-op reads as one. Most not-confirmed ends did start their work (a restart
+  still going, a retry still running, output cut at the cap), so a digest that skipped them would drop real fixes; the
+  words say which it was. The case's timeline ("auto-fix worked: the finding cleared") says the same, from the one
+  `not_confirmed()` in `safelist.py`, and `hk safe` and the page show the same words: `entry_json` builds the last
+  run's `reason` once (`run_reason()`), as `not confirmed: <the words>` for a run whose tool ran and said so, and
+  nothing for a plain run. A run cut off by a restart has a stored reason too (it never reported), and shows no such
+  words anywhere. A failed run's `reason` is its failure text, shown once after its result. A fix still pending at a
+  digest shows as cleared there, and as fixed in the next.
   "Auto-fix paused" is one line per paused entry in every digest. From the scout (`CaseBook.digest_parts`), after the
   inbox: `Suggestions:`, each idea filed since the last digest by its title, security ones too, leaving out one
   that has closed since (done, dismissed or expired: it no longer waits), then `n more waiting`, the rest of what

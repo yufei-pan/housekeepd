@@ -31,7 +31,7 @@ RUN_MAX = 320 << 20    # bytes one Feeds reads in all, tries and pages included:
 ANSWER_S = 120    # seconds for one whole answer: a 19 MB one took 21
 READ_BYTES = 1 << 16    # one read: small enough that a trickle meets its deadline between reads
 PAUSE_S = 5    # between tries
-#   a feed's blip passes in seconds; not measured (no try has failed yet)
+#   Not measured: no figures yet (2026-11-14); look again about 2026-12-14
 
 # An ancient version that must have hits, by the part of the ecosystem before its first ":". An ecosystem with no canary
 # can't be asked: OSV answers zero for a release it doesn't know, which would read as all clear. Measured 2026-11-06:

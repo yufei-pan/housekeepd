@@ -47,7 +47,8 @@ from hkcore.toolspec import CONFIRM_REQUIRED, PROPOSAL_BYTES_MAX
 DEFAULT_SOCKET = "/run/housekeepd/web.sock"
 DEFAULT_TOKEN = "/run/housekeepd/cli.token"
 GET_TIMEOUT_S = 15
-#   not measured (request times aren't logged): the slowest answers are reads of the store, well under a second
+#   15 s: 36 times the slowest GET measured (0.42 s, a case with 498 KB of timeline; typical reads 0.06 to 0.15 s;
+#   2026-11-14 on a host at load 150)
 DASH_ARGS = "[--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] [--color=auto|always|never] [[user@]host]"
 RUN_USAGE = "Usage: hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]"
 READ_USAGE = "Usage: hk read <tool> [host] [--host H] [--detail [--fresh]] [--raw] [key=value | --key value ...]"
@@ -1732,8 +1733,11 @@ def _safe_entry_line(e):
     last = e.get("last_run")
     if isinstance(last, dict):
         runs = e.get("runs") or 0
-        line += " · last %s %s · %d run%s" % (last.get("result"), _age_of(last.get("started")), runs,
-                                              "" if runs == 1 else "s")
+        # the words the server builds for the run (`safelist.run_reason`), as the page shows them: none, "not confirmed:
+        # <the tool's words>", or a failure's text
+        why = " (%s)" % last["reason"] if last.get("reason") else ""
+        line += " · last %s %s%s · %d run%s" % (last.get("result"), _age_of(last.get("started")), why, runs,
+                                                "" if runs == 1 else "s")
     else:
         line += " · not run yet"
     if e.get("state") == "paused":

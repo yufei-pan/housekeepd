@@ -29,7 +29,8 @@ PUMP_S = 1    # how often the pump looks for a due push. At 15 s every push wait
 DAILY_CAP = 100    # ntfy.sh allows 250 messages a day per IP, shared with the site's other pingers: 100 keeps well
 # inside it. The busiest measured day sent under half of the cap (nearly all security, which the cap never holds)
 RETRY_DELAYS = (60, 120, 240, 480, 960)    # 31 minutes in all, to ride out an ntfy.sh outage of that order. Not
-# measured: no push has failed yet (every push went at the first try)
+# measured: 2 of 293 sent pushes (2026-11-02 to 11-14) failed once and went at the first retry; no longer outage seen.
+# Look again at the first push that needs a second retry
 BODY_MAX = 4000    # bytes: ntfy's message limit is 4096 bytes (its server's "message limit"), less room for its framing
 TITLE_MAX = 250    # characters: display only; the longest real title is 186
 # ntfy priority per push kind. Every kind the CaseBook pushes is here: a case pushes with its own kind.

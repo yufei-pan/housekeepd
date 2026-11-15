@@ -690,6 +690,9 @@ def test_tool_failure_pushes_once_and_pauses_with_the_cards_button_on_the_case(e
     assert any(ln["kind"] == "auto-fix" and ln["detail"] and "failed after restart" in ln["detail"]
                for ln in d["lines"])    # the case has the tool's output
     assert engine.store.entry(eid)["state"] == "paused" and runs(engine)[0]["result"] == "failed"
+    # `hk safe` and the page show the failure's own words once after the result, never wrapped as "not confirmed"
+    assert engine.safe.entries()[0]["last_run"]["reason"] == (
+        "auto-fix failed: Restart app.service (app.service is failed after restart)")
     ticks(engine, WAIT_S)
     sight(engine, times=1)
     assert len(fail_pushes(engine)) == 1 and len(restarts(engine)) == 1
@@ -1595,6 +1598,44 @@ def test_restart_while_the_fix_runs_after_its_finding_closed_is_fixed_in_a_later
         first.store.close()
 
 
+def test_a_run_the_restart_cut_off_is_fixed_without_words_when_its_finding_clears_after(tmp_path):
+    """The tool never reported (housekeepd stopped under it): its `reason` is only "judged by the finding after a
+    restart", so nothing says it was not confirmed. The finding clears after the restart: the timeline, the digest
+    line, `hk safe` and the page (`last_run.reason`) carry no "not confirmed" words."""
+    from hkcore.engine import Engine
+    from hkcore.safelist import AFTER_RESTART
+    from test_hk_engine import Clock, FakeNotifier, FakeRunner
+    folder = tmp_path / "tools"
+    make_tools(folder)
+    make_tool(folder, "unit-restart", LABELLED_RESTART, RUN)
+    first = make_engine(tmp_path, tools=load_tools(folder, [h.name for h in HOSTS]))
+    before = first.clock.t
+    add_entry(first)
+    gate = gated(first)
+    sight(first)
+    assert wait_for(lambda: len(restarts(first)) == 1)
+    first.begin_stop()
+    gate.set()
+    assert wait_for(lambda: not [t for t in threading.enumerate() if t.name == "hk-autofix"])
+    clock = Clock(first.clock.t + 60)
+    second = Engine(first.store, first.config, HOSTS, load_tools(folder, [h.name for h in HOSTS]),
+                    runner=FakeRunner(clock), notifier=FakeNotifier(), clock=clock)
+    try:
+        run = runs(second)[0]
+        assert (run["result"], run["ended"], run["reason"]) == ("checking", None, AFTER_RESTART)
+        assert second.safe.entries()[0]["last_run"]["reason"] == ""    # `hk safe` and the page: none either
+        gone(second)
+        run = runs(second)[0]
+        assert (run["result"], run["ended"], run["reason"]) == ("worked", None, AFTER_RESTART)
+        assert second.safe.entries()[0]["last_run"]["reason"] == ""
+        assert timeline(second, run)[-1] == "auto-fix worked: the finding cleared"
+        assert second.safe.digest_parts(before, clock.t + 60)["autofix_lines"] == [FIXED_LINE]
+    finally:
+        second.close()
+        first.close()
+        first.store.close()
+
+
 def test_host_down_after_the_finding_closed_leaves_it_cleared_and_not_fixed(engine):
     """The finding clears while the tool runs, then the tool reports the host unreachable: no run, no fixed line;
     the finding is in the digest's cleared lines."""
@@ -1612,6 +1653,75 @@ def test_host_down_after_the_finding_closed_leaves_it_cleared_and_not_fixed(engi
     body = digest_body(engine, before, engine.clock.t + 60)
     assert "Fixed automatically:" not in body and "Cleared since the last digest:" in body
     assert any(l.startswith("fail vps: app.service failed") or l.startswith("warn vps: app.service failed") for l in body.splitlines())
+
+
+NOT_CONFIRMED = [("```status\nnote [retry] app.service is running now, so nothing was started\n```\n",
+                  "app.service is running now, so nothing was started"),
+                 ("```status\nnote [restart] app.service is still restarting\n```\n",
+                  "app.service is still restarting")]
+
+
+def timeline(e, run):
+    return [ln["text"] for ln in e.store.lines(run["case_id"]) if ln["kind"] == "auto-fix"]
+
+
+@pytest.mark.parametrize("output, words", NOT_CONFIRMED)
+def test_a_fix_the_tool_could_not_confirm_is_fixed_in_the_digest_with_its_words(engine, output, words):
+    """R6 (b): the tool answered with a note ("nothing was started", "still restarting") and the finding cleared inside
+    the check window. The run is judged worked by its finding, so the digest lists it under "Fixed automatically" and
+    the case's timeline says it worked, each with the tool's own words, so a no-op reads as one (the safe list and the
+    page show the same reason). Nothing else changes: no push, the entry stays active."""
+    add_entry(engine)
+    restart_script(engine, output)
+    before = engine.clock.t
+    sight(engine)
+    settled(engine)
+    assert runs(engine)[0]["result"] == "checking"
+    assert engine.safe.entries()[0]["last_run"]["reason"] == "not confirmed: %s" % words    # `hk safe` and the page
+    gone(engine)
+    run = runs(engine)[0]
+    assert run["result"] == "worked" and run["reason"] == words
+    assert engine.safe.entries()[0]["last_run"]["reason"] == "not confirmed: %s" % words
+    line = FIXED_LINE + " (not confirmed: %s)" % words
+    assert engine.safe.digest_parts(before, engine.clock.t + 60)["autofix_lines"] == [line]
+    body = digest_body(engine, before, engine.clock.t + 60)
+    assert line in body.splitlines() and "Cleared since the last digest:" not in body
+    assert timeline(engine, run)[-1] == "auto-fix worked: the finding cleared (not confirmed: %s)" % words
+    assert engine.store.entry(run["entry_id"])["state"] == "active" and fail_pushes(engine) == []
+
+
+@pytest.mark.parametrize("output, words", NOT_CONFIRMED)
+def test_a_not_confirmed_fix_that_ends_after_its_finding_cleared_is_fixed_with_its_words(engine, output, words):
+    """The same when the finding clears while the tool still runs: judged worked as the tool ends, with its words. The
+    case closed with its finding, so it is opened again by hand: a timeline takes a line only while its case is open
+    (a security case a clearing leaves open is one)."""
+    add_entry(engine)
+    gate = gated(engine)
+    restart_script(engine, output)
+    before = engine.clock.t
+    sight(engine)
+    assert wait_for(lambda: len(restarts(engine)) == 1)
+    gone(engine)
+    engine.store.update_case(runs(engine)[0]["case_id"], closed=None)
+    gate.set()
+    settled(engine)
+    run = runs(engine)[0]
+    assert run["result"] == "worked" and run["reason"] == words
+    assert engine.safe.entries()[0]["last_run"]["reason"] == "not confirmed: %s" % words
+    line = FIXED_LINE + " (not confirmed: %s)" % words
+    assert engine.safe.digest_parts(before, engine.clock.t + 60)["autofix_lines"] == [line]
+    assert timeline(engine, run)[-1] == "auto-fix worked: the finding cleared (not confirmed: %s)" % words
+
+
+def test_a_plain_worked_fix_has_no_words_added(engine):
+    """A tool that said ok has no `reason`: its digest line and its timeline are as they were. (A run the restart cut
+    off never reported either: its line stays FIXED_LINE in the restart test above.)"""
+    first_run(engine)
+    run = runs(engine)[0]
+    assert run["reason"] == "" and run["ended"] is not None
+    assert engine.safe.digest_parts(0, engine.clock.t + 60)["autofix_lines"] == [FIXED_LINE]
+    assert timeline(engine, run)[-1] == "auto-fix worked: the finding cleared"
+    assert engine.safe.entries()[0]["last_run"]["reason"] == ""    # nor do `hk safe` and the page
 
 
 def test_a_run_is_fixed_in_the_digest_window_of_its_verdict_time(engine):

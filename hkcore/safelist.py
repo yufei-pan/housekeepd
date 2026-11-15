@@ -28,8 +28,8 @@ from hkcore.cases import EXCERPT_MAX
 from hkcore.triage import refused_restart
 
 OFFER_TTL_S = 86400    # an offer lasts this long, whatever becomes of its case
-#   a day, like a fix code (the maintainer's pick, 2026-11-07: a push read the next morning still works); no offer
-#   has been made yet
+#   a day, like a fix code (the maintainer's pick, 2026-11-07: a push read the next morning still works). Not
+#   measured: no offer made and no entry yet (2026-11-14); look again at the first offer
 OFFER_GONE = "this offer was already used or has expired"
 OFFER_BUTTON = "Do this automatically next time"
 RESUME_BUTTON = "Resume auto-fix"
@@ -43,7 +43,9 @@ AGAIN_S = 26 * 3600    # a finding first seen within this of the entry's last ru
 NEXT_NIGHT_S = 18 * 3600    # came back this long after or later: "again the next night"
 #   a nightly job's next run lands about a day later: 18 h is past any rerun the same night
 CHECK_RUNS, CHECK_MIN_S, CHECK_MAX_S = 3, 300, 1800    # the check deadline: CHECK_RUNS card runs, clamped
-#   one more than DEBOUNCE_RUNS, so the finding had the two whole runs it needs to close; the 5 and 30 min clamp is the builder's call, not measured (no safe-list run yet)
+#   3 runs: a card finding closes 2 runs after its last sighting (60 s card p90 124 s, 5 min 602 s, 10 min 1,202 s,
+#   2026-11-02 to 11-14), so 3 is 1.5 times that; the 5 min floor is 2.4 times a 60 s card's closing time; the 30 min
+#   cap is 3 runs of a 10 min card; no safe-list run yet
 # results of a run whose tool started: they count for came back ("unchecked" ran too, and "at most once a day" counts it)
 RAN = ("running", "checking", "worked", "failed", "unchecked")
 AFTER_RESTART = "judged by the finding after a restart"
@@ -71,6 +73,31 @@ def _args_of(row):
 def _rule_of(row):
     """(host, card tool, key, fix tool, canonical args) of an offer row."""
     return (row["host"], row["finding_tool"], row["finding_key"], row["tool"], toolspec.canonical_args(_args_of(row)))
+
+
+def not_confirmed_words(reason, ended=True):
+    """What a run says when its tool ended "not confirmed" (a retry that found its unit running and started nothing, a
+    restart still going, output cut at the cap): `not confirmed: <the tool's words>`, and "" for a run that was
+    confirmed. `ended` is whether the tool reported: a run cut off by a restart has a `reason` too (AFTER_RESTART), but its
+    tool never said anything."""
+    return "not confirmed: %s" % reason if reason and ended else ""
+
+
+def not_confirmed(reason, ended=True):
+    """The same words for a line about a run, in brackets after it: the digest line and the case's timeline read it
+    here, so they say the same."""
+    words = not_confirmed_words(reason, ended)
+    return " (%s)" % words if words else ""
+
+
+def run_reason(run):
+    """The words `hk safe` and the page show in brackets after a run's result, built here once for both. A run whose
+    tool ran (checking, worked) says `not_confirmed_words()` and nothing else: a plain one has none, nor has one a restart
+    cut off, so they read as the digest and the timeline read them. Any other result has one reason, its own words (the
+    failure's text, why its card's check stopped), shown once."""
+    if run["result"] in ("checking", "worked"):
+        return not_confirmed_words(run["reason"], run["ended"] is not None)
+    return run["reason"] or ""
 
 
 def check_window(every):
@@ -249,7 +276,7 @@ class SafeList:
                                                                    "at": row["resumed_at"]},
                 "proposed": {"case": row["proposed_case"], "run": row["proposed_run"], "at": row["proposed_at"]},
                 "last_run": None if last is None else {"started": last["started"], "ended": last["ended"],
-                                                       "result": last["result"], "reason": last["reason"],
+                                                       "result": last["result"], "reason": run_reason(last),
                                                        "case": last["case_id"]},
                 "runs": len(runs), "cant_run": self.cant_run(row)}
 
@@ -443,14 +470,14 @@ class SafeList:
             if finding is None or finding["closed"] is not None:    # it cleared (or is gone) while the tool still ran
                 self.store.update_safe_run(run_id, ended=now, reason=reason, run_id=run_ref)
                 self._worked(run, now)    # the verdict is in: no wait for the check deadline
-                self._note(run["case_id"], now, "auto-fix worked: the finding cleared", output)
+                self._note(run["case_id"], now, "auto-fix worked: the finding cleared" + not_confirmed(reason), output)
                 return
             card = self.tools.get(entry["tool"])
             deadline = check_deadline(now, card.every if card is not None else None)
             self.store.update_safe_run(run_id, result="checking", ended=now, deadline=deadline, reason=reason,
                                        run_id=run_ref)
             self._note(run["case_id"], now, "auto-fix ran: %s%s; the finding decides" % (
-                entry["label"], " (not confirmed: %s)" % reason if state == "not confirmed" else ""), output)
+                entry["label"], not_confirmed(reason)), output)
 
     def finding_closed(self, row, now, off=False):
         """The finding closed: a run being checked for it worked (its digest line), unless `off`: its card was turned
@@ -463,7 +490,8 @@ class SafeList:
                         self._unchecked(run, now)
                     else:
                         self._worked(run, now)
-                        self._note(run["case_id"], now, "auto-fix worked: the finding cleared")
+                        self._note(run["case_id"], now, "auto-fix worked: the finding cleared"
+                                   + not_confirmed(run["reason"], run["ended"] is not None))
 
     def _unchecked(self, run, now, **fields):
         """The finding closed because its card was turned off: nothing says the fix worked, so the run ends unchecked
@@ -557,7 +585,9 @@ class SafeList:
         """What the digest adds (Notifier.maybe_digest's `extras`, beside CaseBook.digest_parts):
         - `autofix_lines`: `<host>: <label> at <HH:MM> (<finding text> at <HH:MM>)`, one per run that worked (its
           start, then the finding's first sighting) judged worked (`judged`, the verdict time) within [since, now],
-          in host order then time;
+          in host order then time. A run whose tool ended `not confirmed` (it keeps the tool's words as its `reason`:
+          a retry that started nothing, say) has its line too, with ` (not confirmed: <the words>)` after it, so a no-op
+          reads as one;
         - `paused_lines`: `<host>: <label>: paused since <Mon DD HH:MM> (<why>)`, one per paused entry, in every
           digest until it is resumed or removed;
         - `autofixed_findings`: the finding ids of `autofix_lines`, in the same order. The digest drops a finding
@@ -575,8 +605,9 @@ class SafeList:
             if entry is None or finding is None:
                 continue
             fixed.append(((order.get(run["host"], len(order)), run["host"], run["started"], run["id"]),
-                          "%s: %s at %s (%s at %s)" % (run["host"], entry["label"], at(run["started"]),
-                                                       one_line(finding["text"] or ""), at(finding["first_seen"])),
+                          "%s: %s at %s (%s at %s)%s" % (run["host"], entry["label"], at(run["started"]),
+                                                         one_line(finding["text"] or ""), at(finding["first_seen"]),
+                                                         not_confirmed(run["reason"], run["ended"] is not None)),
                           finding["id"]))
         fixed.sort()
         paused = sorted((order.get(e["host"], len(order)), e["host"], e["paused_at"] or 0, e["id"],
