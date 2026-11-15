@@ -1098,12 +1098,13 @@ entries go last, in the same commit as the change:
   fence rule is two functions, `blocks._opens` and `blocks._closes`, which `segments()`, `Settler` and the walker call;
   no other module imports `_OPEN`, `_CLOSE` or `_LINES`. Two outputs change, neither reachable from a shipped tool: an
   image fence closed by a lone `\r` as the stream's last byte shows its image, where it was dropped; and when a run ends
-  inside an image fence, or inside an action fence whose buttons were all refused, after an inventory block with bad
-  rows, the bad-rows line comes last on a line of its own, where it was lost inside the image or written into the fence.
+  inside an image fence, or inside an action fence that holds a refused button, after an inventory block with bad rows,
+  the bad-rows line comes last on a line of its own, where it was lost inside the image or written into the fence (so it
+  stood before the refused buttons' dim lines).
 - Why we had to change: the copies had drifted once already: `ImageFilter.end` read its last line without the lone-`\r`
   rule the two later copies had. And the chain re-read its own rewritten text: the bad-rows line the first stage added at
-  the end went through the other two, so an image left open swallowed it and an action fence left open kept it, alive
-  with no button.
+  the end went through the other two, so an image left open swallowed it and an action fence left open kept it inside,
+  ahead of the dim lines of its refused buttons, and alive with no button when every one was refused.
 - Original design was wrong because: each new kind of block got its own copy of the stream reader, chained after the
   last, with the order between stages a rule written in three docstrings. The block's logic was never the problem; the
   reader around it was the part copied by hand, and each copy held its own line and its own fence state.
