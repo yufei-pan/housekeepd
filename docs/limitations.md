@@ -1107,8 +1107,10 @@ change takes it. Reviewers read this first and don't raise these again.
   shows as the stored copy reads. Nothing is hidden or shown wrongly, only late.
 - Why: the stream sends at line feeds (web.py's `_LineDoor`), and a carriage return is no line end to it.
 - Revisit when: the next version: release at a carriage return as at a line feed. Then `_LineDoor`'s invariant (no known
-  value holds a line feed) must cover `\r` too, with its test, or `values_of` must split at `\r`: values can hold one
-  (a CR-only key file, a quoted CR).
+  value holds a line feed) must cover `\r` too, with its test. No value read from a secret file holds one (a carriage
+  return ends a name-value pair and a line as a line feed does, and `test_no_value_of_any_reader_holds_a_line_feed`
+  pins it), but a config token can: `config._one_line` refuses a line feed only. So the invariant also needs
+  `_one_line` to refuse a `\r`.
 
 ### Stored tokens with `%`, `:`, `$` or `@` and no token rule can show under a cut
 - Kind: deferred.

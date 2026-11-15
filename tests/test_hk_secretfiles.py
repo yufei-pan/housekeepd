@@ -578,7 +578,9 @@ def test_a_new_problem_logged_through_the_stderr_door_does_not_deadlock(keys, mo
 def test_no_value_of_any_reader_holds_a_line_feed():
     """web._LineDoor sends at line feeds, so it equals the door only while no known value holds one (N37). Every reader
     of values_of (shape runs, name-value pairs in every quoting, lines, netrc, pgpass) on files that hold a key or a
-    token across lines, in the formats that write one so: none of their values holds a line feed (made-up values)."""
+    token across lines, in the formats that write one so: none of their values holds a line feed, or a carriage return
+    (limitations.md, progress output written with carriage returns alone: the readers end a value at a CR as at a line
+    feed; made-up values)."""
     import random
     rng = random.Random(37)
     b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -609,7 +611,7 @@ def test_no_value_of_any_reader_holds_a_line_feed():
     for name, text in files.items():
         values = values_of(text)
         assert values, name
-        assert not [v for v in values if "\n" in v], name
+        assert not [v for v in values if "\n" in v or "\r" in v], name
     values = values_of(files["vt, ff, nel"])    # each part its own line, as before P2a (R191)
     assert "TOKEN=%s" % tok in values and "PASSWORD=%s" % pw in values, "vt, ff, nel"
 

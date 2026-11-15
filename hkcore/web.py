@@ -253,8 +253,9 @@ class _LineDoor:
     across them, so a known value across a line feed, or a cut piece of one, would go out a line at a time where the
     door hides it. secretfiles.values_of never yields one (each line of a key file is a value of its own;
     test_no_value_of_any_reader_holds_a_line_feed pins it over every reader), and load_config refuses a triage key or
-    an event token that holds one (config._one_line), so it holds by construction. A value can hold a `\r` (a CR-only
-    file, a quoted CR): the stream doesn't send at one."""
+    an event token that holds one (config._one_line), so it holds by construction. A `\r` is another matter: no value
+    read from a secret file holds one (a CR ends a name-value pair and a line as a line feed does), but a config token
+    can (_one_line refuses a line feed only). The stream doesn't send at one."""
 
     def __init__(self, known):
         self.known, self.held, self.partial = known, [], ""
