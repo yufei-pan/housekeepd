@@ -1073,8 +1073,8 @@ entries go last, in the same commit as the change:
 ## 2026-11-14 A path is removed only after checking it is the kind we made
 - Changed: `paths.socket` naming an existing file that is not a socket (the store, a config file, a folder, a link, a FIFO) now stops
   the start with "paths.socket names an existing file that is not a socket: PATH (it is MODE): move it, or set paths.socket to
-  another path", and the file is kept byte for byte. Before, `server_bind` unlinked whatever sat at that path once nothing was
-  listening on it. Only a socket is removed (a dead one of an earlier run), so the restart after a crash is unchanged. The check
+  another path", and the file is kept byte for byte. Before, `server_bind` unlinked a file, link or FIFO at that path once nothing
+  was listening on it (a folder there failed with "Is a directory"). Only a socket is removed (a dead one of an earlier run), so the restart after a crash is unchanged. The check
   is `os.lstat` and `S_ISSOCK`, ahead of the "another housekeepd is listening" re-check, so a link at the path is judged as the
   link it is, not by what it points to. The socket's folder rule is unchanged: root's and 0700, a link followed.
 - Why we had to change: the audit's item 5 asked the daemon to fix a too-open socket folder instead of refusing it (RULES 6). A
@@ -1082,7 +1082,7 @@ entries go last, in the same commit as the change:
   in the new part, and the rounds also found a bug that was on master all along: a `paths.socket` pointing at a regular file
   (say the store) was deleted without a word, because `socket_in_use` answers "nothing listening" about a regular file (connect
   is refused, as for a dead socket) and the unlink for "a dead socket of an earlier run" then ran. A design check found that the
-  installed service never meets the folder rule at all (systemd makes `/run/housekeepd` 0700 at each start), so the user kept
+  installed service is never refused by the folder rule (systemd makes `/run/housekeepd` 0700 at each start), so the user kept
   master's refusal and only this fix.
 - Original design was wrong because: the unlink's condition was "nothing is listening there", which is true of a dead socket and of
   any file at all. It tested the absence of an answer, not the kind of thing that was there, so it was never evidence that the file
