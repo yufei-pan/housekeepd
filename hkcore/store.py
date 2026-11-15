@@ -304,11 +304,6 @@ class Store:
         return self._write("INSERT INTO runs (tool, host, scheduled, started, case_id) VALUES (?, ?, ?, ?, ?)",
                            (tool, host, int(bool(scheduled)), started, case_id))
 
-    def run_exit(self, run_id: int):
-        """The exit code the run's row kept, or None (no such run, or it has none: it timed out or never started)."""
-        rows = self._query("SELECT exit FROM runs WHERE id = ?", (run_id,))
-        return rows[0][0] if rows else None
-
     def finish_run(self, run_id: int, r: RunResult) -> None:
         self._write("UPDATE runs SET ended=?, exit=?, timed_out=?, unreachable=?, wall_s=?, cpu_s=?, maxrss_kb=?, "
                     "reason=? WHERE id=?",

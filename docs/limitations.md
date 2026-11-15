@@ -614,15 +614,6 @@ change takes it. Reviewers read this first and don't raise these again.
   to do with a fence is its own change.
 - Revisit when: the next core change after cve-groups: the three become one shared walker.
 
-### A run cut off at the output cap can close a finding it didn't print
-- Kind: deferred.
-- What the operator sees: a run whose output passes the output cap is cut off there. A finding past the cut isn't
-  printed, and the engine counts it as missing as it would after a whole run, so two cut-off runs in a row close it as
-  resolved, and the next run that prints it opens it again.
-- Why: the close of a missing finding skips incomplete runs but not cut-off ones, while the group and inventory rules
-  skip both. Found while the group rule was fixed; it predates that change.
-- Revisit when: the next core change after cve-groups: the close of a missing finding skips cut-off runs too.
-
 ### A known-exploited CVE in a program run from a terminal doesn't push
 - Kind: known limitation.
 - What the operator sees: a program started from a terminal that listens on no TCP or UDP port doesn't count as running,

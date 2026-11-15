@@ -793,8 +793,10 @@ markdown goes through `blocks.parse()`, and its findings are matched against the
   apart or slower counts at once.
 - **Opening.** A counted `fail`, a new security item, a hog past its hold and a detector finding each open a case.
   The engine never pushes these itself.
-- **Closing.** A finding missing from two whole runs in a row closes. An incomplete run (exit 3) closes nothing. A closing
-  `fail` gets "Resolved" only if its push reached the phone; a push still waiting is withdrawn instead.
+- **Closing.** A finding missing from two whole runs in a row closes. An incomplete run (exit 3) closes nothing, and
+  neither does a run cut off at the output cap: what was past the cut is not known to be gone. Either one counts what it
+  printed and moves no miss streak (`_could_not_tell`, the one answer every place that acts on an absence asks). A
+  closing `fail` gets "Resolved" only if its push reached the phone; a push still waiting is withdrawn instead.
 - **Unreachable hosts.** A host that has not answered for 3 minutes gets one host finding (a `fail`, or a `warn`
   when `may_be_off`), and its cards' grey warnings go. A tool that fails while its host answers greys its card and
   keeps the last good output; after 10 minutes it warns.
@@ -903,16 +905,20 @@ engine's lock, and is applied as a scheduled run (`apply`), so the card and the 
 early. A scheduled run that started before it and ends after (a slow one that read the host before the fix) is older
 than the run last applied for that tool and host (`latest.run_id`), so `apply` only finishes its row: an older read of
 the host never undoes a newer one, whether a check's or the next scheduled run's. Under the lock it then reads what the run printed (`_printed`, folded as `_apply_ok` folds groups): a run that
-failed, timed out, didn't reach the host, or (exit 3) didn't print the finding is `unknown` and changes nothing; a finding
+failed, timed out or didn't reach the host, or one that was incomplete (exit 3) or cut off at the output cap and didn't print
+the finding, is `unknown` and changes nothing (while housekeepd stops, every check is `unknown`, "housekeepd is
+stopping": `apply` applied nothing); a finding
 the run printed, for which an open finding exists for (tool, host, ident), is `still` with that row's level and text now,
 whatever became of its case or of the case's own row (a flap can close it and open another) (a `finding` case
 closes `a rule case follows` when the check is the fail's second sighting, a rule case `no longer fail` when it drops to
 warn: `closed` says how the case closed, `words` what the finding is). When a scheduled run was applied while the check ran
 (`latest.run_id` newer than the check's), it started after the tap and so read the host after the fix: it is judged as
-the check would be, its output is what is read (`Store.run_exit` says whether it was incomplete), and the words, and the
+the check would be, its output is what is read (the answer `_apply_ok` kept for it, `Engine._unsure`, says whether it was
+incomplete or cut off; it is process state, since the check and that run live in one process, and no kept answer reads as
+"could not tell"), and the words, and the
 `check` line, name it ("a run of <tool> on <host> that read the host after the check …"; the line's fold still holds the
 check's own output). One clean read is enough, as for the check: a finding it doesn't print closes the usual way, and an
-incomplete one that doesn't print it is `unknown`. A finding the apply closed, or one the run didn't
+incomplete or cut-off one that doesn't print it is `unknown`. A finding the apply closed, or one the run didn't
 print and a case that closed, is `fixed`; one it didn't print and that is still open closes now through `Engine._close`, the usual way (its Resolved push when it pushed, and
 its case closes as when its finding clears, `cleared before the push` or `resolved`). The debounce's second missing run is
 waived there: it keeps automatic watching from a flap, and here a person says it is fixed and asked for this run. Each

@@ -19,7 +19,9 @@ from hkcore.config import Host
 from hkcore.toolspec import Tool, overlay_files, tool_files
 
 OUTPUT_CAP = 1 << 20
-#   190 times the largest stored card output (5,560 bytes, 2026-11-07); it bounds a runaway tool's memory
+#   it counts a run's raw stdout, before rows and images leave the text: the largest raw output in the fleet is the
+#   inventory tool's on its largest host, about 136 KB (2,941 rows, 2026-11-14), 7.7 times under it, and the next is
+#   the CVE watch's --detail output, 24 KB; it bounds a runaway tool's memory
 STDERR_TAIL = 4096
 #   display: a failure line's last lines
 SSH_SETUP_S = 25       # core-side limit = tool.timeout + this: ssh connect (10 s) + the wrapper's 5 s grace + margin

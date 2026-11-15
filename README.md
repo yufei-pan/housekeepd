@@ -995,8 +995,8 @@ Each is explained in `docs/limitations.md`.
   container claims and that is not in a throwaway container (the CVE watch leaves those out of its judgement by
   design, and names an exposed listener of one under "Exposure not known"), is judged by nothing for the CVE watch: a
   known-exploited CVE only it uses stays on the card under "no service runs it" (deferred).
-- A run whose output passes the output cap is cut off; a finding past the cut counts as missing, so two such runs in
-  a row close it as resolved (deferred).
+- A run whose output passes the 1 MiB output cap is cut off: what it printed counts, and nothing closes for being
+  missing until a whole run.
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
 - A kept container is one that isn't started with `--rm` and has a restart policy other than `no` (or none), or that a

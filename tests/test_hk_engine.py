@@ -55,8 +55,8 @@ class FakeNotifier:
         return self.fates.get(push_id, "sent")
 
 
-def result(tool, host, t, output="", exit=0, unreachable=False, reason=None, timed_out=False):
-    return RunResult(tool, host, t - 1, t, exit, timed_out, unreachable, output, False, "", 0.1, 1000, reason)
+def result(tool, host, t, output="", exit=0, unreachable=False, reason=None, timed_out=False, truncated=False):
+    return RunResult(tool, host, t - 1, t, exit, timed_out, unreachable, output, truncated, "", 0.1, 1000, reason)
 
 
 class FakeRunner:
@@ -366,6 +366,42 @@ def test_incomplete_runs_close_nothing_for_being_missing(engine):    # exit 3
     feed(engine, "host", "vps", [])    # systemctl answers again: now gone is gone
     feed(engine, "host", "vps", [])
     assert open_idents(engine) == set() and kinds(engine) == ["fail", "fail", "resolved", "resolved"]
+
+
+def test_cut_off_runs_close_nothing_for_being_missing(engine):    # past the output cap: the rest may hold it
+    feed(engine, "host", "vps", [FRPS, "warn [unit:logrotate.service] logrotate.service failed"])
+    feed(engine, "host", "vps", [FRPS, "warn [unit:logrotate.service] logrotate.service failed"])
+    wait(engine)
+    assert kinds(engine) == ["fail"]
+    for _ in range(3):    # cut off before the unit lines: neither is printed
+        feed(engine, "host", "vps", [], truncated=True)
+    assert open_idents(engine) == {"unit:frps.service", "unit:logrotate.service"}
+    assert kinds(engine) == ["fail"]    # no "Resolved"
+    rows = {r["ident"]: r for r in open_rows(engine)}
+    assert rows["unit:frps.service"]["missing_streak"] == 0 and rows["unit:frps.service"]["pushed"] == 1
+    assert rows["unit:logrotate.service"]["missing_streak"] == 0 and rows["unit:logrotate.service"]["level"] == "warn"
+    feed(engine, "host", "vps", [])    # whole runs again: now gone is gone
+    feed(engine, "host", "vps", [])
+    assert open_idents(engine) == set() and kinds(engine) == ["fail", "resolved"]
+
+
+def test_a_cut_off_run_moves_no_miss_streak(engine):
+    fail_twice(engine, "vps", FRPS)
+    streak = lambda: engine.store.open_finding("host", "vps", "unit:frps.service")["missing_streak"]
+    feed(engine, "host", "vps", [])    # a whole miss
+    assert streak() == 1
+    feed(engine, "host", "vps", [], truncated=True)    # a cut-off miss moves nothing
+    assert streak() == 1
+    feed(engine, "host", "vps", [])    # the second whole miss closes it
+    assert open_idents(engine) == set() and kinds(engine) == ["fail", "resolved"]
+
+
+def test_what_a_cut_off_run_prints_still_counts(engine):
+    feed(engine, "host", "vps", [FRPS], truncated=True)
+    feed(engine, "host", "vps", [FRPS], truncated=True)
+    wait(engine)
+    assert kinds(engine) == ["fail"]
+    assert [c["ident"] for c in engine.store.cases(limit=10)] == ["host/unit:frps.service"]
 
 
 @pytest.mark.parametrize("fate, resolved", [("sent", True), ("merged", True), ("cancelled", False), ("failed", False),
@@ -1712,6 +1748,17 @@ def test_incomplete_first_run_takes_no_baseline(engine):
         feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
     wait(engine)
     assert calls(engine) == [] and {i["state"] for i in engine.store.items()} == {"known"}
+
+
+def test_a_cut_off_first_run_takes_the_baseline(engine):
+    """Unlike an incomplete one, on purpose: a cut-off run says nothing on its card, so a tool whose output always
+    passes the cap would push nothing, for good. What was past the cut is new at the first whole run."""
+    feed(engine, "security", "hub", [], extra=block(SEC, [COCKPIT]), truncated=True)
+    assert engine.store.meta_get("baseline:security:hub") is not None
+    assert {i["key"]: i["state"] for i in engine.store.items()} == {"listen:tcp/9090": "known"}
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    assert [c["ident"] for c in sec_cases(engine)] == ["security/listen:tcp/4444"]
 
 
 # -- the CVE watch: a stand-in tool printing cve's real output shapes, through the real Engine -----------------------
@@ -5063,7 +5110,8 @@ def test_resolve_when_the_check_still_shows_it_keeps_the_case_open_and_says_what
     (dict(exit=None, timed_out=True), "it timed out"),
     (dict(exit=255, unreachable=True), "the host did not answer"),
     (dict(exit=3), "a source it reads did not answer"),
-    (dict(exit=1, reason="exit 1"), "exit 1")])
+    (dict(exit=1, reason="exit 1"), "exit 1"),
+    (dict(truncated=True), "its output was cut off")])
 def test_resolve_when_the_check_cant_tell_leaves_the_case_open(engine, how, words):
     cid = _finding_case(engine)
     engine.runner.script[("host", "vps")] = result("host", "vps", engine.clock.t, status_block([]), **how)
@@ -5077,6 +5125,25 @@ def test_resolve_on_an_incomplete_run_that_prints_it_says_still_there(engine):
     cid = _finding_case(engine)
     engine.runner.script[("host", "vps")] = result("host", "vps", engine.clock.t, status_block([WARN_UNIT]), exit=3)
     assert engine.resolve_case(cid, engine.clock.t)["check"] == "still"
+
+
+def test_resolve_on_a_cut_off_run_that_prints_it_says_still_there(engine):
+    cid = _finding_case(engine)
+    engine.runner.script[("host", "vps")] = result("host", "vps", engine.clock.t, status_block([WARN_UNIT]),
+                                                   truncated=True)
+    assert engine.resolve_case(cid, engine.clock.t)["check"] == "still"
+
+
+@pytest.mark.parametrize("exit", [0, 3], ids=["whole", "incomplete"])
+def test_resolve_while_housekeepd_stops_could_not_tell_whatever_the_check_printed(engine, exit):
+    """apply applies nothing then, so the check's read moved nothing: it says so, even when it printed the finding."""
+    cid = _finding_case(engine)
+    engine.runner.script[("host", "vps")] = result("host", "vps", engine.clock.t, status_block([WARN_UNIT]), exit=exit)
+    engine.begin_stop()
+    answer = engine.resolve_case(cid, engine.clock.t)
+    assert (answer["check"], answer["words"], answer["closed"]) == (
+        "unknown", "host on vps could not tell: housekeepd is stopping", None)
+    assert engine.store.case(cid)["closed"] is None
 
 
 def test_resolve_on_a_pushed_fail_closes_it_the_usual_way_with_its_resolved_push(engine):
@@ -5168,14 +5235,15 @@ def test_resolve_when_an_older_run_closes_the_finding_and_the_check_prints_it_sa
     assert kinds(engine) == ["fail", "resolved"]    # the older run's own close: the Resolve added no second one
 
 
-def _newer_run(engine, lines, exit=0):
+def _newer_run(engine, lines, exit=0, truncated=False):
     """A scheduled run that starts after the tap and ends first, while the check runs."""
     def before():
         engine.clock.t += 2
         rid = engine.store.start_run("host", "vps", True, engine.clock.t)
         engine.clock.t += 2
         engine.apply(engine.tools["host"], host_of("vps"), rid,
-                     result("host", "vps", engine.clock.t, status_block(lines), exit=exit), engine.clock.t)
+                     result("host", "vps", engine.clock.t, status_block(lines), exit=exit, truncated=truncated),
+                     engine.clock.t)
     return before
 
 
@@ -5226,6 +5294,17 @@ def test_resolve_after_a_newer_incomplete_run_that_does_not_print_it_could_not_t
     assert answer["check"] == "unknown"
     assert answer["words"] == ("a run of host on vps that read the host after the check could not tell: "
                                "a source it reads did not answer")
+    assert [r["ident"] for r in open_rows(engine)] == ["unit:frps.service"] and kinds(engine) == ["fail"]
+
+
+def test_resolve_after_a_newer_cut_off_run_that_does_not_print_it_could_not_tell(engine):
+    fail_twice(engine, "vps", FRPS)
+    [case] = engine.store.cases(limit=10)
+    engine.runner = _During(engine, _newer_run(engine, [], truncated=True), status_block([]))
+    answer = engine.resolve_case(case["id"], engine.clock.t)
+    assert answer["check"] == "unknown"
+    assert answer["words"] == ("a run of host on vps that read the host after the check could not tell: "
+                               "its output was cut off")
     assert [r["ident"] for r in open_rows(engine)] == ["unit:frps.service"] and kinds(engine) == ["fail"]
 
 

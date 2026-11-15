@@ -1069,3 +1069,22 @@ entries go last, in the same commit as the change:
   first whole run, then goes, shown or not: one that waited for its CVE was copied to whatever carried it next, and hid a new owner
   of an old CVE (the review found it). This goes against 2026-11-03's "re-keying carries an old item over only to the
   same who" only because the old key named no who.
+
+## 2026-11-14 One answer says whether a run can vouch for an absence
+- Changed: a run cut off at the runner's output cap (`RunResult.truncated`) now closes nothing for being missing and moves
+  no miss streak, at a scheduled run and at a Resolve check, as an incomplete one (exit 3). `_could_not_tell` answers
+  `its output was cut off` for it, and `_apply_ok` asks that function once for the four places that act on an absence
+  (the inventory's `whole`, the CVE watch's old items, a group's `whole`, the close of a missing finding), where each
+  spelled out `r.incomplete`, three of them with `r.truncated`. A Resolve check that a newer scheduled run overtook reads
+  the answer `_apply_ok` kept for that run (`Engine._unsure`, in memory, by tool and host), and `Store.run_exit`, which
+  read the run row's exit, is gone. While housekeepd stops, a check answers `unknown` whatever it printed, where an
+  incomplete one that printed the finding said `still`. A cut-off first run still takes the security baseline.
+- Why we had to change: the close of a missing finding skipped incomplete runs but not cut-off ones, so two runs cut before
+  a finding's line closed it as resolved, while the group and inventory rules skipped both. The Resolve check closed a
+  finding on one cut read, and its newer-run path read exit 3 alone from the run row, which keeps no word of a cut.
+- Original design was wrong because: "can this run say a finding is gone?" was spelled out at each place that acted on an
+  absence, as `r.incomplete` plus, where someone remembered, `r.truncated`. When the cut joined exit 3 as a reason, the
+  close loop and the Resolve check missed it.
+- Lesson: when a second reason joins "I could not look", it goes behind the one answer every reader of an absence asks,
+  never a second flag each reader has to remember. This sharpens 2026-11-01 (exit 3) and 2026-11-03 ("a cut read says
+  so").
