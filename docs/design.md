@@ -805,8 +805,13 @@ markdown goes through `blocks.parse()`, and its findings are matched against the
   The engine never pushes these itself.
 - **Closing.** A finding missing from two whole runs in a row closes. An incomplete run (exit 3) closes nothing, and
   neither does a run cut off at the output cap: what was past the cut is not known to be gone. Either one counts what it
-  printed and moves no miss streak (`_could_not_tell`, the one answer every place that acts on an absence asks). A
-  closing `fail` gets "Resolved" only if its push reached the phone; a push still waiting is withdrawn instead.
+  printed and moves no miss streak. `_could_not_tell` is the one answer every place that acts on an absence asks:
+  `_apply_ok` asks it once for the four places of a scheduled run (the close of a missing finding, the `seen` members a
+  group drops, the CVE watch's old-form items, and the inventory's rows), and a Resolve check asks it for its own run
+  (see "A check" below). A group's level and a case's fix buttons are not among them: they follow what a run printed,
+  even a run that can't tell, because no shipped tool prints a fail-level member in a group, or a partial set of buttons
+  on a run that can't tell; a tool that did would need that settled first. A closing `fail` gets "Resolved" only if its
+  push reached the phone; a push still waiting is withdrawn instead.
 - **Unreachable hosts.** A host that has not answered for 3 minutes gets one host finding (a `fail`, or a `warn`
   when `may_be_off`), and its cards' grey warnings go. A tool that fails while its host answers greys its card and
   keeps the last good output; after 10 minutes it warns.

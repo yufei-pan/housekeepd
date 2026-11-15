@@ -1078,7 +1078,12 @@ entries go last, in the same commit as the change:
   spelled out `r.incomplete`, three of them with `r.truncated`. A Resolve check that a newer scheduled run overtook reads
   the answer `_apply_ok` kept for that run (`Engine._unsure`, in memory, by tool and host), and `Store.run_exit`, which
   read the run row's exit, is gone. While housekeepd stops, a check answers `unknown` whatever it printed, where an
-  incomplete one that printed the finding said `still`. A cut-off first run still takes the security baseline.
+  incomplete one that printed the finding said `still`. A cut-off first run still takes the security baseline. A group's
+  level and an open case's fix buttons are not among the four: they follow what a run printed, even a run that can't tell,
+  because no shipped tool prints a fail-level member in a group (the CVE watch prints its members at `warn`), or a partial
+  set of buttons on a run that can't tell (the host card prints no unit button when the source of its failed units did not
+  answer, and a button for every failed unit when it did); a tool that did would need that settled first (`docs/design.md`,
+  "Closing").
 - Why we had to change: the close of a missing finding skipped incomplete runs but not cut-off ones, so two runs cut before
   a finding's line closed it as resolved, while the group and inventory rules skipped both. The Resolve check closed a
   finding on one cut read, and its newer-run path read exit 3 alone from the run row, which keeps no word of a cut.
@@ -1099,12 +1104,17 @@ entries go last, in the same commit as the change:
   no other module imports `_OPEN`, `_CLOSE` or `_LINES`. Two outputs change, neither reachable from a shipped tool: an
   image fence closed by a lone `\r` as the stream's last byte shows its image, where it was dropped; and when a run ends
   inside an image fence, or inside an action fence that holds a refused button, after an inventory block with bad rows,
-  the bad-rows line comes last on a line of its own, where it was lost inside the image or written into the fence (so it
-  stood before the refused buttons' dim lines).
+  the bad-rows line comes last on a line of its own, where it was lost inside the image or written into the fence. For
+  buttons written one JSON object a line, that put it before the refused buttons' dim lines. For a fence written as one
+  JSON document (a list, or an object over several lines), the line inside it broke the document, so master's chain gave
+  no dim line and kept the refused button's JSON in the stored text, though `parse` offered no refused button (it read
+  the lines one by one, and a line ending in a comma, a one-line list or a piece of an indented object is no button);
+  now the fence is judged without the line, and the refused button leaves with its dim line.
 - Why we had to change: the copies had drifted once already: `ImageFilter.end` read its last line without the lone-`\r`
   rule the two later copies had. And the chain re-read its own rewritten text: the bad-rows line the first stage added at
   the end went through the other two, so an image left open swallowed it and an action fence left open kept it inside,
-  ahead of the dim lines of its refused buttons, and alive with no button when every one was refused.
+  ahead of the dim lines of its refused buttons (one object a line; a single JSON document it broke, as above), and alive
+  with no button when every one was refused.
 - Original design was wrong because: each new kind of block got its own copy of the stream reader, chained after the
   last, with the order between stages a rule written in three docstrings. The block's logic was never the problem; the
   reader around it was the part copied by hand, and each copy held its own line and its own fence state.

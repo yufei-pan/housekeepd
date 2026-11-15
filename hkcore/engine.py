@@ -856,8 +856,10 @@ class Engine:
     def _apply_ok(self, tool, host, run_id, r, now):
         """A run that printed its findings. One that can't say a finding is gone (_could_not_tell: an incomplete run,
         exit 3, a source did not answer; or one cut off at the output cap) counts what it printed, new and changed
-        findings alike, but closes nothing for being missing and moves no miss streak: what the silent source, or the
-        output past the cut, would have shown is not known to be gone."""
+        findings alike, but acts on no absence (`unsure`, asked at four places below): it closes nothing for being
+        missing and moves no miss streak, drops no group member, no old-form CVE item and no inventory row. What the
+        silent source, or the output past the cut, would have shown is not known to be gone. A group's level and the
+        open case's buttons follow what it printed, as for a whole run."""
         unsure = _could_not_tell(r)    # an ok or incomplete run: incomplete, cut off, or ""
         parsed = parse(r.output)
         if parsed.metrics:
