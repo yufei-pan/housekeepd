@@ -1286,6 +1286,44 @@ def parse_ss(text):
     return socks
 
 
+def settled(first, again):
+    """`first`, with each socket that has no process (it reads as the kernel's) taken from the second read `again`
+    instead: there as that read has it (with its process, if it now names one), or left out when it is gone. The rest
+    of `first` stays as it was, and a socket on an address and port `first` didn't hold waits for the next run."""
+    later = {}
+    for s in again:
+        later.setdefault((s.proto, s.addr, s.iface, s.port), []).append(s)
+    out = []
+    for s in first:
+        if s.pids:
+            out.append(s)
+        else:
+            out.extend(later.get((s.proto, s.addr, s.iface, s.port), ()))
+    return out
+
+
+def read_sockets(run):
+    """(rc, sockets, stderr) from `ss -Hltnup`, the one reading the Security card, the inventory and the CVE watch
+    share, so that all three say the same of a socket. `ss -p` reads every process's open files before it lists the
+    sockets (iproute2 6.15, seen with strace), so a socket opened in between has no process and reads as the kernel's.
+    That made 38 one-run findings `listen:udp/<port>:kernel` on four hosts and 2 `listen:tcp/<port>:kernel` on one,
+    from 2026-11-04 to 11-14, each on an ephemeral port and each gone by the next run. So when a socket has no process,
+    `ss` runs once more, and each such socket is taken from that read (`settled`): a listener the kernel really holds
+    is still there. Nothing is stored between runs. When either read fails (any exit but 0), rc is its exit and no
+    sockets come back: what it printed before it failed isn't the whole listing, and a cut last line reads as the
+    kernel's."""
+    rc, text, err = run(["ss", "-Hltnup"], SS_TIMEOUT_S)
+    if rc != 0:
+        return rc, [], err
+    socks = parse_ss(text)
+    if any(not s.pids for s in socks):    # one may have opened mid-read
+        rc, text, err = run(["ss", "-Hltnup"], SS_TIMEOUT_S)
+        if rc != 0:
+            return rc, [], err
+        socks = settled(socks, parse_ss(text))
+    return 0, socks, ""
+
+
 def listening(sock):
     """(address, IP versions) a listener takes connections at, read from the address `ss` prints, for `beyond` and
     `tunneled` alike: the address is None for any address. `*` is any address of both versions, `0.0.0.0` any IPv4 and
@@ -2113,18 +2151,18 @@ def exposed_flags(socks, targets, own):
 
 
 def read_exposure(host_procs, other_procs, run, root, silent):
-    """(sockets, Tunnels): `ss` and read_tunnels, for the tools that flag each listener (the CVE watch and the
+    """(sockets, Tunnels): read_sockets and read_tunnels, for the tools that flag each listener (the CVE watch and the
     inventory). While a tunnel's targets aren't known, the targets hold EVERY_LISTENER: such a tunnel may publish any
     listener here, so each one counts as exposed through it, in both tools alike, until its config reads again. So
     they do with no tunnel-programs list (missing or unreadable): which programs carry a tunnel isn't known, and no
     one has said none does."""
-    rc, ss_text, _ = run(["ss", "-Hltnup"], SS_TIMEOUT_S)
+    rc, socks, _ = read_sockets(run)
     if rc != 0:
         silent.append("sockets")
     tunnels = read_tunnels(host_procs, other_procs, run, root, silent, tunnel_programs())
     if tunnels.unknown or not tunnels.listed:
         tunnels = tunnels._replace(targets=tunnels.targets | {EVERY_LISTENER})
-    return parse_ss(ss_text) if rc == 0 else [], tunnels
+    return socks, tunnels
 
 
 Tunnels = namedtuple("Tunnels", "targets ips unknown changed listed")

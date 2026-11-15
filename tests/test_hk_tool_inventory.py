@@ -44,6 +44,7 @@ class World:
         self.owned = {"/usr/lib/systemd/systemd": "systemd"}
         self.answers = {}
         self.ss = ""
+        self.ss_reads = []    # (rc, text, stderr) for the first `ss` reads, one each; `ss` then answers with self.ss
         self.calls = []
         self.put("etc/os-release", 'ID=debian\nVERSION_ID=13\nPRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n')
         self.proc(1, "/usr/lib/systemd/systemd", comm="systemd", cgroup="0::/init.scope\n")
@@ -118,7 +119,7 @@ class World:
                 return reply
         head = argv[0]
         if head == "ss":
-            return 0, self.ss, ""
+            return self.ss_reads.pop(0) if self.ss_reads else (0, self.ss, "")
         if argv[:2] == ["dpkg-query", "-W"]:
             return 0, "".join("%s\t%s\t\t\tii \n" % (n, v) for n, v, _ in self.packages), ""
         if argv[:2] == ["dpkg-query", "-S"]:
@@ -1921,6 +1922,37 @@ def test_a_listener_a_row_took_is_not_said_to_be_unknown(tool, world):
 def test_a_kernel_socket_on_loopback_is_not_exposed(tool, world):
     world.ss = "tcp LISTEN 0 64 127.0.0.1:41204 0.0.0.0:*\n"
     assert "Exposure not known" not in world.go(tool).text
+
+
+ORPHAN = "tcp LISTEN 0 64 0.0.0.0:41204 0.0.0.0:*\n"    # no process: what `ss -p` shows for a socket opened mid-read
+
+
+def test_a_socket_with_no_process_gone_by_the_second_read_is_not_said_to_be_unknown(tool, world):
+    """The inventory reads `ss` as the Security card does (hkinv.read_sockets), so both say the same of one socket."""
+    world.ss_reads = [(0, ORPHAN, "")]
+    r = world.go(tool)
+    assert r.rc == 0 and "Exposure not known" not in r.text and [c[0] for c in world.calls].count("ss") == 2
+
+
+def test_a_socket_the_second_read_names_is_its_process_and_not_the_kernels(tool, world):
+    world.proc(212, "/opt/web/server")
+    world.ss_reads = [(0, ORPHAN, "")]
+    world.ss = listener("0.0.0.0", 41204, "server", 212)
+    r = world.go(tool)
+    assert "Exposure not known" not in r.text and "exposed:tcp/41204" in r.flags("binary", "proc", "/opt/web/server")
+
+
+def test_a_socket_with_no_process_still_there_in_the_second_read_is_the_kernels(tool, world):
+    world.ss_reads = [(0, ORPHAN, "")]
+    world.ss = ORPHAN
+    assert "Exposure not known: kernel:41204" in world.go(tool).text
+
+
+def test_a_failing_second_read_leaves_sockets_unanswered(tool, world):
+    """What the first read showed is not kept: its orphan may be gone, so no listener is said of."""
+    world.ss_reads = [(0, ORPHAN, ""), (124, "", "")]
+    r = world.go(tool)
+    assert r.rc == 3 and "Not answered: sockets" in r.text and "Exposure not known" not in r.text
 
 
 # -- tunnel programs that can't be read as a tunnel ----------------------------------------------------------------------

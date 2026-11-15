@@ -24,11 +24,12 @@ the program started, a card line says what runs may differ: words only, no findi
 on the card"). A target at an address this host doesn't hold is named as a running container's when one holds it
 (docker and podman are asked only then, for those words alone), else only as an address this host doesn't hold. The
 readers and the judge take text, so the tests feed them `ss -Hltnup` fixtures; process names are untrusted (they appear
-in the warn text and the detail log only). When a UDP socket has no process, `ss` runs a second time, and the
-socket counts only if that read still holds it (settled). `ss` or `systemctl list-sockets` failing (any exit but 0) fails the run, exit 1
-with the reason on stderr: what either printed is no whole answer, and a failed run opens and closes nothing while the
-card greys. Where systemd isn't the init (`/run/systemd/system` isn't a folder: sd_booted(3)'s own test, so a host with no
-systemctl too) there are no socket units, and `list-sockets` isn't run: it would only say it can't operate.
+in the warn text and the detail log only). When a socket has no process, `ss` runs a second time, and the socket counts
+only if that read still holds it (hkinv.read_sockets, the reading the inventory and the CVE watch share). `ss` or
+`systemctl list-sockets` failing (any exit but 0) fails the run, exit 1 with the reason on stderr: what either printed
+is no whole answer, and a failed run opens and closes nothing while the card greys. Where systemd isn't the init
+(`/run/systemd/system` isn't a folder: sd_booted(3)'s own test, so a host with no systemctl too) there are no socket
+units, and `list-sockets` isn't run: it would only say it can't operate.
 
 The warns are security findings (`status security known=warn`), keyed `listen:<proto>/<port>:<program>` (the socket unit,
 or the first process's name, plus `+<script>` for an interpreter: python3+http.server), or `tunnel:<address>/<port>` for a
@@ -42,7 +43,7 @@ import re
 import sys
 
 import hkinv
-from hkinv import CMDLINE_MAX, Sock, WILDCARDS, at, beyond, clean_name, parse_ss, script_of    # Sock too: its tests read it here
+from hkinv import CMDLINE_MAX, Sock, WILDCARDS, at, beyond, clean_name, parse_ss, script_of    # Sock and parse_ss too: its tests read them here
 import hktool
 from hktool import Report, color, expected_keys, run_cmd
 
@@ -66,25 +67,6 @@ def parse_socket_units(text):
         f = line.split()
         if len(f) >= 3 and f[-2].endswith(".socket"):
             out.append((" ".join(f[:-2]), f[-2]))
-    return out
-
-
-def settled(first, again):
-    """`first` with each UDP socket that has no process (it reads as the kernel's) taken from a second `ss` read
-    instead: there as that read has it (its process, if it now names one), or left out when it is gone. `ss -p` reads
-    every process's open files before it lists the sockets, so a socket opened in between has no process: short-lived
-    UDP sockets on ephemeral ports read as `kernel` that way, each closed by the next run (38 on four hosts from
-    2026-11-04 to 11-15, none on TCP; the order is iproute2 6.15's, seen with strace). A listener the kernel really
-    holds is still there."""
-    later = {}
-    for s in again:
-        later.setdefault((s.proto, s.addr, s.iface, s.port), []).append(s)
-    out = []
-    for s in first:
-        if s.proto == "udp" and not s.pids:
-            out.extend(later.get((s.proto, s.addr, s.iface, s.port), ()))
-        else:
-            out.append(s)
     return out
 
 
@@ -422,8 +404,8 @@ def tunnel_detail(tunnels, expected, tapped, socks, ctrs=()):
 def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktool.read_cmdline, root="/"):
     argv = list(sys.argv[1:] if argv is None else argv)
     name = hktool.host().split(".")[0].lower()
-    rc, ss_text, err = run(["ss", "-Hltnup"], 10)
-    if rc != 0:    # what it printed before it failed isn't the whole listing: a cut last line reads as the kernel's
+    rc, socks, err = hkinv.read_sockets(run)    # a failed read is no answer (hkinv.read_sockets says why)
+    if rc != 0:
         sys.stderr.write("ss -Hltnup failed (%s): %s\n" % (rc, err.strip()[:200]))
         return 1
     sockets_text = ""
@@ -434,13 +416,6 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
             return 1
     list_errors = []
     expected = load_expected(Path(expected_dir or Path(__file__).resolve().parent / "expected") / (name + ".txt"), list_errors)
-    socks = parse_ss(ss_text)
-    if any(s.proto == "udp" and not s.pids for s in socks):    # read once more: one may have opened mid-read (settled)
-        rc, again, err = run(["ss", "-Hltnup"], 10)
-        if rc != 0:
-            sys.stderr.write("ss -Hltnup failed (%s): %s\n" % (rc, err.strip()[:200]))
-            return 1
-        socks = settled(socks, parse_ss(again))
     tunnels, silent = published(run, root)
     ctrs = tunnel_containers(tunnels, run)
     argvs = {}

@@ -325,54 +325,63 @@ def go_reads(answers, calls=None):
     return rc, out.getvalue()
 
 
-# 0.0.0.0:22 sshd is on hub's list; 0.0.0.0:48213/udp on nobody's
+# 0.0.0.0:22 sshd is on hub's list; 0.0.0.0:48213 (either protocol) on nobody's
 KNOWN = tcp("0.0.0.0:22", u("sshd"))
+PROTOS = pytest.mark.parametrize("proto", [tcp, udp], ids=["tcp", "udp"])    # the socket with no process, either protocol
 
 
-def test_a_udp_socket_with_no_process_gone_by_the_second_read_is_not_reported(monkeypatch):
-    """`ss -p` reads the processes before the sockets, so one opened in between reads as `kernel` (38 such findings,
-    each closed by the next run)."""
+@PROTOS
+def test_a_socket_with_no_process_gone_by_the_second_read_is_not_reported(monkeypatch, proto):
+    """`ss -p` reads the processes before the sockets, so one opened in between reads as `kernel` (38 such findings on
+    UDP and 2 on TCP, each gone by the next run)."""
     monkeypatch.setenv("HK_HOST", "hub")
     calls = []
-    rc, text = go_reads([(0, ss(KNOWN, udp("0.0.0.0:48213"))), (0, ss(KNOWN))], calls)
+    rc, text = go_reads([(0, ss(KNOWN, proto("0.0.0.0:48213"))), (0, ss(KNOWN))], calls)
     assert rc == 0 and [c[0] for c in calls].count("ss") == 2
     assert "listen:" not in text and text.splitlines()[0].startswith("1 listening port")
 
 
-def test_a_udp_socket_still_there_without_a_process_is_the_kernels(monkeypatch):
+@PROTOS
+def test_a_socket_still_there_without_a_process_is_the_kernels(monkeypatch, proto):
     monkeypatch.setenv("HK_HOST", "hub")
-    rc, text = go_reads([(0, ss(KNOWN, udp("0.0.0.0:48213"))), (0, ss(KNOWN, udp("0.0.0.0:48213")))])
-    assert rc == 0 and "warn [listen:udp/48213:kernel] kernel listens on 0.0.0.0 port 48213/udp" in strip_spans(text)
+    rc, text = go_reads([(0, ss(KNOWN, proto("0.0.0.0:48213"))), (0, ss(KNOWN, proto("0.0.0.0:48213")))])
+    kind = "tcp" if proto is tcp else "udp"
+    assert rc == 0 and "warn [listen:%s/48213:kernel] kernel listens on 0.0.0.0 port 48213/%s" % (kind, kind) in strip_spans(text)
 
 
-def test_a_udp_socket_named_by_the_second_read_is_its_process(monkeypatch):
+@PROTOS
+def test_a_socket_named_by_the_second_read_is_its_process(monkeypatch, proto):
     monkeypatch.setenv("HK_HOST", "hub")
-    rc, text = go_reads([(0, ss(KNOWN, udp("0.0.0.0:48213"))), (0, ss(KNOWN, udp("0.0.0.0:48213", u("resolver"))))])
-    assert rc == 0 and "[listen:udp/48213:resolver]" in text and ":kernel]" not in text
+    kind = "tcp" if proto is tcp else "udp"
+    rc, text = go_reads([(0, ss(KNOWN, proto("0.0.0.0:48213"))), (0, ss(KNOWN, proto("0.0.0.0:48213", u("resolver"))))])
+    assert rc == 0 and "[listen:%s/48213:resolver]" % kind in text and ":kernel]" not in text
 
 
-def test_the_second_read_settles_only_the_processless_udp_sockets(monkeypatch):
-    """The rest is the first read's: a TCP socket with no process is not read again, and a socket only the second
-    read holds is left to the next run."""
+def test_the_second_read_settles_only_the_sockets_with_no_process(monkeypatch):
+    """The rest is the first read's. The second read holds a socket the first didn't (left to the next run), names the
+    first read's processless TCP one (taken), and names the first read's named one differently (ignored): a run that
+    took the whole second read would report all three differently."""
     monkeypatch.setenv("HK_HOST", "hub")
     first = ss(KNOWN, tcp("0.0.0.0:10078"), udp("0.0.0.0:48213"), udp("0.0.0.0:11092", u("chronyd")))
-    rc, text = go_reads([(0, first), (0, ss(udp("0.0.0.0:51001")))])
+    again = ss(udp("0.0.0.0:51001"), tcp("0.0.0.0:10078", u("nginx")), udp("0.0.0.0:11092", u("other")))
+    rc, text = go_reads([(0, first), (0, again)])
     keys = sorted(re.findall(r"\[(listen:[^\]]+)\]", text))
-    assert rc == 0 and keys == ["listen:tcp/10078:kernel", "listen:udp/11092:chronyd"]
+    assert rc == 0 and keys == ["listen:tcp/10078:nginx", "listen:udp/11092:chronyd"]
 
 
-def test_no_processless_udp_socket_reads_ss_once(monkeypatch):
+def test_no_socket_without_a_process_reads_ss_once(monkeypatch):
     monkeypatch.setenv("HK_HOST", "hub")
     calls = []
-    rc, _ = go_reads([(0, ss(KNOWN, tcp("0.0.0.0:10078")))], calls)
+    rc, _ = go_reads([(0, ss(KNOWN, tcp("0.0.0.0:10078", u("nginx")), udp("0.0.0.0:11092", u("chronyd"))))], calls)
     assert rc == 0 and [c[0] for c in calls].count("ss") == 1
 
 
+@PROTOS
 @pytest.mark.parametrize("rc", [1, 124])
-def test_the_second_read_failing_fails_the_run(monkeypatch, capsys, rc):
+def test_the_second_read_failing_fails_the_run(monkeypatch, capsys, proto, rc):
     monkeypatch.setenv("HK_HOST", "hub")
-    assert go_reads([(0, ss(KNOWN, udp("0.0.0.0:48213"))), (rc, ss(KNOWN))]) == (1, "")
-    assert "ss -Hltnup failed (%d)" % rc in capsys.readouterr().err
+    assert go_reads([(0, ss(KNOWN, proto("0.0.0.0:48213"))), (rc, ss(KNOWN))]) == (1, "")
+    assert "ss -Hltnup failed (%d): ss: boom" % rc in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("rc", [1, 124])
