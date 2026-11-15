@@ -3261,7 +3261,7 @@ def test_an_indented_private_key_block_is_held_like_the_rule_takes_it():
     plain = ["a\n"] + block + ["b_c\n"]
     assert "".join(_stream(plain)) == scrub.redact("".join(plain))
     from hkcore import web    # one class: the rule's, and the hold's
-    assert web._PEM_BODY.pattern == scrub.PEM_BODY + "*"    # the stream's hold keeps the old rules' class (B10 dropped)
+    assert web._PEM_BODY.pattern == scrub.PEM_BODY + "*"    # the hold keeps the old class (no rewrite)
 
 
 def test_the_line_that_ends_a_hold_is_sent_as_the_door_hides_it():
