@@ -2065,13 +2065,18 @@ two routes. A run's stream (`_run`) is redacted as it streams (`_LineDoor`), wit
 each piece of output (`Config.secrets()` re-reads the key files only when one changed, but each call walks the folders
 and stats every file: 0.38 ms for 300 files), so a key that joins a secret file mid-run counts from the next piece;
 the stream sends exactly what the door makes of the stored copy (its pieces, joined, are `scrub.redact` of the whole
-output). scrub's only rules that span lines are the private-key rules, which start at a head, so a line that leaves a
+output) for a key that has its BEGIN line, while every gap the key rule reads in it (the head to a DEK-Info header or
+the first body run, the header to the ciphertext, one run to the next) is within `HOLD_REACH`; a key whose BEGIN line
+is not in the output, or a gap past that reach, may show live (`docs/limitations.md`, "A private key whose BEGIN line is
+not in the output shows in a live run"). scrub's only rules that span lines are the private-key rules, which start at a head, so a line that leaves a
 head open (no tail after its last head) starts a hold, and the hold lasts while any of them could still reach past its
 last line: the first two while every line since the head is one their body holds (`scrub.PEM_BODY`, the class they and
 the hold share, so a block indented in YAML or a k8s secret is held as they take it); the third while at most
-`PEM_REACH` characters have passed since the head or the last body run within reach of the one before, or while the
+`HOLD_REACH` characters have passed since the head or the last body run within reach of the one before (a DEK-Info header
+counts as a run: the rule's start reads the head to it and it to the ciphertext as two gaps; `HOLD_REACH` is `JOURNAL_REACH`, the longer of the rule's two
+reaches, 12,288, which the hold takes for every gap: a key logged as journal entries has the long gaps), or while the
 held text ends in a piece its cut branch would take were the text to end there (blank lines after it keep that so), or while
-at most `PEM_REACH` characters have passed since a cut END line (`PEM_ARMOUR_CUT`) within reach of the last body run. A
+at most `HOLD_REACH` characters have passed since a cut END line (`PEM_ARMOUR_CUT`) that came within `PEM_REACH` of the last body run. A
 line that brings a tail and leaves no head open after it ends the hold too (two keys run together, one's tail and the
 next one's head on a line, stay one hold). The door reads a text with terminal codes twice (the text as it is, and the
 strip pass's copy with its codes out), so the hold reads each line both ways (`_Reach`, one per view; the second
@@ -2080,7 +2085,9 @@ it) and lasts while either could reach past. A hold that ends on a line also cou
 text (the strip pass drops codes that only spaces and codes follow to the end), since the held text goes out as the
 door's redaction of it alone. Then what was held goes out as `scrub.redact` of it: no rule reaches past it,
 so the stored copy hides it alike. A hold that lasts longer than needed only delays output, never changes it. After a
-lone head (one with no key after it) the stream holds about 1 KB more before sending, but only while the lines that
+lone head (one with no key after it) the stream holds about 12 KB more (`HOLD_REACH`) before sending, and as long as the
+lines keep looking like a key's armour (a line with five dashes in a row within `PEM_REACH` of the last run or armour line,
+such as `----- STEP 3 -----` banners, restarts the wait: a delay only, the run's end sends it), but only while the lines that
 follow are not in the first two rules' body class: while every line is (an `ls -l` listing, compiler command lines: only
 letters, digits, spaces and `+/=:-.,()_`) it holds until a line with another character comes or the run ends, because a
 tail arriving later would make the first rule take the whole listing. The held lines are a list and only the new line is checked,
