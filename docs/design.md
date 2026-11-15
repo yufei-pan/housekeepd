@@ -1112,7 +1112,10 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   them"): `stopped: <why>; dropped what was waiting: <words>`, the words joined as the process's end would hold them
   (`_left`): what was written to it and no `init` or `result` proved taken (`unseen`), then its outbox, then the row's
   own held words (a `closing` row's; a live row's copy reads as nothing, so nothing is named twice). A second Stop names
-  only what was held since the first, and a Stop with nothing waiting says `stopped: <why>` alone.
+  only what was held since the first, and a Stop with nothing waiting says `stopped: <why>` alone. The words are the
+  person's and the agent's own: `agentrules.without_notes` takes housekeepd's own notes off the start of each (the
+  carry-on's, the restart's, the caution's `_unproved` adds), as `_finish` keeps the carry-on out of what it holds, so a
+  Stop during a carry-on's start-up or a retry's names the words behind the note, or none (round 1 of R28's review).
   A live process: `stop_at` is set and the state goes `closing` in the same lock block that drops the
   held words, so a message landing meanwhile is held for the resume, not sent and then voided; `stop_at` makes the
   interrupt's error `result` no failure; prompts are voided through the one path that also forgets their raw input and

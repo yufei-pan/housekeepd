@@ -900,8 +900,8 @@ class AgentRunner:
     def stop_turn(self, case_id, why, now):
         """Ends what the case is doing, and drops what waits for it, saying so: the line names every word dropped, the
         row's held words and a live process's that no `init` or `result` proved taken (`unseen`) or never written (its
-        outbox), joined as its end would hold them. Nothing going on: nothing to do. Under no lock: it writes to the
-        process and the CaseBook."""
+        outbox), joined as its end would hold them, and none of housekeepd's own notes (`without_notes`). Nothing going
+        on: nothing to do. Under no lock: it writes to the process and the CaseBook."""
         with self._lock:
             case = self._case(case_id)
             proc = self._procs.get(case["id"])
@@ -910,11 +910,13 @@ class AgentRunner:
             if proc is None and case["agent_state"] in ("", "idle"):
                 return
             # what it drops: the held words, and a live process's as its end would hold them (`_left`; a second Stop's
-            # are only what was held since the first). The outbox first: a flush moves a word on under no lock of ours
-            words = held["text"] if held else ""
+            # are only what was held since the first). The outbox first: a flush moves a word on under no lock of ours.
+            # Named without housekeepd's own notes, which lead a carry-on's or a retry's first message
+            told = [(held["text"], held["typed"])] if held else []
             if proc is not None:
                 outbox = tuple(proc.outbox)
-                words = _joined(*(w for w, _ in _left(proc, tuple(proc.unseen), held, outbox=outbox)))
+                told = _left(proc, tuple(proc.unseen), held, outbox=outbox)
+            words = _joined(*(agentrules.without_notes(w) for w, _ in told))
             fields = {"agent_held": None, "agent_resume_at": None, "agent_push_result": 0}
             if proc is None:
                 fields.update(agent_state="idle", agent_last="stopped")

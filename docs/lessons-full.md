@@ -1122,7 +1122,13 @@ entries go last, in the same commit as the change:
   Stop means, but the case said only "stopped", while `stop_turn`'s docstring promised it said what it dropped.
 - Original design was wrong because: the line read what waits from the row, through `_own_row`, a reading built for
   another question (what a process's end finds held besides its own words), which blanks a live row's copy on purpose;
-  the words a Stop drops were in the process's memory, which the line never read.
+  the words a Stop drops were in the process's memory, which the line never read. Its first fix then quoted more than
+  the words: a Stop during a carry-on's start-up named "The usage limit that stopped your last turn may have
+  lifted...", and one during a spawn carrying the caution named "Claude Code ended before it showed it had taken the
+  words below...", as dropped words, because `stop_turn` read `proc.unseen` raw where `_finish` strips the carry-on
+  (`_no_carry_on`); a queued carry-on's or restart's held text had the same note in it (round 1 of its review).
 - Lesson: a line that says what an action dropped reads every place the words wait, through the same function that
   decides what an end keeps, never through a reading built for another question; a copy kept for crash safety is not
-  a place of its own, so the words are named once.
+  a place of its own, so the words are named once. What it quotes is the words themselves: the notes the program put
+  before them (a carry-on's, a restart's, the caution of a retry) come off, with the one function that knows them
+  (`agentrules.without_notes`), as `_finish` already does for the carry-on.

@@ -2492,6 +2492,80 @@ def test_a_stop_names_a_word_in_the_outbox_and_it_is_never_written(runner, fake,
     assert not fake.stdin(0) and row(runner, cid)["agent_held"] is None
 
 
+def stops_at_the_spawn(monkeypatch, runner, cid, clock):
+    """subprocess.Popen as the daemon's spawn calls it: a user's Stop lands first, as in R28's outbox test."""
+    real = agent_module.subprocess.Popen
+
+    def popen(*args, **kw):
+        runner.stop_turn(cid, "the user", clock.t)
+        return real(*args, **kw)
+    monkeypatch.setattr(agent_module.subprocess, "Popen", popen)
+
+
+def stop_lines(runner, cid):
+    return [t for t in texts(runner, cid, "agent") if t.startswith("stopped")]
+
+
+@pytest.mark.parametrize("told, said_line", [
+    ("a verdict", "stopped: the user; dropped what was waiting: a verdict"),    # the person's word, not the carry-on's
+    (None, "stopped: the user")])    # the carry-on is no word of anyone's: nothing dropped
+def test_a_stop_during_a_carry_ons_start_names_no_note_of_housekeepds(runner, fake, clock, monkeypatch, told, said_line):
+    """R28 round 1: the carry-on's note leads the first message of the retry; a Stop drops it with the words and doesn't
+    quote it as one of them (`_finish` keeps it out of what it holds, too)."""
+    cid = carried_on(runner, fake, clock, GOOD)
+    if told:
+        runner.tell(cid, told, clock.t)    # while limited: it goes with the carry-on
+    stops_at_the_spawn(monkeypatch, runner, cid, clock)
+    runner.tick(clock.t)
+    wait_until(lambda: state(runner, cid) == "idle" and cid not in runner._procs)
+    assert stop_lines(runner, cid) == [said_line]
+    assert row(runner, cid)["agent_held"] is None
+
+
+def test_a_stop_during_a_spawn_carrying_the_caution_names_the_words_not_the_caution(runner, fake, clock, monkeypatch):
+    """R28 round 1: words a dead process may have read go again behind a caution (`_unproved`); the Stop's line names the
+    words, never the caution."""
+    cid = a_dying_turn(runner, fake, clock, GOOD)
+    runner.ask(cid, "second words", clock.t)
+    settle(runner, clock, cid)
+    assert what_is_held(runner, cid)["text"] == agentrules.unproved_message("second words")
+    stops_at_the_spawn(monkeypatch, runner, cid, clock)
+    runner.ask(cid, "third", clock.t)    # the caution, "second words", "third": one first message
+    wait_until(lambda: state(runner, cid) == "idle" and cid not in runner._procs)
+    assert stop_lines(runner, cid) == ["stopped: the user; dropped what was waiting: second words\n\nthird"]
+
+
+def test_without_notes_strips_each_note_of_housekeepds_at_the_start_and_only_there():
+    notes = [agentrules.limit_message(), agentrules.restart_message(""), agentrules.unproved_message("")[:-2]]
+    for note in notes:
+        assert agentrules.without_notes(note) == ""
+        assert agentrules.without_notes(note + "\n\nmy word") == "my word"
+        assert agentrules.without_notes("my word\n\n" + note) == "my word\n\n" + note    # a note leads, never follows
+    assert agentrules.without_notes(agentrules.restart_message("a\n\nb")) == "a\n\nb"
+    assert agentrules.without_notes(agentrules.limit_message() + "\n\n" + agentrules.unproved_message("x")) == "x"
+    assert agentrules.without_notes("") == "" and agentrules.without_notes("Carry on") == "Carry on"
+
+
+def test_a_stop_on_a_queued_carry_on_names_no_note_of_housekeepds(one_slot, fake, clock, gate):
+    runner = one_slot
+    reset = clock.t + 3600
+    play(fake, out_of_limit(reset), [{"wait_file": str(gate)}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    busy = note(runner, clock)
+    pick(runner, busy, clock.t)
+    wait_until(lambda: len(fake.spawns()) == 2)
+    runner.tell(cid, "a verdict", clock.t)
+    clock.t = reset
+    runner.tick(clock.t)
+    assert state(runner, cid) == "queued"
+    assert what_is_held(runner, cid)["text"] == agentrules.limit_message() + "\n\na verdict"
+    runner.stop_turn(cid, "the user", clock.t)
+    assert stop_lines(runner, cid) == ["stopped: the user; dropped what was waiting: a verdict"]
+    gate.write_text("")
+    settle(runner, clock, busy)
+
+
 def test_a_message_after_a_stop_is_kept_for_a_resume(runner, fake, clock, gate):
     play(fake, closing_run(gate), GOOD)
     cid = runner.ask(None, "one", clock.t)
