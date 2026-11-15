@@ -1104,3 +1104,56 @@ entries go last, in the same commit as the change:
   what 2026-11-03's "a finding's class and 'needs you' are fields, set once at the source" warns against.
 - Lesson: when several clients show one record, the server sends the words to show, built once beside the rule that
   decides them; a stored reason is input to that rule, never shown raw.
+
+## 2026-11-14 One answer says whether a run can vouch for an absence
+- Changed: a run cut off at the runner's output cap (`RunResult.truncated`) now closes nothing for being missing and moves
+  no miss streak, at a scheduled run and at a Resolve check, as an incomplete one (exit 3). `_could_not_tell` answers
+  `its output was cut off` for it, and `_apply_ok` asks that function once for the four places that act on an absence
+  (the inventory's `whole`, the CVE watch's old items, a group's `whole`, the close of a missing finding), where each
+  spelled out `r.incomplete`, three of them with `r.truncated`. A Resolve check that a newer scheduled run overtook reads
+  the answer `_apply_ok` kept for that run (`Engine._unsure`, in memory, by tool and host), and `Store.run_exit`, which
+  read the run row's exit, is gone. While housekeepd stops, a check answers `unknown` whatever it printed, where an
+  incomplete one that printed the finding said `still`. A cut-off first run still takes the security baseline. A group's
+  level and an open case's fix buttons are not among the four: they follow what a run printed, even a run that can't tell,
+  because no shipped tool prints a fail-level member in a group (the CVE watch prints its members at `warn`), or a partial
+  set of buttons on a run that can't tell (the host card prints no unit button when the source of its failed units did not
+  answer, and a button for every restartable failed unit when it did); a tool that did would need that settled first (`docs/design.md`,
+  "Closing").
+- Why we had to change: the close of a missing finding skipped incomplete runs but not cut-off ones, so two runs cut before
+  a finding's line closed it as resolved, while the group and inventory rules skipped both. The Resolve check closed a
+  finding on one cut read, and its newer-run path read exit 3 alone from the run row, which keeps no word of a cut.
+- Original design was wrong because: "can this run say a finding is gone?" was spelled out at each place that acted on an
+  absence, as `r.incomplete` plus, where someone remembered, `r.truncated`. When the cut joined exit 3 as a reason, the
+  close loop and the Resolve check missed it.
+- Lesson: when a second reason joins "I could not look", it goes behind the one answer every reader of an absence asks,
+  never a second flag each reader has to remember. This sharpens 2026-11-01 (exit 3) and 2026-11-03 ("a cut read says
+  so").
+
+## 2026-11-14 A second kind of block on a stream takes a hook on the first one's reader
+- Changed: `inventory.InventoryFilter`, `buttons.ButtonFilter` and `images.ImageFilter` lost `feed`, their line readers
+  and their fence state, and are blocks on one reader, `blocks.Walker(blocks)`, which maps a fence's first info word to
+  its block. A block has `open(info, raw)`, `line(line, raw)`, `close(raw)` (the text that stands in its place) and
+  `end()` (what stands for a block left open, and any last line it owes). `Engine._run` builds one walker with the three
+  blocks, inventory last, in place of the chain `images.feed(buttons.feed(inv.feed(...)))` and its end sequence. The
+  fence rule is two functions, `blocks._opens` and `blocks._closes`, which `segments()`, `Settler` and the walker call;
+  no other module imports `_OPEN`, `_CLOSE` or `_LINES`. Two outputs change, neither reachable from a shipped tool: an
+  image fence closed by a lone `\r` as the stream's last byte shows its image, where it was dropped; and when a run ends
+  inside an image fence, or inside an action fence that holds a refused button, after an inventory block with bad rows,
+  the bad-rows line comes last on a line of its own, where it was lost inside the image or written into the fence. For
+  buttons written one JSON object a line, that put it before the refused buttons' dim lines. For a fence written as one
+  JSON document (a list, or an object over several lines), the line inside it broke the document, so master's chain
+  judged it line by line: a line that was a whole object was judged as one (a dim line, or a kept button), and any other
+  line stayed as text and was no button (a line ending in a comma, a one-line list, a piece of an indented object), so a
+  refused button there kept its JSON with no dim line and a kept one there was lost from `parse`. Now the fence is
+  judged whole, and the refused button leaves with its dim line.
+- Why we had to change: the copies had drifted once already: `ImageFilter.end` read its last line without the lone-`\r`
+  rule the two later copies had. And the chain re-read its own rewritten text: the bad-rows line the first stage added at
+  the end went through the other two, so an image left open swallowed it and an action fence left open kept it inside,
+  ahead of the dim lines of its refused buttons (one object a line; a single JSON document it broke, as above), and alive
+  with no button when every one was refused.
+- Original design was wrong because: each new kind of block got its own copy of the stream reader, chained after the
+  last, with the order between stages a rule written in three docstrings. The block's logic was never the problem; the
+  reader around it was the part copied by hand, and each copy held its own line and its own fence state.
+- Lesson: a second kind of block on a stream takes a hook on the first one's reader, never a copy of it: a copied reader
+  drifts, and a chain of readers re-reads its own rewritten text. This sharpens 2026-11-03 "converted once on the
+  stream".

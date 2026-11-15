@@ -3,6 +3,7 @@ import io
 
 import pytest
 
+from hkcore.blocks import Walker
 from hkcore.inventory import KINDS, InventoryFilter
 from hktool import Report
 
@@ -13,8 +14,9 @@ LINE = "\t".join(ROW)
 def run(text):
     """(the filter after the whole text, what it passed on)."""
     f = InventoryFilter()
-    out = f.feed(text)
-    return f, out + f.end()
+    w = Walker({"inventory": f})
+    out = w.feed(text)
+    return f, out + w.end()
 
 
 def block(*lines, fence="```"):
@@ -38,7 +40,8 @@ def test_split_in_every_place_gives_the_same_result(ending):    # feed a whole o
             + "\n~~~\nlast").replace("\n", ending)
     whole, out = run(text)
     f = InventoryFilter()
-    pieces = "".join(f.feed(c) for c in text) + f.end()
+    w = Walker({"inventory": f})
+    pieces = "".join(w.feed(c) for c in text) + w.end()
     assert pieces == out and f.rows == whole.rows == [ROW, ROW] and f.whole and whole.whole
 
 

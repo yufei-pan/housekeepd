@@ -608,8 +608,8 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   the page, its `hk run` line in a terminal). Its fence is longer than any backtick run in it, so a `log` or a table
   inside stays inside.
 - `inventory`: what is on the host, one row a line, five tab-separated fields: `<kind>`, `<source>`, `<name>`,
-  `<version>`, `<flags>` (`hktool`'s `Report.block`). `inventory.py` takes the rows out on the way through, ahead of
-  the image filter and on every run, so no row reaches `latest`, `parse`, a stream or `/api/status`. A row has a kind
+  `<version>`, `<flags>` (`hktool`'s `Report.block`). `inventory.py` takes the rows out on the way through, on every
+  run, so no row reaches `latest`, `parse`, a stream or `/api/status`. A row has a kind
   of `inventory.KINDS`, a name, and no field over 400 characters; bad rows become one dim line at the end of the text. An
   unclosed block's text is dropped too, and its rows are kept, but the block isn't whole. Only a run of the tool named
   `inventory` (`toolspec.INVENTORY_TOOL`) writes the rows; another tool's block leaves the text and does nothing else.
@@ -617,6 +617,16 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
 
 Fences follow CommonMark, so a block inside a `log` fence is text. Inline `{{level:text}}` spans colour card text
 on the page and in the terminal; pushes and the digest get the bare text.
+
+A run's output is read once on the way through, by one reader (`blocks.Walker`, in `Engine._run`): it finds the fences
+and hands each `action`, `image` and `inventory` fence to that kind's block (`buttons.ButtonFilter`,
+`images.ImageFilter`, `inventory.InventoryFilter`), which says what stands in its place; any other text passes as it
+came. A block's fence inside another fence, a `log` or another block, is text, as `segments()` reads it. A stream that
+ends inside a fence (a killed or timed-out tool, or one cut off at the output cap) ends each block as it stands: an
+open inventory block keeps the rows read so far and is not whole, an open action fence passes less its refused
+buttons, an open image is dropped. The bad-rows line comes last, on a line of its own. The fence rule is written once
+for Python, in `blocks._opens` and `blocks._closes`, which `segments()`, `Settler` and the walker call; the page has
+its own copy in `web/md.js`, held to Python's by the parity test (`tests/test_hk_web_page.py`).
 
 `renderMarkdown` has two narrower readings, for text that must not look like the page's own:
 
@@ -794,8 +804,15 @@ markdown goes through `blocks.parse()`, and its findings are matched against the
   apart or slower counts at once.
 - **Opening.** A counted `fail`, a new security item, a hog past its hold and a detector finding each open a case.
   The engine never pushes these itself.
-- **Closing.** A finding missing from two whole runs in a row closes. An incomplete run (exit 3) closes nothing. A closing
-  `fail` gets "Resolved" only if its push reached the phone; a push still waiting is withdrawn instead.
+- **Closing.** A finding missing from two whole runs in a row closes. An incomplete run (exit 3) closes nothing, and
+  neither does a run cut off at the output cap: what was past the cut is not known to be gone. Either one counts what it
+  printed and moves no miss streak. `_could_not_tell` is the one answer every place that acts on an absence asks:
+  `_apply_ok` asks it once for the four places of a scheduled run (the close of a missing finding, the `seen` members a
+  group drops, the CVE watch's old-form items, and the inventory's rows), and a Resolve check asks it for its own run
+  (see "A check" below). A group's level and a case's fix buttons are not among them: they follow what a run printed,
+  even a run that can't tell, because no shipped tool prints a fail-level member in a group, or a partial set of buttons
+  on a run that can't tell; a tool that did would need that settled first. A closing `fail` gets "Resolved" only if its
+  push reached the phone; a push still waiting is withdrawn instead.
 - **Unreachable hosts.** A host that has not answered for 3 minutes gets one host finding (a `fail`, or a `warn`
   when `may_be_off`), and its cards' grey warnings go. A tool that fails while its host answers greys its card and
   keeps the last good output; after 10 minutes it warns.
@@ -904,16 +921,20 @@ engine's lock, and is applied as a scheduled run (`apply`), so the card and the 
 early. A scheduled run that started before it and ends after (a slow one that read the host before the fix) is older
 than the run last applied for that tool and host (`latest.run_id`), so `apply` only finishes its row: an older read of
 the host never undoes a newer one, whether a check's or the next scheduled run's. Under the lock it then reads what the run printed (`_printed`, folded as `_apply_ok` folds groups): a run that
-failed, timed out, didn't reach the host, or (exit 3) didn't print the finding is `unknown` and changes nothing; a finding
+failed, timed out or didn't reach the host, or one that was incomplete (exit 3) or cut off at the output cap and didn't print
+the finding, is `unknown` and changes nothing (while housekeepd stops, every check is `unknown`, "housekeepd is
+stopping": `apply` applied nothing); a finding
 the run printed, for which an open finding exists for (tool, host, ident), is `still` with that row's level and text now,
 whatever became of its case or of the case's own row (a flap can close it and open another) (a `finding` case
 closes `a rule case follows` when the check is the fail's second sighting, a rule case `no longer fail` when it drops to
 warn: `closed` says how the case closed, `words` what the finding is). When a scheduled run was applied while the check ran
 (`latest.run_id` newer than the check's), it started after the tap and so read the host after the fix: it is judged as
-the check would be, its output is what is read (`Store.run_exit` says whether it was incomplete), and the words, and the
+the check would be, its output is what is read (the answer `_apply_ok` kept for it, `Engine._unsure`, says whether it was
+incomplete or cut off; it is process state, since the check and that run live in one process, and no kept answer reads as
+"could not tell"), and the words, and the
 `check` line, name it ("a run of <tool> on <host> that read the host after the check …"; the line's fold still holds the
 check's own output). One clean read is enough, as for the check: a finding it doesn't print closes the usual way, and an
-incomplete one that doesn't print it is `unknown`. A finding the apply closed, or one the run didn't
+incomplete or cut-off one that doesn't print it is `unknown`. A finding the apply closed, or one the run didn't
 print and a case that closed, is `fixed`; one it didn't print and that is still open closes now through `Engine._close`, the usual way (its Resolved push when it pushed, and
 its case closes as when its finding clears, `cleared before the push` or `resolved`). The debounce's second missing run is
 waived there: it keeps automatic watching from a flap, and here a person says it is fixed and asked for this run. Each
@@ -1261,8 +1282,8 @@ sections point to it.
   systemd.unit(5) "Valid unit names"), or a file that can't be read, makes the rule refuse every unit, and its words
   quote the line and the word. A well-formed name that matches no unit is nothing to housekeepd: only the hosts know
   their units, and a site's test pins each entry it relies on.
-- **Asked where a card's text is made.** `buttons.ButtonFilter` (in `Engine._run`, between the inventory and the image
-  filter, on every run) takes a refused `unit-restart` button out of the run's text and leaves one dim line, `button
+- **Asked where a card's text is made.** `buttons.ButtonFilter` (the action block on the run's walker in `Engine._run`,
+  on every run) takes a refused `unit-restart` button out of the run's text and leaves one dim line, `button
   dropped: unit-restart <unit> <why>`. So nothing made from that run has the button: no finding row, case, push,
   safe-list offer or auto-run, no card detail, no `hk read`. That text is the record of its run: it changes at the
   card's next run (the host card runs every minute), not when the list does.

@@ -71,6 +71,23 @@ _OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 
 
+def _opens(line):
+    """(marker, info) when `line` opens a fence, else None: at least three backticks or tildes after at most three
+    spaces, and no backtick in a backtick fence's info (CommonMark). segments(), Settler and Walker ask this; web/md.js
+    has its own copy, held to these by the parity test."""
+    m = _OPEN.match(line)
+    if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+        return m.group(1), m.group(2)
+    return None
+
+
+def _closes(fence, line):
+    """Whether `line` closes the fence opened with the marker `fence`: the same character, at least as long, and
+    nothing after it but spaces and tabs."""
+    c = _CLOSE.match(line)
+    return bool(c) and c.group(1)[0] == fence[0] and len(c.group(1)) >= len(fence)
+
+
 def segments(text, *, keep_blank=False):
     """Markdown and fenced blocks, in order. Blank lines around markdown are dropped, or kept (a markdown segment
     may then hold only blank lines) so that a viewer can reproduce the source's spacing."""
@@ -90,15 +107,14 @@ def segments(text, *, keep_blank=False):
         lines.pop()
     i = 0
     while i < len(lines):
-        m = _OPEN.match(lines[i])
-        if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
-            fence, info = m.group(1), m.group(2).strip()
+        o = _opens(lines[i])
+        if o:
+            fence, info = o[0], o[1].strip()
             body = []
             first = i
             i += 1
             while i < len(lines):
-                c = _CLOSE.match(lines[i])
-                if c and c.group(1)[0] == fence[0] and len(c.group(1)) >= len(fence):
+                if _closes(fence, lines[i]):
                     break
                 body.append(lines[i])
                 i += 1
@@ -137,16 +153,14 @@ class Settler:
             line = data[start:m.start()]
             start = m.end()
             if self._fence is None:
-                o = _OPEN.match(line)
-                if o and not (o.group(1)[0] == "`" and "`" in o.group(2)):
-                    self._fence = o.group(1)
+                o = _opens(line)
+                if o:
+                    self._fence = o[0]
                 else:
                     self._end = base + start
-            else:
-                c = _CLOSE.match(line)
-                if c and c.group(1)[0] == self._fence[0] and len(c.group(1)) >= len(self._fence):
-                    self._fence = None
-                    self._end = base + start
+            elif _closes(self._fence, line):
+                self._fence = None
+                self._end = base + start
         self._tail = data[start:]
         if not self._end:
             return ""
@@ -165,6 +179,71 @@ class Settler:
 def settled(text):
     """How many characters at the start of `text` are whole lines outside any fence."""
     return len(Settler().feed(text))
+
+
+class Walker:
+    """Reads a run's output once as it streams, with segments()'s fence rules, and hands each fence of a known kind to
+    that kind's block; it knows no kind itself. `blocks` maps a fence's first info word, in lower case, to its block.
+    A fence of any other word passes as it came, and a block's fence inside it (or inside another block) is text of
+    the outer fence, as in segments().
+
+    A block has four methods: open(info, raw), when its fence opens (`info` is the info string after the word, leading
+    spaces dropped; `raw` the opening line with its line ending); line(line, raw), for each line of its body;
+    close(raw), when its fence closes (`raw` the closing line), which returns the text that stands where the block
+    stood; and end(), when the stream ends, which returns what stands for a block left open and any last line the
+    block owes, or "".
+
+    feed() returns the text to pass on now: whole lines only, so a partial last line, and a last "\r" that may be half
+    of a "\r\n", wait for more. end() returns the rest, once: the held line read as a line, then each block's end(), in
+    the order given, on a line of its own. The caller serialises the calls (Engine._run holds its lock around each)."""
+
+    def __init__(self, blocks):
+        self._blocks = blocks
+        self._tail = ""    # an incomplete last line
+        self._fence = None    # the open fence's marker
+        self._block = None    # the block that fence belongs to, or None for a fence of no known kind
+
+    def feed(self, piece):
+        data = self._tail + piece
+        stop = len(data) - 1 if data.endswith("\r") else len(data)    # a "\r" may be half of a "\r\n"
+        out, start = [], 0
+        for m in _LINES.finditer(data, 0, stop):
+            out.append(self._line(data[start:m.start()], data[start:m.end()]))
+            start = m.end()
+        self._tail = data[start:]
+        return "".join(out)
+
+    def end(self):
+        tail, self._tail = self._tail, ""
+        out = self._line(tail.removesuffix("\r"), tail) if tail else ""    # a lone "\r" ended it after all
+        self._fence = self._block = None
+        for block in self._blocks.values():
+            last = block.end()
+            if last and out and not out.endswith(("\n", "\r")):    # only end()'s own text can lack a line end
+                out += "\n"
+            out += last
+        return out
+
+    def _line(self, line, raw):
+        """What one line (`raw` with its line ending) turns into."""
+        if self._fence is None:
+            o = _opens(line)
+            if o is None:
+                return raw
+            self._fence = o[0]
+            words = o[1].split(None, 1)
+            self._block = self._blocks.get(words[0].lower()) if words else None
+            if self._block is None:
+                return raw
+            self._block.open(words[1] if len(words) > 1 else "", raw)
+            return ""
+        if _closes(self._fence, line):
+            block, self._fence, self._block = self._block, None, None
+            return raw if block is None else block.close(raw)
+        if self._block is None:
+            return raw
+        self._block.line(line, raw)
+        return ""
 
 
 @dataclass

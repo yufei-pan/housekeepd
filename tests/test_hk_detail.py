@@ -249,7 +249,7 @@ def test_a_failed_run_keeps_the_last_detail_and_its_exit_and_says_why(engine):
     engine.runner.down = {"vps"}
     tick(engine)
     engine.store.thin(engine.clock.t)    # the kept run's row is gone (7 days); the card's row keeps its exit
-    assert engine.store.run_exit(got["run_id"]) is None
+    assert engine.store._query("SELECT id FROM runs WHERE id = ?", (got["run_id"],)) == []
     got = engine.kept_detail("cve", "vps")
     assert got["exit"] == 3 and section(engine, "cve", "vps")["grey"] == "unreachable"
     assert (got["said"], got["why"]) == ("From the run at 2026-11-01 08:00", "the host is unreachable now")
@@ -392,7 +392,7 @@ def test_hk_read_detail_exits_as_the_kept_run_did(srv):
     engine.clock.t += 8 * 86400
     tick(engine)
     engine.store.thin(engine.clock.t)    # the kept run's own row is gone
-    assert engine.store.run_exit(engine.store.latest("cve", "hub")["run_id"]) is None
+    assert engine.store._query("SELECT id FROM runs WHERE id = ?", (engine.store.latest("cve", "hub")["run_id"],)) == []
     engine.runner.exit = 0    # a run now would exit 0
     engine.runner.calls.clear()
     code, out, err = hk(config, "read", "cve", "hub", "--detail")

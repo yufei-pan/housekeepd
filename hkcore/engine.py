@@ -24,8 +24,8 @@ import urllib.parse
 
 from hkcore import scrub, sessions, subagents, toolspec
 from hkcore.agent import AgentOff, AgentRunner
-from hkcore.blocks import (LEVEL_ORDER, buttons_for, drop_detail, drop_status_lines, group_face, one_line, parse,
-                           verdict_text)
+from hkcore.blocks import (LEVEL_ORDER, Walker, buttons_for, drop_detail, drop_status_lines, group_face, one_line,
+                           parse, verdict_text)
 from hkcore.buttons import ButtonFilter
 from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S,
                           UNREACHABLE, CaseBook, _reason, needs_you)
@@ -34,7 +34,7 @@ from hkcore.images import ImageFilter
 from hkcore.inventory import InventoryFilter
 from hkcore.notify import DAILY_CAP, PRIORITY
 from hkcore.proposals import Proposals
-from hkcore.runner import INCOMPLETE, RunResult, run_tool
+from hkcore.runner import RunResult, run_tool
 from hkcore.safelist import SafeList
 from hkcore.toolspec import HOSTS_TOOL, INVENTORY_TOOL
 from hkcore.triage import button_note, refused_restart
@@ -225,7 +225,8 @@ def _printed(parsed):
 
 def _could_not_tell(r, known=()):
     """Why a run can't say whether a finding is gone, or "" when it can: one that failed, timed out or never reached
-    its host, or an incomplete one (exit 3: a source that didn't answer may hold it)."""
+    its host, an incomplete one (exit 3: a source that didn't answer may hold it), or one whose output was cut off at
+    the runner's cap (what was past the cut may hold it). The one answer every place that acts on an absence asks."""
     if r.unreachable:
         return "the host did not answer"
     if r.timed_out:
@@ -234,6 +235,8 @@ def _could_not_tell(r, known=()):
         return "a source it reads did not answer"
     if not r.ok:
         return _reason_cut(r.reason or ("exit %s" % r.exit if r.exit is not None else "it failed"), known)
+    if r.truncated:
+        return CUT_OFF
     return ""
 
 
@@ -342,6 +345,9 @@ class Engine:
         self._rerun = set()    # running instances to start again as soon as they finish
         self._last_ok = {}    # host -> time of its latest run that reached it; startup counts
         self._lock = threading.RLock()
+        # (tool, host) -> _could_not_tell's answer for the run latest.run_id names, kept by _apply_ok: a Resolve check
+        # that a newer run overtook reads it (resolve_case). Process state: the check and that run live in one process
+        self._unsure = {}
         # the cases: a fail opens one instead of pushing; the CaseBook takes this engine's lock before its own
         self.cases = cases if cases is not None else CaseBook(store, config, hosts, notifier=notifier, clock=clock,
                                                               tools=tools)
@@ -622,13 +628,13 @@ class Engine:
         return env
 
     def _run(self, tool, host, args, detail, on_output, scheduled, case=None):
-        """One run, with an output folder of its own (removed again when it stays empty). Image blocks are
-        decoded into that folder on the way through (images.ImageFilter, once per run), and an inventory block's
-        rows leave the text ahead of that (inventory.InventoryFilter) for the result's `rows`: `on_output` and the
-        returned output both carry the filtered text, never the base64 or a row. A `unit-restart` button that is no fix
-        leaves the same way (buttons.ButtonFilter, `_button_note`), so no card, finding, case, push, offer or auto-run
-        is made with one from this run on: that is what a card shows, and no guard. The guard is run_now's door, which
-        every run for a button, a code or a rule passes. Only a local tool learns the folder. A `run_on = "local"` tool
+        """One run, with an output folder of its own (removed again when it stays empty). Its output is read once on
+        the way through (blocks.Walker), with a block for each kind that leaves the text: an image block is decoded
+        into that folder (images.ImageFilter), and an inventory block's rows go to the result's `rows`
+        (inventory.InventoryFilter): `on_output` and the returned output both carry the walked text, never the base64
+        or a row. A `unit-restart` button that is no fix leaves the same way (buttons.ButtonFilter, `_button_note`), so
+        no card, finding, case, push, offer or auto-run is made with one from this run on: that is what a card shows,
+        and no guard. The guard is run_now's door, which every run for a button, a code or a rule passes. Only a local tool learns the folder. A `run_on = "local"` tool
         runs here for every host, as that host (HK_HOST); a tool with an `expected` param gets the host's Expected item
         keys in it. An agent tool that isn't as approved raises LookupError instead."""
         self._verify_agent_tool(tool)
@@ -642,8 +648,10 @@ class Engine:
         run_id = self.store.start_run(tool.name, host.name, scheduled, self.clock(), case_id=case)
         out_dir = Path(self.config.out_dir) / str(run_id)
         started = self.clock()
-        images, inv = ImageFilter(out_dir, run_id, self.config.secrets()), InventoryFilter()
-        buttons = ButtonFilter(lambda action: self._button_note(action, host.name))
+        inv = InventoryFilter()
+        walker = Walker({"action": ButtonFilter(lambda action: self._button_note(action, host.name)),
+                         "image": ImageFilter(out_dir, run_id, self.config.secrets()),
+                         "inventory": inv})    # last: its bad-rows line follows what a block left open gives
         fed, passed, lock = [], [], threading.Lock()
         listener, done = [on_output], []
 
@@ -655,13 +663,13 @@ class Engine:
                 try:
                     listener[0](text)
                 except Exception:
-                    listener[0] = None    # a broken listener must not stop the filtering
+                    listener[0] = None    # a broken listener must not stop the walk
 
         def sink(text):
             with lock:
                 if not done:    # a straggling reader thread's piece after the run ended goes nowhere
                     fed.append(text)
-                    pass_on(images.feed(buttons.feed(inv.feed(text))))
+                    pass_on(walker.feed(text))
 
         try:
             r = self.runner(tool, host, args, detail, lib_dirs=self.lib_dirs,
@@ -677,9 +685,8 @@ class Engine:
             # one of r.output and `seen` is a prefix of the other. When r.output is the shorter one (an error
             # result's "", a straggler's piece streamed after the runner joined its output) nothing is missing.
             if r.output.startswith(seen):
-                pass_on(images.feed(buttons.feed(inv.feed(r.output[len(seen):]))))
-            pass_on(images.feed(buttons.feed(inv.end()) + buttons.end()))
-            pass_on(images.end())
+                pass_on(walker.feed(r.output[len(seen):]))
+            pass_on(walker.end())
             done.append(True)
             output = "".join(passed)
         try:
@@ -847,23 +854,28 @@ class Engine:
             self._error(tool, host, e, now)
 
     def _apply_ok(self, tool, host, run_id, r, now):
-        """A run that printed its findings. An incomplete one (exit 3: a source did not answer) counts what it
-        printed, new and changed findings alike, but closes nothing for being missing and moves no miss streak:
-        what the silent source would have shown is not known to be gone."""
+        """A run that printed its findings. One that can't say a finding is gone (_could_not_tell: an incomplete run,
+        exit 3, a source did not answer; or one cut off at the output cap) counts what it printed, new and changed
+        findings alike, but acts on no absence (`unsure`, asked at four places below): it closes nothing for being
+        missing and moves no miss streak, drops no group member, no old-form CVE item and no inventory row. What the
+        silent source, or the output past the cut, would have shown is not known to be gone. A group's level and the
+        open case's buttons follow what it printed, as for a whole run."""
+        unsure = _could_not_tell(r)    # an ok or incomplete run: incomplete, cut off, or ""
         parsed = parse(r.output)
         if parsed.metrics:
             self.store.add_samples(tool.name, host.name, parsed.metrics, now)
         self.store.set_latest(tool.name, host.name, run_id, r.output, now, None, None, detail=r.detail,
                               exit=r.exit)
+        self._unsure[(tool.name, host.name)] = unsure    # always the answer of the run latest.run_id names
         if r.rows is not None and tool.name == INVENTORY_TOOL:    # another tool's block can't close the host's rows
-            self.store.inventory_apply(host.name, r.rows, r.rows_whole and not r.incomplete and not r.truncated, now)
+            self.store.inventory_apply(host.name, r.rows, r.rows_whole and not unsure, now)
         current = _printed(parsed)
         rows = {row["ident"]: row for row in self.store.open_findings()
                 if row["tool"] == tool.name and row["host"] == host.name}
         if GREY in rows:
             self._close(rows[GREY], now)
         expected = self._baseline(tool, host, current, rows, r.incomplete, now)
-        if tool.name == CVE_TOOL and not r.incomplete and not r.truncated:
+        if tool.name == CVE_TOOL and not unsure:
             self._drop_copied(host.name)
         groups = _fold(current)
         quick = tool.every is not None and tool.every >= NO_DEBOUNCE_EVERY_S
@@ -872,13 +884,12 @@ class Engine:
                           now=now, kind=f.kind, hold=f.hold if f.kind == "hog" else None,
                           debounce=not (quick and f.kind == "security"), members=groups.get(ident))
             if ident in groups:
-                self.store.set_group(tool.name, host.name, ident, [m.ident for m in groups[ident]],
-                                     not r.incomplete and not r.truncated)
+                self.store.set_group(tool.name, host.name, ident, [m.ident for m in groups[ident]], not unsure)
         for ident, row in rows.items():
             if ident in expected:
                 self._close(row, now, resolve=False)    # an Expected item never counts as missing: it goes quietly
                 continue
-            if ident in current or _core_ident(ident) or r.incomplete:
+            if ident in current or _core_ident(ident) or unsure:
                 continue
             missing = row["missing_streak"] + 1
             if missing >= DEBOUNCE_RUNS:
@@ -1632,16 +1643,20 @@ class Engine:
 
         With no check behind the case the user's word closes it (CaseBook.resolve), and its turn stops, as on a Dismiss. With
         one (CaseBook.check_of) the finding's tool runs now on its host, as the user's run with its normal limits, and is
-        applied as its scheduled run would be, out of the engine's lock while it runs. Then, under the lock: a run that
-        can't tell leaves the case open; a finding the run closed, or a case that closed with it (a rule case whose finding
-        left `fail`), is fixed; a finding it printed is still there; one it didn't print closes now, the usual way
-        (_close: a Resolved push when it pushed, and its case closes as when its finding clears), with no wait for a
-        second run: the debounce keeps the watch from a flap, and here a person says it is fixed and asked for this run.
-        A finding the run printed is still there whatever became of its case (or of its row: a flap may have closed it and
-        opened another, whose level and text are the answer); `closed` says how the case closed. When a scheduled run was
-        applied while the check ran, that run read the host later, so its output is what is read, and a finding it doesn't
-        print is not closed on one read: `unknown`. Each
-        check adds a `check` line with the run's whole output. The reason goes on that line and after the close reason."""
+        applied as its scheduled run would be, out of the engine's lock while it runs. Then, under the lock: while
+        housekeepd stops, apply applied nothing, so the answer is `unknown` whatever the run printed; a run that can't tell
+        (_could_not_tell: it failed, timed out, didn't reach the host, was incomplete or was cut off) leaves the case open,
+        `unknown`, unless it was applied (ok or incomplete) and printed the finding, which is then still there; a finding
+        the run closed, or a case that closed with it (a rule case whose finding left `fail`), is fixed; a finding it
+        printed is still there; one it didn't print closes now, the usual way (_close: a Resolved push when it pushed, and
+        its case closes as when its finding clears), with no wait for a second run: the debounce keeps the watch from a
+        flap, and here a person says it is fixed and asked for this run. A finding the run printed is still there whatever
+        became of its case (or of its row: a flap may have closed it and opened another, whose level and text are the
+        answer); `closed` says how the case closed. When a scheduled run was applied while the check ran, that run read the
+        host later, so it is judged as the check would be: its output is what is read, with the answer _apply_ok kept for
+        it (`_unsure`; none kept reads as can't tell), and a finding it doesn't print closes on that one read unless it
+        can't tell. Each check adds a `check` line with the run's whole output. The reason goes on that line and after the
+        close reason."""
         with self._lock:
             case = self.cases._case(case_id)
             if case["closed"] is not None:
@@ -1673,15 +1688,14 @@ class Engine:
             where = "%s on %s" % (tool.name, host.name)    # opened a new one
             if superseded:    # it started after the tap, so it read the host after the fix: it is judged as the check is
                 where = "a run of %s on %s that read the host after the check" % (tool.name, host.name)
-                incomplete = self.store.run_exit(last["run_id"]) == INCOMPLETE    # applied: it was ok or incomplete
-                unsure = "a source it reads did not answer" if incomplete else ""
+            if self.stopping:    # apply applied nothing: whatever the check printed, it moved nothing
+                unsure, applied = "housekeepd is stopping", False
+            elif superseded:    # only _apply_ok moves latest.run_id, so that run was applied, and its answer kept
+                unsure, applied = self._unsure.get((tool.name, host.name), "its answer was not kept"), True
             else:
-                incomplete = r.incomplete
-                unsure = _could_not_tell(r, self.config.secrets())
-            if self.stopping:
-                unsure = "housekeepd is stopping"
+                unsure, applied = _could_not_tell(r, self.config.secrets()), r.ok or r.incomplete    # what apply applies
             gone = False
-            if unsure and not (incomplete and ident in printed):
+            if unsure and not (applied and ident in printed):    # a run that was applied and printed it: still there
                 state, words = "unknown", "%s could not tell: %s" % (where, unsure)
             elif live is not None and ident in printed:    # whatever became of the case (a rule case that closed as its
                 state, words = "still", "%s still shows it: %s %s" % (    # fail dropped to warn)

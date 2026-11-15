@@ -1,6 +1,7 @@
 import base64
 import os
 
+from hkcore.blocks import Walker
 from hkcore.images import DROPPED, ImageFilter
 from hktool import Report
 
@@ -16,10 +17,10 @@ def block(data, name, alt="", width=76):
 
 
 def run(text, out, pieces=None):
-    f = ImageFilter(out, 7)
+    w = Walker({"image": ImageFilter(out, 7)})
     if pieces is None:
-        return f.feed(text) + f.end()
-    return "".join(f.feed(text[i:i + pieces]) for i in range(0, len(text), pieces)) + f.end()
+        return w.feed(text) + w.end()
+    return "".join(w.feed(text[i:i + pieces]) for i in range(0, len(text), pieces)) + w.end()
 
 
 def test_png_block_becomes_a_file_and_a_markdown_image(tmp_path):
@@ -87,12 +88,12 @@ def test_text_inside_a_log_fence_that_looks_like_an_image_stays_text(tmp_path):
 
 
 def test_other_text_streams_through_at_once(tmp_path):
-    f = ImageFilter(tmp_path, 7)
-    assert f.feed("line one\n") == "line one\n"
-    assert f.feed("```status\nwarn x\n```\n") == "```status\nwarn x\n```\n"
-    assert f.feed("```image y.png\nAAAA") == ""
-    assert f.feed("\n```\nz") == DROPPED
-    assert f.end() == "z"
+    w = Walker({"image": ImageFilter(tmp_path, 7)})
+    assert w.feed("line one\n") == "line one\n"
+    assert w.feed("```status\nwarn x\n```\n") == "```status\nwarn x\n```\n"
+    assert w.feed("```image y.png\nAAAA") == ""
+    assert w.feed("\n```\nz") == DROPPED
+    assert w.end() == "z"
 
 
 def test_at_most_images_max_per_run(tmp_path):

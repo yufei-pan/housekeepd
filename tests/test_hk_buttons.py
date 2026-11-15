@@ -7,7 +7,7 @@ import json
 import pytest
 
 from hk_testlib import make_tool, wait_until
-from hkcore.blocks import parse
+from hkcore.blocks import Walker, parse
 from hkcore.buttons import ButtonFilter
 from hkcore.toolspec import load_tools
 from test_hk_engine import (APP, HOSTS, LABELLED_RESTART, RUN, button, host_of, make_engine, make_tools, result, status_block,
@@ -25,10 +25,11 @@ def drop(*units):
 
 def run_through(f, text, size=0):
     """`text` fed in pieces of `size` characters (all at once when 0), then ended."""
+    w = Walker({"action": f})
     out = ""
     for i in range(0, len(text), size or max(len(text), 1)):
-        out += f.feed(text[i:i + (size or len(text))])
-    return out + f.end()
+        out += w.feed(text[i:i + (size or len(text))])
+    return out + w.end()
 
 
 def act(unit, key="unit:x", label="Restart it"):
