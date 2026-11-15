@@ -2535,6 +2535,36 @@ def test_a_cut_off_run_clears_no_member(watch):
     assert watch.store.item("cve", "hub", cve_key(3))["grp"] == "" and watch.store.item("cve", "hub", cve_key(2))["grp"] == ""
 
 
+FAIL_1 = "fail [%s] CVE-2026-1001 remote, no login, high impact: webd (exposed tcp/8443)" % cve_key(1)    # no shipped tool
+# prints a fail member of a group; a fixture does, to pin what the engine does when one does
+
+
+@pytest.mark.parametrize("how", [dict(truncated=True), dict(exit=3)])
+def test_a_run_that_cant_tell_keeps_a_pushed_groups_level(watch, how):
+    """What it printed is some of the group's members: a fail member past the cut, or in a source that did not answer,
+    is not known to be gone, so the group stays at fail and no Resolved goes out. A whole run that drops it does lower it."""
+    cve_run(watch)
+    cve_run(watch, [HEAD, FAIL_1, *net(2, 3)], info=GROUP)
+    wait(watch)
+    assert (group_row(watch)["level"], group_row(watch)["pushed"], kinds(watch)) == ("fail", 1, ["security"])
+    cve_run(watch, [HEAD, *net(2)], info=GROUP, **how)
+    wait(watch)
+    assert (group_row(watch)["level"], group_row(watch)["pushed"], kinds(watch)) == ("fail", 1, ["security"])
+    cve_run(watch, [HEAD, FAIL_1, *net(2, 3)], info=GROUP)    # whole again: nothing to send
+    wait(watch)
+    assert (group_row(watch)["level"], kinds(watch)) == ("fail", ["security"])
+    cve_run(watch, [HEAD, *net(2)], info=GROUP)    # whole, and the fail member is gone
+    wait(watch)
+    assert (group_row(watch)["level"], group_row(watch)["pushed"], kinds(watch)) == ("warn", 0, ["security", "resolved"])
+
+
+def test_a_cut_off_run_that_prints_a_fail_member_raises_the_group(watch):
+    """The level of a group is no lower than its open row's, and no lower than what the run printed."""
+    pushed_group(watch, 1, 2)
+    cve_run(watch, [HEAD, FAIL_1, *net(2)], info=GROUP, truncated=True)
+    assert group_row(watch)["level"] == "fail"
+
+
 def closed_group(engine, *n):
     case = pushed_group(engine, *n)
     cve_run(engine)
@@ -3611,6 +3641,19 @@ def test_open_case_takes_its_cards_current_button(labelled):
     feed(labelled, "host", "vps", [APP], extra=button("b.service"))    # the same button again changes nothing
     assert labelled.cases.detail(cid, labelled.clock.t, with_code=True)["fix"]["code"] == fix["code"]
     assert not [c for c in labelled.runner.calls if c[0] == "unit-restart"]
+
+
+@pytest.mark.parametrize("how", [dict(truncated=True), dict(exit=3)])
+def test_a_run_that_cant_tell_leaves_the_cases_buttons_alone(labelled, how):
+    """The buttons it printed are some of the card's (the rest may be past the cut): the open case keeps its own, and
+    its valid fix code is not voided as changed. A whole run that shows another button does void it."""
+    cid, code = app_case(labelled, unit="a.service")
+    feed(labelled, "host", "vps", [APP], extra=button("b.service"), **how)
+    assert labelled.store.fix_code(code)["void"] is None
+    fix = labelled.cases.detail(cid, labelled.clock.t, with_code=True)["fix"]
+    assert (fix["code"], fix["args"]) == (code, {"unit": "a.service"})
+    feed(labelled, "host", "vps", [APP], extra=button("b.service"))
+    assert labelled.store.fix_code(code)["void"] == "changed"
 
 
 def test_tapping_a_changed_fix_code_is_refused_saying_it_changed(labelled):
