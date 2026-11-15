@@ -1949,7 +1949,8 @@ def test_a_socket_with_no_process_still_there_in_the_second_read_is_the_kernels(
 
 
 def test_a_failing_second_read_leaves_sockets_unanswered(tool, world):
-    """What the first read showed is not kept: its orphan may be gone, so no listener is said of."""
+    """A failing second read is no answer: the first read's orphan may be gone, so it is not reported, and the sockets
+    read as not answered (exit 3)."""
     world.ss_reads = [(0, ORPHAN, ""), (124, "", "")]
     r = world.go(tool)
     assert r.rc == 3 and "Not answered: sockets" in r.text and "Exposure not known" not in r.text
