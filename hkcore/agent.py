@@ -54,10 +54,10 @@ STOP_TERM_S = 10    # a stopped process with no exit after this long gets SIGTER
 # (2026-11-05 to 11-14) needed it after a good turn, the exit time is not logged, and a user Stop that needed it leaves
 # no line; 10 s is far past an interrupt's answer, so one still there ignored it. Look again about 2026-12-14
 STOP_KILL_S = 5    # and SIGKILL this long after that: the measured service stops each took 0 to 3 s after SIGTERM
-CANCEL_WAIT_S = 1.0    # for a cancelling interrupt's answer, which names the words the Stop's line names: Claude Code
-# 2.1.325 answered every interrupt within 9 ms (6 probes, 2026-11-14, all after its init with no tool running: one
-# during a running tool is not measured yet); a Stop tap waits this long at most, and past it the line says the words
-# may still run
+CANCEL_WAIT_S = 1.0    # for a cancelling interrupt's answer, which lists the words the Stop's line names: Claude Code
+# 2.1.325 answered every interrupt after its init within 9 ms (6 probes, 2026-11-14: five during a running Bash tool,
+# 3 to 9 ms, and one during model output, 2 ms); a Stop tap waits this long at most, and past it the line says the
+# cancel wasn't confirmed
 CANCELS = "interrupt_cancel_queued_v1"    # in `system/init`'s capabilities: an interrupt can cancel the messages that
 # wait, and its answer lists the uuids of those it cancelled (probed on 2.1.325, 2026-11-14; not in the public docs)
 LIMIT_RETRY_S = 3600    # a `limited` case tries again this often when its reset is unknown or further off, or at its
@@ -921,15 +921,10 @@ class AgentRunner:
     # -- stopping ------------------------------------------------------------------------------------------
 
     def stop_turn(self, case_id, why, now):
-        """Ends what the case is doing, and drops what waits for it, saying so. The line names every word dropped, in
-        the order told: a live process's that were never written to it (before its first `init` every follow-up is one)
-        or that Claude Code says it cancelled, then the row's held words. A word written to it that the answer doesn't
-        list as cancelled was the stopped turn's, and isn't named. With no answer, because the Claude Code was not asked
-        to cancel or didn't answer in time, every word written after the first message may still run once the process
-        has had its `init`, and the line says that (`_stop_process`); before its `init` the first message is the stopped
-        turn's and nothing else was written. None of housekeepd's own notes are named (`without_notes`). Nothing going
-        on: nothing to do. Under no lock: it writes to the process and the CaseBook, and waits up to CANCEL_WAIT_S for
-        the answer, only when the `init` listed CANCELS, the interrupt went out and a follow-up was ever written."""
+        """Ends what the case is doing, and drops what waits for it, saying so: the line names the words dropped, in the
+        order told (`_stop_process`'s, then the row's held words; never housekeepd's own notes, `without_notes`), and says
+        when Claude Code didn't confirm the cancel. Nothing going on: nothing to do. Under no lock: it writes to the
+        process and the CaseBook, and may wait up to CANCEL_WAIT_S for the answer."""
         with self._lock:
             case = self._case(case_id)
             proc = self._procs.get(case["id"])
@@ -951,12 +946,12 @@ class AgentRunner:
                 proc.dropped = True    # and the process may exit before _stop_process clears its outbox
                 proc.kept = False    # its copy went with the held words
             self._forget_push(cid)
-        gone, sent = self._stop_process(proc, now, "void, stopped", drops) if proc is not None else ((), ())
+        gone, unconfirmed = self._stop_process(proc, now, "void, stopped", drops) if proc is not None else ((), False)
         told = [*gone, *([(held["text"], held["typed"])] if held else [])]
-        words, maybe = (_joined(*(agentrules.without_notes(w) for w, _ in part)) for part in (told, sent))
+        words = _joined(*(agentrules.without_notes(w) for w, _ in told))
         said = ["stopped: %s" % why if why else "stopped"] if proc is None or first else []
         said += ["dropped what was waiting: %s" % words] if words else []
-        said += ["Claude Code may still run what it was sent: %s" % maybe] if maybe else []
+        said += ["Claude Code didn't confirm the cancel: what it was already sent may still run"] if unconfirmed else []
         if said:
             self.cases.add_agent_line(cid, now, "agent", "; ".join(said))
 
@@ -964,19 +959,12 @@ class AgentRunner:
         """`stop_at` first: the interrupt's own error result is no failure. The state is `closing`, so a message from
         here on is held for a `--resume` at exit. An interrupt, and stdin's end once the interrupt's `result` comes
         (`_on_result`), or at once when no turn is running: a prompt open at stdin's end alone would be denied and
-        the model would go on. `tick` escalates from `stop_at`.
-        The interrupt says `cancel_queued` when this process's `init` listed CANCELS: Claude Code then drops the
-        messages waiting, and its answer lists their uuids (`stamps`); a plain interrupt leaves them to run once the
-        turn is over (both probed on 2.1.325). Nothing but the first message is written before the first `init`
-        (`_flush`), so a Stop before it has only that one in Claude Code, and its plain interrupt aborts that turn.
-        `drops`, the Stop that dropped the words: returns (gone, sent), each [(text, typed)] in the order told. `gone`
-        is what is dropped for sure: what was never written (a first message the Stop beat, the outbox) and what the
-        answer lists, read from `stamps` in the order written, since a `result` may have cleared the word from
-        `unseen` before the Stop. A written word the answer doesn't list was the stopped turn's, and is in neither; so
-        is the first message. `sent`, with no answer (no cancel asked, or none in CANCEL_WAIT_S), is every word
-        written after the first, which may still run: one the turn had folded in reads so too, the cautious direction,
-        and before the first `init` there is none, as only the first message was written. The wait for the answer is made only when the `init` listed CANCELS, the interrupt went out and a
-        follow-up was ever written."""
+        the model would go on. `tick` escalates from `stop_at`. The interrupt cancels what waits in Claude Code when this
+        process's `init` listed CANCELS (design.md, Stop).
+        Returns (gone, unconfirmed), for `drops`, the Stop that dropped the words (a repeat Stop: nothing): `gone` is
+        [(text, typed)] in the order told, what was never written (a first message the Stop beat, the outbox) and what
+        the answer lists as cancelled; `unconfirmed` is True when no answer was read though a follow-up was ever written,
+        so what was sent may still run."""
         with self._lock:
             if proc.stop_at is None:
                 proc.stop_at = now
@@ -999,7 +987,7 @@ class AgentRunner:
             if proc.result is not None or proc.stdin is None:    # no turn to interrupt, so no result will come
                 self._close_stdin(proc)
         if not drops:
-            return (), ()
+            return (), False
         cancelled = None    # the uuids Claude Code says it cancelled; None when it said nothing of them
         if cancel and asked and len(written) > 1 and proc.answered.wait(self.CANCEL_WAIT_S):    # a follow-up was written
             cancelled = proc.cancelled
@@ -1007,11 +995,7 @@ class AgentRunner:
         gone = [entry for entry in given if id(entry) not in stamped]    # never written: a first message the Stop beat
         if cancelled is not None:    # the words it lists, in the order written: a `result` may have cleared one from `unseen`
             gone += [entry for stamp, entry in written if stamp in cancelled]
-        # no answer: every word written after the first message (the stopped turn's own) may still run, a `result` having
-        # cleared some from `unseen` while they still waited in Claude Code. One the turn had folded in reads so too.
-        # Before the first `init` only the first message is written (`_flush`), so there is none to say then
-        sent = [entry for _, entry in written[1:]] if cancelled is None else []
-        return [*gone, *outbox], sent
+        return [*gone, *outbox], cancelled is None and len(written) > 1    # not narrowed by `asked`: that is a guess too
 
     def _push(self, case_id, title, body, security=False):
         """A push about a conversation. A failure here costs only the push."""
