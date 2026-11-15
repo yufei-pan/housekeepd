@@ -672,6 +672,62 @@ def test_socket_in_a_shared_folder_is_refused():
     assert stat.S_IMODE(os.stat("/tmp").st_mode) == 0o1777 and not Path("/tmp/hk-web-test.sock").exists()
 
 
+def test_a_file_at_the_sockets_path_that_is_not_a_socket_is_refused_and_kept():
+    """Only a socket is ever removed at the socket's path: a regular file (a config file named as the socket), a folder
+    with a file in it, a link (to a file or to a dead socket) and a FIFO are refused with the message and kept byte for byte, though socket_in_use says
+    "nothing here" about each (connect is refused), so the refusal is the one guard. A stale socket is still replaced."""
+    base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
+    data = b"[paths]\nsocket = 'x'\n\x00\xff"
+    try:
+        run = base / "run"
+        run.mkdir()
+        os.chmod(run, 0o700)    # mkdir's mode takes the umask
+        path = run / "web.sock"
+        (base / "target").write_bytes(data)
+        dead = base / "dead.sock"
+        gone = socket.socket(socket.AF_UNIX)
+        gone.bind(str(dead))
+        gone.close()    # a dead socket elsewhere: a link to it is judged as the link it is (lstat), not as a socket
+        for kind in ("file", "folder", "link", "fifo", "link to a dead socket"):
+            if kind == "file":
+                path.write_bytes(data)
+            elif kind == "folder":
+                path.mkdir()
+                (path / "inner").write_bytes(data)
+            elif kind == "link":
+                os.symlink(base / "target", path)
+            elif kind == "fifo":
+                os.mkfifo(path)
+            else:
+                os.symlink(dead, path)
+            assert not web.socket_in_use(path)
+            with pytest.raises(ValueError, match="paths.socket names an existing file that is not a socket: %s " % path):
+                web.make_servers(FakeEngine(), Config(socket=path, events_listen=None))
+            if kind == "file":
+                assert path.read_bytes() == data and stat.S_ISREG(os.lstat(path).st_mode)
+                path.unlink()
+            elif kind == "folder":
+                assert (path / "inner").read_bytes() == data
+                shutil.rmtree(path)
+            elif kind == "link":
+                assert os.readlink(path) == str(base / "target") and (base / "target").read_bytes() == data
+                path.unlink()
+            elif kind == "fifo":
+                assert stat.S_ISFIFO(os.lstat(path).st_mode)
+                path.unlink()
+            else:
+                assert os.readlink(path) == str(dead) and stat.S_ISSOCK(os.lstat(dead).st_mode)
+                path.unlink()
+        old = socket.socket(socket.AF_UNIX)
+        old.bind(str(path))
+        old.close()    # a stale socket where the files were
+        servers = web.make_servers(FakeEngine(), Config(socket=path, events_listen=None))
+        assert stat.S_ISSOCK(os.lstat(path).st_mode) and web.socket_in_use(path)
+        servers[0].server_close()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def test_oversized_body_is_413(srv):
     auth = VPS
     big = json.dumps({"title": "x", "body": "y" * 65536}).encode()

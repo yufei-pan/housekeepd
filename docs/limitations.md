@@ -107,8 +107,9 @@ change takes it. Reviewers read this first and don't raise these again.
 
 ### The agent runs as root, and its rules narrow it without walling it in
 - Kind: known limitation.
-- What the operator sees: the permission patterns cover what Claude usually writes, not `sh -c`, an interpreter or
-  `env -u HK_AGENT`. A determined agent could edit installed tools, read the token or any key on the host, or send forged
+- What the operator sees: the permission patterns cover what Claude usually writes, not `sh -c`, an interpreter,
+  `env -u HK_AGENT`, or an `hk` verb that is quoted or escaped (`hk "run" ...`, which a live check found also goes
+  through in auto mode). A determined agent could edit installed tools, read the token or any key on the host, or send forged
   page headers to the socket.
 - Why: an unprivileged agent would lose `claude --resume` from the user's root terminal and most of its reach.
 - Revisit when: an unprivileged agent would still be useful.
@@ -1027,7 +1028,8 @@ change takes it. Reviewers read this first and don't raise these again.
   as an escape's (R248).
 - Why: the per-character pattern meets a new combination with each review round, and each alternative added to it
   costs compile time and needs its own check that a long run still costs linear time. Design note: decoded views of
-  the URL, HTML and JSON layers with position maps, as this version's decode view does for base64 (P5): decode each
+  the URL, HTML and JSON layers with position maps (this core has no decoded view of any layer yet, base64 included:
+  see "A whole-value base64 or hex copy of a known value shows"): decode each
   layer once, match the known values in the decoded text, and map each hit back to the text as written. That also
   ends the backtracking of a stored value with 16 or more `"` in a row against runs of `\"`, exponential today (no
   real stored value has such a run, and a scan's deadline, P9, bounds it).
@@ -1105,8 +1107,10 @@ change takes it. Reviewers read this first and don't raise these again.
   shows as the stored copy reads. Nothing is hidden or shown wrongly, only late.
 - Why: the stream sends at line feeds (web.py's `_LineDoor`), and a carriage return is no line end to it.
 - Revisit when: the next version: release at a carriage return as at a line feed. Then `_LineDoor`'s invariant (no known
-  value holds a line feed) must cover `\r` too, with its test, or `values_of` must split at `\r`: values can hold one
-  (a CR-only key file, a quoted CR).
+  value holds a line feed) must cover `\r` too, with its test. No value read from a secret file holds one (a carriage
+  return ends a name-value pair and a line as a line feed does, and `test_no_value_of_any_reader_holds_a_line_feed`
+  pins it), but a config token can: `config._one_line` (a triage key) and `load_config`'s inline check (an event
+  token) refuse a line feed only. So the invariant also needs both to refuse a `\r`.
 
 ### Stored tokens with `%`, `:`, `$` or `@` and no token rule can show under a cut
 - Kind: deferred.

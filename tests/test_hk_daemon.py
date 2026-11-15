@@ -359,6 +359,19 @@ def test_a_second_daemon_leaves_the_live_one_alone(daemon):
     assert unix_request(daemon.sock, "GET", "/api/health")[0] == 200 and daemon.get("/api/tools")
 
 
+def test_a_file_where_the_socket_should_be_stops_the_start_and_is_kept(daemon):
+    """The real start order: the first check (socket_in_use) finds nothing listening at a regular file, the token is
+    written, then make_servers refuses: the journal line names the fix, the exit is 1, the file is not touched."""
+    (daemon.base / "run").mkdir(mode=0o700)
+    daemon.sock.write_bytes(b"not a socket\n")
+    r = subprocess.run([sys.executable, str(DAEMON), "--config", str(daemon.base / "hk.toml")], capture_output=True,
+                       text=True, timeout=30)
+    assert r.returncode == 1 and "Traceback" not in r.stderr
+    assert ("housekeepd: cannot listen: paths.socket names an existing file that is not a socket: %s (it is -rw-" % daemon.sock
+            in r.stderr), r.stderr
+    assert daemon.sock.read_bytes() == b"not a socket\n"
+
+
 def test_daemon_startup_errors_name_the_file(daemon):
     (daemon.base / "hosts.toml").unlink()
     r = subprocess.run([sys.executable, str(DAEMON), "--config", str(daemon.base / "hk.toml")], capture_output=True,

@@ -38,10 +38,11 @@ _ESCAPED_BREAK = re.compile(r"\\[nrt]")
 # The groups and match ends are the same, since a leftmost match already took its run's first name start (none
 # differed on 710,707 texts, 285,606 with a match: both repos' text, random texts and random name-value texts). Many
 # pairs on one line still cost more per pair, as each value's lookahead reads on to the line's end (100,000
-# characters of `k: ` take 2.6 s).
+# characters of `k: ` take 2.6 s). A value ends at a line end in any of R45's forms (`\n`, `\r\n`, `\r`): in a file
+# with CR-only line ends it used to run on past its line, and the value alone was never known.
 _NAME_VALUE = re.compile(r"""(?<![\w.\-])["']?(?:[^\W_A-Za-z]|[.\-])*+([A-Za-z_][\w.\-]*+)["']?[ \t]*"""
                          r"""(?:=>|:=|=|:)[ \t]*"""
-                         r"""(?=(?:"((?:[^"\\\n]|\\.)*)"|'([^'\n]*)'|(([^\n,}]*)[^\n]*)))""")
+                         r"""(?=(?:"((?:[^"\\\r\n]|\\[^\r\n])*)"|'([^'\r\n]*)'|(([^\r\n,}]*)[^\r\n]*)))""")
 _NAMED = re.compile(scrub.KEYWORD)
 _PASSWORD_PARTS = frozenset(("pass", "pwd", "pw", "pin"))
 _PART_BREAKS = re.compile(r"[_\-.\s]+|(?<=[a-z0-9])(?=[A-Z])")

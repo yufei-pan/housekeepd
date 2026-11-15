@@ -251,9 +251,10 @@ class _LineDoor:
     Its invariant: no known value holds a line feed. It sends at line feeds, and only the private-key rules are held
     across them, so a known value across a line feed, or a cut piece of one, would go out a line at a time where the
     door hides it. secretfiles.values_of never yields one (each line of a key file is a value of its own;
-    test_no_value_of_any_reader_holds_a_line_feed pins it over every reader), and load_config refuses a triage key or
-    an event token that holds one (config._one_line), so it holds by construction. A value can hold a `\r` (a CR-only
-    file, a quoted CR): the stream doesn't send at one."""
+    test_no_value_of_any_reader_holds_a_line_feed pins it over every reader), and load_config refuses a triage key
+    (config._one_line) or an event token (an inline check in load_config) that holds one, so it holds by construction.
+    A `\r` is another matter: no value read from a secret file holds one (a CR ends a name-value pair and a line as a
+    line feed does), but a config token can (neither check refuses a `\r`). The stream doesn't send at one."""
 
     def __init__(self, known):
         self.known, self.held, self.partial = known, [], ""
@@ -1501,6 +1502,13 @@ class _UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             raise ValueError("%s: the socket's folder %s must be root's and 0700 (it is %04o, owner uid %d): "
                              "fix it, or set paths.socket to a folder of its own"
                              % (path, path.parent, stat.S_IMODE(st.st_mode), st.st_uid))
+        try:    # only a socket is ever removed below: a file of the operator's at this path is never ours to delete
+            kind = os.lstat(path).st_mode
+            if not stat.S_ISSOCK(kind):
+                raise ValueError("paths.socket names an existing file that is not a socket: %s (it is %s): move it, or "
+                                 "set paths.socket to another path" % (path, stat.filemode(kind)))
+        except FileNotFoundError:
+            pass
         if socket_in_use(path):
             raise OSError("another housekeepd is listening on %s" % path)
         try:

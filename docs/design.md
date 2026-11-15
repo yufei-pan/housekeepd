@@ -1485,8 +1485,10 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   failed half its runs. By kind, xhigh beat low on looks (2.0 against 1.8), reviews (1.92 against 1.83), hogs (2.0
   against 1.75) and rules (2.0 against 1.5); low beat xhigh on security (1.67 against 0.83), captures (1.57 against
   1.43) and notes (1.75 against 1.5). The samples are tiny, and part of xhigh's
-  security loss was the 200-character cut and a broken JSON reply, which this change fixes. Whether alerts should
-  think at xhigh is for the user to confirm. The numbers come from that replay: no call passed 16384 completion tokens
+  security loss was the 200-character cut and a broken JSON reply, which this change fixes. A third replay, on the
+  fixed code and graded blind, settled alerts: xhigh beat low on all three measures (right 93% of the time against
+  61%, under a third as many harmful claims, use 1.74 against 1.41), and the user's pick stands: xhigh for all. The
+  other numbers come from the replays: no call passed 16384 completion tokens
   (the largest spent 7,334 on reasoning), and each request asks for 32768 (the user's figure: enough for almost
   anything, and a server that preallocates KV cache per request still runs several at that size). A triage has 600 s:
   the branch's xhigh replay took 338 s at most with 2 requests in flight, and the first replay's slowest xhigh run took
@@ -1843,11 +1845,12 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
 
 ## The page and the API
 
-`web.py` serves HTTP/1.1 on a unix socket that only root can reach (folder 0700, socket 0600). `tailscale serve`
-proxies to it. A connection silent for `IDLE_S` (120 s) is closed: longer than the proxy's 90 s idle keep-alive, so the
-proxy, not this server, closes the connections it keeps spare. An optional loopback TCP listener serves only
-`/api/health` and `/api/events`, with no cap on connections at once (its one client sends about ten events a day;
-`IDLE_S` frees a silent one).
+`web.py` serves HTTP/1.1 on a unix socket that only root can reach (folder 0700, socket 0600). At the socket's own path
+only a socket is ever removed (a dead one of an earlier run, replaced at start): anything else there stops the start
+with its path named, and is kept. `tailscale serve` proxies to it. A connection silent for `IDLE_S` (120 s) is closed:
+longer than the proxy's 90 s idle keep-alive, so the proxy, not this server, closes the connections it keeps spare. An
+optional loopback TCP listener serves only `/api/health` and `/api/events`, with no cap on connections at once (its one
+client sends about ten events a day; `IDLE_S` frees a silent one).
 
 **Who may act as the user:**
 

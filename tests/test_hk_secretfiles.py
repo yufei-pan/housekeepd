@@ -578,7 +578,9 @@ def test_a_new_problem_logged_through_the_stderr_door_does_not_deadlock(keys, mo
 def test_no_value_of_any_reader_holds_a_line_feed():
     """web._LineDoor sends at line feeds, so it equals the door only while no known value holds one (N37). Every reader
     of values_of (shape runs, name-value pairs in every quoting, lines, netrc, pgpass) on files that hold a key or a
-    token across lines, in the formats that write one so: none of their values holds a line feed (made-up values)."""
+    token across lines, in the formats that write one so: none of their values holds a line feed, or a carriage return
+    (limitations.md, progress output written with carriage returns alone: the readers end a value at a CR as at a line
+    feed; made-up values)."""
     import random
     rng = random.Random(37)
     b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -609,9 +611,22 @@ def test_no_value_of_any_reader_holds_a_line_feed():
     for name, text in files.items():
         values = values_of(text)
         assert values, name
-        assert not [v for v in values if "\n" in v], name
+        assert not [v for v in values if "\n" in v or "\r" in v], name
     values = values_of(files["vt, ff, nel"])    # each part its own line, as before P2a (R191)
     assert "TOKEN=%s" % tok in values and "PASSWORD=%s" % pw in values, "vt, ff, nel"
+
+
+def test_a_name_value_pair_ends_at_every_line_end_form():
+    """A value ends at its line's end, whichever line-end form the file writes (LF, CRLF or CR only). In a file with
+    CR-only line ends the value used to run on past its line, so the password alone was never a known value (made-up
+    values: a password with spaces and no digit is not key-shaped, so only the name-value reader can find it alone)."""
+    pw = "correct horse battery staple"
+    for end in ("\n", "\r\n", "\r"):
+        for text in ("PASSWORD=%s%sUSER=alice%s" % (pw, end, end), "password: %s%sother: 1%s" % (pw, end, end),
+                     "PASSWORD=%s%sUSER=alice" % (pw, end)):
+            values = values_of(text)
+            assert pw in values, (end, text, values)
+            assert not [v for v in values if "\r" in v or "\n" in v], (end, text, values)
 
 
 def test_a_multi_line_dotenv_keys_quoted_armour_is_no_value():

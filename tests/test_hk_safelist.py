@@ -713,7 +713,8 @@ def test_tool_ok_but_finding_stays_fails_at_the_check_deadline(engine):
 
 
 def test_not_confirmed_fix_that_leaves_the_finding_says_so_not_reported_ok(engine):
-    """R44/R45: the tool answered with a note ("nothing was started"): the push must not claim it reported ok."""
+    """The tool answered with a note ("nothing was started"), so the fix is not confirmed: when the finding is still
+    there at the check deadline, the push says it could not confirm the fix, not that it reported ok."""
     add_entry(engine)
     restart_script(engine, "```status\nnote [retry] systemctl did not answer, so nothing was started\n```\n")
     sight(engine)

@@ -1007,7 +1007,8 @@ def render_detail(report, d):
         rows = []
         for n in d["nvme"]:
             vals = nvme_values(n.get("smart"))
-            health = "unknown" if vals is None else "critical warning" if vals[0] else "ok"
+            health = ("timed out" if n.get("timed_out") else "unknown") if vals is None \
+                else "critical warning" if vals[0] else "ok"
             hours = (n.get("smart") or {}).get("power_on_hours")
             mount, used, total = d.get("nvme_mounts", {}).get(n["ctrl"], ("-", None, None))
             rows.append((n["ctrl"], cell(n["model"], 30), health,
