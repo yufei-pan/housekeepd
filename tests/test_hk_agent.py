@@ -66,9 +66,9 @@ def fake(tmp_path):
     return make_fake_claude(tmp_path / "fake", [])
 
 
-def play(fake, *runs, sessions=()):
-    """What the fake does: one list of steps per spawn."""
-    make_fake_claude(fake.dir, list(runs), sessions=sessions)
+def play(fake, *runs, sessions=(), capabilities=None):
+    """What the fake does: one list of steps per spawn; `capabilities` [] plays an old CLI (make_fake_claude)."""
+    make_fake_claude(fake.dir, list(runs), sessions=sessions, capabilities=capabilities)
 
 
 def make_config(tmp_path, command, **agent):
@@ -482,9 +482,12 @@ def test_message_mid_turn_goes_to_stdin(runner, fake, clock):
     settle(runner, clock, cid)
     assert len(fake.spawns()) == 1
     assert said(fake)[1] == "two"
-    line = user_lines(fake)[1]
+    first, line = user_lines(fake)
+    stamp = line.pop("uuid")
     assert line == {"type": "user", "message": {"role": "user", "content": "two"}, "parent_tool_use_id": None,
                     "session_id": row(runner, cid)["agent_session"]}
+    assert re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", stamp)    # its own uuid
+    assert stamp != first["uuid"]
     assert texts(runner, cid, "you") == ["one", "two"]
 
 
@@ -2655,9 +2658,9 @@ def test_a_message_between_a_stops_drop_and_its_interrupt_is_held_not_voided(run
     asked(runner, cid)
     real = runner._stop_process
 
-    def late(proc, now, outcome, **kw):
+    def late(proc, now, outcome, *args, **kw):
         runner.tell(cid, "a verdict", clock.t)    # after stop_turn's first block, before the interrupt
-        real(proc, now, outcome, **kw)
+        return real(proc, now, outcome, *args, **kw)
     monkeypatch.setattr(runner, "_stop_process", late)
     runner.stop_turn(cid, "the user", clock.t)
     assert json.loads(row(runner, cid)["agent_held"])["text"] == "a verdict"
@@ -4004,7 +4007,7 @@ def test_words_typed_before_a_stop_never_resume_when_the_process_exits_in_the_ga
     def exits_first(p, *args, **kw):    # the process ends between stop_turn's lock block and this
         os.killpg(p.popen.pid, 9)
         p.reader.join(5)
-        real(p, *args, **kw)
+        return real(p, *args, **kw)
     monkeypatch.setattr(runner, "_stop_process", exits_first)
     runner.stop_turn(cid, "", clock.t)
     wait_until(lambda: state(runner, cid) == "idle")
@@ -4711,26 +4714,143 @@ def test_the_close_takes_the_copy_so_the_exit_holds_each_word_once(runner, fake,
     assert json.loads(row(runner, cid)["agent_held"])["text"] == "go\n\nand also do Y"
 
 
-def test_a_stop_after_a_reply_names_the_words_it_drops_and_they_never_go_on(runner, fake, clock):
-    """R28 (the user's pick, 2026-11-14: "Name them"): a reply told to a live turn that no `init` or `result` proved
-    taken is dropped by a Stop, and the Stop's line names it, read from the process: its copy in the row reads as
-    nothing held (`_own_row`), so it is named once."""
-    play(fake, [LONG_TOOL], GOOD)
+def stop_requests(fake, n=0):
+    return [line["request"] for line in interrupts(fake, n)]
+
+
+def ran(runner, cid):
+    """What the fake ran as a turn of its own after a plain interrupt (`ran: <words>`)."""
+    return [t for t in texts(runner, cid, "claude") if t.startswith("ran: ")]
+
+
+def told_mid_tool(runner, clock, words="also check X"):
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: runner._procs[cid].tools)
-    runner.ask(cid, "also check X", clock.t)
+    runner.ask(cid, words, clock.t)
     wait_until(lambda: len(runner._procs[cid].sent) == 2)
-    assert [w for w, _ in runner._procs[cid].unseen] == ["also check X"]    # written, never proved read
+    assert [w for w, _ in runner._procs[cid].unseen] == [words]    # written, never proved read
+    return cid
+
+
+def test_a_stop_after_a_reply_names_the_words_it_drops_and_they_never_go_on(runner, fake, clock):
+    """R28 (the user's pick, 2026-11-14: "Name them"), then "Cancel queued words": a reply typed mid-tool waits in
+    Claude Code's own queue, which a plain interrupt leaves to run after the stopped turn (probed on 2.1.325, as the
+    fake does). This CLI's init lists CANCELS, so the interrupt says `cancel_queued`, its answer names the reply's
+    uuid, no turn runs on it, and the line names it, read from the process: its copy in the row reads as nothing held
+    (`_own_row`), so it is named once."""
+    play(fake, [LONG_TOOL], GOOD)
+    cid = told_mid_tool(runner, clock)
     assert json.loads(row(runner, cid)["agent_held"])["text"] == "also check X"    # the copy
     runner.stop_turn(cid, "the user", clock.t)
-    assert [t for t in texts(runner, cid, "agent") if t.startswith("stopped")] == [
-        "stopped: the user; dropped what was waiting: also check X"]
+    assert stop_lines(runner, cid) == ["stopped: the user; dropped what was waiting: also check X"]
+    assert stop_requests(fake) == [{"subtype": "interrupt", "cancel_queued": True}]
     assert row(runner, cid)["agent_held"] is None
     settle(runner, clock, cid)
+    assert not ran(runner, cid)    # the CLI ran no turn on it
     assert len(fake.spawns()) == 1 and row(runner, cid)["agent_last"] == "stopped"
     runner.ask(cid, "next", clock.t)
     settle(runner, clock, cid)
     assert said(fake, 1) == ["next"]    # the next turn carries none of it
+
+
+def test_a_stop_after_a_reply_to_an_old_cli_says_the_reply_may_still_run(runner, fake, clock):
+    """A CLI whose init lists no CANCELS gets the plain interrupt, as before; it runs the reply once the stopped turn is
+    over, and the line says the reply may still run instead of calling it dropped."""
+    play(fake, [LONG_TOOL], capabilities=[])
+    cid = told_mid_tool(runner, clock)
+    runner.stop_turn(cid, "the user", clock.t)
+    assert stop_lines(runner, cid) == ["stopped: the user; Claude Code may still run what it was sent: also check X"]
+    wait_until(lambda: stop_requests(fake) == [{"subtype": "interrupt"}])
+    wait_until(lambda: ran(runner, cid))    # in real time: settle's clock would end the process first
+    settle(runner, clock, cid)
+    assert ran(runner, cid) == ["ran: also check X"]    # as the line said it might
+    assert len(fake.spawns()) == 1 and row(runner, cid)["agent_last"] == "stopped"
+
+
+def test_two_messages_before_init_then_a_stop_says_the_second_may_still_run(runner, fake, clock, tmp_path):
+    """Before an `init` nothing has said the CLI can cancel, so the interrupt goes plain. Claude Code then aborts the
+    first message's turn before any model call and runs the second (probed on 2.1.325, runs 10 and 12): the first was
+    the stopped turn's and isn't named, and the line says the second may still run."""
+    started = tmp_path / "started"
+    play(fake, [{"start_after": str(started)}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: len(user_lines(fake)) == 1)
+    runner.ask(cid, "and this", clock.t)
+    wait_until(lambda: len(user_lines(fake)) == 2)
+    assert not runner._procs[cid].saw_init
+    runner.stop_turn(cid, "the user", clock.t)
+    assert stop_lines(runner, cid) == ["stopped: the user; Claude Code may still run what it was sent: and this"]
+    wait_until(lambda: stop_requests(fake) == [{"subtype": "interrupt"}])
+    started.write_text("")
+    wait_until(lambda: ran(runner, cid))
+    settle(runner, clock, cid)
+    assert ran(runner, cid) == ["ran: and this"]    # and the first never ran
+    assert len(fake.spawns()) == 1 and row(runner, cid)["agent_last"] == "stopped"
+
+
+def test_a_word_mid_flush_when_a_stop_lands_is_not_written_after_it_and_each_is_named_once(runner, fake, clock,
+                                                                                          monkeypatch):
+    """A flush is writing one word when a Stop drops the process's words: that word goes out, before the interrupt;
+    the word behind it never does, since a line after the interrupt would be a turn of its own; and the line names
+    each once, the first as Claude Code says it cancelled it, the second as never written."""
+    play(fake, [LONG_TOOL])
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: runner._procs[cid].tools)
+    proc, real, stopper = runner._procs[cid], runner._write, []
+
+    def write(p, obj):
+        if obj.get("message", {}).get("content") == "first word" and not stopper:
+            stopper.append(threading.Thread(target=runner.stop_turn, args=(cid, "the user", clock.t)))
+            stopper[0].start()
+            wait_until(lambda: p.dropped)    # the Stop's first block ran; its interrupt waits for this flush
+        return real(p, obj)
+    monkeypatch.setattr(runner, "_write", write)
+    with proc.write_lock:    # a flush under way elsewhere: both words wait behind it, in order
+        asks = [threading.Thread(target=runner.ask, args=(cid, words, clock.t))
+                for words in ("first word", "second word")]
+        asks[0].start()
+        wait_until(lambda: [w for w, _ in proc.outbox] == ["first word"])
+        asks[1].start()
+        wait_until(lambda: [w for w, _ in proc.outbox] == ["first word", "second word"])
+    for thread in asks:
+        thread.join(10)
+    wait_until(lambda: stopper)
+    stopper[0].join(10)
+    assert stop_lines(runner, cid) == ["stopped: the user; dropped what was waiting: first word\n\nsecond word"]
+    written = [line.get("message", {}).get("content") or line["request"]["subtype"] for line in fake.stdin(0)
+               if line.get("type") in ("user", "control_request")]
+    assert written[1:] == ["first word", "interrupt"]    # the first message, the word half-way out, the interrupt
+    settle(runner, clock, cid)
+    assert not ran(runner, cid) and row(runner, cid)["agent_last"] == "stopped"
+
+
+def test_a_word_the_stopped_turn_took_is_not_named(runner, fake, clock):
+    """Claude Code can take a word into the turn under way with no `init` or `result` to say so (the fake's
+    wait_message). The interrupt's answer then lists nothing as cancelled: the word was the stopped turn's, not dropped,
+    and the line doesn't name it."""
+    play(fake, [{"wait_message": True}, LONG_TOOL])
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: runner._procs[cid].saw_init)
+    runner.ask(cid, "fold this in", clock.t)
+    wait_until(lambda: runner._procs[cid].tools)    # the tool started after the turn took the word
+    assert [w for w, _ in runner._procs[cid].unseen] == ["fold this in"]    # nothing proved it taken
+    runner.stop_turn(cid, "the user", clock.t)
+    assert stop_lines(runner, cid) == ["stopped: the user"]
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "stopped"
+
+
+def test_a_cancel_left_unanswered_says_the_words_may_still_run(runner, fake, clock, monkeypatch):
+    """No answer within CANCEL_WAIT_S: nothing says what Claude Code cancelled, so the line can't call the reply
+    dropped, and says it may still run."""
+    play(fake, [LONG_TOOL])
+    monkeypatch.setattr(runner, "CANCEL_WAIT_S", 0.05)
+    monkeypatch.setattr(runner, "_on_answer", lambda proc, event: None)    # the answer never reads
+    cid = told_mid_tool(runner, clock)
+    runner.stop_turn(cid, "the user", clock.t)
+    assert stop_lines(runner, cid) == ["stopped: the user; Claude Code may still run what it was sent: also check X"]
+    wait_until(lambda: stop_requests(fake) == [{"subtype": "interrupt", "cancel_queued": True}])
+    settle(runner, clock, cid)
 
 
 def test_a_verdict_the_cli_may_not_have_seen_is_sent_again_strict(tmp_path, fake, clock, daemon):

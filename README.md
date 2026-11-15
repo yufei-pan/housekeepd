@@ -458,7 +458,9 @@ permission rules say: no crons, no routines; messaging your other live sessions 
 Typed words always start at once, and so do turns nobody asked for at that moment (a note picked up, a tool's verdict,
 a carry-on): there is no cap on how many run at once. A config that sets `[agent] max_running` still caps those: over it
 they queue, oldest first, while a note just waits for a free slot. Stop interrupts the turn and voids its prompts, and drops what waits for it, with
-a line naming the words it dropped; a process that won't go gets SIGTERM after 10 s and SIGKILL 5 s later, and so does one still there 10 s after its turn
+a line naming the words it dropped. Words already sent to Claude Code wait in its own queue: Stop asks it to cancel them, so they
+never run, where its init says it can (2.1.325 does); an older Claude Code, or one stopped before its first turn began, is
+sent a plain interrupt, runs them once the turn is over, and the line says they may still run. A process that won't go gets SIGTERM after 10 s and SIGKILL 5 s later, and so does one still there 10 s after its turn
 ended (a hook can hold it): a line says so, the good turn stays good, and a reply held meanwhile starts at once. No turn is
 stopped for running long, and no prompt is denied for waiting: it waits for you, or on the scout for the next day's look,
 which denies it saying a newer run took over. Out of limit is not a failure: the case goes `limited`, with one push saying when it tries again, and

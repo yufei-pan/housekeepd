@@ -1117,18 +1117,35 @@ entries go last, in the same commit as the change:
   drops on a live process too: what was written to it and no `init` or `result` proved taken (`unseen`), then its
   outbox, then the row's own held words, joined by `_left` as the process's end would hold them. Before, it named only
   the row's held words, which a running row holds none of, so a Stop mid-turn said `stopped` alone, and a test pinned
-  that ("the Stop's line names none"). The user picked "Name them (Recommended)".
+  that ("the Stop's line names none"). The user picked "Name them (Recommended)". Later that day, after a probe of
+  Claude Code 2.1.325, the user picked "Cancel queued words (Recommended)", which changed how housekeepd talks to the
+  CLI: every user line carries a `uuid`, and the Stop's interrupt says `cancel_queued: true` when the process's `init`
+  listed `interrupt_cancel_queued_v1` (not in the public docs), and housekeepd reads that interrupt's
+  `control_response`. The line now names a written word only when the answer lists it as `cancelled`; a written word it
+  doesn't list was taken by the turn the Stop ended and isn't named; with no cancel asked (an older CLI, or a Stop
+  before the first `init`) the line says `Claude Code may still run what it was sent: <words>`. The line waits up to
+  `CANCEL_WAIT_S` for the answer, and `_flush` writes nothing once a Stop has dropped the words.
 - Why we had to change: a follow-up typed during a turn that Claude hadn't read yet is dropped by a Stop, which is what
-  Stop means, but the case said only "stopped", while `stop_turn`'s docstring promised it said what it dropped.
+  Stop means, but the case said only "stopped", while `stop_turn`'s docstring promised it said what it dropped. Then the
+  probe showed the words the line called dropped still ran: after a plain interrupt the CLI ran a turn on a message
+  written mid-turn about 30 ms after the stopped one, even with stdin closed at once, and of two messages written
+  before `init` it aborted the first's turn and ran the second.
 - Original design was wrong because: the line read what waits from the row, through `_own_row`, a reading built for
   another question (what a process's end finds held besides its own words), which blanks a live row's copy on purpose;
   the words a Stop drops were in the process's memory, which the line never read. Its first fix then quoted more than
   the words: a Stop during a carry-on's start-up named "The usage limit that stopped your last turn may have
   lifted...", and one during a spawn carrying the caution named "Claude Code ended before it showed it had taken the
   words below...", as dropped words, because `stop_turn` read `proc.unseen` raw where `_finish` strips the carry-on
-  (`_no_carry_on`); a queued carry-on's or restart's held text had the same note in it (round 1 of its review).
+  (`_no_carry_on`); a queued carry-on's or restart's held text had the same note in it (round 1 of its review). And
+  the place it missed was the other program's: a word written to the CLI waits in the CLI's own queue, which only the
+  CLI can empty, so forgetting it in housekeepd dropped nothing, and a line built before the CLI had answered could not
+  know what it did. The probe found the CLI had the fix (ids on messages, `cancel_queued`) all along.
 - Lesson: a line that says what an action dropped reads every place the words wait, through the same function that
   decides what an end keeps, never through a reading built for another question; a copy kept for crash safety is not
   a place of its own, so the words are named once. What it quotes is the words themselves: the notes the program put
   before them (a carry-on's, a restart's, the caution of a retry) come off, with the one function that knows them
-  (`agentrules.without_notes`), as `_finish` already does for the carry-on.
+  (`agentrules.without_notes`), as `_finish` already does for the carry-on. A word written to another program waits in
+  that program's queue: only that program can drop it. Give every message an id from the first version, ask it to
+  cancel by id where it says it can, name as dropped only what it lists, and say of what it can't or didn't answer for
+  that it may still run; read what it was written and what waits in one moment, under the lock every write takes, so
+  no word is half-way.

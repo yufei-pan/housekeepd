@@ -1092,6 +1092,9 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   its release, since `status` and `detail` read through it. A spawn marks the case `running` and registers the process
   under the lock first, so a message that arrives during `Popen` waits in that process's outbox. Each process has its
   own write lock, held across the first line, so nothing overtakes it. A line leaves the outbox only once written.
+  Every user line carries a `uuid` of its own (`_stamp`), and the process keeps which uuid carried which words
+  (`stamps`), so an interrupt's answer can name what Claude Code cancelled (*Stop*). Once a Stop has dropped a
+  process's words, `_flush` writes none: a line after the interrupt would be a turn of its own.
 - *Delivery* goes by whether a process exists, not by the row, which can outlive one: `running` or `waiting` goes to
   stdin; `closing` goes to `agent_held` in the store, and starts `--resume` at exit, so two processes never share a
   session. A `tell` on a `queued` or `limited` case is held too. A spawn that gets going takes what the case holds
@@ -1109,19 +1112,32 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   starts the oldest by `held.at`. A queued case that closed meanwhile still starts: a turn on a closed case goes on.
 - *Stop* (`stop_turn`, called under no lock). `queued` or `limited`: `idle`, `stopped`, what it held is dropped, and the
   line names it. The line names every word a Stop drops, live process or not (R28, the user's pick 2026-11-14, "Name
-  them"): `stopped: <why>; dropped what was waiting: <words>`, the words joined as the process's end would hold them
-  (`_left`): what was written to it and no `init` or `result` proved taken (`unseen`), then its outbox, then the row's
-  own held words (a `closing` row's; a live row's copy reads as nothing, so nothing is named twice). A second Stop names
-  only what was held since the first, and a Stop with nothing waiting says `stopped: <why>` alone. The words are the
-  person's and the agent's own: `agentrules.without_notes` takes housekeepd's own notes off the start of each (the
-  carry-on's, the restart's, the caution's `_unproved` adds), as `_finish` keeps the carry-on out of what it holds, so a
-  Stop during a carry-on's start-up or a retry's names the words behind the note, or none (round 1 of R28's review).
+  them"): `stopped: <why>; dropped what was waiting: <words>`, in the order told, then the row's own held words (a
+  `closing` row's; a live row's copy reads as nothing, so nothing is named twice). A word written to Claude Code waits
+  in its own queue, where forgetting it drops nothing: a plain interrupt ends the turn and the CLI then runs what was
+  queued, even with stdin closed at once (probed on 2.1.325, 2026-11-14). So when this process's `init` listed
+  `interrupt_cancel_queued_v1` (`CANCELS`, not in the public docs), the interrupt says `cancel_queued: true`; the CLI
+  then drops what waits and answers `{"still_queued": [], "cancelled": [<uuids>]}`, and no queued turn runs (the user's
+  pick 2026-11-14, "Cancel queued words"). `_stop_process` sorts the process's words under its write lock, where no
+  flush is half-way, so each is in one place: never written (the outbox, a first message the Stop beat) or listed as
+  `cancelled` is dropped and named; written and not listed was taken by the turn the Stop ended (a word the CLI folded
+  into it, or the first message just started), so it isn't named; with no cancel asked, the same line adds `Claude
+  Code may still run what it was sent: <words>` for the written words, but for the first message before any `init`,
+  whose turn a plain interrupt aborts before any model call (probed). Before an `init` nothing has listed the
+  capability, so the interrupt goes plain. `stop_turn` waits up to `CANCEL_WAIT_S` (1 s; 9 ms was the slowest of 6 probed answers)
+  for the answer, and only when written words wait on it; with none in time the line says they may still run. A second
+  Stop names only what was held since the first, and a Stop with nothing waiting says `stopped: <why>` alone. The words
+  are the person's and the agent's own: `agentrules.without_notes` takes housekeepd's own notes off the start of each
+  (the carry-on's, the restart's, the caution's `_unproved` adds), as `_finish` keeps the carry-on out of what it
+  holds, so a Stop during a carry-on's start-up or a retry's names the words behind the note, or none (round 1 of R28's
+  review).
   A live process: `stop_at` is set and the state goes `closing` in the same lock block that drops the
   held words, so a message landing meanwhile is held for the resume, not sent and then voided; `stop_at` makes the
   interrupt's error `result` no failure; prompts are voided through the one path that also forgets their raw input and
   their tool, so a `control_cancel_request` and a cut `tool_result` add no line; unwritten words are dropped;
   `interrupt` goes in, and stdin closes when the interrupt's `result` comes, or at once when no turn is running
-  (SIGTERM is the backstop). `tick` sends SIGTERM to the group 10 s after `stop_at`, SIGKILL 5 s after that. A stop
+  (SIGTERM is the backstop). Only the answer to that interrupt is read of the `control_response`s; the
+  `command_lifecycle` frames uuid-stamped lines bring are ignored. `tick` sends SIGTERM to the group 10 s after `stop_at`, SIGKILL 5 s after that. A stop
   beats a missing session and a limit, also one that lands while the exit's lines are being written (`_finish` looks
   again under its last lock). A message after a Stop is new intent: it is held, and starts `--resume` at exit. A Stop
   during the `Popen` sends no first message. No process is stopped for its age (the 6-hour stop went on 2026-11-07:

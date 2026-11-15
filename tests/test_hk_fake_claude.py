@@ -46,16 +46,16 @@ class Proc:
     def send(self, obj):
         self.p.stdin.write((json.dumps(obj) + "\n").encode())
 
-    def say(self, text):
+    def say(self, text, uuid=None):
         self.send({"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None,
-                   "session_id": self.sid})
+                   "session_id": self.sid, **({"uuid": uuid} if uuid else {})})
 
     def answer(self, request_id, response):
         self.send({"type": "control_response",
                    "response": {"subtype": "success", "request_id": request_id, "response": response}})
 
-    def interrupt(self):
-        self.send({"type": "control_request", "request_id": "int-1", "request": {"subtype": "interrupt"}})
+    def interrupt(self, **request):
+        self.send({"type": "control_request", "request_id": "int-1", "request": {"subtype": "interrupt", **request}})
 
     def close(self):
         self.p.stdin.close()
@@ -481,6 +481,113 @@ def test_interrupt_ends_a_tool_in_the_order_seen(tmp_path, start):
     assert proc.next("result", count=2)["result"] == "second turn"
     assert proc.finish() == 0    # its last result was a good one
     assert not any(b.get("text") == "not after an interrupt" for b in proc.blocks("text"))
+
+
+LONG = {"tool": "Bash", "input": {"command": "sleep 20"}, "output": "never", "seconds": 60}
+U1, U2 = "2ee365b0-ad81-496a-b59d-1ae4121deb0e", "0743504f-8a73-430a-b615-11fe2c727eb1"
+
+
+def lifecycle(proc):
+    return [(e["command_uuid"], e["state"]) for e in proc.of("command_lifecycle")]
+
+
+def test_init_lists_the_probed_capabilities_and_an_old_cli_none(tmp_path, start):
+    fake = make_fake_claude(tmp_path / "new", [[DONE]])
+    proc = start(fake)
+    proc.say("x")
+    assert "interrupt_cancel_queued_v1" in proc.next("system", "init")["capabilities"]
+    old = make_fake_claude(tmp_path / "old", [[DONE]], capabilities=[])
+    proc = start(old)
+    proc.say("x")
+    assert proc.next("system", "init")["capabilities"] == []
+
+
+def test_cancel_queued_drops_what_waits_and_lists_the_stamped(tmp_path, start):
+    """As probed (2.1.325, run 7): the waiting message is cancelled before the answer, which lists it, and no turn runs
+    on it, not even a turn the script would give the next message. An unstamped one goes too, unlisted."""
+    fake = make_fake_claude(tmp_path, [[LONG, DONE, {"wait_user": True}, DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    wait_until(lambda: proc.blocks("tool_use"))
+    proc.say("queued", U2)
+    proc.say("unstamped")
+    wait_until(lambda: (U2, "queued") in lifecycle(proc) and len(fake.stdin(0)) == 3)
+    seen = len(proc.events)
+    proc.interrupt(cancel_queued=True)
+    proc.next("result")
+    assert proc.tail(seen)[:2] == [("command_lifecycle", None), ("control_response", None)]
+    assert proc.events[seen + 1]["response"]["response"] == {"still_queued": [], "cancelled": [U2]}
+    assert lifecycle(proc) == [(U1, "queued"), (U1, "started"), (U2, "queued"), (U2, "cancelled")]
+    assert proc.finish() == 1    # the interrupted turn's error result is the last
+    assert len(proc.of("system", "init")) == 1 and len(proc.of("result")) == 1
+
+
+def test_a_plain_interrupt_leaves_what_waits_to_run_after_the_turn(tmp_path, start):
+    """As probed (runs 1 to 3 and 6): the answer lists a stamped message as still queued, and once the interrupted turn
+    is over the message runs as a turn of its own."""
+    fake = make_fake_claude(tmp_path, [[LONG, DONE]])
+    proc = start(fake)
+    proc.say("x")
+    wait_until(lambda: proc.blocks("tool_use"))
+    proc.say("queued", U2)
+    wait_until(lambda: len(fake.stdin(0)) == 2)
+    proc.interrupt()
+    assert proc.next("control_response")["response"]["response"] == {"still_queued": [U2]}
+    assert proc.next("result", count=2)["result"] == "ran: queued"
+    assert proc.of("result")[0]["terminal_reason"] == "aborted_tools"
+    assert proc.finish() == 0
+    assert proc.blocks("text")[-1]["text"] == "ran: queued"
+
+
+def test_an_old_cli_ignores_cancel_queued_and_runs_what_waits(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[LONG, DONE]], capabilities=[])
+    proc = start(fake)
+    proc.say("x", U1)
+    wait_until(lambda: proc.blocks("tool_use"))
+    proc.say("queued", U2)
+    wait_until(lambda: len(fake.stdin(0)) == 2)
+    proc.interrupt(cancel_queued=True)
+    assert proc.next("control_response")["response"]["response"] == {"still_queued": []}
+    assert proc.next("result", count=2)["result"] == "ran: queued"
+    assert proc.finish() == 0
+
+
+def test_before_init_a_plain_interrupt_aborts_the_first_and_the_second_runs(tmp_path, start):
+    """As probed (runs 10 and 12): the answer, then the first message's turn ends before any model call, and the second
+    message runs."""
+    gate = tmp_path / "go"
+    fake = make_fake_claude(tmp_path / "f", [[{"start_after": str(gate)}, DONE]])
+    proc = start(fake)
+    proc.say("ALPHA", U1)
+    proc.say("BRAVO", U2)
+    proc.interrupt()
+    assert proc.next("control_response")["response"]["response"] == {"still_queued": [U1, U2]}
+    assert not proc.of("system", "init")    # the start-up holds it
+    gate.write_text("")
+    first = proc.next("result")
+    assert (first["subtype"], first["terminal_reason"], first["stop_reason"]) == (
+        "error_during_execution", "aborted_streaming", None)
+    assert proc.of("user")[0]["message"]["content"] == [{"type": "text", "text": "[Request interrupted by user]"}]
+    upto = proc.events.index(first)
+    assert not [e for e in proc.events[:upto] if e["type"] == "assistant"]    # no model call: not even a thinking block
+    assert proc.next("result", count=2)["result"] == "ran: BRAVO"
+    assert len(proc.of("system", "init")) == 2
+    assert proc.finish() == 0
+
+
+def test_before_init_cancel_queued_drops_both_and_no_turn_runs(tmp_path, start):
+    """As probed (run 9): both stamped messages are cancelled and listed, no init comes, and stdin's end exits 0."""
+    gate = tmp_path / "go"
+    fake = make_fake_claude(tmp_path / "f", [[{"start_after": str(gate)}, DONE]])
+    proc = start(fake)
+    proc.say("ALPHA", U1)
+    proc.say("BRAVO", U2)
+    proc.interrupt(cancel_queued=True)
+    assert proc.next("control_response")["response"]["response"] == {"still_queued": [], "cancelled": [U1, U2]}
+    gate.write_text("")
+    assert proc.finish() == 0
+    assert not proc.of("system", "init") and not proc.of("result")
+    assert json.loads((tmp_path / "f" / "sessions.json").read_text()) == {}    # no message taken, no session
 
 
 def test_interrupt_ends_a_prompt_in_the_order_seen(tmp_path, start):
@@ -937,6 +1044,7 @@ def test_helpers_write_the_promised_files(tmp_path):
     assert os.access(fake.path, os.X_OK)
     assert json.loads((tmp_path / "new" / "script.json").read_text()) == [[DONE]]
     assert SID in json.loads((tmp_path / "new" / "sessions.json").read_text())
+    assert json.loads((tmp_path / "new" / "cli.json").read_text()) == {"capabilities": None}
     assert fake.spawns() == [] and fake.stdin() == [] and fake.signals() == []
 
 

@@ -1,14 +1,23 @@
 """A stand-in for `claude -p --input-format stream-json --output-format stream-json`, speaking the protocol as
-probed on 2.1.318. Written by hk_testlib.make_fake_claude; stdlib only, run with `python3 -I`.
+probed on 2.1.318, and its interrupts as probed on 2.1.325. Written by hk_testlib.make_fake_claude; stdlib only, run
+with `python3 -I`.
 
-`--dir` holds script.json (runs[n] is the n-th spawn's list of steps), sessions.json and claude.log. A spawn that
-fails at startup (bad flags, an unknown or used session) still takes its number: give it `[]`. A reader thread sorts
-stdin; the main thread runs the steps. Step vocabulary: the handlers below, named do_<step>. The first step of a run is
-an implied wait_user. After the last step it waits for stdin's end. Anything a test author got wrong (a step it doesn't
-know, a spawn past the script, an `ask` without `--permission-prompt-tool stdio`) prints why on stderr and exits 3.
+`--dir` holds script.json (runs[n] is the n-th spawn's list of steps), sessions.json, cli.json (the capabilities init
+lists: null for the probed ones, [] for an old CLI) and claude.log. A spawn that fails at startup (bad flags, an
+unknown or used session) still takes its number: give it `[]`. A reader thread sorts stdin; the main thread runs the
+steps. Step vocabulary: the handlers below, named do_<step>. The first step of a run is an implied wait_user, after a
+`start_after` if the run begins with one. After the last step it waits for stdin's end. Anything a test author got
+wrong (a step it doesn't know, a spawn past the script, an `ask` without `--permission-prompt-tool stdio`) prints why
+on stderr and exits 3.
+
+An interrupt with `cancel_queued`, from a CLI that lists CANCELS, drops every message waiting and lists the uuids of
+those that had one; a plain one leaves them, and once the script's steps are done each gets a turn of its own, as the
+real CLI runs them after the interrupted turn. A plain interrupt with no turn running aborts the turn of the message
+it was about to take (before an init, as probed): init, then `[Request interrupted by user]` and an error result.
 
 Like the real stream, it carries things a daemon must ignore: hook events before the first init of a new session, a
-`status` without a mode, thinking blocks, `thinking_tokens`, and (with `--include-partial-messages`) the stream
+`status` without a mode, thinking blocks, `thinking_tokens`, `command_lifecycle` frames for a message with a uuid
+(queued, started, cancelled; the real one also says completed), and (with `--include-partial-messages`) the stream
 events around every tool_use. Error results have `errors` and no `result`; a question or plan prompt has no
 `description`."""
 from collections import deque
@@ -24,6 +33,14 @@ import time
 import uuid
 
 LOG_ENV = ("HK_CASE", "HK_AGENT", "HK_SOCKET", "HK_TOKEN_FILE", "PATH", "BASH_DEFAULT_TIMEOUT_MS")
+# As init listed them on 2.1.325 (2026-11-14).
+CAPABILITIES = ["interrupt_receipt_v1", "interrupt_cancel_queued_v1", "interrupt_send_now_v1",
+                "interrupt_requeue_taken_v1", "msg_lifecycle_v1", "request_marker_lists_v1",
+                "ask_user_question_unanswered_v1", "lifecycle_wakeup_source_v1", "sdk_mcp_tools_list_changed",
+                "sdk_mcp_manifests", "mcp_read_resource_v1", "mcp_tool_ui_meta_v1", "ui_surface_v1",
+                "mcp_call_result_not_for_model_v1", "mcp_call_check_permissions_v1", "voice_call_talk_line_v1",
+                "withdrawn_files_note_v2", "ui_pane_widget_v1", "reload_plugins_refuse_if_busy_v1"]
+CANCELS = "interrupt_cancel_queued_v1"
 # As init listed them on 2.1.318, less the user's MCP tools: no Grep or Glob, and `Agent` is called by that name but listed as Task.
 TOOLS = ["Task", "AskUserQuestion", "Bash", "CronCreate", "CronDelete", "CronList", "DesignSync", "Edit", "EnterPlanMode",
          "EnterWorktree", "ExitPlanMode", "ExitWorktree", "ListAgents", "LSP", "Monitor", "NotebookEdit", "PushNotification",
@@ -38,7 +55,7 @@ SESSION_ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA
 # A step's name is the first of these it holds: {"result":…,"text":…} is a result.
 STEPS = ("wait_user", "wait_message", "result", "tool", "ask", "question", "plan", "control", "denied", "task",
          "background", "rate_limit", "partial", "text", "noise", "raw_hex", "huge", "event", "stderr", "sleep", "exit",
-         "kill_self", "ignore_term", "wait_file", "wait_eof", "answer_words")
+         "kill_self", "ignore_term", "wait_file", "wait_eof", "answer_words", "start_after")
 # Words as the real CLI printed them.
 CUT = ("The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the "
        "new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to "
@@ -55,6 +72,7 @@ DONT_ASK = ("Permission to use %s has been denied because Claude Code is running
             "this capability is essential to complete the user's request, STOP and explain to the user what you were "
             "trying to do and why you need this permission. Let the user decide how to proceed.")
 INTERRUPTED = "[Request interrupted by user for tool use]"
+INTERRUPTED_START = "[Request interrupted by user]"    # a turn an interrupt ended before any model call
 DIAGNOSTIC = "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"
 CLOSED_WAITING = "Tool permission request failed: AbortError: Tool permission stream closed before response received"
 CLOSED = "Tool permission request failed: AbortError: Stream closed"
@@ -112,6 +130,12 @@ class Fake:
         self.eof = False
         self.busy = None    # "tool" or "prompt": what an interrupt can end
         self.interrupted = None    # the interrupt's request_id, once one arrived while busy
+        self.between = True    # no turn: before the first message is taken, and while waiting for the next
+        self.doomed = None    # the message a plain interrupt between turns aborts the turn of
+        self.run_queued = False    # a plain interrupt came: the messages left after the steps each get a turn
+        self.answers_of = {}    # an interrupt's request_id -> the "response" of its answer
+        self.current = None    # the message the turn now running was given
+        self.capabilities = CAPABILITIES
 
     # --- the log, and leaving
 
@@ -183,6 +207,8 @@ class Fake:
             self.spawn = self.read_json("count.json", 0)
             self.write_json("count.json", self.spawn + 1)
             self.known = self.read_json("sessions.json", {})
+            listed = self.read_json("cli.json", {}).get("capabilities")
+            self.capabilities = CAPABILITIES if listed is None else listed
             self.sid = resume or flag(self.argv, "--session-id") or str(uuid.uuid4())
             last = self.known.get(self.sid, {}).get("mode")
             if asked:
@@ -274,12 +300,26 @@ class Fake:
         response = line.get("response") if isinstance(line.get("response"), dict) else {}
         is_interrupt = kind == "control_request" and request.get("subtype") == "interrupt"
         answer_now = False
+        if kind == "user" and isinstance(line.get("uuid"), str):    # before it can be taken, and so started
+            self.lifecycle(line["uuid"], "queued")
         with self.cond:
             if kind == "user":
                 self.messages.append(line)
             elif kind == "control_response":
                 self.answers[response.get("request_id")] = response
             elif is_interrupt:
+                stamped = [m["uuid"] for m in self.messages if isinstance(m.get("uuid"), str)]
+                if request.get("cancel_queued") is True and CANCELS in self.capabilities:    # an old CLI ignores it
+                    self.messages.clear()
+                    for stamp in stamped:    # before the answer, which the step may send once `interrupted` is set
+                        self.lifecycle(stamp, "cancelled")
+                    self.answers_of[line.get("request_id")] = {"still_queued": [], "cancelled": stamped}
+                else:
+                    self.run_queued = True
+                    if not self.busy and self.between and self.messages:    # the turn it was about to start
+                        self.doomed = self.messages[0]
+                    self.answers_of[line.get("request_id")] = {
+                        "still_queued": stamped if CANCELS in self.capabilities else []}
                 if self.busy:    # the step in progress answers it, in the order seen
                     self.interrupted = line.get("request_id")
                 else:
@@ -290,14 +330,18 @@ class Fake:
 
     def next_message(self):
         with self.cond:
+            self.between = True
             self.cond.wait_for(lambda: self.messages or self.eof)
             if self.messages:
                 line = self.messages.popleft()
+                self.between = False
             else:
                 line = None
         if line is None:
             self.exit_on_eof()
         self.register()
+        if isinstance(line.get("uuid"), str):
+            self.lifecycle(line["uuid"], "started")
         return line
 
     # --- stdout
@@ -311,6 +355,10 @@ class Fake:
 
     def system(self, subtype, **fields):
         self.event("system", subtype=subtype, **fields)
+
+    def lifecycle(self, stamp, state):
+        """A command_lifecycle frame, as a message with a uuid gets them."""
+        self.event("command_lifecycle", command_uuid=stamp, state=state)
 
     def stream(self, event):
         """A stream_event, which exists only with --include-partial-messages."""
@@ -365,11 +413,12 @@ class Fake:
         self.denials.append({"tool_name": tool, "tool_use_id": id, "tool_input": input})
 
     def init(self):
-        self.system("init", cwd=os.getcwd(), tools=self.tools, permissionMode=self.mode)
+        self.system("init", cwd=os.getcwd(), tools=self.tools, permissionMode=self.mode, capabilities=self.capabilities)
 
-    def turn(self):
+    def turn(self, doomed=False):
         """What opens a turn. A new session's first one has its hooks before the init, a resumed plan session a
-        status naming plan; every turn has the init, a status with no mode, and a thinking block."""
+        status naming plan; every turn has the init, a status with no mode, and a thinking block, but one an interrupt
+        ended before any model call (`doomed`)."""
         if self.first_turn:
             self.first_turn = False
             if self.sticky_plan:
@@ -382,6 +431,8 @@ class Fake:
                             outcome="success")
         self.init()
         self.system("status", status="requesting")
+        if doomed:
+            return
         self.system("thinking_tokens", estimated_tokens=50, estimated_tokens_delta=50)
         self.assistant({"type": "thinking", "thinking": "", "signature": "c2ln"})
 
@@ -406,8 +457,9 @@ class Fake:
                    parent_tool_use_id=None)
 
     def answer_interrupt(self, request_id):
-        self.emit({"type": "control_response",
-                   "response": {"subtype": "success", "request_id": request_id, "response": {"still_queued": []}}})
+        self.emit({"type": "control_response", "response": {
+            "subtype": "success", "request_id": request_id,
+            "response": self.answers_of.get(request_id, {"still_queued": []})}})
 
     def abort_turn(self, request_id, id=None, parent=None, text="", task=None):
         """An interrupt ended the step: in the order seen, the interrupt's answer, the task's end, the cut
@@ -488,9 +540,16 @@ class Fake:
     # --- the steps
 
     def do_wait_user(self, step):
-        self.next_message()
+        self.current = self.next_message()
         self.denials = []
-        self.turn()
+        with self.cond:
+            doomed = self.doomed is self.current
+        self.turn(doomed)
+        if doomed:    # as probed: the answer, the init, a text user event and an error result, before any model call
+            self.event("user", message={"role": "user", "content": [{"type": "text", "text": INTERRUPTED_START}]},
+                       parent_tool_use_id=None)
+            self.result("error_during_execution", "", None, None, "aborted_streaming", None)
+            raise Aborted
 
     def do_wait_message(self, step):
         self.next_message()    # a message may also be folded into the turn without one more init or result
@@ -650,6 +709,26 @@ class Fake:
         while not os.path.exists(step["wait_file"]) and time.monotonic() < end:
             time.sleep(0.01)
 
+    def do_start_after(self, step):
+        """Only as a run's first step: the CLI's start-up lasts until the file exists (60 s at most), so what is written
+        meanwhile (messages, an interrupt) reaches it before its first init, as the real one's hooks take about 1 s."""
+        self.do_wait_file({"wait_file": step["start_after"]})
+
+    def run_the_queued(self):
+        """After a plain interrupt, each message still waiting once the steps are done gets a turn of its own, as the
+        real CLI runs them (probed on 2.1.325): a good result saying `ran: <its words>`."""
+        while True:
+            with self.cond:
+                if not self.messages:
+                    return
+            try:
+                self.do_wait_user({})
+            except Aborted:
+                continue
+            words = "ran: %s" % (self.current.get("message") or {}).get("content")
+            self.assistant({"type": "text", "text": words})
+            self.result("success", words)
+
     def do_wait_eof(self, step):
         """Waits (60 s at most) until stdin has ended: what follows happens with the input closed, with no timer."""
         with self.cond:
@@ -679,8 +758,11 @@ class Fake:
         if self.spawn >= len(runs):
             self.bad_script("no script for spawn %d (the script has %d)" % (self.spawn, len(runs)))
         steps = runs[self.spawn]
+        lead = steps[:1] if steps and "start_after" in steps[0] else []
+        steps = steps[len(lead):]
         if not (steps and steps[0].get("wait_user")):
             steps = [{"wait_user": True}] + steps
+        steps = lead + steps
         threading.Thread(target=self.read_stdin, daemon=True).start()
         skipping = False
         for step in steps:
@@ -694,6 +776,8 @@ class Fake:
                 getattr(self, "do_" + name)(step)
             except Aborted:
                 skipping = True
+        if self.run_queued:
+            self.run_the_queued()
         with self.cond:
             self.cond.wait_for(lambda: self.eof)
         self.exit_on_eof()
