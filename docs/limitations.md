@@ -574,7 +574,9 @@ change takes it. Reviewers read this first and don't raise these again.
   - A program a kept container runs in a sandbox of its own under that container (off the container's root) is not
     one of the container's processes: a known-exploited CVE in a package of the container's own that only it loads
     stays on the card under "no service runs it" (`--detail` names the container's package), with no push, as "A
-    known-exploited CVE in a container's library pushes only while it is live" says.
+    known-exploited CVE in a container's library pushes only while it is live" says. On a container's host network
+    an exposed listener of the child reads "Exposure not known"; a bridge container's listeners are not read at all,
+    its published ports and tunnel targets count as exposure of the container's own programs, not of the child.
   - A program chrooted into a folder of the host's tree that holds a system of its own (a debootstrap-style tree)
     counts as the host's: its programs are named under "Not asked" by path (a Go binary is asked by its build
     info), but the tree's own package database and libraries are never judged.
@@ -583,8 +585,8 @@ change takes it. Reviewers read this first and don't raise these again.
   a chroot whose folder is gone. A process chrooted into a folder of the host's own tree is the host's in any mount
   namespace while that folder stands (a daemon that chroots itself, as avahi does): its root link names the folder
   and the folder has its root's device and inode; once the folder is gone, in a mount namespace of its own, nothing
-  judges it. A root that is a mount of its own (a container's, a `RootDirectory=` unit's, a bwrap sandbox's with a
-  root of its own) reads `/` here and is not that.
+  judges it. A root that its mount namespace was switched to (a container's, a `RootDirectory=` unit's, a bwrap
+  sandbox's with a root of its own: `pivot_root`, or a mount moved onto `/`) reads `/` here and is not that.
 - Why: measured 2026-11-14 on a fleet of seven hosts and about 870 processes: 25 processes of the first shape, all
   one desktop's game launcher and a game, which alone held files of three host packages (graphics libraries any
   desktop program loads); none in a container of an unknown engine, a `RootDirectory=` unit, a container's own

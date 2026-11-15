@@ -115,8 +115,9 @@ it doesn't know:
   names that folder, and the folder has the process's root's device and inode. A container's root link names `/`
   (another device and inode: the root of a mount in its own namespace), and a removed folder's `<folder> (deleted)`
   names nothing, so neither is the host's by its folder; neither rule needs a container listing, and a throwaway
-  container's or a sandbox's process with a root of its own, in a mount namespace of its own, never becomes the host's
-  (a sandbox bound to the host's root, `bwrap --ro-bind / /`, has the host's root and is the host's by the first rule).
+  container's or a sandbox's process whose root its mount namespace was switched to (a container's, a bwrap or Flatpak
+  root: `pivot_root`, or a mount moved onto `/`) never becomes the host's (a sandbox bound to the host's root,
+  `bwrap --ro-bind / /`, has the host's root and is the host's by the first rule).
   The kernel draws such a process's exe, maps and open files from the reader's root, so they read as the host's paths.
   The tunnel reading keeps pid 1's root alone: a chrooted tunnel program names its config by the chroot's paths.
   Owners are asked in one call (`hkinv.owners`: `dpkg-query -S`, `pacman -Qo`, `rpm -qf`). pacman's `-q`

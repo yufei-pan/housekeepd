@@ -1480,10 +1480,10 @@ def chrooted(procs, host_key, proc="/proc", root="/"):
     Chrooted into a folder of the host's own tree, in any mount namespace: a daemon (avahi into /etc/avahi, postfix's
     pickup into its queue, rtkit into /proc, each in a hardened unit's namespace). Its `/proc/<pid>/root` link, read
     from the host, names that folder, and the folder found there (under `root`) has the process's root's device and
-    inode. A container's root, or a sandbox's own, is the root of a mount in another namespace: its link reads `/`, or
-    a path of the host's tree (a mount point) where the host finds another folder, so the device and inode differ and
-    it never is one (a sandbox bound to the host's root has the host's root, which `read_procs` already counts); nor is
-    a folder deleted since (`(deleted)` names nothing). Judged by identity, so no container listing is needed; its exe
+    inode. A container's root, or a sandbox's own, is one its mount namespace was switched to (`pivot_root`, or a mount
+    moved onto `/`): its link reads `/`, which has the host's root's device and inode and not that root's, so it never
+    is one (a sandbox bound to the host's root has the host's root, which `read_procs` already counts); nor is a folder
+    deleted since (`(deleted)` names nothing). Judged by identity, so no container listing is needed; its exe
     and maps read as the host's paths, since the kernel draws them from the reader's root."""
     found = []
     host_ns = _mount_ns(proc, 1)
@@ -2202,11 +2202,13 @@ def unknown_text(unknown):
 
 
 def unclaimed(socks, procs, taken, targets, ips):
-    """`name:port` of each exposed listener no row took the flag of: a process with a root and a mount namespace of its
-    own that no container claims and that isn't chrooted into a folder of the host's tree, or a socket held by the
-    kernel. A card line says so, since a row would be a false "not exposed". Only a listener in the host's network
-    namespace is in `socks` at all: one in a network namespace of its own (a container with an address of its own) is
-    never seen."""
+    """`name:port` of each exposed listener held by a pid not in `taken`, or by the kernel. `taken` is what the caller
+    has accounted for: the host's processes (the inventory leaves out an owned process whose package has no row, when
+    the package list was answered) and the members of a host-network container. What is left is a process with a root
+    and a mount namespace of its own that no container claims and that isn't chrooted into a folder of the host's tree,
+    and one whose root can't be read (`processes` and `chrooted` skip it). A card line says so, since a row would be a
+    false "not exposed". Only a listener in the host's network namespace is in `socks` at all: one in a network
+    namespace of its own (a container with an address of its own) is never seen."""
     comm = {p.pid: p.comm for p in procs}
     found = set()
     for sock in socks:
