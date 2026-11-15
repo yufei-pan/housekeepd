@@ -1099,7 +1099,12 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   queued, goes `queued` with `agent_held`, and so do words held for a process's exit when no slot is free. `tick`
   starts the oldest by `held.at`. A queued case that closed meanwhile still starts: a turn on a closed case goes on.
 - *Stop* (`stop_turn`, called under no lock). `queued` or `limited`: `idle`, `stopped`, what it held is dropped, and the
-  line names it. A live process: `stop_at` is set and the state goes `closing` in the same lock block that drops the
+  line names it. The line names every word a Stop drops, live process or not (R28, the user's pick 2026-11-14, "Name
+  them"): `stopped: <why>; dropped what was waiting: <words>`, the words joined as the process's end would hold them
+  (`_left`): what was written to it and no `init` or `result` proved taken (`unseen`), then its outbox, then the row's
+  own held words (a `closing` row's; a live row's copy reads as nothing, so nothing is named twice). A second Stop names
+  only what was held since the first, and a Stop with nothing waiting says `stopped: <why>` alone.
+  A live process: `stop_at` is set and the state goes `closing` in the same lock block that drops the
   held words, so a message landing meanwhile is held for the resume, not sent and then voided; `stop_at` makes the
   interrupt's error `result` no failure; prompts are voided through the one path that also forgets their raw input and
   their tool, so a `control_cancel_request` and a cut `tool_result` add no line; unwritten words are dropped;

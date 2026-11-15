@@ -1098,3 +1098,18 @@ entries go last, in the same commit as the change:
 - Lesson: when config names several files and the program writes over or removes any of them, check the file keys
   against each other at load, by real path (a symlinked folder or a `..` names the same file), and refuse naming both
   keys and the path. A folder that holds another key's file is no clash.
+
+## 2026-11-14 A Stop's line names what it drops from where the words wait
+- Changed: a Stop's timeline line, `stopped: <why>; dropped what was waiting: <words>`, now names every word the Stop
+  drops on a live process too: what was written to it and no `init` or `result` proved taken (`unseen`), then its
+  outbox, then the row's own held words, joined by `_left` as the process's end would hold them. Before, it named only
+  the row's held words, which a running row holds none of, so a Stop mid-turn said `stopped` alone, and a test pinned
+  that ("the Stop's line names none"). The user picked "Name them (Recommended)".
+- Why we had to change: a follow-up typed during a turn that Claude hadn't read yet is dropped by a Stop, which is what
+  Stop means, but the case said only "stopped", while `stop_turn`'s docstring promised it said what it dropped.
+- Original design was wrong because: the line read what waits from the row, through `_own_row`, a reading built for
+  another question (what a process's end finds held besides its own words), which blanks a live row's copy on purpose;
+  the words a Stop drops were in the process's memory, which the line never read.
+- Lesson: a line that says what an action dropped reads every place the words wait, through the same function that
+  decides what an end keeps, never through a reading built for another question; a copy kept for crash safety is not
+  a place of its own, so the words are named once.

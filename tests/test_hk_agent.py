@@ -2474,6 +2474,24 @@ def test_stop_with_held_words_drops_them_and_says_so(runner, fake, clock, gate):
     assert row(runner, cid)["agent_last"] == "stopped"
 
 
+def test_a_stop_names_a_word_in_the_outbox_and_it_is_never_written(runner, fake, clock, monkeypatch):
+    """R28: a word told while the spawn starts waits in the outbox; a Stop then drops it and names it."""
+    play(fake, GOOD)
+    cid = note(runner, clock)
+    real = agent_module.subprocess.Popen
+
+    def popen(*args, **kw):
+        runner.ask(cid, "also check X", clock.t)    # no process yet: the word waits in its outbox
+        assert [w for w, _ in runner._procs[cid].outbox] == ["also check X"]
+        runner.stop_turn(cid, "the user", clock.t)
+        return real(*args, **kw)
+    monkeypatch.setattr(agent_module.subprocess, "Popen", popen)
+    runner.look(cid, clock.t)
+    wait_until(lambda: state(runner, cid) == "idle")
+    assert texts(runner, cid, "agent") == ["started", "stopped: the user; dropped what was waiting: also check X"]
+    assert not fake.stdin(0) and row(runner, cid)["agent_held"] is None
+
+
 def test_a_message_after_a_stop_is_kept_for_a_resume(runner, fake, clock, gate):
     play(fake, closing_run(gate), GOOD)
     cid = runner.ask(None, "one", clock.t)
@@ -2504,6 +2522,7 @@ def test_stop_during_the_spawn_sends_nothing_and_ends_it(runner, fake, clock, mo
     wait_until(lambda: state(runner, cid) == "idle")
     assert not fake.stdin(0)
     assert row(runner, cid)["agent_last"] == "stopped"
+    assert texts(runner, cid, "agent") == ["started", "stopped: the user"]    # a look's empty first place is no word
 
 
 def test_stop_beats_a_session_that_turns_out_missing(runner, fake, clock, monkeypatch):
@@ -4618,20 +4637,26 @@ def test_the_close_takes_the_copy_so_the_exit_holds_each_word_once(runner, fake,
     assert json.loads(row(runner, cid)["agent_held"])["text"] == "go\n\nand also do Y"
 
 
-def test_a_stop_after_a_reply_drops_no_words_it_told(runner, fake, clock):
-    """A reply told to a live turn is that process's, so its copy in the row is no word waiting: the Stop's line names
-    none."""
+def test_a_stop_after_a_reply_names_the_words_it_drops_and_they_never_go_on(runner, fake, clock):
+    """R28 (the user's pick, 2026-11-14: "Name them"): a reply told to a live turn that no `init` or `result` proved
+    taken is dropped by a Stop, and the Stop's line names it, read from the process: its copy in the row reads as
+    nothing held (`_own_row`), so it is named once."""
     play(fake, [LONG_TOOL], GOOD)
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: runner._procs[cid].tools)
-    runner.ask(cid, "and also do Y", clock.t)
+    runner.ask(cid, "also check X", clock.t)
     wait_until(lambda: len(runner._procs[cid].sent) == 2)
-    assert json.loads(row(runner, cid)["agent_held"])["text"] == "and also do Y"    # the copy a Stop must not name
+    assert [w for w, _ in runner._procs[cid].unseen] == ["also check X"]    # written, never proved read
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "also check X"    # the copy
     runner.stop_turn(cid, "the user", clock.t)
-    assert [t for t in texts(runner, cid, "agent") if t.startswith("stopped")] == ["stopped: the user"]
+    assert [t for t in texts(runner, cid, "agent") if t.startswith("stopped")] == [
+        "stopped: the user; dropped what was waiting: also check X"]
     assert row(runner, cid)["agent_held"] is None
     settle(runner, clock, cid)
     assert len(fake.spawns()) == 1 and row(runner, cid)["agent_last"] == "stopped"
+    runner.ask(cid, "next", clock.t)
+    settle(runner, clock, cid)
+    assert said(fake, 1) == ["next"]    # the next turn carries none of it
 
 
 def test_a_verdict_the_cli_may_not_have_seen_is_sent_again_strict(tmp_path, fake, clock, daemon):

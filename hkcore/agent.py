@@ -898,8 +898,10 @@ class AgentRunner:
     # -- stopping ------------------------------------------------------------------------------------------
 
     def stop_turn(self, case_id, why, now):
-        """Ends what the case is doing, and drops what waits for it, saying so. Nothing going on: nothing to do. Under
-        no lock: it writes to the process and the CaseBook."""
+        """Ends what the case is doing, and drops what waits for it, saying so: the line names every word dropped, the
+        row's held words and a live process's that no `init` or `result` proved taken (`unseen`) or never written (its
+        outbox), joined as its end would hold them. Nothing going on: nothing to do. Under no lock: it writes to the
+        process and the CaseBook."""
         with self._lock:
             case = self._case(case_id)
             proc = self._procs.get(case["id"])
@@ -907,6 +909,12 @@ class AgentRunner:
             first = proc is not None and proc.stop_at is None
             if proc is None and case["agent_state"] in ("", "idle"):
                 return
+            # what it drops: the held words, and a live process's as its end would hold them (`_left`; a second Stop's
+            # are only what was held since the first). The outbox first: a flush moves a word on under no lock of ours
+            words = held["text"] if held else ""
+            if proc is not None:
+                outbox = tuple(proc.outbox)
+                words = _joined(*(w for w, _ in _left(proc, tuple(proc.unseen), held, outbox=outbox)))
             fields = {"agent_held": None, "agent_resume_at": None, "agent_push_result": 0}
             if proc is None:
                 fields.update(agent_state="idle", agent_last="stopped")
@@ -923,7 +931,7 @@ class AgentRunner:
         if proc is not None:
             self._stop_process(proc, now, "void, stopped")
         said = "stopped: %s" % why if why else "stopped"
-        dropped = "dropped what was waiting: %s" % held["text"] if held and held["text"] else ""
+        dropped = "dropped what was waiting: %s" % words if words else ""
         if proc is None or first:
             self.cases.add_agent_line(cid, now, "agent", "%s; %s" % (said, dropped) if dropped else said)
         elif dropped:
