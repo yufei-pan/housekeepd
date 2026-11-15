@@ -942,23 +942,49 @@ Each is explained in `docs/limitations.md`.
   base64url token in ten) shows its piece; the whole token is always hidden.
 - A stored host under a private suffix of 19 or more letters, with a hash-like run, hides text naming its start too.
 - A `secret_paths` value cut by `head -c` or `tail -c` with more output glued straight on (`head -c 20 f; echo ---`)
-  shows the cut piece (not planned).
-- Leaks the next version fixes (deferred, in `docs/limitations.md`): a known value encoded whole as base64 or hex
-  (docker `config.json`'s `auths`, `kubectl get secret -o yaml` under a plain name) shows, and so does one written
-  through some mixes of character encodings (`\&quot;`, a backslash run part raw and part encoded, HTML then URL as
-  `%26%2392%3B`) or holding a backslash (or a character written as a reference ending in `92;` or `5c;`, such as
-  `&#192;`) then `x5c`, `134` or `u005c` right before its own backslash, that one encoded. A cut of a stored token with `%` in it and no
-  token rule of its own can show a piece, and a token right after a URL-encoded delimiter (`%3D`, `%20`) shows unless
-  it is a `Bearer` value, an X app bearer token after one of the eight delimiters its rule reads (after `%0A`, `%0D` or
-  `%09` only when stored), or its rule has no edge (GitHub's, Google's `AIza`).
-- A private key not in `secret_paths` shows where nothing marks it as a key (a plain `diff` of two keys, a pasted
-  middle, a copy with its first lines cut off), where every line is cut under 48 characters behind a prefix, where
-  other services' journal records sit between its lines, where a short format's key has no END line, or where it is
+  shows the cut piece.
+- A known value or a key file in `secret_paths` encoded whole shows: as base64 (docker `config.json`'s `auths`,
+  `kubectl get secret -o yaml` under a plain name, GitHub's contents API), as hex, or in a dump with a text column
+  (`xxd`, `hexdump -C`, `od -tx1z`), where only a head or tail slice of the text column is hidden; `od -c` and the other
+  dumps without one show it whole. An `Authorization: Basic` line is hidden.
+- A Python bytes literal is read only as the text it is: a known value with its letters as `\x` escapes, or split
+  across three or more adjacent literals (`pprint` of a long value; two literals hide it), shows, and so does a private
+  key's DER printed as bytes (`print(der)`).
+- A private key printed raw, as binary (`cat key.der`, `base64 -d` of its body, a binary OpenPGP export), shows about
+  half its private bytes, keys in `secret_paths` included.
+- A private key printed as its numbers (`openssl pkey -text`, `asn1parse`, a JWK's `d`, a decimal private exponent)
+  shows every secret digit, keys in `secret_paths` included (a JWK of such a key loses the stretches that fall on its
+  stored PEM lines).
+- `cat -v` or `cat -A` of a binary key, a key's bytes as decimal numbers (`print(list(der))`), and `basenc --base32`
+  or `--base2msbf` of a key file or a file holding a known value show it whole.
+- A PuTTY `.ppk` or SSH2 (four-dash armour) private key not in `secret_paths` shows its private lines.
+- A known value written through some mixes of character encodings (`\&quot;`, a backslash run part raw and part encoded,
+  HTML then URL as `%26%2392%3B`) or holding a backslash (or a character written as a reference ending in `92;` or
+  `5c;`, such as `&#192;`) then `x5c`, `134` or `u005c` right before its own backslash, that one encoded, shows when it
+  is held whole (a config token); a value read from a `secret_paths` file shows only the parts of it that are not
+  key-shaped on their own (a part ends at any character other than a letter, a digit or `+/_-`; one under 16
+  characters, or with no run of 12 or more letters and digits holding both a letter and a digit, shows).
+- A cut of a stored token with `%` or other punctuation in it (a password with symbols) and no token rule of its own
+  can show a piece; the whole token is hidden.
+- A token right after a URL-encoded delimiter (`%3D`, `%20`) shows when its rule refuses a start after a letter or digit
+  (Hugging Face, Stripe, xAI, Replicate, AWS key id, the legacy OpenAI `sk-` form). It is hidden when it is a `Bearer`
+  value, an X app bearer token after one of the eight delimiters its rule reads (`%20 %22 %26 %27 %2C %3A %3D %3F`;
+  after `%0A`, `%0D` or `%09` it shows unless stored), or a token whose rule has no such edge (for example GitHub's,
+  Anthropic's, Google's `AIza`, OpenAI's `sk-proj-` forms).
+- A private key not in `secret_paths` shows where nothing marks it as a key (a plain `diff` of two OpenSSH keys without
+  a passphrase, two OpenPGP exports or two passphrase-encrypted traditional keys, a pasted middle, a key's base64 with
+  its first lines and its END line cut off), where every line is cut under 48 characters behind a prefix, where other
+  services' journal records sit between its lines, where a short format's key has no END line, or where it is
   double-spaced under 48 columns; a byte cut of one shows the cut piece when glued to output behind a prefix (`head -c`
   inside a later line) or behind a word on its line (`tail -c`).
 - Text between a long base64 run and a private key's END line named after it is hidden, and a PKCS#7 bundle under
   `secret_paths` is hidden wherever it shows.
-- A run that draws a progress bar with carriage returns alone shows it only when the run ends.
+- While a run is live, the page and `hk run` show a private key outside `secret_paths` whose BEGIN line is not in the
+  output (a `tail`, a journal window or a grep that starts inside the key, or its body with no armour); the stored copy,
+  pushes and the local model's input hide it when its END line is in the output, or the first body line of a PEM or
+  OpenSSH key. A key with its BEGIN line is hidden live too, except one logged as `journalctl -o json` entries, which
+  may show live.
+- A run that draws a progress bar with carriage returns alone shows it only when the run ends or a line feed comes.
 - An alert pushes without the local model's why when its verdict takes over 180 s (a burst of alerts); the case
   page shows the why once it lands.
 - Every agent turn, the scout's included, runs as root. Its rules narrow what it does, but they don't wall it in. Your
