@@ -309,6 +309,72 @@ def test_ss_failing_with_or_without_output_fails_the_run(monkeypatch, capsys, rc
     assert "ss -Hltnup failed (%d)" % rc in capsys.readouterr().err
 
 
+def go_reads(answers, calls=None):
+    """A whole run whose `ss` answers come one per call from `answers` ((rc, text) each)."""
+    answers = list(answers)
+
+    def run(argv, timeout=10):
+        if calls is not None:
+            calls.append(list(argv))
+        if argv[0] == "ss":
+            rc, text = answers.pop(0)
+            return rc, text, "" if rc == 0 else "ss: boom"
+        return fake_run("")(argv, timeout)
+    out = io.StringIO()
+    rc = mod.main([], run=run, expected_dir=EXP, out=out, read_cmdline=lambda pid: None, root=BOOTED.name)
+    return rc, out.getvalue()
+
+
+# 0.0.0.0:22 sshd is on hub's list; 0.0.0.0:48213/udp on nobody's
+KNOWN = tcp("0.0.0.0:22", u("sshd"))
+
+
+def test_a_udp_socket_with_no_process_gone_by_the_second_read_is_not_reported(monkeypatch):
+    """`ss -p` reads the processes before the sockets, so one opened in between reads as `kernel` (38 such findings,
+    each closed by the next run)."""
+    monkeypatch.setenv("HK_HOST", "hub")
+    calls = []
+    rc, text = go_reads([(0, ss(KNOWN, udp("0.0.0.0:48213"))), (0, ss(KNOWN))], calls)
+    assert rc == 0 and [c[0] for c in calls].count("ss") == 2
+    assert "listen:" not in text and text.splitlines()[0].startswith("1 listening port")
+
+
+def test_a_udp_socket_still_there_without_a_process_is_the_kernels(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "hub")
+    rc, text = go_reads([(0, ss(KNOWN, udp("0.0.0.0:48213"))), (0, ss(KNOWN, udp("0.0.0.0:48213")))])
+    assert rc == 0 and "warn [listen:udp/48213:kernel] kernel listens on 0.0.0.0 port 48213/udp" in strip_spans(text)
+
+
+def test_a_udp_socket_named_by_the_second_read_is_its_process(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "hub")
+    rc, text = go_reads([(0, ss(KNOWN, udp("0.0.0.0:48213"))), (0, ss(KNOWN, udp("0.0.0.0:48213", u("resolver"))))])
+    assert rc == 0 and "[listen:udp/48213:resolver]" in text and ":kernel]" not in text
+
+
+def test_the_second_read_settles_only_the_processless_udp_sockets(monkeypatch):
+    """The rest is the first read's: a TCP socket with no process is not read again, and a socket only the second
+    read holds is left to the next run."""
+    monkeypatch.setenv("HK_HOST", "hub")
+    first = ss(KNOWN, tcp("0.0.0.0:10078"), udp("0.0.0.0:48213"), udp("0.0.0.0:11092", u("chronyd")))
+    rc, text = go_reads([(0, first), (0, ss(udp("0.0.0.0:51001")))])
+    keys = sorted(re.findall(r"\[(listen:[^\]]+)\]", text))
+    assert rc == 0 and keys == ["listen:tcp/10078:kernel", "listen:udp/11092:chronyd"]
+
+
+def test_no_processless_udp_socket_reads_ss_once(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "hub")
+    calls = []
+    rc, _ = go_reads([(0, ss(KNOWN, tcp("0.0.0.0:10078")))], calls)
+    assert rc == 0 and [c[0] for c in calls].count("ss") == 1
+
+
+@pytest.mark.parametrize("rc", [1, 124])
+def test_the_second_read_failing_fails_the_run(monkeypatch, capsys, rc):
+    monkeypatch.setenv("HK_HOST", "hub")
+    assert go_reads([(0, ss(KNOWN, udp("0.0.0.0:48213"))), (rc, ss(KNOWN))]) == (1, "")
+    assert "ss -Hltnup failed (%d)" % rc in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("rc", [1, 124])
 @pytest.mark.parametrize("sockets_text", ["", SOCKET_UNITS.splitlines(True)[0]])    # nothing, or the list cut short
 def test_list_sockets_failing_with_or_without_output_fails_the_run(monkeypatch, capsys, rc, sockets_text):

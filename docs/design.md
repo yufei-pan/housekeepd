@@ -286,6 +286,11 @@ it doesn't know:
   and the card greys and warns after 10 minutes. Where systemd isn't the init (`/run/systemd/system` isn't a folder:
   sd_booted(3)'s own test, which also holds for a host with no `systemctl`) there are no socket units and `list-sockets`
   isn't run: it would exit 1, saying it can't operate, and grey the card of a host that never had a socket unit.
+  `ss -p` reads every process's open files before it lists the sockets, so a socket opened in between has no process
+  and reads as the kernel's: short-lived UDP sockets on ephemeral ports did, 38 times on four hosts in 11 days, each
+  gone by the next run. So when a UDP socket has no process, `ss` runs once more in the same run, and each such socket
+  is taken from that read: with its process if it names one now, left out if it is gone. A listener the kernel holds
+  is still there; nothing is stored between runs, and a second read that fails fails the run as the first would.
 - The Security card reads tunnels through the same `hkinv.read_tunnels`, so a config is parsed by one rule for both. It
   reads the processes only when the site names a tunnel program. It reviews **each target the config names**, one
   finding per address and port whether or not something listens there, on this machine or another (the user's pick,

@@ -1285,3 +1285,18 @@ entries go last, in the same commit as the change:
   accept back only those ids and only where a person's own close would pass (the same rule, never a copy), never accept
   back the id of a security record, since an event that has passed is not a fix, and close with words that name who
   closed it, so a wrong close is seen in the digest and may be raised again by the next read.
+
+## 2026-11-15 An orphan in a joined read is checked by reading again
+- Changed: when `ss -Hltnup` shows a UDP socket with no process, the Security card's tool runs it once more in the same
+  run and takes each such socket from that read (`settled`): with its process if it names one now, left out if it is
+  gone; a socket only the second read holds waits for the next run. A second read that fails fails the run. Nothing
+  is stored between runs, and TCP sockets are not read again.
+- Why we had to change: 38 findings `listen:udp/<port>:kernel` on four hosts in 11 days, each on an ephemeral port,
+  each seen by one run and closed by the next; an agent sent to one saw about 50 wildcard UDP sockets open and close
+  within milliseconds in 2 minutes.
+- Original design was wrong because: `ss -p` reads every process's open files first and lists the sockets after (seen
+  with strace on iproute2 6.15), so a socket opened between the two has no owner in the join, and the tool read "no
+  process" as "the kernel holds it", an answer the source never gave.
+- Lesson: when one read joins two lists taken at two moments, whatever changed between them looks orphaned; before
+  reporting an orphan, read it once more in the same run and report it only if it is still there, as the second read
+  has it. The second read needs no stored state, and a real orphan (a listener the kernel holds) passes it.
