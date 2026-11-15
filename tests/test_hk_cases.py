@@ -1316,12 +1316,71 @@ def test_a_looks_why_is_kept_as_a_resolves_reason_is(store, book):    # one line
         assert "tok-" not in text and "123456" not in text    # no part of the secret survives the cut
 
 
+def test_a_cut_evidence_still_lists_every_open_item_with_its_id(store, book):    # only an id it was shown may close
+    look = look_of(store, book, "vps", NOW)
+    titles = ["item %03d %s" % (n, "t" * 60) for n in range(120)]
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": t, "why": ["w" * 200]} for t in titles]), None, NOW + 60)
+    ids = [c["id"] for c in store.cases(open_only=True, limit=1000) if c["ident"].startswith("attention:")]
+    assert len(ids) == 120
+    for opened in (NOW - 3000, NOW + 200):    # a busy day: cases before and after the items, so the cut takes the middle
+        for n in range(150):
+            store.add_case(host="vps", source="finding", kind="rule", ident="f%d-%d" % (opened, n), opened=opened,
+                           closed=NOW + 300, close_reason="finding cleared", title="x" * 400, priority=0, deadline=NOW,
+                           triage="done")
+    day = NOW + DAY
+    ev = book.evidence_for(look_of(store, book, "vps", day), day)
+    items, _, rest = ev.partition("\n\nOpen findings on vps:")
+    assert "bytes cut" in rest and len(items.encode()) > cases_module.LOOK_EVIDENCE_MAX // 4    # the cut and a long list
+    assert items.startswith("Open items a daily look raised on vps:\n- look, open, id %d: item 000" % min(ids))
+    assert all("- look, open, id %d: " % i in items for i in ids)    # all 120: the cut can't reach them
+    assert "id %d:" % ids[0] not in rest    # and each is listed once
+
+
 def test_a_looks_resolved_entries_it_could_not_read_are_named_on_its_case(store, book):
     look = look_of(store, book, "vps", NOW)
     verdict, note = check_verdict({"why": "x", "resolved": [{"id": "x"}]}, look, {}, HOSTS, None)
     book.verdict(look["id"], verdict, note, NOW + 60)
     assert [(ln["kind"], ln["text"]) for ln in store.lines(look["id"]) if ln["kind"] in ("attention", "closed")] == [
         ("attention", 'not resolved: 1 without a case id and a why: {"id": "x"}'), ("closed", "looked")]
+
+
+def test_a_close_is_still_shown_to_the_look_that_starts_minutes_after_the_24_hours(store, book):
+    look = look_of(store, book, "vps", NOW)
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "Reboot pending on vps"}]), None, NOW + 60)
+    reboot = items_on(store)["Reboot pending on vps"]
+    day = NOW + DAY
+    look2 = look_of(store, book, "vps", day)    # it closes the item a minute after it starts
+    book.verdict(look2["id"], Verdict(["x"], resolved=[{"id": reboot["id"], "why": "rebooted at 03:00"}]), None, day + 60)
+    later = day + DAY + 300    # the next look starts five minutes late: 24 h before it is after the close
+    ev = book.evidence_for(look_of(store, book, "vps", later), later)
+    assert "- look, closed (resolved by the daily look: rebooted at 03:00): Reboot pending on vps" in ev
+
+
+def test_the_evidence_window_is_the_last_24_hours_or_since_the_last_look_if_that_reaches_further(store, book):
+    now = NOW + 5 * DAY
+    this = {"kind": "look", "ident": "daily", "host": "vps", "id": 0}
+
+    def closed_at(when, title):
+        store.add_case(host="vps", source="finding", kind="rule", ident=title, opened=when - 600, closed=when,
+                       close_reason="finding cleared", title=title, priority=0, deadline=when, triage="done")
+
+    def look_before(host, began):
+        store.add_case(host=host, source="look", kind="look", ident="daily", title="Daily look: " + host, opened=began,
+                       closed=began + 60, close_reason="looked", priority=0, deadline=began, triage="done")
+
+    def seen():
+        ev = book.evidence_for(this, now)
+        return [t for t in ("ten hours ago", "25 hours ago", "three days ago") if "finding cleared): %s" % t in ev]
+    closed_at(now - 10 * 3600, "ten hours ago")
+    closed_at(now - 25 * 3600, "25 hours ago")
+    closed_at(now - 3 * DAY, "three days ago")
+    assert seen() == ["ten hours ago"]    # no look before: the last 24 h
+    look_before("web1", now - 4 * DAY)
+    assert seen() == ["ten hours ago"]    # another host's look is the window of that host
+    look_before("vps", now - 2 * DAY)
+    assert seen() == ["ten hours ago", "25 hours ago"]    # the last look began 2 days back: its window reaches further
+    look_before("vps", now - 3600)
+    assert seen() == ["ten hours ago"]    # a look an hour back starts later than 24 h ago: the 24 h stands
 
 
 def test_a_wrong_close_comes_back_the_next_morning(store, book):

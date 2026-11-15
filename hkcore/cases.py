@@ -79,7 +79,8 @@ NOTE_MAX = 4096    # bytes (UTF-8) of one inbox note
 #   3 times the longest measured note (1,287 bytes)
 NOTE_TITLE = 80    # characters of a note's first line kept as its title
 UNREACHABLE = "hk:unreachable"    # the engine's host-down finding: no daily look for that host
-# bytes of a daily look's evidence (open findings and the last day's cases). 16384 was passed on a busy day at the
+# bytes of a daily look's evidence (open findings and the last day's cases; the open items the looks raised stand
+# outside it, so a cut never reaches one). 16384 was passed on a busy day at the
 # triage-xhigh branch's why lengths (the hub, 2026-11-06: about 16.3 KB), and a cut loses cases from the
 # middle (cap_output keeps the first quarter and the last three quarters). 65536 is 4 times that busiest measured
 # day and far inside the model's 262,144-token context.
@@ -2024,35 +2025,43 @@ class CaseBook:
         return self.store.host_note(host)
 
     def evidence_for(self, case, now):
-        """The evidence the triage model gets: a daily look's is read now (the host's open findings and its cases of
-        the last 24 h, titles and first why lines, but nothing the scout filed, which it would raise as attention items,
-        and a --security one only until it has pushed, or a look finding the same hole would push it a second time);
-        every other case's is what it opened with."""
+        """The evidence the triage model gets: a daily look's is read now (the open items the looks raised, the host's
+        open findings, and its cases of the last 24 h or since its last look began, whichever reaches further back:
+        titles and first why lines, but nothing the scout filed, which it would raise as attention items, and a
+        --security one only until it has pushed, or a look finding the same hole would push it a second time); every
+        other case's is what it opened with. The open items come first and outside the cap, so every one the look may
+        name by id (_look_resolved) is shown, and the closes of one look are still there when the next reads."""
         if case.get("kind") != "look" or case.get("ident") != "daily":
             return case.get("evidence") or ""
         host = case["host"]
         with self._locked():
             findings = [f for f in self.store.open_findings() if f["host"] == host]
-            rows = {c["id"]: c for c in self.store.cases(since=now - 86400, limit=1000000)}
+            last = self.store.last_closed_case(host, "look", "daily")    # the look before this one
+            # a close lands after its look began, and looks start minutes apart: a flat 24 h would drop it too soon
+            since = min(now - 86400, last["opened"]) if last else now - 86400
+            rows = {c["id"]: c for c in self.store.cases(since=since, limit=1000000)}
             for c in self.store.cases(open_only=True, limit=1000000):    # an old one still open: it is seen too
                 rows.setdefault(c["id"], c)
             recent = sorted((c for c in rows.values() if c["host"] == host and c["id"] != case["id"]
                              and (c["source"] != "scout" or (c["kind"] == "security" and c["decided"] is not None))),
                             key=lambda c: (c["opened"], c["id"]), reverse=True)
-        lines = ["Open findings on %s:" % host]
-        lines += ["- %s %s: %s" % (f["level"], f["tool"], one_line(f["text"])) for f in findings] or ["(none)"]
-        lines += ["", "Cases on %s still open or from the last 24 h:" % host]
-        for c in reversed(recent):    # the oldest first
+
+        def line(c):
             why = (_verdict_of(c) or {}).get("why") or []
             how = "open" if c["closed"] is None else "closed (%s)" % one_line(self.shown(c["close_reason"] or "?"))
             if c["closed"] is None and _attention(c):    # the id its verdict's `resolved` names it by
                 how += ", id %d" % c["id"]
-            lines.append("- %s, %s: %s%s" % (c["kind"], how,
-                                              one_line(c["title"] or ""),
-                                              " (triage: %s)" % one_line(str(why[0])) if why else ""))
-        if not recent:
-            lines.append("(none)")
-        return cap_output("\n".join(lines), LOOK_EVIDENCE_MAX, self.config.secrets())
+            return "- %s, %s: %s%s" % (c["kind"], how, one_line(c["title"] or ""),
+                                       " (triage: %s)" % one_line(str(why[0])) if why else "")
+        items = [c for c in recent if c["closed"] is None and _attention(c)]
+        rest = [c for c in recent if c["closed"] is not None or not _attention(c)]
+        head = ["Open items a daily look raised on %s:" % host]
+        head += [line(c) for c in reversed(items)] or ["(none)"]    # the oldest first
+        lines = ["Open findings on %s:" % host]
+        lines += ["- %s %s: %s" % (f["level"], f["tool"], one_line(f["text"])) for f in findings] or ["(none)"]
+        lines += ["", "Cases on %s still open, or closed since the last look or in the last 24 h:" % host]
+        lines += [line(c) for c in reversed(rest)] or ["(none)"]
+        return "\n".join(head) + "\n\n" + cap_output("\n".join(lines), LOOK_EVIDENCE_MAX, self.config.secrets())
 
     def add_tool_line(self, case_id, now, text, output, run_id):
         self.store.add_line(case_id, now, "tool", text, detail=output, run_id=run_id)
