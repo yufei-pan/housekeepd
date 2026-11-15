@@ -40,6 +40,17 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-03, "Accept as a limitation (Recommended)"; 2026-11-04, the user: "Reword to include offers
   (Recommended)"; 2026-11-04, "Command on the push (Recommended)"; 2026-11-05, "Accept, write it down (Recommended)".
 
+### Two unreachable moments in one finding pause the auto-fix
+- Kind: known limitation.
+- What the operator sees: an approved auto-fix whose host stops answering when its fix runs, at two sightings of the
+  same open finding, pauses with one push: "the host stopped answering during the fix, twice". On a flapping link the
+  fix may never have run at all. Tapping Resume makes it active again.
+- Why: housekeepd can't tell a fix that cuts its own ssh session from a link that dropped, and a fix that cuts its
+  session would otherwise be run again at every card run, all night. Counting the second time as a failed run is
+  built that way on purpose. Checked in the code; not seen on the fleet yet.
+- Revisit when: a flaky host pauses an entry more than once.
+- Approved: 2026-11-14, "Accept, write it down (Recommended)".
+
 ### An Expected tap lives in housekeepd's database
 - Kind: known limitation.
 - What the operator sees: **Expected** on a security case (or `hk case <id> expected`) marks the item fine in
