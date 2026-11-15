@@ -4696,12 +4696,14 @@ def test_a_reply_the_cli_took_is_not_sent_again_after_a_hard_kill(tmp_path, fake
     settle(runner, clock, cid)
 
 
-def test_the_close_takes_the_copy_so_the_exit_holds_each_word_once(runner, fake, clock, gate, monkeypatch):
+def test_the_close_takes_the_copy_so_the_exit_hands_on_each_word_once(runner, fake, clock, gate, monkeypatch):
     """A result with no init before it proves nothing, so the first message is still unseen at the close, and a word told
     since waits in the outbox, which nothing writes before an init. A `closing` row holds only words for after the close:
-    the close takes the copy away, and the exit holds each word once."""
+    the close takes the copy away, and the exit hands each word on once, in the retry's first line, which an outbox word
+    starts, and then holds it once. The word doesn't cancel the close's grace either (`_deliver`): it starts no turn, and no result would close
+    the process again."""
     unseen_init(monkeypatch)
-    play(fake, [{"text": "working"}, {"result": "success", "text": "done"}, {"wait_file": str(gate)}])
+    play(fake, [{"text": "working"}, {"result": "success", "text": "done"}, {"wait_file": str(gate)}], GOOD)
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: "working" in texts(runner, cid, "claude"))
     runner.ask(cid, "and also do Y", clock.t)
@@ -4709,8 +4711,10 @@ def test_the_close_takes_the_copy_so_the_exit_holds_each_word_once(runner, fake,
     in_closing(runner, clock, cid)
     assert row(runner, cid)["agent_held"] is None
     gate.write_text("")
-    settle(runner, clock, cid)
-    assert len(fake.spawns()) == 1
+    wait_until(lambda: len(fake.spawns()) == 2 and said(fake, 1))
+    assert said(fake, 1) == ["go\n\nand also do Y"]
+    settle(runner, clock, cid)    # the retry's init is dropped too: its exit holds the words once, as the first would have
+    assert len(fake.spawns()) == 2
     assert json.loads(row(runner, cid)["agent_held"])["text"] == "go\n\nand also do Y"
 
 

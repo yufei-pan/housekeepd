@@ -1095,7 +1095,8 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   own write lock, held across the first line, so nothing overtakes it. A line leaves the outbox only once written, and
   none is written before the process's first `init`, which flushes it (`_on_system`): until then Claude Code holds only
   the first message, so a Stop has no follow-up in its queue to cancel and names the words told meanwhile as never
-  written. A process that ends with no `init` hands its whole outbox to its end (`_left`).
+  written. A process that ends with no `init` hands its whole outbox to its end (`_left`); a word told to one before its
+  `init` doesn't cancel a close that waits (`_deliver`), since it starts no turn whose result would close again.
   Every user line carries a `uuid` of its own (`_stamp`), and the process keeps which uuid carried which words
   (`stamps`), so an interrupt's answer can name what Claude Code cancelled (*Stop*). Once a Stop has dropped a
   process's words, `_flush` writes none: a line after the interrupt would be a turn of its own.

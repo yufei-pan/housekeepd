@@ -725,7 +725,8 @@ class AgentRunner:
             if proc is not None and case["agent_state"] != "closing":
                 stopping = self._stopping()
                 if not stopping:
-                    proc.close_at = None
+                    if proc.saw_init:    # the word starts a turn, whose result closes again; before an init it is written
+                        proc.close_at = None    # to nobody, so a close that waits (a result with no init) must not be lost
                     send = proc
                 else:    # a reply to a live strict process stays strict, the prompt gone or not
                     typed = _typed_to(proc, typed)
