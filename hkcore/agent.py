@@ -973,9 +973,9 @@ class AgentRunner:
         is what is dropped for sure: what was never written (a first message the Stop beat, the outbox) and what the
         answer lists, read from `stamps` in the order written, since a `result` may have cleared the word from
         `unseen` before the Stop. A written word the answer doesn't list was the stopped turn's, and is in neither; so
-        is the first message. `sent`, with no answer (no cancel asked, or none in CANCEL_WAIT_S) and an `init` seen, is
-        every word written after the first, which may still run: one the turn had folded in reads so too, the cautious
-        direction. The wait for the answer is made only when the `init` listed CANCELS, the interrupt went out and a
+        is the first message. `sent`, with no answer (no cancel asked, or none in CANCEL_WAIT_S), is every word
+        written after the first, which may still run: one the turn had folded in reads so too, the cautious direction,
+        and before the first `init` there is none, as only the first message was written. The wait for the answer is made only when the `init` listed CANCELS, the interrupt went out and a
         follow-up was ever written."""
         with self._lock:
             if proc.stop_at is None:
@@ -987,7 +987,7 @@ class AgentRunner:
         with proc.write_lock:    # no flush is half-way under it, so each word is in one place
             given, outbox = tuple(proc.unseen), tuple(proc.outbox)
             written = tuple(proc.stamps.items())    # (uuid, entry) in the order written: `unseen` loses entries, this not
-            began, cancel, asked = proc.saw_init, proc.cancels, False
+            cancel, asked = proc.cancels, False
             if proc.dropped:
                 proc.outbox.clear()
             if proc.stdin is not None:
@@ -1008,8 +1008,9 @@ class AgentRunner:
         if cancelled is not None:    # the words it lists, in the order written: a `result` may have cleared one from `unseen`
             gone += [entry for stamp, entry in written if stamp in cancelled]
         # no answer: every word written after the first message (the stopped turn's own) may still run, a `result` having
-        # cleared some from `unseen` while they still waited in Claude Code. One the turn had folded in reads so too
-        sent = [entry for _, entry in written[1:]] if cancelled is None and began else []
+        # cleared some from `unseen` while they still waited in Claude Code. One the turn had folded in reads so too.
+        # Before the first `init` only the first message is written (`_flush`), so there is none to say then
+        sent = [entry for _, entry in written[1:]] if cancelled is None else []
         return [*gone, *outbox], sent
 
     def _push(self, case_id, title, body, security=False):
