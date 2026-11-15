@@ -51,6 +51,7 @@ class Verdict:
     digest: list = field(default_factory=list)
     attention: list = field(default_factory=list)
     suggestions: list = field(default_factory=list)
+    resolved: list = field(default_factory=list)    # a daily look's: [{"id": case id, "why": one line}]
 
 
 def new_marker():
@@ -514,10 +515,38 @@ def _suggestions(given, keys, known=()):
     return kept, note
 
 
+def _case_id(value):
+    """A case id as the model writes one: a JSON integer, or a string of 1 to 18 ASCII digits, spaces around them
+    allowed (SQLite ids are 64-bit; a longer string is no id, and `int` refuses one over 4,300 digits); else None."""
+    if isinstance(value, str):
+        found = re.fullmatch(r"\s*([0-9]{1,18})\s*", value, re.ASCII)    # ASCII: `\s` is not \x1c
+        return int(found[1]) if found else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _resolved(given, known=()):
+    """(a daily look's `resolved` items kept, a note or None). Each is {"id": a case id, "why": its lines as one line};
+    one object stands for a list of one. Anything else is no item: the note counts it and quotes the first three, so the
+    look's case says what was left out. Whether an id names an item the look may close is the CaseBook's to say."""
+    kept, wrong = [], []
+    for item in given if isinstance(given, list) else [] if given is None else [given]:
+        cid = _case_id(item.get("id")) if isinstance(item, dict) else None
+        why = " ".join(_lines(item.get("why"), WHY_LINES)) if isinstance(item, dict) else ""
+        if cid is None or not why:
+            wrong.append(_cut(_line(json.dumps(item, ensure_ascii=False)), 60, known))    # the suggestions note's 60
+        elif all(k["id"] != cid for k in kept):    # one id named twice (8 and "8") is one item: the first why stands
+            kept.append({"id": cid, "why": why})
+    note = None
+    if wrong:
+        note = "attention: not resolved: %d without a case id and a why: %s" % (
+            len(wrong), ", ".join(wrong[:3]) + (", …" if len(wrong) > 3 else ""))
+    return kept, note
+
+
 def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
     """(Verdict, note) from the model's answer, or (None, why there is none). Each field is kept only for the case
-    kinds it belongs to and only in its right shape; `note` says why a fix was dropped, or which suggestions a review
-    dropped (the model is never asked again).
+    kinds it belongs to and only in its right shape; `note` says why a fix was dropped, which suggestions a review
+    dropped, or which of a look's `resolved` entries it could not read (the model is never asked again).
     `seen` is what the model was shown and its tools returned: with the case's title and evidence, the text a fix's unit
     must appear in. `keys` is what a review's suggestions may name (`review_keys`); None leaves their items unchecked."""
     if not isinstance(obj, dict):
@@ -545,6 +574,7 @@ def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
             if title and len(verdict.attention) < ATTENTION_MAX:
                 verdict.attention.append({"title": title, "why": _lines(item.get("why"), WHY_LINES),
                                           "security": item.get("security") is True})
+        verdict.resolved, note = _resolved(v.get("resolved"), known)
     if kind == "review":
         verdict.suggestions, note = _suggestions(_list(v, "suggestions"), keys, known)
     if v.get("fix") is not None and kind not in NO_FIX_KINDS:
@@ -600,13 +630,17 @@ _FIELDS = {
     "digest": '"digest": at most 3 short lines for the user\'s morning digest',
     "attention": '"attention": at most 3 items {"title" (at most 80 characters), "why", "security": true/false} '
                  "for things that need the user",
+    "resolved": '"resolved" (optional): items {"id", "why"} for open items with an id in the evidence whose cause you '
+                'checked with the read-only tools and found gone; "why" is one short line on what the check showed. '
+                "Leave out any you are not sure of: it stays open for the user",
     "suggestions": '"suggestions": items {"item", "suggestion"}, only for entries that need the user\'s attention '
                    "(close it, move it to the tailnet, look into it); \"item\" is a known item's key, copied exactly from "
                    "the evidence, without its tool name. Leave out entries that are fine as they are",
 }
 _KIND_FIELDS = {
     "capture": ("why", "push", "fix"), "hog": ("why", "push", "fix"),
-    "look": ("why", "security", "digest", "attention"), "review": ("why", "suggestions"),    # read-only: no fix
+    "look": ("why", "security", "digest", "attention", "resolved"),    # read-only: no fix
+    "review": ("why", "suggestions"),
 }
 
 
@@ -640,9 +674,11 @@ A fix may only be for host %(host)s, using one of the listed fix tools. %(fix_no
 
 TASKS = {
     "look": "This is the daily look at %(host)s: check its processes, services and anything odd with the read-only "
-            "tools, starting from its open findings, its open cases and its cases of the last 24 h (the evidence). "
+            "tools, starting from its open findings, its open cases and its recent cases (the evidence). "
             "Write what the user should know into the digest; anything new that needs the user is an attention "
-            "item (one already open as a case needs no second one).",
+            "item (one already open as a case needs no second one). An open item a daily look raised has its id in "
+            "the evidence: when the tools show that its cause is gone, name it under resolved; when you are not sure, "
+            "leave it open.",
     "review": "This is the one-time review of %(host)s's first security baseline (the evidence lists it). Give a "
               "suggestion only for an entry that needs the user's attention: close it, move it to the tailnet, or "
               "look into it. Say nothing about entries that are fine; the why can say how many there are. The user "

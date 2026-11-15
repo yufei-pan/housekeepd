@@ -928,7 +928,8 @@ None). Without a check Resolve closes by the user's word wherever Dismiss may cl
 with the verb `resolved`): `capture`, `note`, `ask`, a look's attention item, `review` and `autofix` once its finding is
 closed; a security note, a security case from a look or the scout, and a security case whose tool is off (Dismiss's
 orphan), once they have pushed, so a fixed security matter reads `resolved by the user` and not `dismissed`, which the
-daily look and the scout read as "not a problem". Kinds: `rule`, `detector`, `hog`, `finding` and `security` from a finding
+daily look and the scout read as "not a problem". The daily look closes an attention item too, but never a security one
+(below). Kinds: `rule`, `detector`, `hog`, `finding` and `security` from a finding
 are checked while their finding is open and its tool can run. What the word never closes: a finding's case, which closes
 when its finding clears (so `events`, such as logins, and a tool that can't run now give none), and a security case before
 it has pushed (it pushes first, as for Dismiss). `tool` (Approve or Reject), `scout`, `suggestion` (Accept, task, Dismiss:
@@ -940,6 +941,35 @@ By word (`CaseBook.resolve`): a `resolved` line `by the user[: <reason>]`, the c
 close reason `resolved by the user` or `resolved by the user: <reason>` (`RESOLVED_BY_USER`), never `dismissed`. The
 reason is redacted and cut as Dismiss's (`_reason`, 500 characters). `Engine.resolve_case` then stops the case's turn,
 as `dismiss_case` does, so a closed case can't spawn later.
+
+**The daily look closes what it found gone.** An attention item closes by a person's tap or by a later daily look. The
+look's evidence opens with each open attention item on its host, with its id (`- look, open, id <n>: <title>`; a
+security item's line says `security` where this says `look`), and then the items the looks closed (`- look, closed
+(resolved by the daily look: <why>): <title>`); both lists stand outside the evidence's cap, so a cut never reaches an
+item it may name or a close the next look must see. The other closed cases are those of the last 24 h or since the
+last look that read the host began, whichever reaches further back, so a close made after a look began is read by the
+next look however late that starts. That last look is the last one closed `looked` (`last_closed_case` with that reason): one that
+gave up or was dismissed read nothing and closed nothing, and does not move the window. The verdict may name, under
+`resolved`, the ones whose
+cause its read-only check found gone, each `{"id", "why"}`; the task's words and the field's say to name one only after
+checking with the tools, and to leave it open when unsure. `triage._resolved` keeps an id written as a JSON integer or a
+string of 1 to 18 ASCII digits, spaces around them allowed (SQLite ids are 64-bit), with a why (a string or lines,
+joined into one line); an id named twice is kept once, with its first why. Anything
+else is counted, and the first three are quoted, in an `attention` line on the look's case (`not resolved: <n> without a
+case id and a why: …`; `CaseBook.verdict` gives a look's note that kind). Then `CaseBook._look_resolved`, which runs
+before the look's attention items, accepts only the id of an attention case open on the look's host when the verdict
+comes in. Those are the ids the evidence listed, since that list stands outside the cap and one look per host is open
+at a time, so an id the look was not shown never closes. It refuses three kinds the user's Resolve takes. A security
+item closes by that Resolve alone: an event that has passed (a login, a listener gone by the morning) is not a fix, and
+text an outsider writes into a host's journal could otherwise steer the look into closing one. An item with a turn at
+work or a prompt open (`agent_state` not idle) closes by it too, which stops the turn. So does one that holds the user's
+words for Claude Code (`agent_held`: the turn ended before it took them): a look's close would end the case with the
+words unanswered. For the rest the look asks the user's own rule (`resolve_refused`). A closing item gets a `resolved` line (`by the daily look, case <look>: <why>`) and
+closes `resolved by the daily look: <why>` (`RESOLVED_BY_LOOK`; the why is kept as a Resolve's reason is, `_reason`),
+with no push. Each id gets a line on the look's case: `resolved case <id>: <title>`, or `not resolved: case <id>: <why
+not>`. A wrong close can come back: the next look's evidence says how the item closed, and the look may raise it again,
+as a new case, if its check finds the cause still there; nothing forces it. A verdict that closes an item and raises it
+again leaves it open, as a new case, since the closes come first. The digest names the closes in one line (Pushes and the digest).
 
 A check (`Engine.resolve_case`): the finding's tool runs now through `_run` with its scheduled arguments, as the user's
 run (`runs.scheduled` 0, its normal timeout and output cap, no `runs_per_case` count: a person's action), out of the
@@ -1610,7 +1640,9 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   model copied after an item is dropped, and anything else is dropped, a `suggestions` line counting it. The review
   does not read the seeded expected list: the scout does, through `listeners:<host>`, so one question has one answer.
   A dropped fix keeps its `fix dropped` line. `CaseBook.verdict` picks the line's kind
-  by the case's kind (a review takes no fix), and its text leaves the kind out, since the page and `hk case` add it.
+  by the case's kind (a review and a look take no fix: `suggestions` and `attention`), and its text leaves the kind out,
+  since the page and `hk case` add it. A look's `resolved` keeps only an id with a why (`triage._resolved`); the store
+  says which ids it may close (`CaseBook._look_resolved`).
 - `llm.py` ignores proxy settings and refuses redirects, so the key goes only to `triage_url`. Errors never quote
   the key.
 - **The model never receives a secret.** `Triage._redacted` is the one door: every message is redacted of
@@ -1623,8 +1655,10 @@ Stored text never holds the model's name: the code writes the token `{model}` an
 `triage_name` when it shows the text. At every start, `store.py` rewrites text an older version stored with the
 model's old fixed name, matching on structure (the field, the timeline kind, the case's state), never on text alone.
 
-**The daily look.** At `look_at` each reachable host gets a look case: processes, services, the last day's findings
-and cases, and the inbox notes that are due. Its lines go into the digest, which waits up to 15 minutes for them.
+**The daily look.** At `look_at` each reachable host gets a look case: processes, services, its findings and recent
+cases, and the inbox notes that are due. Its lines go into the digest, which waits up to 15 minutes for them.
+Its verdict's fields are `why`, `security`, `digest`, `attention` (what needs the user, a case each) and `resolved`
+(the open attention items its check found gone, by id: "The daily look closes what it found gone", under Cases).
 The first look also reviews each host's security baseline once: its known items. The seeded expected list is not part of
 it; the scout reviews it, through `listeners:<host>`.
 
@@ -1679,7 +1713,13 @@ it; the scout reviews it, through `listeners:<host>`.
   push of its own. There is no digest line per turn.
 - With `fix_buttons = "view"` every button, Allow, Deny and Ask Claude included, is a VIEW link to `#case/<id>`.
 - The digest goes once a day at `digest_at`: open warnings, what cleared since the last digest, the daily look,
-  inbox answers, the notes waiting for a person, and the counts of what the model kept quiet. From the safe list
+  inbox answers, the notes waiting for a person, and the counts of what the local model kept quiet. The daily look's lines
+  (at most 8, then `… N more on the page`) are, in this order: `<host>: needs you: <title>` for each attention item
+  opened since the last digest and still open (host order); then one line for the items the looks closed since then
+  (their close reason starts `resolved by the daily look: `), `Closed by the daily look: <n> (<host>: <title>; ...)`,
+  the items joined by `; ` when that fits `LINE_MAX` and `see the page` when not; then each look's own digest lines
+  (host order). Many closes are still one line, so they cost the looks' own lines at most that one; 8 needs-you lines
+  leave no room for it, and the page still lists the closes. From the safe list
   (`SafeList.digest_parts`): "Fixed automatically", one line per run judged worked since the last digest
   (`safe_runs.judged`, the verdict time: the finding closing while the tool is still running is judged when the
   tool ends; a restarted run, at its deadline), and a finding leaves the cleared lines only while its fixed line is
