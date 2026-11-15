@@ -1128,6 +1128,18 @@ def test_hk_safe_lists_entries_then_offers(safe_srv):
                         r"\(expires in (23h|1d)\)" % o["id"], lines[2]), lines[2]
 
 
+def test_hk_safe_shows_a_runs_reason_as_the_page_does(safe_srv):
+    """A worked run whose tool could not confirm it has the tool's words in its reason: `hk safe` shows them after
+    the age, as the page does after the result, so a no-op reads as one (a plain worked run shows none)."""
+    eid = _entry(safe_srv)
+    store, now = safe_srv.store, time.time()
+    store.add_safe_run(entry_id=eid, host="vps", key="unit:app.service", started=now - 7200, ended=now - 7190,
+                       result="worked", reason="app.service is running now, so nothing was started")
+    code, out, err = hk_safe(safe_srv, ["safe"])
+    assert code == 0 and err == ""
+    assert " · last worked 2h ago (app.service is running now, so nothing was started) · 1 run" in out, out
+
+
 def test_hk_safe_says_why_an_entry_cant_run_and_when_it_never_ran(safe_srv):
     eid = _entry(safe_srv)
     safe_srv.engine.tools.pop("unit-restart")

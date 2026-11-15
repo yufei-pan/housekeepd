@@ -1733,8 +1733,10 @@ def _safe_entry_line(e):
     last = e.get("last_run")
     if isinstance(last, dict):
         runs = e.get("runs") or 0
-        line += " · last %s %s · %d run%s" % (last.get("result"), _age_of(last.get("started")), runs,
-                                              "" if runs == 1 else "s")
+        # the run's reason, as the page shows it: a worked run whose tool did not confirm carries the tool's words
+        why = " (%s)" % last["reason"] if last.get("reason") else ""
+        line += " · last %s %s%s · %d run%s" % (last.get("result"), _age_of(last.get("started")), why, runs,
+                                                "" if runs == 1 else "s")
     else:
         line += " · not run yet"
     if e.get("state") == "paused":

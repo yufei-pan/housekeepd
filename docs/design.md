@@ -1594,10 +1594,13 @@ it; the scout reviews it, through `listeners:<host>`.
   (`safe_runs.judged`, the verdict time: the finding closing while the tool is still running is judged when the
   tool ends; a restarted run, at its deadline), and a finding leaves the cleared lines only while its fixed line is
   shown in that digest. A run whose tool ended `not confirmed` (an update retry that found its unit running, so it
-  started nothing) gets no fixed line: its finding cleared, but nothing says the fix cleared it, so it stays among the
-  cleared lines. Its `worked` decides nothing else: every run that started its tool counts alike for "came back" and
-  "once a day", and the hold after it lets a slower card's case for the cleared finding close quietly. A fix still
-  pending at a digest shows as cleared there, and as fixed in the next.
+  started nothing; a restart still going; output cut at the cap) keeps its line, with the tool's own words after it:
+  `(not confirmed: <the words>)`, so a no-op reads as one. Most not-confirmed ends did start their work (a restart
+  still going, a retry still running, output cut at the cap), so a digest that skipped them would drop real fixes; the
+  words say which it was. The case's timeline ("auto-fix worked: the finding cleared") says the same, from the one
+  `not_confirmed()` in `safelist.py`, and `hk safe` and the page show the run's `reason` beside its result. A run cut
+  off by a restart has a reason too (it never reported), and no such words. A fix still pending at a digest shows as
+  cleared there, and as fixed in the next.
   "Auto-fix paused" is one line per paused entry in every digest. From the scout (`CaseBook.digest_parts`), after the
   inbox: `Suggestions:`, each idea filed since the last digest by its title, security ones too, leaving out one
   that has closed since (done, dismissed or expired: it no longer waits), then `n more waiting`, the rest of what
