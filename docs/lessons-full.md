@@ -1106,10 +1106,11 @@ entries go last, in the same commit as the change:
   inside an image fence, or inside an action fence that holds a refused button, after an inventory block with bad rows,
   the bad-rows line comes last on a line of its own, where it was lost inside the image or written into the fence. For
   buttons written one JSON object a line, that put it before the refused buttons' dim lines. For a fence written as one
-  JSON document (a list, or an object over several lines), the line inside it broke the document, so master's chain gave
-  no dim line and kept the refused button's JSON in the stored text, though `parse` offered no refused button (it read
-  the lines one by one, and a line ending in a comma, a one-line list or a piece of an indented object is no button);
-  now the fence is judged without the line, and the refused button leaves with its dim line.
+  JSON document (a list, or an object over several lines), the line inside it broke the document, so master's chain
+  judged it line by line: a line that was a whole object was judged as one (a dim line, or a kept button), and any other
+  line stayed as text and was no button (a line ending in a comma, a one-line list, a piece of an indented object), so a
+  refused button there kept its JSON with no dim line and a kept one there was lost from `parse`. Now the fence is
+  judged whole, and the refused button leaves with its dim line.
 - Why we had to change: the copies had drifted once already: `ImageFilter.end` read its last line without the lone-`\r`
   rule the two later copies had. And the chain re-read its own rewritten text: the bad-rows line the first stage added at
   the end went through the other two, so an image left open swallowed it and an action fence left open kept it inside,
