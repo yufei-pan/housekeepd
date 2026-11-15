@@ -1472,18 +1472,19 @@ def chrooted(procs, host_key, proc="/proc", root="/"):
     /proc) its exe, maps and open files print by the host's own paths: a packaged browser's sandboxed children, rooted
     in an exited helper's `/proc/<pid>/fdinfo`, and a chroot whose folder is gone. A root on a mount the host's root
     doesn't reach (`nsenter --root` without `--mount`, a chroot disk unmounted with `umount -l`, the initramfs's rootfs)
-    prints by that tree's paths: rare, made by an operator, and not guarded. Measured 2026-11-14 on a real host: 9 of 9
-    sandboxed browser children were in pid 1's mount namespace, every path they mapped the host's file by device and
-    inode or one replaced since, and none opened through `/proc/<pid>/root`. The link texts are compared, nothing else;
-    with pid 1's unread this way claims no one.
+    prints by that tree's paths: rare, left by an operator or the boot, and not guarded. Measured 2026-11-14 on a real
+    host: 9 of 9 sandboxed browser children were in pid 1's mount namespace, every path they mapped the host's file by
+    device and inode or one replaced since, and none opened through `/proc/<pid>/root`. The link texts are compared,
+    nothing else; with pid 1's unread this way claims no one.
 
     Chrooted into a folder of the host's own tree, in any mount namespace: a daemon (avahi into /etc/avahi, postfix's
     pickup into its queue, rtkit into /proc, each in a hardened unit's namespace). Its `/proc/<pid>/root` link, read
     from the host, names that folder, and the folder found there (under `root`) has the process's root's device and
-    inode. A container's, or a sandbox's, root is the root of a mount in another namespace: its link reads `/`, or a
-    path of the host's tree (a mount point) where the host finds another folder, so the device and inode differ and it
-    never is one; nor is a folder deleted since (`(deleted)` names nothing). Judged by identity, so no container listing
-    is needed; its exe and maps read as the host's paths, since the kernel draws them from the reader's root."""
+    inode. A container's root, or a sandbox's own, is the root of a mount in another namespace: its link reads `/`, or
+    a path of the host's tree (a mount point) where the host finds another folder, so the device and inode differ and
+    it never is one (a sandbox bound to the host's root has the host's root, which `read_procs` already counts); nor is
+    a folder deleted since (`(deleted)` names nothing). Judged by identity, so no container listing is needed; its exe
+    and maps read as the host's paths, since the kernel draws them from the reader's root."""
     found = []
     host_ns = _mount_ns(proc, 1)
     for p in procs:
@@ -2202,8 +2203,10 @@ def unknown_text(unknown):
 
 def unclaimed(socks, procs, taken, targets, ips):
     """`name:port` of each exposed listener no row took the flag of: a process with a root and a mount namespace of its
-    own that no container claims, or a socket held by the kernel. A card line says so, since a row would be a false "not
-    exposed"."""
+    own that no container claims and that isn't chrooted into a folder of the host's tree, or a socket held by the
+    kernel. A card line says so, since a row would be a false "not exposed". Only a listener in the host's network
+    namespace is in `socks` at all: one in a network namespace of its own (a container with an address of its own) is
+    never seen."""
     comm = {p.pid: p.comm for p in procs}
     found = set()
     for sock in socks:

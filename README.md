@@ -993,9 +993,12 @@ Each is explained in `docs/limitations.md`.
 - A process in a sandbox with a root and mount namespace of its own (bwrap, Flatpak, a snap), a container of an
   engine the watch doesn't ask (LXC, nspawn), a `RootDirectory=`/`RootImage=` unit, or a kept container's own
   sandboxed child is judged by nothing for the CVE watch: a known-exploited CVE only it loads stays on the card
-  under "no service runs it", with no push, and an exposed listener of it reads "Exposure not known". A chroot into
-  a tree with a system of its own counts as the host's, but the tree's own packages are never judged. A process in
-  the host's mount namespace (a packaged browser's sandboxed children) is the host's whatever its root.
+  under "no service runs it", with no push. An exposed listener of one in the host's network namespace reads
+  "Exposure not known"; one in a network namespace of its own (an LXC or nspawn container with its own address, a
+  bridge container's own sandboxed child) is not seen at all. A chroot into a tree with a system of its own counts as
+  the host's, but the tree's own packages are never judged. A process in the host's mount namespace (a packaged
+  browser's sandboxed children) is the host's whatever its root, and one that chroots itself into a folder of the
+  host's own tree (avahi) is the host's in any mount namespace.
 - A run whose output passes the output cap is cut off; a finding past the cut counts as missing, so two such runs in
   a row close it as resolved (deferred).
 - A known CVE that goes and later comes back stays silent.

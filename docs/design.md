@@ -110,12 +110,13 @@ it doesn't know:
   that root sits on a mount of the host's tree the kernel prints the process's files by the host's paths, whatever its
   root link names: a packaged browser's sandboxed children (rooted in an exited helper's `/proc/<pid>/fdinfo`), a chroot
   whose folder is gone. A root on a mount the host's root doesn't reach prints by that tree's paths: rare, and not
-  guarded. So is one chrooted into a folder of the host's tree in a mount namespace of its own (avahi into
-  `/etc/avahi`, postfix's pickup into its queue, rtkit into `/proc`, each in a hardened unit's): its root link, read
-  from the host, names that folder, and the folder has the process's root's device and inode. A container's root link
-  names `/` (another device and inode: the root of a mount in its own namespace), and a removed folder's
-  `<folder> (deleted)` names nothing, so neither is the host's by its folder; neither rule needs a container listing,
-  and a throwaway container's or a bwrap sandbox's process, in a mount namespace of its own, never becomes the host's.
+  guarded. So is one chrooted into a folder of the host's tree, in any mount namespace (avahi into `/etc/avahi`,
+  postfix's pickup into its queue, rtkit into `/proc`, each in a hardened unit's): its root link, read from the host,
+  names that folder, and the folder has the process's root's device and inode. A container's root link names `/`
+  (another device and inode: the root of a mount in its own namespace), and a removed folder's `<folder> (deleted)`
+  names nothing, so neither is the host's by its folder; neither rule needs a container listing, and a throwaway
+  container's or a sandbox's process with a root of its own, in a mount namespace of its own, never becomes the host's
+  (a sandbox bound to the host's root, `bwrap --ro-bind / /`, has the host's root and is the host's by the first rule).
   The kernel draws such a process's exe, maps and open files from the reader's root, so they read as the host's paths.
   The tunnel reading keeps pid 1's root alone: a chrooted tunnel program names its config by the chroot's paths.
   Owners are asked in one call (`hkinv.owners`: `dpkg-query -S`, `pacman -Qo`, `rpm -qf`). pacman's `-q`

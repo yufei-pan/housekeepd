@@ -1089,6 +1089,6 @@ entries go last, in the same commit as the change:
   by nothing, though the kernel prints its files by the host's paths; and the deferred note then named a mechanism
   (reading files through `/proc/<pid>/root`) that opens none of those files (0 of 923 mapped paths), before anyone
   counted the processes.
-- Lesson: decide whose a process is by what makes the paths the kernel prints for it true, in the one function every
-  tool asks: in pid 1's mount namespace a root of its own can only come from `chroot`, and its files print by the host's
-  paths. Count the real processes before choosing a mechanism.
+- Lesson: decide whose a process is by what makes the paths the kernel prints for it true, in the one function the CVE
+  watch and the inventory ask: in pid 1's mount namespace a root of its own can only come from `chroot`, and its files
+  print by the host's paths. Count the real processes before choosing a mechanism.
