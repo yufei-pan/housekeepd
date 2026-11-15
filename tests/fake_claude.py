@@ -711,7 +711,8 @@ class Fake:
 
     def do_start_after(self, step):
         """Only as a run's first step: the CLI's start-up lasts until the file exists (60 s at most), so what is written
-        meanwhile (messages, an interrupt) reaches it before its first init, as the real one's hooks take about 1 s."""
+        meanwhile (messages, an interrupt) reaches it before its first init. How long the real one's start-up lasts is not
+        probed."""
         self.do_wait_file({"wait_file": step["start_after"]})
 
     def run_the_queued(self):

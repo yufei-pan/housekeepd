@@ -58,7 +58,7 @@ def write_token(path):
 def clean_out(out_dir, store, now, max_bytes=OUT_MAX_BYTES):
     """Removes run output folders older than OUT_KEEP_S, then the oldest ones (by mtime) until they hold at most
     max_bytes, never one that a card's latest output names. A run's folder is named by its id (Engine._run: digits
-    only): anything else in the out folder, which paths.out may share with other things, is left alone and uncounted."""
+    only), and housekeepd makes nothing else in the out folder: anything else there is left alone and uncounted."""
     keep = {str(r["run_id"]) for r in store.all_latest() if r["run_id"] is not None}
     try:
         entries = list(os.scandir(out_dir))

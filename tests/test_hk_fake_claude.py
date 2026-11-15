@@ -504,7 +504,8 @@ def test_init_lists_the_probed_capabilities_and_an_old_cli_none(tmp_path, start)
 
 def test_cancel_queued_drops_what_waits_and_lists_the_stamped(tmp_path, start):
     """As probed (2.1.325, run 7): the waiting message is cancelled before the answer, which lists it, and no turn runs
-    on it, not even a turn the script would give the next message. An unstamped one goes too, unlisted."""
+    on it, not even a turn the script would give the next message. An unstamped one goes too, unlisted: not probed, and
+    housekeepd stamps every line, so it never sends one."""
     fake = make_fake_claude(tmp_path, [[LONG, DONE, {"wait_user": True}, DONE]])
     proc = start(fake)
     proc.say("x", U1)

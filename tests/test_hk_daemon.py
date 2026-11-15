@@ -392,7 +392,7 @@ def test_a_store_named_as_the_cli_token_or_its_temp_is_refused_at_load_and_left_
     r = subprocess.run([sys.executable, str(DAEMON), "--config", str(cfg)], capture_output=True, text=True, timeout=30)
     assert (r.returncode, r.stderr.strip()) == (2, "housekeepd: %s: %s name the same file %s: "
                                                    "give each a file of its own" % (cfg, keys, os.path.realpath(db)))
-    assert db.read_bytes() == before and not daemon.token_file.exists() and not daemon.sock.exists()
+    assert db.read_bytes() == before and not daemon.sock.exists()
 
 
 def use_tools(daemon, folders):
@@ -516,9 +516,9 @@ def test_clean_out_keeps_the_out_folder_under_its_cap_oldest_first_sparing_lates
     assert sorted(p.name for p in out.iterdir()) == ["1"]
 
 
-def test_clean_out_removes_only_run_folders_so_an_out_that_holds_more_loses_nothing(tmp_path):
-    """paths.out set to a folder that holds other things (the state folder, beside the database) loses none of them: a
-    run's folder is named by its id, digits only (Engine._run), and nothing else is removed or counted toward the cap."""
+def test_clean_out_takes_only_digit_named_run_folders_and_counts_only_those_toward_the_cap(tmp_path):
+    """R27 round 1: a run's folder is named by its id, digits only (Engine._run), so `clean_out` removes, and counts toward
+    the cap, only an ASCII digit-named real folder; the entries a state folder holds beside it, which are no run's, stay."""
     from hkcore.store import Store
     d = _daemon_module()
     now = time.time()

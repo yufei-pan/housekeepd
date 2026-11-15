@@ -772,11 +772,12 @@ tools. Neither is touched by `make install`.
 lost: a 43-byte token where `paths.cli_token` named it (R27, 2026-11-14), an empty store where `<cli_token>.new` did.
 `load_config` therefore refuses a config where two of the file keys (`paths.socket`, `paths.cli_token`, `paths.db`,
 `paths.hosts`), or one of them and the config file itself, or the token's temp file and any of them, resolve to one real
-path, naming the keys and the path: `paths.cli_token and paths.db name the same file /x/h.sqlite: give each a file of its
-own`. The folder keys aren't compared: the daemon removes from a folder only what it made there (`clean_out` takes only
-digit-named run folders from `paths.out`, `recover` only `.new-*` and `.old-*` from the agent tools and proposals
-folders), so a folder that holds another key's file loses nothing. The default layout has `paths.out` beside the
-database (`/var/lib/housekeepd/out`, `/var/lib/housekeepd/history.sqlite`), not on it.
+path, naming the keys and the path, such as `<config path>: paths.cli_token and paths.db name the same file /x/h.sqlite:
+give each a file of its own`. The folder keys aren't compared: housekeepd makes nothing in `paths.out` but run folders,
+which are all `clean_out` takes from it (digit-named ones), and `recover` takes from the agent tools and proposals
+folders only the `.new-*`, `.old-*` and `.approving-<id>` leftovers of an Approve it made there (and puts an
+`.old-<name>` back where the new copy never landed). The default layout has `paths.out` beside the database
+(`/var/lib/housekeepd/out`, `/var/lib/housekeepd/history.sqlite`), not on it.
 
 `clean_out` (at start, then hourly) removes a run's output folder after 7 days, or the oldest ones when the run folders
 together pass 1 GiB, never one a card's latest output names. A run's folder is named by its id, digits only
@@ -1091,7 +1092,10 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
 - *The lock* is a leaf: under it only memory and the store. Upcalls to the CaseBook, pipe writes and `Popen` come after
   its release, since `status` and `detail` read through it. A spawn marks the case `running` and registers the process
   under the lock first, so a message that arrives during `Popen` waits in that process's outbox. Each process has its
-  own write lock, held across the first line, so nothing overtakes it. A line leaves the outbox only once written.
+  own write lock, held across the first line, so nothing overtakes it. A line leaves the outbox only once written, and
+  none is written before the process's first `init`, which flushes it (`_on_system`): until then Claude Code holds only
+  the first message, so a Stop has no follow-up in its queue to cancel and names the words told meanwhile as never
+  written. A process that ends with no `init` hands its whole outbox to its end (`_left`).
   Every user line carries a `uuid` of its own (`_stamp`), and the process keeps which uuid carried which words
   (`stamps`), so an interrupt's answer can name what Claude Code cancelled (*Stop*). Once a Stop has dropped a
   process's words, `_flush` writes none: a line after the interrupt would be a turn of its own.
@@ -1119,14 +1123,19 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   `interrupt_cancel_queued_v1` (`CANCELS`, not in the public docs), the interrupt says `cancel_queued: true`; the CLI
   then drops what waits and answers `{"still_queued": [], "cancelled": [<uuids>]}`, and no queued turn runs (the user's
   pick 2026-11-14, "Cancel queued words"). `_stop_process` sorts the process's words under its write lock, where no
-  flush is half-way, so each is in one place: never written (the outbox, a first message the Stop beat) or listed as
-  `cancelled` is dropped and named; written and not listed was taken by the turn the Stop ended (a word the CLI folded
-  into it, or the first message just started), so it isn't named; with no cancel asked, the same line adds `Claude
-  Code may still run what it was sent: <words>` for the written words, but for the first message before any `init`,
-  whose turn a plain interrupt aborts before any model call (probed). Before an `init` nothing has listed the
-  capability, so the interrupt goes plain. `stop_turn` waits up to `CANCEL_WAIT_S` (1 s; 9 ms was the slowest of 6 probed answers)
-  for the answer, and only when written words wait on it; with none in time the line says they may still run. A second
-  Stop names only what was held since the first, and a Stop with nothing waiting says `stopped: <why>` alone. The words
+  flush is half-way, so each is in one place: never written (the outbox, which before the first `init` holds every
+  follow-up, and a first message the Stop beat) or listed as `cancelled` is dropped and named. A listed word is found by
+  its uuid in `stamps`, in the order written, not in `unseen`: a `result` clears that, and a word the turn did not fold
+  in is still queued in the CLI then. A word written and not listed was taken by the turn the Stop ended (a word the CLI
+  folded into it, or the first message just started), so it isn't named. After an `init`, with no cancel asked (an older
+  CLI) or no answer in time, the same line adds `Claude Code may still run what it was sent: <words>` for the written
+  words not proved taken (`unseen`). Before the first `init` nothing has listed the capability, so the interrupt goes
+  plain, and it aborts the first message's turn before any model call (probed, 2.1.325): that turn was the stopped
+  turn's, so it isn't named, and the CLI ends with its stdin. `stop_turn` waits up to `CANCEL_WAIT_S` (1 s; 9 ms was the
+  slowest of 6 probed answers) for the answer, when the process's `init` listed the capability, the interrupt went out
+  and a follow-up line was ever written to it; with none in time the line says the words may still run. The first Stop,
+  or one with no live process, with nothing waiting says `stopped: <why>` alone; a repeat Stop writes a line only for
+  what was held since the first, so with nothing new it writes none. The words
   are the person's and the agent's own: `agentrules.without_notes` takes housekeepd's own notes off the start of each
   (the carry-on's, the restart's, the caution's `_unproved` adds), as `_finish` keeps the carry-on out of what it
   holds, so a Stop during a carry-on's start-up or a retry's names the words behind the note, or none (round 1 of R28's
