@@ -228,10 +228,14 @@ class _Reach:
 
 
 class _LineDoor:
-    """A run's output redacted as it streams, so the stream sends exactly what the door makes of the stored copy:
-    the joined output is scrub.redact of the joined input. scrub's only rules that span lines are the private-key
-    ones, which start at a head. So a line that leaves a head open (no tail after it) starts a hold, and the hold lasts
-    while any of those rules could still reach past its last line (_Reach):
+    """A run's output redacted as it streams, so the stream sends what the door makes of the stored copy, for a key that
+    has its BEGIN line: the joined output is then scrub.redact of the joined input. scrub's only rules that span lines
+    are the private-key ones, and the stream holds only for those that start at a head. The ones that start with no
+    BEGIN line (the mirror, read back from a key's END line, and the branches that start at a first body line) are not
+    held for: a key whose BEGIN line is not in the output shows in a live run, though the stored copy hides it (a
+    known limitation, docs/limitations.md: "A private key whose BEGIN line is not in the output shows in a live run").
+    So a line that leaves a head open (no tail after it) starts a hold, and the hold lasts while any of those rules
+    could still reach past its last line (_Reach):
     - the first two (a block of base64 lines, with or without its END line): while every line since the head is one
       their body holds (`_PEM_BODY`, their own class);
     - the third (a prefix, a quote mark or a colour code on every line): while at most scrub.PEM_REACH characters have

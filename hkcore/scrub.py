@@ -318,9 +318,10 @@ TOP_R = ('(?:' + r'\\+(?:r\\+)?|' + LREST_R + '{0,%d}?' % PEM_REACH + r'(?:\n\r?
 MIRROR = TAIL_R + '(?:' + LAST_R + '|' + RUN_R + ')' + STEP_R + '*+(?:' + TOP_R + ')?'
 MIRROR_TRIGGERS = ('-----END ',)
 MIRROR_RX = re.compile(MIRROR)
-# web.py's old stream only (its hold reads them); B10 removes them with that stream. PEM_BODY: one character of the
-# old first private-key rule's body. PEM_CUT: a key cut inside its first body line, a base64 piece of 16 or more
-# characters with both cases that ends the text.
+# web.py's stream only (its hold reads them); B10, the stream's one split rule that would have removed them, was
+# dropped (the maintainer's call, 2026-11-13). PEM_BODY: one character of the old first private-key rule's body.
+# PEM_CUT: a key cut inside its first body line, a base64 piece of 16 or more characters with both cases that ends the
+# text.
 PEM_BODY = r'''(?:\\+[nr]|[\sA-Za-z0-9+/=:\-.,()_])'''
 PEM_CUT = (r'(?<![A-Za-z0-9+/=])(?=[A-Za-z0-9+/=]*?[a-z])(?=[A-Za-z0-9+/=]*?[A-Z])'
            r'[A-Za-z0-9+/=]{16,}[ \t\r\n]*\Z')
@@ -435,7 +436,7 @@ TOKEN_RULES = [  # (name, pattern); the whole match is the secret
     # starts after a JSON escape, as the other rules' do (R216), and after a URL-encoded delimiter, `%20 %22 %26 %27
     # %2C %3A %3D %3F` in either case (a token in a query string or an encoded header, R221); `%2B` and `%2F` stay
     # out, being base64's own, and so do `%0A`, `%0D` and `%09` for now: URL-encoded base64 wrapped in lines puts a
-    # line of zero bytes' `A`s after `%0A` (deferred, docs/limitations.md, claude-scrub's R228).
+    # line of zero bytes' `A`s after `%0A` (a known limitation, docs/limitations.md; claude-scrub's R228).
     # The `A` is checked before the edges: 0.037 s per MB of host text without that, 0.006 with it.
     ('x-bearer-token', r'(?=A)(?:(?:(?<![A-Za-z0-9+/%_\-])|(?<=\\[nrt]))|(?<=%(?:2[0267Cc]|3[AaDdFf])))'
                        r'A{20,}+[A-Za-z0-9%]{60,}'),
