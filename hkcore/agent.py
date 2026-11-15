@@ -922,11 +922,13 @@ class AgentRunner:
     def stop_turn(self, case_id, why, now):
         """Ends what the case is doing, and drops what waits for it, saying so. The line names every word dropped, in
         the order told: a live process's that were never written to it (before its first `init` every follow-up is one)
-        or that Claude Code says it cancelled, then the row's held words. A word written to it and not cancelled was the
-        stopped turn's, and isn't named; one written to a Claude Code that was not asked to cancel, or didn't answer in
-        time, may still run, and the line says that (`_stop_process`). None of housekeepd's own notes are named
-        (`without_notes`). Nothing going on: nothing to do. Under no lock: it writes to the process and the CaseBook,
-        and waits up to CANCEL_WAIT_S for the process's answer."""
+        or that Claude Code says it cancelled, then the row's held words. A word written to it that the answer doesn't
+        list as cancelled was the stopped turn's, and isn't named. With no answer, because the Claude Code was not asked
+        to cancel or didn't answer in time, every word written after the first message may still run once the process
+        has had its `init`, and the line says that (`_stop_process`); before its `init` the first message is the stopped
+        turn's and nothing else was written. None of housekeepd's own notes are named (`without_notes`). Nothing going
+        on: nothing to do. Under no lock: it writes to the process and the CaseBook, and waits up to CANCEL_WAIT_S for
+        the answer, only when the `init` listed CANCELS, the interrupt went out and a follow-up was ever written."""
         with self._lock:
             case = self._case(case_id)
             proc = self._procs.get(case["id"])
@@ -970,9 +972,10 @@ class AgentRunner:
         is what is dropped for sure: what was never written (a first message the Stop beat, the outbox) and what the
         answer lists, read from `stamps` in the order written, since a `result` may have cleared the word from
         `unseen` before the Stop. A written word the answer doesn't list was the stopped turn's, and is in neither; so
-        is the first message before the `init` (`began`). `sent` is the rest of what was written (`unseen`, after an
-        `init`), which may still run: no cancel was asked, or no answer came in CANCEL_WAIT_S. The wait for the answer
-        is made only when a follow-up was ever written."""
+        is the first message. `sent`, with no answer (no cancel asked, or none in CANCEL_WAIT_S) and an `init` seen, is
+        every word written after the first, which may still run: one the turn had folded in reads so too, the cautious
+        direction. The wait for the answer is made only when the `init` listed CANCELS, the interrupt went out and a
+        follow-up was ever written."""
         with self._lock:
             if proc.stop_at is None:
                 proc.stop_at = now
@@ -1003,7 +1006,9 @@ class AgentRunner:
         gone = [entry for entry in given if id(entry) not in stamped]    # never written: a first message the Stop beat
         if cancelled is not None:    # the words it lists, in the order written: a `result` may have cleared one from `unseen`
             gone += [entry for stamp, entry in written if stamp in cancelled]
-        sent = [entry for entry in given if id(entry) in stamped] if cancelled is None and began else []
+        # no answer: every word written after the first message (the stopped turn's own) may still run, a `result` having
+        # cleared some from `unseen` while they still waited in Claude Code. One the turn had folded in reads so too
+        sent = [entry for _, entry in written[1:]] if cancelled is None and began else []
         return [*gone, *outbox], sent
 
     def _push(self, case_id, title, body, security=False):

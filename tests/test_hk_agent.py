@@ -4889,28 +4889,67 @@ def test_a_cancel_left_unanswered_says_the_words_may_still_run(runner, fake, clo
     settle(runner, clock, cid)
 
 
-def test_a_stop_after_the_turns_result_names_a_word_the_cli_then_cancels(runner, fake, clock, tmp_path, monkeypatch):
-    """The final review's finding 2: a word written mid-turn that the turn doesn't fold in is still queued in Claude Code
-    when the turn's `result` comes, and that result clears it from `unseen`. A Stop before the word's own turn starts makes
-    the CLI cancel and list it, and the line names it, read from `stamps`: `unseen` no longer holds it."""
+def a_word_a_result_cleared(runner, fake, clock, tmp_path, **kw):
+    """A word written mid-turn that the turn doesn't fold in, and the turn's `result` that clears it from `unseen` while
+    Claude Code still has it queued: the fake then holds, before it starts the word's own turn. Returns (cid, the file
+    that releases it)."""
     before_result, hold = tmp_path / "before.result", tmp_path / "hold"
     play(fake, [{"wait_file": str(before_result)}, {"result": "success", "text": "one"}, {"wait_file": str(hold)},
-                {"wait_user": True}, {"result": "success", "text": "ran: also check X"}])
-    waits_for_the_answer(runner, monkeypatch)
+                {"wait_user": True}, {"result": "success", "text": "ran: also check X"}], **kw)
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: runner._procs[cid].saw_init)
     runner.ask(cid, "also check X", clock.t)
     proc = runner._procs[cid]
     wait_until(lambda: len(proc.sent) == 2)
     before_result.write_text("")
-    wait_until(lambda: proc.result is not None)    # the fake now holds, before it starts the word's turn
+    wait_until(lambda: proc.result is not None)
     assert not proc.unseen    # cleared by the result: only `stamps` knows the word
+    return cid, hold
+
+
+def test_a_stop_after_the_turns_result_names_a_word_the_cli_then_cancels(runner, fake, clock, tmp_path, monkeypatch):
+    """The final review's finding 2: a word written mid-turn that the turn doesn't fold in is still queued in Claude Code
+    when the turn's `result` comes, and that result clears it from `unseen`. A Stop before the word's own turn starts makes
+    the CLI cancel and list it, and the line names it, read from `stamps`: `unseen` no longer holds it."""
+    waits_for_the_answer(runner, monkeypatch)
+    cid, hold = a_word_a_result_cleared(runner, fake, clock, tmp_path)
     runner.stop_turn(cid, "the user", clock.t)
     assert stop_lines(runner, cid) == ["stopped: the user; dropped what was waiting: also check X"]
     assert stop_requests(fake) == [{"subtype": "interrupt", "cancel_queued": True}]
     hold.write_text("")
     settle(runner, clock, cid)
     assert not ran(runner, cid)
+    assert row(runner, cid)["agent_last"] == "stopped" and row(runner, cid)["agent_held"] is None
+
+
+def test_a_stop_after_the_turns_result_to_an_old_cli_says_the_word_may_still_run(runner, fake, clock, tmp_path):
+    """The same word, to a Claude Code whose init lists no CANCELS: the plain interrupt cancels nothing, no answer lists
+    anything, and `unseen` no longer holds the word, so the line must still say it may still run, from `stamps`. The
+    fake's plain interrupt between two turns aborts the turn about to start (probed so, before an init), so here the word
+    doesn't run: "may" is all the line can say."""
+    cid, hold = a_word_a_result_cleared(runner, fake, clock, tmp_path, capabilities=[])
+    runner.stop_turn(cid, "the user", clock.t)
+    assert stop_lines(runner, cid) == ["stopped: the user; Claude Code may still run what it was sent: also check X"]
+    wait_until(lambda: stop_requests(fake) == [{"subtype": "interrupt"}])
+    hold.write_text("")
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "stopped" and row(runner, cid)["agent_held"] is None
+    assert len(fake.spawns()) == 1
+
+
+def test_a_stop_after_the_turns_result_with_a_late_answer_says_the_word_may_still_run(runner, fake, clock, tmp_path,
+                                                                                    monkeypatch):
+    """The same word, to a Claude Code that lists CANCELS but answers after CANCEL_WAIT_S: it was asked to cancel and does,
+    but the line can't know, and says the word may still run (the hedge is the line's, never a promise either way)."""
+    monkeypatch.setattr(runner, "CANCEL_WAIT_S", 0.05)
+    monkeypatch.setattr(runner, "_on_answer", lambda proc, event: None)    # the answer never reads
+    cid, hold = a_word_a_result_cleared(runner, fake, clock, tmp_path)
+    runner.stop_turn(cid, "the user", clock.t)
+    assert stop_lines(runner, cid) == ["stopped: the user; Claude Code may still run what it was sent: also check X"]
+    wait_until(lambda: stop_requests(fake) == [{"subtype": "interrupt", "cancel_queued": True}])
+    hold.write_text("")
+    settle(runner, clock, cid)
+    assert not ran(runner, cid)    # it was cancelled after all
     assert row(runner, cid)["agent_last"] == "stopped" and row(runner, cid)["agent_held"] is None
 
 
