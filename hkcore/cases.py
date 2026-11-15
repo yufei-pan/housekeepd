@@ -1426,18 +1426,24 @@ class CaseBook:
                     self.store.meta_set("review:%s:%s" % (tool, case["host"]), repr(now))
 
     def _look_resolved(self, look, items, now):
-        """A daily look's `resolved` items ({"id", "why"}, triage._resolved): an open item a look raised on the
-        look's host closes `resolved by the daily look: <why>` where the user's Resolve would close it by word
-        (resolve_refused, the one rule: a security item only once it has pushed). Each id, closed or not, gets a line
-        on the look's case, and nothing pushes. A wrong close comes back: the next look raises the item again, as a
-        new case."""
+        """A daily look's `resolved` items ({"id", "why"}, triage._resolved): an open item a look raised on the look's
+        host closes `resolved by the daily look: <why>` where the user's Resolve would close it (resolve_refused), except
+        two kinds. A security item closes by the user's own Resolve: an event that has passed is not a fix. One with a
+        turn at work closes by it too, which stops the turn. Each id, closed or not, gets a line on the look's case, and
+        nothing pushes. A wrong close can come back: the next look may raise the item again, as a new case."""
         mine = {c["id"] for c in self.store.cases(open_only=True, limit=1000000)
                 if _attention(c) and c["host"] == look["host"]}
         for item in items:
             cid = item["id"]
             case = self.store.case(cid) if cid in mine else None    # read now: an id named twice has closed by then
-            refused = (self.resolve_refused(case) if case is not None else
-                       "not an open item a daily look raised on %s" % look["host"])
+            if case is None:
+                refused = "not an open item a daily look raised on %s" % look["host"]
+            elif case.get("security") or case["kind"] == "security":
+                refused = "a security item closes by your own Resolve"
+            elif case["agent_state"] not in IDLE_STATES:
+                refused = "a turn is at work on it"
+            else:
+                refused = self.resolve_refused(case)
             if refused:
                 self.store.add_line(look["id"], now, "attention", "not resolved: case %d: %s" % (cid, refused))
                 continue
