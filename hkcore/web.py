@@ -249,8 +249,8 @@ class _LineDoor:
     branches that start at a first body line) are not held for: a key whose BEGIN line is not in the output shows in a
     live run, though the stored copy hides it (a known limitation, docs/limitations.md: "A private key whose BEGIN line
     is not in the output shows in a live run"). The same holds past HOLD_REACH: the hold ends, and the lines after the gap
-    reach the stream as a key with no BEGIN line: the stored copy hides them from the END line up (the mirror), the
-    stream sends them as they come, so they may show live (the same limitation). So a line that leaves a head open (no tail after it) starts a hold, and the hold lasts while any of
+    reach the stream as a key with no BEGIN line: the stream sends them as they come, so they may show live where the
+    stored copy hides them (from the END line up, the mirror; the same limitation). So a line that leaves a head open (no tail after it) starts a hold, and the hold lasts while any of
     those rules could still reach past its last line (_Reach):
     - the first two (a block of base64 lines, with or without its END line): while every line since the head is one
       their body holds (`_PEM_BODY`, their own class);
