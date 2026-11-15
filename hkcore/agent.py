@@ -2028,7 +2028,10 @@ class AgentRunner:
             typed = any(t for _, t in told)
             words = _joined(*(w for w, _ in told))
             if missing:
-                spawn = self._claim(case, words, self._mode(case, True) if typed else proc.mode, typed=typed or proc.typed_at is not None,
+                # a person's word that waited in the outbox for an init that never came marks the turn typed (`typed_at`,
+                # the push after TYPED_PUSH_S), though `goes_on` leaves the look a look: that is the mode, not the mark
+                person = typed or proc.typed_at is not None or any(t for _, t in proc.outbox)
+                spawn = self._claim(case, words, self._mode(case, True) if typed else proc.mode, typed=person,
                                     fresh=True, scout=proc.scout and not typed)
                 spawn.sent = [*proc.sent, words]
                 # the old process took none of its words, so they all lead the one first line; its one `init` takes that
