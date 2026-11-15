@@ -1064,8 +1064,11 @@ change takes it. Reviewers read this first and don't raise these again.
   the local model's input hide these when the key's END line is in the output, or the first body line of a PEM or
   OpenSSH key (an OpenPGP export's first body line marks no start); a stretch from inside the key that holds neither
   shows there too ("No anchor"; a window of 6 lines showed 120 of 120 body lines in the stored copy and in the stream).
-  A key with its BEGIN line is hidden in the stream too, plain, in journal lines or logged as `journalctl -o json`
-  entries (the hold waits as long as the journal rule reaches, since 2026-11-15). A key in `secret_paths` is hidden in the
+  A key with its BEGIN line is hidden in the stream too while its lines sit within the journal rule's reach of each
+  other, plain, in journal lines or logged as journalctl's JSON, verbose or export entries (the hold waits as long as
+  the journal rule reaches, since 2026-11-15); past that reach the rest may show, as for a key whose BEGIN line is not in
+  the output, since the stored copy still hides it by the rule that reads back from the END line, which the stream does
+  not hold for. A key in `secret_paths` is hidden in the
   stream: a `tail -n 6` of one showed no key line (0 of 20). The stream and the stored copy differ in two other places,
   harmlessly: for such a tail fed a line at a time the stream shows the END armour line, which the stored copy hides
   inside its one marker (no body text shows; the END line showed in the stream for 20 of 20 keys, in the stored copy for
@@ -1087,9 +1090,9 @@ change takes it. Reviewers read this first and don't raise these again.
   line, and correct the two code comments that wrongly say the live stream shows exactly what the saved copy does.
   Revisit if a key is ever seen in a live run that its saved copy hides."; and by the maintainer's rule of 2026-11-13:
   "we build to prevent accidental key leak. We do not cover every possible way to leak it. if it is geeting complicated,
-  drop it." Corrected 2026-11-15: an OpenPGP export's first body line is no start, and a key logged as journal JSON
-  showed in the stream (it was said to be hidden); the same day the stream's hold took the journal rule's reach, so
-  it is hidden there now.
+  drop it." Corrected 2026-11-15: an OpenPGP export's first body line is no start, and a key logged as journalctl's JSON,
+  verbose or export entries showed in the stream (it was said to be hidden); the same day the stream's hold took the
+  journal rule's reach, so it is hidden there now while its lines sit within it of each other.
 
 ### A PKCS#7 certificate bundle in `secret_paths` is hidden wherever it shows
 - Kind: known limitation.
