@@ -1306,3 +1306,28 @@ entries go last, in the same commit as the change:
   before reporting an orphan, read it once more in the same run and report it only if it is still there, as the second
   read has it, in the one function every tool that shares the read calls. The second read needs no stored state, and a
   real orphan (a listener the kernel holds) passes it.
+
+## 2026-11-15 A model marks a problem on the item that names it
+- Changed: the daily look's verdict has no `security` field any more (triage `_KIND_FIELDS["look"]`, and
+  `check_verdict` keeps it only for a deferred note). A look names a security problem as an attention item with
+  `"security": true`, which opens a security case titled by the item and is matched against the open ones by that
+  title, as before, and items marked security now go ahead of the cap of 3. The branch in `CaseBook._after_verdict`
+  that opened a security case from the verdict's own mark, titled
+  `a security problem in the daily look: <the why's first line>`, is gone.
+- Why we had to change: of the 7 security cases looks opened from 2026-11-05 to 11-14, 4 came from the verdict's own
+  mark, each pushed, each titled by a summary that called the host healthy ("<host> is healthy: ... Nothing new", "the
+  only two items are the already-open ones"); two were dismissed, two resolved by hand. The 3 real ones all came from
+  attention items. A run of the look on the real local model (2026-11-15) did the same for a host whose open security
+  item it only listed.
+- Original design was wrong because: it asked for a problem flag twice, on each item and on the whole answer. The
+  answer-level flag had no title of its own, so its case was titled by the summary, which matched an open case only
+  while its first line stayed word for word the same and opened and pushed again when it changed; and the model seems
+  to read "is this a security matter the user must hear about" as "does this host have one", which an item still open
+  answers yes (our reading of its answers, not checked further). The window is one: 2026-11-05 to 11-14. The flag on
+  the answer was also the only backstop for a security item the cap of 3 cut, so the cap now keeps those first.
+- Lesson: where a model's answer names several things, ask it to flag a problem on the item it raises, never on the
+  whole answer (an answer about one thing, such as a note's, may keep its flag: its title is its own). A flag on the
+  answer has no title of its own (one taken from the summary matches an open record only while the summary stays word
+  for word the same, so it opens and pushes again), and the model may set it for what it only mentions as still open; where items already carry the flag, the
+  answer-level one only adds false alarms.
+

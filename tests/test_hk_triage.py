@@ -163,6 +163,7 @@ def test_messages_name_the_fields_for_each_kind():
     assert '"push": true or false' in system({"kind": "note", "urgent": 1})
     assert '"push"' not in system({"kind": "note"}) and '"security"' in system({"kind": "note"})
     assert '"digest"' in system({"kind": "look"}) and '"attention"' in system({"kind": "look"})
+    assert "a security problem the user must hear about now" not in system({"kind": "look"})    # the verdict's own mark is gone
     assert '"suggestions"' in system({"kind": "review"})
     assert "only for entries that need the user's attention" in system({"kind": "review"})
     assert "key, copied exactly from the evidence, without its tool name" in system({"kind": "review"})
@@ -186,6 +187,14 @@ def test_check_verdict_why_lines_and_push_only_where_the_model_decides():
     assert check_verdict({"why": 3}, RULE, TOOLS, W_HOSTS, TODAY) == (None, "no why")
 
 
+def test_a_security_item_past_the_attention_cap_is_kept_ahead_of_plain_ones():
+    """The cap keeps 3 items: a 4th marked security is moved ahead, the plain ones keep their order."""
+    items = [{"title": "a"}, {"title": "b"}, {"title": "c"}, {"title": "sshd allows passwords", "security": True}]
+    look, _ = check_verdict({"why": "w", "attention": items}, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
+    assert [(a["title"], a["security"]) for a in look.attention] == [("sshd allows passwords", True), ("a", False),
+                                                                      ("b", False)]
+
+
 def test_fields_kept_only_for_their_kinds():
     full = {"why": "w", "push": True, "settled": True, "security": True, "digest": ["d1", "d2", "d3", "d4"],
             "attention": [{"title": "t" * 100, "why": "because", "security": True}, {"title": ""}, "x",
@@ -198,7 +207,7 @@ def test_fields_kept_only_for_their_kinds():
     deferred, _ = check_verdict(full, {"kind": "note", "host": "hub", "urgent": 0}, TOOLS, W_HOSTS, TODAY)
     assert (deferred.push, deferred.settled, deferred.security) == (None, True, True)
     look, _ = check_verdict(full, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
-    assert look.security and look.push is None and look.digest == ["d1", "d2", "d3"] and not look.suggestions
+    assert not look.security and look.push is None and look.digest == ["d1", "d2", "d3"] and not look.suggestions
     assert [a["title"] for a in look.attention] == ["t" * 79 + "…", "b", "c"]
     assert look.attention[0] == {"title": "t" * 79 + "…", "why": ["because"], "security": True}
     assert look.attention[1]["security"] is False
