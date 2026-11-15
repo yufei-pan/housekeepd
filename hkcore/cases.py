@@ -1398,7 +1398,7 @@ class CaseBook:
         a daily look closes the items its check found gone (_look_resolved), opens its attention cases and closes with
         its digest lines; a review keeps its suggestions, stays open for the user and marks the host reviewed. Security
         in a deferred note, or a look's attention item marked security, opens a security case, which pushes (a look's
-        verdict has no `security` of its own: triage._KIND_FIELDS)."""
+        verdict keeps no `security` of its own: triage._KIND_FIELDS)."""
         kind, cid = case["kind"], case["id"]
         if kind == "note":
             if v.get("security") and not case.get("urgent"):

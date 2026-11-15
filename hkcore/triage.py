@@ -567,7 +567,8 @@ def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
         verdict.security = v.get("security") is True
     if kind == "look":
         verdict.digest = _lines(v.get("digest"), DIGEST_LINES)
-        for item in _list(v, "attention"):
+        # security items first, so the cap never cuts one (the look's own mark, gone, was their only backstop)
+        for item in sorted(_list(v, "attention"), key=lambda i: not (isinstance(i, dict) and i.get("security") is True)):
             if not isinstance(item, dict) or not isinstance(item.get("title"), str):
                 continue
             title = _cut(_line(item["title"]), ATTENTION_TITLE, known)

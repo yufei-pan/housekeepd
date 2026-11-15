@@ -1668,9 +1668,11 @@ cases, and the inbox notes that are due. Its lines go into the digest, which wai
 Its verdict's fields are `why`, `digest`, `attention` (what needs the user, a case each) and `resolved`
 (the open attention items its check found gone, by id: "The daily look closes what it found gone", under Cases).
 A security problem is an attention item with `"security": true`, opened as a security case titled by the item and
-matched by that title against the open security cases the looks raised. The verdict has no `security` of its own since 2026-11-15: such a mark
-had no title but the summary's first line, so it never matched an open case, and the local model set it for items it
-only listed as still open ("<host> is healthy ...": 4 of the 7 security cases looks opened in 11 days, each pushed).
+matched by that title against the open security cases the looks raised; items marked security go first, so the
+cap of 3 never cuts one. Since 2026-11-15 a look is not asked for a `security` of its own, and its parsed verdict keeps
+none (the stored field is always false): such a mark had no title but the summary's first line, so it matched an open
+case only while that line stayed word for word the same, and the local model set it for items it only listed as still
+open ("<host> is healthy ...": 4 of the 7 security cases looks opened from 2026-11-05 to 11-14, each pushed).
 The first look also reviews each host's security baseline once: its known items. The seeded expected list is not part of
 it; the scout reviews it, through `listeners:<host>`.
 
