@@ -1104,7 +1104,8 @@ change takes it. Reviewers read this first and don't raise these again.
   it's built" for claude-scrub's base64 view, with the plan stopped before its copy into this core; 2026-11-14, "Write
   all six (Recommended)": the deferred redaction entries whose next version the maintainer's rule of 2026-11-13 ended
   ("we build to prevent accidental key leak. We do not cover every possible way to leak it. if it is geeting
-  complicated, drop it.") are known limitations.
+  complicated, drop it.") are known limitations. Corrected 2026-11-15: the measurements re-run on one date with the real
+  tools, and a ledger label dropped.
 
 ### A Python bytes literal is read only as the text it is
 - Kind: known limitation.
@@ -1122,7 +1123,8 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: the decoding work was cut to base64 to build and maintain less, and then stopped for this core (the entry
   above); a literal is a region of its own (escapes, adjacent literals joined over lines).
 - Revisit when: a known value or a key is seen inside a bytes literal in a run's output, a push or a turn.
-- Approved: 2026-11-10, the maintainer picked "Base64 only (Recommended)" (R257).
+- Approved: 2026-11-10, the maintainer picked "Base64 only (Recommended)" (R257). Corrected 2026-11-15: the splits that
+  show are those of a dict member (a bare value at width 40 is two literals), and 8 keys, not 9.
 
 ### A private key printed raw, as binary, shows
 - Kind: known limitation.
@@ -1141,7 +1143,8 @@ change takes it. Reviewers read this first and don't raise these again.
   after binary output that held a key-packet start by chance (270 of 400 sampled system binaries) would have been
   hidden.
 - Revisit when: a raw private key is seen in a run's output, a push or a turn.
-- Approved: 2026-11-10, the maintainer picked "Drop (Recommended)" (R257).
+- Approved: 2026-11-10, the maintainer picked "Drop (Recommended)" (R257). Corrected 2026-11-15: the DER count is 8 of
+  8, not 9 of 9.
 
 ### A private key printed as its numbers shows
 - Kind: known limitation.
@@ -1163,7 +1166,9 @@ change takes it. Reviewers read this first and don't raise these again.
   puttygen's fields, JWK members, asn1parse's long hex), shared with claude-scrub, and stream anchors for it.
 - Revisit when: a key printed this way is seen in a run's output, a push or a turn.
 - Approved: 2026-11-10, the maintainer picked "Drop (Recommended)" (R257); the decimal private exponent, 2026-11-10,
-  "Not planned (Recommended)" (it was a line of the `cat -v` entry below).
+  "Not planned (Recommended)" (it was a line of the `cat -v` entry below). Corrected 2026-11-15: the DER and
+  decimal-exponent counts (8 of 8 and 6 of 6, not 9 of 9) and the RSA members' figures (re-measured on 60 keys:
+  all six whole in none, and per member).
 
 ### `cat -v` and the other lossless forms of a key's bytes are not read
 - Kind: known limitation.
@@ -1176,7 +1181,8 @@ change takes it. Reviewers read this first and don't raise these again.
   Python bytes literals and a key's numbers have entries of their own.
 - Why: lossless forms nothing here reads; each needs a decoder of its own, for forms nobody here uses.
 - Revisit when: one of these forms is seen in a run's output, a push or a turn.
-- Approved: 2026-11-10, the maintainer picked "Not planned (Recommended)".
+- Approved: 2026-11-10, the maintainer picked "Not planned (Recommended)". Corrected 2026-11-15: the count is 8 of 8 DER
+  files, not 9 of 9 keys.
 
 ### A PuTTY or SSH2 private key outside `secret_paths` shows
 - Kind: known limitation.
@@ -1230,7 +1236,8 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: one of these mixes is seen in a run's output, a push or a turn.
 - Approved: 2026-11-14, the maintainer picked "Write all six (Recommended)": the deferred redaction entries whose next
   version the maintainer's rule of 2026-11-13 ended ("we build to prevent accidental key leak. We do not cover every
-  possible way to leak it. if it is geeting complicated, drop it.") are known limitations.
+  possible way to leak it. if it is geeting complicated, drop it.") are known limitations. Corrected 2026-11-15: the
+  key-shape floor (16 characters, not a run of 12), the mixes the check ran named, and a ledger label dropped.
 
 ### A word-led key-shaped stored value hides that word
 - Kind: known limitation.
@@ -1334,7 +1341,8 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-10, the maintainer picked "Drop both (Recommended)" (R257) for the planned branch; 2026-11-14,
   "Write all six (Recommended)": the deferred redaction entries whose next version the maintainer's rule of 2026-11-13
   ended ("we build to prevent accidental key leak. We do not cover every possible way to leak it. if it is geeting
-  complicated, drop it.") are known limitations.
+  complicated, drop it.") are known limitations. Corrected 2026-11-15: the key-shape floor is 16 characters, not a run
+  of 12, and the 200-password split is re-sorted at it.
 
 ### A token right after a URL-encoded delimiter shows when its rule refuses a start after a letter or digit
 - Kind: known limitation.
@@ -1358,7 +1366,8 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a token after a URL-encoded delimiter is seen in a run's output, a push or a turn.
 - Approved: 2026-11-14, the maintainer picked "Write all six (Recommended)": the deferred redaction entries whose next
   version the maintainer's rule of 2026-11-13 ended ("we build to prevent accidental key leak. We do not cover every
-  possible way to leak it. if it is geeting complicated, drop it.") are known limitations.
+  possible way to leak it. if it is geeting complicated, drop it.") are known limitations. Corrected 2026-11-15: a
+  Telegram token shows after `%20` and `%22` only, the no-edge list gives examples, and a duplicate check is dropped.
 
 ### A watch frame that cuts cards can leave a few rows empty
 - Kind: deferred.
