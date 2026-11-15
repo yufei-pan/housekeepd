@@ -1082,7 +1082,7 @@ entries go last, in the same commit as the change:
   level and an open case's fix buttons are not among the four: they follow what a run printed, even a run that can't tell,
   because no shipped tool prints a fail-level member in a group (the CVE watch prints its members at `warn`), or a partial
   set of buttons on a run that can't tell (the host card prints no unit button when the source of its failed units did not
-  answer, and a button for every failed unit when it did); a tool that did would need that settled first (`docs/design.md`,
+  answer, and a button for every restartable failed unit when it did); a tool that did would need that settled first (`docs/design.md`,
   "Closing").
 - Why we had to change: the close of a missing finding skipped incomplete runs but not cut-off ones, so two runs cut before
   a finding's line closed it as resolved, while the group and inventory rules skipped both. The Resolve check closed a
