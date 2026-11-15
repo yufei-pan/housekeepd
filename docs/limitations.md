@@ -832,9 +832,9 @@ change takes it. Reviewers read this first and don't raise these again.
 ### A Stop that gets no answer to its cancel names none of the words it sent
 - Kind: known limitation.
 - What the operator sees: Stop asks Claude Code to cancel the words waiting in its own queue, and the line names the
-  words its answer lists. With no answer (an older Claude Code that can't cancel, an answer later than 1 s, or its input
+  words its answer lists. With no answer after a follow-up was sent (an older Claude Code that can't cancel, an answer later than 1 s, or its input
   already closed) the line says `Claude Code didn't confirm the cancel: what it was already sent may still run`, and
-  names no word, though Claude Code may have cancelled some: a word it did cancel isn't named. The same sentence can show
+  names none of the words it sent, though Claude Code may have cancelled some: a word it did cancel isn't named. The same sentence can show
   in the second after a good turn closes, when nothing waits and nothing will run. The words are on the case already,
   each as a line, and whatever Claude Code does run shows there as its own lines.
 - Why: with no answer housekeepd has no source for which sent words still wait. Three reviews each found a wrong list

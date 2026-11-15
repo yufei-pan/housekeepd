@@ -1122,8 +1122,8 @@ entries go last, in the same commit as the change:
   no follow-up line is written before the process's first `init`, which flushes the words told meanwhile, so until
   then Claude Code holds only the first message. A written word is named only when the answer lists it as `cancelled`,
   found by its uuid among every line the process wrote, not among those `unseen` still holds (a `result` clears
-  that); a written word the answer doesn't list was taken by the turn the Stop ended and isn't named; after an `init`,
-  with no cancel asked (an older CLI) or no answer in time, and a follow-up ever written, the line names no word and
+  that); a written word the answer doesn't list was taken by a turn that has ended or by the stopped one and isn't named; after an `init`,
+  with no cancel asked (an older CLI) or no answer in time, and a follow-up ever written, the line names none of the words it sent and
   says `Claude Code didn't confirm the cancel: what it was already sent may still run`. The line waits up to
   `CANCEL_WAIT_S` for the answer when the process's `init` listed the capability, the interrupt went out and a
   follow-up line was ever written, and `_flush` writes nothing once a Stop has dropped the words.
@@ -1149,7 +1149,7 @@ entries go last, in the same commit as the change:
   Stop with no answer then went wrong three reviews in a row, each time the other way, because every list of "words
   that may still run" was built from state made for other questions (`unseen`, which a `result` clears; `stamps`, a
   write log never pruned): the first named a word nowhere, the next a word long done or the stopped turn's own. After a
-  design check the line names no word on that path and says what is known (chief's decision C31, 2026-11-15); a known
+  design check the line names none of the words it sent on that path and says what is known (chief's decision C31, 2026-11-15); a known
   limitation in `docs/limitations.md` is the price.
 - Lesson: a line that says what an action dropped reads every place the words wait (what was never written, and what
   the other program lists), never through a reading built for another question; a copy kept for crash safety is not
@@ -1159,5 +1159,5 @@ entries go last, in the same commit as the change:
   that program's queue: only that program can drop it. Give every message an id from the first version, ask it to
   cancel what waits where it says it can, have its answer list by id what it cancelled, name as dropped only what it
   lists but all of it, wherever you kept the word meanwhile, write it no follow-up before its first `init` (before it
-  has said whether it can cancel), and where it gave no answer say that and name no word, since any list is a guess;
+  has said whether it can cancel), and where it gave no answer say that and name none of the words it sent, since any list is a guess;
   read what it was written and what waits in one moment, under the lock every write takes, so no word is half-way.

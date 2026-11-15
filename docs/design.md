@@ -1130,10 +1130,10 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   under its write lock, where no flush is half-way, so each is in one place: never written (the outbox, and a first
   message the Stop beat) or listed as `cancelled` is dropped and named. A listed word is found by its uuid in `stamps`,
   the words in the order written, not in `unseen`: a `result` clears that, and a word the turn did not fold in is still
-  queued in the CLI then. A written word the answer doesn't list was taken by the turn the Stop ended (a word the CLI
-  folded into it, or the first message just started), so it isn't named. With no answer read (no cancel asked, as with
+  queued in the CLI then. A written word the answer doesn't list was taken by a turn that has ended or by the stopped one (a
+  word the CLI folded into it, or the first message just started), so it isn't named. With no answer read (no cancel asked, as with
   an older CLI, or none within `CANCEL_WAIT_S`) and a follow-up line ever written, nothing says which of the sent words
-  still wait, and any list would be a guess (three reviews each found a wrong one): the line names none, and adds
+  still wait, and any list would be a guess (three reviews each found a wrong one): the line names none of the sent words, and adds
   `Claude Code didn't confirm the cancel: what it was already sent may still run`. The condition is not narrowed by
   whether the interrupt could be written: stdin shut says nothing of what waits. `stop_turn` waits up to `CANCEL_WAIT_S`
   (1 s; 2.1.325 answered 6 of 6 probes within 9 ms, five during a running Bash tool and one during model output) for
