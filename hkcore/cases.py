@@ -848,10 +848,11 @@ class CaseBook:
             cases = sorted(rows.values(), key=lambda c: (order.get(c["host"], len(order)), c["opened"], c["id"]))
             # what the looks opened that still needs the user comes first (the 8-line cap never cuts it before a
             # routine line), then one line for what they closed (it left Needs you; a day of many closes is still one
-            # line, so it never pushes the looks' own lines out), then each look's own lines; each in host order
+            # line, so it costs the looks' own lines at most that one, and 8 needs-you lines cut it), then each look's
+            # own lines; each in host order
             look_lines = ["%s: needs you: %s" % (c["host"], c["title"]) for c in cases
                           if _attention(c) and c["closed"] is None and c["opened"] >= since]
-            closed = [c["title"] for c in cases if _resolved_by_look(c) and c["closed"] >= since]
+            closed = ["%s: %s" % (c["host"], c["title"]) for c in cases if _resolved_by_look(c) and c["closed"] >= since]
             if closed:
                 names = "; ".join(closed)
                 look_lines.append("Closed by the daily look: %d (%s)" % (
@@ -2038,8 +2039,8 @@ class CaseBook:
 
     def evidence_for(self, case, now):
         """The evidence the triage model gets: a daily look's is read now (the open items the looks raised, the items
-        they closed, the host's open findings, and its cases of the last 24 h or since its last look began, whichever
-        reaches further back: titles and first why lines, but nothing the scout filed, which it would raise as
+        they closed, the host's open findings, and its cases of the last 24 h or since the last look that read it (closed
+        `looked`) began, whichever reaches further back: titles and first why lines, but nothing the scout filed, which it would raise as
         attention items, and a --security one only until it has pushed, or a look finding the same hole would push it
         a second time); every other case's is what it opened with. The open items and the closes come first and
         outside the cap, so every item the look may name by id (_look_resolved) is shown, and a look's closes are

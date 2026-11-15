@@ -1486,7 +1486,7 @@ def test_the_digest_says_in_one_line_what_the_looks_closed_after_what_needs_you(
                                       resolved=gone), None, day + 60)
     parts = book.digest_parts(day, day + 120)
     lines = parts["look_lines"]
-    assert lines[:3] == ["kvm: needs you: kvm's disk is failing", "Closed by the daily look: 1 (Reboot pending on vps)",
+    assert lines[:3] == ["kvm: needs you: kvm's disk is failing", "Closed by the daily look: 1 (vps: Reboot pending on vps)",
                          "hub: hub line 0"] and len(lines) == 3 * len(HOSTS) + 2
     from hkcore.notify import digest_text
     text = digest_text({"verdict": {"text": "x"}, "findings": []}, {}, 0, PAGE, extras=parts)[1].splitlines()

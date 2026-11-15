@@ -1074,14 +1074,14 @@ entries go last, in the same commit as the change:
 - Changed: a daily look's verdict gained `resolved`, a list of `{"id", "why"}` naming open attention items on its host
   whose cause its read-only check found gone. Its evidence opens with each open attention item and its id, then the
   items the looks closed, both outside the evidence's cap, and its task and field words say to name one only after
-  checking with the tools and to leave it open when unsure. `triage._resolved` keeps an id written as an integer or a string of up to 18 ASCII digits, with a why;
+  checking with the tools and to leave it open when unsure. `triage._resolved` keeps an id written as an integer or a string of up to 18 ASCII digits (spaces around them allowed), with a why;
   anything else is counted in an `attention` line on the look's case. `CaseBook._look_resolved` closes only an attention
   case open on the look's host, as `resolved by the daily look: <why>`, with a `resolved` line on it and a line on the
   look's case for every id, closed or not; it never closes a security item, one with a turn at work, or one holding the
   user's words for Claude Code, which close by the user's own Resolve, and for the rest it asks that Resolve's rule
   (`resolve_refused`). The closed cases a look reads reach back to the start of the host's last look that read it (one
   closed `looked`) when that is further than 24 h, so a close is read by the next look. The digest's Daily look lines
-  say what the looks closed in one line, `Closed by the daily look: <n> (<titles>)`, after what needs you and before the
+  say what the looks closed in one line, `Closed by the daily look: <n> (<host>: <title>; ...)`, after what needs you and before the
   looks' own lines. Before, only a person's Resolve or Dismiss closed an attention item.
 - Why we had to change: of 41 attention items in the live store, 35 had closed, every one by hand, most after their cause
   had gone (a reboot done, a failed update that later ran, a load back to normal); a reboot-pending item stayed under

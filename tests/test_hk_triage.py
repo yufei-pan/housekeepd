@@ -237,8 +237,15 @@ def test_a_resolved_id_is_one_to_eighteen_ascii_digits_and_a_wrong_one_never_fai
                                                        {"id": " 3 ", "why": "ok"}]}    # one digit; padded by spaces
     v, note = check_verdict(given, look, TOOLS, W_HOSTS, TODAY)    # the one good answer is kept, nothing raises
     assert v.resolved == [{"id": 10 ** 18 - 1, "why": "ok"}, {"id": 10 ** 17, "why": "ok"}, {"id": 7, "why": "ok"},
-                          {"id": 7, "why": "ok"}, {"id": 3, "why": "ok"}]
+                          {"id": 3, "why": "ok"}]    # "007" and "7" are one id: kept once
     assert note.startswith("attention: not resolved: %d without a case id and a why: " % len(wrong))
+
+
+def test_an_id_named_twice_is_one_item_with_its_first_why():
+    # else the look's case read `resolved case 8`, then `not resolved: case 8: the case is closed`
+    given = {"why": "w", "resolved": [{"id": 8, "why": "first"}, {"id": "8", "why": "second"}, {"id": 9, "why": "w"}]}
+    v, note = check_verdict(given, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
+    assert v.resolved == [{"id": 8, "why": "first"}, {"id": 9, "why": "w"}] and note is None
 
 
 def test_a_look_is_told_to_close_only_what_its_check_found_gone():

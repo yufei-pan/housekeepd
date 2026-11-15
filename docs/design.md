@@ -903,17 +903,19 @@ look's evidence opens with each open attention item on its host, with its id (`-
 security item's line says `security` where this says `look`), and then the items the looks closed (`- look, closed
 (resolved by the daily look: <why>): <title>`); both lists stand outside the evidence's cap, so a cut never reaches an
 item it may name or a close the next look must see. The other closed cases are those of the last 24 h or since the
-host's last look began, whichever reaches further back, so a close made after a look began is read by the next look
-however late that starts. That last look is the last one closed `looked` (`last_closed_case` with that reason): one that
+last look that read the host began, whichever reaches further back, so a close made after a look began is read by the
+next look however late that starts. That last look is the last one closed `looked` (`last_closed_case` with that reason): one that
 gave up or was dismissed read nothing and closed nothing, and does not move the window. The verdict may name, under
 `resolved`, the ones whose
 cause its read-only check found gone, each `{"id", "why"}`; the task's words and the field's say to name one only after
 checking with the tools, and to leave it open when unsure. `triage._resolved` keeps an id written as a JSON integer or a
-string of 1 to 18 ASCII digits (SQLite ids are 64-bit), with a why (a string or lines, joined into one line). Anything
+string of 1 to 18 ASCII digits, spaces around them allowed (SQLite ids are 64-bit), with a why (a string or lines,
+joined into one line); an id named twice is kept once, with its first why. Anything
 else is counted, and the first three are quoted, in an `attention` line on the look's case (`not resolved: <n> without a
 case id and a why: …`; `CaseBook.verdict` gives a look's note that kind). Then `CaseBook._look_resolved`, which runs
-before the look's attention items, accepts only the id of an attention case open on the look's host (the evidence lists
-exactly those, so an id it was not shown never closes), and refuses three kinds the user's Resolve takes. A security
+before the look's attention items, accepts only the id of an attention case open on the look's host when the verdict
+comes in. Those are the ids the evidence listed, since that list stands outside the cap and one look per host is open
+at a time, so an id the look was not shown never closes. It refuses three kinds the user's Resolve takes. A security
 item closes by that Resolve alone: an event that has passed (a login, a listener gone by the morning) is not a fix, and
 text an outsider writes into a host's journal could otherwise steer the look into closing one. An item with a turn at
 work or a prompt open (`agent_state` not idle) closes by it too, which stops the turn. So does one that holds the user's
@@ -1618,10 +1620,10 @@ it; the scout reviews it, through `listeners:<host>`.
   inbox answers, the notes waiting for a person, and the counts of what the local model kept quiet. The daily look's lines
   (at most 8, then `… N more on the page`) are, in this order: `<host>: needs you: <title>` for each attention item
   opened since the last digest and still open (host order); then one line for the items the looks closed since then
-  (their close reason starts `resolved by the daily look: `), `Closed by the daily look: <n> (<titles>)`, the titles
-  joined by `; ` when that fits `LINE_MAX` and `see the page` when not; then each look's own digest lines (host order).
-  Many closes are still one line, so the cap that cuts the end of the list never hides them, and they never push the
-  look's own lines out. From the safe list
+  (their close reason starts `resolved by the daily look: `), `Closed by the daily look: <n> (<host>: <title>; ...)`,
+  the items joined by `; ` when that fits `LINE_MAX` and `see the page` when not; then each look's own digest lines
+  (host order). Many closes are still one line, so they cost the looks' own lines at most that one; 8 needs-you lines
+  leave no room for it, and the page still lists the closes. From the safe list
   (`SafeList.digest_parts`): "Fixed automatically", one line per run judged worked since the last digest
   (`safe_runs.judged`, the verdict time: the finding closing while the tool is still running is judged when the
   tool ends; a restarted run, at its deadline), and a finding leaves the cleared lines only while its fixed line is

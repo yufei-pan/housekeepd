@@ -516,8 +516,8 @@ def _suggestions(given, keys, known=()):
 
 
 def _case_id(value):
-    """A case id as the model writes one: a JSON integer, or a string of 1 to 18 ASCII digits (SQLite ids are 64-bit; a
-    longer string is no id, and `int` refuses one over 4,300 digits); else None."""
+    """A case id as the model writes one: a JSON integer, or a string of 1 to 18 ASCII digits, spaces around them
+    allowed (SQLite ids are 64-bit; a longer string is no id, and `int` refuses one over 4,300 digits); else None."""
     if isinstance(value, str):
         found = re.fullmatch(r"\s*([0-9]{1,18})\s*", value, re.ASCII)    # ASCII: `\s` is not \x1c
         return int(found[1]) if found else None
@@ -534,7 +534,7 @@ def _resolved(given, known=()):
         why = " ".join(_lines(item.get("why"), WHY_LINES)) if isinstance(item, dict) else ""
         if cid is None or not why:
             wrong.append(_cut(_line(json.dumps(item, ensure_ascii=False)), 60, known))    # the suggestions note's 60
-        else:
+        elif all(k["id"] != cid for k in kept):    # one id named twice (8 and "8") is one item: the first why stands
             kept.append({"id": cid, "why": why})
     note = None
     if wrong:

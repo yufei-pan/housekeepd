@@ -434,9 +434,9 @@ lists only the entries that need you; a suggestion naming no item of the review 
 recent cases, and the inbox notes that are due. It writes a few lines into the digest, which waits up to 15
 minutes for it. Anything that needs you opens a case. The next morning's look checks the ones still open: one whose
 cause its check found gone (a reboot done, a failed update that has since run) closes as `resolved by the daily look:
-<why>`, and the digest says so, in one line after what needs you (`Closed by the daily look: <n> (<titles>)`; the titles
-only when one line holds them, else `see the page`). It never closes a security item, one with a turn at work on it, or
-one holding your words for Claude Code: those stay for your own Resolve. A wrong close can come back: the next look sees
+<why>`, and the digest says so, in one line after what needs you (`Closed by the daily look: <n> (<host>: <title>;
+...)`; the items only when one line holds them, else `see the page`). It never closes a security item, one with a turn
+at work or a prompt open on it, or one holding your words for Claude Code: those stay for your own Resolve. A wrong close can come back: the next look sees
 how it closed and may raise it again, as a new case, if its check finds the cause still there.
 
 **The inbox.** `hk tell` leaves the model a note, for example from an agent or a cron job:
