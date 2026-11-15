@@ -1602,9 +1602,11 @@ it; the scout reviews it, through `listeners:<host>`.
   `(not confirmed: <the words>)`, so a no-op reads as one. Most not-confirmed ends did start their work (a restart
   still going, a retry still running, output cut at the cap), so a digest that skipped them would drop real fixes; the
   words say which it was. The case's timeline ("auto-fix worked: the finding cleared") says the same, from the one
-  `not_confirmed()` in `safelist.py`, and `hk safe` and the page show the run's `reason` beside its result. A run cut
-  off by a restart has a reason too (it never reported), and no such words. A fix still pending at a digest shows as
-  cleared there, and as fixed in the next.
+  `not_confirmed()` in `safelist.py`, and `hk safe` and the page show the same words: `entry_json` builds the last
+  run's `reason` once (`run_reason()`), as `not confirmed: <the words>` for a run whose tool ran and said so, and
+  nothing for a plain run. A run cut off by a restart has a stored reason too (it never reported), and shows no such
+  words anywhere. A failed run's `reason` is its failure text, shown once after its result. A fix still pending at a
+  digest shows as cleared there, and as fixed in the next.
   "Auto-fix paused" is one line per paused entry in every digest. From the scout (`CaseBook.digest_parts`), after the
   inbox: `Suggestions:`, each idea filed since the last digest by its title, security ones too, leaving out one
   that has closed since (done, dismissed or expired: it no longer waits), then `n more waiting`, the rest of what

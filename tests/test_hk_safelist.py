@@ -690,6 +690,9 @@ def test_tool_failure_pushes_once_and_pauses_with_the_cards_button_on_the_case(e
     assert any(ln["kind"] == "auto-fix" and ln["detail"] and "failed after restart" in ln["detail"]
                for ln in d["lines"])    # the case has the tool's output
     assert engine.store.entry(eid)["state"] == "paused" and runs(engine)[0]["result"] == "failed"
+    # `hk safe` and the page show the failure's own words once after the result, never wrapped as "not confirmed"
+    assert engine.safe.entries()[0]["last_run"]["reason"] == (
+        "auto-fix failed: Restart app.service (app.service is failed after restart)")
     ticks(engine, WAIT_S)
     sight(engine, times=1)
     assert len(fail_pushes(engine)) == 1 and len(restarts(engine)) == 1
@@ -1596,8 +1599,8 @@ def test_restart_while_the_fix_runs_after_its_finding_closed_is_fixed_in_a_later
 
 def test_a_run_the_restart_cut_off_is_fixed_without_words_when_its_finding_clears_after(tmp_path):
     """The tool never reported (housekeepd stopped under it): its `reason` is only "judged by the finding after a
-    restart", so nothing says it was not confirmed. The finding clears after the restart: the timeline and the digest
-    line carry no (not confirmed ...)."""
+    restart", so nothing says it was not confirmed. The finding clears after the restart: the timeline, the digest
+    line, `hk safe` and the page (`last_run.reason`) carry no "not confirmed" words."""
     from hkcore.engine import Engine
     from hkcore.safelist import AFTER_RESTART
     from test_hk_engine import Clock, FakeNotifier, FakeRunner
@@ -1619,9 +1622,11 @@ def test_a_run_the_restart_cut_off_is_fixed_without_words_when_its_finding_clear
     try:
         run = runs(second)[0]
         assert (run["result"], run["ended"], run["reason"]) == ("checking", None, AFTER_RESTART)
+        assert second.safe.entries()[0]["last_run"]["reason"] == ""    # `hk safe` and the page: none either
         gone(second)
         run = runs(second)[0]
         assert (run["result"], run["ended"], run["reason"]) == ("worked", None, AFTER_RESTART)
+        assert second.safe.entries()[0]["last_run"]["reason"] == ""
         assert timeline(second, run)[-1] == "auto-fix worked: the finding cleared"
         assert second.safe.digest_parts(before, clock.t + 60)["autofix_lines"] == [FIXED_LINE]
     finally:
@@ -1671,9 +1676,11 @@ def test_a_fix_the_tool_could_not_confirm_is_fixed_in_the_digest_with_its_words(
     sight(engine)
     settled(engine)
     assert runs(engine)[0]["result"] == "checking"
+    assert engine.safe.entries()[0]["last_run"]["reason"] == "not confirmed: %s" % words    # `hk safe` and the page
     gone(engine)
     run = runs(engine)[0]
     assert run["result"] == "worked" and run["reason"] == words
+    assert engine.safe.entries()[0]["last_run"]["reason"] == "not confirmed: %s" % words
     line = FIXED_LINE + " (not confirmed: %s)" % words
     assert engine.safe.digest_parts(before, engine.clock.t + 60)["autofix_lines"] == [line]
     body = digest_body(engine, before, engine.clock.t + 60)
@@ -1699,6 +1706,7 @@ def test_a_not_confirmed_fix_that_ends_after_its_finding_cleared_is_fixed_with_i
     settled(engine)
     run = runs(engine)[0]
     assert run["result"] == "worked" and run["reason"] == words
+    assert engine.safe.entries()[0]["last_run"]["reason"] == "not confirmed: %s" % words
     line = FIXED_LINE + " (not confirmed: %s)" % words
     assert engine.safe.digest_parts(before, engine.clock.t + 60)["autofix_lines"] == [line]
     assert timeline(engine, run)[-1] == "auto-fix worked: the finding cleared (not confirmed: %s)" % words
@@ -1712,6 +1720,7 @@ def test_a_plain_worked_fix_has_no_words_added(engine):
     assert run["reason"] == "" and run["ended"] is not None
     assert engine.safe.digest_parts(0, engine.clock.t + 60)["autofix_lines"] == [FIXED_LINE]
     assert timeline(engine, run)[-1] == "auto-fix worked: the finding cleared"
+    assert engine.safe.entries()[0]["last_run"]["reason"] == ""    # nor do `hk safe` and the page
 
 
 def test_a_run_is_fixed_in_the_digest_window_of_its_verdict_time(engine):

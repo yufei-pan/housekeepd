@@ -1733,7 +1733,8 @@ def _safe_entry_line(e):
     last = e.get("last_run")
     if isinstance(last, dict):
         runs = e.get("runs") or 0
-        # the run's reason, as the page shows it: a worked run whose tool did not confirm carries the tool's words
+        # the words the server builds for the run (`safelist.run_reason`), as the page shows them: none, "not confirmed:
+        # <the tool's words>", or a failure's text
         why = " (%s)" % last["reason"] if last.get("reason") else ""
         line += " · last %s %s%s · %d run%s" % (last.get("result"), _age_of(last.get("started")), why, runs,
                                                 "" if runs == 1 else "s")

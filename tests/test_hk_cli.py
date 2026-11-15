@@ -1074,7 +1074,7 @@ def test_hk_expected_and_undo(srv):
 
 # -- hk safe --------------------------------------------------------------------------------------------------
 
-from test_hk_web import safe_srv  # noqa: E402,F401  (the fixture: a real engine with unit-restart auto)
+from test_hk_web import get, safe_srv  # noqa: E402,F401  (the fixture: a real engine with unit-restart auto)
 
 
 def hk_safe(srv, argv):
@@ -1128,16 +1128,32 @@ def test_hk_safe_lists_entries_then_offers(safe_srv):
                         r"\(expires in (23h|1d)\)" % o["id"], lines[2]), lines[2]
 
 
-def test_hk_safe_shows_a_runs_reason_as_the_page_does(safe_srv):
-    """A worked run whose tool could not confirm it has the tool's words in its reason: `hk safe` shows them after
-    the age, as the page does after the result, so a no-op reads as one (a plain worked run shows none)."""
+RESTART_WORDS = "judged by the finding after a restart"    # safelist.AFTER_RESTART: the run's own reason, no tool's words
+NO_OP = "app.service is running now, so nothing was started"
+FAILURE = "auto-fix failed: Restart app.service (exit 1)"
+
+
+@pytest.mark.parametrize("fields, shown", [
+    (dict(result="worked", reason=""), ""),    # a plain worked run: no words
+    (dict(result="worked", ended=None, reason=RESTART_WORDS), ""),    # one a restart cut off: its tool never said any
+    (dict(result="checking", ended=None, reason=RESTART_WORDS), ""),
+    (dict(result="worked", reason=NO_OP), " (not confirmed: %s)" % NO_OP),    # not confirmed: the digest's own words
+    (dict(result="failed", reason=FAILURE), " (%s)" % FAILURE),    # a failure: its text once, as it is
+], ids=["plain", "cut-worked", "cut-checking", "not-confirmed", "failed"])
+def test_hk_safe_shows_a_runs_reason_as_the_page_does(safe_srv, fields, shown):
+    """`hk safe` and the page show what the server sends in `last_run.reason` (`safelist.run_reason`), the same words
+    the digest and the case's timeline carry: a plain worked run and one a restart cut off show none, a not-confirmed
+    one shows `(not confirmed: <the tool's words>)`, a failed one its failure text once."""
     eid = _entry(safe_srv)
     store, now = safe_srv.store, time.time()
-    store.add_safe_run(entry_id=eid, host="vps", key="unit:app.service", started=now - 7200, ended=now - 7190,
-                       result="worked", reason="app.service is running now, so nothing was started")
+    store.add_safe_run(entry_id=eid, host="vps", key="unit:app.service", started=now - 7200,
+                       **{"ended": now - 7190, **fields})
     code, out, err = hk_safe(safe_srv, ["safe"])
     assert code == 0 and err == ""
-    assert " · last worked 2h ago (app.service is running now, so nothing was started) · 1 run" in out, out
+    result = fields["result"]
+    assert " · last %s 2h ago%s · 1 run" % (result, shown) in out, out
+    page = get(safe_srv, "/api/safe")[1]["entries"][0]["last_run"]    # the page's own read of it
+    assert page["reason"] == shown.removeprefix(" (").removesuffix(")")
 
 
 def test_hk_safe_says_why_an_entry_cant_run_and_when_it_never_ran(safe_srv):

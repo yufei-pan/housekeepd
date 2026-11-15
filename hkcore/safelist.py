@@ -75,13 +75,29 @@ def _rule_of(row):
     return (row["host"], row["finding_tool"], row["finding_key"], row["tool"], toolspec.canonical_args(_args_of(row)))
 
 
+def not_confirmed_words(reason, ended=True):
+    """What a run says when its tool ended "not confirmed" (a retry that found its unit running and started nothing, a
+    restart still going, output cut at the cap): `not confirmed: <the tool's words>`, and "" for a run that was
+    confirmed. `ended` is whether the tool reported: a run cut off by a restart has a `reason` too (AFTER_RESTART), but its
+    tool never said anything."""
+    return "not confirmed: %s" % reason if reason and ended else ""
+
+
 def not_confirmed(reason, ended=True):
-    """The words every line about a run carries when its tool ended "not confirmed" (a retry that found its unit
-    running and started nothing, a restart still going, output cut at the cap): ` (not confirmed: <the tool's words>)`,
-    and "" for a run that was confirmed. The digest line and the case's timeline both read it here, so they say the same
-    (the safe list and the page show the same `reason`, from the entry's last run). `ended` is whether the tool
-    reported: a run cut off by a restart has a `reason` too (AFTER_RESTART), but its tool never said anything."""
-    return " (not confirmed: %s)" % reason if reason and ended else ""
+    """The same words for a line about a run, in brackets after it: the digest line and the case's timeline read it
+    here, so they say the same."""
+    words = not_confirmed_words(reason, ended)
+    return " (%s)" % words if words else ""
+
+
+def run_reason(run):
+    """The words `hk safe` and the page show in brackets after a run's result, built here once for both. A run whose
+    tool ran (checking, worked) says `not_confirmed_words()` and nothing else: a plain one has none, nor has one a restart
+    cut off, so they read as the digest and the timeline read them. Any other result has one reason, its own words (the
+    failure's text, why its card's check stopped), shown once."""
+    if run["result"] in ("checking", "worked"):
+        return not_confirmed_words(run["reason"], run["ended"] is not None)
+    return run["reason"] or ""
 
 
 def check_window(every):
@@ -260,7 +276,7 @@ class SafeList:
                                                                    "at": row["resumed_at"]},
                 "proposed": {"case": row["proposed_case"], "run": row["proposed_run"], "at": row["proposed_at"]},
                 "last_run": None if last is None else {"started": last["started"], "ended": last["ended"],
-                                                       "result": last["result"], "reason": last["reason"],
+                                                       "result": last["result"], "reason": run_reason(last),
                                                        "case": last["case_id"]},
                 "runs": len(runs), "cant_run": self.cant_run(row)}
 
