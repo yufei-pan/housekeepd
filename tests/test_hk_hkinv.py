@@ -1215,6 +1215,34 @@ def test_real_ss_lines_still_read_with_several_users():
     assert got[0].names == ["nginx"] and got[0].pids == [10, 11]
 
 
+def read_sockets_with(*replies):
+    """hkinv.read_sockets over `replies` ((rc, text, stderr) each, one per `ss` call): its result, and the calls."""
+    calls, replies = [], list(replies)
+
+    def run(argv, timeout):
+        calls.append((list(argv), timeout))
+        return replies.pop(0)
+    return hkinv.read_sockets(run), calls
+
+
+KERNELS = 'tcp LISTEN 0 4096 0.0.0.0:41204 0.0.0.0:*\n'    # no users: no process, what a socket opened mid-read shows
+NAMED = 'tcp LISTEN 0 128 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=10,fd=6))\n'
+
+
+def test_read_sockets_reads_once_when_every_socket_has_a_process_and_twice_when_one_has_none():
+    (rc, socks, _), calls = read_sockets_with((0, NAMED, ""))
+    assert rc == 0 and [s.port for s in socks] == [80] and calls == [(["ss", "-Hltnup"], hkinv.SS_TIMEOUT_S)]
+    (rc, socks, _), calls = read_sockets_with((0, NAMED + KERNELS, ""), (0, NAMED, ""))
+    assert rc == 0 and [s.port for s in socks] == [80] and calls == [(["ss", "-Hltnup"], hkinv.SS_TIMEOUT_S)] * 2
+
+
+def test_read_sockets_gives_the_failing_reads_exit_and_stderr_and_no_sockets():
+    got, calls = read_sockets_with((7, NAMED + KERNELS, "ss: first"))
+    assert got == (7, [], "ss: first") and len(calls) == 1    # what it printed before it failed is no listing
+    got, calls = read_sockets_with((0, NAMED + KERNELS, ""), (124, NAMED, "ss: second"))
+    assert got == (124, [], "ss: second") and len(calls) == 2
+
+
 def test_os_release_codename(tmp_path):
     put(tmp_path, "etc/os-release", 'ID=ubuntu\nVERSION_ID="24.04"\nVERSION_CODENAME=noble\nUBUNTU_CODENAME=noble\n')
     assert hkinv.os_release(str(tmp_path)).codename == "noble"
