@@ -1258,6 +1258,7 @@ entries go last, in the same commit as the change:
   lists but all of it, wherever you kept the word meanwhile, write it no follow-up before its first `init` (before it
   has said whether it can cancel), and where it gave no answer say that and name none of the words it sent, since any list is a guess;
   read what it was written and what waits in one moment, under the lock every write takes, so no word is half-way.
+
 ## 2026-11-14 What a read raised, the next read can end
 - Changed: a daily look's verdict gained `resolved`, a list of `{"id", "why"}` naming open attention items on its host
   whose cause its read-only check found gone. Its evidence opens with each open attention item and its id, then the
