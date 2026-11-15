@@ -179,6 +179,14 @@ def _opens(line):
     return last is not None and not _PEM_TAIL.search(line, last.end())
 
 
+# How far apart two body runs of one key may be for the hold to wait for the next: the journal gap's reach, the longer of
+# the stored copy's two (scrub.JOURNAL_REACH, 12,288; PEM_REACH is 1,024). The stored rule takes the longer one only for
+# a gap that ends at a MESSAGE field, and the hold takes it for every gap: holding longer than needed only delays
+# output. With PEM_REACH a key logged as `journalctl -o json` entries (one per key line, 1 to 1.4 KB each) showed 78 of
+# its 90 body lines live, 0 in the stored copy (2026-11-15).
+HOLD_REACH = max(scrub.PEM_REACH, scrub.JOURNAL_REACH)
+
+
 class _Reach:
     """Whether the private-key rules could still reach past the lines so far, in one view of them (_LineDoor holds two:
     the lines as they are, and as the strip pass reads them). `on` while a head opened in this view and no line has
@@ -207,7 +215,7 @@ class _Reach:
             return False
         self.body = self.body and _PEM_BODY.fullmatch(line) is not None
         first = _PEM_RUN.search(line)
-        if first and self.gap + first.start() <= scrub.PEM_REACH:    # the next body run of the chain
+        if first and self.gap + first.start() <= HOLD_REACH:    # the next body run of the chain
             last = first
             for last in _PEM_RUN.finditer(line, first.end()):
                 pass
@@ -223,7 +231,7 @@ class _Reach:
             end = _PEM_CUT.search(line)
             self.cut = end is not None and self.since_head + end.start() <= scrub.PEM_REACH
         self.since_head += len(line)
-        self.on = self.body or self.gap <= scrub.PEM_REACH or self.cut
+        self.on = self.body or self.gap <= HOLD_REACH or self.cut
         return self.on
 
 
@@ -234,13 +242,13 @@ class _LineDoor:
     BEGIN line (the mirror, read back from a key's END line, and the branches that start at a first body line) are not
     held for: a key whose BEGIN line is not in the output shows in a live run, though the stored copy hides it (a
     known limitation, docs/limitations.md: "A private key whose BEGIN line is not in the output shows in a live run").
-    Nor is a key logged as `journalctl -o json` entries: the hold reaches PEM_REACH, shorter than a journal record can
-    run, so one may show live (a fix is planned). So a line that leaves a head open (no tail after it) starts a hold, and the hold lasts while any of those rules
+    So a line that leaves a head open (no tail after it) starts a hold, and the hold lasts while any of those rules
     could still reach past its last line (_Reach):
     - the first two (a block of base64 lines, with or without its END line): while every line since the head is one
       their body holds (`_PEM_BODY`, their own class);
-    - the third (a prefix, a quote mark or a colour code on every line): while at most scrub.PEM_REACH characters have
-      passed since the head or the last body run (`_PEM_RUN`) within reach of the one before, or while the held text
+    - the third (a prefix, a quote mark or a colour code on every line, or a journal entry per line): while at most
+      HOLD_REACH characters have passed since the head or the last body run (`_PEM_RUN`) within reach of the one
+      before, or while the held text
       ends in a piece its cut branch would take were the text to end there (`_PEM_CUT`; blank lines after it keep
       that so), or while at most scrub.PEM_REACH characters have passed since an END line cut short
       (`_PEM_ARMOUR`) that came within reach of the last body run.

@@ -982,8 +982,7 @@ Each is explained in `docs/limitations.md`.
 - While a run is live, the page and `hk run` show a private key outside `secret_paths` whose BEGIN line is not in the
   output (a `tail`, a journal window or a grep that starts inside the key, or its body with no armour); the stored copy,
   pushes and the local model's input hide it when its END line is in the output, or the first body line of a PEM or
-  OpenSSH key. A key with its BEGIN line is hidden live too, except one logged as `journalctl -o json` entries, which
-  may show live.
+  OpenSSH key. A key with its BEGIN line is hidden live too.
 - A run that draws a progress bar with carriage returns alone shows it only when the run ends or a line feed comes.
 - An alert pushes without the local model's why when its verdict takes over 180 s (a burst of alerts); the case
   page shows the why once it lands.

@@ -2781,6 +2781,30 @@ def test_a_whole_key_is_hidden_in_every_shape(t):
 
 
 @pytest.mark.parametrize("t", P1_TYPES)
+def test_a_whole_key_streamed_a_line_at_a_time_is_the_stored_copy(t):
+    """The live stream of a key with its BEGIN line, a line per call as the runner feeds it, is redact() of the whole
+    text in every shape, journalctl's four forms at their largest real entries too, as is and with CRLF. With the hold
+    at PEM_REACH a key logged as `journalctl -o json` entries showed most of its body live (78 of 90 lines)."""
+    _ready()
+    shapes, missed = dict(hk_keygen.shapes(), **{n + " (largest)": f for n, f in hk_keygen.JOURNAL_LARGEST.items()}), []
+    for i, key in enumerate(_p1_keys(t)[:2]):
+        for sn, sf in shapes.items():
+            for vn in ("as-is", "crlf"):
+                text = "before line\n" + hk_keygen.VARIANTS[vn](sf(key)) + "after line\n"
+                if _streamed_lines(text) != redact(text):
+                    missed.append((i, sn, vn, key))
+    assert not missed, _failed(missed)
+
+
+def _streamed_lines(text):
+    from hkcore import web
+    door, out = web._LineDoor(lambda: ()), []
+    for line in text.splitlines(keepends=True):
+        out += door.feed(line)
+    return "".join(out + door.end())
+
+
+@pytest.mark.parametrize("t", P1_TYPES)
 def test_a_key_cut_or_without_its_end_line_shows_nothing_private(t):
     """No END line and 2 KB of text after it, in every shape (with CRLF and JSON layers for every other key); the first
     body line cut 8, 12, 15, 24, 40 and 56 characters in, then text, in every shape: at most 3 private characters (a cut
