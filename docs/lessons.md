@@ -5,8 +5,9 @@ agreed behaviour here. For the full story of a line, find the entry with the sam
 `lessons-full.md`.
 
 When one has to change, add the full entry to `lessons-full.md` and one line here, newest last, in the
-same commit as the change. Keep this file under 32 KB (the user's pick of 2026-11-12, "lessons.md holds 32 KB, not
-20 KB" in `lessons-full.md`): at the cap, merge lines before adding, never so that a line stops stating its rule.
+same commit as the change. Never merge lines to save space; before this file passes 80 KB (what one Claude Code
+read returns, measured 2026-11-15), ask the user (their pick of 2026-11-15, "Yes, 80 KB for both (Recommended)",
+replacing the 32 KB of 2026-11-12).
 
 - **2026-11-01 housekeepd: a tool's exit 3 means "incomplete", and nothing closes for being missing**: when the absence of a record closes it, give "I could not look" its own answer from the first version (an exit code or a field), apart from "I looked and it is fine"; a silent source must not open a finding either ("A silent source waits", 2026-11-11), but a state that lasts until someone changes a config is a finding of its own, not exit 3 ("Reachable means beyond loopback or published by a tunnel", 2026-11-11). So too "A durable rename raises only when the rename didn't happen" (2026-11-09): a failure after the effect took place has its own answer, or a caller undoes it; and "A filter that can match nothing is no answer" (2026-11-11).
 - **2026-11-03 housekeepd: every page POST that changes something carries a code housekeepd issued**: a state-changing endpoint needs a secret the caller could only get by asking us, or a one-use code bound to one action. Headers a well-behaved client happens to send prove nothing about who sent the request. So too "a fix code records where its fix came from, and a refusal says why" (2026-11-04): it also records why it stopped working, and codes of different kinds stay apart.
