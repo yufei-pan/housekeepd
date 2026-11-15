@@ -233,9 +233,11 @@ def test_a_resolved_id_is_one_to_eighteen_ascii_digits_and_a_wrong_one_never_fai
     look = {"kind": "look", "host": "hub"}
     wrong = ["9" * 19, "1" * 5000, "\x1c5", "5\x1c", "\u0663", "", "  "]    # the big one: `int` refuses it
     given = {"why": "w", "resolved": [{"id": "9" * 18, "why": "ok"}, {"id": 10 ** 17, "why": "ok"}] +
-             [{"id": i, "why": "w"} for i in wrong] + [{"id": "007", "why": "ok"}]}
+             [{"id": i, "why": "w"} for i in wrong] + [{"id": "007", "why": "ok"}, {"id": "7", "why": "ok"},
+                                                       {"id": " 3 ", "why": "ok"}]}    # one digit; padded by spaces
     v, note = check_verdict(given, look, TOOLS, W_HOSTS, TODAY)    # the one good answer is kept, nothing raises
-    assert v.resolved == [{"id": 10 ** 18 - 1, "why": "ok"}, {"id": 10 ** 17, "why": "ok"}, {"id": 7, "why": "ok"}]
+    assert v.resolved == [{"id": 10 ** 18 - 1, "why": "ok"}, {"id": 10 ** 17, "why": "ok"}, {"id": 7, "why": "ok"},
+                          {"id": 7, "why": "ok"}, {"id": 3, "why": "ok"}]
     assert note.startswith("attention: not resolved: %d without a case id and a why: " % len(wrong))
 
 

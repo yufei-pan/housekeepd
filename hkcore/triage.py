@@ -674,7 +674,7 @@ A fix may only be for host %(host)s, using one of the listed fix tools. %(fix_no
 
 TASKS = {
     "look": "This is the daily look at %(host)s: check its processes, services and anything odd with the read-only "
-            "tools, starting from its open findings, its open cases and its cases of the last 24 h (the evidence). "
+            "tools, starting from its open findings, its open cases and its recent cases (the evidence). "
             "Write what the user should know into the digest; anything new that needs the user is an attention "
             "item (one already open as a case needs no second one). An open item a daily look raised has its id in "
             "the evidence: when the tools show that its cause is gone, name it under resolved; when you are not sure, "

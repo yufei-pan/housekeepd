@@ -1356,6 +1356,72 @@ def test_a_close_is_still_shown_to_the_look_that_starts_minutes_after_the_24_hou
     assert "- look, closed (resolved by the daily look: rebooted at 03:00): Reboot pending on vps" in ev
 
 
+def test_a_close_made_30_seconds_after_the_last_look_began_is_read_by_the_next_look(store, book):
+    look = look_of(store, book, "vps", NOW)
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "Reboot pending on vps"}]), None, NOW + 60)
+    reboot = items_on(store)["Reboot pending on vps"]
+    day = NOW + DAY
+    look2 = look_of(store, book, "vps", day)
+    book.resolve(reboot["id"], day + 30, "rebooted by hand")    # while the look is at work: before its own close, at +60
+    book.verdict(look2["id"], Verdict(["x"]), None, day + 60)
+    later = day + DAY + 300
+    ev = book.evidence_for(look_of(store, book, "vps", later), later)
+    assert "- look, closed (resolved by the user: rebooted by hand): Reboot pending on vps" in ev
+
+
+def test_what_the_last_look_closed_stays_in_a_cut_evidence_beside_the_open_items(store, book):
+    look = look_of(store, book, "vps", NOW)
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "Reboot pending on vps", "why": ["kernel updated"]},
+                                                       {"title": "frps restarts hourly"}]), None, NOW + 60)
+    reboot, frps = items_on(store)["Reboot pending on vps"], items_on(store)["frps restarts hourly"]
+    day = NOW + DAY
+    look2 = look_of(store, book, "vps", day)
+    book.verdict(look2["id"], Verdict(["x"], resolved=[{"id": reboot["id"], "why": "rebooted at 03:00"}]), None, day + 60)
+    for opened in (NOW - 3000, day + 200):    # a busy day: cases before and after the item, so a cut takes the middle
+        for n in range(150):
+            store.add_case(host="vps", source="finding", kind="rule", ident="f%d-%d" % (opened, n), opened=opened,
+                           closed=day + 300, close_reason="finding cleared", title="x" * 400, priority=0, deadline=NOW,
+                           triage="done")
+    later = day + DAY
+    ev = book.evidence_for(look_of(store, book, "vps", later), later)
+    head, _, rest = ev.partition("\n\nOpen findings on vps:")
+    assert "bytes cut" in rest    # the cases list was cut, as the busy day is long
+    closed = "- look, closed (resolved by the daily look: rebooted at 03:00): Reboot pending on vps"
+    assert closed in head and ev.count("Reboot pending on vps") == 1    # in the head, once
+    assert "- look, open, id %d: frps restarts hourly" % frps["id"] in head
+
+
+def test_a_look_does_not_close_an_item_that_holds_the_users_words(store, book):
+    look = look_of(store, book, "vps", NOW)
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "item held"}, {"title": "item plain"}]), None, NOW + 60)
+    held, plain = items_on(store)["item held"], items_on(store)["item plain"]
+    words = json.dumps({"text": "also check the fan", "typed": True, "at": NOW + 100})    # an idle case keeps them for
+    store.update_case(held["id"], agent_state="idle", agent_held=words)    # its next turn: a close would lose them
+    day = NOW + DAY
+    look2 = look_of(store, book, "vps", day)
+    book.verdict(look2["id"], Verdict(["x"], resolved=[{"id": held["id"], "why": "gone"}, {"id": plain["id"], "why": "gone"}]),
+                 None, day + 60)
+    assert store.case(held["id"])["closed"] is None and store.case(held["id"])["agent_held"] == words
+    assert store.case(plain["id"])["closed"] == day + 60
+    assert [ln["text"] for ln in store.lines(look2["id"]) if ln["kind"] == "attention"] == [
+        "not resolved: case %d: it holds your words for Claude Code" % held["id"],
+        "resolved case %d: item plain" % plain["id"]]
+
+
+def test_a_quiet_days_evidence_lists_each_open_item_once_and_only_its_hosts_cases(store, book):
+    for host in ("vps", "web1"):
+        look = look_of(store, book, host, NOW)
+        book.verdict(look["id"], Verdict(["x"], attention=[{"title": "%s: disk 91%%" % host}, {"title": "%s: fan" % host}]),
+                     None, NOW + 60)
+    ids = {h: [c["id"] for c in store.cases(open_only=True, limit=100)
+               if c["host"] == h and c["ident"].startswith("attention:")] for h in ("vps", "web1")}
+    assert len(ids["vps"]) == len(ids["web1"]) == 2
+    day = NOW + DAY
+    ev = book.evidence_for(look_of(store, book, "vps", day), day)
+    assert [ev.count("id %d:" % i) for i in ids["vps"]] == [1, 1]    # in the head, not again among the cases
+    assert not [i for i in ids["web1"] if "id %d:" % i in ev] and "web1" not in ev    # another host's are not shown
+
+
 def test_the_evidence_window_is_the_last_24_hours_or_since_the_last_look_if_that_reaches_further(store, book):
     now = NOW + 5 * DAY
     this = {"kind": "look", "ident": "daily", "host": "vps", "id": 0}
@@ -1364,9 +1430,9 @@ def test_the_evidence_window_is_the_last_24_hours_or_since_the_last_look_if_that
         store.add_case(host="vps", source="finding", kind="rule", ident=title, opened=when - 600, closed=when,
                        close_reason="finding cleared", title=title, priority=0, deadline=when, triage="done")
 
-    def look_before(host, began):
+    def look_before(host, began, reason="looked"):
         store.add_case(host=host, source="look", kind="look", ident="daily", title="Daily look: " + host, opened=began,
-                       closed=began + 60, close_reason="looked", priority=0, deadline=began, triage="done")
+                       closed=began + 60, close_reason=reason, priority=0, deadline=began, triage="done")
 
     def seen():
         ev = book.evidence_for(this, now)
@@ -1379,6 +1445,9 @@ def test_the_evidence_window_is_the_last_24_hours_or_since_the_last_look_if_that
     assert seen() == ["ten hours ago"]    # another host's look is the window of that host
     look_before("vps", now - 2 * DAY)
     assert seen() == ["ten hours ago", "25 hours ago"]    # the last look began 2 days back: its window reaches further
+    look_before("vps", now - 3600, "triage gave up")    # a look that read nothing is no start of the window:
+    look_before("vps", now - 1800, "dismissed: not a problem")    # it closed nothing, and the one before it did
+    assert seen() == ["ten hours ago", "25 hours ago"]
     look_before("vps", now - 3600)
     assert seen() == ["ten hours ago"]    # a look an hour back starts later than 24 h ago: the 24 h stands
 
@@ -1404,7 +1473,7 @@ def test_a_wrong_close_comes_back_the_next_morning(store, book):
     assert last["ident"] == "attention:%d:0" % look4["id"]
 
 
-def test_the_digest_says_what_the_looks_closed_after_the_looks_own_lines(store, book):
+def test_the_digest_says_in_one_line_what_the_looks_closed_after_what_needs_you(store, book):
     look = look_of(store, book, "vps", NOW)
     book.verdict(look["id"], Verdict(["x"], attention=[{"title": "Reboot pending on vps"}]), None, NOW + 60)
     reboot = items_on(store)["Reboot pending on vps"]
@@ -1417,19 +1486,21 @@ def test_the_digest_says_what_the_looks_closed_after_the_looks_own_lines(store, 
                                       resolved=gone), None, day + 60)
     parts = book.digest_parts(day, day + 120)
     lines = parts["look_lines"]
-    assert lines[0] == "kvm: needs you: kvm's disk is failing" and lines[1] == "hub: hub line 0"
-    assert lines[-1] == "vps: resolved: Reboot pending on vps" and len(lines) == 3 * len(HOSTS) + 2
+    assert lines[:3] == ["kvm: needs you: kvm's disk is failing", "Closed by the daily look: 1 (Reboot pending on vps)",
+                         "hub: hub line 0"] and len(lines) == 3 * len(HOSTS) + 2
     from hkcore.notify import digest_text
     text = digest_text({"verdict": {"text": "x"}, "findings": []}, {}, 0, PAGE, extras=parts)[1].splitlines()
-    assert text[text.index("Daily look:") + 1] == "kvm: needs you: kvm's disk is failing"
-    assert not [x for x in book.digest_parts(day + 100, day + 200)["look_lines"] if "resolved" in x]    # once
+    at = text.index("Daily look:")    # a quiet fleet: the body says it
+    assert text[at + 1:at + 4] == lines[:3]
+    assert not [x for x in book.digest_parts(day + 100, day + 200)["look_lines"] if "Closed" in x]    # once
     book.resolve(items_on(store, "kvm")["kvm's disk is failing"]["id"], day + 300, "a new disk")    # the user's own
     assert book.digest_parts(day + 200, day + 400)["look_lines"] == []
 
 
-def test_many_closes_never_push_the_looks_own_lines_out_of_the_digests_eight_lines(store, book):
+def test_many_closes_stay_one_line_and_never_push_the_looks_own_lines_out_of_the_digests_eight(store, book):
     look = look_of(store, book, "vps", NOW)
-    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "item %d" % n} for n in range(9)]), None, NOW + 60)
+    titles = ["a long item title, number %d" % n for n in range(9)]    # 9 names: more than one line holds
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": t} for t in titles]), None, NOW + 60)
     ids = [c["id"] for c in store.cases(open_only=True, limit=100) if c["ident"].startswith("attention:")]
     day = NOW + DAY
     book.maybe_look(day)
@@ -1442,10 +1513,10 @@ def test_many_closes_never_push_the_looks_own_lines_out_of_the_digests_eight_lin
     text = digest_text({"verdict": {"text": "x"}, "findings": []}, {}, 0, PAGE,
                        extras=book.digest_parts(day, day + 120))[1].splitlines()
     at = text.index("Daily look:")
-    shown = text[at + 1:at + 9]    # the 8 lines the digest keeps
-    assert shown == ["kvm: needs you: kvm's disk is failing", "hub: hub line 0", "hub: hub line 1", "hub: hub line 2",
-                     "router: router line 0", "router: router line 1", "router: router line 2", "vm1: vm1 line 0"]
-    assert text[at + 9] == "… %d more on the page" % (1 + 3 * len(HOSTS) + 9 - 8)    # the 9 closes are among the rest
+    assert text[at + 1:at + 9] == [    # the 8 lines the digest keeps
+        "kvm: needs you: kvm's disk is failing", "Closed by the daily look: 9 (see the page)", "hub: hub line 0",
+        "hub: hub line 1", "hub: hub line 2", "router: router line 0", "router: router line 1", "router: router line 2"]
+    assert text[at + 9] == "… %d more on the page" % (2 + 3 * len(HOSTS) - 8)
 
 
 def test_detail_lists_the_taps_the_server_takes(store, book):    # the page and hk read these

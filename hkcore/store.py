@@ -519,9 +519,11 @@ class Store:
                            "ORDER BY id DESC LIMIT 1", (source, host, ident))
         return rows[0] if rows else None
 
-    def last_closed_case(self, host: str, kind: str, ident: str):
-        rows = self._dicts("SELECT * FROM cases WHERE host=? AND kind=? AND ident=? AND closed IS NOT NULL "
-                           "ORDER BY closed DESC, id DESC LIMIT 1", (host, kind, ident))
+    def last_closed_case(self, host: str, kind: str, ident: str, reason: str = None):
+        """The case of this host, kind and ident that closed last (with this close reason, when one is given), or None."""
+        rows = self._dicts("SELECT * FROM cases WHERE host=? AND kind=? AND ident=? AND closed IS NOT NULL%s "
+                           "ORDER BY closed DESC, id DESC LIMIT 1" % (" AND close_reason=?" if reason else ""),
+                           (host, kind, ident, *([reason] if reason else [])))
         return rows[0] if rows else None
 
     def suggestion_by_key(self, key: str):
