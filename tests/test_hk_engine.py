@@ -5007,6 +5007,20 @@ def test_filters_chain_with_images(engine):    # an image block and an inventory
         assert (engine.config.out_dir / str(r.run_id) / ("%d-1.png" % r.run_id)).read_bytes() == PNG
 
 
+def test_one_run_with_all_three_kinds_keeps_no_row_base64_or_refused_button_in_its_text(engine):
+    """The one walker in Engine._run: an image, a button that would stop the host, and an inventory block, in one run."""
+    from hkcore.blocks import parse
+    image, b64 = _image_output()
+    stops = button("systemd-suspend.service", key="unit:systemd-suspend.service")
+    r = inv_run(engine, image + stops + inv_output(INV_SSL))
+    stored = engine.store.latest(INVENTORY_TOOL, "vps")["output"]
+    assert r.output == stored and b64 not in stored and INV_SSL.split("\t")[2] not in stored
+    assert parse(stored).actions == [] and '"unit-restart"' not in stored
+    assert "{{dim:button dropped: unit-restart systemd-suspend.service would stop or isolate vps}}\n" in stored
+    assert inv_open(engine) == {"openssl": "3.5.1"} and r.rows_whole
+    assert (engine.config.out_dir / str(r.run_id) / ("%d-1.png" % r.run_id)).read_bytes() == PNG
+
+
 def test_a_last_line_held_by_the_inventory_filter_still_reaches_the_image_filter(engine):
     b = base64.b64encode(PNG).decode()
     r = inv_run(engine, "```image disk.png Disk use\n" + b + "\n```")    # no line ending after the closing fence

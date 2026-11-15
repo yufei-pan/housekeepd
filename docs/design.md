@@ -608,8 +608,8 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   the page, its `hk run` line in a terminal). Its fence is longer than any backtick run in it, so a `log` or a table
   inside stays inside.
 - `inventory`: what is on the host, one row a line, five tab-separated fields: `<kind>`, `<source>`, `<name>`,
-  `<version>`, `<flags>` (`hktool`'s `Report.block`). `inventory.py` takes the rows out on the way through, ahead of
-  the image filter and on every run, so no row reaches `latest`, `parse`, a stream or `/api/status`. A row has a kind
+  `<version>`, `<flags>` (`hktool`'s `Report.block`). `inventory.py` takes the rows out on the way through, on every
+  run, so no row reaches `latest`, `parse`, a stream or `/api/status`. A row has a kind
   of `inventory.KINDS`, a name, and no field over 400 characters; bad rows become one dim line at the end of the text. An
   unclosed block's text is dropped too, and its rows are kept, but the block isn't whole. Only a run of the tool named
   `inventory` (`toolspec.INVENTORY_TOOL`) writes the rows; another tool's block leaves the text and does nothing else.
@@ -617,6 +617,16 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
 
 Fences follow CommonMark, so a block inside a `log` fence is text. Inline `{{level:text}}` spans colour card text
 on the page and in the terminal; pushes and the digest get the bare text.
+
+A run's output is read once on the way through, by one reader (`blocks.Walker`, in `Engine._run`): it finds the fences
+and hands each `action`, `image` and `inventory` fence to that kind's block (`buttons.ButtonFilter`,
+`images.ImageFilter`, `inventory.InventoryFilter`), which says what stands in its place; any other text passes as it
+came. A block's fence inside another fence, a `log` or another block, is text, as `segments()` reads it. A stream that
+ends inside a fence (a killed or timed-out tool, or one cut off at the output cap) ends each block as it stands: an
+open inventory block keeps the rows read so far and is not whole, an open action fence passes less its refused
+buttons, an open image is dropped. The bad-rows line comes last, on a line of its own. The fence rule is written once
+for Python, in `blocks._opens` and `blocks._closes`, which `segments()`, `Settler` and the walker call; the page has
+its own copy in `web/md.js`, held to Python's by the parity test (`tests/test_hk_web_page.py`).
 
 `renderMarkdown` has two narrower readings, for text that must not look like the page's own:
 
@@ -1257,8 +1267,8 @@ sections point to it.
   systemd.unit(5) "Valid unit names"), or a file that can't be read, makes the rule refuse every unit, and its words
   quote the line and the word. A well-formed name that matches no unit is nothing to housekeepd: only the hosts know
   their units, and a site's test pins each entry it relies on.
-- **Asked where a card's text is made.** `buttons.ButtonFilter` (in `Engine._run`, between the inventory and the image
-  filter, on every run) takes a refused `unit-restart` button out of the run's text and leaves one dim line, `button
+- **Asked where a card's text is made.** `buttons.ButtonFilter` (the action block on the run's walker in `Engine._run`,
+  on every run) takes a refused `unit-restart` button out of the run's text and leaves one dim line, `button
   dropped: unit-restart <unit> <why>`. So nothing made from that run has the button: no finding row, case, push,
   safe-list offer or auto-run, no card detail, no `hk read`. That text is the record of its run: it changes at the
   card's next run (the host card runs every minute), not when the list does.

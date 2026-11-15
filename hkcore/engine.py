@@ -24,8 +24,8 @@ import urllib.parse
 
 from hkcore import scrub, sessions, subagents, toolspec
 from hkcore.agent import AgentOff, AgentRunner
-from hkcore.blocks import (LEVEL_ORDER, buttons_for, drop_detail, drop_status_lines, group_face, one_line, parse,
-                           verdict_text)
+from hkcore.blocks import (LEVEL_ORDER, Walker, buttons_for, drop_detail, drop_status_lines, group_face, one_line,
+                           parse, verdict_text)
 from hkcore.buttons import ButtonFilter
 from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S,
                           UNREACHABLE, CaseBook, _reason, needs_you)
@@ -628,13 +628,13 @@ class Engine:
         return env
 
     def _run(self, tool, host, args, detail, on_output, scheduled, case=None):
-        """One run, with an output folder of its own (removed again when it stays empty). Image blocks are
-        decoded into that folder on the way through (images.ImageFilter, once per run), and an inventory block's
-        rows leave the text ahead of that (inventory.InventoryFilter) for the result's `rows`: `on_output` and the
-        returned output both carry the filtered text, never the base64 or a row. A `unit-restart` button that is no fix
-        leaves the same way (buttons.ButtonFilter, `_button_note`), so no card, finding, case, push, offer or auto-run
-        is made with one from this run on: that is what a card shows, and no guard. The guard is run_now's door, which
-        every run for a button, a code or a rule passes. Only a local tool learns the folder. A `run_on = "local"` tool
+        """One run, with an output folder of its own (removed again when it stays empty). Its output is read once on
+        the way through (blocks.Walker), with a block for each kind that leaves the text: an image block is decoded
+        into that folder (images.ImageFilter), and an inventory block's rows go to the result's `rows`
+        (inventory.InventoryFilter): `on_output` and the returned output both carry the walked text, never the base64
+        or a row. A `unit-restart` button that is no fix leaves the same way (buttons.ButtonFilter, `_button_note`), so
+        no card, finding, case, push, offer or auto-run is made with one from this run on: that is what a card shows,
+        and no guard. The guard is run_now's door, which every run for a button, a code or a rule passes. Only a local tool learns the folder. A `run_on = "local"` tool
         runs here for every host, as that host (HK_HOST); a tool with an `expected` param gets the host's Expected item
         keys in it. An agent tool that isn't as approved raises LookupError instead."""
         self._verify_agent_tool(tool)
@@ -648,8 +648,10 @@ class Engine:
         run_id = self.store.start_run(tool.name, host.name, scheduled, self.clock(), case_id=case)
         out_dir = Path(self.config.out_dir) / str(run_id)
         started = self.clock()
-        images, inv = ImageFilter(out_dir, run_id, self.config.secrets()), InventoryFilter()
-        buttons = ButtonFilter(lambda action: self._button_note(action, host.name))
+        inv = InventoryFilter()
+        walker = Walker({"action": ButtonFilter(lambda action: self._button_note(action, host.name)),
+                         "image": ImageFilter(out_dir, run_id, self.config.secrets()),
+                         "inventory": inv})    # last: its bad-rows line follows what a block left open gives
         fed, passed, lock = [], [], threading.Lock()
         listener, done = [on_output], []
 
@@ -661,13 +663,13 @@ class Engine:
                 try:
                     listener[0](text)
                 except Exception:
-                    listener[0] = None    # a broken listener must not stop the filtering
+                    listener[0] = None    # a broken listener must not stop the walk
 
         def sink(text):
             with lock:
                 if not done:    # a straggling reader thread's piece after the run ended goes nowhere
                     fed.append(text)
-                    pass_on(images.feed(buttons.feed(inv.feed(text))))
+                    pass_on(walker.feed(text))
 
         try:
             r = self.runner(tool, host, args, detail, lib_dirs=self.lib_dirs,
@@ -683,9 +685,8 @@ class Engine:
             # one of r.output and `seen` is a prefix of the other. When r.output is the shorter one (an error
             # result's "", a straggler's piece streamed after the runner joined its output) nothing is missing.
             if r.output.startswith(seen):
-                pass_on(images.feed(buttons.feed(inv.feed(r.output[len(seen):]))))
-            pass_on(images.feed(buttons.feed(inv.end()) + buttons.end()))
-            pass_on(images.end())
+                pass_on(walker.feed(r.output[len(seen):]))
+            pass_on(walker.end())
             done.append(True)
             output = "".join(passed)
         try:

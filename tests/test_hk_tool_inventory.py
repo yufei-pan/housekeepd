@@ -145,7 +145,8 @@ class Result:
     def __init__(self, rc, text):
         self.rc, self.raw = rc, text
         f = InventoryFilter()
-        self.text = f.feed(text) + f.end()
+        w = blocks.Walker({"inventory": f})
+        self.text = w.feed(text) + w.end()
         self.seen, self.whole = f.seen, f.whole
         self.rows = {(r[0], r[1], r[2]): r for r in f.rows}
         self.parsed = blocks.parse(self.text)
@@ -2422,8 +2423,9 @@ def test_a_key_met_with_several_versions_prints_each_and_the_store_chooses(tool,
 
 def InventoryFilter_rows(result):
     f = InventoryFilter()
-    f.feed(result.raw)
-    f.end()
+    w = blocks.Walker({"inventory": f})
+    w.feed(result.raw)
+    w.end()
     return f.rows
 
 

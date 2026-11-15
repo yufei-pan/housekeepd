@@ -1,21 +1,21 @@
 """Images from tools as base64 blocks, so a tool on a remote host can show one too.
 
 A tool on any host may print an image as a fenced block, ```image <name> <alt>, whose body is the file in base64
-(hktool's Report.image). ImageFilter sits on a run's output stream: it passes all other text through, holds an
-image block until it closes, and replaces it with one markdown line. A PNG or JPEG (checked by its magic bytes)
+(hktool's Report.image). ImageFilter is the block for that fence on a run's blocks.Walker: it holds an image block
+until it closes, and replaces it with one markdown line. A PNG or JPEG (checked by its magic bytes)
 is written into the run's own output folder under a safe name of ours and becomes `![alt](name)`; anything else
 becomes a dim "dropped" line. The base64 text never passes through, so it never reaches the card's stored text
 or /api/status. The block is bounded by the runner's output cap (runner.OUTPUT_CAP), a run by IMAGES_MAX images,
 and the whole out folder by the daemon's clean_out.
 
-Fence rules are blocks.segments()'s, so an image fence inside a `log` or `code` fence stays text."""
+The walker reads the fences, with blocks.segments()'s rules, so an image fence inside a `log` or `code` fence stays
+text."""
 import base64
 import binascii
 import os
 import re
 
 from hkcore import scrub
-from hkcore.blocks import _CLOSE, _LINES, _OPEN
 
 DROPPED = "{{dim:image dropped: not a PNG or JPEG}}\n"
 _MAGIC = ((b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"))
@@ -43,60 +43,30 @@ def decode(body):
 
 
 class ImageFilter:
-    """feed() a run's output piece by piece; it returns the text to pass on. end() returns the rest when the
-    stream ends: a held partial line, or the dropped line for an image fence that never closed. The caller
-    serialises the calls (Engine._run holds its lock around each). The folder is made when the first image is
-    written, so a run without images, or one whose folder cannot be made, costs only its images."""
+    """The block of an ```image fence on a blocks.Walker: close() gives the markdown image or the dropped line, and
+    end() the dropped line for an image fence that never closed. The folder is made when the first image is written,
+    so a run without images, or one whose folder cannot be made, costs only its images."""
 
     def __init__(self, out_dir, run_id, known=()):
         self.out_dir, self.run_id, self.known = out_dir, run_id, known
-        self._tail = ""    # an incomplete last line
-        self._fence = None    # the open fence's marker
         self._image = None    # (name, alt, body lines) while an image fence is open
         self._written = 0
         self._next = 1    # the next image's number in this run
 
-    def feed(self, piece):
-        data = self._tail + piece
-        stop = len(data) - 1 if data.endswith("\r") else len(data)    # a "\r" may be half of a "\r\n"
-        out, start = [], 0
-        for m in _LINES.finditer(data, 0, stop):
-            out.append(self._line(data[start:m.start()], data[start:m.end()]))
-            start = m.end()
-        self._tail = data[start:]
-        return "".join(out)
+    def open(self, info, raw):
+        words = info.split(None, 1)    # its name, which no file takes (see _write), and its alt
+        self._image = (words[0] if words else "", words[1] if len(words) > 1 else "", [])
+
+    def line(self, line, raw):
+        self._image[2].append(line)
+
+    def close(self, raw):
+        (_, alt, body), self._image = self._image, None
+        return self._write(alt, "".join(body))
 
     def end(self):
-        tail, self._tail = self._tail, ""
-        out = self._line(tail, tail) if tail else ""
-        if self._image is not None:
-            self._image, self._fence = None, None
-            out += DROPPED
-        return out
-
-    def _line(self, line, raw):
-        """What one line (`raw` with its line ending) turns into."""
-        if self._fence is None:
-            o = _OPEN.match(line)
-            if o and not (o.group(1)[0] == "`" and "`" in o.group(2)):
-                self._fence = o.group(1)
-                words = o.group(2).split(None, 2)
-                if words and words[0].lower() == "image":
-                    self._image = (words[1] if len(words) > 1 else "", words[2] if len(words) > 2 else "", [])
-                    return ""
-            return raw
-        c = _CLOSE.match(line)
-        if c and c.group(1)[0] == self._fence[0] and len(c.group(1)) >= len(self._fence):
-            self._fence = None
-            if self._image is not None:
-                _, alt, body = self._image
-                self._image = None
-                return self._write(alt, "".join(body))
-            return raw
-        if self._image is not None:
-            self._image[2].append(line)
-            return ""
-        return raw
+        held, self._image = self._image, None
+        return DROPPED if held is not None else ""
 
     def _write(self, alt, body):
         found = decode(body) if self._written < IMAGES_MAX else None

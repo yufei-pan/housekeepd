@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from hkcore.blocks import Action, parse, segments, strip_spans
+from hkcore.blocks import Action, Walker, parse, segments, strip_spans
 import hktool
 from hk_testlib import HK
 from hktool import Report, cell, fence_for, fmt_age, fmt_bytes, mask_cmdline, run_cmd
@@ -463,8 +463,9 @@ def test_block_cuts_a_field_at_the_readers_limit(capsys):    # a long version mu
     r.block("inventory", [("folder", "/opt/app", "app", "v" * 500, "x" * 500), ("package", "dpkg", "a", "1", "")])
     r.emit()
     f = InventoryFilter()
-    f.feed(capsys.readouterr().out)
-    f.end()
+    w = Walker({"inventory": f})
+    w.feed(capsys.readouterr().out)
+    w.end()
     assert f.whole and len(f.rows) == 2    # no bad row
     assert f.rows[0][3] == "v" * FIELD_MAX and f.rows[0][4] == "x" * FIELD_MAX
 

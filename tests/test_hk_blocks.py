@@ -1,5 +1,15 @@
+import base64
+import itertools
+import os
+import re
+
+import pytest
+
 from hkcore import blocks
 from hkcore.blocks import Action, Finding, LEVEL_ORDER, parse, parse_level, segments
+from hkcore.buttons import ButtonFilter
+from hkcore.images import DROPPED, ImageFilter
+from hkcore.inventory import InventoryFilter
 
 
 def test_levels_and_synonyms():
@@ -309,3 +319,164 @@ def test_hidden_is_never_asked_of_a_groups_head():
     asked = []
     blocks.drop_status_lines(fenced(GROUP_FENCE, GROUP_HEAD, ONE), lambda f: asked.append(f.key))
     assert asked == ["cve:net:CVE-2026-1001"]
+
+
+# -- the walker: one reading of a run's output as it streams, a block per kind -----------------------------------------
+
+WALK_SHAPES = ("```", "````", "~~~", "~~~~",    # bare fences: both characters, lengths 3 and 4
+               "```action", "```ACTION x", "```image a b", "```Image", "```inventory", "```INVENTORY  y",
+               "   ```inventory", "    ```action", "```action `x`", "text", "")    # 3 spaces open one, 4 don't
+WALK_WORDS = ("action", "image", "inventory")
+_RAW_LINES = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z")    # blocks._LINES's lines, each with its ending
+
+
+class _Record:
+    """A block that records what the walker hands it, in one log the blocks share: [word, info, body, closed]."""
+
+    def __init__(self, word, log):
+        self.word, self.log = word, log
+
+    def open(self, info, raw):
+        self.log.append([self.word, info, [], False])
+
+    def line(self, line, raw):
+        self.log[-1][2].append(line)
+
+    def close(self, raw):
+        self.log[-1][3] = True
+        return ""
+
+    def end(self):
+        return ""
+
+
+def _walk_expected(text):
+    """What segments() says the recording blocks get, and the text less those fences' lines."""
+    raw = _RAW_LINES.findall(text)
+    lines = blocks._LINES.split(text)
+    if lines and lines[-1] == "":
+        lines.pop()
+    assert len(raw) == len(lines)
+    want, drop = [], set()
+    for seg in segments(text):
+        words = seg.info.split(None, 1)
+        if seg.kind != "markdown" and words and words[0].lower() in WALK_WORDS:
+            first, last, end = seg.span
+            want.append([words[0].lower(), words[1] if len(words) > 1 else "", lines[first + 1:last], end > last])
+            drop.update(range(first, end))
+    return want, "".join(line for i, line in enumerate(raw) if i not in drop)
+
+
+def test_the_walker_hands_its_blocks_exactly_the_fences_segments_reads():
+    """Every text of up to 3 lines from WALK_SHAPES, with each line ending, with and without one at the end, fed whole
+    and one character at a time: enumerated, so every outcome is forced. 3 lines reach every kind with every way its
+    fence can end; after a closed fence the walker is back where it started."""
+    runs = 0
+    for k in (1, 2, 3):
+        for combo in itertools.product(WALK_SHAPES, repeat=k):
+            for ending in ("\n", "\r\n", "\r"):
+                for last in (ending, ""):
+                    text = ending.join(combo) + last
+                    want, passed = _walk_expected(text)
+                    for pieces in ([text], list(text)):
+                        log = []
+                        w = blocks.Walker({word: _Record(word, log) for word in WALK_WORDS})
+                        out = "".join(w.feed(piece) for piece in pieces) + w.end()
+                        assert (log, out) == (want, passed), (text, len(pieces))
+                        runs += 1
+    assert runs == 43380
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(16))
+PNG64 = base64.b64encode(PNG).decode()
+ROW = "package\tdpkg\topenssl\t3.5.1\t"
+
+
+def _act(unit):
+    return '{"label": "Restart it", "tool": "unit-restart", "args": {"unit": "%s"}}' % unit
+
+
+def _gone(action):
+    return "gone %s" % action.args["unit"] if action.args["unit"].startswith("gone") else None
+
+
+def _three(out, refuse=_gone):
+    """The engine's walker: the three blocks, inventory last."""
+    inv = InventoryFilter()
+    return inv, blocks.Walker({"action": ButtonFilter(refuse), "image": ImageFilter(out, 7), "inventory": inv})
+
+
+def _walked(w, text, split=False):
+    return "".join(w.feed(piece) for piece in (list(text) if split else [text])) + w.end()
+
+
+def test_the_walker_reads_all_three_kinds_in_one_pass_and_none_inside_a_log_fence(tmp_path):
+    inner = ("```inventory\n" + ROW + "\nbad row\n```\n"
+             "```action\n" + _act("a.service") + "\n" + _act("gone.service") + "\n```\n"
+             "```image disk.png Disk use\n" + PNG64 + "\n```\n")
+    inv, w = _three(tmp_path)
+    assert _walked(w, "top\n" + inner + "between\n````log\n" + inner + "````\nlast\n") == (
+        "top\n```action\n" + _act("a.service") + "\n```\n{{dim:gone gone.service}}\n![Disk use](7-1.png)\n"
+        "between\n````log\n" + inner + "````\nlast\n{{dim:inventory: 1 bad rows dropped}}\n")
+    assert inv.rows == [tuple(ROW.split("\t"))] and inv.seen and inv.whole
+    assert os.listdir(tmp_path) == ["7-1.png"] and (tmp_path / "7-1.png").read_bytes() == PNG
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["whole", "split"])
+def test_a_stream_cut_inside_each_kind_of_fence(tmp_path, split):
+    inv, w = _three(tmp_path / "inventory")    # nothing of the block passes; its rows are kept, and it isn't whole
+    assert _walked(w, "top\n```inventory\n" + ROW + "\nbad row", split) == "top\n{{dim:inventory: 1 bad rows dropped}}\n"
+    assert inv.rows == [tuple(ROW.split("\t"))] and inv.seen and not inv.whole
+    inv, w = _three(tmp_path / "action")    # the fence with no closing line, less the refused button, a dim line for it
+    out = _walked(w, "```action\n" + _act("a.service") + "\n" + _act("gone.service"), split)
+    assert out == "```action\n" + _act("a.service") + "\n{{dim:gone gone.service}}\n"
+    assert [a.args["unit"] for a in parse(out).actions] == ["a.service"]    # read as closed at the end of the text
+    inv, w = _three(tmp_path / "image")    # the dropped line, and no file
+    assert _walked(w, "```image p.png\n" + PNG64, split) == DROPPED and not (tmp_path / "image").exists()
+    inv, w = _three(tmp_path / "log")    # any other fence: its lines pass as they came
+    assert _walked(w, "```log\nline one\nline two", split) == "```log\nline one\nline two"
+    assert not inv.seen and inv.rows == []
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["whole", "split"])
+def test_an_image_fence_closed_by_a_lone_cr_as_the_last_byte_shows_its_image(tmp_path, split):
+    inv, w = _three(tmp_path)
+    assert _walked(w, "```image p.png Disk\r" + PNG64 + "\r```\r", split) == "![Disk](7-1.png)\n"
+    assert (tmp_path / "7-1.png").read_bytes() == PNG
+
+
+def test_bad_rows_and_then_a_fence_left_open_end_the_text_on_a_line_of_their_own(tmp_path):
+    bad = "```inventory\nbad row\n```\n"
+    inv, w = _three(tmp_path / "image")    # the line is not lost inside the image
+    assert _walked(w, bad + "```image p.png\n" + PNG64 + "\n") == DROPPED + "{{dim:inventory: 1 bad rows dropped}}\n"
+    inv, w = _three(tmp_path / "action")    # nor written into an action fence whose only button went
+    out = _walked(w, bad + "```action\n" + _act("gone.service") + "\n")
+    assert out == "{{dim:gone gone.service}}\n{{dim:inventory: 1 bad rows dropped}}\n"
+    assert [s.kind for s in segments(out)] == ["markdown"]
+
+
+class _Owes:
+    """A block that is never opened and owes `last` at the end."""
+
+    def __init__(self, last):
+        self.last = last
+
+    def open(self, info, raw):
+        raise AssertionError("never opened")
+
+    def line(self, line, raw):
+        raise AssertionError("never opened")
+
+    def close(self, raw):
+        raise AssertionError("never opened")
+
+    def end(self):
+        return self.last
+
+
+def test_the_walkers_end_asks_the_blocks_in_the_order_given_each_on_a_line_of_its_own():
+    w = blocks.Walker({"b": _Owes("two\n"), "a": _Owes(""), "c": _Owes("three\n")})
+    assert w.feed("one\nz") == "one\n"
+    assert w.end() == "z\ntwo\nthree\n"    # a line end goes in before the first block that gives text
+    w = blocks.Walker({"a": _Owes("")})
+    assert w.feed("z") == "" and w.end() == "z"    # and none before a block that gives ""
