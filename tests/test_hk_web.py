@@ -957,12 +957,57 @@ def test_a_socket_folder_that_others_can_only_read_works_as_it_is():
         shutil.rmtree(base, ignore_errors=True)
 
 
+def test_a_file_at_the_sockets_path_that_is_not_a_socket_is_refused_and_kept():
+    """A folder others can read holds files that are not ours: a regular file (a config file named as the socket), a
+    folder with a file in it and a link, each at the socket's path, is refused with the message and kept byte for byte;
+    only a stale socket is replaced. socket_in_use says "nothing here" about each (connect is refused), so the refusal
+    is the one guard."""
+    base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
+    data = b"[paths]\nsocket = 'x'\n\x00\xff"
+    try:
+        for mode in (0o700, 0o755):
+            run = base / ("run%o" % mode)
+            run.mkdir()
+            os.chmod(run, mode)
+            path = run / "web.sock"
+            (base / "target").write_bytes(data)
+            for kind in ("file", "folder", "link"):
+                if kind == "file":
+                    path.write_bytes(data)
+                elif kind == "folder":
+                    path.mkdir()
+                    (path / "inner").write_bytes(data)
+                else:
+                    os.symlink(base / "target", path)
+                assert not web.socket_in_use(path)
+                with pytest.raises(ValueError, match="paths.socket names an existing file that is not a socket: %s " % path):
+                    web.make_servers(FakeEngine(), Config(socket=path, events_listen=None))
+                if kind == "file":
+                    assert path.read_bytes() == data and stat.S_ISREG(os.lstat(path).st_mode)
+                    path.unlink()
+                elif kind == "folder":
+                    assert (path / "inner").read_bytes() == data
+                    shutil.rmtree(path)
+                else:
+                    assert os.readlink(path) == str(base / "target") and (base / "target").read_bytes() == data
+                    path.unlink()
+        old = socket.socket(socket.AF_UNIX)
+        old.bind(str(path))
+        old.close()    # a stale socket where the files were
+        servers = web.make_servers(FakeEngine(), Config(socket=path, events_listen=None))
+        assert stat.S_ISSOCK(os.lstat(path).st_mode) and web.socket_in_use(path)
+        servers[0].server_close()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def test_a_socket_folder_that_group_or_others_can_write_is_refused_and_keeps_its_mode():
-    """0775, 0777, a sticky 1777 (/tmp) and a setgid 2775, empty or with a planted token in it: another user could
-    replace the socket or the token there, so the daemon refuses, names the fix and leaves the folder as it is."""
+    """0775 and 0777, a sticky 1777 (/tmp), a setgid 2775, and the others-write bit alone (0757, 0707), empty or with a
+    planted token in it: another user could replace the socket or the token there, so the daemon refuses, names the fix
+    and leaves the folder as it is."""
     base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
     try:
-        for mode in (0o775, 0o777, 0o1777, 0o2775):
+        for mode in (0o775, 0o777, 0o1777, 0o2775, 0o757, 0o707):
             for planted in (False, True):
                 run = base / ("run%o%s" % (mode, "p" if planted else ""))
                 run.mkdir()
@@ -1006,6 +1051,20 @@ def test_a_socket_folder_that_is_a_link_is_judged_by_what_it_points_to():
         shutil.rmtree(base, ignore_errors=True)
 
 
+def test_a_link_to_a_folder_of_another_owner_is_refused():
+    """The owner is judged through the link: the link is the test user's own, /usr is root's."""
+    if os.geteuid() == 0 or os.stat("/usr").st_uid == os.geteuid():
+        pytest.skip("needs a user who doesn't own /usr")
+    base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
+    try:
+        os.symlink("/usr", base / "link-usr")
+        with pytest.raises(ValueError, match="must be a folder of root's.*owner uid %d" % os.stat("/usr").st_uid):
+            web.make_servers(FakeEngine(), Config(socket=base / "link-usr" / "web.sock", events_listen=None))
+        assert not Path("/usr/web.sock").exists()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def test_the_socket_is_0600_the_moment_it_is_bound_whatever_the_umask(monkeypatch):
     """bind makes the socket 0777 less the umask, so it is bound under 0o177 and there is no moment, between bind and a
     chmod, when it is wider. The mode is read inside the bind, as it returns; the umask is the process's, and is
@@ -1030,6 +1089,23 @@ def test_the_socket_is_0600_the_moment_it_is_bound_whatever_the_umask(monkeypatc
         shutil.rmtree(base, ignore_errors=True)
 
 
+def test_a_failed_bind_leaves_the_umask_as_it_was():
+    """A folder of the user's own at 0500 meets the rule, and bind then fails (EACCES): the umask put back."""
+    if os.geteuid() == 0:
+        pytest.skip("root binds in a 0500 folder")
+    base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
+    before = os.umask(0o027)
+    try:
+        (base / "run").mkdir(mode=0o500)
+        with pytest.raises(PermissionError):
+            web.make_servers(FakeEngine(), Config(socket=base / "run" / "web.sock", events_listen=None))
+        assert os.umask(before) == 0o027
+    finally:
+        os.umask(before)
+        os.chmod(base / "run", 0o700)
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def test_a_socket_folder_of_another_owner_is_refused_without_root():
     """Root owns /usr: for any other user it is a folder of another owner, refused before anything is made there."""
     if os.geteuid() == 0 or os.stat("/usr").st_uid == os.geteuid():
@@ -1051,7 +1127,7 @@ def test_a_socket_folder_of_another_owner_is_refused_and_a_missing_one_is_made_0
             os.chown(theirs, 65534, 65534)
             with pytest.raises(ValueError, match="must be a folder of root's"):
                 web.make_servers(FakeEngine(), Config(socket=theirs / "web.sock", events_listen=None))
-            assert not (theirs / "web.sock").exists()
+            assert stat.S_IMODE(os.stat(theirs).st_mode) == mode and not (theirs / "web.sock").exists()
         servers = web.make_servers(FakeEngine(), Config(socket=base / "new" / "deeper" / "web.sock",
                                                         events_listen=None))
         assert stat.S_IMODE(os.stat(base / "new" / "deeper").st_mode) == 0o700

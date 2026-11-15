@@ -1846,14 +1846,16 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
 ## The page and the API
 
 `web.py` serves HTTP/1.1 on a unix socket that only root can reach: the socket is 0600, born so (it is bound under umask
-0o177, so there is no moment between bind and a chmod when it is wider), connecting to a unix socket takes write
-permission on it, and the CLI token is 0600 too. So its folder needs only to be one nobody else can change: a folder
-owned by the daemon's user and not writable by group or others (no write bit for either), whatever its other bits. A
-link to such a folder works too (it is followed, as it always was, and what it points to must qualify). A folder others
-can read and enter, such as a hand-made 0755 or 0750, works as it is, and nobody's folder is ever chmodded; a missing
-one is made 0700 (the shipped unit's `RuntimeDirectoryMode` is 0700 too). A folder of another owner, one that group or
-others can write (0775, 0777, `/tmp` and its sticky 1777, a setgid 2775, empty or not), a link to one, a link to nothing
-and a file are refused with the fix named, since another user could replace the socket or plant the token there.
+0o177, so there is no moment between bind and a chmod when it is wider), connecting to a unix socket takes write permission on it, and the CLI
+token is 0600 too. So its folder needs only to be one nobody else can change: a folder owned by the daemon's user and not
+writable by group or others (no write bit for either), whatever its other bits. A link to such a folder works too (it is
+followed, as it always was, and what it points to must qualify). A folder others can read and enter, such as a hand-made
+0755 or 0750, works as it is, and nobody's folder is ever chmodded; a missing one is made 0700 (the shipped unit's
+`RuntimeDirectoryMode` is 0700 too). A folder of another owner, one that group or others can write (0775, 0777, `/tmp`
+and its sticky 1777, a setgid 2775, empty or not), a link to one, a link to nothing and a file are refused with the fix
+named, since another user could replace the socket or plant the token there. At the socket's own path only a socket is
+ever removed (a dead one of an earlier run, replaced at start): any other file there, whatever it is, is the operator's,
+and is refused with the fix named and kept.
 `tailscale serve` proxies to it. A connection silent for `IDLE_S` (120 s) is closed: longer than the proxy's 90 s idle
 keep-alive, so the proxy, not this server, closes the connections it keeps spare. An optional loopback TCP listener
 serves only `/api/health` and `/api/events`, with no cap on connections at once (its one client sends about ten events a

@@ -1514,6 +1514,13 @@ class _UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             raise ValueError("%s: the socket's folder %s must be a folder of root's that group and others can't write "
                              "(it is %s): fix it, or set paths.socket to a folder of its own"
                              % (path, path.parent, seen))
+        try:    # only a socket is ever removed below: a file of the operator's at this path is never ours to delete
+            kind = os.lstat(path).st_mode
+            if not stat.S_ISSOCK(kind):
+                raise ValueError("paths.socket names an existing file that is not a socket: %s (it is %s): move it, or "
+                                 "set paths.socket to another path" % (path, stat.filemode(kind)))
+        except FileNotFoundError:
+            pass
         if socket_in_use(path):
             raise OSError("another housekeepd is listening on %s" % path)
         try:
