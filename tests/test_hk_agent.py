@@ -747,6 +747,41 @@ def test_a_reply_to_a_missing_session_is_not_lost(runner, fake, clock, monkeypat
     assert said(fake, 2)[0].endswith("two\n\nthree")
 
 
+def test_a_reply_during_a_failing_resume_is_not_sent_again_after_a_hard_kill(tmp_path, fake, clock, daemon, monkeypatch):
+    """R6 (a): a `--resume` the CLI has no session for hands the words it was given, a reply that came while it started
+    included, to the new session in one first line. That session's `init` takes the line whole, so the row's copy is
+    empty from then on: a copy that kept the reply past the init would send it again after a hard kill, a word Claude
+    had already read."""
+    play(fake, GOOD, [], [LONG_TOOL], GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "one", clock.t)
+    settle(runner, clock, cid)
+    fake.forget_sessions()
+    gate, in_popen = threading.Event(), threading.Event()
+    real = agent_module.subprocess.Popen
+
+    def gated(*args, **kw):
+        in_popen.set()
+        gate.wait(10)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(agent_module.subprocess, "Popen", gated)
+    first = threading.Thread(target=runner.ask, args=(cid, "two", clock.t))
+    first.start()
+    assert in_popen.wait(10)
+    runner.ask(cid, "three", clock.t)    # while the --resume starts: it goes to that process, which then finds no session
+    monkeypatch.setattr(agent_module.subprocess, "Popen", real)
+    gate.set()
+    first.join(10)
+    wait_until(lambda: len(fake.spawns()) == 3 and runner._procs[cid].tools)    # the new session is past its init
+    assert said(fake, 2)[0].endswith("two\n\nthree")    # the one line carries both
+    assert row(runner, cid)["agent_held"] is None    # and its init took both
+    runner = daemon.crash()
+    wait_until(lambda: said(fake, 3))
+    assert said(fake, 3) == [agentrules.restart_message(None)]    # nothing Claude read is sent again
+    settle(runner, clock, cid)
+
+
 def test_the_words_no_conversation_from_claude_never_start_a_new_session(runner, fake, clock):
     """The phrase counts only as what a failed --resume prints before any init: a turn can't say it into a new session."""
     play(fake, GOOD, [{"result": "error_during_execution", "text": MISSING + ": x"}])

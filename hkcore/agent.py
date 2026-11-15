@@ -1949,7 +1949,11 @@ class AgentRunner:
                 spawn = self._claim(case, words, self._mode(case, True) if typed else proc.mode, typed=typed or proc.typed_at is not None,
                                     fresh=True, scout=proc.scout and not typed)
                 spawn.sent = [*proc.sent, words]
-                spawn.unseen.extendleft(reversed([u for u in proc.unseen if u[0]]))    # the old process took none of its words
+                # the old process took none of its words, so they all lead the one first line; its one `init` takes that
+                # line whole, so they are one entry here (as in `_after_restart`), never one per message: a copy that
+                # kept the later ones past the init would send a word Claude had read again after a hard kill
+                carried = [u for u in (*proc.unseen, *spawn.unseen) if u[0]]
+                spawn.unseen = deque([(_joined(*(w for w, _ in carried)), any(t for _, t in carried))])
                 spawn.no_words = proc.no_words and not typed
             elif told and (closed_a_turn or proc.outbox or held):
                 spawn = self._admit(case, words, typed, now)

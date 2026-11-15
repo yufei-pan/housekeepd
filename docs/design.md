@@ -1128,7 +1128,8 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   the event. The words are still written: a message during a stop goes to `agent_held`, and so does what a dead
   process's outbox holds, and what it was given that it may not have taken (`proc.unseen`: the oldest leaves at each
   `init`, all at a `result`; each with whether it was typed, which a reply to a strict process never is; the first message has its place too, even with no words, so its `init`
-  takes that and not the next word), because the CLI has no ack and the stop may have killed it before it took them. The
+  takes that and not the next word; the spawn that replaces a `--resume` with no session carries every word the old
+  process was given in its one first line, so they are one entry), because the CLI has no ack and the stop may have killed it before it took them. The
   same holds when a process dies on its own after a good or limited result and before its next `init`: words written in
   between are held again, as a result older than they are proves nothing of them. The next start sends them again: a repeat is
   better than a loss. A daemon killed outright (SIGKILL or an OOM kill) runs no exit, so the row has them
