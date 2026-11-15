@@ -954,8 +954,8 @@ Each is explained in `docs/limitations.md`.
   HTML then URL as `%26%2392%3B`) or holding a backslash (or a character written as a reference ending in `92;` or
   `5c;`, such as `&#192;`) then `x5c`, `134` or `u005c` right before its own backslash, that one encoded, shows when it
   is held whole (a config token); a value read from a `secret_paths` file shows only the parts of it that are not
-  key-shaped on their own (under 16 characters, or with no run of 12 or more letters and digits holding both a letter
-  and a digit).
+  key-shaped on their own (a part ends at any character other than a letter, a digit or `+/_-`; one under 16
+  characters, or with no run of 12 or more letters and digits holding both a letter and a digit, shows).
 - A cut of a stored token with `%` or other punctuation in it (a password with symbols) and no token rule of its own
   can show a piece; the whole token is hidden.
 - A token right after a URL-encoded delimiter (`%3D`, `%20`) shows when its rule refuses a start after a letter or digit
@@ -973,8 +973,9 @@ Each is explained in `docs/limitations.md`.
   `secret_paths` is hidden wherever it shows.
 - While a run is live, the page and `hk run` show a private key outside `secret_paths` whose BEGIN line is not in the
   output (a `tail`, a journal window or a grep that starts inside the key, or its body with no armour); the stored copy,
-  pushes and the local model's input hide it when its END line or first body line is in the output, and a key with its
-  BEGIN line is hidden live too.
+  pushes and the local model's input hide it when its END line is in the output, or the first body line of a PEM or
+  OpenSSH key. A key with its BEGIN line is hidden live too, except one logged as `journalctl -o json` entries, which
+  may show live.
 - A run that draws a progress bar with carriage returns alone shows it only when the run ends or a line feed comes.
 - An alert pushes without the local model's why when its verdict takes over 180 s (a burst of alerts); the case
   page shows the why once it lands.

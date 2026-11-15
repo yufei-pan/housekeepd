@@ -234,7 +234,8 @@ class _LineDoor:
     BEGIN line (the mirror, read back from a key's END line, and the branches that start at a first body line) are not
     held for: a key whose BEGIN line is not in the output shows in a live run, though the stored copy hides it (a
     known limitation, docs/limitations.md: "A private key whose BEGIN line is not in the output shows in a live run").
-    So a line that leaves a head open (no tail after it) starts a hold, and the hold lasts while any of those rules
+    Nor is a key logged as `journalctl -o json` entries: the hold reaches PEM_REACH, shorter than a journal record can
+    run, so one may show live (a fix is planned). So a line that leaves a head open (no tail after it) starts a hold, and the hold lasts while any of those rules
     could still reach past its last line (_Reach):
     - the first two (a block of base64 lines, with or without its END line): while every line since the head is one
       their body holds (`_PEM_BODY`, their own class);

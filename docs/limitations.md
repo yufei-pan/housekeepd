@@ -888,11 +888,11 @@ change takes it. Reviewers read this first and don't raise these again.
   throwaway keys, the rest hidden by the `/`-separated parts of a line that `secretfiles.values_of` stores as values of
   their own (outside `secret_paths` all 405 showed, 2026-11-15; other slices of a key file's lines are in "A piece from
   the middle of a stored value shows"). A cut copy of a key that is not in `secret_paths` shows too: base64 of a DER key
-  with its first 1 to 3 lines dropped showed 100%, and a cut OpenPGP export likewise, since the cut removes the start
-  the rules read. With its END line kept a key is hidden without its BEGIN line, in the stored copy (15 throwaway keys,
-  2026-11-15: with its BEGIN line and 1, 2 or 3 body lines cut and its END line kept, 0 of 267, 252 and 237 body lines
-  showed; with the END line cut too, every one did); the live stream is the exception ("A private key whose BEGIN line
-  is not in the output shows in a live run").
+  with its first 1 to 3 lines dropped showed 100%, and so does an OpenPGP export's body without its armour, since the
+  cut removes the start the rules read. With its END line kept a key (an armoured OpenPGP export too) is hidden without
+  its BEGIN line, in the stored copy (15 throwaway keys, 2026-11-15: with its BEGIN line and 1, 2 or 3 body lines cut
+  and its END line kept, 0 of 267, 252 and 237 body lines showed; with the END line cut too, every one did); the live
+  stream is the exception ("A private key whose BEGIN line is not in the output shows in a live run").
 - Why: such text has nothing that marks it as a key. A rule taking any two long base64 lines would hide every
   certificate and base64 output.
 - Revisit when: such a diff or paste of a real key shows.
@@ -904,7 +904,8 @@ change takes it. Reviewers read this first and don't raise these again.
   2026-11-09 set, replaced by figures measured on this core), the share of a key file's slices that show, the cut copy
   that keeps its END line (it is hidden), the base64-in-JSON measurement (now a pointer to its own entry), and one
   sentence added, a key with its BEGIN line cut and its END line kept (an addition, not a correction); the ledger labels
-  of the cut-copy sentence dropped.
+  of the cut-copy sentence dropped; and the same day, a cut OpenPGP export with its END line kept is hidden, only its
+  bare body shows.
 
 ### Key lines cut under 48 characters behind a prefix
 - Kind: known limitation.
@@ -1008,18 +1009,19 @@ change takes it. Reviewers read this first and don't raise these again.
   throwaway keys, 2026-11-15, and behind journal prefixes too), and every line after the first when the first body line
   is there (660 of 675, as `grep -v BEGIN` leaves a key or as the base64 of its DER; the 15 lines hidden are the first
   body lines of the 15 PKCS#8 and traditional keys, and an OpenSSH key's first line shows). The stored copy, pushes and
-  the local model's input hide these when the key's END line or its first body line is in the output (0 of 90 and 0 of
-  675 shown); a stretch from inside the key that holds neither shows there too ("No anchor"; a window of 6 lines
-  showed 120 of 120 body lines in the stored copy and in the stream). A key with its BEGIN line is hidden in the stream
-  too: a whole key, plain, in journal lines or in `journalctl -o json`, came out as the stored copy does (20 of 20 each,
-  2026-11-15). A key in `secret_paths` is hidden in the stream: a `tail -n 6` of one showed no key line (0 of 20). The
-  stream and the stored copy differ in two other places, harmlessly: for such a tail fed a line at a time the stream
-  shows the END armour line, which the stored copy hides inside its one marker (no body text shows; the END line showed
-  in the stream for 20 of 20 keys, in the stored copy for 0 of 20), and the text that "Text between a long base64 run
-  and a key's END line named after it is hidden" loses is lost in the stream only when the sentence naming the END line
-  follows on the run's line: with the sentence on the next line the stored copy hid 110 to 179 characters and the
-  stream none, and with it on the run's line both hid the same (4 plants each: a run of 48 or 60 characters and a
-  sentence of 22 or 79).
+  the local model's input hide these when the key's END line is in the output, or the first body line of a PEM or
+  OpenSSH key (an OpenPGP export's first body line marks no start); a stretch from inside the key that holds neither
+  shows there too ("No anchor"; a window of 6 lines showed 120 of 120 body lines in the stored copy and in the stream).
+  A key with its BEGIN line is hidden in the stream too, plain or in journal lines; one logged as `journalctl -o json`
+  entries may show in the stream, which holds a key's lines for 1,024 characters where a journal record can take 12,288
+  (no shipped tool streams journal JSON with free text; a fix is planned). A key in `secret_paths` is hidden in the
+  stream: a `tail -n 6` of one showed no key line (0 of 20). The stream and the stored copy differ in two other places,
+  harmlessly: for such a tail fed a line at a time the stream shows the END armour line, which the stored copy hides
+  inside its one marker (no body text shows; the END line showed in the stream for 20 of 20 keys, in the stored copy for
+  0 of 20), and the text that "Text between a long base64 run and a key's END line named after it is hidden" loses is
+  lost in the stream only when the sentence naming the END line follows on the run's line: with the sentence on the next
+  line the stored copy hid 110 to 179 characters and the stream none, and with it on the run's line both hid the same (4
+  plants each: a run of 48 or 60 characters and a sentence of 22 or 79).
 - Why: the stream sends each line as it comes and holds only from a BEGIN line (`_LineDoor`'s hold starts at a head),
   and the runner hands it one line per call whatever the read held (5,980 pieces for 5,980 lines in the measurement),
   so this is not a matter of timing. The rule that hides a key with no BEGIN line reads back from its END line (the
@@ -1034,7 +1036,8 @@ change takes it. Reviewers read this first and don't raise these again.
   line, and correct the two code comments that wrongly say the live stream shows exactly what the saved copy does.
   Revisit if a key is ever seen in a live run that its saved copy hides."; and by the maintainer's rule of 2026-11-13:
   "we build to prevent accidental key leak. We do not cover every possible way to leak it. if it is geeting complicated,
-  drop it."
+  drop it." Corrected 2026-11-15: an OpenPGP export's first body line is no start, and a key logged as journal JSON
+  may show in the stream (it was said to be hidden).
 
 ### A PKCS#7 certificate bundle in `secret_paths` is hidden wherever it shows
 - Kind: known limitation.
@@ -1222,7 +1225,8 @@ change takes it. Reviewers read this first and don't raise these again.
   20 characters, showed its `%5C` and none of its characters (20 of 20), and `&quot;` alone, or `%5C` for a backslash,
   was hidden whole (20 of 20 each). A value read from a `secret_paths` file also has each of its key-shaped runs stored
   as a value of its own (a run of 16 or more characters of letters, digits and `+/_-` that holds 12 or more letters and
-  digits in a row with a letter and a digit among them, split at a quote, a backslash or an `&` for one), so such a part
+  digits in a row with a letter and a digit among them, split at any other character: a quote, a backslash, an `&`, a
+  `!`), so such a part
   is hidden wherever it shows: through a file, none of 20 values of two 20-character parts showed a part in any of the
   twelve mixes, while a 10-character part showed in each (20 of 20), as did a part of 12, 14 or 15 characters in the
   `\&quot;` form (20 of 20 each; at 16 or 20 characters, 0 of 20).
@@ -1257,12 +1261,15 @@ change takes it. Reviewers read this first and don't raise these again.
   key file shows the 28 characters of a line (in 242 of 405 lines of 21 throwaway keys, 2026-11-15; the rest are hidden
   by the `/`-separated parts of a line, which are stored as values of their own), `fold -w 16` its middle rows (251 of
   921 rows), and a character-level word diff (`git diff --word-diff-regex=.`) of a rotated token shows most of it. A
-  head or a tail of 8 or more characters is hidden.
+  head or a tail of 8 or more characters of a key-shaped value (a token rule's whole match, or 16 or more characters of
+  `A-Za-z0-9+/_=.~-` with a run of 12 or more letters and digits holding a letter and a digit) is hidden; of any other
+  value (a password with a symbol, a value under 16 characters) it may show.
 - Why: a middle piece has neither of the value's ends, so no rule can tell it from other text; matching every
   substring of every value would hide ordinary text.
 - Revisit when: a middle piece of a stored value shows in practice.
 - Approved: 2026-11-08, the maintainer picked "Accept (Recommended)". The key-file examples corrected 2026-11-15 to what
-  the code does: some of a key file's slices are hidden by the `/`-separated parts of its lines.
+  the code does: some of a key file's slices are hidden by the `/`-separated parts of its lines; and the same day, a
+  head or a tail is hidden only of a key-shaped value.
 
 ### A cut of a random stored token with no 12-character letter and digit run shows
 - Kind: known limitation.
@@ -1324,15 +1331,12 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: a stored token holding a character outside the key shape (a URL-encoded token of a format no
   rule knows holds `%2B` and `%3D`; a password with punctuation, `Tr0ub4dor&3!horse`) and no token rule of its own is
-  hidden whole, and its key-shaped runs are values of their own with pieces, but a cut near a `%` or other punctuation
-  can still show a short run, and a password's cut shows. Made-up values, 2026-11-15: whole, hidden in 20 of 20; cut at
-  12 or 14 characters from the head or the tail, shown in 20 of 20 for each cut when the value has no run of 16 or more
-  letters and digits holding both a letter and a digit (short parts split by punctuation, and `Tr0ub4dor&3!horse` with
-  three digits). A run of that kind is a stored value of its own, with pieces of its own, so a cut that falls in it is
-  hidden: of 200 random 20-character passwords of letters, digits and `%:$@&!` (a symbol, and each of lower case, upper
-  case and a digit, in every one), each of the four cuts (12 or 14 characters, from either end) showed in 166, all 166
-  passwords with no such run and none of the 34 with one, and the whole password was hidden in 200 of 200. A run of 12
-  to 15 is no stored value (63 of the 166 had one): the floor is 16 characters of key shape.
+  hidden whole, but a cut of it (its head or its tail) may show. Of a value read from a `secret_paths` file, each run of
+  16 or more letters, digits and `+/_-` that holds 12 or more letters and digits in a row with a letter and a digit
+  among them is a stored value of its own, with pieces, so a cut that falls inside such a run is hidden; a shorter run
+  is not. The config's own secrets (the
+  triage key, the event tokens) are held whole, with no runs of their own, so any cut of a punctuated one may show.
+  Checked on throwaway values, 2026-11-15.
 - Why: pieces need the key shape or a token rule's whole match; those characters stay out of the shape because labels,
   paths and URLs hold them. The planned branch (pieces for a value with a symbol and two of lower case, upper case and
   digit) was dropped to build and maintain less; it would also have hidden such a password's first word in ordinary
@@ -1342,7 +1346,9 @@ change takes it. Reviewers read this first and don't raise these again.
   "Write all six (Recommended)": the deferred redaction entries whose next version the maintainer's rule of 2026-11-13
   ended ("we build to prevent accidental key leak. We do not cover every possible way to leak it. if it is geeting
   complicated, drop it.") are known limitations. Corrected 2026-11-15: the key-shape floor is 16 characters, not a run
-  of 12, and the 200-password split is re-sorted at it.
+  of 12, and the 200-password split is re-sorted at it; then, the same day, the run rule holds only for a value read
+  from a `secret_paths` file, and the figures are left out (the maintainer's rule of 2026-11-15: an entry names the
+  shapes and which way they go, and its measurements stay with the build).
 
 ### A token right after a URL-encoded delimiter shows when its rule refuses a start after a letter or digit
 - Kind: known limitation.
@@ -1350,9 +1356,8 @@ change takes it. Reviewers read this first and don't raise these again.
   shows when its rule refuses a start after a letter or digit, as an escape ends in one: in a query string
   (`?next=%2Fx%3Ftoken%3D<token>`) or a header written into a URL (`Authorization%3A%20token%20<token>`), Hugging Face,
   Stripe, xAI, Replicate, AWS key id and the legacy OpenAI `sk-` form (`sk-` and 32 or more letters and digits) show,
-  and a Telegram bot token after `%20` and `%22` (its rule refuses a start after a digit only, and those two end in
-  one); a made-up token of each: 10 of 10 after each of `%3D`, `%20`, `%3A` and `%22`, except the Telegram one, 10 of 10
-  after `%20` and `%22` and 0 of 10 after `%3D` and `%3A` (2026-11-15). X's app bearer token is hidden after exactly
+  and a Telegram bot token after a delimiter that ends in a digit (`%20`, `%22`, `%26`, `%27`, `%09`: its rule refuses
+  a start after a digit only); checked on made-up tokens, 2026-11-15. X's app bearer token is hidden after exactly
   eight delimiters, `%20`, `%22`, `%26`, `%27`, `%2C`, `%3A`, `%3D` and `%3F`, in either case; after an encoded line
   break or tab (`%0A`, `%0D`, `%09`) it shows unless it is stored (10 of 10 each, 2026-11-15). A `Bearer%20` or
   `Bearer+` value is hidden; tokens whose rule has no such edge (for example GitHub's, Anthropic's, GitLab's, Slack's,
@@ -1367,7 +1372,8 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-14, the maintainer picked "Write all six (Recommended)": the deferred redaction entries whose next
   version the maintainer's rule of 2026-11-13 ended ("we build to prevent accidental key leak. We do not cover every
   possible way to leak it. if it is geeting complicated, drop it.") are known limitations. Corrected 2026-11-15: a
-  Telegram token shows after `%20` and `%22` only, the no-edge list gives examples, and a duplicate check is dropped.
+  Telegram token shows after a delimiter that ends in a digit, the no-edge list gives examples, and a duplicate check
+  is dropped.
 
 ### A watch frame that cuts cards can leave a few rows empty
 - Kind: deferred.
