@@ -775,7 +775,7 @@ lost: a 43-byte token where `paths.cli_token` named it (R27, 2026-11-14), an emp
 path, naming the keys and the path, such as `<config path>: paths.cli_token and paths.db name the same file /x/h.sqlite:
 give each a file of its own`. The folder keys aren't compared: housekeepd makes nothing in `paths.out` but run folders,
 which are all `clean_out` takes from it (digit-named ones), and `recover` takes from the agent tools and proposals
-folders only the `.new-*`, `.old-*` and `.approving-<id>` leftovers of an Approve it made there (and puts an
+folders only the `.new-*`, `.old-*` and `.approving-<id>` leftovers of a propose or an Approve it made there (and puts an
 `.old-<name>` back where the new copy never landed). The default layout has `paths.out` beside the database
 (`/var/lib/housekeepd/out`, `/var/lib/housekeepd/history.sqlite`), not on it.
 
@@ -1127,14 +1127,17 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   flush is half-way, so each is in one place: never written (the outbox, which before the first `init` holds every
   follow-up, and a first message the Stop beat) or listed as `cancelled` is dropped and named. A listed word is found by
   its uuid in `stamps`, in the order written, not in `unseen`: a `result` clears that, and a word the turn did not fold
-  in is still queued in the CLI then. A word written and not listed was taken by the turn the Stop ended (a word the CLI
-  folded into it, or the first message just started), so it isn't named. After an `init`, with no cancel asked (an older
-  CLI) or no answer in time, the same line adds `Claude Code may still run what it was sent: <words>` for the written
-  words not proved taken (`unseen`). Before the first `init` nothing has listed the capability, so the interrupt goes
-  plain, and it aborts the first message's turn before any model call (probed, 2.1.325): that turn was the stopped
-  turn's, so it isn't named, and the CLI ends with its stdin. `stop_turn` waits up to `CANCEL_WAIT_S` (1 s; 9 ms was the
-  slowest of 6 probed answers) for the answer, when the process's `init` listed the capability, the interrupt went out
-  and a follow-up line was ever written to it; with none in time the line says the words may still run. The first Stop,
+  in is still queued in the CLI then. A word written and not listed in an answer was taken by the turn the Stop ended (a
+  word the CLI folded into it, or the first message just started), so it isn't named. After an `init`, with no cancel
+  asked (an older CLI) or no answer in time, the same line adds `Claude Code may still run what it was sent: <words>`
+  for every word written after the first message, read from `stamps`: one a `result` cleared from `unseen` is named
+  too, and so is one the turn had folded in, the cautious direction. Before the first `init` nothing has listed the
+  capability, so the interrupt goes plain, and it aborts the first message's turn before any model call (probed,
+  2.1.325): that turn was the stopped turn's, so it isn't named, and the CLI ends with its stdin. `stop_turn` waits up
+  to `CANCEL_WAIT_S` (1 s; the six probed answers all came after the init with no tool running, the slowest in 9 ms; one
+  during a running tool is not yet measured) for the answer, when the process's `init` listed the capability, the
+  interrupt went out and a follow-up line was ever written to it; with none in time the line says the words may still
+  run (a CLI that was sent the cancel has cancelled them, however late it answers). The first Stop,
   or one with no live process, with nothing waiting says `stopped: <why>` alone; a repeat Stop writes a line only for
   what was held since the first, so with nothing new it writes none. The words
   are the person's and the agent's own: `agentrules.without_notes` takes housekeepd's own notes off the start of each

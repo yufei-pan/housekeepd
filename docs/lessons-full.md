@@ -1090,7 +1090,7 @@ entries go last, in the same commit as the change:
   `config.token_temp` names for both `write_token` and this check) and any of them, resolve to one real path, with a
   message naming the keys and the path. Such a config loaded without error before this change. The folder keys (`out`,
   `web`, `tools`, `agent_tools`, `proposals`) aren't compared: housekeepd makes nothing in `out` but run folders, and
-  `recover` takes from `agent_tools` and `proposals` only the leftovers of an Approve it made. `clean_out` now takes
+  `recover` takes from `agent_tools` and `proposals` only the leftovers of a propose or an Approve it made. `clean_out` now takes
   only folders named as run folders are (the run id, digits), and counts only those toward its cap: a final review had
   probed `paths.out` set to the state folder, and the hourly clean removed `agent-tools`, `proposals` and `agent`
   there, each older than 7 days and no card's run id.
@@ -1124,7 +1124,8 @@ entries go last, in the same commit as the change:
   found by its uuid among every line the process wrote, not among those `unseen` still holds (a `result` clears
   that); a written word the answer doesn't list was taken by the turn the Stop ended and isn't named; after an `init`,
   with no cancel asked (an older CLI) or no answer in time, the line says `Claude Code may still run what it was sent:
-  <words>`. The line waits up to `CANCEL_WAIT_S` for the answer when a follow-up line was ever written, and `_flush`
+  <words>`, for every word written after the first message. The line waits up to `CANCEL_WAIT_S` for the answer when
+  the process's `init` listed the capability, the interrupt went out and a follow-up line was ever written, and `_flush`
   writes nothing once a Stop has dropped the words.
 - Why we had to change: a follow-up typed during a turn that Claude hadn't read yet is dropped by a Stop, which is what
   Stop means, but the case said only "stopped", while `stop_turn`'s docstring promised it said what it dropped. Then the
@@ -1152,6 +1153,6 @@ entries go last, in the same commit as the change:
   (`agentrules.without_notes`), as `_finish` already does for the carry-on. A word written to another program waits in
   that program's queue: only that program can drop it. Give every message an id from the first version, ask it to
   cancel by id where it says it can, name as dropped only what it lists but all of it, wherever you kept the word
-  meanwhile, write it no follow-up before it has said it can cancel, and say of what it can't or didn't answer for that it
-  may still run; read what it was written and what waits in one moment, under the lock every write takes, so no word
+  meanwhile, write it no follow-up before its first `init` (before it has said whether it can cancel), and say of what it
+  can't or didn't answer for that it may still run; read what it was written and what waits in one moment, under the lock every write takes, so no word
   is half-way.

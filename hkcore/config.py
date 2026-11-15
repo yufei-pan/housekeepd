@@ -511,7 +511,7 @@ def load_config(path=None):
     # temp file, which it unlinks first) and unlinks what sits at paths.socket, so a store named at any was lost
     # (R27). Compared by real path. The folder keys aren't: the daemon makes nothing in `out` but run folders, which are
     # all `clean_out` removes from it, and `recover` takes from agent_tools and proposals only the `.new-*`, `.old-*` and
-    # `.approving-*` leftovers of an Approve it made.
+    # `.approving-*` leftovers of a propose or an Approve it made.
     named = {}
     for key, file in (("paths.socket", c.socket), ("paths.cli_token", c.cli_token), ("paths.db", c.db),
                       ("paths.hosts", c.hosts_file), ("the config file", c.path),

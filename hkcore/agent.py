@@ -55,8 +55,9 @@ STOP_TERM_S = 10    # a stopped process with no exit after this long gets SIGTER
 # no line; 10 s is far past an interrupt's answer, so one still there ignored it. Look again about 2026-12-14
 STOP_KILL_S = 5    # and SIGKILL this long after that: the measured service stops each took 0 to 3 s after SIGTERM
 CANCEL_WAIT_S = 1.0    # for a cancelling interrupt's answer, which names the words the Stop's line names: Claude Code
-# 2.1.325 answered every interrupt after its init within 9 ms (6 probes, 2026-11-14); a Stop tap waits this long at
-# most, and past it the line says the words may still run
+# 2.1.325 answered every interrupt within 9 ms (6 probes, 2026-11-14, all after its init with no tool running: one
+# during a running tool is not measured yet); a Stop tap waits this long at most, and past it the line says the words
+# may still run
 CANCELS = "interrupt_cancel_queued_v1"    # in `system/init`'s capabilities: an interrupt can cancel the messages that
 # wait, and its answer lists the uuids of those it cancelled (probed on 2.1.325, 2026-11-14; not in the public docs)
 LIMIT_RETRY_S = 3600    # a `limited` case tries again this often when its reset is unknown or further off, or at its
