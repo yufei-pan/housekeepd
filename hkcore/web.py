@@ -168,7 +168,8 @@ _PEM_BODY = re.compile(scrub.PEM_BODY + "*")
 # takes when the text ends there: the rule's own pieces. A DEK-Info header counts as a run too: the rule's start reads
 # an encrypted traditional key's head, DEK-Info and ciphertext as two gaps, each up to its reach, and a hold that
 # measured one span from the head to the ciphertext sent a key logged as journal entries (one per key line) of about
-# 3.5 KB or more live, where the stored copy hides it (2026-11-15). A stray DEK-Info line only holds a little longer.
+# 3.5 KB or more live, where the stored copy hides it (2026-11-15). A stray DEK-Info line restarts the wait (a delay
+# only).
 _PEM_RUN, _PEM_CUT = re.compile(scrub.PEM_RUN + "|" + scrub.DEK_INFO), re.compile(scrub.PEM_CUT)
 _PEM_ARMOUR = re.compile(scrub.PEM_ARMOUR_CUT)    # an END line cut short, which the rule takes up to the end of the text
 _LINES = re.compile(r"[^\n]*\n|[^\n]+")
@@ -241,15 +242,15 @@ class _Reach:
 
 class _LineDoor:
     """A run's output redacted as it streams, so the stream sends what the door makes of the stored copy, for a key that
-    has its BEGIN line and whose lines sit within HOLD_REACH of each other: the joined output is then scrub.redact of
+    has its BEGIN line, while every gap the key rule reads in it (the head to a DEK-Info header or the first body run,
+    the header to the ciphertext, one run to the next) is within HOLD_REACH: the joined output is then scrub.redact of
     the joined input. scrub's only rules that span lines are the private-key ones, and the stream holds only for those
     that start at a head. The ones that start with no BEGIN line (the mirror, read back from a key's END line, and the
     branches that start at a first body line) are not held for: a key whose BEGIN line is not in the output shows in a
     live run, though the stored copy hides it (a known limitation, docs/limitations.md: "A private key whose BEGIN line
-    is not in the output shows in a live run"). The same holds past HOLD_REACH: two lines of a headed key further apart
-    than that are two chains for the forward rules, but the mirror, read back from the END line, can still cross the
-    gap in the stored copy, and the stream has by then sent the lines before it, so the rest may show live (the same
-    limitation). So a line that leaves a head open (no tail after it) starts a hold, and the hold lasts while any of
+    is not in the output shows in a live run"). The same holds past HOLD_REACH: the hold ends, and the lines after the gap
+    reach the stream as a key with no BEGIN line: the stored copy hides them from the END line up (the mirror), the
+    stream sends them as they come, so they may show live (the same limitation). So a line that leaves a head open (no tail after it) starts a hold, and the hold lasts while any of
     those rules could still reach past its last line (_Reach):
     - the first two (a block of base64 lines, with or without its END line): while every line since the head is one
       their body holds (`_PEM_BODY`, their own class);

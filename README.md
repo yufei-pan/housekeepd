@@ -245,8 +245,8 @@ host's), and a save made after the notes or a secret changed ("reload the notes"
 HOST --set TEXT`, add `--read FILE` (the `hk notes HOST` output you edited) so a change in between is refused too; a marker from an older print is
 refused with or without it. A marker typed with no name, `[redacted 2]`, means value 2 of the notes as you read them. `hk notes HOST --append` adds a line at the server. A run's live output is held after a line that names a private-key header
 until no key rule can reach past it: about 12 KB more after a header with no key (a line with five dashes in a row, as
-key armour has, restarts that wait, so a run of lines like `----- STEP 3 -----` holds until they stop or the run
-ends), but to the end of the run while every line after it is made only of letters, digits, spaces and `+/=:-.,()_` (an
+key armour has, within about 1 KB of the last restarts that wait, so a run of lines like `----- STEP 3 -----` holds
+until they stop or the run ends), but to the end of the run while every line after it is made only of letters, digits, spaces and `+/=:-.,()_` (an
 `ls -l` listing, compiler command lines); a line with any other character ends that hold. It is then sent as the stored
 copy reads. A value under 8 characters in
 those files is left alone. A path that doesn't exist (yet) doesn't stop the start: the housekeepd card goes amber
@@ -984,8 +984,8 @@ Each is explained in `docs/limitations.md`.
 - While a run is live, the page and `hk run` show a private key outside `secret_paths` whose BEGIN line is not in the
   output (a `tail`, a journal window or a grep that starts inside the key, or its body with no armour); the stored copy,
   pushes and the local model's input hide it when its END line is in the output, or the first body line of a PEM or
-  OpenSSH key. A key with its BEGIN line is hidden live too while its lines sit within the journal rule's reach of each
-  other; past it the rest may show live, as for a key whose BEGIN line is not in the output.
+  OpenSSH key. A key with its BEGIN line is hidden live as in the stored copy; logged as journal entries several times
+  the size real hosts write, the rest may show live, as for a key whose BEGIN line is not in the output.
 - A run that draws a progress bar with carriage returns alone shows it only when the run ends or a line feed comes.
 - An alert pushes without the local model's why when its verdict takes over 180 s (a burst of alerts); the case
   page shows the why once it lands.
