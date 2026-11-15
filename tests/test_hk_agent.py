@@ -4556,8 +4556,9 @@ def test_a_restart_killed_again_before_its_init_still_holds_the_reply(tmp_path, 
 
 
 def test_an_init_takes_the_first_words_out_of_the_rows_copy(runner, fake, clock, monkeypatch):
-    """A word told while a spawn is still starting is in the row with the first one. The `init` takes the first, so the
-    copy shrinks then and not only at the result: a hard kill after it must not repeat what the CLI took."""
+    """The words that start a spawn are in the row before its first line is written (the launch's own copy), and a word
+    told while it is still starting joins them. The `init` takes the first, so the copy shrinks then and not only at the
+    result: a hard kill after it must not repeat what the CLI took."""
     play(fake, [LONG_TOOL], GOOD)
     real, in_popen, release = agent_module.subprocess.Popen, threading.Event(), threading.Event()
 
@@ -4570,6 +4571,7 @@ def test_an_init_takes_the_first_words_out_of_the_rows_copy(runner, fake, clock,
     first = threading.Thread(target=runner.ask, args=(cid, "one", clock.t))
     first.start()
     assert in_popen.wait(10)
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "one"    # the launch wrote it: nothing was told yet
     runner.ask(cid, "two", clock.t)
     assert json.loads(row(runner, cid)["agent_held"])["text"] == "one\n\ntwo"    # both, before the process exists
     release.set()
