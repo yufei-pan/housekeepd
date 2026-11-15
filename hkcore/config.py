@@ -509,8 +509,9 @@ def load_config(path=None):
     get("tools", folders, lambda v: setattr(c, "tools_dirs", v), table=paths, prefix="paths.")
     # Each file the daemon keeps needs a path of its own: a start writes the token over paths.cli_token (through its
     # temp file, which it unlinks first) and unlinks what sits at paths.socket, so a store named at any was lost
-    # (R27). Compared by real path; the folder keys aren't, since a folder holding another key's file is the default
-    # layout.
+    # (R27). Compared by real path. The folder keys aren't: what the daemon removes from one is only what it made there
+    # (run folders in out, `.new-*` and `.old-*` leftovers in agent_tools and proposals), so a folder that holds another
+    # key's file loses nothing. Not that it is the default layout: the default out sits beside the db, not on it.
     named = {}
     for key, file in (("paths.socket", c.socket), ("paths.cli_token", c.cli_token), ("paths.db", c.db),
                       ("paths.hosts", c.hosts_file), ("the config file", c.path),

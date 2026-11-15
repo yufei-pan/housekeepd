@@ -6,7 +6,7 @@ image block until it closes, and replaces it with one markdown line. A PNG or JP
 is written into the run's own output folder under a safe name of ours and becomes `![alt](name)`; anything else
 becomes a dim "dropped" line. The base64 text never passes through, so it never reaches the card's stored text
 or /api/status. The block is bounded by the runner's output cap (runner.OUTPUT_CAP), a run by IMAGES_MAX images,
-and the whole out folder by the daemon's clean_out.
+and the run folders together by the daemon's clean_out.
 
 Fence rules are blocks.segments()'s, so an image fence inside a `log` or `code` fence stays text."""
 import base64

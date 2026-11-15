@@ -773,7 +773,15 @@ lost: a 43-byte token where `paths.cli_token` named it (R27, 2026-11-14), an emp
 `load_config` therefore refuses a config where two of the file keys (`paths.socket`, `paths.cli_token`, `paths.db`,
 `paths.hosts`), or one of them and the config file itself, or the token's temp file and any of them, resolve to one real
 path, naming the keys and the path: `paths.cli_token and paths.db name the same file /x/h.sqlite: give each a file of its
-own`. The folder keys aren't compared: a folder that holds another key's file is the default layout.
+own`. The folder keys aren't compared: the daemon removes from a folder only what it made there (`clean_out` takes only
+digit-named run folders from `paths.out`, `recover` only `.new-*` and `.old-*` from the agent tools and proposals
+folders), so a folder that holds another key's file loses nothing. The default layout has `paths.out` beside the
+database (`/var/lib/housekeepd/out`, `/var/lib/housekeepd/history.sqlite`), not on it.
+
+`clean_out` (at start, then hourly) removes a run's output folder after 7 days, or the oldest ones when the run folders
+together pass 1 GiB, never one a card's latest output names. A run's folder is named by its id, digits only
+(`Engine._run`); every other entry of `paths.out` is left alone and doesn't count toward the cap (R27 round 1: a
+`paths.out` set to the state folder had removed `agent-tools` and `proposals` at the next hourly clean).
 
 ## The site layer
 

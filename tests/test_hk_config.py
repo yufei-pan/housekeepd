@@ -115,7 +115,9 @@ def test_two_paths_keys_naming_one_file_are_refused_naming_both_and_the_path(tmp
     f = write(tmp_path, "hk.toml", '[paths]\ncli_token = "%s"\n' % (tmp_path / "hk.toml"))
     with pytest.raises(ValueError, match="paths.cli_token and the config file name the same file"):
         load_config(f)
-    # a folder that holds another key's file is the default layout
+    # a folder key naming the db's folder is no clash: the daemon removes from a folder only what it made there (clean_out
+    # takes only digit-named run folders). It is not the default layout: the default out is /var/lib/housekeepd/out, beside
+    # /var/lib/housekeepd/history.sqlite
     f = write(tmp_path, "hk.toml", '[paths]\ndb = "%s"\nout = "%s"\nagent_tools = "%s"\n' % (db, db.parent, db.parent))
     assert load_config(f).db == db
     assert load_config(None) == load_config(tmp_path / "none.toml")    # the defaults still load

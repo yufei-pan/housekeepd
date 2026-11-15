@@ -1089,7 +1089,12 @@ entries go last, in the same commit as the change:
   `paths.hosts`), or one of them and the config file itself, or the token's temp file (`<paths.cli_token>.new`, which
   `config.token_temp` names for both `write_token` and this check) and any of them, resolve to one real path, with a
   message naming the keys and the path. Such a config loaded before. The folder keys (`out`, `web`, `tools`,
-  `agent_tools`, `proposals`) aren't compared: a folder that holds another key's file is the default layout.
+  `agent_tools`, `proposals`) aren't compared: the daemon removes from one only what it made there, so a folder that
+  holds another key's file loses nothing. (The first text said such a folder "is the default layout". It is not: the
+  default `out` is `/var/lib/housekeepd/out`, beside the database.) `clean_out` now takes only folders named as run
+  folders are (the run id, digits), and counts only those toward its cap: a final review had probed `paths.out` set to
+  the state folder, and the hourly clean removed `agent-tools`, `proposals` and `agent` there, each older than 7 days
+  and no card's run id.
 - Why we had to change: a start writes a fresh token over `paths.cli_token` (`write_token` replaces whatever is there,
   after unlinking its temp file, `<cli_token>.new`) and unlinks what sits at `paths.socket` before it binds. A design
   check probed a config naming the store as `paths.cli_token`: the start replaced the store with a 43-byte token, and
@@ -1102,7 +1107,10 @@ entries go last, in the same commit as the change:
 - Lesson: when config names several files and the program writes over or removes any of them, check the file keys
   against each other at load, by real path (a symlinked folder or a `..` names the same file), and refuse naming both
   keys and the path. The check covers every file the start touches, the ones it derives from a key too (a temp name),
-  named by the function the writer uses. A folder that holds another key's file is no clash.
+  named by the function the writer uses. A folder that holds another key's file is no clash only while everything that
+  removes from a folder removes just what the program made there (by a name it gives itself, tested whole), never
+  "whatever is old": the rule that lets two keys share a folder is checked at the remover, and a layout is not
+  "the default" unless the defaults say so.
 
 ## 2026-11-14 A Stop's line names what it drops from where the words wait
 - Changed: a Stop's timeline line, `stopped: <why>; dropped what was waiting: <words>`, now names every word the Stop

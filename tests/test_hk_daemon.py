@@ -516,6 +516,36 @@ def test_clean_out_keeps_the_out_folder_under_its_cap_oldest_first_sparing_lates
     assert sorted(p.name for p in out.iterdir()) == ["1"]
 
 
+def test_clean_out_removes_only_run_folders_so_an_out_that_holds_more_loses_nothing(tmp_path):
+    """paths.out set to a folder that holds other things (the state folder, beside the database) loses none of them: a
+    run's folder is named by its id, digits only (Engine._run), and nothing else is removed or counted toward the cap."""
+    from hkcore.store import Store
+    d = _daemon_module()
+    now = time.time()
+    state = tmp_path / "state"
+    old = now - d.OUT_KEEP_S - 10
+    others = ["agent-tools", "proposals", "agent", "7x", "x7", "-7", "7.5", "\u0663"]    # no digits-only ASCII name
+    for name in others:
+        (state / name).mkdir(parents=True)
+        (state / name / "tool.toml").write_bytes(b"x" * 100)
+        os.utime(state / name, (old, old))
+    (state / "history.sqlite").write_bytes(b"x" * 5000)    # a file: never a run's folder, and bigger than the cap
+    (state / "5").write_bytes(b"x")    # a file named like a run
+    for name in ("5", "history.sqlite"):
+        os.utime(state / name, (old, old))
+    (state / "8").mkdir()
+    (state / "8" / "x.png").write_bytes(b"x" * 100)
+    os.utime(state / "8", (old, old))    # a run's, older than the keep time: goes
+    (state / "9").mkdir()
+    (state / "9" / "x.png").write_bytes(b"x" * 100)    # a run's, recent: stays, as the others don't count toward the cap
+    store = Store(tmp_path / "h.sqlite")
+    d.clean_out(state, store, now, max_bytes=150)
+    assert sorted(p.name for p in state.iterdir()) == sorted(others + ["5", "9", "history.sqlite"])
+    assert (state / "agent-tools" / "tool.toml").read_bytes() == b"x" * 100
+    d.clean_out(state, store, now, max_bytes=50)    # over the cap: a run's folder goes, nothing else
+    assert sorted(p.name for p in state.iterdir()) == sorted(others + ["5", "history.sqlite"])
+
+
 def test_digest_extras_merge_the_cases_and_the_safe_list_for_the_same_window():
     module = _daemon_module()
     asked = []
