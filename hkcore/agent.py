@@ -1430,12 +1430,14 @@ class AgentRunner:
                 **({"BASH_DEFAULT_TIMEOUT_MS": SCOUT_BASH_TIMEOUT_MS} if proc.scout else {})}
 
     def _launch(self, proc, now):
-        """Starts the claimed process and writes its first line, then whatever came meanwhile. A process that can't
-        start is a failure line, like one that dies at once: `ask` still answers with its case. One the daemon's stop
-        caught never ran, and its words wait for the next start."""
+        """Starts the claimed process and writes its first line, then whatever came meanwhile; its words go to the row
+        first (`_hold_words`), so a hard kill in its start-up keeps them. A process that can't start is a failure line,
+        like one that dies at once: `ask` still answers with its case. One the daemon's stop caught never ran, and its
+        words wait for the next start."""
         if self._stopping():
             self._hold_words(proc, False)
             return
+        self._hold_words(proc, True)    # its words are in the row before the first line is written, outside write_lock
         try:
             first = self._first_text(proc, now)
             argv = self._argv(proc)
@@ -1494,9 +1496,10 @@ class AgentRunner:
         """What a stop of this process leaves. What it was given that it may not have taken (`unseen`: the oldest
         leaves at each `init`, all at a `result`), and whatever never reached it, go to `agent_held` with their typed
         flag, before anything held already: the next start sends them again, and a repeat is better than a loss. This
-        runs at the daemon's stop, and before that each time a word is told to the live process and each time an `init`
-        or a `result` proves some of them taken (`kept`), so a daemon killed outright (SIGKILL, an OOM kill, power loss)
-        leaves the row what a stop would. That copy is the whole of a `running` or `waiting` row's `agent_held`
+        runs at the daemon's stop, and before that when the process is launched (the words that start it, before its
+        first line is written), each time a word is told to the live process and each time an `init` or a `result`
+        proves some of them taken (`kept`), so a daemon killed outright (SIGKILL or an OOM kill) leaves the row what a
+        stop would. Only the few statements from `_claim` to `_launch` leave a spawn's words in memory alone. That copy is the whole of a `running` or `waiting` row's `agent_held`
         (`_own_row`): such a row holds no words of its own, and a close or a Stop takes the copy away. A process that
         began leaves its row as it is, for the next start to continue. One that never did (`began` False) is no turn to
         continue: it leaves the table and its row goes back to `queued`, a new session that never began unkept, so the

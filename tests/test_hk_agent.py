@@ -3395,7 +3395,7 @@ class Booted:
             self.runner = None
 
     def crash(self, **agent):
-        """A daemon killed outright (SIGKILL, an OOM kill, power loss) runs no end path: the next start has what the store
+        """A daemon killed outright (SIGKILL or an OOM kill) runs no end path: the next start has what the store
         had committed at that moment and nothing else. Its copy is taken first; the old daemon then stops on its own
         file, which the next one never reads."""
         self.crashes = getattr(self, "crashes", 0) + 1
@@ -4478,14 +4478,83 @@ def test_a_reply_to_a_live_turn_survives_a_hard_kill(tmp_path, fake, clock, daem
     settle(runner, clock, cid)
 
 
+def test_a_reply_that_starts_a_turn_survives_a_hard_kill_before_its_init(tmp_path, fake, clock, daemon, monkeypatch):
+    """R6 (a): the words that start a new turn (a reply on an idle case) are in the row once its process is up, and
+    before its first line is written, so a daemon killed outright before the CLI's `init` still gives them to its restart."""
+    play(fake, GOOD, WORKING, GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "first", clock.t)
+    settle(runner, clock, cid)
+    dropped = unseen_init(monkeypatch)
+    runner.ask(cid, "do X please", clock.t)
+    wait_until(lambda: len(fake.spawns()) == 2 and dropped)
+    monkeypatch.undo()
+    runner = daemon.crash()
+    wait_until(lambda: said(fake, 2))
+    assert said(fake, 2) == [agentrules.restart_message("do X please")]
+    assert flag(fake.spawns()[2]["argv"], "--permission-mode") == "auto"    # typed words keep the mode they were typed in
+    settle(runner, clock, cid)
+
+
+def test_a_restart_killed_again_before_its_init_still_holds_the_reply(tmp_path, fake, clock, daemon, monkeypatch):
+    """R6 (a): the restart's own spawn takes the row's copy into its first message, and the row holds the reply again
+    until that spawn's `init`. A second kill, before the init, continues nothing (a turn is continued once), but the
+    case stays stopped holding the reply, which goes with the next message."""
+    play(fake, [LONG_TOOL], WORKING, GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: runner._procs[cid].tools)
+    runner.ask(cid, "and also do Y", clock.t)
+    wait_until(lambda: len(runner._procs[cid].sent) == 2)
+    dropped = unseen_init(monkeypatch)    # from here, no process takes its init: the restart's is cut off
+    runner = daemon.crash()
+    wait_until(lambda: len(fake.spawns()) == 2 and dropped)
+    wait_until(lambda: row(runner, cid)["agent_held"])    # the row holds the carried words again
+    monkeypatch.undo()
+    runner = daemon.crash()
+    assert state(runner, cid) == "idle" and len(fake.spawns()) == 2    # a second restart continues nothing
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "and also do Y"
+    runner.ask(cid, "and Z", clock.t)
+    wait_until(lambda: said(fake, 2))
+    assert said(fake, 2) == ["and also do Y\n\nand Z"]
+    settle(runner, clock, cid)
+
+
+def test_an_init_takes_the_first_words_out_of_the_rows_copy(runner, fake, clock, monkeypatch):
+    """A word told while a spawn is still starting is in the row with the first one. The `init` takes the first, so the
+    copy shrinks then and not only at the result: a hard kill after it must not repeat what the CLI took."""
+    play(fake, [LONG_TOOL], GOOD)
+    real, in_popen, release = agent_module.subprocess.Popen, threading.Event(), threading.Event()
+
+    def slow(*args, **kw):
+        in_popen.set()
+        assert release.wait(10)
+        return real(*args, **kw)
+    monkeypatch.setattr(agent_module.subprocess, "Popen", slow)
+    cid = runner.cases.open_note("a note", now=clock.t, host="hub")
+    first = threading.Thread(target=runner.ask, args=(cid, "one", clock.t))
+    first.start()
+    assert in_popen.wait(10)
+    runner.ask(cid, "two", clock.t)
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "one\n\ntwo"    # both, before the process exists
+    release.set()
+    first.join(10)
+    wait_until(lambda: runner._procs[cid].tools)    # past its init
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "two"    # the init took "one"
+
+
 def test_a_reply_the_cli_took_is_not_sent_again_after_a_hard_kill(tmp_path, fake, clock, daemon, gate):
-    """The row's copy of a reply goes once a result shows the CLI took it: a hard kill then holds what a stop would."""
-    play(fake, [{"text": "working"}, {"wait_message": True}, {"text": "on it"}, {"result": "success", "text": "done"},
-                {"wait_file": str(gate)}], GOOD)
+    """The row's copy of a reply is there until a result shows the CLI took it, then it goes: a hard kill then holds what
+    a stop would."""
+    before = tmp_path / "before.go"    # holds the turn back from its result, so the copy is looked at while it is there
+    play(fake, [{"text": "working"}, {"wait_message": True}, {"wait_file": str(before)}, {"text": "on it"},
+                {"result": "success", "text": "done"}, {"wait_file": str(gate)}], GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: "working" in texts(runner, cid, "claude"))
     runner.ask(cid, "and also do Y", clock.t)
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "and also do Y"    # in the row until the result
+    before.write_text("")
     wait_until(lambda: runner._procs[cid].result is not None)
     assert row(runner, cid)["agent_held"] is None
     runner = daemon.crash()
@@ -4520,6 +4589,7 @@ def test_a_stop_after_a_reply_drops_no_words_it_told(runner, fake, clock):
     wait_until(lambda: runner._procs[cid].tools)
     runner.ask(cid, "and also do Y", clock.t)
     wait_until(lambda: len(runner._procs[cid].sent) == 2)
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "and also do Y"    # the copy a Stop must not name
     runner.stop_turn(cid, "the user", clock.t)
     assert [t for t in texts(runner, cid, "agent") if t.startswith("stopped")] == ["stopped: the user"]
     assert row(runner, cid)["agent_held"] is None

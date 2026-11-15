@@ -1131,11 +1131,11 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   takes that and not the next word), because the CLI has no ack and the stop may have killed it before it took them. The
   same holds when a process dies on its own after a good or limited result and before its next `init`: words written in
   between are held again, as a result older than they are proves nothing of them. The next start sends them again: a repeat is
-  better than a loss. A daemon killed outright (SIGKILL, an OOM kill, power loss) runs no exit, so the row has them
-  already: the same `_hold_words` writes what a stop would hold each time a word is told to a `running` or `waiting`
-  process (one store write per message, before it is written to stdin) and each time an `init` or a `result` proves some
-  of it taken. Such a row's `agent_held` is only that copy, never words of its own (a message during a stop waits
-  unwritten in the outbox), so the process's end reads it as nothing held, and the close and a Stop take it away: a
+  better than a loss. A daemon killed outright (SIGKILL or an OOM kill) runs no exit, so the row has them
+  already: the same `_hold_words` writes what a stop would hold when a process is launched (the words that start it, before
+  its first line is written), each time a word is told to a `running` or `waiting` process (one store write per message,
+  before it is written to stdin) and each time an `init` or a `result` proves some of it taken. Such a row's
+  `agent_held` is only that copy, never words of its own (a message during a stop waits unwritten in the outbox), so the process's end reads it as nothing held, and the close and a Stop take it away: a
   `closing` row holds only words for after the close. A tool the stop cut gets its `claude-tool` line if its `tool_result` arrives,
   unless the store is closed by then. An Allow or Deny during a stop is a `PromptGone`: the prompt is voided, with its
   line, at the next start. A spawn the stop catches, before or just after its `Popen`, never ran, so it goes `queued`
