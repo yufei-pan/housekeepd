@@ -35,18 +35,23 @@ WAIT_S = 180    # from the case opening to its push, at the latest
 #   is fixed. The user kept 180 s on 2026-11-08 (docs/limitations.md). The replay answered tools from recordings, so
 #   live xhigh verdicts may run somewhat longer.
 LATE_PUSH_S = 1800    # a capture or hog that went to the digest still pushes on a late push verdict this long
-#   not measured: no capture or hog has gone to the digest yet; half an hour is how long a late why still beats the digest
+#   half an hour, the user kept it (2026-11-14): of 178 capture and hog cases (2026-11-02 to 11-14) 5 verdicts came
+#   after WAIT_S: one push at 188 s, the only late one, and quiet ones at 233 s and 39 to 54 min, the last three held
+#   by daemon stops of 35 and 54 min (21 of 25 stops took 0 to 3 s); the others came at p95 98 s, p99 188 s
 P_ALERT, P_URGENT, P_JUDGE, P_LOOK = 0, 1, 2, 3    # triage queue priorities, the lowest first
 HOG_AGAIN_S = 86400    # at most one hog case per (host, key) per day
-#   a day, so a hog that comes back pushes daily at most; the repeats measured came 24.6 h and 38 h apart: too few to size it closer
+#   a day: of 189 gaps between stretches of one hog (2026-11-02 to 11-14) 93% are inside 24 h with no break that splits
+#   episodes; at 24 h the stretches opened 51 cases in 12 days, at 12 h it would be 72, at 6 h 96; a nightly job recurs
+#   every 24 to 27.6 h, so each night gets its case
 FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this long
 #   the maintainer's pick (2026-11-07): a push read the next morning still works (the one fix code used in the
 #   measured week was used 173 s after it was issued)
 ASK_IDLE_CLOSE_S = 7 * 86400    # an idle ask with no open prompt closes after this long with no new line
-#   a week with no line: none of the closed asks closed this way (2026-11-07), so it never cut a live one
+#   a week with no line. Not measured: the longest of 24 asks (2026-11-02 to 11-14) was open 0.8 days, so none came
+#   near it; look again about 2026-12-14
 ASK_CODE_TTL_S = 86400    # an Ask Claude button's code lasts this long
-#   a day, like a fix code (the maintainer's pick, 2026-11-07: a push read the next morning still works); none of
-#   the codes issued was used
+#   a day, like a fix code (the maintainer's pick, 2026-11-07: a push read the next morning still works). Not
+#   measured: none of 199 codes issued (2026-11-02 to 11-14) was used; look again at the first one used
 ASK_LABEL = "Ask Claude"
 TEXT_MAX = 16384    # bytes of typed words an ask takes; here so `hk` can read it: it can't import the agent
 #   16 times the longest measured ask (2,696 bytes, p95 965)
@@ -55,7 +60,7 @@ DETAIL_MAX = 16384    # bytes of a conversation line's detail kept, head and tai
 EXCERPT_MAX = 16384    # bytes of a capture's excerpt kept on its case
 #   the sender's own cap is 16 KiB too, so the whole event stays under the route's 64 KiB
 HOST_NOTES_MAX = 8192    # bytes (UTF-8) of one host's notes for the triage model
-#   not measured: no host has notes yet
+#   not measured: one host has notes, 361 bytes (2026-11-14); look again about 2026-12-14
 TITLE_IN_NOTE = 80    # characters of a case title quoted in a Noise or Should-have-pushed line
 FIX_GONE = "this fix was already used or has expired"
 FIX_CHANGED = "this fix has changed: open the case for the current one"
@@ -92,7 +97,8 @@ AFTER_WORDS = {"today": 0, "tomorrow": 1}
 
 IDEA_KEY = re.compile(r"[a-z0-9][a-z0-9:._-]{0,80}")    # a suggestion's key, once read tolerantly (idea_key)
 IDEA_EXPIRE_S = 30 * 86400    # a waiting suggestion closes `expired` this long after its last timeline line
-#   a month, the scout design's line: no suggestion has been old enough yet
+#   a month, the scout design's line. Not measured: the oldest suggestion is 8 days old (2026-11-14), so none has
+#   come near it; look again about 2026-12-14
 DISMISS_REASON_MAX = 500    # characters of a Dismiss's (or a Resolve's) reason kept
 RESOLVED_BY_USER = "resolved by the user"    # a case the user's word closed as fixed: never `dismissed`
 CHECK_LINE = "the user's check"    # the start of a Resolve check's timeline line
@@ -105,7 +111,8 @@ RETRY_TAPS = ("accept", "dismiss")    # an accepted idea whose turn failed: Acce
 ACCEPT_WORDS = "The user accepted this suggestion. Work out the steps and carry them out; each change takes a tap."
 IDEA_DONE_IDLE = "done: idle for 7 days"    # an accepted idea nobody closed: no person's reason
 IDEA_RECENT_S = 90 * 86400    # how far back the scout is told of closed ideas one by one
-#   not measured: three months of closed ideas, told one by one; older ones are counted, never dropped
+#   three months, the user kept it (2026-11-14): the oldest idea is 8 days old, so none has aged past it yet; older
+#   ones are counted, never dropped
 HOST_LINES_MAX = 8    # New on hosts lines in the digest, then "… N more"
 SCOUT_FIRST_WINDOW_S = 86400    # how far a first scout's inventory changes go back: it has no last run to start from
 #   a day: the inventory runs every 6 hours, so a first look sees four reads of changes

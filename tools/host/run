@@ -34,12 +34,14 @@ WEAR_WARN = 90    # NVMe wear used: the drive's own figure, 100 being its rated 
 # limits; the share of a week's samples each makes amber (a real fleet, 2026-11-02 to 2026-11-07) is beside it.
 CPU_PCT = 85    # 11.8% on the busiest host, under 1% on the others
 CPU_TEMP_C = 75    # 6.6% on the hottest host, under 1% on the others
-LOAD_PER_THREAD_PCT = 90    # not measured: the store keeps the load, not each host's thread count
+LOAD_PER_THREAD_PCT = 90    # 90% of the threads: amber on 0 to 0.9% of samples on six hosts (2026-11-02 to 11-14,
+# threads read 2026-11-14), above every one's p99; one host that runs saturated by design is amber on 33.5%
 # Memory is amber under pressure, not for being full: a host that holds a model resident sat over the old 85% line in
 # most of its samples, with nothing wrong. The line is the kernel's memory pressure, `full avg60` over 5: the share of
 # the last minute every task stalled on memory, the line the operator's own rules use for "memory is under pressure".
 MEM_PRESSURE_FULL = 5.0
-SWAP_PCT = 50    # not measured: the store keeps swap used, not swap size
+SWAP_PCT = 50    # 50% of swap: no host reached it but one, for 3 h on 2026-11-07 (26 GiB used); the highest p99 of any
+# host is 29%, its peak 34% (2026-11-02 to 11-14, swap sizes read 2026-11-14)
 DIMM_TEMP_C = 50    # 4.6% on a host with DIMM sensors (its p95 49.5 °C)
 TOP_N = 30    # processes per detail table
 # A disk health read's own timeout. At 8 s (smartctl) and 10 s (nvme) they made runs on a big host
@@ -51,8 +53,12 @@ DISK_READ_S = 20
 # Hogs (fixed values): one process at 90 % or more of a core held 30 min, or using 30 % or more of the memory held
 # 10 min. housekeepd keeps them hidden until the hold has passed, and the triage model decides whether they push.
 # Measured (a week, a real fleet): 1.2% of CPU sightings lasted 30 min, and the model kept 83% of the cases they
-# opened quiet; a 10 min hold would pass about 6 times as many. 24% of memory sightings lasted 10 min. 90% and 30% are
-# the builder's call, not measured.
+# opened quiet; a 10 min hold would pass about 6 times as many. 24% of memory sightings lasted 10 min.
+# 90% of one core: a busy thread reads 90 to 100% in a short sample (58% of about 4,130 CPU stretches, 2026-11-02 to
+# 11-14, read 90 to 99%); the 3 pushed hogs read 91, 93 and 106%, so 100% would have lost two. Nothing under 90% is
+# stored, so a lower line is not measured. 30% of memory, the user kept it (2026-11-14): of 16 memory hog cases besides
+# a VM's, the 2 that pushed read 79 and 83% (one incident, 2026-11-07) and the 14 quiet ones 31 to 76%; any line from
+# 40 to 50% would have dropped the same 8 quiet ones.
 HOG_CPU_PCT, HOG_CPU_HOLD = 90, "30m"
 HOG_MEM_PCT, HOG_MEM_HOLD = 30, "10m"
 # A virtual machine's QEMU process is no memory hog: it holds the guest's RAM, which the VM's config sizes. On a

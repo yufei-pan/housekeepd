@@ -47,7 +47,8 @@ from hkcore.toolspec import CONFIRM_REQUIRED, PROPOSAL_BYTES_MAX
 DEFAULT_SOCKET = "/run/housekeepd/web.sock"
 DEFAULT_TOKEN = "/run/housekeepd/cli.token"
 GET_TIMEOUT_S = 15
-#   not measured (request times aren't logged): the slowest answers are reads of the store, well under a second
+#   15 s: 36 times the slowest GET measured (0.42 s, a case with 498 KB of timeline; typical reads 0.06 to 0.15 s;
+#   2026-11-14 on a host at load 150)
 DASH_ARGS = "[--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] [--color=auto|always|never] [[user@]host]"
 RUN_USAGE = "Usage: hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]"
 READ_USAGE = "Usage: hk read <tool> [host] [--host H] [--detail [--fresh]] [--raw] [key=value | --key value ...]"

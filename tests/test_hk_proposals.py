@@ -10,7 +10,8 @@ from hk_testlib import make_fake_claude, make_tool, record_syncs, tree_paths, wa
 from hkcore import toolspec
 from hkcore.agentrules import tool_verdict_message
 from hkcore.config import AgentConfig
-from hkcore.proposals import PROPOSAL_GONE, ProposalRefused
+from hkcore.proposals import KEEP_S, PROPOSAL_GONE, ProposalRefused
+from hkcore.store import CASES_KEEP_S
 from hkcore.toolspec import ToolOff, folder_digest
 from hkcore.cases import WAIT_S
 from test_hk_engine import COCKPIT, HTTP, NC, NOW, RUN, SEC, feed, feed_kind, make_engine, sec_cases
@@ -1153,14 +1154,25 @@ def test_thin_keeps_the_current_approved_copy(engine):
     engine.proposals.reject(rejected["proposal"], "", "page", NOW)
     still_open = propose(engine, "third")
     day = 86400
-    engine.proposals.thin(NOW + 29 * day)
+    engine.proposals.thin(NOW + KEEP_S - day)
     assert frozen(engine, first).exists() and frozen(engine, rejected).exists()
-    engine.proposals.thin(NOW + 31 * day)
+    engine.proposals.thin(NOW + KEEP_S + day)
     assert not frozen(engine, first).exists() and not frozen(engine, rejected).exists()
     assert frozen(engine, second).exists()    # the current approved one
     assert frozen(engine, still_open).exists()    # nobody decided yet
     review = review_of(engine, rejected)    # a thinned proposal still reads
     assert review["files"] == [] and review["state"] == "rejected" and "gone" in review["words"][-1]
+
+
+def test_a_decided_proposal_keeps_its_frozen_copy_as_long_as_its_case(engine):
+    """A month after Reject the case is still there, and so is the copy its page reads: the files still show."""
+    assert KEEP_S == CASES_KEEP_S
+    rejected = propose(engine, "other")
+    engine.proposals.reject(rejected["proposal"], "", "page", NOW)
+    engine.proposals.thin(NOW + 31 * 86400)
+    assert frozen(engine, rejected).exists()
+    review = review_of(engine, rejected)
+    assert review["files"] and not [w for w in review["words"] if "gone" in w]
 
 
 def test_a_security_case_left_by_a_tool_gone_off_keeps_dismiss_past_30_days(engine):

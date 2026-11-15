@@ -28,8 +28,8 @@ from hkcore.cases import EXCERPT_MAX
 from hkcore.triage import refused_restart
 
 OFFER_TTL_S = 86400    # an offer lasts this long, whatever becomes of its case
-#   a day, like a fix code (the maintainer's pick, 2026-11-07: a push read the next morning still works); no offer
-#   has been made yet
+#   a day, like a fix code (the maintainer's pick, 2026-11-07: a push read the next morning still works). Not
+#   measured: no offer made and no entry yet (2026-11-14); look again at the first offer
 OFFER_GONE = "this offer was already used or has expired"
 OFFER_BUTTON = "Do this automatically next time"
 RESUME_BUTTON = "Resume auto-fix"
@@ -43,7 +43,9 @@ AGAIN_S = 26 * 3600    # a finding first seen within this of the entry's last ru
 NEXT_NIGHT_S = 18 * 3600    # came back this long after or later: "again the next night"
 #   a nightly job's next run lands about a day later: 18 h is past any rerun the same night
 CHECK_RUNS, CHECK_MIN_S, CHECK_MAX_S = 3, 300, 1800    # the check deadline: CHECK_RUNS card runs, clamped
-#   one more than DEBOUNCE_RUNS, so the finding had the two whole runs it needs to close; the 5 and 30 min clamp is the builder's call, not measured (no safe-list run yet)
+#   3 runs: a card finding closes 2 runs after its last sighting (60 s card p90 124 s, 5 min 602 s, 10 min 1,202 s,
+#   2026-11-02 to 11-14), so 3 is 1.5 times that; the 5 min floor is 2.4 times a 60 s card's closing time; the 30 min
+#   cap is 3 runs of a 10 min card; no safe-list run yet
 # results of a run whose tool started: they count for came back ("unchecked" ran too, and "at most once a day" counts it)
 RAN = ("running", "checking", "worked", "failed", "unchecked")
 AFTER_RESTART = "judged by the finding after a restart"

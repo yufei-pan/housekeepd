@@ -40,21 +40,24 @@ from hkcore.notify import PRIORITY, clean_text, shown_body
 # conversation, since Claude's prompt cache keeps a turn for an hour: that is a cost, never a reason to deny. No
 # process ends by its age either: the longest real turn was 1.75 h and none hung, Claude Code bounds its own tool
 # calls, a person can Stop any turn, and the one turn nobody watches, the scout's, ends when the next day's starts.
-CLOSE_GRACE_S = 1.0    # after a result: a message crossing it, or the CLI's next turn, keeps the process. Not measured
-# closer: a second covers the CLI starting its own next turn, and no turn has been seen cut by it
+CLOSE_GRACE_S = 1.0    # after a result: a message crossing it, or the CLI's next turn, keeps the process. 1 s: after a
+# result the CLI's own next turn began within 0.05 s in all 5 cases seen (73 transcripts, 2026-11-05 to 11-14), the
+# next nearest 4.2 s later; thin (2 of the 5 are not task ends), and a miss costs one --resume. Not measured closer:
+# look again about 2026-12-14
 STOP_WAIT_S = 1.0    # a process that didn't end by itself: the unit's SIGTERM can reach it before the daemon's stop event
 # (systemd signals the whole cgroup at once, so the race is milliseconds; the measured stops took 0 to 3 s in all)
 PROMPT_PUSH_S = 20    # a prompt still open after this long pushes, so someone at the page isn't pinged: half of the
 # measured prompts were answered within 9.2 s and 36% were still open at 20 s (2026-11-07)
 TYPED_PUSH_S = 120    # a typed turn this long pushes its result when it ends: 79% of measured turns ended inside it,
 # so a person still at the page sees the result there (2026-11-07)
-STOP_TERM_S = 10    # a stopped process with no exit after this long gets SIGTERM. Not measured: no stopped process has
-# needed it in the measured week; 10 s is far past an interrupt's answer, so one still there ignored it
+STOP_TERM_S = 10    # a stopped process with no exit after this long gets SIGTERM. Not measured: 0 of 184 process starts
+# (2026-11-05 to 11-14) needed it after a good turn, the exit time is not logged, and a user Stop that needed it leaves
+# no line; 10 s is far past an interrupt's answer, so one still there ignored it. Look again about 2026-12-14
 STOP_KILL_S = 5    # and SIGKILL this long after that: the measured service stops each took 0 to 3 s after SIGTERM
 LIMIT_RETRY_S = 3600    # a `limited` case tries again this often when its reset is unknown or further off, or at its
 # reset if that comes first; also how long pick-ups wait after a failed turn nobody typed. One failed try an hour costs
-# a spawn, and with the maintainer's plan a limit is rare (the maintainer's pick, 2026-11-07; no `limited` state in
-# the measured week)
+# a spawn, and with the maintainer's plan a limit is rare (the maintainer's pick, 2026-11-07). Not measured: one limit
+# event from 2026-11-02 to 11-14; look again at the next out-of-limit episode
 STDERR_KEEP = 4096    # bytes of a process's stderr kept for its failure line: the line is display, its last few lines
 WHY_MAX = 200    # characters of `agent_why`
 SHOWN_MAX = 400    # characters of a prompt's `shown` in the status and in a detail polled with `after`

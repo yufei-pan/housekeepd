@@ -716,8 +716,9 @@ at any point ends the same, and the daemon tells the parent conversation once th
 does; a crash after the marker went but before the telling loses only that telling), renames back a `.old-<name>` that
 has no `<name>` (a crash before the install: the old version is in place and the proposal open), and drops every other
 `.new-*` and `.old-*`; it reloads if it changed anything. An open proposal that merely has the installed content, with
-no marker, is never approved by a restart. `thin()`, hourly, removes frozen copies of proposals decided over 30 days
-ago, except each tool's current approved one.
+no marker, is never approved by a restart. `thin()`, hourly, removes frozen copies of proposals decided over
+`CASES_KEEP_S` (365 days) ago, except each tool's current approved one: a copy stays as long as its case, whose page
+reads it (the user's pick, 2026-11-14).
 
 **Reject** closes the case with the reason. Dismiss on a `tool` case means Reject; `taps` leaves it out, since a tool case is
 decided by Approve and Reject. After either decision the parent conversation (`HK_CASE`, sent as `case`) gets a strict turn through
