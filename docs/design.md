@@ -287,10 +287,13 @@ it doesn't know:
   sd_booted(3)'s own test, which also holds for a host with no `systemctl`) there are no socket units and `list-sockets`
   isn't run: it would exit 1, saying it can't operate, and grey the card of a host that never had a socket unit.
   `ss -p` reads every process's open files before it lists the sockets, so a socket opened in between has no process
-  and reads as the kernel's: short-lived UDP sockets on ephemeral ports did, 38 times on four hosts in 11 days, each
-  gone by the next run. So when a UDP socket has no process, `ss` runs once more in the same run, and each such socket
-  is taken from that read: with its process if it names one now, left out if it is gone. A listener the kernel holds
-  is still there; nothing is stored between runs, and a second read that fails fails the run as the first would.
+  and reads as the kernel's: short-lived sockets on ephemeral ports did, 38 on UDP on four hosts and 2 on TCP on one
+  in 11 days, each gone by the next run. So when a socket (either protocol) has no process, `ss` runs once more in the
+  same run, and each such socket is taken from that read: with its process if it names one now, left out if it is
+  gone. The Security card, the inventory and the CVE watch share this read (`hkinv.read_sockets`), so all three say
+  the same of one socket. A listener the kernel holds is still there; nothing is stored between runs, and a second
+  read that fails fails the Security run as the first would (and leaves the inventory's and the CVE watch's sockets
+  unanswered, as a failing first read does).
 - The Security card reads tunnels through the same `hkinv.read_tunnels`, so a config is parsed by one rule for both. It
   reads the processes only when the site names a tunnel program. It reviews **each target the config names**, one
   finding per address and port whether or not something listens there, on this machine or another (the user's pick,

@@ -1287,16 +1287,22 @@ entries go last, in the same commit as the change:
   closed it, so a wrong close is seen in the digest and may be raised again by the next read.
 
 ## 2026-11-15 An orphan in a joined read is checked by reading again
-- Changed: when `ss -Hltnup` shows a UDP socket with no process, the Security card's tool runs it once more in the same
-  run and takes each such socket from that read (`settled`): with its process if it names one now, left out if it is
-  gone; a socket only the second read holds waits for the next run. A second read that fails fails the run. Nothing
-  is stored between runs, and TCP sockets are not read again.
-- Why we had to change: 38 findings `listen:udp/<port>:kernel` on four hosts in 11 days, each on an ephemeral port,
-  each seen by one run and closed by the next; an agent sent to one saw about 50 wildcard UDP sockets open and close
-  within milliseconds in 2 minutes.
+- Changed: when `ss -Hltnup` shows a socket with no process, either protocol, `hkinv.read_sockets` runs it once more in
+  the same run and takes each such socket from that read (`settled`): with its process if it names one now, left out if
+  it is gone; a socket on an address and port the first read didn't hold waits for the next run. The Security card, the
+  inventory and the CVE watch read through it, so all three say the same of one socket (the inventory's and the CVE
+  watch's "Exposure not known: kernel:<port>" came from the same orphan). A second read that fails fails the Security
+  run, and leaves the inventory's and the CVE watch's sockets unanswered, as a failing first read does. Nothing is stored
+  between runs.
+- Why we had to change: 38 findings `listen:udp/<port>:kernel` on four hosts and 2 `listen:tcp/<port>:kernel` on one, in
+  11 days (2026-11-04 to 11-14), each on an ephemeral port, each seen by one run and gone by the next; an agent sent to
+  one saw about 50 wildcard UDP sockets open and close within milliseconds in 2 minutes.
 - Original design was wrong because: `ss -p` reads every process's open files first and lists the sockets after (seen
   with strace on iproute2 6.15), so a socket opened between the two has no owner in the join, and the tool read "no
-  process" as "the kernel holds it", an answer the source never gave.
-- Lesson: when one read joins two lists taken at two moments, whatever changed between them looks orphaned; before
-  reporting an orphan, read it once more in the same run and report it only if it is still there, as the second read
-  has it. The second read needs no stored state, and a real orphan (a listener the kernel holds) passes it.
+  process" as "the kernel holds it", an answer the source never gave. The first fix read again for UDP only,
+  on the belief that TCP never did it (the store held 2 on one host), and only in the Security tool, so the inventory
+  and the CVE watch still said "kernel" for the same socket.
+- Lesson: when one read joins two lists taken at two moments, whatever came or went between them can look orphaned;
+  before reporting an orphan, read it once more in the same run and report it only if it is still there, as the second
+  read has it, in the one function every tool that shares the read calls. The second read needs no stored state, and a
+  real orphan (a listener the kernel holds) passes it.
