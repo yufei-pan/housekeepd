@@ -1493,21 +1493,27 @@ class _UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         super().__init__(str(path), _Handler)
 
     def server_bind(self):
-        """Binds the socket, 0600 from its first moment. Its folder must be one nobody else can change: a real folder (a
-        link is not followed), the daemon's own, and not writable by group or others, whatever its other bits (a 0755
-        folder made by hand works, as it is; nobody's folder is chmodded). Connecting to a unix socket needs write
-        permission on it, and the CLI token is 0600 too, so a folder others can read and enter lets them see the
-        socket's name and nothing more. One others can write could have the socket or the token replaced: refused."""
+        """Binds the socket, 0600 from its first moment. Its folder must be one nobody else can change: a folder (a link is
+        followed, and what it points to must qualify) that is the daemon's own and not writable by group or others,
+        whatever its other bits (a 0755 folder made by hand works, as it is; nobody's folder is chmodded). Connecting to
+        a unix socket needs write permission on it, and the CLI token is 0600 too, so a folder others can read and enter
+        lets them see the socket's name and nothing more. One others can write could have the socket or the token
+        replaced: refused."""
         path = Path(self.server_address)
         try:
             path.parent.mkdir(mode=0o700, parents=True)
         except FileExistsError:
             pass
-        st = os.lstat(path.parent)    # lstat, so a link is seen as a link
-        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o022:
-            raise ValueError("%s: the socket's folder %s must be a real folder (not a link) of root's that group and "
-                             "others can't write (it is %s, owner uid %d): fix it, or set paths.socket to a folder "
-                             "of its own" % (path, path.parent, stat.filemode(st.st_mode), st.st_uid))
+        try:
+            st = os.stat(path.parent)
+            seen = "%s, owner uid %d" % (stat.filemode(st.st_mode), st.st_uid)
+            ok = stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and not st.st_mode & 0o022
+        except FileNotFoundError:    # a link to nothing
+            seen, ok = "a link to nothing", False
+        if not ok:
+            raise ValueError("%s: the socket's folder %s must be a folder of root's that group and others can't write "
+                             "(it is %s): fix it, or set paths.socket to a folder of its own"
+                             % (path, path.parent, seen))
         if socket_in_use(path):
             raise OSError("another housekeepd is listening on %s" % path)
         try:

@@ -667,7 +667,7 @@ def test_stale_socket_is_replaced_and_removed_on_close():
 
 
 def test_socket_in_a_shared_folder_is_refused():
-    with pytest.raises(ValueError, match="must be a real folder"):
+    with pytest.raises(ValueError, match="must be a folder of root's"):
         web.make_servers(FakeEngine(), Config(socket=Path("/tmp/hk-web-test.sock"),
                                               events_listen=None))
     assert stat.S_IMODE(os.stat("/tmp").st_mode) == 0o1777 and not Path("/tmp/hk-web-test.sock").exists()
@@ -971,7 +971,7 @@ def test_a_socket_folder_that_group_or_others_can_write_is_refused_and_keeps_its
                 os.chmod(run, mode)
                 before = os.stat(run).st_mode    # as the kernel kept it (a setgid bit goes when the group isn't ours)
                 assert before & 0o022
-                with pytest.raises(ValueError, match="must be a real folder .* can't write .*fix it") as e:
+                with pytest.raises(ValueError, match="must be a folder of root's that group and others can't write .*fix it") as e:
                     web.make_servers(FakeEngine(), Config(socket=run / "web.sock", cli_token=run / "cli.token",
                                                           events_listen=None))
                 assert "it is %s," % stat.filemode(before) in str(e.value)
@@ -981,22 +981,26 @@ def test_a_socket_folder_that_group_or_others_can_write_is_refused_and_keeps_its
         shutil.rmtree(base, ignore_errors=True)
 
 
-def test_a_socket_folder_that_is_a_link_or_not_a_folder_is_refused_and_its_target_is_untouched():
-    """A link is never followed, whatever it points to (a folder the rule would take, one the daemon would make, a dead
-    end), and a file where the folder should be is refused with the message, not a bind error."""
+def test_a_socket_folder_that_is_a_link_is_judged_by_what_it_points_to():
+    """A link is followed, as it always was: one to a folder that meets the rule works and leaves its target's mode
+    alone; one to a folder group or others can write, one to nothing, and a file where the folder should be are refused
+    with the message (not a bind error), and nothing is made behind them."""
     base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
     try:
-        for name, mode in (("open", 0o755), ("private", 0o700)):
+        for name, mode in (("open", 0o755), ("shared", 0o777)):
             (base / name).mkdir()
             os.chmod(base / name, mode)
             os.symlink(base / name, base / ("link-" + name))
         os.symlink(base / "nowhere", base / "link-dead")
         (base / "file").write_text("x")
-        for name in ("link-open", "link-private", "link-dead", "file"):
-            with pytest.raises(ValueError, match="must be a real folder"):
+        servers = web.make_servers(FakeEngine(), Config(socket=base / "link-open" / "web.sock", events_listen=None))
+        assert stat.S_IMODE(os.stat(base / "open").st_mode) == 0o755
+        assert stat.S_ISSOCK(os.stat(base / "open" / "web.sock").st_mode)    # bound behind the link
+        servers[0].server_close()
+        for name in ("link-shared", "link-dead", "file"):
+            with pytest.raises(ValueError, match="must be a folder of root's that group and others can't write"):
                 web.make_servers(FakeEngine(), Config(socket=base / name / "web.sock", events_listen=None))
-        assert stat.S_IMODE(os.stat(base / "open").st_mode) == 0o755 and not list((base / "open").iterdir())
-        assert stat.S_IMODE(os.stat(base / "private").st_mode) == 0o700 and not list((base / "private").iterdir())
+        assert stat.S_IMODE(os.stat(base / "shared").st_mode) == 0o777 and not list((base / "shared").iterdir())
         assert not (base / "nowhere").exists()
     finally:
         shutil.rmtree(base, ignore_errors=True)
@@ -1030,7 +1034,7 @@ def test_a_socket_folder_of_another_owner_is_refused_without_root():
     """Root owns /usr: for any other user it is a folder of another owner, refused before anything is made there."""
     if os.geteuid() == 0 or os.stat("/usr").st_uid == os.geteuid():
         pytest.skip("needs a user who doesn't own /usr (the root case is the next test)")
-    with pytest.raises(ValueError, match="must be a real folder.*owner uid %d" % os.stat("/usr").st_uid):
+    with pytest.raises(ValueError, match="must be a folder of root's.*owner uid %d" % os.stat("/usr").st_uid):
         web.make_servers(FakeEngine(), Config(socket=Path("/usr/hk-web-test.sock"), events_listen=None))
     assert not Path("/usr/hk-web-test.sock").exists()
 
@@ -1045,7 +1049,7 @@ def test_a_socket_folder_of_another_owner_is_refused_and_a_missing_one_is_made_0
             theirs.mkdir()
             os.chmod(theirs, mode)
             os.chown(theirs, 65534, 65534)
-            with pytest.raises(ValueError, match="must be a real folder"):
+            with pytest.raises(ValueError, match="must be a folder of root's"):
                 web.make_servers(FakeEngine(), Config(socket=theirs / "web.sock", events_listen=None))
             assert not (theirs / "web.sock").exists()
         servers = web.make_servers(FakeEngine(), Config(socket=base / "new" / "deeper" / "web.sock",
