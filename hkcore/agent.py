@@ -1977,11 +1977,14 @@ class AgentRunner:
         return self._stopping()
 
     def _finish(self, proc):
-        """The process is gone. Held words and whatever never got through start `--resume`; a good or stopped turn goes
-        idle; a failed one the limit refused waits for its reset; a session that isn't there starts over once with the
-        evidence and every word it was given; anything else is a failure line, and nothing retries by itself: words written
-        and not proved taken go with whatever does start, or wait in `agent_held` for the next message. While the
-        daemon stops, none of that: the row stays for the next start, which continues the turn."""
+        """The process is gone. Held words and whatever never got through (the outbox: words told before the process's
+        first `init`, which is when they are written, so a process that dies without one hands them on) start `--resume`
+        at once, even after a failed start; a
+        good or stopped turn goes idle; a failed one the limit refused waits for its reset; a session that isn't there
+        starts over once with the evidence and every word it was given; anything else is a failure line, and nothing else
+        retries by itself: words written and not proved taken go with whatever does start, or wait in `agent_held` for
+        the next message. While the daemon stops, none of that: the row stays for the next start, which continues the
+        turn."""
         code = proc.popen.wait()
         proc.stderr_reader.join(STDERR_WAIT_S)
         self._drop_stdin(proc)    # from here no one flushes this outbox, and a message still reaches it until below
