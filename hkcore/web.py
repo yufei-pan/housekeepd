@@ -164,9 +164,12 @@ _PEM_HEAD, _PEM_TAIL = re.compile(scrub.PEM_HEAD), re.compile(scrub.PEM_TAIL)
 # take from the stored copy (indented in YAML, a k8s secret) is held whole here too. A line with any other character
 # stops them.
 _PEM_BODY = re.compile(scrub.PEM_BODY + "*")
-# A body line of the third rule (a key with a prefix on every line), and a line that ends in a piece its cut branch
-# takes when the text ends there: the rule's own pieces.
-_PEM_RUN, _PEM_CUT = re.compile(scrub.PEM_RUN), re.compile(scrub.PEM_CUT)
+# A body run of the third rule (a key with a prefix on every line), and a line that ends in a piece its cut branch
+# takes when the text ends there: the rule's own pieces. A DEK-Info header counts as a run too: the rule's start reads
+# an encrypted traditional key's head, DEK-Info and ciphertext as two gaps, each up to its reach, and a hold that
+# measured one span from the head to the ciphertext sent a key logged as journal entries (one per key line) of about
+# 3.5 KB or more live, where the stored copy hides it (2026-11-15). A stray DEK-Info line only holds a little longer.
+_PEM_RUN, _PEM_CUT = re.compile(scrub.PEM_RUN + "|" + scrub.DEK_INFO), re.compile(scrub.PEM_CUT)
 _PEM_ARMOUR = re.compile(scrub.PEM_ARMOUR_CUT)    # an END line cut short, which the rule takes up to the end of the text
 _LINES = re.compile(r"[^\n]*\n|[^\n]+")
 
@@ -226,6 +229,7 @@ class _Reach:
         if cut_end and before + cut_end.start() - start <= scrub.PEM_REACH:
             # The rule may take the text's end up to PEM_REACH after the cut line's own end, and with five or more
             # dashes in a row it may start at the last five, so its end is anywhere up to the line's: anchor there.
+            # The hold then waits HOLD_REACH from the anchor, longer than the rule's PEM_REACH needs (a delay only).
             self.gap = 0
         if line.strip(" \t\r\n"):    # blank lines leave the cut branch as it was: it takes them after its piece
             end = _PEM_CUT.search(line)
@@ -237,21 +241,23 @@ class _Reach:
 
 class _LineDoor:
     """A run's output redacted as it streams, so the stream sends what the door makes of the stored copy, for a key that
-    has its BEGIN line: the joined output is then scrub.redact of the joined input. scrub's only rules that span lines
-    are the private-key ones, and the stream holds only for those that start at a head. The ones that start with no
-    BEGIN line (the mirror, read back from a key's END line, and the branches that start at a first body line) are not
-    held for: a key whose BEGIN line is not in the output shows in a live run, though the stored copy hides it (a
-    known limitation, docs/limitations.md: "A private key whose BEGIN line is not in the output shows in a live run").
-    So a line that leaves a head open (no tail after it) starts a hold, and the hold lasts while any of those rules
-    could still reach past its last line (_Reach):
+    has its BEGIN line and whose lines sit within HOLD_REACH of each other: the joined output is then scrub.redact of
+    the joined input. scrub's only rules that span lines are the private-key ones, and the stream holds only for those
+    that start at a head. The ones that start with no BEGIN line (the mirror, read back from a key's END line, and the
+    branches that start at a first body line) are not held for: a key whose BEGIN line is not in the output shows in a
+    live run, though the stored copy hides it (a known limitation, docs/limitations.md: "A private key whose BEGIN line
+    is not in the output shows in a live run"). The same holds past HOLD_REACH: two lines of a headed key further apart
+    than that are two chains for the forward rules, but the mirror, read back from the END line, can still cross the
+    gap in the stored copy, and the stream has by then sent the lines before it, so the rest may show live (the same
+    limitation). So a line that leaves a head open (no tail after it) starts a hold, and the hold lasts while any of
+    those rules could still reach past its last line (_Reach):
     - the first two (a block of base64 lines, with or without its END line): while every line since the head is one
       their body holds (`_PEM_BODY`, their own class);
     - the third (a prefix, a quote mark or a colour code on every line, or a journal entry per line): while at most
-      HOLD_REACH characters have passed since the head or the last body run (`_PEM_RUN`) within reach of the one
-      before, or while the held text
-      ends in a piece its cut branch would take were the text to end there (`_PEM_CUT`; blank lines after it keep
-      that so), or while at most scrub.PEM_REACH characters have passed since an END line cut short
-      (`_PEM_ARMOUR`) that came within reach of the last body run.
+      HOLD_REACH characters have passed since the head or the last body run (`_PEM_RUN`: a body run or a DEK-Info
+      header) within reach of the one before, or while the held text ends in a piece its cut branch would take were the
+      text to end there (`_PEM_CUT`; blank lines after it keep that so), or while at most HOLD_REACH characters have
+      passed since an END line cut short (`_PEM_ARMOUR`) that came within scrub.PEM_REACH of the last body run.
     The door reads a text with terminal codes twice, as it is and with its codes out (scrub.strip_codes: a head, a
     body line or a value the codes split is whole there), so the hold reads each line both ways, the second with
     lengths in stripped characters, and lasts while either could reach past. A line that brings a tail and leaves no

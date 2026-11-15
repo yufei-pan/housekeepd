@@ -3415,8 +3415,8 @@ def test_the_stream_holds_a_prefixed_key_and_reads_like_the_door():
 
 def test_a_hold_is_sent_once_no_key_rule_can_reach_past_it():
     """A lone head line, then journal lines with no body run: once more than HOLD_REACH characters (the journal
-    rule's reach, the longer one) have passed and the lines are no block's body (`[`), no key rule can reach further,
-    so the stream sends what it held, before the run ends, as the door reads it: the head shows."""
+    rule's reach, the longer one) have passed and the lines are no block's body (`[`), no key rule that starts at a head
+    can reach further, so the stream sends what it held, before the run ends, as the door reads it: the head shows."""
     from hkcore import scrub, web
     door = web._LineDoor(lambda: ())
     head = "2026-11-08T10:00:00+0000 host-01 app[3]: found " "-----BEGIN " "PRIVATE KEY-----\n"

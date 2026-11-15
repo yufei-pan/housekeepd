@@ -2783,8 +2783,10 @@ def test_a_whole_key_is_hidden_in_every_shape(t):
 @pytest.mark.parametrize("t", P1_TYPES)
 def test_a_whole_key_streamed_a_line_at_a_time_is_the_stored_copy(t):
     """The live stream of a key with its BEGIN line, a line per call as the runner feeds it, is redact() of the whole
-    text in every shape, journalctl's four forms at their largest real entries too, as is and with CRLF. With the hold
-    at PEM_REACH a key logged as `journalctl -o json` entries showed most of its body live (78 of 90 lines)."""
+    text in every shape of hk_keygen.shapes() (journalctl's four forms at the sizes its draw gives) and in the four
+    forms at their largest real entries (hk_keygen.LARGEST_JSON), as is and with CRLF: every shape at real entry sizes,
+    nothing larger (the test below takes a key with a second gap). With the hold at PEM_REACH a key logged as
+    `journalctl -o json` entries showed most of its body live (78 of 90 lines)."""
     _ready()
     shapes, missed = dict(hk_keygen.shapes(), **{n + " (largest)": f for n, f in hk_keygen.JOURNAL_LARGEST.items()}), []
     for i, key in enumerate(_p1_keys(t)[:2]):
@@ -2793,6 +2795,26 @@ def test_a_whole_key_streamed_a_line_at_a_time_is_the_stored_copy(t):
                 text = "before line\n" + hk_keygen.VARIANTS[vn](sf(key)) + "after line\n"
                 if _streamed_lines(text) != redact(text):
                     missed.append((i, sn, vn, key))
+    assert not missed, _failed(missed)
+
+
+def test_an_encrypted_traditional_key_in_large_journal_entries_is_hidden_in_the_stream():
+    """A passphrase-encrypted traditional key (`Proc-Type`, `DEK-Info`) in journalctl's four forms, one entry per key
+    line and every entry 4,500 characters as `-o json` (the largest real one is 1,606), a line per call: the stream is
+    redact() of the whole text and shows no body line. The stored rule's start reads such a key's head to its DEK-Info
+    header and the header to the ciphertext as two gaps, each up to JOURNAL_REACH, about two entries apiece; a hold
+    that measured one span from the head to the ciphertext (about four entries) sent the key live from entries of
+    about 3.5 KB. 4,500 is above that and below where each half passes the reach (about 6 KB), so the test fails
+    without web._PEM_RUN's DEK-Info alternative and holds with it."""
+    _ready()
+    missed = []
+    for i, key in enumerate(_p1_keys("trad_rsa2048_enc")):
+        lines = hk_keygen.body_lines(key)
+        for sn in hk_keygen.JOURNAL_LARGEST:
+            text = "before line\n" + hk_keygen.SHAPES[sn](key, 4500) + "after line\n"
+            out = _streamed_lines(text)
+            if out != redact(text) or _shown_lines(out, lines):
+                missed.append((i, sn, key))
     assert not missed, _failed(missed)
 
 
