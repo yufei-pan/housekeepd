@@ -1123,23 +1123,24 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   queued, even with stdin closed at once (probed on 2.1.325, 2026-11-14). So when this process's `init` listed
   `interrupt_cancel_queued_v1` (`CANCELS`, not in the public docs), the interrupt says `cancel_queued: true`; the CLI
   then drops what waits and answers `{"still_queued": [], "cancelled": [<uuids>]}`, and no queued turn runs (the user's
-  pick 2026-11-14, "Cancel queued words"). `_stop_process` sorts the process's words under its write lock, where no
-  flush is half-way, so each is in one place: never written (the outbox, which before the first `init` holds every
-  follow-up, and a first message the Stop beat) or listed as `cancelled` is dropped and named. A listed word is found by
-  its uuid in `stamps`, in the order written, not in `unseen`: a `result` clears that, and a word the turn did not fold
-  in is still queued in the CLI then. A word written and not listed in an answer was taken by the turn the Stop ended (a
-  word the CLI folded into it, or the first message just started), so it isn't named. After an `init`, with no cancel
-  asked (an older CLI) or no answer in time, the same line adds `Claude Code may still run what it was sent: <words>`
-  for every word written after the first message, read from `stamps`: one a `result` cleared from `unseen` is named
-  too, and so is one the turn had folded in, the cautious direction. Before the first `init` nothing has listed the
-  capability, so the interrupt goes plain, and it aborts the first message's turn before any model call (probed,
-  2.1.325): that turn was the stopped turn's, so it isn't named, and the CLI ends with its stdin. `stop_turn` waits up
-  to `CANCEL_WAIT_S` (1 s; the six probed answers all came after the init with no tool running, the slowest in 9 ms; one
-  during a running tool is not yet measured) for the answer, when the process's `init` listed the capability, the
-  interrupt went out and a follow-up line was ever written to it; with none in time the line says the words may still
-  run (a CLI that was sent the cancel has cancelled them, however late it answers). The first Stop,
-  or one with no live process, with nothing waiting says `stopped: <why>` alone; a repeat Stop writes a line only for
-  what was held since the first, so with nothing new it writes none. The words
+  pick 2026-11-14, "Cancel queued words"). Nothing but the first message is written before the first `init`
+  (`_flush`), so before it nothing has listed the capability and the interrupt goes plain: it aborts the first
+  message's turn before any model call (probed, 2.1.325), which is the stopped turn's, and the CLI ends with its
+  stdin. Words told meanwhile wait in the outbox and are dropped unwritten. `_stop_process` sorts the process's words
+  under its write lock, where no flush is half-way, so each is in one place: never written (the outbox, and a first
+  message the Stop beat) or listed as `cancelled` is dropped and named. A listed word is found by its uuid in `stamps`,
+  the words in the order written, not in `unseen`: a `result` clears that, and a word the turn did not fold in is still
+  queued in the CLI then. A written word the answer doesn't list was taken by the turn the Stop ended (a word the CLI
+  folded into it, or the first message just started), so it isn't named. With no answer read (no cancel asked, as with
+  an older CLI, or none within `CANCEL_WAIT_S`) and a follow-up line ever written, nothing says which of the sent words
+  still wait, and any list would be a guess (three reviews each found a wrong one): the line names none, and adds
+  `Claude Code didn't confirm the cancel: what it was already sent may still run`. The condition is not narrowed by
+  whether the interrupt could be written: stdin shut says nothing of what waits. `stop_turn` waits up to `CANCEL_WAIT_S`
+  (1 s; 2.1.325 answered 6 of 6 probes within 9 ms, five during a running Bash tool and one during model output) for
+  the answer, when the process's `init` listed the capability, the interrupt went out and a follow-up line was ever
+  written to it. The first Stop, or one with no live process, with nothing waiting says `stopped: <why>` alone; a
+  repeat Stop writes a line only for what was held since the first, so with nothing new it writes none. The sentence's
+  known limitation is in `docs/limitations.md` (chief's decision C31, 2026-11-15). The words
   are the person's and the agent's own: `agentrules.without_notes` takes housekeepd's own notes off the start of each
   (the carry-on's, the restart's, the caution's `_unproved` adds), as `_finish` keeps the carry-on out of what it
   holds, so a Stop during a carry-on's start-up or a retry's names the words behind the note, or none (round 1 of R28's

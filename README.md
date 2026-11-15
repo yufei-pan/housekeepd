@@ -450,22 +450,18 @@ With `[agent] command` set, any case can hold a conversation with the real Claud
 its own session. Typed words run in `typed_mode`, and everything else, a suggestion included, in `turn_mode`. A message during
 a turn reaches Claude in that turn; one in the moment the process is closing is kept and starts `--resume` when it
 exits. A failure is a line on the case with Claude's own words, and nothing retries by itself, except that a session
-Claude no longer has starts a new one with the case's evidence again, and that words you told before Claude Code's first
-turn began start `--resume` when it ends without that turn. Words you sent that a failed turn may have read wait
+Claude no longer has starts a new one with the case's evidence again, and that a word you sent while Claude Code was still
+starting (after the message that started it) starts `--resume` with that message when it ends without a first turn. Words you sent that a failed turn may have read wait
 for your next message (a line says so), behind a note telling Claude to check what was done before repeating anything. `/api/status` says whether the agent is on, and
 why not. A turn has only the built-in tools housekeepd names for it (`--tools`, `AGENT_TOOLS` in `hkcore/agentrules.py`), whatever its
 permission rules say: no crons, no routines; messaging your other live sessions is allowed (the scout's turn has neither tool); a built-in tool a new Claude Code adds stays out until it is added there. `--tools` does not name MCP tools: the scout passes `--strict-mcp-config` and has none, and other turns keep yours, which take a tap in their strict rules.
 
 Typed words always start at once, and so do turns nobody asked for at that moment (a note picked up, a tool's verdict,
 a carry-on): there is no cap on how many run at once. A config that sets `[agent] max_running` still caps those: over it
-they queue, oldest first, while a note just waits for a free slot. Stop interrupts the turn and voids its prompts, and drops what waits for it, with
-a line naming the words it dropped. A word told before Claude Code's first turn begins is not written to it until then, so
-a Stop before then names it as dropped. Words already sent wait in Claude Code's own queue: Stop asks it to cancel them,
-where its init says it can (2.1.325 does), and the line names the words its answer lists, which never run. An older Claude
-Code is sent a plain interrupt and may run them once the turn is over. With no answer within 1 s the line says the words
-may still run: one that was asked to cancel has cancelled them, however late it answers. A process that won't go gets
-SIGTERM after 10 s and SIGKILL 5 s later, and so does one still there 10 s after its turn
-ended (a hook can hold it): a line says so, the good turn stays good, and a reply held meanwhile starts at once. No turn is
+they queue, oldest first, while a note just waits for a free slot. Stop interrupts the turn, voids its prompts and drops
+what waits for it; a line names the words it dropped. If Claude Code can't confirm it cancelled what it was already sent,
+the line says that may still run. A process that won't go gets SIGTERM after 10 s and SIGKILL 5 s later, and so does one
+still there 10 s after its turn ended (a hook can hold it): a line says so, the good turn stays good, and a reply held meanwhile starts at once. No turn is
 stopped for running long, and no prompt is denied for waiting: it waits for you, or on the scout for the next day's look,
 which denies it saying a newer run took over. Out of limit is not a failure: the case goes `limited`, with one push saying when it tries again, and
 tries again by itself in strict mode (a scout's turn in its own) every hour or at the reset, whichever comes first, so credits bought mid-window
@@ -1023,6 +1019,9 @@ Each is explained in `docs/limitations.md`.
   for a flaw in another (`sshd`); one Expected tap on the CVE ends it.
 - A word typed as a turn ends, or as Claude Code hits the usage limit, followed by a crash in that moment, leaves no trace.
 - After a crash, your last words go with your next message behind a note to check first, so they can reach Claude twice.
+- When Claude Code doesn't answer a Stop's cancel (an older Claude Code, an answer later than 1 s, or its input already
+  closed), the line says it wasn't confirmed and that what was sent may still run, and names none of those words, though
+  Claude Code may have cancelled them.
 - The CVE card's "Not asked" line names what no feed answers for, and a record with no rating is counted, never clear;
   no automatic match can push for these.
 - A CVE push can be off target, or stale after a vendor patch, and one CVE on three hosts, or on three things to fix on
