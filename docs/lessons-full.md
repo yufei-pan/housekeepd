@@ -1069,3 +1069,17 @@ entries go last, in the same commit as the change:
   first whole run, then goes, shown or not: one that waited for its CVE was copied to whatever carried it next, and hid a new owner
   of an old CVE (the review found it). This goes against 2026-11-03's "re-keying carries an old item over only to the
   same who" only because the old key named no who.
+
+## 2026-11-14 A safe-list run's words are built once, at the server
+- Changed: `/api/safe` and `hk safe --json` send a last run's `reason` as the words to show, built by one function in
+  the safe list (`run_reason`): "not confirmed: <the tool's words>" for a run whose tool ended not confirmed, nothing for
+  a plain run or one cut by a restart, a failed run's own text. A running run's reason is "" where it was null. Before,
+  the server sent the stored reason as it was: the page and `hk safe` showed it raw, while the digest and the case
+  timeline wrapped it or left it out.
+- Why we had to change: a review found the four places disagreeing about one run. The digest said nothing of a run cut
+  by a restart, while `hk safe` and the page said "(judged by the finding after a restart)"; a fix that started nothing
+  read as fixed in one place and as not confirmed in another.
+- Original design was wrong because: the server sent stored state and left each client to make words of it, which is
+  what 2026-11-03's "a finding's class and 'needs you' are fields, set once at the source" warns against.
+- Lesson: when several clients show one record, the server sends the words to show, built once beside the rule that
+  decides them; a stored reason is input to that rule, never shown raw.
