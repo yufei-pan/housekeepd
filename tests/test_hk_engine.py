@@ -5064,6 +5064,15 @@ def test_one_run_with_all_three_kinds_keeps_no_row_base64_or_refused_button_in_i
     assert (engine.config.out_dir / str(r.run_id) / ("%d-1.png" % r.run_id)).read_bytes() == PNG
 
 
+def test_bad_rows_and_then_an_image_fence_left_open_end_the_stored_text_with_the_dropped_image_first(engine):
+    """Engine._run puts the inventory block last in its walker, so its bad-rows line follows what an open image gives."""
+    _, b64 = _image_output()
+    r = inv_run(engine, inv_output("nonsense", INV_SSL, tail="```image disk.png Disk use\n" + b64 + "\n"))
+    assert r.output.endswith("{{dim:image dropped: not a PNG or JPEG}}\n{{dim:inventory: 1 bad rows dropped}}\n")
+    assert b64 not in r.output and engine.store.latest(INVENTORY_TOOL, "vps")["output"] == r.output
+    assert inv_open(engine) == {"openssl": "3.5.1"}
+
+
 def test_a_last_line_held_by_the_inventory_filter_still_reaches_the_image_filter(engine):
     b = base64.b64encode(PNG).decode()
     r = inv_run(engine, "```image disk.png Disk use\n" + b + "\n```")    # no line ending after the closing fence
@@ -5363,6 +5372,46 @@ def test_resolve_after_a_newer_cut_off_run_that_does_not_print_it_could_not_tell
     assert answer["words"] == ("a run of host on vps that read the host after the check could not tell: "
                                "its output was cut off")
     assert [r["ident"] for r in open_rows(engine)] == ["unit:frps.service"] and kinds(engine) == ["fail"]
+
+
+@pytest.mark.parametrize("how", [dict(truncated=True), dict(exit=3)], ids=["cut off", "incomplete"])
+def test_resolve_after_a_newer_run_that_cant_tell_but_prints_it_says_still(engine, how):
+    """It was applied, and what it printed counts: the finding is there, whatever the run couldn't tell."""
+    fail_twice(engine, "vps", FRPS)
+    [case] = engine.store.cases(limit=10)
+    engine.runner = _During(engine, _newer_run(engine, [FRPS], **how), status_block([]))
+    answer = engine.resolve_case(case["id"], engine.clock.t)
+    assert answer["check"] == "still"
+    assert answer["words"].startswith("a run of host on vps that read the host after the check still shows it: fail")
+    assert [r["ident"] for r in open_rows(engine)] == ["unit:frps.service"] and kinds(engine) == ["fail"]
+
+
+def test_resolve_after_a_newer_clean_run_whose_answer_was_not_kept_could_not_tell(engine):
+    """_unsure is in memory: an entry that is missing reads as can't tell, so nothing closes on that run's silence."""
+    fail_twice(engine, "vps", FRPS)
+    [case] = engine.store.cases(limit=10)
+    newer = _newer_run(engine, [])
+
+    def before():
+        newer()
+        engine._unsure.clear()
+    engine.runner = _During(engine, before, status_block([]))
+    answer = engine.resolve_case(case["id"], engine.clock.t)
+    assert answer["check"] == "unknown" and answer["closed"] is None
+    assert answer["words"] == "a run of host on vps that read the host after the check could not tell: its answer was not kept"
+    assert [r["ident"] for r in open_rows(engine)] == ["unit:frps.service"] and kinds(engine) == ["fail"]
+
+
+@pytest.mark.parametrize("how", [dict(exit=None, timed_out=True), dict(exit=255, unreachable=True),
+                                 dict(exit=1, reason="exit 1")], ids=["timed out", "unreachable", "failed"])
+def test_resolve_on_a_check_that_failed_but_printed_it_could_not_tell(engine, how):
+    """Only an ok or incomplete run is applied, so only one of those can say the finding is still there: the output of
+    a check that failed, timed out or never reached the host is not read."""
+    cid = _finding_case(engine)
+    engine.runner.script[("host", "vps")] = result("host", "vps", engine.clock.t, status_block([WARN_UNIT]), **how)
+    answer = engine.resolve_case(cid, engine.clock.t)
+    assert (answer["check"], answer["closed"]) == ("unknown", None) and "could not tell" in answer["words"]
+    assert engine.store.case(cid)["closed"] is None
 
 
 def test_resolve_by_word_closes_a_capture_as_resolved_never_as_dismissed(engine):

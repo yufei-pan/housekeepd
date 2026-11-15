@@ -455,6 +455,25 @@ def test_bad_rows_and_then_a_fence_left_open_end_the_text_on_a_line_of_their_own
     assert [s.kind for s in segments(out)] == ["markdown"]
 
 
+def test_a_refused_button_in_a_json_list_or_a_multi_line_object_left_open_after_bad_rows_leaves_only_its_dim_line(tmp_path):
+    """The block reads the whole fence as one JSON document, and the bad-rows line is no part of it."""
+    for body in ("[" + _act("gone.service") + "]",
+                 '{\n  "label": "Restart it", "tool": "unit-restart",\n  "args": {"unit": "gone.service"}\n}'):
+        inv, w = _three(tmp_path)
+        out = _walked(w, "```inventory\nbad row\n```\n```action\n" + body + "\n")
+        assert out == "{{dim:gone gone.service}}\n{{dim:inventory: 1 bad rows dropped}}\n", body
+
+
+def test_bad_rows_and_then_an_action_fence_left_open_with_a_kept_and_a_refused_button(tmp_path):
+    """The fence, then the refused button's dim line, then the bad-rows line, which ends the text on a line of its own
+    and is no part of the fence."""
+    inv, w = _three(tmp_path)
+    out = _walked(w, "```inventory\nbad row\n```\n```action\n" + _act("a.service") + "\n" + _act("gone.service") + "\n")
+    assert out == ("```action\n" + _act("a.service") + "\n{{dim:gone gone.service}}\n"
+                   "{{dim:inventory: 1 bad rows dropped}}\n")
+    assert [a.args["unit"] for a in parse(out).actions] == ["a.service"]
+
+
 class _Owes:
     """A block that is never opened and owes `last` at the end."""
 
@@ -475,8 +494,8 @@ class _Owes:
 
 
 def test_the_walkers_end_asks_the_blocks_in_the_order_given_each_on_a_line_of_its_own():
-    w = blocks.Walker({"b": _Owes("two\n"), "a": _Owes(""), "c": _Owes("three\n")})
+    w = blocks.Walker({"c": _Owes("three\n"), "a": _Owes(""), "b": _Owes("two\n")})    # not in key order
     assert w.feed("one\nz") == "one\n"
-    assert w.end() == "z\ntwo\nthree\n"    # a line end goes in before the first block that gives text
+    assert w.end() == "z\nthree\ntwo\n"    # a line end goes in before the first block that gives text
     w = blocks.Walker({"a": _Owes("")})
     assert w.feed("z") == "" and w.end() == "z"    # and none before a block that gives ""
