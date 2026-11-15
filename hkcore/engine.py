@@ -856,9 +856,8 @@ class Engine:
     def _apply_ok(self, tool, host, run_id, r, now):
         """A run that printed its findings. One that can't say a finding is gone (_could_not_tell: an incomplete run,
         exit 3, a source did not answer; or one cut off at the output cap) counts what it printed, new and changed
-        findings alike, but closes nothing for being missing, moves no miss streak, lowers no group and rewrites no open
-        case's buttons (_observe's `unsure`): what the silent source, or the output past the cut, would have shown is
-        not known to be gone."""
+        findings alike, but closes nothing for being missing and moves no miss streak: what the silent source, or the
+        output past the cut, would have shown is not known to be gone."""
         unsure = _could_not_tell(r)    # an ok or incomplete run: incomplete, cut off, or ""
         parsed = parse(r.output)
         if parsed.metrics:
@@ -881,7 +880,7 @@ class Engine:
         for ident, f in current.items():
             self._observe(tool.name, host.name, ident, rows.get(ident), key=f.key, level=f.level, text=f.text,
                           now=now, kind=f.kind, hold=f.hold if f.kind == "hog" else None,
-                          debounce=not (quick and f.kind == "security"), members=groups.get(ident), unsure=unsure)
+                          debounce=not (quick and f.kind == "security"), members=groups.get(ident))
             if ident in groups:
                 self.store.set_group(tool.name, host.name, ident, [m.ident for m in groups[ident]], not unsure)
         for ident, row in rows.items():
@@ -1056,21 +1055,16 @@ class Engine:
                      if r["tool"] == tool and r["host"] == host and r["ident"] == ident), None)
 
     def _observe(self, tool, host, ident, prev, *, key, level, text, now, debounce=True, expires=None, kind="",
-                 hold=None, members=None, unsure=""):
+                 hold=None, members=None):
         """One sighting of a finding. The streak counts consecutive sightings at the same level, so a
         finding that turns `fail` after a long `warn` still needs DEBOUNCE_RUNS sightings to push. By `kind`:
         - "" (a card finding): a `fail` opens a rule case;
         - security (new, _baseline): a security case, at any level. `members`, for a group's finding, are its lines: a
           member with no item is new to the watch, and one its open case hasn't told is one more push (group_changed);
         - detector: a detector case (never pushed), or a rule case at `fail`;
-        - hog: always a note, hidden until `hold` has passed; then a hog case, at most one a day (HOG_AGAIN_S).
-        `unsure` (_could_not_tell) is what a run that can't say a finding is gone gives: the members it printed are some
-        of a group's, so the group is no lower than its open row, and the buttons it printed are some of the card's, so
-        the open case keeps its own."""
+        - hog: always a note, hidden until `hold` has passed; then a hog case, at most one a day (HOG_AGAIN_S)."""
         if kind == "hog":
             level = "note"    # triage decides whether a hog pushes: never a warn or fail of its own
-        if unsure and members and prev:
-            level = max(level, prev["level"], key=LEVEL_ORDER.__getitem__)
         seen = prev["seen_streak"] + 1 if prev and prev["level"] == level else 1
         fid = self.store.upsert_finding(tool, host, ident, key=key, level=level, text=text, now=now,
                                         seen_streak=seen, missing_streak=0, expires=expires, kind=kind, hold=hold)
@@ -1078,9 +1072,9 @@ class Engine:
         since = prev["first_seen"] if prev else now
         if prev and prev["case_id"] is not None:
             self.cases.finding_changed(fid, level, now)    # a rule case closes when its finding leaves fail
-            if not unsure:    # its open case takes the card's current buttons for it, from this run's output
-                latest = {(tool, host): self.store.latest(tool, host) or {}}
-                self.cases.refresh_actions(prev["case_id"], self._actions(self.store.finding(fid), latest, {}), now)
+            # its open case takes the card's current buttons for it, from this run's output (refresh_actions)
+            latest = {(tool, host): self.store.latest(tool, host) or {}}
+            self.cases.refresh_actions(prev["case_id"], self._actions(self.store.finding(fid), latest, {}), now)
         passed = seen >= DEBOUNCE_RUNS or not debounce
         case_kind = None
         fresh = []

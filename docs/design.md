@@ -805,11 +805,8 @@ markdown goes through `blocks.parse()`, and its findings are matched against the
   The engine never pushes these itself.
 - **Closing.** A finding missing from two whole runs in a row closes. An incomplete run (exit 3) closes nothing, and
   neither does a run cut off at the output cap: what was past the cut is not known to be gone. Either one counts what it
-  printed and moves no miss streak (`_could_not_tell`, the one answer every place that acts on an absence asks). Nor
-  does it lower a printed group (the members it printed may be only some of them, so the group stays at its open row's
-  level or the printed members', if higher, and no "Resolved" goes out) or rewrite an open case's fix buttons (the
-  rest of the card's may be past the cut). A closing `fail` gets "Resolved" only if its push reached the phone; a push
-  still waiting is withdrawn instead.
+  printed and moves no miss streak (`_could_not_tell`, the one answer every place that acts on an absence asks). A
+  closing `fail` gets "Resolved" only if its push reached the phone; a push still waiting is withdrawn instead.
 - **Unreachable hosts.** A host that has not answered for 3 minutes gets one host finding (a `fail`, or a `warn`
   when `may_be_off`), and its cards' grey warnings go. A tool that fails while its host answers greys its card and
   keeps the last good output; after 10 minutes it warns.
