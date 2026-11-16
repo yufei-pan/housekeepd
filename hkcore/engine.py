@@ -385,10 +385,12 @@ class Engine:
         self.stopping = True
 
     def close(self):
-        """Waits for running tools and stops the pool, then waits for the workers (start_worker: every thread that runs
-        a tool outside the pools), so nothing writes to the store once it returns. Both pools hear first, so nothing
-        queued on one starts while the other is waited for. A worker started while it waits is waited for too; none
-        starts once it has returned."""
+        """Waits for running tools and stops the pool, then waits for the workers (start_worker: the fix, auto-fix and
+        API threads that run a tool outside the pools), so no run writes to the store once it returns (the loops, triage
+        and a handler thread may, until store.close(); triage's own reads are no worker: bin/housekeepd gives that
+        thread 2 s, and systemd's control-group kill ends a tool it left). Both pools hear first, so nothing queued on
+        one starts while the other is waited for. A worker started while it waits is waited for too; none starts once
+        it has returned."""
         for pool in (self._pool, self._slow_pool):
             pool.shutdown(wait=False, cancel_futures=True)
         for pool in (self._pool, self._slow_pool):
@@ -403,10 +405,11 @@ class Engine:
                 t.join()
 
     def start_worker(self, target, args, name):
-        """Runs target(*args) on a thread of its own that close() waits for: every thread that runs a tool outside the
-        pools starts here (a fix, an auto-fix, the API's runs and Resolve checks), so a stop finishes its run's row
-        before the store closes (the stop's SIGTERM ends the tool). A Future of what target returns or raises;
-        Stopping once close() has returned."""
+        """Runs target(*args) on a thread of its own that close() waits for: a fix, an auto-fix, the API's runs and
+        Resolve checks start here (triage's reads are the one other thread that runs a tool outside the pools: it is
+        no worker, see close()), so a stop finishes the run's row before the store closes (the stop's SIGTERM ends the
+        tool). A Future of what target returns or raises; Stopping once close() has returned, before anything of
+        target's is done: a caller that must write nothing when refused starts its whole action here (a fix tap)."""
         future = Future()
 
         def work():
@@ -1301,7 +1304,8 @@ class Engine:
 
     def run_fix(self, code, now):
         """The tap on a fix button: uses the code (once) and runs exactly the fix it was issued for, confirmed, on a
-        thread of its own; the result goes on the case and in a `fixresult` push. Returns the case id. LookupError
+        thread of its own; the result goes on the case and in a `fixresult` push. Returns the case id. The web route
+        calls it through start_worker, so a closed engine refuses before the code is used. LookupError
         for an unknown code (an offer's code is not a fix code), PermissionError for one used or expired (FIX_GONE)
         or whose case's fix has changed since (FIX_CHANGED), RuntimeError(BUSY) while an auto-fix runs or is being
         checked for the case's problem, RuntimeError(FIXING) while another tapped fix runs for it (the code is kept

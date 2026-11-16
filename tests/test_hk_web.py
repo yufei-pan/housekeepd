@@ -1410,7 +1410,9 @@ def test_a_stop_waits_for_the_apis_runs_and_finishes_their_rows(tool_srv):
     e.begin_stop()
     closer = threading.Thread(target=e.close)
     closer.start()
-    closer.join(0.5)
+    closer.join(0.5)    # a close() with nothing to wait for returned in 0.02 ms at most (30 runs, load average 170):
+    # 0.5 s is 25,000 times that, so one that did not wait is long done; a slow thread start on a busy host only
+    # makes this check pass without proof, never fail
     assert closer.is_alive()    # it waits for both runs
     e.runner.gate.set()
     closer.join(30)
@@ -1427,6 +1429,23 @@ def test_a_stop_waits_for_the_apis_runs_and_finishes_their_rows(tool_srv):
     assert post(tool_srv, "/api/run", {"tool": "power-day"}) == (503, gone)
     assert post(tool_srv, "/api/cases/%d/resolve" % rule) == (503, gone)
     assert len(e.runner.calls) == 2    # nothing ran after close()
+
+
+def test_a_fix_tap_after_the_stop_is_503_and_leaves_its_code_unused(tool_srv):
+    """A tap that reaches the engine after close() has returned (a kept connection: shutdown() only stops accepting) is
+    refused before anything is written: the code stays unused, the case has no `fix started` line, the tool never ran.
+    Before, run_fix used the code and wrote the line, then start_worker refused: the client read 503, a restart's
+    button answered 410, and the case showed a fix that never ran."""
+    cid = make_fix_case(tool_srv)
+    [button] = tool_srv.engine.notifier.extras[0]["actions"]
+    path = "/" + button["url"].split("/", 3)[3]
+    code = path.rsplit("/", 1)[1]
+    tool_srv.engine.begin_stop()
+    tool_srv.engine.close()
+    assert post(tool_srv, path, code=False) == (503, {"error": "housekeepd is stopping", "code": "stopping"})
+    assert tool_srv.store.fix_code(code)["used"] is None
+    assert not [ln for ln in tool_srv.store.lines(cid) if ln["text"].startswith("fix started")]
+    assert not [c for c in tool_srv.engine.runner.calls if c[0] == "unit-restart"]
 
 
 def test_expected_via_api_closes_the_case_without_resolved(tool_srv):

@@ -433,7 +433,7 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _Reply(400, "bad request target")
             try:
                 self._route(method, url.path, url.query)
-            except Stopping as e:    # the engine has closed (Engine.start_worker): the daemon exits next, nothing ran
+            except Stopping as e:    # the engine has closed: start_worker refused at the door, before the route wrote or ran anything
                 raise _Reply(503, str(e), code="stopping")
         except _Reply as r:
             self.close_connection = True
@@ -654,8 +654,9 @@ class _Handler(BaseHTTPRequestHandler):
         if m := _FIX.fullmatch(path):
             self._method(method, "POST")
             self._body()    # the ntfy app's `{}`: read so it is never taken for a next request
-            try:
-                cid = srv.engine.run_fix(unquote(m.group(1)), now)
+            try:    # on a worker, as a Resolve's check is: a stop that has returned refuses (Stopping) before run_fix
+                # uses the code or writes the case's line; run_fix's own errors come back through result()
+                cid = srv.engine.start_worker(srv.engine.run_fix, (unquote(m.group(1)), now), "hk-fix-tap").result()
             except LookupError:
                 raise _Reply(404, "no such fix")
             except PermissionError as e:    # used or expired (FIX_GONE), or the case's fix changed (FIX_CHANGED)

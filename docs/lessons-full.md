@@ -1332,7 +1332,7 @@ entries go last, in the same commit as the change:
   answer-level one only adds false alarms.
 
 
-## 2026-11-16 Every thread that runs a tool starts at the door close() waits at
+## 2026-11-16 The threads a stop waits for start at the door it waits at
 - Changed: `/api/run`'s run and a Resolve's check run on an engine worker (`Engine.start_worker`, the `_start_worker`
   the fix and auto-fix threads already used, made public and returning a Future of the target's answer), so
   `Engine.close()` waits for them. `close()` marks the engine closed, under the workers' lock, in the read that finds no
@@ -1340,7 +1340,7 @@ entries go last, in the same commit as the change:
 - Why we had to change: the daemon's SIGTERM test failed once under load (load average 56): the `/api/run` run's row
   had no reason, where `stopped by housekeepd shutdown` was expected. With a 1.5 s pause between the runner's return
   and `apply` it failed 3 runs of 3, and passed 3 of 3 with the change.
-- Original design was wrong because: `close()` promised that nothing writes to the store once it returns, but kept
+- Original design was wrong because: `close()` promised that no run writes to the store once it returns, but kept
   that promise only for the threads started through `_start_worker`. The API's run made a bare daemon thread of its own
   (so a slow client never holds up the tool's output), and a Resolve ran its check on the request's own thread, so the
   daemon could exit with the run's row unfinished, or write it to the closed store (two tracebacks at the stop). And a
@@ -1349,3 +1349,13 @@ entries go last, in the same commit as the change:
 - Lesson: when a stop waits for every thread that does a kind of work, starting such a thread is the registry's job
   alone, and the registry refuses once that wait has ended, decided under its own lock. A thread a caller starts
   itself is one the stop never sees. This is the 2026-11-06 one-door lesson, for threads.
+- A refusal comes before any write: the fix tap first called `run_fix` on the handler's thread, which used the code and
+  wrote the case's `fix started` line, and only then reached `start_worker`; a tap on a kept connection after `close()`
+  read 503, but a restart's button answered 410 and the case showed a fix that never ran. The route now starts
+  `run_fix` itself through `start_worker` (as a Resolve's check is), so the refusal is the first thing that happens;
+  a start inside a worker (the fix's own `_fix_work`) can't be refused, as `close()` cannot set `_closed` while the
+  outer worker is in the set.
+- The one exception: triage's reads (`run_now` on the triage thread) run a tool outside the pools and are no worker, by
+  choice. bin/housekeepd gives that thread 2 s and, if it is still alive, exits without `store.close()`; systemd's
+  default `KillMode=control-group` ends any tool it left. So `close()` promises that no run writes once it returns,
+  not that nothing does (the loops, triage and handler threads may, until the store closes).

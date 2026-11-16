@@ -832,10 +832,13 @@ together pass 1 GiB, never one a card's latest output names. A run's folder is n
 `Engine.tick()` starts every due (tool, host) instance that is not already running, on a thread pool. A tool an hour
 apart or slower goes on a pool of its own (`slow_pool_size`, the core count by default: its runs wait on ssh), since its run may take minutes on every host at
 once and every 60 s card would wait behind it. `close()` tells both pools first, then waits for both, then for the
-workers: every thread that runs a tool outside the pools (a fix, an auto-fix, an `/api/run` run, a Resolve check)
-starts through `start_worker`, so a stop finishes each run's row (`stopped by housekeepd shutdown`) before the store
-closes. A worker started while `close()` waits is waited for too; once it has returned none starts (`Stopping`, which
-the API answers 503 `stopping`). A run's
+workers: every thread the API or a fix starts to run a tool outside the pools (a fix, an auto-fix, an `/api/run` run,
+a Resolve check) starts through `start_worker`, so a stop finishes each run's row (`stopped by housekeepd shutdown`)
+before the store closes. A worker started while `close()` waits is waited for too; once it has returned none starts
+(`Stopping`, which the API answers 503 `stopping`; a fix tap and a Resolve's check start their worker first, so the
+refusal comes before anything is written). The one exception is triage's reads (`run_now` on the triage thread): the
+daemon gives that thread 2 s and exits without closing the store if it is still alive, and systemd's default
+`KillMode=control-group` ends any tool it left. A run's
 markdown goes through `blocks.parse()`, and its findings are matched against the open ones by (tool, host, key).
 
 - **The debounce.** A `fail` counts after two runs in a row. A security finding from a tool that runs an hour
