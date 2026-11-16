@@ -104,6 +104,14 @@ def row(runner, cid):
     return runner.store.case(cid)
 
 
+def no_process(runner):
+    """The process table is empty, read under the runner's lock: whoever took the last process out has written its row
+    too, since `_abandon` does both in one lock block (read without the lock, the table can be empty before the row is
+    written: one failure under load, 2026-11-16)."""
+    with runner._lock:
+        return not runner._procs
+
+
 def lines(runner, cid, kind=None):
     return [ln for ln in runner.store.lines(cid) if kind in (None, ln["kind"])]
 
@@ -2176,7 +2184,7 @@ def test_a_store_that_fails_at_the_end_of_a_process_does_not_wedge_the_case(runn
     monkeypatch.setattr(runner, "_void_prompts", failing)
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid, "idle")    # the grace passes, stdin closes, the process ends and its end fails
-    wait_until(lambda: broke and not runner._procs)
+    wait_until(lambda: broke and no_process(runner))
     assert "disk is full" in capsys.readouterr().err
     assert state(runner, cid) == "idle" and row(runner, cid)["agent_last"] == "failed"
     runner.ask(cid, "once more", clock.t)    # and the case still answers
@@ -3457,7 +3465,7 @@ def test_a_tell_in_the_outbox_of_a_typed_turn_whose_end_raised_is_not_typed(runn
         real(proc, *args)
     monkeypatch.setattr(runner, "_void_prompts", failing)
     cid = runner.ask(None, "typed", clock.t)
-    wait_until(lambda: once and not runner._procs)
+    wait_until(lambda: once and no_process(runner))
     assert json.loads(row(runner, cid)["agent_held"]) == {"text": "a verdict", "typed": False, "at": clock.t}
     runner.look(cid, clock.t)
     wait_until(lambda: len(fake.spawns()) == 2)
@@ -6252,7 +6260,7 @@ def test_a_written_word_survives_an_end_that_raised(runner, fake, clock, monkeyp
     monkeypatch.setattr(runner, "_void_prompts", fails_once)
     cid = a_dying_turn(runner, fake, clock)
     runner.ask(cid, "written, then the end raised", clock.t)
-    wait_until(lambda: raised and not runner._procs)
+    wait_until(lambda: raised and no_process(runner))
     assert row(runner, cid)["agent_last"] == "failed"
     held = what_is_held(runner, cid)
     assert (held["text"], held["typed"]) == (agentrules.unproved_message("written, then the end raised"), False)
