@@ -832,8 +832,8 @@ together pass 1 GiB, never one a card's latest output names. A run's folder is n
 `Engine.tick()` starts every due (tool, host) instance that is not already running, on a thread pool. A tool an hour
 apart or slower goes on a pool of its own (`slow_pool_size`, the core count by default: its runs wait on ssh), since its run may take minutes on every host at
 once and every 60 s card would wait behind it. `close()` tells both pools first, then waits for both, then for the
-workers: every thread the API or a fix starts to run a tool outside the pools (a fix, an auto-fix, an `/api/run` run,
-a Resolve check) starts through `start_worker`, so a stop finishes each run's row (`stopped by housekeepd shutdown`)
+workers: every thread that runs a tool outside the pools (a fix, an auto-fix a run's `apply` starts, an `/api/run`
+run, a Resolve check) starts through `start_worker`, so a stop finishes each run's row (`stopped by housekeepd shutdown`)
 before the store closes. A worker started while `close()` waits is waited for too; once it has returned none starts
 (`Stopping`, which the API answers 503 `stopping`; a fix tap and a Resolve's check start their worker first, so the
 refusal comes before anything is written). The one exception is triage's reads (`run_now` on the triage thread): the
