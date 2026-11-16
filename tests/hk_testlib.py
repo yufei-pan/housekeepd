@@ -1,6 +1,7 @@
 """Shared test helpers for housekeepd. `python3 hk_testlib.py fake-ntfy --port P --log FILE` serves a
 FakeNtfy that appends each POST as a JSON line (nothing leaves this machine)."""
 import argparse
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -465,6 +466,20 @@ class FakeEngine:
         if isinstance(answer, Exception):
             raise answer
         return answer if answer is not None else {"tool": tool_name, "host": host_name or "hub", "kept": False}
+
+    def start_worker(self, target, args, name):
+        """As Engine.start_worker: target(*args) on a thread of its own, and a Future of what it returns or raises
+        (nothing here waits for it)."""
+        future = Future()
+
+        def work():
+            try:
+                future.set_result(target(*args))
+            except BaseException as e:
+                future.set_exception(e)
+
+        threading.Thread(target=work, name=name, daemon=True).start()
+        return future
 
     def tool_needs_code(self, name):
         run = self.runs.get(name)

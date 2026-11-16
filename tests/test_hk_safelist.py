@@ -1734,7 +1734,7 @@ def test_a_run_is_fixed_in_the_digest_window_of_its_verdict_time(engine):
 
 
 def test_start_worker_never_shows_close_an_unstarted_thread(engine, monkeypatch):
-    """_start_worker starts the thread under the set's lock: close() can't join a thread that was never started
+    """start_worker starts the thread under the set's lock: close() can't join a thread that was never started
     (RuntimeError), and a thread that finished can't be left in the set."""
     seen = []
     start = threading.Thread.start
@@ -1746,7 +1746,7 @@ def test_start_worker_never_shows_close_an_unstarted_thread(engine, monkeypatch)
 
     monkeypatch.setattr(threading.Thread, "start", checked)
     done = threading.Event()
-    engine._start_worker(done.set, (), "hk-probe")
+    engine.start_worker(done.set, (), "hk-probe")
     engine.close()    # waits for it, never joins it unstarted
     assert done.is_set() and seen == [False] and not engine._workers
 

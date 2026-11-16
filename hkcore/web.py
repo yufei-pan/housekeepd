@@ -38,7 +38,6 @@ import socket
 import socketserver
 import stat
 import sys
-import threading
 import time
 import traceback
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -47,7 +46,7 @@ from hkcore import scrub
 from hkcore.agent import PROMPT_GONE, AgentOff, AllowRefused, PromptGone, ScoutBusy
 from hkcore.cases import TEXT_MAX, NotesMarkers, SuggestRefused, TooLong, parse_after, resolve_verb, teach_verb
 from hkcore.config import find_host, parse_bool, tailnet_address
-from hkcore.engine import BUSY, FIXING
+from hkcore.engine import BUSY, FIXING, Stopping
 from hkcore.inventory import KINDS, OVERVIEW_KINDS, READ_LATE_S, WORDS_MAX
 from hkcore.proposals import ProposalRefused
 from hkcore.safelist import OFFER_GONE, SAFE_VERBS
@@ -432,7 +431,10 @@ class _Handler(BaseHTTPRequestHandler):
                 url = urlsplit(self.path)
             except ValueError:
                 raise _Reply(400, "bad request target")
-            self._route(method, url.path, url.query)
+            try:
+                self._route(method, url.path, url.query)
+            except Stopping as e:    # the engine has closed: start_worker refused at the door, before the route wrote or ran anything
+                raise _Reply(503, str(e), code="stopping")
         except _Reply as r:
             self.close_connection = True
             self._drain()    # so the client gets to read the answer instead of a broken pipe
@@ -652,8 +654,9 @@ class _Handler(BaseHTTPRequestHandler):
         if m := _FIX.fullmatch(path):
             self._method(method, "POST")
             self._body()    # the ntfy app's `{}`: read so it is never taken for a next request
-            try:
-                cid = srv.engine.run_fix(unquote(m.group(1)), now)
+            try:    # on a worker, as a Resolve's check is: a stop that has returned refuses (Stopping) before run_fix
+                # uses the code or writes the case's line; run_fix's own errors come back through result()
+                cid = srv.engine.start_worker(srv.engine.run_fix, (unquote(m.group(1)), now), "hk-fix-tap").result()
             except LookupError:
                 raise _Reply(404, "no such fix")
             except PermissionError as e:    # used or expired (FIX_GONE), or the case's fix changed (FIX_CHANGED)
@@ -1150,8 +1153,9 @@ class _Handler(BaseHTTPRequestHandler):
         if reason is not None and not isinstance(reason, str):
             raise _Reply(400, "reason: expected text", code="bad_reason")
         try:
-            if resolve_verb(verb):
-                return {"ok": True, **engine.resolve_case(cid, now, reason or "")}
+            if resolve_verb(verb):    # a check runs its tool: on a worker, so a stop finishes its row (start_worker)
+                return {"ok": True, **engine.start_worker(engine.resolve_case, (cid, now, reason or ""),
+                                                          "hk-resolve").result()}
             if word == "dismiss":
                 if engine.dismiss_case(cid, now, reason or ""):
                     return {"ok": True}
@@ -1430,8 +1434,9 @@ class _Handler(BaseHTTPRequestHandler):
         if not (isinstance(finding, dict) and all(isinstance(finding.get(k), str) for k in ("tool", "host", "key"))):
             finding = None
 
-        # The run goes on a thread of its own and its lines come through a queue, so a slow client never
-        # holds up the tool's output. Errors come before the first line: the status is known by then.
+        # The run goes on an engine worker (start_worker: a stop waits for it, so its row is finished) and its lines
+        # come through a queue, so a slow client never holds up the tool's output, nor a stop. Errors come before the
+        # first line: the status is known by then.
         items = queue.SimpleQueue()
 
         def work():
@@ -1453,7 +1458,7 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 items.put(("error", e))
 
-        threading.Thread(target=work, name="hk-web-run", daemon=True).start()
+        self.server.engine.start_worker(work, (), "hk-web-run")
         kind, value = items.get()
         if kind == "error":
             if isinstance(value, PermissionError):
