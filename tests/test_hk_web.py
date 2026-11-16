@@ -1386,6 +1386,49 @@ def test_resolve_via_api_checks_a_findings_case_and_closes_another_by_word(tool_
     assert post(tool_srv, "/api/cases/%d/resolve" % note, code=False)[0] == 403    # a page tap carries the run code
 
 
+def test_a_stop_waits_for_the_apis_runs_and_finishes_their_rows(tool_srv):
+    """A run the API started (/api/run, a Resolve's check) runs on an engine worker: close() waits for it, so a stop
+    finishes its row, as stopped, before the daemon closes the store; once close() has returned the API starts no run
+    (503). Before, they ran on bare threads that close() never saw: the daemon could exit first, leaving the row
+    unfinished, or write it to a closed store."""
+    from test_hk_engine import FRPS, status_block
+    from hkcore.engine import STOPPED
+    e = tool_srv.engine
+    rule = make_fix_case(tool_srv)
+    e.runner.script[("host", "vps")] = status_block([FRPS])
+    e.runner.gate, e.runner.ungated = threading.Event(), set()    # every run holds until the gate opens
+    answers = {}
+    asks = {"run": lambda: unix_request(tool_srv.sock, "POST", "/api/run", {"tool": "power-day"}, user(tool_srv),
+                                        timeout=30),
+            "resolve": lambda: post(tool_srv, "/api/cases/%d/resolve" % rule)}
+    clients = [threading.Thread(target=lambda k=k: answers.update({k: asks[k]()})) for k in asks]
+    for c in clients:
+        c.start()
+    assert wait_until(lambda: len(e.runner.calls) == 2)    # both tools are running
+    open_rows = [r["id"] for r in e.store._dicts("SELECT id FROM runs WHERE ended IS NULL")]
+    assert len(open_rows) == 2
+    e.begin_stop()
+    closer = threading.Thread(target=e.close)
+    closer.start()
+    closer.join(0.5)
+    assert closer.is_alive()    # it waits for both runs
+    e.runner.gate.set()
+    closer.join(30)
+    assert not closer.is_alive()
+    ended = e.store._dicts("SELECT tool, ended, reason FROM runs WHERE id IN (?, ?) ORDER BY tool", tuple(open_rows))
+    assert [(r["tool"], r["reason"]) for r in ended] == [("host", STOPPED), ("power-day", STOPPED)]
+    assert all(r["ended"] is not None for r in ended)
+    for c in clients:
+        c.join(30)
+    assert answers["run"][0] == 200 and json.loads(answers["run"][2].splitlines()[-1])["done"]["reason"] == STOPPED
+    assert answers["resolve"][0] == 200 and answers["resolve"][1]["check"] == "unknown"    # the stop applied nothing
+    assert answers["resolve"][1]["words"].endswith("could not tell: housekeepd is stopping")
+    gone = {"error": "housekeepd is stopping", "code": "stopping"}
+    assert post(tool_srv, "/api/run", {"tool": "power-day"}) == (503, gone)
+    assert post(tool_srv, "/api/cases/%d/resolve" % rule) == (503, gone)
+    assert len(e.runner.calls) == 2    # nothing ran after close()
+
+
 def test_expected_via_api_closes_the_case_without_resolved(tool_srv):
     from test_hk_engine import COCKPIT, NC, SEC, feed_kind, wait
     e = tool_srv.engine

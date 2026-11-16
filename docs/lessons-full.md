@@ -1331,3 +1331,21 @@ entries go last, in the same commit as the change:
   for word the same, so it opens and pushes again), and the model may set it for what it only mentions as still open; where items already carry the flag, the
   answer-level one only adds false alarms.
 
+
+## 2026-11-16 Every thread that runs a tool starts at the door close() waits at
+- Changed: `/api/run`'s run and a Resolve's check run on an engine worker (`Engine.start_worker`, the `_start_worker`
+  the fix and auto-fix threads already used, made public and returning a Future of the target's answer), so
+  `Engine.close()` waits for them. `close()` marks the engine closed, under the workers' lock, in the read that finds no
+  worker left; `start_worker` then raises `Stopping`, which every API route answers 503 `stopping`.
+- Why we had to change: the daemon's SIGTERM test failed once under load (load average 56): the `/api/run` run's row
+  had no reason, where `stopped by housekeepd shutdown` was expected. With a 1.5 s pause between the runner's return
+  and `apply` it failed 3 runs of 3, and passed 3 of 3 with the change.
+- Original design was wrong because: `close()` promised that nothing writes to the store once it returns, but kept
+  that promise only for the threads started through `_start_worker`. The API's run made a bare daemon thread of its own
+  (so a slow client never holds up the tool's output), and a Resolve ran its check on the request's own thread, so the
+  daemon could exit with the run's row unfinished, or write it to the closed store (two tracebacks at the stop). And a
+  set re-read until it is empty can't see a thread admitted after its last read: a request taken just before the
+  servers' shutdown can reach the door after `close()` has returned.
+- Lesson: when a stop waits for every thread that does a kind of work, starting such a thread is the registry's job
+  alone, and the registry refuses once that wait has ended, decided under its own lock. A thread a caller starts
+  itself is one the stop never sees. This is the 2026-11-06 one-door lesson, for threads.

@@ -9,7 +9,7 @@ everything that changes findings holds one lock, so two runs on the same host ca
 its unreachable finding. `on_output` callbacks are called from the runner's reader thread with the run's
 output after image blocks are decoded (_run), and once more from the run's own thread for what is left at its end."""
 import collections
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 import dataclasses
 import datetime
 import json
@@ -50,6 +50,7 @@ EVENT_HOST = re.compile(r"[A-Za-z0-9._-]{1,64}")    # a host name an event may b
 
 GREY = "hk:grey"
 STOPPED = "stopped by housekeepd shutdown"
+STOPPING = "housekeepd is stopping"
 NO_DEBOUNCE_EVERY_S = 3600    # a security finding from a tool this slow opens its case at the first sighting
 #   a tool slower than hourly would take hours to confirm a security finding by two runs
 EXPECTED_PARAM = "expected"    # a tool with this param gets the host's Expected item keys on every run
@@ -167,6 +168,10 @@ NOT_RUN = "not run: %s"
 CUT_OFF = "its output was cut off"
 OFF_WHY_MAX = 200    # characters of the reason a tool is off
 OFF_NO_WHY = "turned off"    # the reason when nobody gave one: Tool.off is never empty while it's off
+
+
+class Stopping(Exception):
+    """Engine.start_worker once close() has returned: the daemon exits next, so nothing starts (503 `stopping`)."""
 
 
 def fix_result(r, known=()):
@@ -365,8 +370,9 @@ class Engine:
         # see tick. The slow runs wait on ssh, so the pool defaults to the core count: a restart runs them on every
         # host at once, and none queues behind the others
         self._slow_pool = ThreadPoolExecutor(slow_pool_size or os.cpu_count() or 1, thread_name_prefix="hk-slow")
-        self._workers = set()    # the fix and auto-fix threads: close() waits for them
+        self._workers = set()    # the threads start_worker started: close() waits for them
         self._workers_lock = threading.Lock()
+        self._closed = False    # close() found no worker left: start_worker starts none from then on
         self.started = clock()
         self.last_tick = self.started
         self.stopping = False
@@ -379,9 +385,10 @@ class Engine:
         self.stopping = True
 
     def close(self):
-        """Waits for running tools and stops the pool, then waits for the fix and auto-fix threads, so nothing
-        writes to the store once it returns (each such thread runs its tool itself, outside the pool). Both pools hear
-        first, so nothing queued on one starts while the other is waited for."""
+        """Waits for running tools and stops the pool, then waits for the workers (start_worker: every thread that runs
+        a tool outside the pools), so nothing writes to the store once it returns. Both pools hear first, so nothing
+        queued on one starts while the other is waited for. A worker started while it waits is waited for too; none
+        starts once it has returned."""
         for pool in (self._pool, self._slow_pool):
             pool.shutdown(wait=False, cancel_futures=True)
         for pool in (self._pool, self._slow_pool):
@@ -389,23 +396,34 @@ class Engine:
         while True:
             with self._workers_lock:
                 workers = list(self._workers)
-            if not workers:
-                return
+                if not workers:
+                    self._closed = True    # in the read that found none, under start_worker's lock: none slips in after
+                    return
             for t in workers:
                 t.join()
 
-    def _start_worker(self, target, args, name):
-        """A fix or auto-fix thread that close() waits for."""
+    def start_worker(self, target, args, name):
+        """Runs target(*args) on a thread of its own that close() waits for: every thread that runs a tool outside the
+        pools starts here (a fix, an auto-fix, the API's runs and Resolve checks), so a stop finishes its run's row
+        before the store closes (the stop's SIGTERM ends the tool). A Future of what target returns or raises;
+        Stopping once close() has returned."""
+        future = Future()
+
         def work():
             try:
-                target(*args)
+                future.set_result(target(*args))
+            except BaseException as e:    # the caller's to read, as a pool's future holds it (a fix catches its own)
+                future.set_exception(e)
             finally:
                 with self._workers_lock:
                     self._workers.discard(threading.current_thread())
         t = threading.Thread(target=work, name=name, daemon=True)
-        with self._workers_lock:    # started under the lock: close() never sees an unstarted thread, and the
-            t.start()    # thread (which discards itself under the same lock) is in the set before it can leave it
-            self._workers.add(t)
+        with self._workers_lock:
+            if self._closed:
+                raise Stopping(STOPPING)
+            t.start()    # under the lock: close() never sees an unstarted thread, and the thread (which discards
+            self._workers.add(t)    # itself under the same lock) is in the set before it can leave it
+        return future
 
     # -- hosts and tools -------------------------------------------------------------------------
 
@@ -913,7 +931,7 @@ class Engine:
                 self._log("the safe list on %s %s" % (host.name, ident), e)
                 continue
             if start is not None:
-                self._start_worker(self._auto_work, (start,), "hk-autofix")
+                self.start_worker(self._auto_work, (start,), "hk-autofix")
 
     def _auto_work(self, start):
         """An approved fix runs by itself, confirmed; its result goes back to the safe list. While housekeepd stops,
@@ -1305,7 +1323,7 @@ class Engine:
             if problem is not None:
                 self._fixing.add(problem)    # no auto-fix for the same problem starts while this one runs
         self.store.add_line(row["case_id"], now, "fix", "fix started: %s" % row["label"])
-        self._start_worker(self._fix_work, (row, problem), "hk-fix")
+        self.start_worker(self._fix_work, (row, problem), "hk-fix")
         return row["case_id"]
 
     def _problem(self, case):
@@ -1689,7 +1707,7 @@ class Engine:
             if superseded:    # it started after the tap, so it read the host after the fix: it is judged as the check is
                 where = "a run of %s on %s that read the host after the check" % (tool.name, host.name)
             if self.stopping:    # apply applied nothing: whatever the check printed, it moved nothing
-                unsure, applied = "housekeepd is stopping", False
+                unsure, applied = STOPPING, False
             elif superseded:    # only _apply_ok moves latest.run_id, so that run was applied, and its answer kept
                 unsure, applied = self._unsure.get((tool.name, host.name), "its answer was not kept"), True
             else:

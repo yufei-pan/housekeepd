@@ -72,7 +72,9 @@ Then, once:
 
 Check it: `hk status` answers, the page loads on your phone, and a device you did not list gets a 403 that names
 its address. To add a device, add that address to `page_devices` and `systemctl restart housekeepd`. Settings are
-read only at start, and a restart is safe: nothing is pushed twice and nothing is falsely reported resolved.
+read only at start, and a restart is safe: nothing is pushed twice and nothing is falsely reported resolved. A run
+going as it stops (a card's, `hk run`'s, a tap's, a Resolve check's) is ended and kept as `stopped by housekeepd
+shutdown`; one asked for as it exits is refused, 503 (`stopping`).
 
 ## The tools
 
