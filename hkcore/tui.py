@@ -414,11 +414,11 @@ def open_command(cid, agent):
 
 
 def tab_argv(cid, argv):
-    """zellij's command for a new tab of the session this runs in, named for the case, running `argv` the way a tab
-    the user opens by hand runs a command: in their own interactive shell (`$SHELL -ic`), whose rc file (`~/.bashrc`
-    for bash) sets what `hk` and `claude` need (PATH, and the variables of the account Claude Code runs under). A
-    tab's command is started with the environment of the zellij server, not of the caller, so passing PATH alone
-    (`env PATH=...`) would still drop the rest."""
+    """zellij's command for a new tab of the session this runs in, named for the case, running `argv` the way a tab the
+    user opens by hand runs a command: in their own interactive shell (`$SHELL -ic`; without `SHELL`, `/bin/sh -ic`,
+    which reads no rc file), whose rc file (`~/.bashrc` for bash) sets what `hk` and `claude` need (PATH, and the
+    variables of the account Claude Code runs under). A tab's command is started with the environment of the zellij
+    server, not of the caller, so passing PATH alone (`env PATH=...`) would still drop the rest."""
     return ["zellij", "action", "new-tab", "--name", "case %d" % cid, "--", os.environ.get("SHELL") or "/bin/sh", "-ic",
             shlex.join(argv)]
 

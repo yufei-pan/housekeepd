@@ -380,8 +380,8 @@ def test_o_follows_a_turn_that_is_going(state):    # itself: a state dropped fro
 
 
 def test_a_tab_runs_its_command_in_the_users_interactive_shell(monkeypatch):
-    """zellij starts a tab's command in the zellij server's environment: the user's shell profile gives it what `hk` and
-    `claude` need, as it does in a tab opened by hand."""
+    """zellij starts a tab's command in the zellij server's environment: the user's shell rc file (`~/.bashrc` for bash)
+    gives it what `hk` and `claude` need, as it does in a tab opened by hand."""
     monkeypatch.setenv("SHELL", "/made/up/zsh")
     assert tui.tab_argv(24, ["hk", "ask", "--case", "24"]) == [
         "zellij", "action", "new-tab", "--name", "case 24", "--", "/made/up/zsh", "-ic", "hk ask --case 24"]
