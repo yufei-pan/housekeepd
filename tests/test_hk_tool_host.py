@@ -676,6 +676,7 @@ def test_main_local_fixture(tmp_path, monkeypatch):
             continue    # the fixture has no hwmon temperature
         assert name in metrics, name
     assert float(metrics["load1"]) == 1.5 and float(metrics["dimm_temp_c"]) == 48.25
+    assert "cpu_pressure" not in metrics and "mem_pressure" not in metrics    # no PSI in the fixture: no metric
     assert "srv_pool" not in text
     assert any(l.startswith("fail [unit:frps.service]") for l in blocks["status"][0].splitlines())
     action = json.loads(blocks["action"][0])
@@ -1179,12 +1180,31 @@ def test_vm_is_no_memory_hog_but_still_a_cpu_hog(tmp_path, monkeypatch):
     assert not host.is_vm(999, tmp_path)    # gone: no exe link
 
 
-def test_mem_pressure_reads_full_avg60_or_none(tmp_path):
-    assert host.read_mem_pressure(tmp_path) is None    # no PSI: no line, so no colour
+def test_pressure_reads_the_lines_avg60_or_none(tmp_path):
+    assert host.read_pressure(tmp_path, "memory", "full") is None    # no PSI: no line, so no colour
     (tmp_path / "proc" / "pressure").mkdir(parents=True)
     (tmp_path / "proc" / "pressure" / "memory").write_text(
         "some avg10=1.00 avg60=9.50 avg300=0.10 total=1\nfull avg10=0.36 avg60=6.25 avg300=0.09 total=2\n")
-    assert host.read_mem_pressure(tmp_path) == 6.25
+    assert host.read_pressure(tmp_path, "memory", "full") == 6.25
+    assert host.read_pressure(tmp_path, "cpu", "some") is None
+    (tmp_path / "proc" / "pressure" / "cpu").write_text(    # a real kernel's shape: system-wide full is always 0
+        "some avg10=41.27 avg60=38.02 avg300=30.15 total=99\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
+    assert host.read_pressure(tmp_path, "cpu", "some") == 38.02
+
+
+def test_main_keeps_both_pressures_as_metrics(tmp_path, monkeypatch):
+    root = build_root(tmp_path)
+    (root / "proc" / "pressure").mkdir(parents=True, exist_ok=True)
+    (root / "proc" / "pressure" / "cpu").write_text("some avg10=1.00 avg60=38.02 avg300=0.10 total=1\n"
+                                                    "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
+    (root / "proc" / "pressure" / "memory").write_text("some avg10=1.00 avg60=9.50 avg300=0.10 total=1\n"
+                                                       "full avg10=0.36 avg60=6.25 avg300=0.09 total=2\n")
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    assert host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out) == 0
+    metrics = dict(l.split() for l in parse_output(out.getvalue())["metrics"][0].splitlines())
+    assert float(metrics["cpu_pressure"]) == 38.02 and float(metrics["mem_pressure"]) == 6.25
+    assert "MEM {{warn:" in out.getvalue()    # memory's colour reads the same full avg60 as before
 
 
 def test_disk_health_reads_get_the_measured_timeout():

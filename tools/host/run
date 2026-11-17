@@ -40,6 +40,10 @@ LOAD_PER_THREAD_PCT = 90    # 90% of the threads: amber on 0 to 0.9% of samples 
 # most of its samples, with nothing wrong. The line is the kernel's memory pressure, `full avg60` over 5: the share of
 # the last minute every task stalled on memory, the line the operator's own rules use for "memory is under pressure".
 MEM_PRESSURE_FULL = 5.0
+# CPU pressure, `some avg60` of /proc/pressure/cpu (the share of the last minute some runnable task waited for a CPU;
+# the system-wide `full` line is always 0), is kept as the metric `cpu_pressure`, beside `mem_pressure`, so the load's
+# colour can move to it once a week of samples gives its line: the thread share above is amber on a third of the
+# samples of a host that runs saturated by design.
 SWAP_PCT = 50    # 50% of swap: no host reached it but one, for 3 h on 2026-11-07; the hub's p99 is 29%, its peak 34%
 # (2026-11-02 to 11-14, swap sizes read 2026-11-14)
 DIMM_TEMP_C = 50    # 4.6% on a host with DIMM sensors (its p95 49.5 °C)
@@ -430,10 +434,11 @@ def read_cpu_mhz(root):
     return sum(freqs) / len(freqs) if freqs else None
 
 
-def read_mem_pressure(root):
-    """The kernel's memory pressure, `full avg60` of /proc/pressure/memory, or None where there is none (no PSI)."""
-    for line in (read_text(root / "proc/pressure/memory") or "").splitlines():
-        if line.startswith("full "):
+def read_pressure(root, resource, kind):
+    """`avg60` of the `kind` line ("some" or "full") of /proc/pressure/<resource>, the kernel's pressure, or None where
+    there is none (no PSI)."""
+    for line in (read_text(root / "proc/pressure" / resource) or "").splitlines():
+        if line.startswith(kind + " "):
             for word in line.split()[1:]:
                 name, _, value = word.partition("=")
                 if name == "avg60":
@@ -1117,7 +1122,8 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "purpose": entry["purpose"], "cpu_pct": cpu_pct(c1, c2), "mhz": read_cpu_mhz(root), "cpu_temp": sens["cpu_temp"],
         # the cores' share is shown and kept only beside the package's watts (a guest that fakes MSRs reads 0)
         "cpu_w": cpu_w, "core_w": core_watts(e1, e2, dt, unit) if cpu_w is not None else None,
-        "mem_pct": mem_pct, "mem_total": mem_total, "swap_used": swap_used, "mem_pressure": read_mem_pressure(root),
+        "mem_pct": mem_pct, "mem_total": mem_total, "swap_used": swap_used, "mem_pressure": read_pressure(root, "memory", "full"),
+        "cpu_pressure": read_pressure(root, "cpu", "some"),
         "dimm_temp": sens["dimm_temp"], "dimm_temps": sens["dimm_temps"], "ccd_temps": sens["ccd_temps"],
         "mem_avail": mem_avail, "mem_cache": buff_cache(meminfo), "swap_total": meminfo.get("SwapTotal"),
         "load": read_loadavg(root), "cpu_facts": read_cpu_facts(root),
@@ -1150,6 +1156,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
                           ("cpu_core_w", d["core_w"]),
                           ("mem_used_pct", mem_pct), ("mem_avail_bytes", mem_avail if mem_total else None),
                           ("swap_used_bytes", swap_used if mem_total else None), ("dimm_temp_c", d["dimm_temp"]),
+                          ("mem_pressure", d["mem_pressure"]), ("cpu_pressure", d["cpu_pressure"]),
                           ("net_rx_bps", net_rx), ("net_tx_bps", net_tx)):
         if value is not None:
             report.metric(metric, round(value, 2))
