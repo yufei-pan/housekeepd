@@ -989,6 +989,10 @@ Each is explained in `docs/limitations.md`.
 - A kernel downgraded by hand on a pacman host with kernel-modules-hook gets no reboot note before the reboot; without
   `linux-modules-cleanup.service`, a note with a Reboot button stays after it until the host runs the newest kernel
   of its kind or that folder is removed.
+- A container with a kernel package installed (pacman or apt) gets a reboot note with a Reboot button on every run:
+  it runs on its host's kernel, which none of its own kernels match.
+- On a pacman host without kernel-modules-hook, from a kernel upgrade to the reboot the CVE card names the running
+  kernel Not asked, and asks the tracker about the installed one.
 - Anyone who reads your ntfy topic can copy a fix button into a fake push. It still runs only that one proposed
   fix, once, on your tap from a `page_devices` device. A prompt's push carries the whole command too, and a copied
   Allow answers only that one open prompt, once, from such a device. A CVE push names the CVE and the host on the topic.
