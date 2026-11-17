@@ -295,8 +295,7 @@ def test_daemon_exits_cleanly_on_sigterm_and_kills_tools(daemon):
 def test_sigterm_mid_turn_continues_after_the_next_start(daemon):
     """A real SIGTERM: the child, in its own group, is ended within the grace, the row stays `running`, the exit is
     clean, and the next start continues the turn with --resume in strict mode."""
-    fake = make_fake_claude(daemon.base / "fake", [[{"text": "working"}, {"wait_message": True}],
-                                                   [{"text": "working again"}, {"wait_message": True}]])
+    fake = make_fake_claude(daemon.base / "fake", [[{"text": "working"}], [{"text": "working again"}]])    # mid-turn
     with open(daemon.base / "hk.toml", "a") as f:
         f.write('[agent]\ncommand = "%s"\n' % fake.path)
     (daemon.base / "db").mkdir(exist_ok=True)

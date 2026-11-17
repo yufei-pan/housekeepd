@@ -731,7 +731,7 @@ def test_accept_with_the_agent_off_changes_nothing(live):
 
 
 def test_accept_during_a_typed_turn_tells_it_with_no_you_line(live):
-    live.play([{"wait_message": True}] + GOOD)
+    live.play([{"wait_queued": True}] + GOOD + [{"wait_user": True}] + GOOD)    # the words wait for their own turn
     cid = idea_in(live)
     live.agent.ask(cid, "is this safe?", time.time())
     wait_until(lambda: len(said(live)) == 1)
@@ -776,7 +776,7 @@ def test_accept_on_a_limited_case_starts_now_as_typed_words_do(live):
 
 
 def test_accept_during_a_live_strict_turn_tells_it(live):
-    live.play([{"wait_message": True}] + GOOD)
+    live.play([{"wait_queued": True}] + GOOD + [{"wait_user": True}] + GOOD)    # the words wait for their own turn
     cid = idea_in(live)
     live.agent.look(cid, time.time())
     wait_until(lambda: len(said(live)) == 1)

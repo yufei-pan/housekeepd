@@ -21,10 +21,16 @@ around every tool_use. Error results have `errors` and no `result`; a question o
 
 A message with a uuid gets `command_lifecycle` frames, as probed on 2.1.326 (2026-11-16), from a CLI whose capabilities
 list `msg_lifecycle_v1` (none from an old one): `queued` when stdin is read, `started` when a turn takes it (before
-the `init` of the turn it begins, or with no `init` when `fold` or `wait_message` takes it into the turn under way:
-only `fold` is the real order, see `do_wait_message`), `completed` for a folded one just before the turn's `result` and
-for the turn's own one just after it, `cancelled` for the turn's own one after an interrupt's error result and for each
-that `cancel_queued` drops. A background task's own turn has an `init` and a `result` and no frame."""
+the `init` of the turn it begins, or with no `init` when a tool result folds it into the turn under way), `completed`
+for a folded one just before the turn's `result` and for the turn's own one just after it, `cancelled` for the turn's
+own one after an interrupt's error result and for each that `cancel_queued` drops. A background task's own turn has an
+`init` and a `result` and no frame.
+
+It plays only the orders the real CLI was seen to produce. A message written while a turn runs is taken into it only at
+a tool result, where every message waiting is folded in (r07, r16 of that probe; b03 of the R31 build, a line written
+while a prompt waits). One written during a text-only stretch stays queued through the turn's `result` and then begins
+a turn of its own (r21), which the script gives it with a `wait_user`. No step starts a message in the middle of a
+text-only turn."""
 from collections import deque
 from contextlib import contextmanager
 import fcntl
@@ -59,9 +65,9 @@ BAD_SCRIPT = 3
 TASK_AFTER_S = 2    # a foreground Bash gets a task_started when it runs longer: short ones had none (threshold not probed)
 SESSION_ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 # A step's name is the first of these it holds: {"result":…,"text":…} is a result.
-STEPS = ("wait_user", "wait_message", "fold", "result", "tool", "ask", "question", "plan", "control", "denied", "task",
+STEPS = ("wait_user", "wait_queued", "result", "tool", "ask", "question", "plan", "control", "denied", "task",
          "background", "rate_limit", "partial", "text", "noise", "raw_hex", "huge", "event", "stderr", "sleep", "exit",
-         "kill_self", "ignore_term", "wait_file", "wait_eof", "answer_words", "start_after")
+         "kill_self", "kill_at", "ignore_term", "wait_file", "wait_eof", "answer_words", "start_after")
 # Words as the real CLI printed them.
 CUT = ("The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the "
        "new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to "
@@ -143,6 +149,8 @@ class Fake:
         self.current = None    # the message the turn now running was given
         self.own = None    # its uuid, which `completed` follows the turn's result
         self.folded = []    # the uuids taken into the turn under way since, `completed` just before its result
+        self.kill_at = None    # a lifecycle state: the process SIGKILLs itself right after its next frame of it
+        self.turn_open = False    # a wait_user began a turn whose result hasn't come
         self.capabilities = CAPABILITIES
 
     # --- the log, and leaving
@@ -173,12 +181,14 @@ class Fake:
         if signum == signal.SIGTERM:
             if self.ignore_term:
                 return
-            cur = self.cur    # as probed: a running tool is cut, nothing else is printed, no result, exit 143
+            cur = self.cur    # as probed: a running tool is cut, its result and a status follow, no result, exit 143
             if cur:
                 id, task, parent = cur
                 if task:
                     self.task_end(task, id, "stopped")
-                self.tool_result(id, "Exit code 137", True, parent)
+                self.tool_result(id, "Exit code 137", True, parent, goes_on=False)
+                if not parent:    # naming the turn's lines, and folding in none that waits (b02 of the R31 build)
+                    self.status()
             self.exit(143)
         if signum == signal.SIGINT:
             self.exit(0)    # not probed: read from the binary's print-mode handler
@@ -368,9 +378,18 @@ class Fake:
         self.event("system", subtype=subtype, **fields)
 
     def lifecycle(self, stamp, state):
-        """A command_lifecycle frame, as a message with a uuid gets them from a CLI that lists LIFECYCLE."""
+        """A command_lifecycle frame, as a message with a uuid gets them from a CLI that lists LIFECYCLE. A `kill_at`
+        of that state kills the process there, frame or no frame: the line has reached that state all the same."""
         if LIFECYCLE in self.capabilities:
             self.event("command_lifecycle", command_uuid=stamp, state=state)
+        if state == self.kill_at:
+            self.log(kill_at=state)
+            os.kill(os.getpid(), signal.SIGKILL)
+
+    def status(self):
+        """The `status` that comes before each model request, naming the uuids of the turn's lines (as seen)."""
+        stamps = [s for s in (self.own, *self.folded) if s]
+        self.system("status", status="requesting", **({"user_message_uuids": stamps} if stamps else {}))
 
     def stream(self, event):
         """A stream_event, which exists only with --include-partial-messages."""
@@ -403,13 +422,34 @@ class Fake:
             self.stream({"type": "message_stop"})
         return id
 
-    def tool_result(self, id, content, is_error=None, parent=None):
+    def tool_result(self, id, content, is_error=None, parent=None, goes_on=True):
         """`is_error` is absent on a non-Bash success, as seen; `content` may be a list holding blocks with no text,
-        such as ToolSearch's tool_reference."""
+        such as ToolSearch's tool_reference. `goes_on` False: an interrupt or a SIGTERM cut the tool, and no model
+        request follows."""
         block = {"type": "tool_result", "tool_use_id": id, "content": content}
         if is_error is not None:
             block["is_error"] = is_error
         self.event("user", message={"role": "user", "content": [block]}, parent_tool_use_id=parent)
+        if goes_on and not parent:
+            self.next_request()
+
+    def next_request(self):
+        """After a tool result the turn goes on to its next model request: every message waiting is taken into it, each
+        `started` with no init, then the status names the turn's lines. As probed after a Bash result (r07, r16 of the
+        2026-11-16 probe), after an allowed prompt's (b03 of the R31 build), and, with nothing waiting, the status alone
+        (b02 of the R31 build). Not probed, and taken to be the same, as the turn goes on to its next request all the
+        same: any other tool result (a denial, a refusal, no such tool, an answered question or plan), and a message
+        written before the tool call (the probes wrote theirs while the tool ran or its prompt waited)."""
+        with self.cond:
+            taken = list(self.messages)
+            self.messages.clear()
+        for line in taken:
+            self.register()
+            stamp = self.stamp_of(line)
+            if stamp:
+                self.folded.append(stamp)
+                self.lifecycle(stamp, "started")
+        self.status()
 
     def refuse(self, tool, id, input, message, reason_type, parent=None):
         """A refusal that never reached a prompt, as captured: its system event, then its tool_result, whose user event
@@ -423,6 +463,8 @@ class Fake:
                                       "permission_decision": {"decision": "reject", "source": "config",
                                                               "reason_type": reason_type}}])
         self.denials.append({"tool_name": tool, "tool_use_id": id, "tool_input": input})
+        if not parent:
+            self.next_request()
 
     def init(self):
         self.system("init", cwd=os.getcwd(), tools=self.tools, permissionMode=self.mode, capabilities=self.capabilities)
@@ -458,7 +500,7 @@ class Fake:
         words = {"result": text} if subtype == "success" else {"errors": [text or DIAGNOSTIC]}
         own, folded = (self.own, self.folded) if lines else (None, [])
         if lines:
-            self.own, self.folded = None, []
+            self.own, self.folded, self.turn_open = None, [], False
         state = "cancelled" if terminal.startswith("aborted") else "completed"
         for stamp in folded:
             self.lifecycle(stamp, state)
@@ -492,7 +534,7 @@ class Fake:
         if task:
             self.task_end(task, id, "stopped")
         if id:
-            self.tool_result(id, text, True, parent)
+            self.tool_result(id, text, True, parent, goes_on=False)
         self.interrupt_text()
         self.result("error_during_execution", "", None, None, "aborted_tools", "tool_use")
         raise Aborted
@@ -563,7 +605,10 @@ class Fake:
     # --- the steps
 
     def do_wait_user(self, step):
+        if self.turn_open:    # the real CLI starts a line mid-turn only at a tool result
+            self.bad_script("wait_user while a turn is under way: give that turn its result first")
         self.current = self.next_message()
+        self.turn_open = True
         self.own, self.folded = self.stamp_of(self.current), []
         self.denials = []
         with self.cond:
@@ -575,31 +620,19 @@ class Fake:
             self.result("error_during_execution", "", None, None, "aborted_streaming", None)
             raise Aborted
 
-    def do_wait_message(self, step):
-        """Waits for the next message, and takes it into the turn under way: `started`, with no init or result. Not the real
-        order: a line written during a text-only turn stays queued until the turn's result and then begins a turn of its
-        own (probed 2026-11-16); one is taken into a turn under way only at a tool result (`fold`). The older tests that
-        script this start the line early and exercise housekeepd's rule for a started line, not the real order; a new
-        test of a line taken mid-turn uses `fold`."""
-        stamp = self.stamp_of(self.next_message())
-        if stamp:
-            self.folded.append(stamp)
-
-    def do_fold(self, step):
-        """What the real CLI does at a tool result: every message waiting is taken into the turn under way, each
-        `started` with no init, then a status naming the turn's lines (r07, r16 of the 2026-11-16 probe; a line written
-        while a prompt waits too, at the tool result after the answer: b03 of the R31 build). Waits for nothing."""
+    def do_wait_queued(self, step):
+        """Waits (with no timer) until `wait_queued` messages (true: 1) wait in the queue, or stdin has ended, and takes
+        none: the turn goes on, and they stay queued until a tool result folds them in or, after the turn's result, a
+        `wait_user` takes the first. A test's way to hold the turn until what it writes has reached the CLI."""
+        count = 1 if step["wait_queued"] is True else step["wait_queued"]
         with self.cond:
-            taken = list(self.messages)
-            self.messages.clear()
-        for line in taken:
-            self.register()
-            stamp = self.stamp_of(line)
-            if stamp:
-                self.lifecycle(stamp, "started")
-                self.folded.append(stamp)
-        if taken:
-            self.system("status", status="requesting", user_message_uuids=[s for s in (self.own, *self.folded) if s])
+            self.cond.wait_for(lambda: len(self.messages) >= count or self.eof)
+
+    def do_kill_at(self, step):
+        """The process kills itself (SIGKILL) right after its next `command_lifecycle` frame of that state, where the
+        probes killed it: `started` before the `init` of the turn the line begins (r02 to r04 of the 2026-11-16 probe; r0,
+        "kill_started_2nd", for a line after a good result), or at a tool result's fold (r10)."""
+        self.kill_at = step["kill_at"]
 
     def do_partial(self, step):
         if not self.partial:
