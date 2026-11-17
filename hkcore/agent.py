@@ -291,6 +291,27 @@ def _no_carry_on(given):
     return [(w[len(note):].lstrip("\n") if w.startswith(note) else w, t) for w, t in given]
 
 
+def _started(proc, given):
+    """(started, never): `given`, entries of `unseen`, split by whether the CLI said it started each one's line, each part
+    in order. By identity, on the entries themselves (`_no_carry_on` rebuilds them, and an equal word may be one it never
+    started). A process that never said it started a line: anything written may have been taken, so all is `started`."""
+    given = tuple(given)
+    if not proc.began:
+        return given, ()
+    return tuple(e for e in given if id(e) in proc.began), tuple(e for e in given if id(e) not in proc.began)
+
+
+def _take_started(proc):
+    """What the CLI started leaves `unseen`; True when any did. In place, as `_flush` appends to it under no lock of the
+    reader's: an append lands after the snapshot's entries, so their places hold."""
+    gone = 0
+    for place, entry in enumerate(tuple(proc.unseen)):
+        if id(entry) in proc.began:
+            del proc.unseen[place - gone]
+            gone += 1
+    return gone > 0
+
+
 def _wants_result(case):
     """`agent_push_result`: 1, someone asked for this turn's result (a tap on a push, a typed turn past TYPED_PUSH_S);
     2, a pick-up of an urgent or security note, which pushes only while the note is open: Claude settling it is "no
@@ -353,10 +374,13 @@ class _Process:
     """One spawn of the CLI. `outbox` holds (text, typed) until written, which is not before its first `init`; `sent` is
     every message it was given, so a --resume that turns out to have no session can pass them on; `unseen` is the words
     (text, typed) written to it that the CLI may not have taken in, which a stop that kills it may have cost them: they
-    are held again. The oldest leaves at each `init`, all of them at a `result`. The first message has its place too,
-    even with no words (empty text), so its `init` takes that and not the next word; an empty one is never held.
+    are held again. Once the CLI has said it started one of its lines (a `command_lifecycle` frame, state `started`:
+    `began`), only what it started leaves, at the next `init` (a line that begins a turn) or `result` (a line folded
+    into the turn under way), and an `init` it started nothing for (a background task's own turn) takes none. A CLI
+    that never says so: the oldest leaves at each `init`, all of them at a `result`. The first message has its place
+    too, even with no words (empty text), so its `init` takes that and not the next word; an empty one is never held.
     `stamps` names the entry each written line carried by the line's uuid, so a Stop can name what the CLI says it
-    cancelled."""
+    cancelled, and a `started` frame the entry it took."""
 
     def __init__(self, case_id, session, mode, resumed, words, typed):
         self.case_id, self.session, self.mode, self.resumed = case_id, session, mode, resumed
@@ -385,6 +409,7 @@ class _Process:
         self.limit = None    # its last rate_limit_event, as `_limit_of` reads it
         self.dropped = False    # a user's Stop: what it was given and what waits in its outbox are gone for good
         self.stamps = {}    # uuid -> the `unseen` entry its user line carried
+        self.began = set()    # id() of each entry whose line the CLI said it started; `stamps` keeps them alive
         self.cancels = False    # its init said an interrupt can cancel what waits (CANCELS)
         self.interrupt_id = None    # the Stop's interrupt, whose answer lists what it cancelled
         self.answered = threading.Event()    # set when that answer has come
@@ -1542,8 +1567,8 @@ class AgentRunner:
             popen.stderr.close()
 
     def _hold_words(self, proc, began):
-        """What a stop of this process leaves. What it was given that it may not have taken (`unseen`: the oldest
-        leaves at each `init`, all at a `result`), and whatever never reached it, go to `agent_held` with their typed
+        """What a stop of this process leaves. What it was given that it may not have taken (`unseen`, which an `init`
+        or a `result` takes from as `_Process` says), and whatever never reached it, go to `agent_held` with their typed
         flag, before anything held already: the next start sends them again, and a repeat is better than a loss. This
         runs at the daemon's stop, and before that when the process is launched (the words that start it, before its
         first line is written), each time a word is told to the live process and each time an `init` or a `result`
@@ -1613,8 +1638,12 @@ class AgentRunner:
                 del self._asked[id]    # even when the store couldn't void the row: nothing can answer for it now
             case = _own_row(self._case(proc.case_id))
             held = _held_of(case)
-            given = _no_carry_on(proc.unseen if ran else [(w, proc.typed_at is not None) for w in proc.sent])
-            told = _left(proc, _unproved(given) if ran and proc.saw_init else given, held)
+            if ran and proc.saw_init:    # as `_finish`: what it started may have been read, what it never started not
+                began, never = _started(proc, proc.unseen)
+                given = [*_unproved(_no_carry_on(began)), *_no_carry_on(never)]
+            else:
+                given = _no_carry_on(proc.unseen if ran else [(w, proc.typed_at is not None) for w in proc.sent])
+            told = _left(proc, given, held)
             fields = {"agent_state": "idle", "agent_last": "failed", "agent_push_result": 0,
                       "agent_held": _held_text(told, held["at"] if held else self.clock()) if told else None}
             if not (ran or proc.resumed):
@@ -1650,7 +1679,7 @@ class AgentRunner:
             while proc.stdin is not None and proc.outbox and proc.saw_init and not proc.dropped:
                 text, typed = proc.outbox[0]
                 seen = (text, _typed_to(proc, typed))
-                proc.unseen.append(seen)    # before the write: a `result` read between the two would clear it, not miss it
+                proc.unseen.append(seen)    # before the write: an `init` or `result` read between the two takes it, never misses it
                 stamp = _stamp(proc, seen)
                 if not self._write(proc, _user_line(scrub.redact(text, self.config.secrets()), proc.session, stamp)):
                     proc.stamps.pop(stamp)
@@ -1735,6 +1764,12 @@ class AgentRunner:
         """Only what is listed here is read, by `.get`; the stream is full of other things. A subagent's events aren't
         the conversation: its parent's Agent tool line and result are."""
         kind = event.get("type")
+        if kind == "command_lifecycle":    # only `started` is read: the CLI took that line into a turn (2.1.326, R31)
+            stamp = event.get("command_uuid")
+            entry = proc.stamps.get(stamp) if event.get("state") == "started" and isinstance(stamp, str) else None
+            if entry is not None:
+                proc.began.add(id(entry))
+            return
         handler = {"system": self._on_system, "stream_event": self._on_stream, "assistant": self._on_assistant,
                    "user": self._on_user, "result": self._on_result, "control_request": self._on_control,
                    "control_cancel_request": self._on_cancel, "control_response": self._on_answer,
@@ -1744,13 +1779,15 @@ class AgentRunner:
         # before the stop check: a process that took its words at a stop need not be given them again. A `result`
         # with no `init` before it is a failed --resume, which took none.
         taken = False
-        if kind == "system" and event.get("subtype") == "init":
-            if proc.unseen:
+        if kind == "system" and event.get("subtype") == "init" or kind == "result" and proc.saw_init:
+            if proc.began:    # it says what it started: that leaves, and only that (a word queued at a result stays)
+                taken = _take_started(proc)
+            elif kind == "result":
+                proc.unseen.clear()
+                taken = True
+            elif proc.unseen:
                 proc.unseen.popleft()    # the oldest began this turn; a later one is taken only when its result says so
                 taken = True
-        elif kind == "result" and proc.saw_init:
-            proc.unseen.clear()
-            taken = True
         if taken and proc.kept:
             with self._lock:    # where a close or a Stop takes the copy away
                 if proc.kept and self._procs.get(proc.case_id) is proc:
@@ -1987,12 +2024,17 @@ class AgentRunner:
         resume_at = None
         # what is still unseen came after a result that closed a turn: that result proves nothing of it, so it starts a turn
         # of its own. `limited` alone proves no turn closed: it needs a result after an `init`, as `good` does, and a retry
-        # resumes the session, which has what the CLI took. On any other end nothing retries for it: it goes along with
-        # whatever does start, or waits for the next message
+        # resumes the session, which has what the CLI took; what it says it never started goes as its outbox does. On any
+        # other end nothing retries for it: it goes along with whatever does start, or waits for the next message
         closed_a_turn = proc.saw_init and proc.result is not None and (good or limited)
-        unseen = [u for u in _no_carry_on(proc.unseen) if u[0]] if closed_a_turn or not limited else ()
-        if proc.saw_init and not closed_a_turn:    # it took the first word, so the rest may have been read: held untyped, with a caution
-            unseen = _unproved(unseen)
+        began, never = _started(proc, proc.unseen)
+        if closed_a_turn or not (limited or proc.saw_init):
+            began, never = (), proc.unseen
+        elif limited:
+            began = ()
+        # it took the first word, so what it started since may have been read: held untyped, with a caution
+        caution = _unproved(_no_carry_on(began))
+        unseen = [*caution, *(u for u in _no_carry_on(never) if u[0])]
         if limited:
             resume_at = self._retry_at(proc.limit, now)
             with self._lock:
@@ -2034,7 +2076,7 @@ class AgentRunner:
                 carried = [u for u in (*proc.unseen, *spawn.unseen) if u[0]]
                 spawn.unseen = deque([(_joined(*(w for w, _ in carried)), any(t for _, t in carried))])
                 spawn.no_words = proc.no_words and not typed
-            elif told and (closed_a_turn or proc.outbox or held):
+            elif told and (closed_a_turn or proc.outbox or held or limited):
                 spawn = self._admit(case, words, typed, now)
             elif limited:
                 self.store.update_case(proc.case_id, agent_state="limited", agent_last="limited",
@@ -2052,7 +2094,7 @@ class AgentRunner:
                 if _wants_result(case) and last != "stopped":    # a stop has said so already
                     result_of = (case, last)
         if kept:    # the words wait for the next message, and nothing else says so
-            self._say(proc, "agent", agentrules.kept_words_line(proc.saw_init))
+            self._say(proc, "agent", agentrules.kept_words_line(bool(caution)))
         if push:
             self._push(proc.case_id, "Claude is out of limit", self._when(proc.limit["resets_at"], resume_at))
         if result_of is not None:

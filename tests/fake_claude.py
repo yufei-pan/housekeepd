@@ -16,10 +16,15 @@ real CLI runs them after the interrupted turn. A plain interrupt with no turn ru
 it was about to take (before an init, as probed): init, then `[Request interrupted by user]` and an error result.
 
 Like the real stream, it carries things a daemon must ignore: hook events before the first init of a new session, a
-`status` without a mode, thinking blocks, `thinking_tokens`, `command_lifecycle` frames for a message with a uuid
-(queued, started, cancelled; the real one also says completed), and (with `--include-partial-messages`) the stream
-events around every tool_use. Error results have `errors` and no `result`; a question or plan prompt has no
-`description`."""
+`status` without a mode, thinking blocks, `thinking_tokens`, and (with `--include-partial-messages`) the stream events
+around every tool_use. Error results have `errors` and no `result`; a question or plan prompt has no `description`.
+
+A message with a uuid gets `command_lifecycle` frames, as probed on 2.1.326 (2026-11-16), from a CLI whose capabilities
+list `msg_lifecycle_v1` (none from an old one): `queued` when stdin is read, `started` when a turn takes it (before
+the `init` of the turn it begins, or with no `init` when `fold` or `wait_message` takes it into the turn under way),
+`completed` for a folded one just before the turn's `result` and for the turn's own one just after it, `cancelled` for
+the turn's own one after an interrupt's error result and for each that `cancel_queued` drops. A background task's own
+turn has an `init` and a `result` and no frame."""
 from collections import deque
 from contextlib import contextmanager
 import fcntl
@@ -41,6 +46,7 @@ CAPABILITIES = ["interrupt_receipt_v1", "interrupt_cancel_queued_v1", "interrupt
                 "mcp_call_result_not_for_model_v1", "mcp_call_check_permissions_v1", "voice_call_talk_line_v1",
                 "withdrawn_files_note_v2", "ui_pane_widget_v1", "reload_plugins_refuse_if_busy_v1"]
 CANCELS = "interrupt_cancel_queued_v1"
+LIFECYCLE = "msg_lifecycle_v1"    # its command_lifecycle frames
 # As init listed them on 2.1.318, less the user's MCP tools: no Grep or Glob, and `Agent` is called by that name but listed as Task.
 TOOLS = ["Task", "AskUserQuestion", "Bash", "CronCreate", "CronDelete", "CronList", "DesignSync", "Edit", "EnterPlanMode",
          "EnterWorktree", "ExitPlanMode", "ExitWorktree", "ListAgents", "LSP", "Monitor", "NotebookEdit", "PushNotification",
@@ -53,7 +59,7 @@ BAD_SCRIPT = 3
 TASK_AFTER_S = 2    # a foreground Bash gets a task_started when it runs longer: short ones had none (threshold not probed)
 SESSION_ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 # A step's name is the first of these it holds: {"result":…,"text":…} is a result.
-STEPS = ("wait_user", "wait_message", "result", "tool", "ask", "question", "plan", "control", "denied", "task",
+STEPS = ("wait_user", "wait_message", "fold", "result", "tool", "ask", "question", "plan", "control", "denied", "task",
          "background", "rate_limit", "partial", "text", "noise", "raw_hex", "huge", "event", "stderr", "sleep", "exit",
          "kill_self", "ignore_term", "wait_file", "wait_eof", "answer_words", "start_after")
 # Words as the real CLI printed them.
@@ -135,6 +141,8 @@ class Fake:
         self.run_queued = False    # a plain interrupt came: the messages left after the steps each get a turn
         self.answers_of = {}    # an interrupt's request_id -> the "response" of its answer
         self.current = None    # the message the turn now running was given
+        self.own = None    # its uuid, which `completed` follows the turn's result
+        self.folded = []    # the uuids taken into the turn under way since, `completed` just before its result
         self.capabilities = CAPABILITIES
 
     # --- the log, and leaving
@@ -344,6 +352,9 @@ class Fake:
             self.lifecycle(line["uuid"], "started")
         return line
 
+    def stamp_of(self, line):
+        return line.get("uuid") if isinstance(line.get("uuid"), str) else None
+
     # --- stdout
 
     def emit(self, obj):
@@ -357,8 +368,9 @@ class Fake:
         self.event("system", subtype=subtype, **fields)
 
     def lifecycle(self, stamp, state):
-        """A command_lifecycle frame, as a message with a uuid gets them."""
-        self.event("command_lifecycle", command_uuid=stamp, state=state)
+        """A command_lifecycle frame, as a message with a uuid gets them from a CLI that lists LIFECYCLE."""
+        if LIFECYCLE in self.capabilities:
+            self.event("command_lifecycle", command_uuid=stamp, state=state)
 
     def stream(self, event):
         """A stream_event, which exists only with --include-partial-messages."""
@@ -415,10 +427,10 @@ class Fake:
     def init(self):
         self.system("init", cwd=os.getcwd(), tools=self.tools, permissionMode=self.mode, capabilities=self.capabilities)
 
-    def turn(self, doomed=False):
+    def turn(self, doomed=False, stamps=()):
         """What opens a turn. A new session's first one has its hooks before the init, a resumed plan session a
-        status naming plan; every turn has the init, a status with no mode, and a thinking block, but one an interrupt
-        ended before any model call (`doomed`)."""
+        status naming plan; every turn has the init, a status with no mode (naming the uuids of the turn's lines, as
+        seen), and a thinking block, but one an interrupt ended before any model call (`doomed`)."""
         if self.first_turn:
             self.first_turn = False
             if self.sticky_plan:
@@ -430,20 +442,31 @@ class Fake:
                 self.system("hook_response", **fields, output="", stdout="", stderr="", exit_code=0,
                             outcome="success")
         self.init()
-        self.system("status", status="requesting")
+        self.system("status", status="requesting", **({"user_message_uuids": list(stamps)} if stamps else {}))
         if doomed:
             return
         self.system("thinking_tokens", estimated_tokens=50, estimated_tokens_delta=50)
         self.assistant({"type": "thinking", "thinking": "", "signature": "c2ln"})
 
-    def result(self, subtype, text="", is_error=None, denials=None, terminal="completed", stop="end_turn"):
-        """Success has `result`. Every other subtype has `errors` and no `result` (as seen)."""
+    def result(self, subtype, text="", is_error=None, denials=None, terminal="completed", stop="end_turn", lines=True):
+        """Success has `result`. Every other subtype has `errors` and no `result` (as seen). The turn's lines end around
+        it (`lines`; a background task's own turn has none): a folded one's `completed` just before it, the turn's own
+        one's just after (r07, r16, r17 of the 2026-11-16 probe), or `cancelled` after an interrupt's error result
+        (r25, r26). A folded line in an interrupted turn wasn't probed: it gets `cancelled` too."""
         is_error = subtype != "success" if is_error is None else is_error
         self.last_error = is_error
         words = {"result": text} if subtype == "success" else {"errors": [text or DIAGNOSTIC]}
+        own, folded = (self.own, self.folded) if lines else (None, [])
+        if lines:
+            self.own, self.folded = None, []
+        state = "cancelled" if terminal.startswith("aborted") else "completed"
+        for stamp in folded:
+            self.lifecycle(stamp, state)
         self.event("result", subtype=subtype, is_error=is_error, duration_ms=0, duration_api_ms=0, num_turns=1,
                    stop_reason=stop, total_cost_usd=0, terminal_reason=terminal,
                    permission_denials=self.denials if denials is None else denials, **words)
+        if own:
+            self.lifecycle(own, state)
 
     def task_end(self, task, id, status):
         self.system("task_notification", task_id=task, run_id="run_" + task, tool_use_id=id, output_file="",
@@ -541,10 +564,11 @@ class Fake:
 
     def do_wait_user(self, step):
         self.current = self.next_message()
+        self.own, self.folded = self.stamp_of(self.current), []
         self.denials = []
         with self.cond:
             doomed = self.doomed is self.current
-        self.turn(doomed)
+        self.turn(doomed, [self.own] if self.own else ())
         if doomed:    # as probed: the answer, the init, a text user event and an error result, before any model call
             self.event("user", message={"role": "user", "content": [{"type": "text", "text": INTERRUPTED_START}]},
                        parent_tool_use_id=None)
@@ -552,7 +576,26 @@ class Fake:
             raise Aborted
 
     def do_wait_message(self, step):
-        self.next_message()    # a message may also be folded into the turn without one more init or result
+        """Waits for the next message, and takes it into the turn under way: `started`, with no init or result."""
+        stamp = self.stamp_of(self.next_message())
+        if stamp:
+            self.folded.append(stamp)
+
+    def do_fold(self, step):
+        """What the real CLI does at a tool result: every message waiting is taken into the turn under way, each
+        `started` with no init, then a status naming the turn's lines (r07, r16 of the 2026-11-16 probe; a line written
+        while a prompt waits too, at the tool result after the answer: b03 of the R31 build). Waits for nothing."""
+        with self.cond:
+            taken = list(self.messages)
+            self.messages.clear()
+        for line in taken:
+            self.register()
+            stamp = self.stamp_of(line)
+            if stamp:
+                self.lifecycle(stamp, "started")
+                self.folded.append(stamp)
+        if taken:
+            self.system("status", status="requesting", user_message_uuids=[s for s in (self.own, *self.folded) if s])
 
     def do_partial(self, step):
         if not self.partial:
@@ -664,13 +707,17 @@ class Fake:
         threading.Thread(target=self.finish_background, args=(bg, id), daemon=True).start()
 
     def finish_background(self, bg, id):
-        time.sleep(bg.get("seconds", 0))
+        """It ends after `seconds`, or once the file `until` names exists (60 s at most)."""
+        if "until" in bg:
+            self.do_wait_file({"wait_file": bg["until"]})
+        else:
+            time.sleep(bg.get("seconds", 0))
         self.task_end(bg["id"], id, "completed")
         self.background_changed(drop=bg["id"])
-        if "then_result" in bg:    # as seen: a new turn of its own
+        if "then_result" in bg:    # as seen: a new turn of its own, an init that no line started (b02 of the R31 build)
             self.turn()
             self.assistant({"type": "text", "text": bg["then_result"]})
-            self.result("success", bg["then_result"], False, [])
+            self.result("success", bg["then_result"], False, [], lines=False)
 
     def do_result(self, step):
         self.result(step["result"], step.get("text", ""), step.get("is_error"), step.get("denials"))

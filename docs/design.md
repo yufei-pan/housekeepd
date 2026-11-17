@@ -1219,8 +1219,8 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   stdin. Words told meanwhile wait in the outbox and are dropped unwritten. `_stop_process` sorts the process's words
   under its write lock, where no flush is half-way, so each is in one place: never written (the outbox, and a first
   message the Stop beat) or listed as `cancelled` is dropped and named. A listed word is found by its uuid in `stamps`,
-  the words in the order written, not in `unseen`: a `result` clears that, and a word the turn did not fold in is still
-  queued in the CLI then. A written word the answer doesn't list was taken by a turn that has ended or by the stopped one (a
+  the words in the order written, not in `unseen`: from a CLI that says nothing of what it started, a `result` clears
+  that, and a word the turn did not fold in is still queued in the CLI then. A written word the answer doesn't list was taken by a turn that has ended or by the stopped one (a
   word the CLI folded into it, or the first message just started), so it isn't named. With no answer read (no cancel asked, as with
   an older CLI, or none within `CANCEL_WAIT_S`) and a follow-up line ever written, nothing says which of the sent words
   still wait, and any list would be a guess (three reviews each found a wrong one): the line names none of the sent words, and adds
@@ -1240,8 +1240,8 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   interrupt's error `result` no failure; prompts are voided through the one path that also forgets their raw input and
   their tool, so a `control_cancel_request` and a cut `tool_result` add no line; unwritten words are dropped;
   `interrupt` goes in, and stdin closes when the interrupt's `result` comes, or at once when no turn is running
-  (SIGTERM is the backstop). Only the answer to that interrupt is read of the `control_response`s; the
-  `command_lifecycle` frames uuid-stamped lines bring are ignored. `tick` sends SIGTERM to the group 10 s after `stop_at`, SIGKILL 5 s after that. A stop
+  (SIGTERM is the backstop). Only the answer to that interrupt is read of the `control_response`s; of the
+  `command_lifecycle` frames uuid-stamped lines bring, only `started` is read, for the held words (*Restart*). `tick` sends SIGTERM to the group 10 s after `stop_at`, SIGKILL 5 s after that. A stop
   beats a missing session and a limit, also one that lands while the exit's lines are being written (`_finish` looks
   again under its last lock). A message after a Stop is new intent: it is held, and starts `--resume` at exit. A Stop
   during the `Popen` sends no first message. No process is stopped for its age (the 6-hour stop went on 2026-11-07:
@@ -1270,10 +1270,22 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   first, before the held words: the unit's SIGTERM can reach the child just before the daemon sees it, so a process that
   didn't end by itself (no `result`, or a code other than the 0 or 1 of stdin's end) first waits up to `STOP_WAIT_S` for
   the event. The words are still written: a message during a stop goes to `agent_held`, and so does what a dead
-  process's outbox holds, and what it was given that it may not have taken (`proc.unseen`: the oldest leaves at each
-  `init`, all at a `result`; each with whether it was typed, which a reply to a strict process never is; the first message has its place too, even with no words, so its `init`
+  process's outbox holds, and what it was given that it may not have taken (`proc.unseen`, each with whether it was
+  typed, which a reply to a strict process never is). Once the process has said it started one of its lines (a
+  `command_lifecycle` frame, state `started`, for a uuid in `stamps`: probed on 2.1.326, 2026-11-16, not in the public
+  docs), only the lines it started leave `unseen`, at the `init` of the turn a line begins or at the `result` of the
+  turn it was folded into at a tool result; so a word queued as a `result` comes stays (the CLI starts it next, as a
+  turn of its own), and an `init` it started nothing for (a background task's own turn) takes none. A process that never
+  says so keeps the older guess: the oldest leaves at each `init`, all at a `result`. No capability decides which: the
+  first `started` comes 30 to 250 ms before the first `init`, which is where `msg_lifecycle_v1` is listed, and the
+  listing doesn't promise a frame for every line. The first message has its place too, even with no words, so its `init`
   takes that and not the next word; the spawn that replaces a `--resume` with no session carries every word the old
-  process was given in its one first line, so they are one entry), because the CLI has no ack and the stop may have killed it before it took them. The
+  process was given in its one first line, so they are one entry. They are held because the stop may have killed the
+  CLI before it took them, and `started` says it took a line, not that it saved it: the line reaches the transcript 95
+  to 385 ms later, and a process killed outright in that window loses it (docs/limitations.md). A graceful stop
+  (SIGTERM to the group, as systemd sends it) saved every line it reached at or after its `started` (4 runs, 2026-11-17),
+  but a new session's first line before its `init` (1 run), which is still held then; a line still queued is never
+  saved, and goes again with the held words. The
   same holds when a process dies on its own after a good or limited result and before its next `init`: words written in
   between are held again, as a result older than they are proves nothing of them. The next start sends them again: a repeat is
   better than a loss. A daemon killed outright (SIGKILL or an OOM kill) runs no exit, so the row has them
@@ -1330,11 +1342,13 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   does start, or wait in `agent_held` for the next message: nothing retries for them, and a word the CLI did read can be sent
   again. After an `init` such a word may have been read, so it is held as one untyped message that says so and asks Claude
   to check what was done first (`agentrules.unproved_message`, `_unproved`): a look or a `tell` that carries it keeps its
-  mode, a person's next word is typed as ever, and a line on the case says the words are kept. A process that never
-  reached `init` took nothing, so its words stay bare and keep their mark. A limit retry's carry-on note is not a word: a failed end
+  mode, a person's next word is typed as ever, and a line on the case says the words are kept, naming the note when one
+  goes with them. A process that never reached `init` took nothing, so its words stay bare and keep their mark, and so
+  does a word that a process which says what it started never started (`_started`): only the words it started go behind
+  the caution. A limit retry's carry-on note is not a word: a failed end
   holds what was told with it and never the note, and a daemon stop keeps it, since the next start is the retry. A Stop drops them. A limit's end is the exception for what was written to the process: the refusal is
-  the CLI's own answer, so the session its retry resumes has the words, and only what never reached the process (its
-  outbox) goes with whatever does start; a word lost there, with the process dying before its result, is a known
+  the CLI's own answer, so the session its retry resumes has the words it took, and only what never reached the process
+  (its outbox) or what it says it never started goes with whatever does start, which starts at once and finds out; a word lost there, with the process dying before its result, is a known
   limitation (docs/limitations.md, "A word typed as a turn ends, then a crash in that moment, leaves no trace"). A new
   `init` forgets the last result, so a crash in a later turn isn't taken for the earlier good one, and a failed result it forgets gets its failure line first (not one a
   stop caused). A background task flagged `ambient` (a watcher the CLI starts itself) never keeps stdin open.
