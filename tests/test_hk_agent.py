@@ -3816,6 +3816,7 @@ def test_restart_with_no_command_goes_idle_with_a_line(tmp_path, fake, clock, da
 def test_no_store_write_after_close(tmp_path, fake, clock, daemon):
     cid = mid_turn(daemon, fake)
     runner = daemon.runner
+    wait_until(lambda: row(runner, cid)["agent_why"] == "working")    # the text's last write, after its line shows
     wrote = []
     real = runner.store._write
 

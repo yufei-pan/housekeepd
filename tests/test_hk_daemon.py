@@ -258,9 +258,14 @@ def test_daemon_exits_cleanly_on_sigterm_and_kills_tools(daemon):
     daemon.start()
     answers = []
     token = daemon.token_file.read_text()
-    client = threading.Thread(target=lambda: answers.append(unix_request(
-        daemon.sock, "POST", "/api/run", body={"tool": "manual"}, headers={"Authorization": "Bearer " + token},
-        timeout=20)))
+
+    def call():
+        try:
+            answers.append(unix_request(daemon.sock, "POST", "/api/run", body={"tool": "manual"},
+                                        headers={"Authorization": "Bearer " + token}, timeout=20))
+        except (http.client.IncompleteRead, ConnectionError):
+            pass    # the stream cut as the daemon exits, which the end of the test allows
+    client = threading.Thread(target=call)
     client.start()
     assert wait_for(lambda: slow.exists() and slow.read_text().strip() and manual.exists() and
                     manual.read_text().strip(), 10)
