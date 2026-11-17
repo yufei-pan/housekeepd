@@ -1550,3 +1550,32 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a host is seen in that state.
 - Approved: 2026-11-17, chief's decision C84 (not the user's words; the user may reverse it): Q21's option A, a known
   limitation with a README line.
+
+### A newer kernel of another kind gets no reboot note
+- Kind: known limitation.
+- What the operator sees: on a pacman host with kernel packages of two kinds installed (linux and linux-lts, say),
+  running one of them, the Updates card compares only the running kind: if the other kind was upgraded, there is no
+  reboot note and no Reboot button, though the next reboot boots that kernel when the boot loader's default entry is
+  it. The mirror: a self-built kernel running beside Arch Linux ARM's generic kernel (neither has a `pkgbase`, so they
+  are one kind) gets a note naming the generic one on every run, false when the boot loader boots the self-built one.
+- Why: which kernel boots next is the boot loader's default, which the card can't read without a parser of each boot
+  loader's config; comparing every kind instead would put a note with a Reboot button on a host whose default is the
+  running kind, on every run.
+- Revisit when: a watched host has two kernel kinds, or a boot loader's default can be read simply.
+- Approved: 2026-11-17, chief's decision C88 (not the user's words; the user may reverse it): Q27's option A, a known
+  limitation with a README line.
+
+### A kernel downgraded by hand gets no reboot note
+- Kind: known limitation.
+- What the operator sees: on a pacman host with kernel-modules-hook, a kernel downgraded by hand (`pacman -U` of an
+  older version) gets no reboot note before the reboot: the hook keeps the running, newer kernel's folder, and it is
+  still the newest of its kind, though the next reboot boots the older one. Where `linux-modules-cleanup.service` is not
+  enabled, after that reboot the newer folder stays, so the card shows a "reboot pending" note with a Reboot button on
+  every run (a tap reboots and the note is still there) until the host runs the newest kernel of its kind or the newer
+  folders are removed.
+- Why: the check compares kernel folders and asks no command (so a kernel package's name or version never needs
+  guessing); telling a hand downgrade from an upgrade needs pacman's record of which folder a package owns, a read this
+  design removed on purpose. The operator who downgraded knows it.
+- Revisit when: it is seen on a watched host.
+- Approved: 2026-11-17, chief's decision C88 (not the user's words; the user may reverse it): Q28's option A, a known
+  limitation with a README line.

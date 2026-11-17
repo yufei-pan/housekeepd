@@ -983,6 +983,11 @@ Each is explained in `docs/limitations.md`.
 - On a host whose update program reboots it (`hktool.REBOOT_UPDATER`) and whose journal lives in RAM, the Updates card
   reads "update ok" after any reboot: a failed update followed by another reboot shows "update ok" and closes its
   warn, until the next scheduled run.
+- On a pacman host the reboot note compares the running kernel only with kernels of its own kind: a newer kernel of
+  another kind (linux beside linux-lts) gets no note, and a self-built kernel beside Arch Linux ARM's generic one can
+  get a false one, since which kernel boots next is the boot loader's choice.
+- A kernel downgraded by hand on a pacman host with kernel-modules-hook gets no reboot note before the reboot; without
+  `linux-modules-cleanup.service`, a note with a Reboot button stays after it until the newer kernel's folder goes.
 - Anyone who reads your ntfy topic can copy a fix button into a fake push. It still runs only that one proposed
   fix, once, on your tap from a `page_devices` device. A prompt's push carries the whole command too, and a copied
   Allow answers only that one open prompt, once, from such a device. A CVE push names the CVE and the host on the topic.
