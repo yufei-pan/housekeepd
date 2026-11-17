@@ -807,14 +807,6 @@ def retry_refusal(rules, host, unit, steps, reboot_updater=REBOOT_UPDATER):
 
 # A unit's ActiveState while it runs: a oneshot such as the daily update is `activating` until it ends
 RUNNING = ("active", "activating", "reloading", "deactivating")
-# A pacman kernel version as uname prints it: the dot between the version and the distribution's tag is a dash
-# (1.2.3.tag1-1 becomes 1.2.3-tag1-1), and a version of two numbers has the kernel's third, 0 (the Arch Linux package
-# 1.2.tag1-1 runs as 1.2.0-tag1-1: the package version leaves out the SUBLEVEL of an x.y.0 release, the release string
-# does not; the kernel's Makefile has SUBLEVEL = 0 there, and the packaging repo's tags show no ".0")
-PACMAN_KERNEL = re.compile(r"^(\d+(?:\.\d+)*)\.(?=[A-Za-z])")
-PACMAN_KERNEL_X_Y = re.compile(r"^(\d+\.\d+)(?=-|$)")
-# A package name as pacman allows it (a name read from a file is ours to check, and must not start with a dash)
-PACKAGE_NAME = re.compile(r"[a-z0-9@_+][a-z0-9@._+-]*")
 
 
 def clean_step(text, limit=60):
@@ -829,42 +821,59 @@ def version_key(name):
     return [(0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.findall(r"\d+|\D+", name)]
 
 
-def kernel_package(release, modules_dir="/usr/lib/modules"):
-    """The pacman package of the running kernel: what its modules folder's `pkgbase` file names (`linux` on a stock
-    Arch Linux host, `linux-lts`, or `linux-rpi` on an Arch Linux ARM one), else `linux` when that file can't be read
-    or holds no package name (a container, a custom kernel, a folder removed by an upgrade: never "a reboot is pending"
-    from a missing folder). Only the running kernel's own package is compared: another installed kernel is not the one
-    that boots."""
-    try:
-        with open(os.path.join(modules_dir, release, "pkgbase")) as f:
-            name = f.read().strip()
-    except (OSError, UnicodeDecodeError):
-        return "linux"
-    return name if PACKAGE_NAME.fullmatch(name) else "linux"
-
-
 def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run", modules_dir="/usr/lib/modules"):
     """Why a reboot is pending, "" when none is, None when the check could not run: the Updates card's note, and what
-    the reboot tool says it boots into. A source that did not answer gives None, never "": pacman failing or not
-    knowing the running kernel's package, dnf timing out, not found or without its needs-restarting command, the
-    reboot-required flag unreadable, or /boot unreadable with no flag. A source that answered "nothing here" gives "":
-    no /boot folder. The Updates card turns None into its one line and exit 3 (it can't vouch for the reboot note), and
-    the reboot tool's `if_pending` goes ahead on it (tools/reboot/run). With no package manager nothing is asked: the
-    Updates card never calls it (it shows "update status unknown" and exits 0)."""
+    the reboot tool says it boots into. A source that did not answer gives None, never "": on a pacman host the modules
+    folder, a kernel's `modules.order` or its `pkgbase` there and unreadable; dnf timing out, not found or without its
+    needs-restarting command; the reboot-required flag unreadable, or /boot unreadable with no flag. A source that
+    answered "nothing here" gives "": no /boot folder, no modules folder or no kernel in it. The Updates card turns None
+    into its one line and exit 3 (it can't vouch for the reboot note), and the reboot tool's `if_pending` goes ahead on
+    it (tools/reboot/run). With no package manager nothing is asked: the Updates card never calls it (it shows "update
+    status unknown" and exits 0)."""
     if has("pacman"):
-        # the running kernel's own package, which pacman resolves through Provides (an Arch Linux ARM kernel package
-        # such as `linux-rpi-box` answers to `linux-rpi` and to `linux`; the Arch Linux packages linux-lts, -zen and
-        # -hardened do not provide `linux`). Its answer is "<name> <version>"; rc 1 for a package that is not installed
-        # is no answer too.
-        rc, out, _ = run(["pacman", "-Q", kernel_package(release, modules_dir)], 10)
-        fields = out.split()
-        if rc != 0 or len(fields) < 2:
-            return None
-        # uname's release is the package's version, and then a tag the package version leaves out (-lts, -rpi)
-        k = PACMAN_KERNEL_X_Y.sub(r"\1.0", PACMAN_KERNEL.sub(r"\1-", fields[1], count=1), count=1)
-        if release != k and not release.startswith(k + "-"):
-            return "kernel %s -> %s" % (release, k)
-        return ""
+        # A kernel is installed where a folder of the modules folder holds `modules.order`: a file of every kernel
+        # package (the mark pacman's own depmod hook tests to tell an installed kernel's folder from one being
+        # removed), and of a self-built kernel's `make modules_install`. The folder's name is the kernel's release,
+        # what `uname -r` prints when it runs (modprobe finds its modules in that folder). Its `pkgbase`, where the
+        # package wrote one (the file mkinitcpio's pacman hook finds kernels by; Arch Linux ARM's generic kernels write
+        # none), is its kind: `linux`, `linux-lts`, `linux-rpi`, "" for none, so a host with two kinds compares each
+        # with its own. pacman is not asked: no package name to guess, no package version to turn into a release.
+        try:
+            names = os.listdir(modules_dir)
+        except FileNotFoundError:
+            names = []    # no modules folder (a container): no kernel here to compare, an answer
+        except OSError:
+            return None    # the folder did not answer
+        kinds = {}    # release: kind
+        for name in names:
+            folder = os.path.join(modules_dir, name)
+            try:
+                os.stat(os.path.join(folder, "modules.order"))
+            except (FileNotFoundError, NotADirectoryError):
+                continue    # no kernel's folder: one an upgrade left behind (DKMS output in it), a helper's, a file
+            except OSError:
+                return None    # it can't be told whether this is a kernel
+            try:
+                with open(os.path.join(folder, "pkgbase"), errors="replace") as f:
+                    kinds[name] = f.read().strip()    # compared, never passed on
+            except FileNotFoundError:
+                kinds[name] = ""    # a kernel whose package writes no pkgbase, or a self-built one
+            except OSError:
+                return None
+        newest = {}    # kind: its newest release, in `sort -V` order
+        for name in sorted(kinds, key=version_key):
+            newest[kinds[name]] = name
+        if release in kinds:
+            # The running kernel is installed: the newest of its kind is what boots next. Not "any other of its kind":
+            # kernel-modules-hook keeps the old kernel's folder until a cleanup at boot moves it, and for good where
+            # that cleanup is not enabled, so the note would outlive the reboot.
+            k = newest[kinds[release]]
+            return "kernel %s -> %s" % (release, k) if k != release else ""
+        if not newest:
+            return ""    # no kernel installed here (a container on its host's kernel): none to compare, an answer
+        # The running kernel is no longer installed: an upgrade replaced it, and what is installed boots next (the
+        # newest of each kind, since it can't be told which kind is the running one's)
+        return "kernel %s -> %s" % (release, " or ".join(sorted(newest.values(), key=version_key)))
     if has("apt-get"):
         # Proxmox kernels never set reboot-required, so the newest kernel in /boot is compared too
         try:

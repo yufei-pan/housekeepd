@@ -101,6 +101,16 @@ A tap on a card opens its detail, each host's tool run live with `--detail`. A t
 its card is grey, why no run since replaced it), with Run now for a fresh one; `hk read <tool> <host> --detail` prints
 it the same way.
 
+The Updates card's reboot note says why a reboot is pending: on an apt host a newer kernel in `/boot` or the packages
+`reboot-required` names, on a dnf host `dnf needs-restarting -r`. On a pacman host it compares the running kernel
+(`uname -r`) with the kernel folders in `/usr/lib/modules` and asks pacman nothing: the note names the release that
+boots next, the newest installed kernel of the running one's kind (`linux`, `linux-lts`, `linux-rpi`), or, once an
+upgrade has removed the running kernel's folder and two kinds are installed, the newest of each, joined by "or". No
+kernel there (a container) reads as no reboot pending, and so does a running self-built kernel unless a newer
+self-built one is installed. A kernel downgraded by hand on a host with kernel-modules-hook gets no note: the hook keeps
+the newer kernel's folder, and that is the newest. A modules folder that can't be read makes the card its one line,
+which names no command there.
+
 Some tools read site data from their folder: `host/hosts.txt` (each host's purpose and core units) and
 `security/expected/<host>.txt` (the listeners you expect). Without them the tools still run: `security` notes
 that the host has no list, and the host card shows no purpose or core units. You add them through the site layer.
@@ -112,7 +122,7 @@ reboot itself is systemd's: a transient timer and service, `housekeepd-reboot`, 
 run (so its answer reaches the page first), once a daily update that runs now has ended (however long that takes;
 `systemctl stop housekeepd-reboot.timer housekeepd-reboot.service` on the host drops a reboot in either phase). The
 note's button passes `if_pending=true`: with nothing pending any more the run answers "already done" and reboots
-nothing; if the check could not run (the package manager's check gave no answer, or the host has none it knows) the run goes ahead, since the note said a reboot was
+nothing; if the check could not run (the host's kernels or its package manager's check gave no answer, or it has no package manager the tool knows) the run goes ahead, since the note said a reboot was
 pending, and says in one line that it could not check. The button goes at the next Updates run after the host answers
 again and the note at the one after (the card runs every 10 minutes and a finding closes after 2 clean runs, so up to
 about 20 minutes after the host answers again), so a note still there after a quick reboot is no sign that it failed,
@@ -847,7 +857,8 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
   steps, and an open case keeps the Retry it had. The card's other reads work the same way (systemctl for the unit's
   timer, for `update.service` beside apt or dnf, and for the failed run's id; journalctl for how the last run ended,
   after a reboot; the pending-reboot check, whose line names the command that gave none, such as
-  `dnf -q needs-restarting -r` on a dnf host without that command): no answer is never "never ran", no apps line or
+  `dnf -q needs-restarting -r` on a dnf host without that command, and none on an apt or pacman host, where it reads
+  files): no answer is never "never ran", no apps line or
   nothing pending. Only a
   unit whose own `Result` systemctl doesn't give fails the run (exit 1: the card greys, and warns after 10 minutes);
   that is the first thing the card asks systemd.

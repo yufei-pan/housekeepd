@@ -619,12 +619,33 @@ that answers nothing greys the card rather than leaving it at one line. After it
 with no answer (`systemctl show`, the new run's journal) one answer: the reading ends and the start's own exit decides
 (124 still running, 0 a note, anything else a fail with systemctl's words), with no step named.
 
-On a pacman host the pending-reboot check compares `uname -r` with the version of the running kernel's own package:
-the name in `/usr/lib/modules/<release>/pkgbase` (`linux`, `linux-lts`, `linux-rpi`), else `linux` when that file can't
-be read, and `pacman -Q <name>` (pacman follows Provides, so an Arch Linux ARM kernel package answers to
-`linux-rpi`). Another installed kernel is not compared, and a missing folder never means "pending". The package's version is
-the release without the tag the kernel adds (`-lts`), with the dot before a distribution tag turned into a dash and a
-two-number version given its `.0`. Pacman failing, or not knowing that package, is no answer (None).
+On a pacman host the pending-reboot check compares `uname -r` with the kernels installed, read from their folders in
+`/usr/lib/modules`; it asks no command. A kernel is a folder there that holds `modules.order`: a file of every kernel
+package (the mark pacman's own depmod hook tests to tell an installed kernel's folder from one being removed) and of a
+self-built kernel's `make modules_install`. A folder an upgrade left behind (DKMS output in it), `.old`, the hook's
+`backup` and plain files hold none. The folder's name is the kernel's release, what `uname -r` prints when it runs.
+Its kind is the text of its `pkgbase` (`linux`, `linux-lts`, `linux-rpi`: the file mkinitcpio's pacman hook finds
+kernels by), or "" where there is none (Arch Linux ARM's generic `linux-aarch64` and `linux-armv7` write none, nor does
+a self-built kernel), so a host with `linux` and `linux-lts` compares each with its own. `pkgbase` is only compared,
+never passed on.
+
+- The running kernel's folder is there: the note is `kernel <running> -> <newest of its kind>` when that newest
+  (`sort -V` order, `hktool.version_key`, as apt's `/boot` rule) is another release, else "". Not "any other folder of
+  its kind": kernel-modules-hook keeps the running kernel's folder through an upgrade until a cleanup at boot moves it
+  (for good where that cleanup is not enabled), so the note would outlive the reboot.
+- The running kernel's folder is gone (an upgrade without the hook removed it): the note names the newest of each kind,
+  joined by " or " when two kinds are installed, since which one boots is the boot loader's.
+- No modules folder, or no kernel in it (a container on its host's kernel): "", an answer, as apt's missing `/boot`.
+- The modules folder, a kernel folder's `modules.order` or its `pkgbase` there and unreadable: None, and the card's one
+  line names no command.
+
+pacman is not asked: no package name to guess (Provides, a kernel by another name) and no package version to turn into
+a release (the tag a version leaves out, an x.y.0 release), each a rule per packager; the folder names are release
+strings already. A pacman that can't answer (a locked or damaged database) does not touch the note. What an operator
+reads from it: the note names a release as `uname -r` prints it, never a package version; a running self-built kernel, alone
+or beside a packaged one, reads "" (two self-built kernels are one kind, so running the older gives a note); a kernel
+downgraded by hand on a host with the hook gets no note, since the hook keeps the newer folder and it is the newest; on
+a host without the hook a downgrade is noted.
 
 ## The markdown stream
 

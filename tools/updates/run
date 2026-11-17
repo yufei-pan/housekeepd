@@ -229,7 +229,8 @@ def collect(run, has, now, release, reboot_updater=REBOOT_UPDATER, uptime="/proc
             flag_dir="/var/run", modules_dir="/usr/lib/modules"):
     """The rows for this host: the package update, then update.service beside apt or dnf. The package unit's Result
     is the first thing systemd is asked, so a systemd that answers nothing makes main exit 1 (the card greys), not 3.
-    A pending-reboot check that could not run raises hktool.NoAnswer, naming the command it asked."""
+    A pending-reboot check that could not run raises hktool.NoAnswer, naming the command it asked (dnf's; apt and pacman
+    read files and ask none)."""
     unit = pick_unit(has)
     if unit is None:
         return []
@@ -247,7 +248,7 @@ def collect(run, has, now, release, reboot_updater=REBOOT_UPDATER, uptime="/proc
         return run(argv, timeout)
 
     reboot = pending_reboot(has, ask, release, boot_dir, flag_dir, modules_dir)
-    if reboot is None:    # the one command it asked is the one that gave no answer (apt reads files and asks none)
+    if reboot is None:    # the one command it asked is the one that gave no answer (apt and pacman read files, ask none)
         raise hktool.NoAnswer("the pending-reboot check" + (" (%s)" % " ".join(asked[-1]) if asked else ""))
     rows = [row_of(run, "", unit, reboot, boot_stamp, now)]
     if rows[0].result != "unknown" and unit != "update.service" and \

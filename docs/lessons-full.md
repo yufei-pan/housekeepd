@@ -1463,3 +1463,26 @@ entries go last, in the same commit as the change:
   closed, so a caller that forgets it is refused. A door this way is no wall against a process that can use that channel
   itself (a root process on the host): say so where the door is described. Sharpens 2026-11-13 "The no-restart list is
   asked at the one door..." ("By hand" is said by the request that is the user's own word).
+
+## 2026-11-17 Compare where both sides already use one name
+- Changed: the Updates card's pending-reboot check on a pacman host (`hktool.pending_reboot`) no longer asks
+  `pacman -Q` for the running kernel's package and turns that package's version into a release. It compares
+  `uname -r` with the kernel folders in `/usr/lib/modules`: a folder holding `modules.order` is a kernel, its name is
+  the release, its `pkgbase` text its kind. `hktool.kernel_package` and the three version and name patterns are gone,
+  and the check asks no command. Two rules of the note change with it: a missing running-kernel folder now means a
+  reboot is pending (the design said a missing folder never did), and the note names a release where it named a
+  package version (with an Arch Linux ARM kernel's `-rpi` tag, which the version leaves out). With the running folder gone and two kinds installed, the note
+  names the newest of each, joined by "or".
+- Why we had to change: every review round of the pacman route found another case where one of its two guesses
+  failed: which package is the running kernel's (a kernel by another name, Provides, `linux-lts` on a host with no
+  `linux`), and how that package's version reads as a release (the tag a version leaves out, an x.y.0 release). What
+  an operator saw: an lts-only host without kernel-modules-hook was the card's one line until its reboot; a host with
+  two kinds got a false note or named the wrong kernel; a self-built kernel beside the stock package got a false note
+  on every run; a container was the one line for good.
+- Original design was wrong because: it asked one program for a name in its own terms (a package and its version) and
+  translated it into another's (the kernel's release), which holds a rule per packager, while the place where both
+  already use the same name (the modules folder, named by release, its files the package's) was read only for a hint.
+- Lesson: when a check compares what runs with what is installed, find the place where both already carry one name,
+  and compare there. Translating one program's name for a thing into another's holds a rule per packager, and each
+  packager not yet seen is the next finding. Found by a step back after the second fix round (RULES, "Step back when
+  findings repeat"), not by a third round.
