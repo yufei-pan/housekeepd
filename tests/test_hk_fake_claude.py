@@ -524,12 +524,12 @@ def marks(proc):
 
 def test_lifecycle_frames_come_as_probed(tmp_path, start):
     """As probed on 2.1.326 (r07, r16 of 2026-11-16): the first line starts before its init; two lines written during a
-    tool start together at its result (`fold`) with no init, and one result covers all three, the folded ones'
+    tool start together at its result (the fold) with no init, and one result covers all three, the folded ones'
     `completed` before it and the turn's own after; a line written then, to an idle CLI, begins a turn of its own (a line
     written at the result itself, r12 to r14, is not played here)."""
     go = tmp_path / "tool.done"
     fake = make_fake_claude(tmp_path / "f", [[{"tool": "Bash", "input": {"command": "sleep 5"}, "until": str(go),
-                                               "seconds": 30, "output": ""}, {"fold": True}, {"text": "both"}, DONE,
+                                               "seconds": 30, "output": ""}, {"text": "both"}, DONE,
                                               {"wait_user": True}, DONE]])
     proc = start(fake)
     proc.say("x", U1)
@@ -575,8 +575,9 @@ def test_a_background_tasks_own_turn_starts_no_line(tmp_path, start):
     go.write_text("")
     assert proc.next("result", count=2)["result"] == "task done"
     assert proc.finish() == 0
-    assert marks(proc) == [(U1, "queued"), (U1, "started"), "init", ("status", U1), "result", (U1, "completed"), "init",
-                           "result"]
+    # the launch's tool result has a status naming the turn's line, as after any tool result (b02); the task's turn none
+    assert marks(proc) == [(U1, "queued"), (U1, "started"), "init", ("status", U1), ("status", U1), "result",
+                           (U1, "completed"), "init", "result"]
 
 
 def test_cancel_queued_drops_what_waits_and_lists_the_stamped(tmp_path, start):
@@ -777,14 +778,12 @@ def test_write_then_close_still_processes_the_message(tmp_path, start):
 
 def test_closing_with_nothing_queued_exits_0(tmp_path, start):
     for at, script in (("wait_user", [DONE, {"wait_user": True}, {"result": "success", "text": "never"}]),
-                       ("end", [DONE]),
-                       ("wait_message", [{"wait_message": True}, {"result": "success", "text": "never"}])):
+                       ("end", [DONE])):
         fake = make_fake_claude(tmp_path / at, [script])
         proc = start(fake)
         proc.say("x")
         wait_until(lambda: proc.of("system", "init"))
-        if at != "wait_message":
-            proc.next("result")
+        proc.next("result")
         assert proc.finish() == 0, at
         assert "never" not in [e["result"] for e in proc.of("result")], at
         assert not [e for e in fake._log() if e.get("exit") not in (None, 0)]
@@ -806,19 +805,145 @@ def test_a_spawn_closed_before_any_message_exits_0(tmp_path, start):
     assert proc.events == []
 
 
-def test_wait_message_takes_a_message_in_the_same_turn(tmp_path, start):
-    # Real queued sends may coalesce into fewer turns (at a tool result: r16), so a daemon must never count writes against
-    # results. The fake does it in any turn; the real CLI keeps a line written in a text-only turn queued for its own.
-    fake = make_fake_claude(tmp_path, [[{"wait_message": True}, {"result": "success", "text": "both"}]])
+def test_a_line_written_during_a_text_only_turn_waits_for_its_result_and_begins_its_own(tmp_path, start):
+    """As probed on 2.1.326 (r21 of 2026-11-16): `wait_queued` holds the turn until the line is queued and takes nothing;
+    the line stays queued through the turn's result, then starts, with an init of its own, after the first line's
+    `completed`."""
+    fake = make_fake_claude(tmp_path, [[{"wait_queued": True}, {"result": "success", "text": "one"},
+                                        {"wait_user": True}, {"result": "success", "text": "two"}]])
     proc = start(fake)
-    proc.say("one")
+    proc.say("one", U1)
     proc.next("system", "init")
     assert not proc.of("result")
-    proc.say("two")
-    assert proc.next("result")["result"] == "both"
-    assert len(proc.of("system", "init")) == 1
-    assert [m["message"]["content"] for m in fake.stdin(0)] == ["one", "two"]
+    proc.say("two", U2)
+    assert proc.next("result", count=2)["result"] == "two"
     assert proc.finish() == 0
+    wait_until(lambda: (U2, "completed") in lifecycle(proc))
+    assert marks(proc) == [(U1, "queued"), (U1, "started"), "init", ("status", U1), (U2, "queued"), "result",
+                           (U1, "completed"), (U2, "started"), "init", ("status", U2), "result", (U2, "completed")]
+
+
+def test_wait_queued_counts_what_waits_and_goes_on_at_stdins_end(tmp_path, start):
+    """`wait_queued: 2` holds until two lines wait; a tool result then folds both in, with r16's frame order. Both are
+    written before the tool call, which is the fake's inference (the probes wrote theirs while the tool ran). At stdin's
+    end it holds no longer: the turn goes on to its result, as the real CLI finishes a turn whose stdin closed (b02 of
+    the R31 build)."""
+    fake = make_fake_claude(tmp_path / "two", [[{"wait_queued": 2}, {"tool": "Bash", "input": {"command": "ls"}}, DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    proc.next("system", "init")
+    proc.say("a", U2)
+    wait_until(lambda: (U2, "queued") in lifecycle(proc))
+    assert not proc.blocks("tool_use")    # one line waits: still held
+    proc.say("b", U3)
+    proc.next("result")
+    assert proc.finish() == 0
+    assert marks(proc) == [(U1, "queued"), (U1, "started"), "init", ("status", U1), (U2, "queued"), (U3, "queued"),
+                           (U2, "started"), (U3, "started"), ("status", U1, U2, U3), (U2, "completed"),
+                           (U3, "completed"), "result", (U1, "completed")]
+    closed = make_fake_claude(tmp_path / "closed", [[{"wait_queued": True}, {"result": "success", "text": "went on"}]])
+    proc = start(closed)
+    proc.say("x")
+    proc.next("system", "init")
+    proc.close()
+    assert proc.next("result")["result"] == "went on"
+    assert proc.finish() == 0
+
+
+def test_a_tool_result_brings_a_status_naming_the_turns_lines(tmp_path, start):
+    """As seen on 2.1.326 (b02 of the R31 build): with nothing waiting, a tool result is followed by a status naming the
+    turn's own line, before the model's next request; a background launch's result too."""
+    fake = make_fake_claude(tmp_path, [[{"tool": "Bash", "input": {"command": "ls"}, "output": "x"},
+                                        {"background": {"id": "b1", "seconds": 0}}, DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    proc.next("result")
+    assert proc.finish() == 0
+    after = [proc.events[proc.events.index(e) + 1] for e in proc.of("user")]
+    assert [(e["type"], e.get("subtype"), e.get("user_message_uuids")) for e in after] == [("system", "status", [U1])] * 2
+
+
+def test_a_sigterm_cuts_the_tool_and_starts_nothing_that_waits(tmp_path, start):
+    """As seen on 2.1.326 (b02 of the R31 build, "term_queued"): a SIGTERM during a tool cuts it; its result and a
+    status naming the turn's own line follow, and the line waiting is never started."""
+    fake = make_fake_claude(tmp_path, [[LONG, DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    wait_until(lambda: proc.blocks("tool_use"))
+    proc.say("queued", U2)
+    wait_until(lambda: (U2, "queued") in lifecycle(proc))
+    proc.p.send_signal(signal.SIGTERM)
+    assert proc.p.wait(10) == 143
+    proc.reader.join(10)
+    assert lifecycle(proc) == [(U1, "queued"), (U1, "started"), (U2, "queued")]
+    assert proc.events[-1]["subtype"] == "status" and proc.events[-1]["user_message_uuids"] == [U1]
+
+
+@pytest.mark.parametrize("capabilities", [None, []], ids=["frames", "no-frames"])
+def test_kill_at_started_dies_before_the_turn_the_line_begins(tmp_path, start, capabilities):
+    """Where a probe killed it (r0, "kill_started_2nd", of 2026-11-16): after a good result the next line starts, and the
+    process dies by SIGKILL before that turn's init. A CLI that sends no frames dies at the same point."""
+    fake = make_fake_claude(tmp_path, [[DONE, {"kill_at": "started"}, {"wait_user": True}, DONE]],
+                            capabilities=capabilities)
+    proc = start(fake)
+    proc.say("x", U1)
+    proc.next("result")
+    if capabilities is None:
+        wait_until(lambda: (U1, "completed") in lifecycle(proc))
+    proc.say("y", U2)
+    assert proc.p.wait(10) == -signal.SIGKILL
+    proc.reader.join(10)
+    assert len(proc.of("system", "init")) == 1 and len(proc.of("result")) == 1
+    assert lifecycle(proc) == ([(U1, "queued"), (U1, "started"), (U1, "completed"), (U2, "queued"), (U2, "started")]
+                               if capabilities is None else [])
+    assert {"spawn": 0, "kill_at": "started"} in fake._log()
+
+
+def test_kill_at_started_dies_at_a_folds_started_before_the_status_naming_both(tmp_path, start):
+    """Where a probe killed it (r10 of 2026-11-16): a line written while a tool ran starts at the tool's result, with no
+    init, and the process dies by SIGKILL right after that `started`: the last frame is the line's, and no status names
+    both lines."""
+    go = tmp_path / "tool.done"
+    fake = make_fake_claude(tmp_path / "f", [[{"wait_user": True}, {"kill_at": "started"},
+                                              {"tool": "Bash", "input": {"command": "sleep 5"}, "until": str(go),
+                                               "seconds": 30, "output": ""}, DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    wait_until(lambda: proc.blocks("tool_use"))
+    proc.say("y", U2)
+    wait_until(lambda: len(fake.stdin(0)) == 2)    # a line is logged in the step that queues it
+    go.write_text("")
+    assert proc.p.wait(10) == -signal.SIGKILL
+    proc.reader.join(10)
+    assert len(proc.tool_results()) == 1 and not proc.of("result") and len(proc.of("system", "init")) == 1
+    assert marks(proc) == [(U1, "queued"), (U1, "started"), "init", ("status", U1), (U2, "queued"), (U2, "started")]
+    assert proc.events[-1]["type"] == "command_lifecycle"
+    assert {"spawn": 0, "kill_at": "started"} in fake._log()
+
+
+def test_a_line_written_while_a_prompt_waits_starts_at_the_answers_tool_result(tmp_path, start):
+    """As probed on 2.1.326 (b03 of the R31 build, an allowed prompt): the line stays queued while the prompt waits and
+    through the answer; the tool's result takes it in (`started`, no init) and a status names both lines, then one result
+    covers both."""
+    fake = make_fake_claude(tmp_path, [[{"ask": {"tool": "Bash", "input": {"command": "touch x"}}}, {"text": "both"},
+                                        DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    req = proc.request()
+    proc.say("y", U2)
+    wait_until(lambda: (U2, "queued") in lifecycle(proc))
+    assert (U2, "started") not in lifecycle(proc)    # held while the prompt waits
+    seen = len(proc.events)
+    proc.answer(req["request_id"], {"behavior": "allow", "updatedInput": req["request"]["input"]})
+    proc.next("result")
+    assert proc.finish() == 0
+    after = proc.events[seen:]
+    tool_result = next(n for n, e in enumerate(after) if e.get("type") == "user")
+    started = next(n for n, e in enumerate(after) if e.get("type") == "command_lifecycle"
+                   and e.get("command_uuid") == U2 and e.get("state") == "started")
+    assert tool_result < started    # through the answer: taken in at the tool's result, not at the answer
+    assert marks(proc) == [(U1, "queued"), (U1, "started"), "init", ("status", U1), (U2, "queued"), (U2, "started"),
+                           ("status", U1, U2), (U2, "completed"), "result", (U1, "completed")]
 
 
 def test_two_messages_during_the_spawn_are_both_taken(tmp_path, start):
@@ -886,11 +1011,12 @@ def test_it_logs_argv_env_and_signals(tmp_path, start):
     assert fake.signals(1) == []
     assert {"spawn": 0, "exit": 143} in fake._log()
     proc.reader.join(10)
-    # as probed: the running tool is cut, and nothing else is printed, no result among it
+    # as probed: the running tool is cut, then a status (b02 of the R31 build), and no result
     assert proc.of("system", "task_notification")[0]["task_id"] == started["task_id"]
     assert proc.of("system", "task_notification")[0]["status"] == "stopped"
     assert proc.tool_results() == [{"type": "tool_result", "tool_use_id": started["tool_use_id"],
                                     "content": "Exit code 137", "is_error": True}]
+    assert proc.events[-1]["subtype"] == "status"
     assert proc.of("result") == []
 
 
@@ -962,6 +1088,8 @@ def test_output_that_is_not_an_event(tmp_path, start):
 
 
 def test_the_text_steps_and_the_rate_limit_have_the_probed_shape(tmp_path, start):
+    """The probed shapes, but for the rejected rate limit (assumed, see `do_rate_limit`), a subagent's text and a success
+    with is_error, which no log here has."""
     fake = make_fake_claude(tmp_path, [[
         {"partial": "ab"},
         {"text": "hello", "parent": "toolu_p"},
@@ -1107,6 +1235,19 @@ def test_a_step_it_does_not_know_fails_loudly(tmp_path, start):
     proc.say("x")
     assert proc.p.wait(10) == 3
     assert "no_such_step" in proc.stderr()
+
+
+def test_a_wait_user_inside_a_turn_fails_loudly(tmp_path, start):
+    """The real CLI starts a line during a turn only at a tool result (r21 of 2026-11-16): a script that would start one
+    mid-turn, with an init of its own and no result before it, is a test author's mistake."""
+    fake = make_fake_claude(tmp_path, [[{"text": "half way"}, {"wait_user": True}, DONE]])
+    proc = start(fake)
+    proc.say("x")
+    proc.say("y")
+    assert proc.p.wait(10) == 3
+    proc.reader.join(10)    # the exit says the fake is gone, not that the reader has parsed its last line
+    assert "wait_user while a turn is under way" in proc.stderr()
+    assert len(proc.of("system", "init")) == 1
 
 
 def test_the_log_reader_skips_a_line_still_being_written(tmp_path):
@@ -1294,7 +1435,7 @@ def test_no_tools_flag_lists_them_all(tmp_path, start):
 
 def test_a_second_process_on_a_live_session_is_logged_as_an_overlap(tmp_path, start):
     """The fuzz harness counts these: the kernel drops the session's lock on any death, so only a live one counts."""
-    fake = make_fake_claude(tmp_path, [[{"wait_message": True}, DONE]] * 3)
+    fake = make_fake_claude(tmp_path, [[DONE]] * 3)
     one = start(fake, "--session-id", SID, "--permission-mode", "manual")
     wait_until(lambda: len(fake.spawns()) == 1)
     two = start(fake, "--resume", SID, "--permission-mode", "manual")

@@ -1671,7 +1671,10 @@ def test_ask_limited_exits_1_and_says_when(cli_agent):
 
 def test_ask_no_wait_returns_at_once(cli_agent):
     release = cli_agent.base / "release"
-    cli_agent.play([{"wait_file": str(release)}, GOOD_END])
+    # the word typed during the turn waits for its result and gets a turn of its own (r21 of 2026-11-16): the second
+    # wait_user and result are that turn. Without them the fake would never start it, housekeepd would send it again in
+    # a second spawn the script has no run for, and the case would end failed
+    cli_agent.play([{"wait_file": str(release)}, GOOD_END, {"wait_user": True}, GOOD_END])
     code, out, _ = run_hk(["ask", "--no-wait", "go"], cli_agent)
     cid = case_of(out)
     assert code == 0 and cli_agent.store.case(cid)["agent_state"] != "idle" and "you:" not in out
@@ -1679,6 +1682,7 @@ def test_ask_no_wait_returns_at_once(cli_agent):
     assert (code, json.loads(out)) == (0, {"case": cid})
     release.write_text("")
     idle(cli_agent, cid)
+    assert cli_agent.store.case(cid)["agent_last"] == "ok" and len(cli_agent.fake.spawns()) == 1
 
 
 def test_ask_look_needs_a_case(srv):
