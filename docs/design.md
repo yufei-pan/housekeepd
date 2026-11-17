@@ -41,7 +41,7 @@ folder at start. A tool with a bad `tool.toml` is kept as a broken tool with its
 `hk list` and `/api/tools` give each tool's `layer`: `repo` (from `paths.tools`) or `agent`, and `replaces`: the names of
 the tools it turned off, which removing it turns on again. A tool's `hosts` there is always a list of host names:
 `host = "all"` and `host = "any"` both reach the clients as the fleet's names (`Engine.inventory`), so the page's Run
-form, `hk list` and the terminal view read one answer and none maps the word itself.
+form and `hk list` read one answer and no client maps the word itself.
 
 The keys: `title`, `description`, `card` (false, true or `"per-host"`), `order`, `every`, `timeout`, `changes`,
 `host`, `user`, `run_on`, `auto`, `person_only`, `label`, `triage`, `needs_confirm`, `events`, `keep_detail` and `[params]`. `runs_per_case` is read as
