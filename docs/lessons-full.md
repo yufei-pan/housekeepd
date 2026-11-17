@@ -1504,15 +1504,17 @@ entries go last, in the same commit as the change:
   `uname -r` with the kernel folders in `/usr/lib/modules`: a folder holding `modules.order` is a kernel, its name is
   the release, its `pkgbase` text its kind. `hktool.kernel_package` and the three version and name patterns are gone,
   and the check asks no command. Two rules of the note change with it: a missing running-kernel folder now means a
-  reboot is pending (the design said a missing folder never did), and the note names a release where it named a
-  package version (with an Arch Linux ARM kernel's `-rpi` tag, which the version leaves out). With the running folder gone and two kinds installed, the note
-  names the newest of each, joined by "or".
+  reboot is pending when another kernel is installed (the design said a missing folder never did; with none
+  installed it reads "nothing pending"), and the note names a release where it named a package version (with an
+  Arch Linux ARM kernel's `-rpi` tag, which the version leaves out). With the running folder gone and two kinds
+  installed, the note names the newest of each, joined by "or".
 - Why we had to change: every review round of the pacman route found another case where one of its two guesses
   failed: which package is the running kernel's (a kernel by another name, Provides, `linux-lts` on a host with no
   `linux`), and how that package's version reads as a release (the tag a version leaves out, an x.y.0 release). What
   an operator saw: an lts-only host without kernel-modules-hook was the card's one line until its reboot; a host with
-  two kinds got a false note or named the wrong kernel; a self-built kernel beside the stock package got a false note
-  on every run; a container was the one line for good.
+  two kinds got a note for the other kind, false if the boot loader's default entry is the kind that runs (the card
+  does not read it), or named the wrong kernel; a self-built kernel beside the stock package got such a note on every
+  run, false if the loader boots the self-built one; a container was the one line for good.
 - Original design was wrong because: it asked one program for a name in its own terms (a package and its version) and
   translated it into another's (the kernel's release), which holds a rule per packager, while the place where both
   already use the same name (the modules folder, named by release, its files the package's) was read only for a hint.

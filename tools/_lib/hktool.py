@@ -817,8 +817,11 @@ def clean_step(text, limit=60):
 
 
 def version_key(name):
-    """A sort key that orders kernel versions the way `sort -V` does."""
-    return [(0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.findall(r"\d+|\D+", name)]
+    """A sort key that orders kernel versions the way `sort -V` does, except that a release candidate (`-rc1`) is older
+    than its final release, which `sort -V` puts after it (the final name ends first, and `-rc` is more text)."""
+    key = [(2, int(t), "") if t.isdigit() else (0 if re.fullmatch(r"[-.~_]?rc", t) else 3, 0, t)
+           for t in re.findall(r"\d+|\D+", name)]
+    return key + [(1, 0, "")]    # the name's end: after an rc, before a number or text that goes on
 
 
 def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run", modules_dir="/usr/lib/modules"):

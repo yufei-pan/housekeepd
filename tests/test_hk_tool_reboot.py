@@ -21,9 +21,10 @@ def host(monkeypatch):
 
 class Fake:
     """A recording `run`. units: {unit: (LoadState, ActiveState)}, an unlisted unit is not-found; scheduled: the
-    reboot's own service is loaded; run_rc and run_err: systemd-run's answer; show_rc: {unit: rc} for a `systemctl show` that does not answer (1, or 124 for a timeout); race: a tap that raced
-    this one makes the reboot's unit just as systemd-run is called, so systemd-run fails and the service is loaded;
-    dnf_rc: what `dnf -q needs-restarting -r` exits with (1 = a reboot is needed; 124 = it timed out)."""
+    reboot's own service is loaded; run_rc and run_err: systemd-run's answer; show_rc: {unit: rc} for a `systemctl show`
+    that does not answer (1, or 124 for a timeout); race: a tap that raced this one makes the reboot's unit just as
+    systemd-run is called, so systemd-run fails and the service is loaded; dnf_rc: what `dnf -q needs-restarting -r`
+    exits with (1 = a reboot is needed; 124 = it timed out)."""
 
     def __init__(self, units, scheduled=False, run_rc=0, run_err="", show_rc=None, race=False, dnf_rc=None,
                  dnf_plugin=True):
@@ -70,10 +71,12 @@ def go(fake, has=only(), release="6.1", consoles=None, tmp=None, args=(), proc_s
     return rc, buf.getvalue()
 
 
-# A pacman host running 7.2.10-arch1-1: a newer kernel installed beside it (kernel-modules-hook kept the running one's
-# folder); and after the reboot into the newer, with the old folder still there
+# A pacman host running 7.2.10-arch1-1. PENDING: a newer kernel installed beside it (kernel-modules-hook kept the
+# running one's folder). BOOTED: the running one is the newest installed, and the previous kernel's folder is still
+# there (the state after a reboot into what was installed, where the hook's cleanup has not moved it yet).
 PENDING = {"7.2.10-arch1-1": "linux", "7.2.11-arch1-1": "linux"}
 BOOTED = {"7.2.9-arch1-1": "linux", "7.2.10-arch1-1": "linux"}
+GONE = {"7.2.11-arch1-1": "linux"}    # an upgrade without the hook replaced the running kernel's folder
 NOT_A_FOLDER = __file__    # a file where the modules folder is: it can't be listed, so the check has no answer
 
 
@@ -211,7 +214,8 @@ def test_a_failed_show_of_the_reboots_own_service_reads_as_not_scheduled_and_sys
 
 
 def test_no_pending_reboot_still_reboots_and_says_so(tmp_path):
-    rc, out = go(Fake(units={}), has=only("pacman"), release="7.2.10-arch1-1", modules_dir=modules_folder(tmp_path, BOOTED))
+    rc, out = go(Fake(units={}), has=only("pacman"), release="7.2.10-arch1-1",
+                 modules_dir=modules_folder(tmp_path, BOOTED))
     assert "Rebooting vps in 10 s: no reboot is pending (it runs 7.2.10-arch1-1)" in out
 
 
@@ -283,6 +287,16 @@ def test_if_pending_with_a_pending_reboot_schedules_as_ever(tmp_path):
     assert "Rebooting vps in 10 s: kernel 7.2.10-arch1-1 -> 7.2.11-arch1-1" in out
 
 
+def test_if_pending_with_the_running_kernels_folder_gone_reboots_into_what_is_installed(tmp_path):
+    """An upgrade replaced the running kernel's folder: a reboot is pending though no folder has its release."""
+    fake = Fake(units={"update.service": ("loaded", "inactive")})
+    rc, out = go(fake, has=only("pacman"), release="7.2.10-arch1-1", args=["if_pending=true"],
+                 modules_dir=modules_folder(tmp_path, GONE))
+    assert fake.calls[-1] == mod.reboot_argv(["update.service"]) and "already done" not in out
+    assert "Rebooting vps in 10 s: kernel 7.2.10-arch1-1 -> 7.2.11-arch1-1" in out
+    assert not [c for c in fake.calls if c[0] == "pacman"]
+
+
 # A check that could not run (hktool.pending_reboot gives None): a pacman host's modules folder that can't be listed,
 # dnf timing out, not found or without its needs-restarting command. It is not "nothing pending", so the run does not
 # say "already done".
@@ -336,7 +350,8 @@ def test_if_pending_with_dnf_saying_nothing_is_pending_is_still_already_done():
 @pytest.mark.parametrize("args", [[], ["if_pending=false"], ["IF_PENDING=False"]])
 def test_without_if_pending_it_reboots_even_with_nothing_pending(args, tmp_path):    # the Tools list, `hk run reboot`
     fake = Fake(units={})
-    rc, out = go(fake, has=only("pacman"), release="7.2.10-arch1-1", args=args, modules_dir=modules_folder(tmp_path, BOOTED))
+    rc, out = go(fake, has=only("pacman"), release="7.2.10-arch1-1", args=args,
+                 modules_dir=modules_folder(tmp_path, BOOTED))
     assert fake.calls[-1][0] == "systemd-run" and "already done" not in out
 
 

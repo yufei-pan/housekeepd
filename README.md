@@ -101,15 +101,30 @@ A tap on a card opens its detail, each host's tool run live with `--detail`. A t
 its card is grey, why no run since replaced it), with Run now for a fresh one; `hk read <tool> <host> --detail` prints
 it the same way.
 
-The Updates card's reboot note says why a reboot is pending: on an apt host a newer kernel in `/boot` or the packages
-`reboot-required` names, on a dnf host `dnf needs-restarting -r`. On a pacman host it compares the running kernel
-(`uname -r`) with the kernel folders in `/usr/lib/modules` and asks pacman nothing: the note names the release that
-boots next, the newest installed kernel of the running one's kind (`linux`, `linux-lts`, `linux-rpi`), or, once an
-upgrade has removed the running kernel's folder and two kinds are installed, the newest of each, joined by "or". No
-kernel there (a container) reads as no reboot pending, and so does a running self-built kernel unless a newer
-self-built one is installed. A kernel downgraded by hand on a host with kernel-modules-hook gets no note: the hook keeps
-the newer kernel's folder, and that is the newest. A modules folder that can't be read makes the card its one line,
-which names no command there.
+The Updates card's reboot note says why a reboot is pending: on an apt host the newest kernel in `/boot` when it is not
+the running one, or the packages `reboot-required` names; on a dnf host `dnf -q needs-restarting -r`. On a pacman host
+it compares the running kernel (`uname -r`) with the kernel folders in `/usr/lib/modules` and asks pacman nothing. A
+kernel is a folder there that holds `modules.order`, its kind the text of its `pkgbase` (`linux`, `linux-lts`,
+`linux-rpi`) or "" where it has none. The note names the newest installed kernel of the running one's own kind, when
+that is another release. Once an upgrade has removed the running kernel's folder, it names the newest of each kind
+installed, joined by "or". How that reads in the shapes that are not plain:
+
+- A newer kernel of another kind (`linux` upgraded while `linux-lts` runs) is not noted: which kind boots is the boot
+  loader's choice, and the card does not read it.
+- A kernel downgraded by hand on a host with kernel-modules-hook gets no note before the reboot: the hook keeps the
+  newer kernel's folder, and that is the newest of its kind. After that reboot, where the hook's cleanup
+  (`linux-modules-cleanup.service`) is not enabled, the newer folder stays, and the card shows a note naming it, with a
+  Reboot button, on every run until something removes that folder.
+- No modules folder, or no kernel in it, reads as no reboot pending: a container on its host's kernel, but also a host
+  whose last kernel package was removed. A container with a kernel package installed gets a note naming the host's
+  release and the package's kernel, with a Reboot button, on every run.
+- Kind "" is shared by self-built kernels and Arch Linux ARM's generic kernels (`linux-aarch64`, `linux-armv7`, which
+  write no `pkgbase`). A running self-built kernel reads "" beside kernels that have a `pkgbase`, and gets a note when
+  a newer kernel of kind "" is installed beside it, a generic one or another self-built kernel.
+- `.old` (where the hook's cleanup moves old kernels' folders) and the hook's `backup` (a copy of the running kernel's
+  folder, one folder down) are not read: neither holds a `modules.order` itself.
+- A modules folder, a `modules.order` or a `pkgbase` that can't be read makes the card its one line, which names no
+  command there.
 
 Some tools read site data from their folder: `host/hosts.txt` (each host's purpose and core units) and
 `security/expected/<host>.txt` (the listeners you expect). Without them the tools still run: `security` notes
@@ -122,8 +137,9 @@ reboot itself is systemd's: a transient timer and service, `housekeepd-reboot`, 
 run (so its answer reaches the page first), once a daily update that runs now has ended (however long that takes;
 `systemctl stop housekeepd-reboot.timer housekeepd-reboot.service` on the host drops a reboot in either phase). The
 note's button passes `if_pending=true`: with nothing pending any more the run answers "already done" and reboots
-nothing; if the check could not run (the host's kernels or its package manager's check gave no answer, or it has no package manager the tool knows) the run goes ahead, since the note said a reboot was
-pending, and says in one line that it could not check. The button goes at the next Updates run after the host answers
+nothing; if the check could not run (the host's kernels or its package manager's check gave no answer, or it has no
+package manager the tool knows) the run goes ahead, since the note said a reboot was pending, and says in one line that
+it could not check. The button goes at the next Updates run after the host answers
 again and the note at the one after (the card runs every 10 minutes and a finding closes after 2 clean runs, so up to
 about 20 minutes after the host answers again), so a note still there after a quick reboot is no sign that it failed,
 and a tap meanwhile is harmless. The Tools list and `hk run reboot --host H` reboot unconditionally. If the note is

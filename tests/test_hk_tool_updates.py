@@ -115,6 +115,8 @@ LTS, LTS_NEW = "6.12.58-1-lts", "6.12.59-1-lts"
 RPI, RPI_NEW = "6.12.116-1-rpi", "6.12.120-1-rpi"    # Arch Linux ARM's linux-rpi: pkgbase `linux-rpi`
 AARCH, AARCH_NEW = "7.3.4-3-aarch64", "7.3.5-1-aarch64"    # its generic linux-aarch64: no pkgbase
 CUSTOM, CUSTOM_NEW = "6.12.1-custom", "6.12.2-custom"    # self-built: modules.order, no pkgbase
+RC, FINAL = "6.14.0-rc1-1-mainline", "6.14.0-1-mainline"    # a mainline kernel's release candidate and its release
+MAINLINE = {RC: "linux-mainline", FINAL: "linux-mainline"}
 
 # (shape, running release, packaged {release: pkgbase}, bare releases, folders left behind, the answer)
 SHAPES = [
@@ -170,10 +172,15 @@ SHAPES = [
      {"6.18.0-arch1-1": "linux", "6.18.0-arch1-2": "linux"}, (), (), "kernel 6.18.0-arch1-1 -> 6.18.0-arch1-2"),
     ("7.2.9 to 7.2.10, in number order (hook)", "7.2.9-arch1-1", {"7.2.9-arch1-1": "linux", "7.2.10-arch1-1": "linux"},
      (), (), "kernel 7.2.9-arch1-1 -> 7.2.10-arch1-1"),
+    ("an rc kernel running, its final release installed beside it (hook)", RC, MAINLINE, (), (),
+     "kernel 6.14.0-rc1-1-mainline -> 6.14.0-1-mainline"),
+    ("the final release running, the rc's folder still there (hook)", FINAL, MAINLINE, (), (), ""),
     ("no hook, a downgrade by hand", NEW, {OLD: "linux"}, (), (), "kernel 7.3.4-arch1-2 -> 7.2.14-arch1-1"),
     # Known misses, pinned: what the card reads today, so a change to either is one line here
     ("hook, a downgrade by hand while running the newer: not noted (the newer folder stays)", NEW,
      {OLD: "linux", NEW: "linux"}, (), (), ""),
+    ("hook, a downgrade by hand, after the reboot, the cleanup off: the newer folder stays, a note on every run", OLD,
+     {OLD: "linux", NEW: "linux"}, (), (), "kernel 7.2.14-arch1-1 -> 7.3.4-arch1-2"),
     ("a container that has a kernel package installed: a false note (the host's kernel runs)", "6.8.12-9-pve",
      {NEW: "linux"}, (), (), "kernel 6.8.12-9-pve -> 7.3.4-arch1-2"),
 ]
@@ -188,6 +195,26 @@ def test_a_pacman_host_compares_the_running_kernel_with_its_kinds_newest(tmp_pat
     os.mkdir(os.path.join(modules, ".old"))
     os.mkdir(os.path.join(modules, "backup"))
     assert pacman_note(running, modules) == expected
+
+
+def test_a_listing_of_the_test_machines_kernel_folder_fails(tmp_path):
+    """tests/conftest.py's guard: a test that leaves out its modules_dir fails, where the Docker harness (no kernel
+    folder) would let it pass with the answer unread."""
+    with pytest.raises(AssertionError, match="a test listed /usr/lib/modules"):
+        mod.pending_reboot(has_only("pacman"), never, OLD)
+    os.listdir(tmp_path)    # any other folder lists as ever
+
+
+def test_a_kernel_folder_one_level_down_is_not_a_kernel(tmp_path):
+    """The hook's cleanup moves a kernel into `.old/<release>` and its pre-upgrade copy is `backup/<release>`: only the
+    modules folder's own children are read, so a newer release held there is no kernel to boot."""
+    modules = modules_folder(tmp_path, {OLD: "linux"})
+    for holder in (".old", "backup"):
+        os.makedirs(os.path.join(modules, holder, NEW))
+        for name, text in (("modules.order", "kernel/fs/x.ko\n"), ("pkgbase", "linux\n")):
+            with open(os.path.join(modules, holder, NEW, name), "w") as f:
+                f.write(text)
+    assert pacman_note(OLD, modules) == ""
 
 
 def test_a_pacman_host_without_a_modules_folder_reads_nothing_pending(tmp_path):
@@ -235,6 +262,26 @@ def test_hub_kernel_newer_in_boot(tmp_path):
     assert mod.pending_reboot(has_only("apt-get"), fake_run({}), "6.14.11-2-pve", boot_dir=str(boot), flag_dir=str(tmp_path)) == ""
 
 
+@pytest.mark.parametrize("older, newer", [(RC, FINAL), ("6.14-rc7", "6.14"), ("6.14.0-rc2-amd64", "6.14.0-amd64"),
+                                          (RC, "6.14.0-rc2-1-mainline"), ("6.13.9-1", "6.14.0-rc1-1"),
+                                          ("6.8.12-9-pve", "6.14.8-1-pve"), ("7.2.9-arch1-1", "7.2.10-arch1-1")])
+def test_a_release_candidate_is_older_than_its_final_release(older, newer):
+    """`sort -V` puts `6.14.0-rc1` after `6.14.0`; the rc is the older kernel, so the key says so. Numbers still go by
+    value, and a name that ends first (`6.14`) is older than one that goes on."""
+    assert mod.hktool.version_key(older) < mod.hktool.version_key(newer)
+
+
+def test_apt_notes_the_final_release_beside_the_rc_running(tmp_path):
+    boot = tmp_path / "boot"
+    boot.mkdir()
+    for name in ("vmlinuz-6.14.0-rc1-amd64", "vmlinuz-6.14.0-amd64"):
+        (boot / name).write_text("")
+    kw = dict(boot_dir=str(boot), flag_dir=str(tmp_path))
+    assert mod.pending_reboot(has_only("apt-get"), fake_run({}), "6.14.0-rc1-amd64", **kw) == \
+        "kernel 6.14.0-rc1-amd64 -> 6.14.0-amd64"
+    assert mod.pending_reboot(has_only("apt-get"), fake_run({}), "6.14.0-amd64", **kw) == ""
+
+
 def test_apt_reboot_required_names_the_packages(tmp_path):
     boot = tmp_path / "boot"
     boot.mkdir()
@@ -269,7 +316,7 @@ def test_vps_needs_restarting_rc_1_is_a_reboot():
 def test_a_check_that_could_not_run_is_none_never_nothing_pending(tmp_path):
     """"" says "asked, and nothing is pending"; None says "no answer". The reboot tool's if_pending tells them apart.
     A pacman host's: test_a_modules_folder_that_did_not_answer_is_none."""
-    cmd =("dnf", "-q", "needs-restarting", "-r")
+    cmd = ("dnf", "-q", "needs-restarting", "-r")
     for rc in (2, 124, 126, 127):
         assert mod.pending_reboot(has_only("dnf"), fake_run({cmd: (rc, "", "")}), "6.1") is None, rc
     no_plugin = (1, "", "No such command: needs-restarting. Please use /usr/bin/dnf --help\n")    # Rocky 9, dnf 4.14
@@ -391,8 +438,9 @@ GPU1_NOW = time.mktime((2026, 11, 1, 9, 0, 0, 0, 0, -1))
 
 NO_UPDATER = str(HK / "tests" / "no-such-updater")    # no host-side file decides a test
 NO_MODULES = str(HK / "tests" / "no-such-modules")    # nor the modules folder of the host running the tests
-# go's release, 7.2.11-arch1-1, with a newer kernel installed beside it (kernel-modules-hook kept its folder), and after
-# the reboot into that kernel, with the old folder still there
+# go's release is 7.2.11-arch1-1. PENDING: a newer kernel installed beside it (kernel-modules-hook kept its folder).
+# BOOTED: it is the newest installed and the previous kernel's folder is still there, the state after a reboot into what
+# was installed (SHAPES' second row pins it too: the same after the reboot, the old folder kept)
 PENDING = {"7.2.11-arch1-1": "linux", "7.2.12-arch1-1": "linux"}
 BOOTED = {"7.2.10-arch1-1": "linux", "7.2.11-arch1-1": "linux"}
 

@@ -248,7 +248,7 @@ def collect(run, has, now, release, reboot_updater=REBOOT_UPDATER, uptime="/proc
         return run(argv, timeout)
 
     reboot = pending_reboot(has, ask, release, boot_dir, flag_dir, modules_dir)
-    if reboot is None:    # the one command it asked is the one that gave no answer (apt and pacman read files, ask none)
+    if reboot is None:    # the one command it asked is the one that gave no answer (apt, pacman: files, no command)
         raise hktool.NoAnswer("the pending-reboot check" + (" (%s)" % " ".join(asked[-1]) if asked else ""))
     rows = [row_of(run, "", unit, reboot, boot_stamp, now)]
     if rows[0].result != "unknown" and unit != "update.service" and \
