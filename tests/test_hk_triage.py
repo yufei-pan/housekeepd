@@ -195,6 +195,20 @@ def test_a_security_item_past_the_attention_cap_is_kept_ahead_of_plain_ones():
                                                                       ("b", False)]
 
 
+def test_an_attention_item_names_the_open_case_it_is_about():    # R39
+    system, user = (m["content"] for m in messages_for(dict(RULE, kind="look"), "", "", [], [], "m"))
+    assert '"case" (optional): the id of the open case in the evidence it is about' in system
+    assert ('Every open case in the evidence has its id: an item about a matter one of them already covers must give '
+            'that id as "case", and then opens nothing new, since the user already has it.') in user
+    items = [{"title": "a", "case": 556}, {"title": "b", "case": " 12 "}, {"title": "c", "case": True},
+             {"title": "d", "case": "x"}, {"title": "e", "case": None}, {"title": "f", "case": 1.5}]
+    look, _ = check_verdict({"why": "w", "attention": items}, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
+    assert [a.get("case") for a in look.attention] == [556, 12, None]    # the cap of 3; a bool is no id
+    six = [{"title": t, "case": c} for t, c in [("c", True), ("d", "x"), ("f", 1.5)]]
+    look, _ = check_verdict({"why": "w", "attention": six}, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
+    assert ["case" in a for a in look.attention] == [False, False, False]
+
+
 def test_fields_kept_only_for_their_kinds():
     full = {"why": "w", "push": True, "settled": True, "security": True, "digest": ["d1", "d2", "d3", "d4"],
             "attention": [{"title": "t" * 100, "why": "because", "security": True}, {"title": ""}, "x",
@@ -262,10 +276,10 @@ def test_a_look_is_told_to_close_only_what_its_check_found_gone():
         system, user = (m["content"] for m in messages_for(dict(RULE, kind=kind), "", "", [], [], "m"))
         return system, user
     system, user = texts("look")
-    assert ('"resolved" (optional): items {"id", "why"} for open items with an id in the evidence whose cause you '
-            'checked with the read-only tools and found gone') in system
+    assert ('"resolved" (optional): items {"id", "why"} for the open items a daily look raised (the evidence\'s '
+            'first list) whose cause you checked with the read-only tools and found gone') in system
     assert "Leave out any you are not sure of: it stays open for the user" in system
-    assert ("An open item a daily look raised has its id in the evidence: when the tools show that its cause is gone, "
+    assert ("An open item a daily look raised (the first list): when the tools show that its cause is gone, "
             "name it under resolved; when you are not sure, leave it open.") in user
     for kind in ("capture", "review", "note", "rule"):
         assert '"resolved"' not in texts(kind)[0] and "under resolved" not in texts(kind)[1]
@@ -910,7 +924,8 @@ def test_daily_look_reads_open_findings_and_the_last_days_cases(world):
     user = body["messages"][1]["content"]
     assert body["reasoning_effort"] == "xhigh"
     assert "This is the daily look at vps" in user and "Open findings on vps:" in user
-    assert "- fail host: frps failed" in user and "rule, open: frps failed (triage: frps lost its config)" in user
+    assert "- fail host: frps failed" in user
+    assert "rule, open, id %d: frps failed (triage: frps lost its config)" % rule in user    # every open case's id (R39)
     assert "check vps's prune" in user    # the host's notes-and-cases view includes the note's case
     case = store.case(vps["id"])
     assert case["close_reason"] == "looked" and _json.loads(case["verdict"])["digest"] == ["frps restarted at 03:00"]

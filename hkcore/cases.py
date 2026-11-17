@@ -1395,8 +1395,9 @@ class CaseBook:
 
     def _after_verdict(self, case, v, now):
         """What a verdict does beyond the push, by kind: a note closes when settled and otherwise needs Claude Code;
-        a daily look closes the items its check found gone (_look_resolved), opens its attention cases and closes with
-        its digest lines; a review keeps its suggestions, stays open for the user and marks the host reviewed. Security
+        a daily look closes the items its check found gone (_look_resolved), opens its attention cases (none for an
+        item naming an open case on its host as its `case`, nor one whose title matches an open item a look raised)
+        and closes with its digest lines; a review keeps its suggestions, stays open for the user and marks the host reviewed. Security
         in a deferred note, or a look's attention item marked security, opens a security case, which pushes (a look's
         verdict keeps no `security` of its own: triage._KIND_FIELDS)."""
         kind, cid = case["kind"], case["id"]
@@ -1410,13 +1411,19 @@ class CaseBook:
         elif kind == "look" and case["ident"] == "daily":
             self._look_resolved(case, v.get("resolved") or [], now)    # first: one it also raises opens again, as new
             attention = [a for a in v.get("attention") or [] if isinstance(a, dict)]
-            open_att = [c for c in self.store.cases(open_only=True, limit=1000000)
-                        if _attention(c) and c["host"] == case["host"]]
+            open_here = {c["id"]: c for c in self.store.cases(open_only=True, limit=1000000)
+                         if c["host"] == case["host"] and c["id"] != cid}
+            open_att = [c for c in open_here.values() if _attention(c)]
             already = {_same_title(c["title"]) for c in open_att}    # a plain item matches either kind
             already_sec = {_same_title(c["title"]) for c in open_att if c["kind"] == "security"}
             for n, a in enumerate(attention):
                 title = a.get("title") or case["title"]
                 sec = a.get("security") is True
+                named = open_here.get(a.get("case"))    # the open case the model says the item is about (R39)
+                # the same rule as the titles: a security item is already with the user only as a security case
+                if named is not None and (not sec or named["kind"] == "security" or named.get("security")):
+                    self.store.add_line(cid, now, "attention", "still open as case %d: %s" % (named["id"], title))
+                    continue
                 # a security item is still open only as a security case: one open as a plain case still pushes
                 seen = (_same_title(LOOK_SECURITY + title) in already_sec if sec else
                         _same_title(title) in already or _same_title(LOOK_SECURITY + title) in already)
@@ -2065,7 +2072,7 @@ class CaseBook:
         def line(c):
             why = (_verdict_of(c) or {}).get("why") or []
             how = "open" if c["closed"] is None else "closed (%s)" % one_line(self.shown(c["close_reason"] or "?"))
-            if c["closed"] is None and _attention(c):    # the id its verdict's `resolved` names it by
+            if c["closed"] is None:    # the id its verdict's `resolved` (a look's item) or an item's `case` names it by
                 how += ", id %d" % c["id"]
             return "- %s, %s: %s%s" % (c["kind"], how, one_line(c["title"] or ""),
                                        " (triage: %s)" % one_line(str(why[0])) if why else "")

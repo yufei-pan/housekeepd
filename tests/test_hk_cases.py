@@ -1271,6 +1271,47 @@ def test_a_look_never_closes_a_security_item(store, book, notifier):    # an eve
     assert store.case(sshd["id"])["close_reason"] == "resolved by the user: fixed by hand"
 
 
+def test_an_item_naming_an_open_case_opens_nothing(store, book, notifier):    # R39
+    # 2026-11-14: a root login opened finding security case 556 (pushed); the next look raised the same login as a
+    # security item, saying "Already open as a case.", and it opened 564 and pushed again.
+    login = store.add_case(host="vps", source="finding", kind="security", ident="sec", opened=NOW, triage="done",
+                           title="root logged in from 192.0.2.7 (publickey, 07:16)", decided="push")
+    plain = store.add_case(host="vps", source="finding", kind="rule", ident="r", opened=NOW, triage="done",
+                           title="app.service failed", decided="push")
+    other = store.add_case(host="kvm", source="finding", kind="security", ident="s2", opened=NOW, triage="done",
+                           title="root logged in on kvm", decided="push")
+    look = look_of(store, book, "vps", NOW + 600)
+    ev = book.evidence_for(look, NOW + 600)
+    assert "- security, open, id %d: root logged in from 192.0.2.7 (publickey, 07:16)" % login in ev
+    assert "- rule, open, id %d: app.service failed" % plain in ev
+    book.verdict(look["id"], Verdict(["x"], attention=[
+        {"title": "Root login from 192.0.2.7 with an unknown key", "security": True, "case": login},
+        {"title": "app.service keeps failing", "case": plain}]), None, NOW + 660)
+    assert notifier.calls == [] and items_on(store) == {}
+    assert [ln["text"] for ln in store.lines(look["id"]) if ln["kind"] == "attention"] == [
+        "still open as case %d: Root login from 192.0.2.7 with an unknown key" % login,
+        "still open as case %d: app.service keeps failing" % plain]
+    # a security item naming a plain case is new as security; one naming a case on another host, a closed one or the
+    # look itself is judged by its title as before
+    store.update_case(plain, closed=NOW + 700, close_reason="resolved")
+    look2 = look_of(store, book, "vps", NOW + DAY)
+    book.verdict(look2["id"], Verdict(["x"], attention=[
+        {"title": "sshd allows passwords", "security": True, "case": login + 1000},
+        {"title": "app.service again", "case": plain},
+        {"title": "kvm login", "security": True, "case": other}]), None, NOW + DAY + 60)
+    assert sorted(items_on(store)) == ["a security problem in the daily look: kvm login",
+                                       "a security problem in the daily look: sshd allows passwords",
+                                       "app.service again"]
+    look3 = look_of(store, book, "vps", NOW + 2 * DAY)
+    rule = store.add_case(host="vps", source="finding", kind="rule", ident="r3", opened=NOW, triage="done",
+                          title="disk full", decided="push")
+    calls = len(notifier.calls)
+    book.verdict(look3["id"], Verdict(["x"], attention=[{"title": "disk full and a stranger", "security": True,
+                                                         "case": rule},
+                                                        {"title": "loop", "case": look3["id"]}]), None, NOW + 2 * DAY + 60)
+    assert len(notifier.calls) == calls + 1 and "loop" in items_on(store)
+
+
 def test_a_look_names_an_open_security_review_and_it_stays_open(store, book):    # a review is no item a look raised
     review = store.add_case(host="vps", source="look", kind="review", ident="review:security", opened=NOW,
                             title="Security review: vps", priority=P_LOOK, deadline=NOW, triage="done")

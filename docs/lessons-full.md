@@ -1359,3 +1359,22 @@ entries go last, in the same commit as the change:
   choice. bin/housekeepd gives that thread 2 s and, if it is still alive, exits without `store.close()`; systemd's
   default `KillMode=control-group` ends any tool it left. So `close()` promises that no run writes once it returns,
   not that nothing does (the loops, triage and handler threads may, until the store closes).
+
+
+## 2026-11-16 A model that knows a record is open names it
+- Changed: every open case in a daily look's evidence carries its id (only the open items a look raised did), and an
+  attention item may name the open case it is about (`"case": <id>`). One that names an open case on the look's host
+  opens nothing and adds `still open as case <id>: <title>` to the look; a security item counts only when the case it
+  names is a security case, as with titles. `resolved` is told to name only the items a daily look raised (the
+  evidence's first list), as `_look_resolved` already required.
+- Why we had to change: on 2026-11-14 a root login opened finding security case 556, which pushed. Six minutes
+  later that host's daily look (557) began with 556 in its evidence, raised the same login as a security attention item,
+  and wrote "Already open as a case." in its why: it opened security case 564 and pushed a second time for one login.
+- Original design was wrong because: a look's items were matched against open cases by title alone, and only against
+  the cases looks raised; a finding's case is titled by its tool ("root logged in from ..."), which no item of the
+  model's words matches. The prompt's "one already open as a case needs no second one" (since 2026-11-03) was the only
+  guard, and the model kept the item while saying it was already open.
+- Lesson: when a model must not repeat what is already open, give it the open records' ids and a field to name the
+  one an item is about, and let the code drop it; a rule to leave the item out fails exactly when the model thinks the
+  matter still needs saying. Cf. 2026-11-15 "A model marks a problem on the item that names it": structure the answer
+  so the model's judgement lands on a field the code reads.

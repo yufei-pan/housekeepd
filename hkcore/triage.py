@@ -575,6 +575,9 @@ def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
             if title and len(verdict.attention) < ATTENTION_MAX:
                 verdict.attention.append({"title": title, "why": _lines(item.get("why"), WHY_LINES),
                                           "security": item.get("security") is True})
+                named = _case_id(item.get("case"))    # the open case it is about: it opens nothing (_after_verdict)
+                if named is not None:
+                    verdict.attention[-1]["case"] = named
         verdict.resolved, note = _resolved(v.get("resolved"), known)
     if kind == "review":
         verdict.suggestions, note = _suggestions(_list(v, "suggestions"), keys, known)
@@ -629,11 +632,11 @@ _FIELDS = {
                'change something) or still needs attention',
     "security": '"security": true when this is a security problem the user must hear about now',
     "digest": '"digest": at most 3 short lines for the user\'s morning digest',
-    "attention": '"attention": at most 3 items {"title" (at most 80 characters), "why", "security": true/false} '
-                 "for things that need the user",
-    "resolved": '"resolved" (optional): items {"id", "why"} for open items with an id in the evidence whose cause you '
-                'checked with the read-only tools and found gone; "why" is one short line on what the check showed. '
-                "Leave out any you are not sure of: it stays open for the user",
+    "attention": '"attention": at most 3 items {"title" (at most 80 characters), "why", "security": true/false, '
+                 '"case" (optional): the id of the open case in the evidence it is about} for things that need the user',
+    "resolved": '"resolved" (optional): items {"id", "why"} for the open items a daily look raised (the evidence\'s '
+                'first list) whose cause you checked with the read-only tools and found gone; "why" is one short line '
+                "on what the check showed. Leave out any you are not sure of: it stays open for the user",
     "suggestions": '"suggestions": items {"item", "suggestion"}, only for entries that need the user\'s attention '
                    "(close it, move it to the tailnet, look into it); \"item\" is a known item's key, copied exactly from "
                    "the evidence, without its tool name. Leave out entries that are fine as they are",
@@ -681,9 +684,10 @@ TASKS = {
     "look": "This is the daily look at %(host)s: check its processes, services and anything odd with the read-only "
             "tools, starting from its open findings, its open cases and its recent cases (the evidence). "
             "Write what the user should know into the digest; anything new that needs the user is an attention "
-            "item (one already open as a case needs no second one). An open item a daily look raised has its id in "
-            "the evidence: when the tools show that its cause is gone, name it under resolved; when you are not sure, "
-            "leave it open.",
+            "item. Every open case in the evidence has its id: an item about a matter one of them already covers must "
+            "give that id as \"case\", and then opens nothing new, since the user already has it. An open item a "
+            "daily look raised (the first list): "
+            "when the tools show that its cause is gone, name it under resolved; when you are not sure, leave it open.",
     "review": "This is the one-time review of %(host)s's first security baseline (the evidence lists it). Give a "
               "suggestion only for an entry that needs the user's attention: close it, move it to the tailnet, or "
               "look into it. Say nothing about entries that are fine; the why can say how many there are. The user "
