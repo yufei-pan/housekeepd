@@ -153,10 +153,11 @@ change takes it. Reviewers read this first and don't raise these again.
   With a Claude Code that sends no `command_lifecycle` frames, housekeepd goes by where its turns start and end, as
   before: a reply typed as a turn ends (or as the usage limit is hit), with a restart or a crash in that moment, can
   also be lost, and after a crash every word still held goes behind the note.
-- Why: Claude Code says which words it started, not when it saved them: a reply reaches its transcript 95 to 385 ms
-  after it starts. Holding a reply past the start of its turn would send it again at every restart that cuts the turn,
-  though Claude did read it. Closing the window needs a resend under the reply's own id that Claude Code drops when it
-  has it, which it doesn't document (seen once).
+- Why: Claude Code says which words it started, not when it saved them: a reply that begins its own turn reaches its
+  transcript 95 to 384 ms after it starts (80 to 95 ms when it is folded into a turn under way). Holding a reply past
+  the start of its turn would send it again at every restart that cuts the turn, though Claude did read it. Closing the
+  window needs a resend under the reply's own id that Claude Code drops when it has it, which it doesn't document (seen
+  once).
 - Revisit when: this happens in practice, or Claude Code documents that it drops a message id it already has.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)". Narrowed 2026-11-17 (R31), chief's decision C82 (not the
   user's words; the user may reverse it): "A (Recommended): replace the entry with this narrower one".

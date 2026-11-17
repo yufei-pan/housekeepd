@@ -1443,25 +1443,25 @@ entries go last, in the same commit as the change:
 ## 2026-11-17 A word leaves the held list when Claude Code says it started it
 - Changed: housekeepd reads one `command_lifecycle` frame, state `started`, for a uuid it gave one of its lines (probed
   on 2.1.326, 2026-11-16; undocumented as far as we found). Once a process has sent one, only the lines it started leave
-  the held list (`unseen`), at the `init` of the turn a line begins or at the `result` of the turn it was folded into at
-  a tool result. A word queued at a `result` stays until its own turn starts; an `init` no line started for (a
-  background task's own turn) takes none; at a process's end a line it started and hadn't left goes again behind the
-  caution only when the process had an `init` and no good or limited `result` had closed a turn (a limit's end that
-  closed no turn leaves it to the session the retry resumes; one that closed a turn sends it again bare, with what was
-  never started: a repeat, never a loss), and a line it never started goes bare, with its typed mark; a limit's end
-  sends a never-started line at once, as it does the outbox, where it dropped it. The limit path was not probed: no run
-  reached a refusal. A process that never sends `started` keeps the old rules exactly: the oldest held word leaves at
-  each `init`, all of them at a `result`, and after an `init` all that is left goes behind the caution. No capability is
-  checked, and the `queued`, `completed` and `cancelled` states are not read.
+  the held list (`unseen`), at the first `init` or `result` after their `started`: the `init` of the turn a line begins,
+  or the `result` of the turn it was folded into at a tool result. A word queued at a `result` stays until its own turn
+  starts; a background task's own `init` takes none unless one of our started lines is still waiting (no run showed
+  that); at a process's end a line it started and hadn't left goes again behind the caution only when the process had an
+  `init` and no good or limited `result` had closed a turn (a limit's end that closed no turn leaves it to the session
+  the retry resumes; one that closed a turn sends it again bare, with what was never started: a repeat, never a loss),
+  and a line it never started goes bare, with its typed mark; a limit's end sends a never-started line at once, as it
+  does the outbox, where it dropped it. The limit path was not probed: no run reached a refusal. A process that never
+  sends `started` keeps the old rules exactly: the oldest held word leaves at each `init`, all of them at a `result`,
+  and after an `init` all that is left goes behind the caution. No capability is checked, and the `queued`, `completed`
+  and `cancelled` states are not read.
 - Why we had to change: the old rules were a guess at what the CLI had taken, from the edges of its turns, and the probe
   showed where the guess was wrong. A word queued 18 and 29 ms before a `result` (two probe runs) is not covered by it,
   and one written 2 s before a text-only turn's `result` was queued the same way and began its own turn after it: the
   `result` cleared it, so a crash, or a daemon killed outright, before the word's own turn began lost it (the "ends"
   half of the limitation then named "A reply can be lost if a restart lands the moment a turn starts or ends around
-  it"). A
-  background task's own turn brings an `init` with no line of ours (a real run on 2.1.326: two `init`s, one `started`),
-  and the old rule would take the oldest held word at it (nothing was held in that run). And after a crash every word
-  left went untyped behind a caution, though the CLI had never started some of them.
+  it"). A background task's own turn brings an `init` with no line of ours (a real run on 2.1.326: two `init`s, one
+  `started`), and the old rule would take the oldest held word at it (nothing was held in that run). And after a crash
+  every word left went untyped behind a caution, though the CLI had never started some of them.
 - Original design was wrong because: it was written when the lines carried no id and the CLI said nothing of each one
   (2026-11-05, "A write to a pipe isn't delivery"), so it could only guess from turn edges; when the lines gained ids
   for the Stop (2026-11-14) the CLI's per-line frames came with them and were left unread, as the design said.

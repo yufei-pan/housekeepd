@@ -1680,8 +1680,9 @@ class AgentRunner:
                 text, typed = proc.outbox[0]
                 seen = (text, _typed_to(proc, typed))
                 # before the write, so the `init` or `result` the CLI sends after it finds the entry in `unseen`, where
-                # both rules act (the reader takes no lock). A silent CLI's `result` read between the two clears it too,
-                # as it clears every word in `unseen`, so the word is not held: that CLI's known limitation
+                # both rules act (the reader takes no lock over `unseen`). A silent CLI's `result` read between the
+                # append and the write clears it too, as it clears every word in `unseen`, so the word is not held:
+                # that CLI's known limitation
                 # (docs/limitations.md, "A reply can be lost if Claude Code is killed outright...", its last part)
                 proc.unseen.append(seen)
                 stamp = _stamp(proc, seen)    # a `started` finds its line through `stamps`, set before the write
