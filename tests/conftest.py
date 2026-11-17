@@ -37,3 +37,17 @@ def no_host_kernel_folder(monkeypatch):
 
     monkeypatch.setattr(os, "listdir", watch(os.listdir))
     monkeypatch.setattr(os, "scandir", watch(os.scandir))
+
+
+@pytest.fixture(autouse=True)
+def fake_claude_script_errors():
+    """A test whose fake Claude Code hit a script error fails, unless the test expects one: a fake that exits 3 looks
+    like any failed turn to housekeepd, so the test's own assertions may never notice (a resend with no run scripted for
+    it ended a case `failed` while the test passed on "idle")."""
+    from hk_testlib import MADE_FAKES
+    yield
+    made = list(MADE_FAKES)
+    MADE_FAKES.clear()
+    wrong = [(str(f.dir), e) for f in made if not f.script_errors_expected for e in f.script_errors()]
+    if wrong:
+        pytest.fail("the fake Claude Code's script was wrong: %s" % "; ".join("%s: %s" % w for w in wrong))

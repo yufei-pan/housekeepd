@@ -171,13 +171,20 @@ def wait_until(fn, timeout=30.0, every=0.02):
         time.sleep(every)
 
 
+MADE_FAKES = []    # every FakeClaude made since the last test ended, for tests/conftest.py's script-error check
+
+
 class FakeClaude:
     """What make_fake_claude wrote: `.path` to spawn, and what those spawns did, from <dir>/claude.log. A spawn's
-    number n counts from 0, in the order they started; n=None means all of them."""
+    number n counts from 0, in the order they started; n=None means all of them. A spawn whose script was wrong (no run
+    for it, an unknown step, an order the real CLI doesn't produce) logs a script error, and the test fails at its end
+    unless it set `script_errors_expected`."""
 
     def __init__(self, dir):
         self.dir = Path(dir)
         self.path = str(self.dir / "claude")
+        self.script_errors_expected = False
+        MADE_FAKES.append(self)
 
     def _log(self):
         try:
@@ -190,6 +197,10 @@ class FakeClaude:
 
     def _field(self, name, n):
         return [e[name] for e in self._log() if name in e and n in (None, e["spawn"])]
+
+    def script_errors(self, n=None):
+        """Why each spawn's script was wrong, in its own words ("no script for spawn 2 ...")."""
+        return self._field("script_error", n)
 
     def spawns(self):
         """One {"argv", "env", "cwd"} per spawn. argv is what the caller passed; env is HK_CASE, HK_AGENT, HK_SOCKET,

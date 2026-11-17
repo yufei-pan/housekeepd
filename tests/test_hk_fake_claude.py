@@ -222,6 +222,7 @@ def test_session_id_refusals_use_the_real_words(tmp_path, start):
 
 def test_the_flags_the_daemon_must_pass_are_checked(tmp_path, start):
     fake = make_fake_claude(tmp_path, [[], [], [], []])
+    fake.script_errors_expected = True    # a refused flag set is the fake's own check
     no_verbose = start(fake, "-p", "--input-format", "stream-json", "--output-format", "stream-json", base=False)
     assert no_verbose.p.wait(10) == 1
     assert no_verbose.stderr() == "Error: When using --print, --output-format=stream-json requires --verbose\n"
@@ -238,6 +239,7 @@ def test_the_flags_the_daemon_must_pass_are_checked(tmp_path, start):
 
 def test_a_prompt_needs_the_prompt_tool_and_a_partial_needs_its_flag(tmp_path, start):
     fake = make_fake_claude(tmp_path, [[{"ask": {"tool": "Bash", "input": {}}}], [{"partial": "x"}]])
+    fake.script_errors_expected = True
     flags = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
     ask = start(fake, *flags, "--include-partial-messages", "--session-id", SID, base=False)
     ask.say("x")
@@ -1224,30 +1226,34 @@ def test_another_control_subtype_waits_and_logs_the_answer(tmp_path, start):
 
 def test_a_spawn_past_the_script_fails_loudly(tmp_path, start):
     fake = make_fake_claude(tmp_path, [])
+    fake.script_errors_expected = True
     proc = start(fake)
     assert proc.p.wait(10) == 3
     assert "no script for spawn 0" in proc.stderr()
+    assert fake.script_errors() == ["no script for spawn 0 (the script has 0)"]    # logged, for the test's teardown
     assert len(fake.spawns()) == 1
 
 
 def test_a_step_it_does_not_know_fails_loudly(tmp_path, start):
     fake = make_fake_claude(tmp_path, [[{"no_such_step": 1}]])
+    fake.script_errors_expected = True
     proc = start(fake)
     proc.say("x")
     assert proc.p.wait(10) == 3
-    assert "no_such_step" in proc.stderr()
+    assert "no_such_step" in proc.stderr() and "no_such_step" in fake.script_errors()[0]
 
 
 def test_a_wait_user_inside_a_turn_fails_loudly(tmp_path, start):
     """The real CLI starts a line during a turn only at a tool result (r21 of 2026-11-16): a script that would start one
     mid-turn, with an init of its own and no result before it, is a test author's mistake."""
     fake = make_fake_claude(tmp_path, [[{"text": "half way"}, {"wait_user": True}, DONE]])
+    fake.script_errors_expected = True
     proc = start(fake)
     proc.say("x")
     proc.say("y")
     assert proc.p.wait(10) == 3
     proc.reader.join(10)    # the exit says the fake is gone, not that the reader has parsed its last line
-    assert "wait_user while a turn is under way" in proc.stderr()
+    assert "wait_user while a turn is under way" in proc.stderr() and fake.script_errors()
     assert len(proc.of("system", "init")) == 1
 
 

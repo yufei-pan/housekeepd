@@ -1172,10 +1172,12 @@ def test_a_reply_running_at_the_next_at_costs_no_look(runner, fake, clock, tmp_p
     settle(runner, clock, cid)
     assert row(runner, cid)["closed"] is None and row(runner, cid)["agent_last"] == "ok"
     clock.t += DAY
-    play(fake, GOOD)
+    play(fake, [], [], [], GOOD)    # the fourth spawn is the next day's look (the fake counts spawns across plays)
     assert runner.maybe_scout(clock.t) is True
     assert row(runner, cid)["close_reason"] == "failed"
-    settle(runner, clock, [c["id"] for c in scouts(runner) if c["closed"] is None][0])
+    nxt = [c["id"] for c in scouts(runner) if c["closed"] is None][0]
+    settle(runner, clock, nxt)
+    assert row(runner, nxt)["close_reason"] == "looked"
 
 
 def test_hk_scout_beside_a_reply_is_a_new_look_and_the_status_names_no_look(runner, fake, clock, tmp_path):
