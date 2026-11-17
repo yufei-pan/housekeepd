@@ -12,7 +12,8 @@ drawn last, and not at all for a moment after a refresh changed them or the view
 things never turns a key into an action on another item. A key that opens or closes a view ends the keys read with it,
 and what was typed before a view's first frame (while its read blocked) is dropped before the frame is shown: nothing
 acts on a screen that was never drawn. No frame is drawn over a confirm, a typed line, a prompt's answer or a run's
-output: those views don't follow the status.
+output: those views don't follow the status. Pasted text is never typed keys: the terminal marks a paste (bracketed
+paste), and a typed field takes it as text while every other view drops it with a note.
 
 Keys come through termios in cbreak mode, so Ctrl-C and Ctrl-Z stay signals; the view is on the alternate screen with the
 cursor hidden and autowrap off (cli.WATCH_ON). Every way out (q, Ctrl-C, SIGTERM, SIGQUIT, SIGHUP, an error) puts the
@@ -23,6 +24,7 @@ import os
 import queue
 import re
 import select
+import shlex
 import signal
 import subprocess
 import termios
@@ -42,12 +44,13 @@ A full-screen view of housekeepd for a terminal, kept up to date every 2 s:
                 t the tools, q quits.
   an item       a finding: its card and its taps, numbered (its fix buttons ask once, y or n, in the page's words; Look
                 into it; a note's Dismiss). A case: what hk show prints and its taps (Expected asks once). f unfolds a
-                case's tool outputs. o opens the case's conversation with Claude Code in a new zellij tab: between turns
-                the page's resume command, during one `hk ask --case N`, which follows it (outside zellij it shows the
-                command). p answers a command prompt that waits on it (a question is answered with `hk prompt N
+                case's tool outputs. o opens the case's conversation with Claude Code in a new zellij tab, run by your
+                own shell: between turns the page's resume command, during one `hk ask --case N`, which follows it
+                (outside zellij it shows the command). p answers a command prompt that waits on it (a question is answered with `hk prompt N
                 answer`). Up/Down and PgUp/PgDn scroll, Esc goes back.
   the tools     pick one, fill its parameters (Up/Down between them), Enter runs it; one that changes something asks
                 once. A run's output shows as it comes; Esc goes back and the run goes on.
+A paste goes into a field (a tool's parameter, a reason) and is dropped anywhere else, so it never acts as keys.
 Made for, and checked only in, zellij's web client: another terminal works if it happens to, and a problem there is
 fixed only when someone reports it (docs/limitations.md).
 Exit: 0 left with q or Ctrl-C, 2 not a terminal or a wrong command line, 3 housekeepd not answering.""" % USAGE
@@ -60,7 +63,13 @@ ZELLIJ_TIMEOUT_S = 10    # `zellij action` answered in 0.01 s (query-tab-names, 
 #   this only stops a wedged session server from freezing the view
 TURN_STATES = cli.ASK_ACTIVE + ("limited",)    # a turn is going, or due once a limit lifts: `o` follows it (hk ask)
 TAP_KEYS = tuple("123456789")    # the keys that name a tap: no isdigit(), which takes "²" (int() raises) and "０" (0)
+NOTE_ROWS = 4    # a note is hk's one line for the last key, or the server's error: the longest finding text on a running
+#   daemon was 111 characters (11 findings, 2026-11-17), so with its words around it a note takes 2 rows at 80 columns;
+#   4 keep the margin and stop a longer server text taking a short pane from the body and the keys
+PASTE_DROPPED = "Pasted text is dropped here: paste into a field."
 ALT_ON, ALT_OFF = "\x1b[?1049h", "\x1b[?1049l"
+PASTE_ON, PASTE_OFF = "\x1b[?2004h", "\x1b[?2004l"    # the terminal marks pasted text, so a paste is never taken for keys
+PASTE_START, PASTE_END = "\x1b[200~", "\x1b[201~"    # the marks, which come around the pasted text
 RAW = "raw"    # a line's style when it is drawn and fitted already (the dashboard's)
 NEED, NOTES, TURNS, OTHER = "Needs you", "Notes", "housekeepd's agent", "Other open cases"
 CASE_TAPS = {"resolve": "Resolve", "noise": "Noise", "should-push": "Should have pushed", "expected": "Expected",
@@ -165,12 +174,13 @@ def fit(head, body, foot, height, scroll):
     """(the frame's lines, the scroll used, the page a PgDn moves): `head`, then `body` from line `scroll` in the rows
     left, then `foot` at the bottom. A body cut at the bottom ends in a "… N more lines" row, so a cut is never silent
     (a command whose last line is hidden would be allowed unseen); that row is why a page is one row less than the room.
-    A screen too short keeps the head and cuts the rest from the bottom."""
+    A screen too short keeps the head and cuts the rest from the bottom; a body left one row shows the marker alone (the
+    line it hides is counted), and one left none is hidden whole: no one runs a pane that short."""
     room = max(0, height - len(head) - len(foot))
     scroll = max(0, min(scroll, len(body) - room))
     shown = body[scroll:scroll + room]
     below = len(body) - scroll - room
-    if below > 0 and room > 1:    # one row is no room for a line and the marker
+    if below > 0 and room > 0:
         shown = shown[:-1] + [("… %d more lines" % (below + 1), "dim")]
     lines = head + shown
     lines += [("", None)] * (height - len(foot) - len(lines))
@@ -204,20 +214,29 @@ def hard_wrap(lines, width):
 
 
 def _note_lines(note, width):
-    return hard_wrap([(term.safe(line), "yellow") for line in note.splitlines()], width) if note else []
+    """A note on as many rows as it takes, to NOTE_ROWS: a longer one (the server's own words, whole in `hk`) ends in a
+    "… N more lines" row, so it never takes the body's and the keys' place."""
+    lines = hard_wrap([(term.safe(line), "yellow") for line in note.splitlines()], width) if note else []
+    if len(lines) > NOTE_ROWS:
+        lines = lines[:NOTE_ROWS - 1] + [("… %d more lines" % (len(lines) - NOTE_ROWS + 1), "dim")]
+    return lines
 
 
 def tap_lines(taps, width):
-    """The taps as `[1] Resolve  [2] Dismiss`, on as many lines as they take."""
+    """The taps as `[1] Resolve  [2] Dismiss`, on as many lines as they take, and how many taps each line holds."""
     words = ["[%d] %s" % (i + 1, term.safe(t.label)) for i, t in enumerate(taps)]
-    lines, cur = [], ""
+    lines, held, cur, n = [], [], "", 0
     for w in words:
         if cur and term.vwidth(cur + "  " + w) > width:
             lines.append((cur, "bold"))
-            cur = w
+            held.append(n)
+            cur, n = w, 1
         else:
-            cur = cur + "  " + w if cur else w
-    return lines + ([(cur, "bold")] if cur else [])
+            cur, n = (cur + "  " + w if cur else w), n + 1
+    if cur:
+        lines.append((cur, "bold"))
+        held.append(n)
+    return lines, held
 
 
 def _age(ts, now):
@@ -395,11 +414,12 @@ def open_command(cid, agent):
 
 
 def tab_argv(cid, argv):
-    """zellij's command for a new tab of the session this runs in, named for the case, running `argv` under this
-    process's own PATH: a tab's command gets the environment of the zellij server, not of the caller, and the server's
-    PATH may lack where `hk` and `claude` live."""
-    return ["zellij", "action", "new-tab", "--name", "case %d" % cid, "--", "env",
-            "PATH=" + os.environ.get("PATH", os.defpath)] + list(argv)
+    """zellij's command for a new tab of the session this runs in, named for the case, running `argv` the way a tab the
+    user opens by hand runs a command: in their own interactive shell (`$SHELL -ic`), whose profile sets what `hk` and
+    `claude` need (PATH, and the variables of the account Claude Code runs under). A tab's command is started with the
+    environment of the zellij server, not of the caller, so passing PATH alone (`env PATH=...`) would still drop the rest."""
+    return ["zellij", "action", "new-tab", "--name", "case %d" % cid, "--", os.environ.get("SHELL") or "/bin/sh", "-ic",
+            shlex.join(argv)]
 
 
 def initial_value(p):
@@ -430,14 +450,14 @@ class Screen:
     def enter(self):
         self.saved = termios.tcgetattr(self.fd_in)    # before the change: from here on a way out puts these back
         tty.setcbreak(self.fd_in)
-        self.put(ALT_ON + cli.WATCH_ON)
+        self.put(ALT_ON + cli.WATCH_ON + PASTE_ON)
         self.shown = None    # whatever the screen holds now, the next frame is written whole
 
     def leave(self):
         saved, self.saved = self.saved, None
         if saved is None:
             return
-        self.put(cli.WATCH_OFF + ALT_OFF)
+        self.put(PASTE_OFF + cli.WATCH_OFF + ALT_OFF)
         try:
             termios.tcsetattr(self.fd_in, termios.TCSADRAIN, saved)
         except termios.error:    # the terminal went: nothing to put back
@@ -460,13 +480,6 @@ class Screen:
             return max(term.MIN_WIDTH, s.columns), s.lines or 24    # 0 lines: a size nobody set
         except OSError:
             return 80, 24
-
-    def drop_typed(self):
-        """Drops what was typed and not read yet (the terminal's input queue)."""
-        try:
-            termios.tcflush(self.fd_in, termios.TCIFLUSH)
-        except termios.error:    # the terminal went: nothing to drop
-            pass
 
     def show(self, lines):
         """Each line over the one before, cleared to its end, and the rest of the screen cleared: a full redraw that
@@ -505,12 +518,27 @@ def parse_keys(text):
     return [k for k in keys if k]
 
 
+@dataclass
+class Paste:
+    """Text the terminal marked as pasted (bracketed paste): never keys, whatever it holds."""
+    text: str
+
+
+def paste_text(text):
+    """What a typed field takes of pasted `text`: each line break or tab a space, any other control character nothing."""
+    return "".join(c for c in re.sub(r"\r\n|[\r\n\t]", " ", text) if c.isprintable())
+
+
 class Keys:
-    """Keys from the terminal, and the wake-ups (signals, a job's event) that come through `wake`."""
+    """Keys from the terminal, and the wake-ups (signals, a job's event) that come through `wake`. A paste, however many
+    reads it takes, comes as one `Paste` once its end mark is in."""
 
     def __init__(self, fd, wake):
         self.fd, self.wake = fd, wake
         self._decode = codecs.getincrementaldecoder("utf-8")("replace").decode
+        self._paste = None    # the chunks of a paste whose end mark has not come yet, else None
+        self._held = ""    # the cut-off start of that end mark, which the next read finishes
+        self._ignore = False    # that paste began before a view's first frame (drop): it is dropped whole
 
     def _take(self):
         try:
@@ -533,9 +561,45 @@ class Keys:
         if self.fd not in ready:
             return []
         text = self._take()
-        if _PARTIAL.search(text) and select.select([self.fd], [], [], ESC_WAIT_S)[0]:
-            text += self._take()    # an arrow key whose bytes came in two reads
-        return parse_keys(text)
+        if self._paste is None and _PARTIAL.search(text) and select.select([self.fd], [], [], ESC_WAIT_S)[0]:
+            text += self._take()    # an arrow key, or a paste's start mark, whose bytes came in two reads
+        return self._scan(text)
+
+    def _scan(self, text):
+        """The keys and pastes in `text`, which goes on from where the last read stopped: a paste's body is whatever lies
+        between its marks, and none of it is a key."""
+        out, text, self._held = [], self._held + text, ""
+        while text:
+            if self._paste is None:
+                at = text.find(PASTE_START)
+                out += parse_keys(text if at < 0 else text[:at])
+                if at < 0:
+                    break
+                self._paste, text = [], text[at + len(PASTE_START):]
+                continue
+            at = text.find(PASTE_END)
+            if at >= 0:
+                if not self._ignore:
+                    out.append(Paste("".join(self._paste) + text[:at]))
+                self._paste, self._ignore, text = None, False, text[at + len(PASTE_END):]
+                continue
+            cut = next((n for n in range(len(PASTE_END) - 1, 0, -1) if text.endswith(PASTE_END[:n])), 0)
+            if not self._ignore:
+                self._paste.append(text[:len(text) - cut])
+            self._held = text[len(text) - cut:]
+            break
+        return out
+
+    def drop(self):
+        """Reads and drops what was typed and not read yet. A paste that has begun is dropped whole, however late its end
+        comes, and what follows it is read as keys again."""
+        try:
+            while select.select([self.fd], [], [], 0)[0]:
+                self._scan(self._take())
+        except (EOFError, OSError):    # the terminal went: the next read says so
+            pass
+        if self._paste is not None:
+            self._paste, self._ignore = [], True
 
 
 # -- views ----------------------------------------------------------------------------------------------
@@ -558,6 +622,10 @@ class View:
 
     def key(self, app, k):
         pass
+
+    def paste(self, app, text):
+        """Pasted text: a field that is typed into takes it, every other view drops it and says so."""
+        self.note = PASTE_DROPPED
 
     def feed(self, app, event):
         """A job's event: ("answer", then, value) or ("fail", then, Fail)."""
@@ -612,7 +680,7 @@ class DashView(View):
         if self._cache[0] != at:    # drawn once per status and size: its charts each ask for their history
             text = term.render_dashboard(app.status, width, app.color, history=app.history, rows=height)
             self._cache = (at, [(line, RAW) for line in text.rstrip("\n").split("\n")])
-        foot = _note_lines(app.blip, width) + [("Esc back · q quit", "dim")]
+        foot = _note_lines(app.blip or self.note, width) + [("Esc back · q quit", "dim")]
         return fit([], self._cache[1], foot, height, 0)[0]
 
     def key(self, app, k):
@@ -637,9 +705,13 @@ class ItemView(View):
         self.labels, self.taps = labels, taps
 
     def layout(self, app, head, body, keys, width, height):
+        """The frame. A short screen cuts the foot from the bottom, and a tap whose row is cut takes no number: a key acts
+        on what the user can see."""
         head = hard_wrap(head, width)
-        foot = tap_lines(self.taps, width) + _note_lines(app.blip or self.note, width) + [(keys, "dim")]
+        rows, held = tap_lines(self.taps, width)
+        foot = rows + _note_lines(app.blip or self.note, width) + [(keys, "dim")]
         lines, self.scroll, self.page = fit(head, body, foot, height, self.scroll)
+        self.taps = self.taps[:sum(held[:max(0, height - len(head))])]    # the tap rows that were drawn
         return lines
 
     def scroll_key(self, k):
@@ -650,14 +722,15 @@ class ItemView(View):
         return True
 
     def tap_key(self, app, k):
-        """A number key: the tap it names in the frame on screen. One a refresh just moved takes nothing."""
+        """A number key: the tap it names in the frame on screen. One a refresh just moved, or the view just drew, takes
+        nothing."""
         if k not in TAP_KEYS:
             return False
         i = int(k) - 1
         if i >= len(self.taps) or self.busy:
             return True
         if time.monotonic() - self.moved < INERT_S:
-            self.note = "The taps just changed: look, then press again."
+            self.note = "The taps are new: look, then press again."
             return True
         self.note = ""
         self.act(app, self.taps[i])
@@ -817,7 +890,7 @@ class AskView(View):
         body = hard_wrap([(term.safe(line), "bold" if i == 0 else None)
                           for i, line in enumerate(str(self.words).splitlines())], width)
         foot = _note_lines(self.note, width)
-        if self.typing:    # what is typed is always on screen
+        if self.typing:    # the typed line sits above the keys; one longer than the screen is cut at its end
             foot += hard_wrap([("> " + term.safe(self.text) + "_", None)], width) + [("Enter send · Esc back", "dim")]
         else:
             foot.append(("y yes · n no", "dim"))
@@ -841,6 +914,12 @@ class AskView(View):
             self.text = ""
         elif len(k) == 1:
             self.text += k
+
+    def paste(self, app, text):
+        if self.typing:
+            self.text += paste_text(text)
+        else:
+            super().paste(app, text)
 
 
 class RunView(View):
@@ -880,15 +959,17 @@ class RunView(View):
 
     def frame(self, app, width, height):
         body = hard_wrap(self.lines, width)
-        if self.done is not None:
+        if self.done is not None:    # how it ended, and the offer, are the body's last rows: a long one scrolls
             code, why = cli.run_end(self.done)    # hk run's own words for how it ended
-            foot = hard_wrap([("Failed: " + why, "red") if code else ("Done.", "green")], width)
+            end = [("Failed: " + why, "red") if code else ("Done.", "green")]
             if isinstance(self.done.get("offer"), dict):
-                foot += hard_wrap([(line, "yellow") for line in offer_lines(self.done["offer"])], width)
+                end += [(line, "yellow") for line in offer_lines(self.done["offer"])]
+            body += hard_wrap(end, width)
         elif self.failed is not None:
-            foot = hard_wrap([(term.safe(self.failed), "red")], width)
-        else:
-            foot = [("Running… (Esc goes back; the run goes on)", "dim")]
+            body += hard_wrap([(term.safe(self.failed), "red")], width)
+        foot = _note_lines(self.note, width)
+        if self.done is None and self.failed is None:
+            foot.append(("Running… (Esc goes back; the run goes on)", "dim"))
         foot.append(("↑↓ scroll · Esc back · q quit", "dim"))
         head = hard_wrap([(term.safe(self.title), "bold")], width)
         lines, self.top, self.page = fit(head, body, foot, height, len(body) if self.scroll is None else self.scroll)
@@ -907,9 +988,10 @@ class RunView(View):
 
 
 class PromptView(View):
-    """A command's or a plan's prompt (whole, from the case's detail): a allows it, unless it is cut or the server says
-    what would run differs (`allow_why`: only Deny), d denies it with an optional reason. The page's Allow, Deny. A
-    question is not answered here (CaseView says how)."""
+    """A command's or a plan's prompt (whole, from the case's detail): a allows it, unless the server says it is cut
+    (`cut`) or that what would run differs (`allow_why`: only Deny), d denies it with an optional reason. The page's
+    Allow, Deny. A screen too short for the command ends it in a "… N more lines" row, and PgDn shows the rest; Allow
+    does not wait for that. A question is not answered here (CaseView says how)."""
     polls = False
 
     def __init__(self, case_view, p):
@@ -934,7 +1016,7 @@ class PromptView(View):
             app.pop()
         elif k == "a" and self.allowed():
             self.answer(app, {"allow": True}, "Allowed.")
-        elif k == "d":
+        elif k == "d" and not self.busy:    # an answer is on its way: a second would be lost
             app.push(AskView("Deny prompt %s: a reason, if you like (Claude reads it). Enter denies it." % self.p.get("id"),
                              lambda app, text: self.answer(app, {"allow": False, **({"message": text.strip()}
                                                                                     if text.strip() else {})}, "Denied."),
@@ -959,8 +1041,8 @@ class PromptView(View):
         app.refresh_soon()
 
     def refused(self, app, e):
-        if e.status == 410:    # gone: answered meanwhile (another device, the push), as the page reads it
-            self.answered(app, "already answered")
+        if e.status == 410:    # gone: answered meanwhile (another device, the push) or no longer waiting: the server's words
+            self.answered(app, e.message)
         else:
             self.note = e.message
 
@@ -1043,16 +1125,19 @@ class FormView(View):
         t = self.tool
         head = [(term.safe("Run %s%s" % (t.get("title") or t.get("name"),
                                          " on %s" % self.hosts[0] if len(self.hosts) == 1 else "")), "bold")]
-        body = []
+        body, at = [], 0
         for i, ((name, hint), value) in enumerate(zip(self.fields, self.values)):
-            body.append(((">" if i == self.i else " ") + term.safe(" %s: %s" % (name, value)) + ("_" if i == self.i else ""),
-                         "bold" if i == self.i else None))
+            body += hard_wrap([((">" if i == self.i else " ") + term.safe(" %s: %s" % (name, value))
+                                + ("_" if i == self.i else ""), "bold" if i == self.i else None)], width)
+            if i == self.i:
+                at = len(body) - 1    # the row the cursor is on: what is typed shows
             if hint:
-                body.append(("    " + term.safe(hint), "dim"))
+                body += hard_wrap([("    " + term.safe(hint), "dim")], width)
         if not self.fields:
             body.append(("No parameters.", "dim"))
+        head = hard_wrap(head, width)
         foot = _note_lines(self.note, width) + [("↑↓ field · type to edit · Enter run · Esc back", "dim")]
-        return fit(hard_wrap(head, width), hard_wrap(body, width), foot, height, 0)[0]
+        return fit(head, body, foot, height, show_at(at, max(0, height - len(head) - len(foot))))[0]
 
     def key(self, app, k):
         if k == "esc":
@@ -1071,6 +1156,12 @@ class FormView(View):
             self.values[self.i] = ""
         elif len(k) == 1:
             self.values[self.i] += k
+
+    def paste(self, app, text):
+        if self.fields:
+            self.values[self.i] += paste_text(text)
+        else:
+            super().paste(app, text)
 
     def submit(self, app):
         t = self.tool
@@ -1171,13 +1262,13 @@ class App:
             pass
 
     # the loop
-    def draw(self, forget=False):
+    def draw(self, keys, forget=False):
         """The top view's frame. `forget`: it is the view's first frame, and what was typed before it (while its read, or
         the key that opened it, blocked) was not typed for it."""
         width, height = self.screen.size()
         lines = self.stack[-1].frame(self, width, height)
         if forget:
-            self.screen.drop_typed()    # before the frame shows: a key typed after it is the user's
+            keys.drop()    # before the frame shows: a key typed after it is the user's
         self.screen.show([text if style == RAW else term.paint(term.clip(text, width), style, self.color)
                           for text, style in lines[:height]])
 
@@ -1188,7 +1279,7 @@ class App:
             if top.polls and time.monotonic() >= self.next_poll:
                 top.refresh(self)
                 self.next_poll = time.monotonic() + INTERVAL_S
-            self.draw(forget=top is not shown)
+            self.draw(keys, forget=top is not shown)
             shown = top
             wait = max(0.0, self.next_poll - time.monotonic()) if top.polls else None
             try:
@@ -1197,7 +1288,9 @@ class App:
                 return
             for k in typed:
                 view = self.stack[-1]
-                if k == "q" and not view.typing:
+                if isinstance(k, Paste):
+                    view.paste(self, k.text)
+                elif k == "q" and not view.typing:
                     self.stack = []
                 else:
                     view.key(self, k)

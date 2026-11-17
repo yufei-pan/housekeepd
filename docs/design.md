@@ -2662,63 +2662,80 @@ Code's rule, not `hk`'s. `env -u HK_AGENT` gets past this; docs/limitations.md s
 
 ### hk tui
 
-`hk tui` (`hkcore/tui.py`) is the user's view in a terminal, made for zellij's web client and checked only there
-(docs/limitations.md). It reads and acts but does not mirror the page (the user's level B of three: the live view with keys
-to move and open details, plus acting: a finding's buttons after one confirm, Resolve and Dismiss, Expected, running a
-tool): a list that follows the status, the dashboard, one item with its taps, a command prompt's answer and the tools,
-and nothing it computes is the server's to answer. Python's standard
-library only: keys through `termios` in cbreak mode (Ctrl-C and Ctrl-Z stay signals), on the alternate screen with the
-cursor hidden and autowrap off (`cli.WATCH_ON`), and a frame is written whole (each line cleared to its end, then the rest
-of the screen), only when it changed. No curses: its screen would be a second renderer of what `term.py` draws.
+`hk tui` (`hkcore/tui.py`) is housekeepd in a terminal, made for zellij's web client and checked only there
+(docs/limitations.md). It is a live view with keys to move and open details, and it acts: a finding's buttons after one
+confirm, Resolve and Dismiss, Expected, running a tool. It does not mirror the page. The server alone decides what an
+action does; the TUI computes only what it shows: the list's order, the taps' labels and the confirm's words. Its
+screens are a list that follows the status, the dashboard, one item with its taps, a command prompt's answer and the
+tools. Python's standard library only: keys through `termios` in cbreak mode (Ctrl-C and Ctrl-Z stay signals), on the
+alternate screen with the cursor hidden and autowrap off (`cli.WATCH_ON`), and a frame is written whole (each line
+cleared to its end, then the rest of the screen), only when it changed. No curses: its screen would be a second renderer
+of what `term.py` draws.
 
-- **Screens are functions of what the server sent.** `rows_of(status)` is the list: what needs you (the prompts waiting,
-  the warn and fail findings, then the open cases with `needs_you` and no prompt, as the page's Needs you), the notes,
-  housekeepd's agent turns (`claude.agent.turns`), then the other open cases (the page's Cases), each case once, numbered
-  in that order. The dashboard view is `term.render_dashboard` fitted as `--watch` fits it; a finding's view is its line,
-  the why of its case and its card's section (`term.stream_lines`); a case's is `cli.case_text`, what `hk show <id>` prints
-  (`f` unfolds its tool outputs), under its conversation's state and its prompts whole (`term.prompt_block`, from the
-  detail, never the status's cut copy). Every piece of text goes through `term.safe` first; a body is cut into the width
-  at any character, so a command or a log keeps every space. A body cut at the bottom ends in a "… N more lines" row
-  (`fit`), and Up/Down and PgUp/PgDn move through it, in every view that scrolls.
-- **Keys act on the frame on screen.** The list's cursor and an item's view hold the item's identity (`tool|host|key`, a
-  case's id, as the page keys them), never a row number, so a refresh that reorders the list keeps the cursor on its item.
-  A number key (1 to 9 only) takes the tap drawn last under that number, and none for 0.6 s (the page's `INERT_MS`) after
-  the view first drew its taps or a refresh changed them (a tap's label, kind or data: a fold's Dismiss that gains a
-  case). A key that opens or closes a view ends the keys read with it, so a paste or keys typed faster than a frame never
-  reach a screen that was not drawn; and what was typed while a view's first read blocked (the input queue) is dropped
-  just before its frame shows. A confirm, a typed line, a prompt's answer and a run's output follow no refresh: nothing
-  redraws them but their own keys and events.
+- **Screens are functions of what the server sent.** `rows_of(status)` is the list: what needs you (the prompts
+  waiting, the warn and fail findings, then the open cases with `needs_you` and no prompt, as the page's Needs you),
+  the notes, housekeepd's agent turns (`claude.agent.turns`), then the other open cases (the page's Cases), each case
+  once, numbered in that order. The dashboard view is `term.render_dashboard` fitted as `--watch` fits it; a finding's
+  view is its line, the why of its case and its card's section (`term.stream_lines`); a case's is `cli.case_text`, what
+  `hk show <id>` prints (`f` unfolds its tool outputs), under its conversation's state and its prompts whole
+  (`term.prompt_block`, from the detail, never the status's cut copy). Every piece of text goes through `term.safe`
+  first; a body is cut into the width at any character, so a command or a log keeps every space. A body cut at the
+  bottom ends in a "… N more lines" row, even when one row is all that is left (`fit`), and Up/Down and PgUp/PgDn move
+  through it, in every view that scrolls; a form scrolls to the field being typed in. A note (the answer to the last
+  key, or a refusal) takes at most `NOTE_ROWS` rows, ends in the same marker when it is longer, and so never takes the
+  body's and the keys' place.
+- **Keys act on the frame on screen.** The list's cursor and an item's view hold the item's identity (`tool|host|key`,
+  a case's id, as the page keys them), never a row number, so a refresh that reorders the list keeps the cursor on its
+  item. A number key (1 to 9 only) takes the tap drawn last under that number, only if the tap's row was drawn (a short
+  screen cuts them from the bottom), and none for 0.6 s (the page's `INERT_MS`) after the view first drew its taps or a
+  refresh changed them (a tap's label, kind or data: a fold's Dismiss that gains a case); a key pressed in that time is
+  told "The taps are new: look, then press again." A key that opens or closes a view ends the keys read with it, so
+  keys typed faster than a frame never reach a screen that was not drawn; and what was typed while a view's first read
+  blocked (the input queue) is read and dropped just before its frame shows. A confirm, a typed line, a prompt's answer
+  and a run's output follow no refresh: nothing redraws them but their own keys and events.
+- **Pasted text is never keys.** The terminal is asked to mark a paste (bracketed paste, `?2004`, turned off on every
+  way out), and `Keys` holds a "pasting" state across reads and yields the whole paste as one `Paste`, however many
+  reads it takes; one that began before a view's first frame is dropped whole. A field that is typed into (the Tools
+  form, a reason) takes it as text, line breaks as spaces; every other view drops it with a note. So pasted digits,
+  Enter and "y" never tap, answer a confirm or quit. This holds where the terminal sends the marks; zellij's web
+  client is the one to check.
 - **Every action is a route the page uses, with its payload.** A finding's fix button posts `/api/run` `{tool, host,
-  args, confirm: true, for: {tool, host, key}}` after one y/n in the page's words (the server's `fix_label` on the host and
-  the tool's description from `/api/tools`, else the tool, host and arguments; `confirm_words`); Look into it posts
-  `/api/ask` `{finding}` and opens the case; a note's Dismiss posts `/api/cases/<ids>/dismiss` `{}`; a case's taps are its
-  `taps`, in the server's order and the page's labels, posting `/api/cases/<id>/<verb>` `{}` (Expected after one y/n in
-  `expected_words`; a Dismiss of what the scout filed with an optional `reason`; Resolve with no timeout, as `hk resolve`),
-  and the server's answer is said in `hk`'s own words (`cli.tap_text`, `resolve_text`, `dismiss_text`, `run_end`: the
-  text `hk case`, `hk resolve` and `hk run` print), not a third copy of the page's; a command prompt's `p` (the prompt of
-  the row that opened the case, else the first) posts `/api/prompts/<id>` `{allow: true}` or `{allow: false, message?}`,
-  with Allow offered only where the whole prompt shows and `allow_why` is empty, and a question is not answered here: it
-  shows its text and `hk prompt <id> answer`, and `o` follows the turn; the Tools form posts `{tool, host, args, detail: true,
-  by_hand: true}`, each field as the page fills it (`initial_value`), trimmed and left out when empty, and `confirm: true`
-  after one y/n for a `changes` or `needs_confirm` tool. A refusal shows the server's words; a 410 on a prompt reads
-  "already answered", as on the page. A run's output streams through `term.LiveStream` (its `render` keeps the lines,
-  to fit them), and a run left with Esc goes on; its safe-list `offer`, which the CLI token gets without its code, is shown
-  as the server's `words` and `button` with where to approve it. Every request that acts runs on a job thread, whose
-  events reach the view that asked while it is open; the reads (the status, a case's detail, `/api/tools` for a confirm's
-  words, a chart's history) run in the loop, so a housekeepd that stops answering holds the keys for up to
-  `GET_TIMEOUT_S`, as `hk dashboard --watch` does (Ctrl-C leaves at once).
-- **`o` opens a case's conversation in a new zellij tab of the session it runs in** (`zellij action new-tab --name "case
-  N" -- ...`): during a turn, or one due once a limit lifts (`agent.state` queued, running, waiting, closing or limited),
-  `hk ask --case N`, which follows the turn and never writes to it; between turns `sh -c <resume_cmd>`, the server's own
-  "In a terminal:" command, which is the conversation itself (both of its limits are approved), each run as `env
-  PATH=<this process's PATH> ...`: a tab's command gets the zellij server's environment, not the caller's, and its PATH may
-  lack where `hk` and `claude` live. Outside zellij (no `ZELLIJ` in the environment) it shows the command instead.
-- **The terminal comes back on every way out**: q, Ctrl-C, SIGTERM, SIGQUIT (Ctrl-\) and SIGHUP put the modes taken at the start back (read from
-  the `Screen` that took them) and leave the alternate screen; Ctrl-Z does the same and stops, and `fg` takes the view
-  back, drawn whole; an error does it in a `finally`. A signal wakes the loop through `signal.set_wakeup_fd`, so a resize
-  redraws at once. A failed read keeps the last answer on screen and says why until a read works, as `--watch` does; a
-  first read that fails is exit 3, before the terminal is touched. `tui` is in `AGENT_REFUSED`: it taps, runs and
-  answers prompts as the user.
+  args, confirm: true, for: {tool, host, key}}` after one y/n in the page's words (the server's `fix_label` on the host
+  and the tool's description from `/api/tools`, else the tool, host and arguments; `confirm_words`); Look into it posts
+  `/api/ask` `{finding}` and opens the case; a note's Dismiss posts `/api/cases/<ids>/dismiss` `{}`; a case's taps are
+  its `taps`, in the server's order and the page's labels, posting `/api/cases/<id>/<verb>` `{}` (Expected after one y/n
+  in `expected_words`; a Dismiss of what the scout filed with an optional `reason`; Resolve with no timeout, as `hk
+  resolve`), and the server's answer is said in `hk`'s own words (`cli.tap_text`, `resolve_text`, `dismiss_text`,
+  `run_end`: the text `hk case`, `hk resolve` and `hk run` print), not a third copy of the page's. A command prompt's
+  `p` (the prompt of the row that opened the case, else the first) posts `/api/prompts/<id>` `{allow: true}` or
+  `{allow: false, message?}`. Allow is offered unless the server marks the prompt `cut` or gives an `allow_why`
+  (what would run differs); it does not wait for the user to page to the end of a long command, which a short screen
+  shows with the "… N more lines" row. A question is not answered here: it shows its text and `hk prompt <id>
+  answer`, and `o` follows the turn. The Tools form posts `{tool, host, args, detail: true, by_hand: true}`, each
+  field as the page fills it (`initial_value`), trimmed and left out when empty, and `confirm: true` after one y/n for a
+  `changes` or `needs_confirm` tool. A refusal shows the server's words, a 410 on a prompt too. A run's output streams
+  through `term.LiveStream` (its `render` keeps the lines, to fit them), and a run left with Esc goes on; how it ended
+  ("Done." or "Failed: <why>") and its safe-list `offer`, which the CLI token gets without its code, are the body's last
+  rows, the offer as the server's `words` and `button` with where to approve it. Every request that acts runs on a job
+  thread, whose events reach the view that asked while it is open; the reads (the status, a case's detail,
+  `/api/tools` for a confirm's words, a chart's history) and `o`'s `zellij action` (ended after `ZELLIJ_TIMEOUT_S`) run
+  in the loop, so a housekeepd that stops answering holds the keys for up to `GET_TIMEOUT_S`, as `hk dashboard --watch`
+  does (Ctrl-C leaves at once).
+- **`o` opens a case's conversation in a new zellij tab of the session it runs in** (`zellij action new-tab --name
+  "case N" -- ...`): during a turn, or one due once a limit lifts (`agent.state` queued, running, waiting, closing or
+  limited), `hk ask --case N`, which follows the turn and never writes to it; between turns `sh -c <resume_cmd>`, the
+  server's own "In a terminal:" command, which is the conversation itself (docs/limitations.md: turns taken in a
+  terminal, and resuming during a page turn). Each is run in the user's own interactive shell, `$SHELL -ic '<command>'`
+  quoted with `shlex` (`/bin/sh` without `SHELL`), as a tab opened by hand runs a command: a tab's command gets the
+  zellij server's environment, not the caller's, and the shell's profile is where what `hk` and `claude` need is set
+  (PATH, and the variables of the account Claude Code runs under). Outside zellij (no `ZELLIJ` in the environment) it
+  shows the command instead.
+- **The terminal comes back on every way out**: q, Ctrl-C, SIGTERM, SIGQUIT (Ctrl-\) and SIGHUP put the modes taken at
+  the start back (read from the `Screen` that took them) and leave the alternate screen; Ctrl-Z does the same and
+  stops, and `fg` takes the view back, drawn whole; an error does it in a `finally`. A signal wakes the loop through
+  `signal.set_wakeup_fd`, so a resize redraws at once. A failed read keeps the last answer on screen and says why
+  until a read works, as `--watch` does; a first read that fails is exit 3, before the terminal is touched. `tui` is
+  in `AGENT_REFUSED`: it taps, runs and answers prompts as the user.
 
 ## The store
 

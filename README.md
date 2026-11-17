@@ -716,9 +716,10 @@ marked seeded and not reviewed.
     hk prompt <id> allow|deny [reason...]   answer one (a reason goes with deny)
     hk prompt <id> answer [<label>...] [--other TEXT]...   answer a question, by its labels or in free text
     hk tui                   a full-screen view for a terminal: what needs you as a list kept up to date, the
-                             dashboard, an item with its taps (a fix asks once), a command prompt's Allow or Deny, the tools; o opens
-                             a case's conversation in a new zellij tab. Made for zellij's web client, and checked only
-                             there: another terminal works if it happens to (docs/limitations.md)
+                             dashboard, an item with its taps (a fix asks once), a command prompt's Allow or Deny,
+                             the tools; o opens a case's conversation in a new zellij tab. Made for zellij's web
+                             client, and checked only there: another terminal works if it happens to
+                             (docs/limitations.md)
     hk -h                    the rest
 
 `hwstat` is the same program as `hk`. Run under that name, it is the dashboard with its own options. The dashboard is
