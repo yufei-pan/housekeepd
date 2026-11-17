@@ -26,7 +26,8 @@ for a folded one just before the turn's `result` and for the turn's own one just
 own one after an interrupt's error result and for each that `cancel_queued` drops. A background task's own turn has an
 `init` and a `result` and no frame.
 
-As to when a message starts, it plays only the orders the real CLI was seen to produce. A message written while a turn
+As to when a message starts, it plays the orders the real CLI was seen to produce, and where no log shows one, the
+inferences listed below. A message written while a turn
 runs is taken into it only at a tool result, where every message waiting is folded in (r07, r16 of that probe; b03 of
 the R31 build, a line written while a prompt waits). One written in a text-only turn stays queued through the turn's
 `result` and then begins a turn of its own (r21), which the script gives it with a `wait_user`; a tool result after the
@@ -34,11 +35,12 @@ write takes it in instead. No step starts a message in the middle of a text-only
 
 What it plays that the real CLI was not seen to (a later real-CLI probe is to settle these):
 - a new session's hook frames come after the first line's `started` (real: before `queued`, r07);
-- a message still queued when the steps end is never started (real: r21 starts it after the result; b02 `close_queued`
-  runs it);
+- a message still queued when the steps end is never started, unless a plain interrupt came (above) (real: r21 starts
+  it after the result);
 - a subagent's tool result takes nothing in and sends no status (not probed);
 - a plain interrupt in a text-only stretch is answered and the turn goes on (not probed);
-- stdin's end in mid-turn exits 0 with no result (real: the turn finishes, b02 `close_queued`);
+- steps that end in mid-turn: at stdin's end it exits with no result, by the last result's code (real: the turn
+  finishes, b02 `close_queued`);
 - a message written before a tool_use, or at the init, is taken in at that tool's result (not probed: the probes wrote
   theirs while the tool ran or its prompt waited);
 - a denial's or a refusal's result takes in what waits (not probed);
