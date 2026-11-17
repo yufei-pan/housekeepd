@@ -600,9 +600,9 @@ def test_status_says_why_with_the_agent_off(build, fake, clock):
 
 
 def test_a_kept_word_line_is_not_a_looks_last_line(runner, fake, clock):
-    """The word reaches Claude Code's queue during a text-only turn, which dies before starting it (a line queued when the
-    CLI dies is at most an enqueue entry on disk: none in r0 `kill_queued_2nd`, the enqueue alone in r08 of the 2026-11-16
-    probe; r21: a text-only turn leaves it queued): it is kept bare, with no note to check first."""
+    """The word reaches Claude Code's queue during a text-only turn, which dies before starting it (a line queued when
+    the CLI dies is at most an enqueue entry on disk: none in r0 `kill_queued_2nd`, the enqueue alone in r08 of the
+    2026-11-16 probe; r21: a text-only turn leaves it queued): it is kept bare, with no note to check first."""
     play(fake, [{"text": "half way"}, {"wait_queued": True}, {"exit": 1}], GOOD)
     assert runner.maybe_scout(clock.t) is True
     cid = scouts(runner)[0]["id"]
