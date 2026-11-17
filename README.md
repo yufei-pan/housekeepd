@@ -1005,7 +1005,10 @@ Each is explained in `docs/limitations.md`.
   interpreter's package row.
 - The agent's Claude can load a skill without a prompt; what the skill then does goes through the same rules and taps.
 - An agent turn can message your other live Claude sessions with no tap; the receiver treats it as information, not orders.
-- A daily look can push the same matter as a `--security` filing held for the digest, half an hour before it.
+- A daily look can push the same matter as a `--security` filing held for the digest, half an hour before it, or as a
+  security case a finding opened while the look ran.
+- A daily look's security item that names an open security case on its host adds a line there and pushes nothing, even
+  if the local model named the wrong case for a different problem.
 - When a tunnel's config stops reading, or the tunnel-programs list goes missing, a still-open `tunnel:<address>/<port>`
   finding closes after two runs and comes back amber when it reads again; the tunnel's own `tunnel:unknown` finding
   pushes instead (with the list missing, `tunnel:no-list` does, once). A harmless config the reader doesn't take (a key
