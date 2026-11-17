@@ -808,8 +808,13 @@ def retry_refusal(rules, host, unit, steps, reboot_updater=REBOOT_UPDATER):
 # A unit's ActiveState while it runs: a oneshot such as the daily update is `activating` until it ends
 RUNNING = ("active", "activating", "reloading", "deactivating")
 # A pacman kernel version as uname prints it: the dot between the version and the distribution's tag is a dash
-# (1.2.3.tag1-1 becomes 1.2.3-tag1-1)
+# (1.2.3.tag1-1 becomes 1.2.3-tag1-1), and a version of two numbers has the kernel's third, 0 (the Arch Linux package
+# 1.2.tag1-1 runs as 1.2.0-tag1-1: the package version leaves out the SUBLEVEL of an x.y.0 release, the release string
+# does not; the kernel's Makefile has SUBLEVEL = 0 there, and the packaging repo's tags show no ".0")
 PACMAN_KERNEL = re.compile(r"^(\d+(?:\.\d+)*)\.(?=[A-Za-z])")
+PACMAN_KERNEL_X_Y = re.compile(r"^(\d+\.\d+)(?=-|$)")
+# A package name as pacman allows it (a name read from a file is ours to check, and must not start with a dash)
+PACKAGE_NAME = re.compile(r"[a-z0-9@_+][a-z0-9@._+-]*")
 
 
 def clean_step(text, limit=60):
@@ -824,26 +829,48 @@ def version_key(name):
     return [(0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.findall(r"\d+|\D+", name)]
 
 
-def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run"):
+def kernel_package(release, modules_dir="/usr/lib/modules"):
+    """The pacman package of the running kernel: what its modules folder's `pkgbase` file names (`linux` on a stock
+    Arch Linux host, `linux-lts`, or `linux-rpi` on an Arch Linux ARM one), else `linux` when that file can't be read
+    or holds no package name (a container, a custom kernel, a folder removed by an upgrade: never "a reboot is pending"
+    from a missing folder). Only the running kernel's own package is compared: another installed kernel is not the one
+    that boots."""
+    try:
+        with open(os.path.join(modules_dir, release, "pkgbase")) as f:
+            name = f.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return "linux"
+    return name if PACKAGE_NAME.fullmatch(name) else "linux"
+
+
+def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run", modules_dir="/usr/lib/modules"):
     """Why a reboot is pending, "" when none is, None when the check could not run: the Updates card's note, and what
-    the reboot tool says it boots into. A source that did not answer gives None, never "": pacman failing, dnf timing
-    out or not found, the reboot-required flag unreadable, or /boot unreadable with no flag. The Updates card turns None
-    into its one line and exit 3 (it can't vouch for the reboot note), and the reboot tool's `if_pending` goes ahead on
-    it (tools/reboot/run). With no package manager nothing is asked: the Updates card never calls it (it shows "update
-    status unknown" and exits 0)."""
+    the reboot tool says it boots into. A source that did not answer gives None, never "": pacman failing or not
+    knowing the running kernel's package, dnf timing out, not found or without its needs-restarting command, the
+    reboot-required flag unreadable, or /boot unreadable with no flag. A source that answered "nothing here" gives "":
+    no /boot folder. The Updates card turns None into its one line and exit 3 (it can't vouch for the reboot note), and
+    the reboot tool's `if_pending` goes ahead on it (tools/reboot/run). With no package manager nothing is asked: the
+    Updates card never calls it (it shows "update status unknown" and exits 0)."""
     if has("pacman"):
-        rc, out, _ = run(["pacman", "-Q", "linux"], 10)
+        # the running kernel's own package, which pacman resolves through Provides (an Arch Linux ARM kernel package
+        # such as `linux-rpi-box` answers to `linux-rpi` and to `linux`; the Arch Linux packages linux-lts, -zen and
+        # -hardened do not provide `linux`). Its answer is "<name> <version>"; rc 1 for a package that is not installed
+        # is no answer too.
+        rc, out, _ = run(["pacman", "-Q", kernel_package(release, modules_dir)], 10)
         fields = out.split()
         if rc != 0 or len(fields) < 2:
             return None
-        k = PACMAN_KERNEL.sub(r"\1-", fields[1], count=1)
-        if k != release and k + "-rpi" != release:
+        # uname's release is the package's version, and then a tag the package version leaves out (-lts, -rpi)
+        k = PACMAN_KERNEL_X_Y.sub(r"\1.0", PACMAN_KERNEL.sub(r"\1-", fields[1], count=1), count=1)
+        if release != k and not release.startswith(k + "-"):
             return "kernel %s -> %s" % (release, k)
         return ""
     if has("apt-get"):
         # Proxmox kernels never set reboot-required, so the newest kernel in /boot is compared too
         try:
             names = [n[len("vmlinuz-"):] for n in os.listdir(boot_dir) if n.startswith("vmlinuz-")]
+        except FileNotFoundError:
+            names = []    # no /boot (a container): no kernel there to compare, an answer
         except OSError:
             names = None    # /boot did not answer: the kernels are not compared
         k = sorted(names, key=version_key)[-1] if names else ""
@@ -865,24 +892,31 @@ def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run"):
             return "reboot-required is set, no package named"
         return "for " + ",".join(clean_step(p, 40) for p in pkgs)
     if has("dnf"):
-        rc, _, _ = run(["dnf", "-q", "needs-restarting", "-r"], 30)
-        if rc == 1:    # dnf's own words: 1 = a reboot is needed, 0 = none is; anything else (124 timeout, 127 not found) is no answer
+        rc, out, _ = run(["dnf", "-q", "needs-restarting", "-r"], 30)
+        # dnf's own words: 1 = a reboot is needed, 0 = none is; anything else (124 timeout, 127 not found) is no answer.
+        # Without its plugin dnf also exits 1, with nothing on stdout ("No such command" goes to stderr); the command
+        # itself prints its answer on stdout, -q or not (both read on Rocky 9's dnf 4.14, 2026-11-17)
+        if rc == 1 and out.strip():
             return "core packages updated since boot"
         return "" if rc == 0 else None
     return None    # no package manager the Updates tool knows: nothing was asked
 
 
 def read_journal(run, unit, invocation):
-    """The unit's last run's journal text: its invocation when systemd knows the id, else its last 400 lines (also
-    when the id's read answered empty). Even the invocation is capped (2000 lines, newest kept) so a runaway unit
-    cannot flood the tool. Raises NoAnswer when journalctl gives none (rc != 0: it failed, or run_cmd's 124 timeout):
-    an unread journal names no step, and the last 400 lines may be an older run's."""
+    """The unit's last run's journal text: its invocation when systemd knows the id, else its last 400 lines. The
+    invocation's text is what its processes logged plus systemd's own lines about the run (`INVOCATION_ID=` from pid 1:
+    "Main process exited", "Failed with result"; its processes carry `_SYSTEMD_INVOCATION_ID=`, systemd's lines do not),
+    so a run that failed before it logged still says why. An id whose read answered with no lines at all is that run's
+    answer: the last 400 lines would be an older run's, naming its failed step and offering a Retry for it. Even the
+    invocation is capped (2000 lines, newest kept) so a runaway unit cannot flood the tool. Raises NoAnswer when
+    journalctl gives none (rc != 0: it failed, or run_cmd's 124 timeout): an unread journal names no step."""
     if invocation:
-        rc, out, _ = run(["journalctl", "_SYSTEMD_INVOCATION_ID=" + invocation, "-n", "2000", "-o", "cat", "--no-pager"], 20)
+        # `+` is journalctl's OR: the run's own processes, or pid 1's lines about the run
+        rc, out, _ = run(["journalctl", "_SYSTEMD_INVOCATION_ID=" + invocation, "+", "INVOCATION_ID=" + invocation,
+                          "_PID=1", "-n", "2000", "-o", "cat", "--no-pager"], 20)
         if rc != 0:
             raise NoAnswer("journalctl for %s's log" % unit)
-        if out.strip():
-            return out
+        return out
     rc, out, _ = run(["journalctl", "-u", unit, "-n", "400", "-o", "cat", "--no-pager"], 20)
     if rc != 0:
         raise NoAnswer("journalctl for %s's log" % unit)
