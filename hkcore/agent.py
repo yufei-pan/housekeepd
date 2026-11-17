@@ -1679,9 +1679,12 @@ class AgentRunner:
             while proc.stdin is not None and proc.outbox and proc.saw_init and not proc.dropped:
                 text, typed = proc.outbox[0]
                 seen = (text, _typed_to(proc, typed))
-                proc.unseen.append(seen)    # before the write, so a `started` for it always finds its entry; a silent CLI's
-                # `result` read between the two clears it, as it clears every word written before it, not leaving it held
-                stamp = _stamp(proc, seen)
+                # before the write, so the `init` or `result` the CLI sends after it finds the entry in `unseen`, where
+                # both rules act (the reader takes no lock). A silent CLI's `result` read between the two clears it too,
+                # as it clears every word in `unseen`, so the word is not held: that CLI's known limitation
+                # (docs/limitations.md, "A word typed as a turn ends, then a crash in that moment, leaves no trace")
+                proc.unseen.append(seen)
+                stamp = _stamp(proc, seen)    # a `started` finds its line through `stamps`, set before the write
                 if not self._write(proc, _user_line(scrub.redact(text, self.config.secrets()), proc.session, stamp)):
                     proc.stamps.pop(stamp)
                     try:    # it never got through; the reader, which takes no lock, may have cleared it

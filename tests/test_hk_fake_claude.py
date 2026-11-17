@@ -533,7 +533,7 @@ def test_lifecycle_frames_come_as_probed(tmp_path, start):
     wait_until(lambda: proc.blocks("tool_use"))
     proc.say("a", U2)
     proc.say("b", U3)
-    wait_until(lambda: len(fake.stdin(0)) == 3)    # logged once queued: the `queued` frame comes just before the queuing
+    wait_until(lambda: len(fake.stdin(0)) == 3)    # a line is logged in the step that queues it: both are queued by now
     go.write_text("")
     wait_until(lambda: (U1, "completed") in lifecycle(proc))
     proc.say("c", U4)

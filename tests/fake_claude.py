@@ -296,12 +296,7 @@ class Fake:
             if not isinstance(line, dict):
                 self.log(stdin={"unparsed": raw.decode(errors="replace")})
                 continue
-            if line.get("type") == "user":    # queued first: a test that sees it logged may end a tool that folds it in
-                self.sort(line)
-                self.log(stdin=line)
-            else:    # logged first: an interrupt's answer, which a test reads, comes from `sort`
-                self.log(stdin=line)
-                self.sort(line)
+            self.sort(line)
         with self.cond:
             self.eof = True
             self.cond.notify_all()
@@ -315,6 +310,7 @@ class Fake:
         if kind == "user" and isinstance(line.get("uuid"), str):    # before it can be taken, and so started
             self.lifecycle(line["uuid"], "queued")
         with self.cond:
+            self.log(stdin=line)    # one step with the queuing: a line seen logged is already queued or answered
             if kind == "user":
                 self.messages.append(line)
             elif kind == "control_response":

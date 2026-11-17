@@ -4496,6 +4496,7 @@ def test_a_quick_typed_reply_to_an_old_no_words_turn_doesnt_push(runner, fake, c
     gate.write_text("")
     settle(runner, clock, cid)
     assert "ran the reply" in texts(runner, cid, "claude")    # the reply got its turn
+    assert said(fake, 0)[-1] == "a quick question"    # and the reply it ran was the typed one
     assert not runner.notifier.pushes
 
 
@@ -6554,8 +6555,10 @@ def test_an_end_that_raised_cautions_only_what_the_cli_started(runner, fake, clo
 def test_a_stop_that_cuts_a_turn_holding_a_folded_word(runner, fake, clock, tmp_path, monkeypatch):
     """Kill point: an interrupt (the Stop). A word folded into a tool call is the cut turn's own (started, no result yet),
     so the Stop doesn't call it dropped; a word written after it, still queued in Claude Code, is cancelled and named.
-    Nothing is held and nothing goes again. The answer's list is the probed one (the lines still queued); what Claude Code
-    answers or sends for a folded line of an interrupted turn wasn't probed, and the fake lists only what waits."""
+    Nothing is held and nothing goes again. The answer's list is probed for lines still queued (r26 of the R31 probe). With
+    a folded line in the cut turn it is inferred: r26's cut turn's own line is not listed, and the folded one is taken to
+    be the same. What Claude Code sends for the folded line wasn't probed either: the fake lists only what waits and sends
+    `cancelled` for the folded line, and housekeepd reads only `started`, so no assertion depends on it."""
     play(fake, [tool_until_done(tmp_path), {"fold": True}, LONG_TOOL])
     waits_for_the_answer(runner, monkeypatch)
     cid = runner.ask(None, "go", clock.t)
