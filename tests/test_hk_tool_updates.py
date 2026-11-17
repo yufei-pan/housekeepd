@@ -208,16 +208,23 @@ def test_when_text_formats():
 
 # -- collecting + whole runs -------------------------------------------------------------------------------
 
+MISSING = {"Result": "success", "LoadState": "not-found", "ActiveState": "inactive"}    # systemd 257's answer for a
+#   unit that doesn't exist: rc 0, these, and every other property asked for empty
+
+
 class Systemd:
-    """systemctl and journalctl stand-ins. units: {unit: {property: value}}; journals: {invocation id or unit: text};
+    """systemctl and journalctl stand-ins. units: {unit: {property: value}}, a unit not in it answering as MISSING;
+    journals: {invocation id or unit: text};
     entries: the journal's entries, as dicts in the shape of `journalctl -o json`. A `journalctl -o json` call matches
     them the way journalctl does (a field named twice is an OR, different fields are an AND) and answers the newest
     -n of them, one JSON object a line, or nothing (rc 0, as the real one answers with -q) when none matches.
-    `shown`, when set, is what that call prints instead."""
+    `shown`, when set, is what that call prints instead. `silent(argv)`, when it says so, makes that call give no
+    answer: exit `silent_rc` (1 a failure, 124 run_cmd's timeout) and no output."""
 
-    def __init__(self, units, journals=None, pacman="linux 7.2.11.arch1-1\n", entries=None, shown=None):
+    def __init__(self, units, journals=None, pacman="linux 7.2.11.arch1-1\n", entries=None, shown=None, silent=None,
+                 silent_rc=1):
         self.units, self.journals, self.calls, self.pacman = units, journals or {}, [], pacman
-        self.entries, self.shown = entries or [], shown
+        self.entries, self.shown, self.silent, self.silent_rc = entries or [], shown, silent, silent_rc
 
     def match(self, argv):
         wanted = {}
@@ -230,10 +237,10 @@ class Systemd:
 
     def __call__(self, argv, timeout=10):
         self.calls.append(list(argv))
+        if self.silent and self.silent(argv):
+            return self.silent_rc, "", "" if self.silent_rc == 124 else "Failed to connect to bus\n"
         if argv[:2] == ["systemctl", "show"]:
-            props = self.units.get(argv[2])
-            if props is None:
-                return 0, "LoadState=not-found\n", ""
+            props = self.units.get(argv[2], MISSING)
             wanted = [argv[i + 1] for i, a in enumerate(argv) if a == "-p"]
             return 0, "".join("%s=%s\n" % (p, props.get(p, "")) for p in wanted), ""
         if argv[0] == "journalctl":
@@ -327,18 +334,6 @@ def test_a_pending_reboot_and_only_a_pending_reboot_gives_its_note_a_reboot_butt
     from hkcore import blocks as hkblocks
     actions = [(a.label, a.tool, a.args, a.for_key, a.host) for a in hkblocks.parse(text).actions]
     assert actions == ([("Reboot", "reboot", {"if_pending": "true"}, "reboot", None)] if button else [])    # on the run's own host
-
-
-def test_a_pending_check_that_could_not_run_changes_nothing_on_the_card(monkeypatch):
-    """pacman failing reads as "no note and no button", as it did before pending_reboot told "no answer" from "none"."""
-    monkeypatch.setenv("HK_HOST", "vm1")
-    quiet = go([], Systemd(HEALTHY, pacman="linux 7.2.11.arch1-1\n"))    # the control: nothing pending (go's release)
-    silent = go([], Systemd(HEALTHY, pacman=None))
-    assert silent == quiet and "reboot" not in silent[1] and actions_of(silent[1]) == []
-    sd = Systemd(GPU1_UNITS, {"0123456789abcdef0123456789abcdef": GPU1_JOURNAL}, pacman=None)
-    failed = go([], sd)    # a failed update, and no pending note, no Reboot button: Retry only
-    assert [(a.tool, a.for_key) for a in actions_of(failed[1])] == [("update-retry", "update:update.service")]
-    assert "reboot pending" not in failed[1]
 
 
 def test_a_failed_update_with_a_pending_reboot_has_both_buttons(monkeypatch):
@@ -524,11 +519,13 @@ def test_odd_fields_of_a_result_line_fall_back_without_a_crash():
     assert mod.journal_last_run(line(dict(deactivated(EXIT, invocation=None))), "update.service") == (when, "success", "")
 
 
-def test_a_failing_journalctl_says_nothing():
-    def failing(argv, timeout=10):    # no permission, no journal: it can't be asked, so it says nothing
+def test_a_failing_journalctl_is_no_answer():
+    def failing(argv, timeout=10):    # no permission, no journal: it can't be asked, which is not "no line"
         return (1, json.dumps(deactivated(EXIT)) + "\n", "") if argv[0] == "journalctl" else Systemd(NO_TIMER)(argv, timeout)
-    assert mod.journal_last_run(failing, "update.service") is None
-    assert mod.last_run(failing, "update.service").when == ""
+    with pytest.raises(mod.hktool.NoAnswer):
+        mod.journal_last_run(failing, "update.service")
+    with pytest.raises(mod.hktool.NoAnswer):
+        mod.last_run(failing, "update.service")
 
 
 def test_the_retry_button_after_a_reboot_reads_the_failed_run_by_its_invocation(monkeypatch):
@@ -592,10 +589,17 @@ def test_no_package_manager_is_a_note(monkeypatch):
     assert rc == 0 and "note [update-unknown]" in text
 
 
-def test_systemctl_without_an_answer_fails_the_tool(monkeypatch, capsys):
+def test_systemctl_without_an_answer_fails_the_tool(monkeypatch, capsys, tmp_path):
+    """No Result for the unit greys the card (exit 1), also when systemd answers nothing at all: the unit's Result is
+    the first thing it is asked, so no other read's silence makes that exit 3."""
     monkeypatch.setenv("HK_HOST", "odd")
     rc, text = go([], Systemd({"update.service": {}}))
     assert rc == 1 and text == "" and "no Result" in capsys.readouterr().err
+    for has in (has_only("pacman"), has_only("apt-get", "unattended-upgrade")):
+        sd = Systemd(HEALTHY, silent=lambda argv: argv[0] == "systemctl")
+        rc, text = go([], sd, has=has, tmp=tmp_path)
+        assert rc == 1 and text == "" and "no Result" in capsys.readouterr().err
+        assert len([c for c in sd.calls if c[0] == "systemctl"]) == 1    # nothing more is asked
 
 
 def test_whole_tool_on_python_39(tmp_path):
@@ -711,3 +715,89 @@ def test_broken_retry_rules_give_no_button_and_say_so(monkeypatch, tmp_path):
     rc, text = failed_run(GPU1_JOURNAL, monkeypatch, retry_file=str(rules))
     assert rc == 0 and actions_of(text) == []
     assert any(line.startswith("warn [update-retry-rules] ") and "line 1" in line for line in blocks(text)["status"][0].split("\n"))
+
+
+# -- a read with no answer ---------------------------------------------------------------------------------------------
+
+GPU1_ID = "0123456789abcdef0123456789abcdef"
+JOURNALCTL = lambda argv: argv[0] == "journalctl"    # noqa: E731
+
+
+@pytest.mark.parametrize("rc", [1, 124])    # journalctl failing, or run_cmd's timeout
+@pytest.mark.parametrize("units", [GPU1_UNITS, {"update.service": dict(GPU1_UNITS["update.service"], InvocationID="")}])
+def test_a_journal_with_no_answer_makes_the_card_one_line_and_exit_3(monkeypatch, units, rc):
+    """The run's own journal or, with no run id, the unit's last 400 lines: no status line, finding or button."""
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    sd = Systemd(units, {GPU1_ID: GPU1_JOURNAL, "update.service": GPU1_JOURNAL}, silent=JOURNALCTL, silent_rc=rc)
+    line = "update status not read: journalctl for update.service's log gave no answer\n"
+    assert go([], sd) == (3, line)
+    assert go(["--detail"], sd) == (3, line)
+
+
+APT_UNITS = {"apt-daily-upgrade.service": {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN},
+             "update.service": {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN, "LoadState": "loaded"}}
+
+
+PACMAN_OK, APT = "linux 7.2.11.arch1-1\n", has_only("apt-get", "unattended-upgrade")
+
+
+@pytest.mark.parametrize("read, units, silent, pacman, has", [
+    ("systemctl show update.timer", NO_TIMER, lambda argv: "update.timer" in argv, PACMAN_OK, None),    # "never ran"
+    ("systemctl show update.service", APT_UNITS, lambda argv: argv[-2:] == ["-p", "LoadState"], PACMAN_OK, APT),
+    ("systemctl show update.service", GPU1_UNITS, lambda argv: "InvocationID" in argv, PACMAN_OK, None),    # the run's id
+    ("journalctl for update.service's last result", NO_TIMER, lambda argv: "json" in argv, PACMAN_OK, None),
+    ("the pending-reboot check", HEALTHY, None, None, None),    # "nothing pending"
+    ("the pending-reboot check", GPU1_UNITS, None, None, None),    # and a failed run's Retry with it
+])
+def test_a_read_with_no_answer_makes_the_card_one_line_and_exit_3(monkeypatch, tmp_path, read, units, silent, pacman,
+                                                                   has):
+    """Each read the card judges from. No answer is never "never ran", no apps line, the unit's last 400 lines, the
+    timer's time in place of the last run's result (after a reboot), or "nothing pending"."""
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    sd = Systemd(units, {GPU1_ID: GPU1_JOURNAL}, pacman=pacman, silent=silent)
+    assert go([], sd, has=has, tmp=tmp_path) == (3, "update status not read: %s gave no answer\n" % read)
+
+
+def test_a_run_id_read_with_no_answer_never_falls_back_to_an_older_run(monkeypatch):
+    """The id's read gave no answer while the unit's last 400 lines hold an older run's failed step: no step and no
+    Retry are offered. Only an id that answered with no lines still falls back to them."""
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    older = {"update.service": "!! old-step failed\n"}
+    sd = Systemd(GPU1_UNITS, older, silent=lambda argv: argv[1].startswith("_SYSTEMD_INVOCATION_ID="))
+    rc, text = go([], sd)
+    assert rc == 3 and "old-step" not in text and actions_of(text) == []
+    assert not [c for c in sd.calls if c[:2] == ["journalctl", "-u"]]
+    rc, text = go([], Systemd(GPU1_UNITS, older))    # the id answered, with no lines
+    assert rc == 0 and "daily update failed at old-step" in text
+
+
+def test_a_silent_journal_leaves_an_open_cases_retry_as_it_was(tmp_path, monkeypatch):
+    """The engine with the card's real output: on exit 3 with no finding printed, the open finding, the case a person
+    opened on it and that case's Retry code stay as they were. A run that printed the finding without its button
+    would void the code ("this fix has changed")."""
+    from hkcore.toolspec import load_tools
+    from hk_testlib import make_tool
+    from test_hk_engine import HOSTS, RUN, feed, make_engine, make_tools
+    folder = tmp_path / "tools"
+    make_tools(folder)
+    make_tool(folder, "update-retry", (HK / "tools" / "update-retry" / "tool.toml").read_text(), RUN)
+    engine = make_engine(tmp_path, tools=load_tools(folder, [h.name for h in HOSTS]))
+    monkeypatch.setenv("HK_HOST", "vps")
+    journals = {GPU1_ID: GPU1_JOURNAL}
+    try:
+        rc, text = go([], Systemd(GPU1_UNITS, journals))
+        feed(engine, "updates", "vps", [], extra=text, exit=rc, step=600)
+        finding = engine.store.open_finding("updates", "vps", "update:update.service")
+        case = engine.finding_case(finding["id"], engine.clock.t)    # a person's Look into it
+        code = engine.store.case_fix_code(case, engine.clock.t)["code"]
+        assert engine.store.fix_code(code)["tool"] == "update-retry"
+        rc, text = go([], Systemd(GPU1_UNITS, journals, silent=JOURNALCTL))
+        for _ in range(3):
+            feed(engine, "updates", "vps", [], extra=text, exit=rc, step=600)
+        assert engine.store.fix_code(code)["void"] is None
+        assert engine.store.case_fix_code(case, engine.clock.t)["code"] == code
+        assert engine.store.open_finding("updates", "vps", "update:update.service")["id"] == finding["id"]
+        assert rc == 3
+    finally:
+        engine.close()
+        engine.store.close()

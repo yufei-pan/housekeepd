@@ -808,9 +808,12 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
 
 - Exit 0 when the run is whole. Exit 3 (`hktool.INCOMPLETE`) when one of its sources did not answer: housekeepd
   keeps the findings it printed but closes none for being missing, so a silent source never sends a false
-  "Resolved". Exit 2 is a refused argument (`hk run --help`): it greys the card like any other exit, but a run someone
-  asked for by hand isn't counted as a failure, since it was answered where it was typed. Any other exit greys the card
-  and keeps its last good output.
+  "Resolved". A card whose read gives no answer on such a run may print one line naming that read instead, and no
+  finding: an open case's fix buttons follow the run's, so a finding printed without its button voids the case's fix
+  code. The Updates card does this for every read but a unit's own `Result`, which exits 1 instead (the card greys):
+  its readers raise `hktool.NoAnswer`, which `main` catches once. Exit 2 is a refused
+  argument (`hk run --help`): it greys the card like any other exit, but a run someone asked for by hand isn't counted
+  as a failure, since it was answered where it was typed. Any other exit greys the card and keeps its last good output.
 - `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first.
 - A finding can be marked `kind="security"`, `"hog"` or `"detector"`, with `hold=` for a hog and `known=` for an
   item in the first baseline, and `again=` for an item seen before that is back with no open security finding (default
@@ -833,7 +836,14 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
   `["app (all hosts)","demo-cli (user)"]`. `""` and `[]` both mean no step. It holds at most 10 names, each 1–120
   characters, with no control characters. When the failed steps don't fit, there is no button, never a cut list.
   The card finds the names in lines of three shapes: `  FAILED  <name>`, `== <name>: FAILED` and
-  `!! <name> failed`.
+  `!! <name> failed`, in the failed run's own journal, or in the unit's last 400 lines when systemd gives no run id or
+  that run's journal holds no lines. When journalctl gives no answer, the card is one line, `update status not read:
+  journalctl for <unit>'s log gave no answer`, with exit 3 and no finding or button: a journal not read is no list of
+  steps, and an open case keeps the Retry it had. The card's other reads work the same way (systemctl for the unit's
+  timer, for `update.service` beside apt or dnf, and for the failed run's id; journalctl for how the last run ended,
+  after a reboot; the pending-reboot check): no answer is never "never ran", no apps line or nothing pending. Only a
+  unit whose own `Result` systemctl doesn't give fails the run (exit 1: the card greys, and warns after 10 minutes);
+  that is the first thing the card asks systemd.
 - **The hand-off.** Just before `systemctl start <unit>`, `update-retry` writes `/run/housekeepd-update-only`,
   mode 0600, through a temp file and a rename. It removes the file after the run in any case. It writes no file
   when there are no steps, or for `apt-daily-upgrade.service` and `dnf-automatic.service`, which rerun whole.
@@ -875,11 +885,16 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
   card says which line (`update-retry-rules`).
 - `update-retry` refuses anything the rules refuse (a `fail`) and leaves a unit that is running now alone (a `note`:
   nothing failed, and the Updates card judges the run it finds). It reports one of these, with the new run's last
-  40 journal lines:
+  40 journal lines (when journalctl gives no answer: no lines, and no step named):
   - `ok <unit> ended success`;
   - `fail <unit> ended '<result>': failed again at <steps>`;
   - `fail systemctl start <unit> exited <N>: <message>`, when systemd refused the start (a masked unit), with
-    systemctl's own message. It also covers a run that did happen and failed to start cleanly;
+    systemctl's own message. It also covers a run that did happen and failed to start cleanly, and a failed start
+    after which a read gave no answer (below);
+  - `note systemctl start <unit> exited 0, but <the read> gave no answer after it, so the run is not confirmed; the
+    Updates card will judge it`: `systemctl show` or the new run's journal gave no answer after the start, so the
+    tool reads nothing more and names no step (the unit's last lines may be an older run's). The start's own exit
+    decides: 0 this note, a start that ran out of time the 85 min note below, anything else the `fail` above;
   - `fail <unit> did not run: systemd skipped the start (a condition is not met)`: the unit's invocation is the
     same after the start as before (`ConditionACPower=` on `apt-daily-upgrade.service` does this), so the previous
     run's result and journal are never read and no offer follows;
@@ -929,6 +944,9 @@ Each is explained in `docs/limitations.md`.
 
 - A fail push already being sent when its problem clears gets no "Resolved"; the digest lists it.
 - A failing SATA SSD that goes to standby loses its fail.
+- On a host whose update program reboots it (`hktool.REBOOT_UPDATER`) and whose journal lives in RAM, the Updates card
+  reads "update ok" after any reboot: a failed update followed by another reboot shows "update ok" and closes its
+  warn, until the next scheduled run.
 - Anyone who reads your ntfy topic can copy a fix button into a fake push. It still runs only that one proposed
   fix, once, on your tap from a `page_devices` device. A prompt's push carries the whole command too, and a copied
   Allow answers only that one open prompt, once, from such a device. A CVE push names the CVE and the host on the topic.
@@ -1009,7 +1027,10 @@ Each is explained in `docs/limitations.md`.
   interpreter's package row.
 - The agent's Claude can load a skill without a prompt; what the skill then does goes through the same rules and taps.
 - An agent turn can message your other live Claude sessions with no tap; the receiver treats it as information, not orders.
-- A daily look can push the same matter as a `--security` filing held for the digest, half an hour before it.
+- A daily look can push the same matter as a `--security` filing held for the digest, half an hour before it, or as a
+  security case a finding opened while the look ran.
+- A daily look's security item that names an open security case on its host adds a line there and pushes nothing, even
+  if the local model named the wrong case for a different problem.
 - When a tunnel's config stops reading, or the tunnel-programs list goes missing, a still-open `tunnel:<address>/<port>`
   finding closes after two runs and comes back amber when it reads again; the tunnel's own `tunnel:unknown` finding
   pushes instead (with the list missing, `tunnel:no-list` does, once). A harmless config the reader doesn't take (a key

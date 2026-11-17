@@ -23,6 +23,7 @@ class Fake:
         self.only, self.active, self.result, self.journal = only, active, result, journal
         self.start_rc, self.reads, self.show_rc, self.invocation = start_rc, reads, show_rc, invocation
         self.journalctl_rc = 0
+        self.log_rc, self.older = 0, None    # the run's own journal read's exit; what `-u` answers (None: as the run's)
         self.prev, self.show_rc_after = prev, show_rc_after    # prev: the InvocationID before any start ("" never ran)
         self.skipped, self.err, self.ran = skipped, err, False    # skipped: the start makes no new run (id unchanged)
         self.printed = ""    # what the script's only_read printed to the journal
@@ -53,6 +54,10 @@ class Fake:
             exact = [a[len("MESSAGE="):] for a in argv if a.startswith("MESSAGE=")]
             if exact:    # the exact-message lookup of one line in the run's invocation, whatever its length
                 return self.journalctl_rc, ("%s\n" % exact[0]) if exact[0] in text.split("\n") else "", ""
+            if argv[1] == "-u" and self.older is not None:
+                return 0, self.older, ""
+            if argv[1].startswith("_SYSTEMD_INVOCATION_ID=") and self.log_rc:
+                return self.log_rc, "", ""
             return 0, text, ""
         return 127, "", "not found"
 
@@ -154,13 +159,30 @@ def test_retry_reports_the_skipped_start_of_a_unit_that_never_ran(tmp_path):
     assert "ok [retry]" not in out and not any(a[0] == "journalctl" for a, _ in fake.calls)
 
 
-def test_retry_fails_when_the_second_systemctl_show_fails(tmp_path):
-    """The start ran, but the unit's state afterwards can't be read: never an `ok`."""
+@pytest.mark.parametrize("silent", ["systemctl show update.service", "journalctl for update.service's log"])
+@pytest.mark.parametrize("start_rc, want", [
+    (0, "note [retry] systemctl start update.service exited 0, but %s gave no answer after it, so the run is not "
+        "confirmed; the Updates card will judge it"),
+    (1, "fail [retry] systemctl start update.service exited 1: Job for update.service failed."),
+    (124, "note [retry] update.service is still running after 85 min; the Updates card will judge it"),
+])
+def test_a_read_after_the_start_with_no_answer_leaves_the_verdict_to_the_start(tmp_path, silent, start_rc, want):
+    """The start ran, but the unit's state or its new run's journal can't be read afterwards (rc 1 or run_cmd's 124):
+    the start's own exit decides, never an `ok`, and no step is named, though the unit's last 400 lines hold an older
+    run's failed step."""
     only = str(tmp_path / "update-only")
-    fake = Fake(only, reads=True, show_rc_after=1)
-    rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
-    assert rc == 0 and len(fake.started()) == 1 and not os.path.exists(only)
-    assert "fail [retry]" in out and "ok [retry]" not in out
+    for rc in (1, 124):
+        fake = Fake(only, result="exit-code" if start_rc == 1 else "success", journal="!! demo-cli (user) failed\n",
+                    start_rc=start_rc, reads=True)
+        fake.older = "!! old-step failed\n"
+        if silent.startswith("systemctl"):
+            fake.show_rc_after = rc
+        else:
+            fake.log_rc = rc
+        code, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
+        assert code == 0 and len(fake.started()) == 1 and not os.path.exists(only)
+        assert out == "```status\n%s\n```\n" % (want % silent if "%s" in want else want)
+        assert not [a for a, _ in fake.calls if a[:2] == ["journalctl", "-u"]]
 
 
 def test_retry_does_not_start_when_systemctl_does_not_answer(tmp_path):

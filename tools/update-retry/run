@@ -21,7 +21,10 @@ hktool.parse_steps); `steps` never reaches a shell.
    success without it was whole: a `fail`, not an `ok`; a failed run without it keeps its own text plus "; the
    step hand-off was not taken". When the invocation can't be found or journalctl fails, a successful run is a
    `note` (not confirmed).
-7. The new run's Result and failed steps, read as the Updates card reads them, make the status line."""
+7. The new run's Result and failed steps, read as the Updates card reads them, make the status line.
+8. A read after the start that gives no answer (`systemctl show`, the new run's journal: hktool.NoAnswer) ends the
+   reading, and the start's own exit decides: 124 the "still running" note, 0 a `note` (the run is not confirmed),
+   anything else a `fail` with systemctl's words. No step is named from a read that didn't answer."""
 import os
 import signal
 import sys
@@ -35,10 +38,10 @@ RETRY_LINE = "== retry of: "    # what the update script prints when it took the
 
 
 def show(run, unit, props):
-    """{property: value} from `systemctl show -p A,B -- unit`, or None when systemctl did not answer."""
+    """{property: value} from `systemctl show -p A,B -- unit`; hktool.NoAnswer when systemctl did not answer."""
     rc, out, _ = run(["systemctl", "show", "-p", ",".join(props), "--", unit], 10)
     if rc != 0:
-        return None
+        raise hktool.NoAnswer("systemctl show " + unit)
     values = {}
     for line in out.splitlines():
         k, sep, v = line.partition("=")
@@ -58,6 +61,14 @@ def taken(run, invocation, steps):
     if rc != 0:
         return None
     return bool(out.strip())
+
+
+def start_failed(unit, rc, err):
+    return "systemctl start %s exited %d: %s" % (unit, rc, hktool.cell(err.strip() or "no message", 200))
+
+
+def still_running(unit):
+    return "%s is still running after %d min; the Updates card will judge it" % (unit, START_TIMEOUT // 60)
 
 
 def write_handoff(path, unit, steps, now):
@@ -103,8 +114,9 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
     except (OSError, ValueError) as e:
         why = "the retry rules can't be read: %s" % e
     if why is None:
-        state = show(run, unit, ["ActiveState", "InvocationID"])
-        if state is None:
+        try:
+            state = show(run, unit, ["ActiveState", "InvocationID"])
+        except hktool.NoAnswer:
             report.status("note", "systemctl did not answer, so nothing was started; the Updates card will judge it",
                           "retry")
             report.emit(out)
@@ -132,18 +144,34 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
     finally:
         if handoff:
             remove(only_file)
+    try:
+        return after_start(run, report, out, unit, steps, handoff, before, rc, err)
+    except hktool.NoAnswer as e:    # the start's own exit decides, and nothing read after it is shown (8. above)
+        report = Report()
+        if rc == 124:
+            report.status("note", still_running(unit), "retry")
+        elif rc == 0:
+            report.status("note", "systemctl start %s exited 0, but %s gave no answer after it, so the run is not "
+                          "confirmed; the Updates card will judge it" % (unit, e), "retry")
+        else:
+            report.status("fail", start_failed(unit, rc, err), "retry")
+        report.emit(out)
+        return 0
+
+
+def after_start(run, report, out, unit, steps, handoff, before, rc, err):
+    """Reads the new run once `systemctl start` returned rc, and reports it. A read with no answer raises."""
     st = show(run, unit, ["Result", "InvocationID"])
-    if st is not None and rc != 124 and st.get("InvocationID", "") == before:
+    if rc != 124 and st.get("InvocationID", "") == before:
         # No new run: systemd refused the start (a masked unit) or skipped it (a Condition* not met, rc 0). Result
         # and the journal are the previous run's, so neither is read.
         if rc != 0:
-            text = "systemctl start %s exited %d: %s" % (unit, rc, hktool.cell(err.strip() or "no message", 200))
+            text = start_failed(unit, rc, err)
         else:
             text = "%s did not run: systemd skipped the start (a condition is not met)" % unit
         report.status("fail", text, "retry")
         report.emit(out)
         return 0
-    st = st or {}
     result = st.get("Result", "") or "unknown"
     journal = read_journal(run, unit, st.get("InvocationID", ""))
     lines = hktool.ANSI.sub("", journal).replace("\r", "").rstrip("\n").split("\n")[-40:]
@@ -151,8 +179,7 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
     if journal.strip():
         report.log(lines, "%s, last 40 journal lines" % unit)
     if rc == 124:
-        report.status("note", "%s is still running after %d min; the Updates card will judge it"
-                      % (unit, START_TIMEOUT // 60), "retry")
+        report.status("note", still_running(unit), "retry")
     elif rc == 0 and result == "success":
         if took is None:
             report.status("note", "could not tell whether the step hand-off was taken", "retry")
@@ -166,7 +193,7 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
         if again:
             text += ": failed again at " + hktool.cell(", ".join(again), 300)
         elif rc != 0 and result == "success":
-            text = "systemctl start %s exited %d: %s" % (unit, rc, hktool.cell(err.strip() or "no message", 200))
+            text = start_failed(unit, rc, err)
         if took is False:
             text += "; the step hand-off was not taken"
         report.status("fail", text, "retry")

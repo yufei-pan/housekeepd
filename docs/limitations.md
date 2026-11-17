@@ -814,11 +814,32 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: when the morning's daily look finds by itself what the scout filed with `--security` earlier,
   held for digest time, two pushes come about half an hour apart with different titles, and two cases to close. The next
-  day's look says `still open` and pushes nothing, so the worst case is one extra push per matter.
+  day's look says `still open` and pushes nothing, so the worst case is one extra push per matter. The same comes by
+  timing: a look reads its evidence once, then runs its tools for a minute or two; a security case a finding opens in
+  that window (a new root login, say) isn't in what the look read, so a look that raises the same matter can't name
+  that case, and a second security case and push follow.
 - Why: the titles differ, so stopping it needs a comparison of meaning, as in "The same idea can come back in other
   words". Showing the held case to the look would let it push early.
 - Revisit when: it happens more than once a month.
-- Approved: 2026-11-06, "Accept, write it down (Recommended)".
+- Approved: 2026-11-06, "Accept, write it down (Recommended)". Widened 2026-11-16 to the timing case below, chief's
+  decision C74 (not the user's words; the user may reverse it): "Accept, and widen the held-filing limitation
+  (Recommended)".
+
+### A look's security item that names an open security case doesn't push
+- Kind: known limitation.
+- What the operator sees: while a host has an open security case (or a note flagged security), a daily look that
+  raises a new, different security problem there but names that open case as the one it is about opens nothing and
+  pushes nothing: the item's title and first why line become a line on the named case, and the morning's look shows
+  its title beside that case's own title. A tool's own security finding (a new login, listener or CVE) still opens its
+  own case and pushes by code; only what the look alone found can be missed this way.
+- Why: naming the open case is how a look stops pushing one matter twice. On the real local model it named the open
+  case it was about every time, and a different problem beside an open security case got its own case and push every
+  time (the same kind of problem too). Opening and pushing every security item brings the double push back, and
+  repeated pushes wear the alert down.
+- Revisit when: a look's line on a security case turns out to be about another matter, or a run shows the model naming
+  the wrong case.
+- Approved: 2026-11-16, chief's decision C73 (not the user's words; the user may reverse it): "Accept, write it down
+  (Recommended)".
 
 ### A known item that goes and comes back stays silent
 - Kind: known limitation.
@@ -1501,3 +1522,18 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-16, the user: "it is for use in zellij web client […]. This is the only use case that you need to
   verify. however if we can support more terminal types that's better however should be in a
   not-going-to-fix-unless-someone-complain state."
+
+### An updater that reboots its host reads "ok" after any reboot
+- Kind: known limitation.
+- What the operator sees: on a host whose update program reboots it (the updater `hktool.REBOOT_UPDATER` names) and
+  whose journal and unit state live in RAM, the Updates card reads the update as ok after any reboot, at the boot time
+  (or at its timer's last start, where the timer keeps that across a reboot). So a failed update followed by another
+  reboot (a Reboot tap, a power cut) shows "update ok", and the failure's warn closes, until the next scheduled run
+  says again.
+- Why: the reboot erased the only record of the run: the unit's own result reads "success" after a boot, and the
+  journal that held systemd's closing line for the run is gone. Keeping it would need new stored state on that host.
+  The rebooting updater this was written for does not reboot after a failed step: it stops on the error (read
+  2026-11-16), so it takes another reboot to hide a failure.
+- Revisit when: such a close is seen, or such a host gets a journal that survives reboots.
+- Approved: 2026-11-16, chief's decision C74 (not the user's words; the user may reverse it): "Accept, write it down
+  (Recommended)".
