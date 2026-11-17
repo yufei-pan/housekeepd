@@ -1066,7 +1066,8 @@ def test_the_card_colours_values_past_hwstat_limits():
     assert edge.count("{{warn:") == 5 and "MEM 85%" in edge    # at the lines; pressure must pass 5, not reach it
     full = card(mem_pct=98.0, mem_pressure=0.0)    # a host that holds memory resident, with no stall: plain
     assert "MEM 98%" in full and "{{warn" not in full
-    assert "MEM {{warn:40%}}" in card(mem_pct=40.0, mem_pressure=30.0)    # stalls on memory however full it is and "load 1.00" in card(cpu_facts={})    # at the limits; no thread count: plain
+    assert "MEM {{warn:40%}}" in card(mem_pct=40.0, mem_pressure=30.0)    # stalls on memory however full it is
+    assert "load 1.00" in card(cpu_facts={})    # at the limits; no thread count: plain
 
 
 # -- processes with command lines, and hogs -----------------------------------------------------------
@@ -1205,6 +1206,11 @@ def test_main_keeps_both_pressures_as_metrics(tmp_path, monkeypatch):
     metrics = dict(l.split() for l in parse_output(out.getvalue())["metrics"][0].splitlines())
     assert float(metrics["cpu_pressure"]) == 38.02 and float(metrics["mem_pressure"]) == 6.25
     assert "MEM {{warn:" in out.getvalue()    # memory's colour reads the same full avg60 as before
+    (root / "proc" / "pressure" / "memory").write_text("some avg10=1.00 avg60=9.50 avg300=0.10 total=1\n"
+                                                       "full avg10=0.36 avg60=1.25 avg300=0.09 total=2\n")
+    out = io.StringIO()
+    assert host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out) == 0
+    assert "MEM {{warn:" not in out.getvalue()    # CPU pressure at 38.02 never colours memory
 
 
 def test_disk_health_reads_get_the_measured_timeout():
