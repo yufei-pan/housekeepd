@@ -50,7 +50,7 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
   person starts, under Cases.
 - `page_only = true` (needs `changes = true` or `needs_confirm = true`, and never with `auto`): only the page starts it,
   never `hk run`: see Tools only the page starts, under Cases. `/api/tools` and `hk list --json` give it as `page_only`,
-  and `hk list` says `page only` in place of reads, changes or confirm.
+  and `hk list` says `page only` in place of changes or confirm.
 - `host` is a name, a list, `"all"` or `"any"` (the caller picks). With no `host`, the tool runs on the host marked
   `local = true`. With no local host that is an error on the tool.
 - A tool with `changes = true` is never scheduled. It runs only from a tap, `hk run`, or a checked fix.
@@ -1495,12 +1495,14 @@ and stores its answer nowhere.
 the page made, so no `hk run` reaches it, the one typed in the user's own terminal included. It is for a tool whose run
 records the user's own word (an answer to a question waiting for them), where any agent session that can run `hk`
 could otherwise write that word for them. The web layer knows who asks (`_user`): `page` is the configured login on a
-`page_devices` device, `cli` the CLI token, which every `hk` on the host sends.
+`page_devices` device, `cli` the CLI token, which every `hk` on the host sends. The login is checked before the token, so
+a request that carries both is the page's; `hk` sends no login header.
 - **At load** (`toolspec`): it needs `changes = true` or `needs_confirm = true`. Neither is ever scheduled (a scheduled
   run never passes the door), and a page run of either takes the page's one confirm and carries the run code
   (`Engine.tool_needs_code`). `auto` beside it makes a broken tool, as for `person_only`.
 - **Triage and fixes:** as for `person_only`: `fix_tools` never lists it, `_check_fix` drops a fix that names it (`fix
-  dropped: <tool> runs only from the page`), and `CaseBook.offered` says no, so no case gets a code for it and no push
+  dropped: <tool> runs only from the page`; for a `needs_confirm` tool with no `changes`, which is no fix tool at all,
+  `fix dropped: <tool> is not a fix tool`), and `CaseBook.offered` says no, so no case gets a code for it and no push
   carries it.
 - **At the door** (`Engine.run_now`, and `run_from_finding`, which passes it on): a keyword `page`, False unless given,
   which `/api/run` sets from `who == "page"`, never from anything in the request. Without it the door raises
@@ -1516,9 +1518,15 @@ could otherwise write that word for them. The web layer knows who asks (`_user`)
   - a fix code (none can be made for it; one kept from before the mark), a safe-list run (none can be approved, as it
     can't be `auto`) and triage's reads: refused at the door with the same words.
 
-  What it does not guard: like `person_only`, it is no wall against a root process. A process on the host can send the
-  page's identity headers through the root socket, or write what the tool writes itself; a site that uses the mark
-  tells its agents in their notes that the tool's file is the user's.
+  What it does not guard: like `person_only`, it is no wall against a root process (docs/limitations.md, "The agent
+  runs as root, and its rules narrow it without walling it in"). A process on the host can send the page's identity
+  headers through the root socket, or write what the tool writes itself; a site that uses the mark tells its agents in
+  their notes that the tool's file is the user's. What it stops is the CLI token, so every `hk run` (a Claude turn's
+  too), a fix code, triage and the safe list.
+
+  The terminal does not draw a command that is refused: `hk` reads `page_only` from `/api/tools` (`term.PAGE_ONLY`)
+  and a button of such a tool, in a finding or a detail view, shows `(only on the page)` where its `hk run` line
+  would stand.
 
 The model proposes none on a look, a review or a security case: no fix tool ends a CVE or an unexpected
 listener. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`). `POST

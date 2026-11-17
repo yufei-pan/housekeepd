@@ -329,6 +329,25 @@ def test_a_needs_confirm_tool_says_a_run_takes_a_confirm_and_hk_read_refuses_it(
     assert "Claude can run it with no tap through `hk read`" in got and not any("confirm" in t for t in got)
 
 
+def test_the_review_says_when_only_the_page_or_only_a_person_starts_it(engine):
+    """Lesson 2026-11-05: a review's facts say what the server knows, so a `page_only` or `person_only` tool is not
+    shown as one anybody can run with `hk run`."""
+    page = "Only the page starts it: `hk run` and `hk read` refuse it, so a Claude turn can't run it"
+    person = "Only a person starts it: never a case's fix, a push's button or an auto-fix"
+    toml = 'title = "Mine"\nhost = "hub"\n%s'
+    for flags, want in (("changes = true\npage_only = true\n", (True, False)),
+                        ("needs_confirm = true\npage_only = true\n", (True, False)),
+                        ("changes = true\nperson_only = true\n", (False, True)),
+                        ("changes = true\nperson_only = true\npage_only = true\n", (True, False)),    # page_only wins
+                        ("changes = true\n", (False, False))):
+        review = review_of(engine, propose(engine, files={**FILES, "tool.toml": toml % flags}))
+        got = {f["text"]: f["warn"] for f in review["facts_words"]}
+        assert (page in got, person in got) == want, flags
+        assert (review["facts"]["page_only"], review["facts"]["person_only"]) == (
+            "page_only" in flags, "person_only" in flags), flags
+        assert not (page in got and got[page]) and not (person in got and got[person])    # said, not alarmed
+
+
 def test_where_it_runs_follows_run_on_and_any(engine):
     got = _words(engine, 'title = "Mine"\nevery = "1h"\nhost = ["hub", "vm1"]\nrun_on = "local"\n')
     assert "Runs by itself every 1 h as root on hub, once for each of: hub, vm1" in got

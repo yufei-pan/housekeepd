@@ -7,7 +7,8 @@ Who may act as the user: a request carrying the CLI token (a file only root can 
 device with its owner's login, so on a tailnet whose servers are untagged and owned by the user, any process
 on any of them would carry the user's login: the device list is what keeps them out. A request with an
 identity header that is not let in gets a 403 naming its device, so adding a new phone is one line. Only root
-can reach the socket at all (its folder is 0700, the socket 0600), so no local process can forge the headers.
+can reach the socket at all (its folder is 0700, the socket 0600), so no other local user can forge the headers; a
+root process can (docs/limitations.md, "The agent runs as root, and its rules narrow it without walling it in").
 Event clients (firewatcher) send their own token from `[tokens]`; the client name is its key.
 
 Every POST must say `Content-Type: application/json` and must not come from another web origin (`Origin`

@@ -1,6 +1,6 @@
 """A `page_only` tool runs only for a request the page made (the page's login on a `page_devices` device): a tap on a
 finding's or a detail view's button, or the Tools form. Never from `hk run` (the CLI token), a Claude turn's run, a fix
-code, the safe list or triage (docs/design.md, Tools only a person starts)."""
+code, the safe list or triage (docs/design.md, Tools only the page starts)."""
 import datetime
 import json
 from pathlib import Path
@@ -122,10 +122,21 @@ def test_a_fix_code_for_it_never_runs(e):
     assert runs(e, "wipe") == []
 
 
-def test_the_safe_lists_run_of_it_never_runs(e):
-    # none can be approved (it can't be auto); one planted anyway still meets the door
+def test_the_safe_lists_run_of_it_meets_the_door(e):
+    """None can be approved (it can't be auto); one planted anyway reaches run_now and is refused there. _auto_work
+    catches the refusal, so a spy sees that it was asked and by what words (not only that nothing ran)."""
+    seen = []
+    run_now = e.run_now
+
+    def spy(*a, **k):
+        try:
+            return run_now(*a, **k)
+        except ValueError as x:
+            seen.append(str(x))
+            raise
+    e.run_now = spy
     e._auto_work({"tool": "wipe", "host": "vps", "args": {}, "run": 1})
-    assert runs(e, "wipe") == []
+    assert seen == [WORDS % "wipe"] and runs(e, "wipe") == []
 
 
 def test_triage_never_offers_it_never_reads_it_and_drops_a_fix_that_names_it(e):
@@ -135,9 +146,18 @@ def test_triage_never_offers_it_never_reads_it_and_drops_a_fix_that_names_it(e):
                                  datetime.date.today())
     assert fix is None and why == "fix dropped: wipe runs only from the page"
     assert not {"answer", "wipe"} & {t["name"] for t in triage.belt(e.tools)}
-    with pytest.raises(ValueError, match=said("answer")):    # triage's read, as _run_tool calls it
+    with pytest.raises(ValueError, match=said("answer")):    # the door, if a read tool were ever sent there (the belt
+        # is the first wall: _run_tool reaches run_now only for a belt tool)
         e.run_now("answer", None, ARGS, True, None, by_hand=False, confirm=False)
     assert runs(e, "answer") == []
+
+
+def test_a_fix_code_kept_from_before_the_mark_is_never_shown(e):
+    noted(e)
+    cid = e.finding_case(e.store.open_finding("host", "vps", "stale")["id"], e.clock.t)
+    e.store.add_fix_code("legacy", cid, "wipe", "vps", {}, "Wipe", e.clock.t, e.clock.t + 3600, source="card")
+    assert e.cases.detail(cid, e.clock.t)["fix"] is None    # CaseBook._shown asks `offered`
+    assert e.cases.detail(cid, e.clock.t, with_code=True)["fix"] is None
 
 
 def test_no_case_gets_a_code_for_it(e):
@@ -169,6 +189,18 @@ def page_srv(tmp_path):
         engine.close()
         engine.store.close()
         shutil.rmtree(base, ignore_errors=True)
+
+
+def test_hk_run_and_hk_read_of_it_exit_2_with_the_doors_words_and_run_nothing(page_srv):
+    """Through the real `hk` (the CLI token), whatever the tool needs: the door comes before its arguments and its
+    confirm, so hk read gets these words too, not "takes a confirm: use hk run"."""
+    from test_hk_cli import run_hk
+    for verb in ("run", "read"):
+        for tool, host in (("answer", "hub"), ("wipe", "vps"), ("ANSWER", "hub")):    # wipe is "any": hk names one
+            code, out, err = run_hk([verb, tool, "id=U52", "kind=pick", "--host", host], sock=str(page_srv.sock),
+                                    token_file=str(page_srv.config.cli_token))
+            assert (code, out, err) == (2, "", "hk: " + WORDS % tool.lower() + "\n"), (verb, tool)
+    assert runs(page_srv.engine, "answer") == [] and runs(page_srv.engine, "wipe") == []
 
 
 def test_api_run_runs_it_for_the_page_and_refuses_the_cli_token(page_srv):

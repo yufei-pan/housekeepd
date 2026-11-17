@@ -306,8 +306,11 @@ new one. A second push says whether the fix worked, failed, or is not confirmed 
 case instead, where the fix runs after one confirm. A tool marked `person_only` (the shipped `reboot`) is never a
 case's fix, a push's button or an auto-fix: only its button on the finding, the Tools list or `hk run` start it. One
 marked `page_only` (for a tool that records your own word, such as an answer to a question) runs only from the page:
-a tap on its button, after the one confirm, or the Tools form. `hk run` is refused, so no agent session on the host
-can run it for you; `hk list` says `page only`.
+a tap on its button, after the one confirm, or the Tools form. `hk run` and `hk read` are refused: `hk: not run: <tool>
+runs only from the page (a tap or the Tools form there)`, exit 2. That keeps out the CLI token (every `hk` on the host,
+a Claude turn's too), a fix code, triage and the safe list. It is no wall against a root process, which can send the
+page's headers to the socket (docs/limitations.md, "The agent runs as root, and its rules narrow it without walling it
+in"). `hk list` says `page only`.
 
 **The safe list.** When a card's own fix button worked, with a tool that says `auto = true`, the result push offers
 that exact rule with one more button, **Do this automatically next time**, and says it in one line: "From now on,
