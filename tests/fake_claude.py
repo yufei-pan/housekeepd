@@ -182,6 +182,9 @@ class Fake:
         os._exit(rc)
 
     def bad_script(self, why):
+        """A script that asked for what the fake can't play, or for an order the real CLI doesn't produce. Logged, so
+        the test that made this fake fails (tests/conftest.py) unless it says it expects one."""
+        self.log(script_error=why)
         write_all(2, ("fake claude: %s\n" % why).encode())
         self.exit(BAD_SCRIPT)
 
