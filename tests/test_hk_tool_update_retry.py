@@ -185,6 +185,17 @@ def test_a_read_after_the_start_with_no_answer_leaves_the_verdict_to_the_start(t
         assert not [a for a, _ in fake.calls if a[:2] == ["journalctl", "-u"]]
 
 
+def test_a_new_run_that_logged_nothing_names_no_step_of_an_older_run(tmp_path):
+    """The new run's own journal answers with no lines (it failed before it logged) while the unit's last 400 lines hold
+    an older run's failed step: the report names no step, and those lines are never read."""
+    only = str(tmp_path / "update-only")
+    fake = Fake(only, result="exit-code", journal="", start_rc=1)
+    fake.older = "!! old-step failed\n"
+    code, out = go(["unit=apt-daily-upgrade.service"], fake, tmp_path)
+    assert code == 0 and out == "```status\nfail [retry] apt-daily-upgrade.service ended 'exit-code'\n```\n"
+    assert not [a for a, _ in fake.calls if a[:2] == ["journalctl", "-u"]]
+
+
 def test_retry_does_not_start_when_systemctl_does_not_answer(tmp_path):
     only = str(tmp_path / "update-only")
     fake = Fake(only, show_rc=124)

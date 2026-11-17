@@ -154,7 +154,7 @@ def _and(words):
 
 
 def main(argv=None, run=run_cmd, has=shutil.which, release=None, out=None, consoles=None, boot_dir="/boot",
-         flag_dir="/var/run", proc_stat="/proc/stat"):
+         flag_dir="/var/run", proc_stat="/proc/stat", modules_dir="/usr/lib/modules"):
     """Exit 0 in every case, with a status line saying how it went (as unit-restart does); 2 for an `if_pending` that is
     not true or false. Its one parameter is `if_pending` (default false), see the module's words."""
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -164,7 +164,7 @@ def main(argv=None, run=run_cmd, has=shutil.which, release=None, out=None, conso
         return 2
     name = hktool.host()
     release = release or os.uname().release
-    pending = hktool.pending_reboot(has, run, release, boot_dir, flag_dir)
+    pending = hktool.pending_reboot(has, run, release, boot_dir, flag_dir, modules_dir)
     report = Report()
     if only_if_pending == "true" and pending == "":    # the host rebooted since the note was drawn: nothing to do
         since = boot_time(proc_stat)
