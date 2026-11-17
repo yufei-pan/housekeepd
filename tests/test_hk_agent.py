@@ -6152,10 +6152,10 @@ def what_is_held(runner, cid):
 
 
 def test_a_word_written_to_a_turn_that_dies_waits_for_the_next_message(runner, fake, clock):
-    """Claude Code had the word in its queue, written during a text-only turn, and never started it (r21: such a word waits
-    for the turn's result; r08 and r09: one queued when the CLI dies is only an enqueue entry, and a `--resume` neither
-    runs it nor knows of it), so it waits for the next message bare and typed: no caution, as nothing could have read
-    it."""
+    """Claude Code had the word in its queue, written during a text-only turn, and never started it (r21: such a word
+    waits for the turn's result; r08 and r09: one queued when the CLI dies is at most an enqueue entry, and a `--resume`
+    neither runs it nor knows of it), so it waits for the next message bare and typed: no caution, as nothing could have
+    read it."""
     cid = a_dying_turn(runner, fake, clock, GOOD)
     runner.ask(cid, "second words", clock.t)
     settle(runner, clock, cid)
