@@ -1578,8 +1578,8 @@ def test_a_pacman_kernel_an_upgrade_replaced_is_asked_at_the_running_version(too
 
 def test_a_pacman_kernel_an_upgrade_replaced_with_no_folder_left_is_named_not_asked(tool, host, fake):
     """No hook kept the running kernel's folder: nothing says which package or version it was, so the card names it
-    Not asked and the installed version is what the tracker is asked about; the running kernel's CVEs are not judged
-    (a known limitation of a host without kernel-modules-hook)."""
+    Not asked and the installed version is what the tracker is asked about; the running kernel's CVEs are not
+    judged."""
     replaced_kernel_host(host, fake, keep_folder=False)
     r = go(tool, host, fake)
     assert "the running kernel" in r.text.split("Not asked:")[1]
