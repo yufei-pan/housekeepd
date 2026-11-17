@@ -933,9 +933,15 @@ def test_a_line_written_while_a_prompt_waits_starts_at_the_answers_tool_result(t
     proc.say("y", U2)
     wait_until(lambda: (U2, "queued") in lifecycle(proc))
     assert (U2, "started") not in lifecycle(proc)    # held while the prompt waits
+    seen = len(proc.events)
     proc.answer(req["request_id"], {"behavior": "allow", "updatedInput": req["request"]["input"]})
     proc.next("result")
     assert proc.finish() == 0
+    after = proc.events[seen:]
+    tool_result = next(n for n, e in enumerate(after) if e.get("type") == "user")
+    started = next(n for n, e in enumerate(after) if e.get("type") == "command_lifecycle"
+                   and e.get("command_uuid") == U2 and e.get("state") == "started")
+    assert tool_result < started    # through the answer: taken in at the tool's result, not at the answer
     assert marks(proc) == [(U1, "queued"), (U1, "started"), "init", ("status", U1), (U2, "queued"), (U2, "started"),
                            ("status", U1, U2), (U2, "completed"), "result", (U1, "completed")]
 
@@ -1082,6 +1088,7 @@ def test_output_that_is_not_an_event(tmp_path, start):
 
 
 def test_the_text_steps_and_the_rate_limit_have_the_probed_shape(tmp_path, start):
+    """The probed shapes, but for the rejected rate limit, which is assumed (see `do_rate_limit`)."""
     fake = make_fake_claude(tmp_path, [[
         {"partial": "ab"},
         {"text": "hello", "parent": "toolu_p"},

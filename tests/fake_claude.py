@@ -30,8 +30,7 @@ As to when a message starts, it plays the orders the real CLI was seen to produc
 inferences listed below. A message written while a turn runs is taken into it only at a tool result, where every message
 waiting is folded in (r07, r16 of that probe; b03 of the R31 build, a line written while a prompt waits). One written in
 a text-only turn stays queued through the turn's `result` and then begins a turn of its own (r21), which the script
-gives it with a `wait_user`; a tool result after the write takes it in instead. No step starts a message in the middle
-of a text-only turn.
+gives it with a `wait_user`. No step starts a message in the middle of a text-only turn.
 
 What it plays that the real CLI was not seen to (a later real-CLI probe is to settle these):
 - a new session's hook frames come after the first line's `started` (real: before `queued`, r07);
@@ -47,10 +46,10 @@ What it plays that the real CLI was not seen to (a later real-CLI probe is to se
 - a result while a permission prompt is open, a prompt after a result, a can_use_tool with no tool_use before it (not
   probed);
 - a cancel answer's list leaves out a message already folded in (not probed; r26 lists only lines still queued);
-- a SIGTERM's status after a fold names the folded lines too, as every status does (not probed; b02 `term_queued` has
-  only the turn's own line);
-- a rejected `rate_limit_event` followed by an exit with no result (the rejected shape is assumed: the logs hold
-  `allowed` and `allowed_warning` events only)."""
+- a SIGTERM that cuts a running tool after a fold: its status names the folded lines too (not probed; b02
+  `term_started_mid`, a SIGTERM right after a fold's `started` with no tool running, had a status naming both);
+- a rejected `rate_limit_event` followed by an exit with no result (the rejected shape is assumed: of the probes only
+  the R31 build's `.full` logs kept raw frames, and their rate limit events are `allowed` and `allowed_warning`)."""
 from collections import deque
 from contextlib import contextmanager
 import fcntl
@@ -647,7 +646,7 @@ class Fake:
         """Waits until `wait_queued` messages (true: 1) wait in the queue, or stdin has ended, and takes none: the turn
         goes on, and they stay queued until a tool result folds them in or, after the turn's result, a `wait_user` takes
         the first. A test's way to hold the turn until what it writes has reached the CLI. The wait is 60 s at most, as
-        the other waits' are (a line's `queued` came 1 to 6 ms after its write in all 25 later lines of the 2026-11-16
+        the other waits' are (a line's `queued` came 1 to 6 ms after its write in all 31 later lines of the 2026-11-16
         probes), and then a script error: the test never wrote what it waits for."""
         count = 1 if step["wait_queued"] is True else step["wait_queued"]
         with self.cond:
@@ -788,7 +787,8 @@ class Fake:
         self.result(step["result"], step.get("text", ""), step.get("is_error"), step.get("denials"))
 
     def do_rate_limit(self, step):
-        """The rejected shape is assumed: the logs hold `allowed` and `allowed_warning` events only, none rejected."""
+        """The rejected shape is assumed: the R31 build's `.full` logs, the only probes that kept raw frames, hold
+        `allowed` and `allowed_warning` events only, none rejected."""
         self.event("rate_limit_event", rate_limit_info={"rateLimitType": "five_hour", **step["rate_limit"]})
 
     def do_noise(self, step):
