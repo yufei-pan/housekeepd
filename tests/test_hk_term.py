@@ -4,7 +4,7 @@ import unicodedata
 
 import pytest
 
-from hkcore import sessions
+from hkcore import sessions, term
 from hkcore.cases import needs_you
 from hkcore.term import render_dashboard, render_status, render_stream, safe, sparkline, stream_lines, unmark
 
@@ -71,6 +71,27 @@ def test_render_stream_action_and_chart():
     assert "(no data)" in render_stream('```chart\n{"metric": "m"}\n```\n', 80, False)    # no callback
     inline = render_stream('```chart\n{"series": {"load": [1, 5, 3]}}\n```\n', 80, False)
     assert "load: " in inline and "(no data)" not in inline
+
+
+def test_a_button_of_a_tool_only_the_page_runs_is_drawn_without_a_command(monkeypatch):
+    """`hk run` of such a tool is refused (exit 2), so no line shows one: the stream, `hk status` and the dashboard say
+    "(only on the page)" in its place, any spelling of the name, and still print the other buttons' commands."""
+    monkeypatch.setattr(term, "PAGE_ONLY", frozenset({"answer"}))
+    text = ('```action\n{"label": "B (Recommended)", "tool": "Answer", "args": {"id": "U52", "pick": "B"}}\n```\n'
+            '```action\n{"label": "Restart smbd", "tool": "unit-restart", "args": {"host": "hub", "unit": "smbd"}}\n```\n')
+    out = render_stream(text, 80, False)
+    assert "[B (Recommended)] (only on the page)\n" in out and "hk run answer" not in out.lower()
+    assert "[Restart smbd] hk run unit-restart --host hub unit=smbd" in out
+    st = host_status()
+    st["findings"][0]["actions"] = [{"label": "Answer B", "tool": "answer", "host": "hub", "args": {"id": "U52"}},
+                                    {"label": "Restart smbd", "tool": "unit-restart", "host": "hub",
+                                     "args": {"unit": "smbd"}}]
+    for text in (render_status(st, 100, False), render_dashboard(st, 120, False, host=None, hide=set())):
+        lines = text.splitlines()
+        assert "  → [Answer B] (only on the page)" in lines and "  → hk run unit-restart --host hub unit=smbd" in lines
+        assert "hk run answer" not in text
+    monkeypatch.setattr(term, "PAGE_ONLY", frozenset())    # the CLI found none (or an older daemon): all commands
+    assert "  → hk run answer --host hub id=U52" in render_status(st, 100, False)
 
 
 def test_text_inside_a_log_fence_is_never_a_block():

@@ -522,6 +522,15 @@ def history_values(client):
     return fetch
 
 
+def know_page_only(client):
+    """Tells term which tools only the page runs (`page_only` in GET /api/tools), so a button of one is drawn as "(only
+    on the page)" and not as an `hk run` command that is refused. A daemon that does not say leaves every button a command."""
+    try:
+        term.PAGE_ONLY = frozenset(str(t["name"]).lower() for t in client.get_json("/api/tools") if t.get("page_only"))
+    except Fail:
+        term.PAGE_ONLY = frozenset()
+
+
 def say(text, file=None):
     f = file or sys.stdout
     f.write(text)
@@ -535,6 +544,7 @@ def frame(client, opts, rows=None):
     if opts.host is not None and term.resolve_host(status, opts.host) is None:
         known = ", ".join(h["name"] for h in status.get("hosts") or [])
         raise Fail(2, "unknown host: %s (known: %s)" % (opts.host, known))
+    know_page_only(client)
     return term.render_dashboard(status, term_width(), want_color(opts.color), host=opts.host, hide=opts.hide,
                                  history=history_values(client), rows=rows)
 
@@ -605,6 +615,7 @@ def cmd_status(client, argv):
     if "--json" in found:
         say(json.dumps(status) + "\n")
     else:
+        know_page_only(client)
         say(term.render_status(status, term_width(), want_color(mode)))
     verdict = status.get("verdict") if isinstance(status.get("verdict"), dict) else {}
     return 1 if verdict.get("need_you") else 0
@@ -619,8 +630,9 @@ def param_text(name, p):
 def cmd_list(client, argv):
     found, extra = split_options(argv, LIST_USAGE, flags=("--json",))
     if found.get("--help"):
-        say(LIST_USAGE + "\n\nEvery tool: name (\"(agent)\" after an agent's), reads, changes or confirm, hosts, parameters "
-            "(name:type=default), title.\nOne that's off or broken says so and why instead.\n")
+        say(LIST_USAGE + "\n\nEvery tool: name (\"(agent)\" after an agent's), reads, changes, confirm or page only (only\n"
+            "the page runs it, never hk run), hosts, parameters (name:type=default), title.\n"
+            "One that's off or broken says so and why instead.\n")
         return 0
     if extra:
         raise UsageError("unexpected argument: %s" % extra[0], LIST_USAGE)
@@ -638,7 +650,9 @@ def cmd_list(client, argv):
             rows.append((name, "broken: " + term.safe(t["error"]), None, None, None))
             continue
         hosts = t.get("hosts")
-        rows.append((name, "changes" if t.get("changes") else "confirm" if t.get("needs_confirm") else "reads",
+        mode = ("page only" if t.get("page_only") else "changes" if t.get("changes")
+                else "confirm" if t.get("needs_confirm") else "reads")
+        rows.append((name, mode,
                      term.safe(hosts if isinstance(hosts, str) else ",".join(hosts or [])),
                      term.safe(" ".join(param_text(n, p) for n, p in (t.get("params") or {}).items())),
                      term.safe(t.get("title") or "")))
@@ -726,8 +740,9 @@ def cmd_run(client, argv):
     parsed = parse_run(argv)
     if parsed is None:
         say(RUN_USAGE + "\n\nRuns the tool on housekeepd and streams its output (rendered on a terminal, raw markdown\n"
-            "otherwise or with --raw). A tool that changes something or takes a confirm is run: typing the command is the confirmation.\n"
-            "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument.\n")
+            "otherwise or with --raw). A tool that changes something or takes a confirm is run: typing the command is the confirmation,\n"
+            "except for a tool only the page runs (hk list says \"page only\"): that one is refused here.\n"
+            "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument or a tool only the page runs.\n")
         return 0
     tool, host, args, detail, raw, _ = parsed
     # typed at a prompt: the user's own word, so a unit on the site's no-restart list runs too (`by_hand`); a Claude
@@ -785,6 +800,7 @@ def _show_kept(client, kept, raw):
     output = kept["output"]
     tty = sys.stdout.isatty()
     if tty and not raw:
+        know_page_only(client)
         say(term.render_stream(output, term_width(), want_color("auto"), history_values(client)))
     else:
         say(term.defuse(output) if tty else output)
@@ -800,7 +816,10 @@ def _stream_tool(client, payload, host, raw):
     if case.isascii() and case.isdigit():
         payload["case"] = case
     tty = sys.stdout.isatty()
-    live = term.LiveStream(term_width(), want_color("auto"), history_values(client)) if tty and not raw else None
+    live = None
+    if tty and not raw:
+        know_page_only(client)
+        live = term.LiveStream(term_width(), want_color("auto"), history_values(client))
     done = None
     try:
         for event in client.stream_run(payload):

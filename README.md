@@ -304,7 +304,13 @@ button: when the button changes, an older push's button answers "this fix has ch
 new one. A second push says whether the fix worked, failed, or is not confirmed (it exited 0 but said `note` or
 `warn`, such as "still restarting", or its output was cut off). With `fix_buttons = "view"` the button opens the
 case instead, where the fix runs after one confirm. A tool marked `person_only` (the shipped `reboot`) is never a
-case's fix, a push's button or an auto-fix: only its button on the finding, the Tools list or `hk run` start it.
+case's fix, a push's button or an auto-fix: only its button on the finding, the Tools list or `hk run` start it. One
+marked `page_only` (for a tool that records your own word, such as an answer to a question) runs only from the page:
+a tap on its button, after the one confirm, or the Tools form. `hk run` and `hk read` are refused: `hk: not run: <tool>
+runs only from the page (a tap or the Tools form there)`, exit 2. That keeps out the CLI token (every `hk` on the host,
+a Claude turn's too), a fix code, triage and the safe list. It is no wall against a root process, which can send the
+page's headers to the socket (docs/limitations.md, "The agent runs as root, and its rules narrow it without walling it
+in"). `hk list` says `page only`.
 
 **The safe list.** When a card's own fix button worked, with a tool that says `auto = true`, the result push offers
 that exact rule with one more button, **Do this automatically next time**, and says it in one line: "From now on,
@@ -666,7 +672,8 @@ marked seeded and not reviewed.
 
     hk                       the dashboard (also --watch, --no-gpu, --no-ai, --no-bak, [user@]host)
     hk status                the open findings (exit 1 when something needs you)
-    hk list                  the tools and their arguments; says "(agent)" and "off: why" (--json has layer and off)
+    hk list                  the tools and their arguments; says "(agent)", "page only" and "off: why" (--json has
+                             layer, page_only and off)
     hk tool disable <name> [reason...]   turn a tool off (also: off; again with a new reason replaces it); the verdict's
                              next line and each digest say so
     hk tool enable <name>    turn it back on, due at once (also: on)
@@ -780,6 +787,7 @@ A tool is a folder in a tools folder: `tool.toml` and an executable `run`. Copy 
     # run_on = "local"    # each host's instance runs on the hub (for tools that read housekeepd's history)
     # auto = true         # with changes = true: the safe list may run it by itself, once you approve a rule
     # person_only = true  # with changes = true: only a person starts it (its button on a finding, the Tools list, hk run); never auto
+    # page_only = true    # with changes or needs_confirm: only the page starts it (a tap, the Tools form), never hk run; never auto
     # label = "Restart {unit}"   # its words on buttons and pushes; {name} is a param's value, {{ }} a brace
 
     [params]

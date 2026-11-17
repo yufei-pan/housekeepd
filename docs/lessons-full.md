@@ -1439,3 +1439,27 @@ entries go last, in the same commit as the change:
   tool's own entry then changes when the fleet does, so a cache keyed on it follows, and no client holds a case for
   the word. This is 2026-11-03 "a finding's class and 'needs you' are fields, set once at the source", for a host
   list, and the first fix here was the second copy that lesson warns about.
+
+## 2026-11-17 A word that is the user's comes from the page, not from by_hand
+- Changed: tool.toml gained `page_only = true` (needs `changes` or `needs_confirm`, never `auto`). `Engine.run_now` and
+  `run_from_finding` take a keyword `page`, False unless given, which `/api/run` sets from `who == "page"` (the
+  configured login on a `page_devices` device) and from nothing in the request; a `page_only` tool refused without it
+  (`ValueError`, a 400, exit 2 from `hk`) before its arguments are read, and for such a tool the door ignores
+  `person_only`'s `by_hand`. `fix_tools`, `_check_fix` and `CaseBook.offered` leave it out, as for `person_only`.
+  `/api/tools` and `hk list --json` give `page_only`; `hk list` says `page only`; a proposal's review says it; the
+  terminal draws a button of such a tool as `(only on the page)`, as `hk run` would be refused.
+- Why we had to change: a site tool records the user's own word (an answer to a question another agent session waits
+  on), and that session reads the record as the user's. `person_only` could not keep an agent from writing it: its
+  door asks `by_hand`, which every `hk run` sends, and an agent session's `hk run` carries the CLI token like the
+  user's own terminal does. It also refused the one place the word is given, a button in a card's detail view (neither
+  `by_hand` nor a finding's).
+- Original design was wrong because: `person_only` told "a person" from "not a person" by a flag the caller sets
+  (`by_hand`), and every `hk run` sets it. The server already knew who asked (`_user`: the page's identity or
+  the CLI token) and `person_only` did not use it. The first reading of "the user's own word" (the 2026-11-13 lesson)
+  stopped at the request; the request is the caller's to write, and who sent it is the server's to know.
+- Lesson: a word that is only the user's is told by who asked (the channel only the user has), never by a flag the
+  request carries or by what it lacks. Mark the tool that records it, check the marker at the one door every run that
+  can reach it passes (a scheduled run and the Resolve check never can), and default the keyword that opens the door to
+  closed, so a caller that forgets it is refused. A door this way is no wall against a process that can use that channel
+  itself (a root process on the host): say so where the door is described. Sharpens 2026-11-13 "The no-restart list is
+  asked at the one door..." ("By hand" is said by the request that is the user's own word).

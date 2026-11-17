@@ -239,8 +239,14 @@ def sparkline(values, width):
 
 # -- the markdown stream ----------------------------------------------------------------------------
 
-def run_command(tool, host, args):
-    """The `hk run` command line that does what an action button does."""
+PAGE_ONLY = frozenset()    # lower-case names of the tools only the page runs: hk run refuses them (the CLI fills it)
+
+
+def run_command(tool, host, args, label=None):
+    """The `hk run` command line that does what an action button does. A tool only the page runs has none, as hk run
+    exits 2 on it: "(only on the page)", behind the button's `label` when the line is not drawn beside it."""
+    if tool.lower() in PAGE_ONLY:
+        return ("[%s] " % label if label else "") + "(only on the page)"
     parts = ["hk", "run", tool] + (["--host", host] if host else []) + ["%s=%s" % kv for kv in args.items()]
     return " ".join(shlex.quote(p) for p in parts)
 
@@ -772,8 +778,8 @@ def _head(status, host, width, compact=False, room=None):
             _emit(bare, _tagged(f, width, True), LEVEL_STYLE[f["level"]], width, "clip", ready=True)
             need_lines.append(bare[-1])
             for a in f.get("actions") or []:
-                _emit(need_lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}), None, width,
-                      "clip")
+                _emit(need_lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}, a.get("label")),
+                      None, width, "clip")
         more_need = []
         if len(need) > NEED_SHOWN:
             _emit(more_need, "+%d more (hk status)" % (len(need) - NEED_SHOWN), "dim", width, "clip")
@@ -814,7 +820,8 @@ def _head(status, host, width, compact=False, room=None):
             _emit(lines, _tagged(f, width, False), LEVEL_STYLE[f["level"]], width, indent="  ", ready=True)
             # a command is one line, never wrapped, so a copy pastes whole (the terminal folds it on screen)
             for a in f.get("actions") or []:
-                _emit(lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}), None, None)
+                _emit(lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}, a.get("label")),
+                      None, None)
             fold = fold_command(f)
             if fold:    # its own list: a range typed by hand could run into another note's case
                 _emit(lines, "  → " + fold, "dim", None)

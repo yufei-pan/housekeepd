@@ -3757,12 +3757,12 @@ def test_needs_you_is_one_set_for_the_verdict_the_exit_code_and_the_case_lines(e
     out = term.render_status(s, 100, False)
     assert sorted(int(l.split()[1]) for l in out.splitlines() if l.strip().startswith("case ")) == flagged
     monkeypatch.setattr(cli, "say", lambda *a: None)
-    assert cli.cmd_status(type("C", (), {"get_json": lambda self, path: s})(), []) == 1
+    assert cli.cmd_status(type("C", (), {"get_json": lambda self, path: s if path == "/api/status" else []})(), []) == 1
     for cid in flagged:
         engine.store.update_case(cid, closed=engine.clock.t, close_reason="dismissed")
     s = engine.status(engine.clock.t)
     assert s["verdict"]["need_you"] == 0 and s["verdict"]["text"] == "All good"
-    assert cli.cmd_status(type("C", (), {"get_json": lambda self, path: s})(), []) == 0
+    assert cli.cmd_status(type("C", (), {"get_json": lambda self, path: s if path == "/api/status" else []})(), []) == 0
     assert not [l for l in term.render_status(s, 100, False).splitlines() if l.strip().startswith("case ")]
 
 
@@ -5072,7 +5072,7 @@ def test_a_bad_rows_line_reaches_the_stream_and_the_text_alike(engine):
 def test_a_held_scout_security_case_needs_you_from_filing_and_sets_the_exit(engine, monkeypatch):
     from hkcore import cli
     monkeypatch.setattr(cli, "say", lambda *a: None)
-    client = type("C", (), {"get_json": lambda self, path: engine.status(NOW)})()
+    client = type("C", (), {"get_json": lambda self, path: engine.status(NOW) if path == "/api/status" else []})()
     scout = engine.cases.open_scout(NOW)
     engine.store.update_case(scout, agent_state="running")
     engine.cases.suggest(scout, key="quiet", title="A quiet idea", body="Why", now=NOW)

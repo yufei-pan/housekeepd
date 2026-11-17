@@ -2588,6 +2588,16 @@ def test_a_needs_confirm_tool_from_the_page_takes_the_run_code(srv):
     assert status == 200
 
 
+def test_a_run_is_the_pages_only_for_the_pages_login_on_a_page_device(srv):
+    """`page` (a `page_only` tool's door) comes from who asks, never from the request's words."""
+    srv.engine.runs["answer"] = FakeRun(needs_confirm=True, lines=["x\n"])
+    body = {"tool": "answer", "args": {}, "confirm": True, "by_hand": True, "page": True}    # a claim, read as nothing
+    assert unix_request(srv.sock, "POST", "/api/run", body=body, headers=user(srv))[0] == 200    # the CLI token
+    code = srv.servers[0].run_code
+    assert page_run(srv, {**body, "code": code})[0] == 200    # the page's login on a page device
+    assert srv.engine.pages == [False, True]
+
+
 def test_a_bad_case_in_a_run_is_400(srv):
     srv.engine.runs["t"] = FakeRun(lines=["x\n"])
     for bad in ("x", "", "-1", -7, True, 1.5, [7], {"id": 7}):

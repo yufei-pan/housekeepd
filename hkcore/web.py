@@ -7,7 +7,8 @@ Who may act as the user: a request carrying the CLI token (a file only root can 
 device with its owner's login, so on a tailnet whose servers are untagged and owned by the user, any process
 on any of them would carry the user's login: the device list is what keeps them out. A request with an
 identity header that is not let in gets a 403 naming its device, so adding a new phone is one line. Only root
-can reach the socket at all (its folder is 0700, the socket 0600), so no local process can forge the headers.
+can reach the socket at all (its folder is 0700, the socket 0600), so no other local user can forge the headers; a
+root process can (docs/limitations.md, "The agent runs as root, and its rules narrow it without walling it in").
 Event clients (firewatcher) send their own token from `[tokens]`; the client name is its key.
 
 Every POST must say `Content-Type: application/json` and must not come from another web origin (`Origin`
@@ -1442,16 +1443,17 @@ class _Handler(BaseHTTPRequestHandler):
         def work():
             try:
                 out = lambda text: items.put(("out", text))
+                page = who == "page"    # the page's login on a page device: only then does a `page_only` tool run
                 if finding is None:
                     # a run that names its case is a Claude turn's (hk sends HK_CASE): never by hand, whatever it says
                     r = self.server.engine.run_now(tool.strip(), (host or "").strip() or None, args, flags["detail"],
                                                    out, by_hand=flags["by_hand"] and case is None,
-                                                   confirm=flags["confirm"], case=case)
+                                                   confirm=flags["confirm"], case=case, page=page)
                     offer = None
                 else:
                     r, offer = self.server.engine.run_from_finding(tool.strip(), (host or "").strip() or None, args,
                                                                    flags["detail"], out, finding,
-                                                                   confirm=flags["confirm"], case=case)
+                                                                   confirm=flags["confirm"], case=case, page=page)
                 if offer is not None and who != "page":
                     offer = {k: v for k, v in offer.items() if k != "code"}
                 items.put(("done", (r, offer)))
