@@ -159,13 +159,30 @@ def test_retry_reports_the_skipped_start_of_a_unit_that_never_ran(tmp_path):
     assert "ok [retry]" not in out and not any(a[0] == "journalctl" for a, _ in fake.calls)
 
 
-def test_retry_fails_when_the_second_systemctl_show_fails(tmp_path):
-    """The start ran, but the unit's state afterwards can't be read: never an `ok`."""
+@pytest.mark.parametrize("silent", ["systemctl show update.service", "journalctl for update.service's log"])
+@pytest.mark.parametrize("start_rc, want", [
+    (0, "note [retry] systemctl start update.service exited 0, but %s gave no answer after it, so the run is not "
+        "confirmed; the Updates card will judge it"),
+    (1, "fail [retry] systemctl start update.service exited 1: Job for update.service failed."),
+    (124, "note [retry] update.service is still running after 85 min; the Updates card will judge it"),
+])
+def test_a_read_after_the_start_with_no_answer_leaves_the_verdict_to_the_start(tmp_path, silent, start_rc, want):
+    """The start ran, but the unit's state or its new run's journal can't be read afterwards (rc 1 or run_cmd's 124):
+    the start's own exit decides, never an `ok`, and no step is named, though the unit's last 400 lines hold an older
+    run's failed step."""
     only = str(tmp_path / "update-only")
-    fake = Fake(only, reads=True, show_rc_after=1)
-    rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
-    assert rc == 0 and len(fake.started()) == 1 and not os.path.exists(only)
-    assert "fail [retry]" in out and "ok [retry]" not in out
+    for rc in (1, 124):
+        fake = Fake(only, result="exit-code" if start_rc == 1 else "success", journal="!! demo-cli (user) failed\n",
+                    start_rc=start_rc, reads=True)
+        fake.older = "!! old-step failed\n"
+        if silent.startswith("systemctl"):
+            fake.show_rc_after = rc
+        else:
+            fake.log_rc = rc
+        code, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
+        assert code == 0 and len(fake.started()) == 1 and not os.path.exists(only)
+        assert out == "```status\n%s\n```\n" % (want % silent if "%s" in want else want)
+        assert not [a for a, _ in fake.calls if a[:2] == ["journalctl", "-u"]]
 
 
 def test_retry_does_not_start_when_systemctl_does_not_answer(tmp_path):
@@ -248,19 +265,6 @@ def test_retry_reports_steps_that_failed_again(tmp_path):
     rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
     assert rc == 0 and "note [retry] update.service is still running after 85 min" in out
     assert not os.path.exists(only)
-
-
-@pytest.mark.parametrize("rc", [1, 124])    # journalctl failing, or run_cmd's timeout
-def test_retry_names_no_step_from_a_journal_that_gave_no_answer(tmp_path, rc):
-    """The new run's journal gave no answer while the unit's last 400 lines hold an older run's failed step: no step
-    is named and no log shown."""
-    only = str(tmp_path / "update-only")
-    fake = Fake(only, result="exit-code", journal="!! demo-cli (user) failed\n", start_rc=1, reads=True)
-    fake.log_rc, fake.older = rc, "!! old-step failed\n"
-    out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)[1]
-    assert "fail [retry] update.service ended 'exit-code'\n" in out
-    assert "old-step" not in out and "failed again" not in out and "```log" not in out
-    assert not [a for a, _ in fake.calls if a[:2] == ["journalctl", "-u"]]
 
 
 @pytest.mark.parametrize("argv", [
