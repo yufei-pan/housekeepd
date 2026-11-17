@@ -39,7 +39,9 @@ thread and a stderr thread.
 A tool is a folder: `tool.toml`, an executable `run`, and any data files. `toolspec.load_tools()` reads every
 folder at start. A tool with a bad `tool.toml` is kept as a broken tool with its error, so the page can show it.
 `hk list` and `/api/tools` give each tool's `layer`: `repo` (from `paths.tools`) or `agent`, and `replaces`: the names of
-the tools it turned off, which removing it turns on again.
+the tools it turned off, which removing it turns on again. A tool's `hosts` there is always a list of host names:
+`host = "all"` and `host = "any"` both reach the clients as the fleet's names (`Engine.inventory`), so the page's Run
+form and `hk list` read one answer and no client maps the word itself.
 
 The keys: `title`, `description`, `card` (false, true or `"per-host"`), `order`, `every`, `timeout`, `changes`,
 `host`, `user`, `run_on`, `auto`, `person_only`, `label`, `triage`, `needs_confirm`, `events`, `keep_detail` and `[params]`. `runs_per_case` is read as
@@ -599,8 +601,10 @@ button (and `update-retry` refuses) on a host with the rebooting updater, for wh
 skips, and for `update.service` with no named step unless a `whole` rule allows it. The tool hands the steps to
 the update script through `/run/housekeepd-update-only`, which it writes just before `systemctl start` and removes
 after it in any case. The script deletes it on reading and trusts it only for its own unit within 120 s, so no
-state outlives the one run. The steps come from the failed run's own journal, or from the unit's last 400 lines only
-when systemd gave no run id or that id's journal answered with no lines. When journalctl gives no answer,
+state outlives the one run. The steps come from the failed run's own journal (its processes' lines, and systemd's own
+lines about the run: `journalctl _SYSTEMD_INVOCATION_ID=<id> + INVOCATION_ID=<id> _PID=1`), or from the unit's last 400
+lines only when systemd gave no run id; an id whose journal answered with no lines names no step (the run failed before it
+logged, and the last 400 lines would be an older run's). When journalctl gives no answer,
 `hktool.read_journal` raises `hktool.NoAnswer`: the card's `main` catches it once, prints one line naming the read and
 exits 3, with no finding and no button, so the open finding, a case on it and the case's Retry code stay as they were
 ("Closing" below: a case's buttons follow what a run printed, so a finding printed without its button would void the
@@ -611,6 +615,13 @@ nothing more is read and the run exits 1, greying the card, and it is the first 
 that answers nothing greys the card rather than leaving it at one line. After its start, `update-retry` gives a read
 with no answer (`systemctl show`, the new run's journal) one answer: the reading ends and the start's own exit decides
 (124 still running, 0 a note, anything else a fail with systemctl's words), with no step named.
+
+On a pacman host the pending-reboot check compares `uname -r` with the version of the running kernel's own package:
+the name in `/usr/lib/modules/<release>/pkgbase` (`linux`, `linux-lts`, `linux-rpi`), else `linux` when that file can't
+be read, and `pacman -Q <name>` (pacman follows Provides, so an Arch Linux ARM kernel package answers to
+`linux-rpi`). Another installed kernel is not compared, and a missing folder never means "pending". The package's version is
+the release without the tag the kernel adds (`-lts`), with the dot before a distribution tag turned into a dash and a
+two-number version given its `.0`. Pacman failing, or not knowing that package, is no answer (None).
 
 ## The markdown stream
 

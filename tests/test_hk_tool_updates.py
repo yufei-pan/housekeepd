@@ -102,11 +102,99 @@ def test_reboot_pending_is_a_note():
     assert tuples(f) == [("note", "reboot", "reboot pending (kernel 6.8.12-8-pve -> 6.8.12-9-pve)")]
 
 
-def test_pacman_kernel_newer_than_the_running_one():
-    run = fake_run({("pacman", "-Q", "linux"): (0, "linux 7.2.11.arch1-1\n", "")})
-    assert mod.pending_reboot(has_only("pacman"), run, "7.2.10-arch1-1") == "kernel 7.2.10-arch1-1 -> 7.2.11-arch1-1"
-    assert mod.pending_reboot(has_only("pacman"), run, "7.2.11-arch1-1") == ""
-    assert mod.pending_reboot(has_only("pacman"), run, "7.2.11-arch1-1-rpi") == ""    # the kvm kernel carries -rpi
+def pacman_host(tmp_path, release, pkgbase, **installed):
+    """A pacman host as the tests see it: the running kernel's modules folder (`pkgbase` None: no such file) and what
+    `pacman -Q <name>` answers, each name asked for in full ("<name> <version>", as pacman prints it, through Provides
+    too); a name not in `installed` is not installed (rc 1). Returns (run, modules_dir, the calls made)."""
+    folder = tmp_path / "modules" / release
+    folder.mkdir(parents=True, exist_ok=True)
+    if pkgbase is None:
+        (folder / "pkgbase").unlink(missing_ok=True)
+    else:
+        (folder / "pkgbase").write_text(pkgbase)
+    calls = []
+
+    def run(argv, timeout=10):
+        calls.append(list(argv))
+        if argv[:2] == ["pacman", "-Q"] and len(argv) == 3:
+            answer = installed.get(argv[2].replace("-", "_"))
+            return (0, answer + "\n", "") if answer else (1, "", "error: package '%s' was not found\n" % argv[2])
+        return 127, "", "%s: not found" % argv[0]
+    return run, str(tmp_path / "modules"), calls
+
+
+def pacman_note(tmp_path, release, pkgbase, **installed):
+    run, modules, calls = pacman_host(tmp_path, release, pkgbase, **installed)
+    return mod.pending_reboot(has_only("pacman"), run, release, modules_dir=modules), calls
+
+
+def test_a_stock_kernel_newer_than_the_running_one(tmp_path):
+    """An Arch Linux host (2026-11-17): pkgbase `linux`, `linux 7.3.4.arch1-2` installed, 7.2.14-arch1-1 running; the old
+    kernel's modules folder is still there beside the new one."""
+    (tmp_path / "modules" / "7.3.4-arch1-2").mkdir(parents=True)
+    got, calls = pacman_note(tmp_path, "7.2.14-arch1-1", "linux\n", linux="linux 7.3.4.arch1-2")
+    assert got == "kernel 7.2.14-arch1-1 -> 7.3.4-arch1-2" and calls == [["pacman", "-Q", "linux"]]
+    assert pacman_note(tmp_path, "7.3.4-arch1-2", "linux\n", linux="linux 7.3.4.arch1-2")[0] == ""    # after the reboot
+
+
+def test_a_kernel_package_that_provides_linux_is_found_through_pacmans_provides(tmp_path):
+    """An Arch Linux ARM host (2026-11-17): no package is named `linux`; the kernel package `linux-rpi-box 6.12.116-1`
+    answers to `pacman -Q linux` and `pacman -Q linux-rpi` (Provides), pkgbase is `linux-rpi`, and uname says
+    6.12.116-1-rpi: the package's version and then a tag it leaves out."""
+    got, calls = pacman_note(tmp_path, "6.12.116-1-rpi", "linux-rpi\n", linux_rpi="linux-rpi-box 6.12.116-1")
+    assert got == "" and calls == [["pacman", "-Q", "linux-rpi"]]
+    got, _ = pacman_note(tmp_path, "6.12.116-1-rpi", "linux-rpi\n", linux_rpi="linux-rpi-box 6.12.120-1")
+    assert got == "kernel 6.12.116-1-rpi -> 6.12.120-1"    # a newer kernel installed and not booted
+
+
+def test_a_kernel_by_another_name_is_compared_by_its_own_package(tmp_path):
+    """linux-lts, -zen and -hardened do not provide `linux`: the running kernel's pkgbase names the package to ask."""
+    for release, pkgbase, version, newer, note in [
+            ("6.12.58-1-lts", "linux-lts", "6.12.58-1", "6.12.59-1", "kernel 6.12.58-1-lts -> 6.12.59-1"),
+            ("6.12.5-zen1-1-zen", "linux-zen", "6.12.5.zen1-1", "6.12.6.zen1-1", "kernel 6.12.5-zen1-1-zen -> 6.12.6-zen1-1"),
+            ("6.12.5-hardened1-1-hardened", "linux-hardened", "6.12.5.hardened1-1", "6.12.6.hardened1-1",
+             "kernel 6.12.5-hardened1-1-hardened -> 6.12.6-hardened1-1")]:
+        key = pkgbase.replace("-", "_")
+        got, calls = pacman_note(tmp_path, release, pkgbase + "\n", **{key: pkgbase + " " + version})
+        assert got == "" and calls == [["pacman", "-Q", pkgbase]], release
+        assert pacman_note(tmp_path, release, pkgbase + "\n", **{key: pkgbase + " " + newer})[0] == note
+    # the case R49's first version made an answer of "": only linux-lts installed, no package `linux` at all
+    got, _ = pacman_note(tmp_path, "6.12.58-1-lts", "linux-lts\n", linux_lts="linux-lts 6.12.59-1")
+    assert got == "kernel 6.12.58-1-lts -> 6.12.59-1"
+
+
+def test_two_kernels_installed_the_one_that_booted_is_compared(tmp_path):
+    """linux 7.2.11.arch1-1 and linux-lts 6.12.58-1 installed, booted into lts: no reboot is pending (the stock kernel's
+    version is not the running one's, and not a reason to reboot)."""
+    both = dict(linux="linux 7.2.11.arch1-1", linux_lts="linux-lts 6.12.58-1")
+    got, calls = pacman_note(tmp_path, "6.12.58-1-lts", "linux-lts\n", **both)
+    assert got == "" and calls == [["pacman", "-Q", "linux-lts"]]
+    assert pacman_note(tmp_path, "7.2.11-arch1-1", "linux\n", **both)[0] == ""    # and booted into the stock one
+
+
+def test_a_two_number_kernel_version_runs_as_x_y_0(tmp_path):
+    """The Arch Linux package linux 6.18.arch1-1 (the first 6.18: tag 6.18.arch1-1 in its packaging repo, whose kernel
+    Makefile has SUBLEVEL = 0) prints as 6.18.0-arch1-1 in uname, so it is not "newer" than the kernel that runs."""
+    assert pacman_note(tmp_path, "6.18.0-arch1-1", "linux\n", linux="linux 6.18.arch1-1")[0] == ""
+    assert pacman_note(tmp_path, "6.18.0-arch1-1", "linux\n", linux="linux 6.18.arch1-2")[0] == \
+        "kernel 6.18.0-arch1-1 -> 6.18.0-arch1-2"
+    assert pacman_note(tmp_path, "6.18.0-arch1-1", "linux\n", linux="linux 6.18.1.arch1-1")[0] == \
+        "kernel 6.18.0-arch1-1 -> 6.18.1-arch1-1"
+    assert pacman_note(tmp_path, "6.18.1-arch1-1", "linux\n", linux="linux 6.18.1.arch1-1")[0] == ""
+    assert pacman_note(tmp_path, "6.12.0-1-lts", "linux-lts\n", linux_lts="linux-lts 6.12-1")[0] == ""    # a lts x.y.0 too
+
+
+def test_a_modules_folder_that_names_no_package_means_linux(tmp_path):
+    """No pkgbase file (a container, a custom kernel, the folder gone after an upgrade), or one that holds no package name
+    pacman allows (it is outside text): pacman is asked about `linux`, and a missing folder is never a pending reboot."""
+    for pkgbase in (None, "", "\n", "-r\n", "../x\n", "linux lts\n", "linux\nlinux-lts\n", ".hidden\n", "a" * 4000 + " b"):
+        got, calls = pacman_note(tmp_path, "7.2.11-arch1-1", pkgbase, linux="linux 7.2.11.arch1-1")
+        assert got == "" and calls == [["pacman", "-Q", "linux"]], repr(pkgbase)
+    got, _ = pacman_note(tmp_path, "7.2.10-arch1-1", None, linux="linux 7.2.11.arch1-1")
+    assert got == "kernel 7.2.10-arch1-1 -> 7.2.11-arch1-1"    # as ever, when `linux` is the kernel
+    assert pacman_note(tmp_path, "7.2.11-arch1-1", None)[0] is None    # `linux` not installed either: no answer, not ""
+    run = fake_run({})
+    assert mod.pending_reboot(has_only("pacman"), run, "7.2.11-arch1-1", modules_dir=str(tmp_path / "no-such")) is None
 
 
 def test_hub_kernel_newer_in_boot(tmp_path):
@@ -143,27 +231,34 @@ def test_apt_reboot_required_with_no_package_named_reads_right_on_the_card_and_i
 
 def test_vps_needs_restarting_rc_1_is_a_reboot():
     cmd = ("dnf", "-q", "needs-restarting", "-r")
-    assert mod.pending_reboot(has_only("dnf"), fake_run({cmd: (1, "", "")}), "6.1") == "core packages updated since boot"
-    assert mod.pending_reboot(has_only("dnf"), fake_run({cmd: (0, "", "")}), "6.1") == ""
+    need = (1, "Core libraries or services have been updated since boot-up:\n  * kernel\n\n"
+               "Reboot is required to fully utilize these updates.\n", "")
+    assert mod.pending_reboot(has_only("dnf"), fake_run({cmd: need}), "6.1") == "core packages updated since boot"
+    assert mod.pending_reboot(has_only("dnf"), fake_run({cmd: (0, "Reboot should not be necessary.\n", "")}), "6.1") == ""
     assert mod.pending_reboot(has_only("dnf"), fake_run({}), "6.1") is None    # dnf not answering is no answer: not "none"
 
 
 def test_a_check_that_could_not_run_is_none_never_nothing_pending(tmp_path):
     """"" says "asked, and nothing is pending"; None says "no answer". The reboot tool's if_pending tells them apart."""
     pacman = ("pacman", "-Q", "linux")
-    for answer in [(1, "", "error: could not open the database"), (124, "", ""), (127, "", "pacman: not found"),
+    for answer in [(1, "", "error: package 'linux' was not found"), (124, "", ""), (127, "", "pacman: not found"),
                    (0, "", ""), (0, "linux\n", "")]:    # no rc 0, or no version to read
         assert mod.pending_reboot(has_only("pacman"), fake_run({pacman: answer}), "7.2.11-arch1-1") is None, answer
     cmd = ("dnf", "-q", "needs-restarting", "-r")
     for rc in (2, 124, 126, 127):
         assert mod.pending_reboot(has_only("dnf"), fake_run({cmd: (rc, "", "")}), "6.1") is None, rc
+    no_plugin = (1, "", "No such command: needs-restarting. Please use /usr/bin/dnf --help\n")    # Rocky 9, dnf 4.14
+    assert mod.pending_reboot(has_only("dnf"), fake_run({cmd: no_plugin}), "6.1") is None
     assert mod.pending_reboot(lambda name: None, fake_run({}), "6.1") is None    # no package manager: nothing was asked
     boot = tmp_path / "boot"
     flags = tmp_path / "flags"
     flags.mkdir()
     apt = lambda boot_dir, flag_dir: mod.pending_reboot(has_only("apt-get"), fake_run({}), "6.1.0", boot_dir=str(boot_dir),
                                                         flag_dir=str(flag_dir))
-    assert apt(boot, flags) is None    # /boot can't be listed, and no flag says otherwise
+    assert apt(boot, flags) == ""    # no /boot at all (a container): nothing there to compare, an answer
+    boot.write_text("")
+    assert apt(boot, flags) is None    # /boot can't be listed (a file in its place), and no flag says otherwise
+    boot.unlink()
     boot.mkdir()
     assert apt(boot, flags) == ""    # /boot listed (no newer kernel), no flag: asked and answered
     (flags / "reboot-required").mkdir()    # a folder where the flag file is: it can't be read
@@ -214,7 +309,8 @@ MISSING = {"Result": "success", "LoadState": "not-found", "ActiveState": "inacti
 
 class Systemd:
     """systemctl and journalctl stand-ins. units: {unit: {property: value}}, a unit not in it answering as MISSING;
-    journals: {invocation id or unit: text};
+    journals: {invocation id or unit: text}; own: {invocation id: text}, pid 1's lines about that run, which journalctl
+    gives only for a read that asks for `INVOCATION_ID=<id> _PID=1` (a run's processes carry `_SYSTEMD_INVOCATION_ID=`);
     entries: the journal's entries, as dicts in the shape of `journalctl -o json`. A `journalctl -o json` call matches
     them the way journalctl does (a field named twice is an OR, different fields are an AND) and answers the newest
     -n of them, one JSON object a line, or nothing (rc 0, as the real one answers with -q) when none matches.
@@ -222,9 +318,10 @@ class Systemd:
     answer: exit `silent_rc` (1 a failure, 124 run_cmd's timeout) and no output."""
 
     def __init__(self, units, journals=None, pacman="linux 7.2.11.arch1-1\n", entries=None, shown=None, silent=None,
-                 silent_rc=1):
+                 silent_rc=1, own=None):
         self.units, self.journals, self.calls, self.pacman = units, journals or {}, [], pacman
         self.entries, self.shown, self.silent, self.silent_rc = entries or [], shown, silent, silent_rc
+        self.own = own or {}
 
     def match(self, argv):
         wanted = {}
@@ -247,12 +344,22 @@ class Systemd:
             if "json" in argv:
                 return 0, self.match(argv) if self.shown is None else self.shown, ""
             if argv[1].startswith("_SYSTEMD_INVOCATION_ID="):
-                return 0, self.journals.get(argv[1].split("=", 1)[1], ""), ""
+                invocation = argv[1].split("=", 1)[1]
+                text = self.journals.get(invocation, "")    # what the run's processes logged
+                if argv[2:5] == ["+", "INVOCATION_ID=" + invocation, "_PID=1"]:    # or pid 1's lines about the run
+                    text += self.own.get(invocation, "")
+                return 0, text, ""
             if argv[1] == "-u":
                 return 0, self.journals.get(argv[2], ""), ""
-        if argv[:3] == ["pacman", "-Q", "linux"]:
-            return (0, self.pacman, "") if self.pacman is not None else (1, "", "error: could not open the database\n")
+        if argv[:3] == ["pacman", "-Q", "linux"]:    # pacman answers "<name> <version>"
+            return (0, self.pacman, "") if self.pacman is not None else (1, "", "error: package 'linux' was not found\n")
         return 127, "", "not found"
+
+
+def run_read(invocation):
+    """The read of one run's journal: its processes' lines, or pid 1's lines about the run (journalctl's `+` is an OR)."""
+    return ["journalctl", "_SYSTEMD_INVOCATION_ID=" + invocation, "+", "INVOCATION_ID=" + invocation, "_PID=1", "-n", "2000",
+            "-o", "cat", "--no-pager"]
 
 
 GPU1_UNITS = {"update.service": {"Result": "exit-code", "ExecMainExitTimestamp": GPU1_WHEN, "InvocationID": "0123456789abcdef0123456789abcdef",
@@ -261,6 +368,7 @@ GPU1_NOW = time.mktime((2026, 11, 1, 9, 0, 0, 0, 0, -1))
 
 
 NO_UPDATER = str(HK / "tests" / "no-such-updater")    # no host-side file decides a test
+NO_MODULES = str(HK / "tests" / "no-such-modules")    # nor the modules folder of the host running the tests
 
 
 def go(argv, systemd, has=None, now=GPU1_NOW, release="7.2.11-arch1-1", tmp=None, reboot_updater=NO_UPDATER,
@@ -268,7 +376,7 @@ def go(argv, systemd, has=None, now=GPU1_NOW, release="7.2.11-arch1-1", tmp=None
     out = io.StringIO()
     empty = {"boot_dir": str(tmp), "flag_dir": str(tmp)} if tmp else {}    # apt hosts read /boot and /var/run
     rc = mod.main(argv, run=systemd, has=has or has_only("pacman"), now=now, release=release, out=out,
-                  reboot_updater=reboot_updater, retry_file=retry_file or NO_UPDATER, **empty, **extra)
+                  reboot_updater=reboot_updater, retry_file=retry_file or NO_UPDATER, **{"modules_dir": NO_MODULES, **empty, **extra})
     return rc, out.getvalue()
 
 
@@ -288,7 +396,7 @@ def test_whole_run_gpu1_reads_the_last_invocation_only(monkeypatch):
     assert blocks(text)["status"] == ["warn [update:update.service] daily update failed at agent-cli (ops) "
                                       "(update.service ended 'exit-code', Sun 2026-11-01 04:01 PST)"]
     journal_calls = [c for c in sd.calls if c[0] == "journalctl"]
-    assert journal_calls == [["journalctl", "_SYSTEMD_INVOCATION_ID=0123456789abcdef0123456789abcdef", "-n", "2000", "-o", "cat", "--no-pager"]]
+    assert journal_calls == [run_read("0123456789abcdef0123456789abcdef")]
 
 
 def test_empty_invocation_id_falls_back_to_the_last_400_lines(monkeypatch):
@@ -535,7 +643,7 @@ def test_the_retry_button_after_a_reboot_reads_the_failed_run_by_its_invocation(
     rc, text = go([], sd)    # systemd has no InvocationID after a reboot: the journal's line gives it
     assert [(a.tool, a.args) for a in actions_of(text)] == [("update-retry", {"unit": "update.service",
                                                                               "steps": '["agent-cli (ops)"]'})]
-    assert ["journalctl", "_SYSTEMD_INVOCATION_ID=" + INVOCATION, "-n", "2000", "-o", "cat", "--no-pager"] in sd.calls
+    assert run_read(INVOCATION) in sd.calls
     assert not [c for c in sd.calls if c[:2] == ["journalctl", "-u"]]    # not the last 400 lines of several runs
     # an entry with no INVOCATION_ID (nothing in a result line promises one) still works, from the last 400 lines
     sd = Systemd(NO_TIMER, {"update.service": GPU1_JOURNAL}, entries=[failed_with(EXIT, invocation=None)])
@@ -746,8 +854,8 @@ PACMAN_OK, APT = "linux 7.2.11.arch1-1\n", has_only("apt-get", "unattended-upgra
     ("systemctl show update.service", APT_UNITS, lambda argv: argv[-2:] == ["-p", "LoadState"], PACMAN_OK, APT),
     ("systemctl show update.service", GPU1_UNITS, lambda argv: "InvocationID" in argv, PACMAN_OK, None),    # the run's id
     ("journalctl for update.service's last result", NO_TIMER, lambda argv: "json" in argv, PACMAN_OK, None),
-    ("the pending-reboot check", HEALTHY, None, None, None),    # "nothing pending"
-    ("the pending-reboot check", GPU1_UNITS, None, None, None),    # and a failed run's Retry with it
+    ("the pending-reboot check (pacman -Q linux)", HEALTHY, None, None, None),    # "nothing pending"
+    ("the pending-reboot check (pacman -Q linux)", GPU1_UNITS, None, None, None),    # and a failed run's Retry with it
 ])
 def test_a_read_with_no_answer_makes_the_card_one_line_and_exit_3(monkeypatch, tmp_path, read, units, silent, pacman,
                                                                    has):
@@ -758,17 +866,75 @@ def test_a_read_with_no_answer_makes_the_card_one_line_and_exit_3(monkeypatch, t
     assert go([], sd, has=has, tmp=tmp_path) == (3, "update status not read: %s gave no answer\n" % read)
 
 
-def test_a_run_id_read_with_no_answer_never_falls_back_to_an_older_run(monkeypatch):
-    """The id's read gave no answer while the unit's last 400 lines hold an older run's failed step: no step and no
-    Retry are offered. Only an id that answered with no lines still falls back to them."""
+def test_the_one_line_for_a_reboot_check_with_no_answer_names_the_command_that_gave_none(monkeypatch, tmp_path):
+    """A dnf host without the needs-restarting command (dnf exits 1 with its words on stderr): the operator sees which
+    command to look at. apt reads files and asks no command, so its line names none."""
+    monkeypatch.setenv("HK_HOST", "vps")
+    dnf_units = {"dnf-automatic.service": {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN}}
+    sd = Systemd(dnf_units)
+
+    def run(argv, timeout=10):
+        if argv[0] == "dnf":
+            return 1, "", "No such command: needs-restarting. Please use /usr/bin/dnf --help\n"
+        return sd(argv, timeout)
+
+    assert go([], run, has=has_only("dnf")) == (
+        3, "update status not read: the pending-reboot check (dnf -q needs-restarting -r) gave no answer\n")
+    (tmp_path / "boot-is-a-file").write_text("")    # /boot can't be listed, and no flag says otherwise
+    assert go([], Systemd(APT_UNITS), has=APT, tmp=tmp_path, boot_dir=str(tmp_path / "boot-is-a-file")) == (
+        3, "update status not read: the pending-reboot check gave no answer\n")
+
+
+def test_a_run_id_read_never_falls_back_to_an_older_run(monkeypatch):
+    """The unit's last 400 lines hold an older run's failed step. The id's read gave no answer: no step and no Retry,
+    exit 3. The id's read answered with no lines (the run failed before it logged): that is the run's answer, so the
+    card names no step and offers no Retry for the older one, and the last 400 lines are never read."""
     monkeypatch.setenv("HK_HOST", "gpu1")
     older = {"update.service": "!! old-step failed\n"}
     sd = Systemd(GPU1_UNITS, older, silent=lambda argv: argv[1].startswith("_SYSTEMD_INVOCATION_ID="))
     rc, text = go([], sd)
     assert rc == 3 and "old-step" not in text and actions_of(text) == []
     assert not [c for c in sd.calls if c[:2] == ["journalctl", "-u"]]
-    rc, text = go([], Systemd(GPU1_UNITS, older))    # the id answered, with no lines
-    assert rc == 0 and "daily update failed at old-step" in text
+    sd = Systemd(GPU1_UNITS, older)    # the id answered, with no lines
+    rc, text = go([], sd)
+    assert rc == 0 and "old-step" not in text and "daily update failed" in text and actions_of(text) == []
+    assert not [c for c in sd.calls if c[:2] == ["journalctl", "-u"]]
+
+
+# pid 1's lines about a run that was killed, as journalctl -o cat prints them for a failed oneshot (systemd 252 and 257,
+# read 2026-11-17): the run's processes carry _SYSTEMD_INVOCATION_ID=, these carry INVOCATION_ID= and _PID=1
+SYSTEMD_OWN = ("update.service: Main process exited, code=killed, status=9/KILL\n"
+               "update.service: Failed with result 'signal'.\n"
+               "Failed to start update.service - Daily update.\n"
+               "update.service: Consumed 29min 24.754s CPU time, 10.8G memory peak.\n")
+
+
+def test_a_failed_run_that_logged_nothing_shows_systemds_own_lines_and_names_no_step(monkeypatch):
+    """A run killed before it printed (a signal, the OOM killer, a timeout) has no lines of its own. Its --detail still says
+    why, from systemd's lines about the run, and never from the unit's last 400 lines (an older run's)."""
+    from hkcore import blocks as hkblocks
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    sd = Systemd(GPU1_UNITS, {"update.service": "!! old-step failed\n"}, own={GPU1_ID: SYSTEMD_OWN})
+    rc, text = go(["--detail"], sd)
+    log = [seg for seg in hkblocks.segments(text) if seg.kind == "log"]
+    assert rc == 0 and len(log) == 1 and "update.service, last 40 journal lines" in log[0].info
+    assert log[0].body.splitlines() == SYSTEMD_OWN.splitlines()
+    parsed = hkblocks.parse(text)
+    assert [(f.level, f.key) for f in parsed.findings] == [("warn", "update:update.service")]
+    assert " at " not in parsed.findings[0].text and "old-step" not in text and parsed.actions == []
+    assert not [c for c in sd.calls if c[:2] == ["journalctl", "-u"]]
+    assert run_read(GPU1_ID) in sd.calls
+
+
+def test_systemds_own_lines_name_no_step_and_leave_the_runs_steps_alone(monkeypatch):
+    """The `!! x failed` / `FAILED  x` / `== x: FAILED` shapes are the update scripts' words: none of systemd's own lines
+    for a failed run matches one, and a run that did print its failed steps still gets exactly those."""
+    assert mod.hktool.update_steps(SYSTEMD_OWN) == []
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    sd = Systemd(GPU1_UNITS, {GPU1_ID: GPU1_JOURNAL}, own={GPU1_ID: SYSTEMD_OWN})
+    rc, text = go([], sd)
+    assert rc == 0 and "daily update failed at agent-cli (ops)" in text
+    assert [(a.tool, a.args["steps"]) for a in actions_of(text)] == [("update-retry", '["agent-cli (ops)"]')]
 
 
 def test_a_silent_journal_leaves_an_open_cases_retry_as_it_was(tmp_path, monkeypatch):

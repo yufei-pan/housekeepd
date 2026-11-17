@@ -239,6 +239,16 @@ def test_daemon_survives_a_broken_tool(daemon):
     assert unix_request(daemon.sock, "GET", "/api/health")[0] == 200 and daemon.proc.poll() is None
 
 
+def test_the_tool_list_names_the_hosts_of_a_tool_that_runs_on_any_host(daemon):
+    """/api/tools (the page's Run form, `hk list`) never carries the word "any": clients get the fleet's names."""
+    make_tool(daemon.tools, "anywhere", 'title = "Anywhere"\nchanges = true\nhost = "any"\n', CALM)
+    make_tool(daemon.tools, "everywhere", 'title = "Everywhere"\nhost = "all"\n', CALM)
+    make_tool(daemon.tools, "here", 'title = "Here"\nhost = "hub"\n', CALM)
+    daemon.start()
+    tools = {t["name"]: t["hosts"] for t in daemon.get("/api/tools")}
+    assert tools == {"anywhere": ["hub"], "everywhere": ["hub"], "here": ["hub"]}
+
+
 def test_daemon_exits_cleanly_on_sigterm_and_kills_tools(daemon):
     slow, manual = daemon.base / "slow.pid", daemon.base / "manual.pid"
     make_tool(daemon.tools, "slow", 'title = "Slow"\ncard = true\ntimeout = "120s"\nhost = "hub"\n',

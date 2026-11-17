@@ -21,13 +21,15 @@ def host(monkeypatch):
 
 class Fake:
     """A recording `run`. units: {unit: (LoadState, ActiveState)}, an unlisted unit is not-found; scheduled: the
-    reboot's own service is loaded; run_rc and run_err: systemd-run's answer; pacman: what `pacman -Q linux` prints;
+    reboot's own service is loaded; run_rc and run_err: systemd-run's answer; pacman: what `pacman -Q <the kernel's package>` prints;
     show_rc: {unit: rc} for a `systemctl show` that does not answer (1, or 124 for a timeout); race: a tap that raced
     this one makes the reboot's unit just as systemd-run is called, so systemd-run fails and the service is loaded;
     dnf_rc: what `dnf -q needs-restarting -r` exits with (1 = a reboot is needed; 124 = it timed out)."""
 
-    def __init__(self, units, scheduled=False, run_rc=0, run_err="", pacman="", show_rc=None, race=False, dnf_rc=None):
+    def __init__(self, units, scheduled=False, run_rc=0, run_err="", pacman="", show_rc=None, race=False, dnf_rc=None,
+                 dnf_plugin=True):
         self.units, self.scheduled, self.run_rc, self.run_err, self.pacman = units, scheduled, run_rc, run_err, pacman
+        self.dnf_plugin = dnf_plugin
         self.show_rc, self.race, self.dnf_rc = show_rc or {}, race, dnf_rc
         self.calls = []
 
@@ -47,10 +49,14 @@ class Fake:
                 self.scheduled = True
                 return 1, "", "Failed to start transient timer unit: Unit housekeepd-reboot.timer was already loaded.\n"
             return self.run_rc, "Running timer as unit: housekeepd-reboot.timer\n", self.run_err
-        if argv[:3] == ["pacman", "-Q", "linux"]:
-            return (0, self.pacman + "\n", "") if self.pacman else (1, "", "error: package 'linux' was not found\n")
+        if argv[:2] == ["pacman", "-Q"] and len(argv) == 3:    # pacman answers "<name> <version>", through Provides too
+            return (0, self.pacman + "\n", "") if self.pacman else (1, "", "error: package '%s' was not found\n" % argv[2])
         if argv[:2] == ["dnf", "-q"] and self.dnf_rc is not None:
-            return self.dnf_rc, "", ""
+            if not self.dnf_plugin:    # dnf without needs-restarting: exit 1, its words on stderr (Rocky 9, dnf 4.14)
+                return 1, "", "No such command: needs-restarting. Please use /usr/bin/dnf --help\n"
+            words = {0: "No core libraries or services have been updated since boot-up.\n",
+                     1: "Reboot is required to fully utilize these updates.\n"}
+            return self.dnf_rc, words.get(self.dnf_rc, ""), ""
         return 127, "", "%s: not found" % argv[0]
 
 
@@ -58,14 +64,14 @@ def only(*programs):
     return lambda name: "/usr/bin/" + name if name in programs else None
 
 
-def go(fake, has=only(), pacman=None, release="6.1", consoles=None, tmp=None, args=(), proc_stat=None):
+def go(fake, has=only(), pacman=None, release="6.1", consoles=None, tmp=None, args=(), proc_stat=None, modules_dir=None):
     if pacman is not None:
         fake.pacman = pacman
     buf = io.StringIO()
     empty = str(HK / "tests" / "no-such-folder")    # no /boot or /var/run of the host running the tests decides one
     rc = mod.main(list(args), run=fake, has=has, release=release, out=buf,
                   consoles=consoles if consoles is not None else empty, boot_dir=tmp or empty, flag_dir=tmp or empty,
-                  proc_stat=str(proc_stat or empty))
+                  proc_stat=str(proc_stat or empty), modules_dir=str(modules_dir or empty))
     return rc, buf.getvalue()
 
 
@@ -76,6 +82,23 @@ def test_the_reboot_is_left_to_systemd_and_scheduling_is_the_runs_last_command()
     assert not any(c[:2] == ["systemctl", "reboot"] or c[0] in ("reboot", "shutdown") for c in fake.calls)
     assert "Rebooting vps in 10 s: kernel 7.2.10-arch1-1 -> 7.2.11-arch1-1" in out and "ok [reboot] reboot in 10 s" in out
     assert "waits" not in out
+
+
+def test_the_running_kernels_own_package_decides_whether_a_reboot_is_pending(tmp_path):
+    """An Arch Linux ARM kernel is `linux-rpi-<flavour>`: pacman answers `-Q linux-rpi` (the running kernel's pkgbase) through
+    Provides, and the release carries the tag the package's version leaves out."""
+    folder = tmp_path / "6.12.116-1-rpi"
+    folder.mkdir()
+    (folder / "pkgbase").write_text("linux-rpi\n")
+    fake = Fake(units={"update.service": ("loaded", "inactive")})
+    rc, out = go(fake, has=only("pacman"), pacman="linux-rpi-box 6.12.120-1", release="6.12.116-1-rpi",
+                 args=["if_pending=true"], modules_dir=tmp_path)
+    assert ["pacman", "-Q", "linux-rpi"] in fake.calls and ["pacman", "-Q", "linux"] not in fake.calls
+    assert "Rebooting vps in 10 s: kernel 6.12.116-1-rpi -> 6.12.120-1" in out and fake.calls[-1][0] == "systemd-run"
+    fake = Fake(units={"update.service": ("loaded", "inactive")})
+    rc, out = go(fake, has=only("pacman"), pacman="linux-rpi-box 6.12.116-1", release="6.12.116-1-rpi",
+                 args=["if_pending=true"], modules_dir=tmp_path)    # booted into what is installed
+    assert "already done: vps runs 6.12.116-1-rpi" in out and not [c for c in fake.calls if c[0] == "systemd-run"]
 
 
 def test_the_argv_is_exactly_this():
@@ -261,9 +284,10 @@ def test_if_pending_with_a_pending_reboot_schedules_as_ever():
 
 
 # A check that could not run (hktool.pending_reboot gives None): pacman failing (the Fake's pacman with no text), dnf
-# timing out or not found. It is not "nothing pending", so the run does not say "already done".
+# timing out, not found or without its needs-restarting command. It is not "nothing pending", so the run does not say
+# "already done".
 NO_ANSWER = [dict(has=only("pacman")), dict(has=only("dnf"), dnf_rc=124), dict(has=only("dnf"), dnf_rc=127),
-             dict(has=only("dnf"), dnf_rc=2), dict(has=only())]
+             dict(has=only("dnf"), dnf_rc=2), dict(has=only("dnf"), dnf_rc=1, dnf_plugin=False), dict(has=only())]
 
 
 @pytest.mark.parametrize("case", NO_ANSWER)

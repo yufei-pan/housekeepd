@@ -1398,6 +1398,19 @@ def test_inventory_and_history_delegate(engine):
     assert engine.history("host.cpu_pct", "router", t - 1, t + 1) == [(t, 3, 3, 3)]
 
 
+def test_inventory_gives_the_fleets_names_for_a_tool_that_runs_on_any_host(engine):
+    """`hosts` reaches every client as a list of names ("all" and "any" alike), so none maps the word itself: the page
+    once read the letters of "any" and then, fixed there, kept a list built from a status that was not there yet."""
+    hosts = {t["name"]: t["hosts"] for t in engine.inventory()}
+    names = [h.name for h in HOSTS]
+    assert hosts["unit-restart"] == names    # host = "any"
+    assert hosts["updates"] == names         # host = "all"
+    assert hosts["power"] == ["hub"]         # a named host stays as written
+    engine.hosts = HOSTS[:1]    # the list is read from the fleet each time: nothing is kept that could go stale
+    assert {t["name"]: t["hosts"] for t in engine.inventory()}["unit-restart"] == [HOSTS[0].name]
+    assert engine.tools["unit-restart"].hosts == "any"    # the word stays inside the server
+
+
 def test_self_stats_shape(engine):
     feed(engine, "host", "router", [])
     feed(engine, "host", "router", [], exit=1, reason="exit 1: nope")
