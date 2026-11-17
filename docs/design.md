@@ -2727,7 +2727,8 @@ of what `term.py` draws.
   server's own "In a terminal:" command, which is the conversation itself (docs/limitations.md: turns taken in a
   terminal, and resuming during a page turn). Each is run in the user's own interactive shell, `$SHELL -ic '<command>'`
   quoted with `shlex` (`/bin/sh` without `SHELL`), as a tab opened by hand runs a command: a tab's command gets the
-  zellij server's environment, not the caller's, and the shell's profile is where what `hk` and `claude` need is set
+  zellij server's environment, not the caller's, and the shell's rc file (`~/.bashrc` for bash, read by `-i`) is where
+  what `hk` and `claude` need is set
   (PATH, and the variables of the account Claude Code runs under). Outside zellij (no `ZELLIJ` in the environment) it
   shows the command instead.
 - **The terminal comes back on every way out**: q, Ctrl-C, SIGTERM, SIGQUIT (Ctrl-\) and SIGHUP put the modes taken at

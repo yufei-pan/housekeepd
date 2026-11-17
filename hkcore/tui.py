@@ -46,8 +46,8 @@ A full-screen view of housekeepd for a terminal, kept up to date every 2 s:
                 into it; a note's Dismiss). A case: what hk show prints and its taps (Expected asks once). f unfolds a
                 case's tool outputs. o opens the case's conversation with Claude Code in a new zellij tab, run by your
                 own shell: between turns the page's resume command, during one `hk ask --case N`, which follows it
-                (outside zellij it shows the command). p answers a command prompt that waits on it (a question is answered with `hk prompt N
-                answer`). Up/Down and PgUp/PgDn scroll, Esc goes back.
+                (outside zellij it shows the command). p answers a command prompt that waits on it (a question is
+                answered with `hk prompt N answer`). Up/Down and PgUp/PgDn scroll, Esc goes back.
   the tools     pick one, fill its parameters (Up/Down between them), Enter runs it; one that changes something asks
                 once. A run's output shows as it comes; Esc goes back and the run goes on.
 A paste goes into a field (a tool's parameter, a reason) and is dropped anywhere else, so it never acts as keys.
@@ -414,10 +414,11 @@ def open_command(cid, agent):
 
 
 def tab_argv(cid, argv):
-    """zellij's command for a new tab of the session this runs in, named for the case, running `argv` the way a tab the
-    user opens by hand runs a command: in their own interactive shell (`$SHELL -ic`), whose profile sets what `hk` and
-    `claude` need (PATH, and the variables of the account Claude Code runs under). A tab's command is started with the
-    environment of the zellij server, not of the caller, so passing PATH alone (`env PATH=...`) would still drop the rest."""
+    """zellij's command for a new tab of the session this runs in, named for the case, running `argv` the way a tab
+    the user opens by hand runs a command: in their own interactive shell (`$SHELL -ic`), whose rc file (`~/.bashrc`
+    for bash) sets what `hk` and `claude` need (PATH, and the variables of the account Claude Code runs under). A
+    tab's command is started with the environment of the zellij server, not of the caller, so passing PATH alone
+    (`env PATH=...`) would still drop the rest."""
     return ["zellij", "action", "new-tab", "--name", "case %d" % cid, "--", os.environ.get("SHELL") or "/bin/sh", "-ic",
             shlex.join(argv)]
 
