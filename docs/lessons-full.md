@@ -1454,12 +1454,12 @@ entries go last, in the same commit as the change:
   user's own terminal does. It also refused the one place the word is given, a button in a card's detail view (neither
   `by_hand` nor a finding's).
 - Original design was wrong because: `person_only` told "a person" from "not a person" by a flag the caller sets
-  (`by_hand`), and every `hk` on the host sets it. The server already knew who asked (`_user`: the page's identity or
+  (`by_hand`), and every `hk run` sets it. The server already knew who asked (`_user`: the page's identity or
   the CLI token) and `person_only` did not use it. The first reading of "the user's own word" (the 2026-11-13 lesson)
   stopped at the request; the request is the caller's to write, and who sent it is the server's to know.
 - Lesson: a word that is only the user's is told by who asked (the channel only the user has), never by a flag the
-  request carries or by what it lacks. Mark the tool that records it, check the marker at the one door every run
-  passes, and default the keyword that opens the door to closed, so a caller that forgets it is refused. A door this
-  way is no wall against a process that can use that channel itself (a root process on the host): say so where the
-  door is described. Sharpens 2026-11-13 "The no-restart list is asked at the one door..." ("By hand" is said by the
-  request that is the user's own word).
+  request carries or by what it lacks. Mark the tool that records it, check the marker at the one door every run that
+  can reach it passes (a scheduled run and the Resolve check never can), and default the keyword that opens the door to
+  closed, so a caller that forgets it is refused. A door this way is no wall against a process that can use that channel
+  itself (a root process on the host): say so where the door is described. Sharpens 2026-11-13 "The no-restart list is
+  asked at the one door..." ("By hand" is said by the request that is the user's own word).

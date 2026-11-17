@@ -317,7 +317,7 @@ def fact_words(facts):
     elif not facts["changes"]:
         out.append({"text": "Claude can run it with no tap through `hk read`", "warn": True})
     if facts["page_only"]:    # page_only takes the door of person_only when a tool has both
-        out.append({"text": "Only the page starts it: `hk run` and `hk read` refuse it, so a Claude turn can't run it",
+        out.append({"text": "Only the page starts it: `hk run` and `hk read` refuse it, so a Claude turn can't start it that way",
                     "warn": False})
     elif facts["person_only"]:
         out.append({"text": "Only a person starts it: never a case's fix, a push's button or an auto-fix", "warn": False})

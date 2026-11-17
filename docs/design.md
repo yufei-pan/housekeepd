@@ -1506,8 +1506,9 @@ and stores its answer nowhere.
 the page made, so no `hk run` reaches it, the one typed in the user's own terminal included. It is for a tool whose run
 records the user's own word (an answer to a question waiting for them), where any agent session that can run `hk`
 could otherwise write that word for them. The web layer knows who asks (`_user`): `page` is the configured login on a
-`page_devices` device, `cli` the CLI token, which every `hk` on the host sends. The login is checked before the token, so
-a request that carries both is the page's; `hk` sends no login header.
+`page_devices` device, `cli` the CLI token, which every `hk` on the host sends. The login is checked first: a request
+with the page's login from a listed device is the page's even if it carries the token too, and one whose login is
+refused falls through to the token check (`cli` with a valid token). `hk` sends no login header.
 - **At load** (`toolspec`): it needs `changes = true` or `needs_confirm = true`. Neither is ever scheduled (a scheduled
   run never passes the door), and a page run of either takes the page's one confirm and carries the run code
   (`Engine.tool_needs_code`). `auto` beside it makes a broken tool, as for `person_only`.
@@ -1516,7 +1517,7 @@ a request that carries both is the page's; `hk` sends no login header.
   `fix dropped: <tool> is not a fix tool`), and `CaseBook.offered` says no, so no case gets a code for it and no push
   carries it.
 - **At the door** (`Engine.run_now`, and `run_from_finding`, which passes it on): a keyword `page`, False unless given,
-  which `/api/run` sets from `who == "page"`, never from anything in the request. Without it the door raises
+  which `/api/run` sets from `who == "page"`, never from the request's body or arguments. Without it the door raises
   `ValueError("not run: <tool> runs only from the page (a tap or the Tools form there)")` before it reads the arguments.
   For a `page_only` tool this replaces the `person_only` check: a detail view's button is neither `by_hand` nor a
   finding's, and must run.
@@ -1530,7 +1531,7 @@ a request that carries both is the page's; `hk` sends no login header.
     can't be `auto`) and triage's reads: refused at the door with the same words.
 
   What it does not guard: like `person_only`, it is no wall against a root process (docs/limitations.md, "The agent
-  runs as root, and its rules narrow it without walling it in"). A process on the host can send the page's identity
+  runs as root, and its rules narrow it without walling it in"). A root process on the host can send the page's identity
   headers through the root socket, or write what the tool writes itself; a site that uses the mark tells its agents in
   their notes that the tool's file is the user's. What it stops is the CLI token, so every `hk run` (a Claude turn's
   too), a fix code, triage and the safe list.
