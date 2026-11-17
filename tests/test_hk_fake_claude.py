@@ -502,6 +502,80 @@ def test_init_lists_the_probed_capabilities_and_an_old_cli_none(tmp_path, start)
     assert proc.next("system", "init")["capabilities"] == []
 
 
+U3, U4 = "6a0d3c47-5b1e-4f0a-9c2d-8e7f6a5b4c3d", "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+
+
+def marks(proc):
+    """The frames a daemon could read for its lines, in order: each lifecycle frame, each init and result, and a status
+    that names lines."""
+    out = []
+    for e in proc.events:
+        if e.get("type") == "command_lifecycle":
+            out.append((e["command_uuid"], e["state"]))
+        elif e.get("type") == "result" or e.get("subtype") == "init":
+            out.append(e.get("subtype") if e.get("type") == "system" else "result")
+        elif e.get("subtype") == "status" and "user_message_uuids" in e:
+            out.append(("status", *e["user_message_uuids"]))
+    return out
+
+
+def test_lifecycle_frames_come_as_probed(tmp_path, start):
+    """As probed on 2.1.326 (r07, r16 of 2026-11-16): the first line starts before its init; two lines written during a
+    tool start together at its result (`fold`) with no init, and one result covers all three, the folded ones'
+    `completed` before it and the turn's own after; a line written then, to an idle CLI, begins a turn of its own (a line
+    written at the result itself, r12 to r14, is not played here)."""
+    go = tmp_path / "tool.done"
+    fake = make_fake_claude(tmp_path / "f", [[{"tool": "Bash", "input": {"command": "sleep 5"}, "until": str(go),
+                                               "seconds": 30, "output": ""}, {"fold": True}, {"text": "both"}, DONE,
+                                              {"wait_user": True}, DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    wait_until(lambda: proc.blocks("tool_use"))
+    proc.say("a", U2)
+    proc.say("b", U3)
+    wait_until(lambda: len(fake.stdin(0)) == 3)    # a line is logged in the step that queues it: both are queued by now
+    go.write_text("")
+    wait_until(lambda: (U1, "completed") in lifecycle(proc))
+    proc.say("c", U4)
+    proc.next("result", count=2)
+    assert proc.finish() == 0
+    wait_until(lambda: (U4, "completed") in lifecycle(proc))
+    assert marks(proc) == [(U1, "queued"), (U1, "started"), "init", ("status", U1), (U2, "queued"), (U3, "queued"),
+                           (U2, "started"), (U3, "started"), ("status", U1, U2, U3), (U2, "completed"),
+                           (U3, "completed"), "result", (U1, "completed"), (U4, "queued"), (U4, "started"), "init",
+                           ("status", U4), "result", (U4, "completed")]
+
+
+@pytest.mark.parametrize("capabilities", [[], ["interrupt_cancel_queued_v1"]])
+def test_a_cli_that_doesnt_list_msg_lifecycle_sends_no_frame(tmp_path, start, capabilities):
+    fake = make_fake_claude(tmp_path, [[LONG, DONE, {"wait_user": True}, DONE]], capabilities=capabilities)
+    proc = start(fake)
+    proc.say("x", U1)
+    wait_until(lambda: proc.blocks("tool_use"))
+    proc.say("queued", U2)
+    wait_until(lambda: len(fake.stdin(0)) == 2)
+    proc.interrupt(cancel_queued=True)    # [] ignores it and runs the line; the other cancels it: neither gets a frame
+    proc.next("result")
+    proc.finish()
+    assert not proc.of("command_lifecycle")
+
+
+def test_a_background_tasks_own_turn_starts_no_line(tmp_path, start):
+    """As seen on 2.1.326 (b02 of the R31 build): the task's end brings an init and a result of its own, and no line
+    gets a frame for it."""
+    go = tmp_path / "task.done"
+    fake = make_fake_claude(tmp_path / "f", [[{"background": {"id": "b1", "until": str(go), "then_result": "task done"}},
+                                              DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    proc.next("result")
+    go.write_text("")
+    assert proc.next("result", count=2)["result"] == "task done"
+    assert proc.finish() == 0
+    assert marks(proc) == [(U1, "queued"), (U1, "started"), "init", ("status", U1), "result", (U1, "completed"), "init",
+                           "result"]
+
+
 def test_cancel_queued_drops_what_waits_and_lists_the_stamped(tmp_path, start):
     """As probed (2.1.325, run 7): the waiting message is cancelled before the answer, which lists it, and no turn runs
     on it, not even a turn the script would give the next message. An unstamped one goes too, unlisted: not probed, and
@@ -518,8 +592,9 @@ def test_cancel_queued_drops_what_waits_and_lists_the_stamped(tmp_path, start):
     proc.next("result")
     assert proc.tail(seen)[:2] == [("command_lifecycle", None), ("control_response", None)]
     assert proc.events[seen + 1]["response"]["response"] == {"still_queued": [], "cancelled": [U2]}
-    assert lifecycle(proc) == [(U1, "queued"), (U1, "started"), (U2, "queued"), (U2, "cancelled")]
     assert proc.finish() == 1    # the interrupted turn's error result is the last
+    # the interrupted turn's own line is cancelled after its error result (r26 of the 2026-11-16 probe)
+    assert lifecycle(proc) == [(U1, "queued"), (U1, "started"), (U2, "queued"), (U2, "cancelled"), (U1, "cancelled")]
     assert len(proc.of("system", "init")) == 1 and len(proc.of("result")) == 1
 
 
@@ -729,7 +804,8 @@ def test_a_spawn_closed_before_any_message_exits_0(tmp_path, start):
 
 
 def test_wait_message_takes_a_message_in_the_same_turn(tmp_path, start):
-    # Real queued sends may coalesce into fewer turns, so a daemon must never count writes against results.
+    # Real queued sends may coalesce into fewer turns (at a tool result: r16), so a daemon must never count writes against
+    # results. The fake does it in any turn; the real CLI keeps a line written in a text-only turn queued for its own.
     fake = make_fake_claude(tmp_path, [[{"wait_message": True}, {"result": "success", "text": "both"}]])
     proc = start(fake)
     proc.say("one")

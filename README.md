@@ -504,9 +504,10 @@ a time until a turn ends well, so a long outage costs a note an hour and one pus
 counts the notes labelled `for Claude Code`, not those Claude looked at.
 
 Restarting housekeepd doesn't lose a turn. A turn it cut off carries on once by itself, in the strict mode, with a
-message telling Claude to check what finished before repeating a step, and with any words that were waiting or that
-it may not have taken in before the stop (so a reply can reach it twice; it can be lost only if the stop lands in
-the moment a turn starts or ends around that reply, because Claude Code never says which words it took). Open
+message telling Claude to check what finished before repeating a step, and with any words that were still waiting,
+or that Claude Code had taken into a running tool call (so a reply can reach it twice; with a Claude Code that says
+which words it started, it can be lost only if Claude Code is killed outright in the fraction of a second between
+starting on that reply and saving it, because it says which words it started, not when it saved them). Open
 prompts are void, and Claude asks again. If a restart cuts the same turn off a second time, the case goes idle with a
 line and a push, and waits for you; a turn that finishes, or anything you type, starts the count again. A queued case
 starts its own text, and an out-of-limit case keeps its time. So a restart or a reboot of the hub can be one of Claude's
@@ -858,8 +859,8 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
   timer, for `update.service` beside apt or dnf, and for the failed run's id; journalctl for how the last run ended,
   after a reboot; the pending-reboot check, whose line names the command that gave none, such as
   `dnf -q needs-restarting -r` on a dnf host without that command, and none on an apt or pacman host, where it reads
-  files): no answer is never "never ran", no apps line or
-  nothing pending. Only a
+  files): no answer is never "never ran", no apps line or nothing pending. On a dnf host, install dnf-plugins-core (the
+  `needs-restarting` command); without it the card stays that one line on every run (docs/limitations.md). Only a
   unit whose own `Result` systemctl doesn't give fails the run (exit 1: the card greys, and warns after 10 minutes);
   that is the first thing the card asks systemd.
 - **The hand-off.** Just before `systemctl start <unit>`, `update-retry` writes `/run/housekeepd-update-only`,
@@ -1103,8 +1104,9 @@ Each is explained in `docs/limitations.md`.
   distribution says doesn't apply can still push; one Expected tap ends it.
 - A CVE is matched by source package, so a container that runs only one part of a source (the `ssh` client) is flagged
   for a flaw in another (`sshd`); one Expected tap on the CVE ends it.
-- A word typed as a turn ends, or as Claude Code hits the usage limit, followed by a crash in that moment, leaves no trace.
-- After a crash, your last words go with your next message behind a note to check first, so they can reach Claude twice.
+- After a crash in a turn, words Claude Code had started on go with your next message behind a note to check first, so
+  they can reach Claude twice; words it never started go as you typed them (with a Claude Code that says nothing of
+  what it started, every word still held goes behind the note).
 - When Claude Code doesn't answer a Stop's cancel after a follow-up was sent (an older Claude Code, an answer later than
   1 s, or its input already closed), the line says it wasn't confirmed and that what was sent may still run, and names none of those words, though
   Claude Code may have cancelled them.

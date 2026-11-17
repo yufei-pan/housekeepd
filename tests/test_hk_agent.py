@@ -20,6 +20,7 @@ from hkcore.cases import CaseBook, needs_you
 from hkcore.config import AgentConfig, Config, load_hosts
 from hkcore.notify import Notifier, shown_body
 from hkcore.store import Store
+import fake_claude
 from hk_testlib import HOSTS_TOML, make_fake_claude, wait_until
 
 MISSING = "No conversation found with session ID"
@@ -3512,7 +3513,10 @@ def test_a_process_whose_end_raised_voids_its_open_prompt(runner, fake, clock, m
 # -- a restart: what the daemon's stop leaves, and what the next start does with it ---------------------------------
 
 
-WORKING = [{"text": "working"}, {"wait_message": True}]    # a turn in the middle of something, until it is killed
+# A turn in the middle of something, until it is killed. The fake's wait_message starts the word it waits for at once, in
+# a text-only turn: the real CLI keeps such a word queued until the turn's result, so a test that scripts this exercises
+# the rule for a started word, not the real order (fold is the real shape of a word taken into a turn under way).
+WORKING = [{"text": "working"}, {"wait_message": True}]
 
 
 class Booted:
@@ -4478,7 +4482,10 @@ def test_typed_turn_pushes_only_past_2_minutes(runner, fake, clock):
 
 
 def test_a_quick_typed_reply_to_an_old_no_words_turn_doesnt_push(runner, fake, clock, gate):
-    play(fake, [{"text": "working"}, {"wait_file": str(gate)}] + GOOD)
+    """The reply waits in Claude Code's queue until the turn's result, then gets a turn of its own (r21 of the R31
+    probe): the result doesn't cover it."""
+    play(fake, [{"text": "working"}, {"wait_file": str(gate)}] + GOOD + [{"wait_user": True}, {"text": "ran the reply"}]
+         + GOOD)
     cid = look_case(runner, clock)
     runner.look(cid, clock.t)
     wait_until(lambda: "working" in texts(runner, cid, "claude"))
@@ -4488,6 +4495,8 @@ def test_a_quick_typed_reply_to_an_old_no_words_turn_doesnt_push(runner, fake, c
     assert row(runner, cid)["agent_push_result"] == 0
     gate.write_text("")
     settle(runner, clock, cid)
+    assert "ran the reply" in texts(runner, cid, "claude")    # the reply got its turn
+    assert said(fake, 0)[-1] == "a quick question"    # and the reply it ran was the typed one
     assert not runner.notifier.pushes
 
 
@@ -4884,7 +4893,8 @@ def test_a_word_mid_flush_when_a_stop_lands_is_not_written_after_it_and_each_is_
 def test_a_word_the_stopped_turn_took_is_not_named(runner, fake, clock, monkeypatch):
     """Claude Code can take a word into the turn under way with no `init` or `result` to say so (the fake's
     wait_message). The interrupt's answer then lists nothing as cancelled: the word was the stopped turn's, not dropped,
-    and the line doesn't name it."""
+    and the line doesn't name it. (The fake starts the word early: the real CLI takes one into a turn only at a tool
+    result, as `test_a_stop_that_cuts_a_turn_holding_a_folded_word` plays.)"""
     play(fake, [{"wait_message": True}, LONG_TOOL])
     waits_for_the_answer(runner, monkeypatch)
     cid = runner.ask(None, "go", clock.t)
@@ -4911,10 +4921,11 @@ def test_a_cancel_left_unanswered_says_it_wasnt_confirmed_and_names_no_word(runn
     settle(runner, clock, cid)
 
 
-def a_word_a_result_cleared(runner, fake, clock, tmp_path, **kw):
-    """A word written mid-turn that the turn doesn't fold in, and the turn's `result` that clears it from `unseen` while
-    Claude Code still has it queued: the fake then holds, before it starts the word's own turn. Returns (cid, the file
-    that releases it)."""
+def a_word_queued_at_a_result(runner, fake, clock, tmp_path, **kw):
+    """A word written mid-turn that the turn doesn't fold in, still queued in Claude Code at the turn's `result`: the fake
+    then holds, before it starts the word's own turn. A CLI that says what it started keeps it in `unseen` past that
+    result (R31's result gap); an old one says nothing, and the result clears it, so only `stamps` knows it. Returns
+    (cid, the file that releases it)."""
     before_result, hold = tmp_path / "before.result", tmp_path / "hold"
     play(fake, [{"wait_file": str(before_result)}, {"result": "success", "text": "one"}, {"wait_file": str(hold)},
                 {"wait_user": True}, {"text": "ran: also check X"}, {"result": "success", "text": "ran: also check X"}], **kw)
@@ -4925,16 +4936,16 @@ def a_word_a_result_cleared(runner, fake, clock, tmp_path, **kw):
     wait_until(lambda: len(proc.sent) == 2)
     before_result.write_text("")
     wait_until(lambda: proc.result is not None)
-    assert not proc.unseen    # cleared by the result: only `stamps` knows the word
+    assert [w for w, _ in proc.unseen] == ([] if kw.get("capabilities") == [] else ["also check X"])
     return cid, hold
 
 
 def test_a_stop_after_the_turns_result_names_a_word_the_cli_then_cancels(runner, fake, clock, tmp_path, monkeypatch):
     """The final review's finding 2: a word written mid-turn that the turn doesn't fold in is still queued in Claude Code
-    when the turn's `result` comes, and that result clears it from `unseen`. A Stop before the word's own turn starts makes
-    the CLI cancel and list it, and the line names it, read from `stamps`: `unseen` no longer holds it."""
+    when the turn's `result` comes. A Stop before the word's own turn starts makes the CLI cancel and list it, and the line
+    names it once, read from `stamps` (an old CLI's result clears it from `unseen`; this one's keeps it there)."""
     waits_for_the_answer(runner, monkeypatch)
-    cid, hold = a_word_a_result_cleared(runner, fake, clock, tmp_path)
+    cid, hold = a_word_queued_at_a_result(runner, fake, clock, tmp_path)
     runner.stop_turn(cid, "the user", clock.t)
     assert stop_lines(runner, cid) == ["stopped: the user; dropped what was waiting: also check X"]
     assert stop_requests(fake) == [{"subtype": "interrupt", "cancel_queued": True}]
@@ -4949,7 +4960,7 @@ def test_a_stop_after_the_turns_result_to_an_old_cli_says_the_cancel_wasnt_confi
     """The same word, to a Claude Code whose init lists no CANCELS: the plain interrupt cancels nothing, no answer lists
     anything, and `unseen` no longer holds the word, so the line must still say the cancel wasn't confirmed (it reads
     `stamps`, never `unseen`), and the word does run, as the CLI's plain interrupt leaves a queued word to."""
-    cid, hold = a_word_a_result_cleared(runner, fake, clock, tmp_path, capabilities=[])
+    cid, hold = a_word_queued_at_a_result(runner, fake, clock, tmp_path, capabilities=[])
     runner.stop_turn(cid, "the user", clock.t)
     assert stop_lines(runner, cid) == ["stopped: the user; " + UNCONFIRMED]
     wait_until(lambda: stop_requests(fake) == [{"subtype": "interrupt"}])
@@ -4968,7 +4979,7 @@ def test_a_stop_after_the_turns_result_with_a_late_answer_says_the_cancel_wasnt_
     naming no word, though the late answer lists it."""
     monkeypatch.setattr(runner, "CANCEL_WAIT_S", 0.05)
     monkeypatch.setattr(runner, "_on_answer", lambda proc, event: None)    # the answer never reads
-    cid, hold = a_word_a_result_cleared(runner, fake, clock, tmp_path)
+    cid, hold = a_word_queued_at_a_result(runner, fake, clock, tmp_path)
     runner.stop_turn(cid, "the user", clock.t)
     assert stop_lines(runner, cid) == ["stopped: the user; " + UNCONFIRMED]
     wait_until(lambda: stop_requests(fake) == [{"subtype": "interrupt", "cancel_queued": True}])
@@ -4981,7 +4992,8 @@ def test_a_stop_after_the_turns_result_with_a_late_answer_says_the_cancel_wasnt_
 
 def test_a_stop_names_every_word_the_cli_cancels_in_the_order_written_and_not_the_one_it_took(runner, fake, clock,
                                                                                             monkeypatch):
-    """"A" is folded into the turn (the fake's wait_message); seven more wait in Claude Code's queue during its tool. The
+    """"A" is folded into the turn (the fake's wait_message, which starts it early: the real CLI folds a word in only at a
+    tool result); seven more wait in Claude Code's queue during its tool. The
     answer lists those seven, and the line names them in the order written, never A. A frozenset happens to read in write
     order for 3 words in about 1 run in 6, and for 8 in none of 600 fresh interpreters, so seven words make a set's
     order a failure."""
@@ -6076,6 +6088,7 @@ def test_left_outbox_goes_on_only_lifts_nothing(mode, goes_on, typed):
     assert agent_module._left(a_process(mode, outbox=[("b", True)]), (), None, goes_on=goes_on) == [("b", typed)]
 
 
+# As WORKING: the word written to it counts as started here; the real CLI would still have it queued when the process dies.
 DYING_TURN = [{"text": "working"}, {"wait_message": True}, {"exit": 1}]
 
 
@@ -6092,6 +6105,8 @@ def what_is_held(runner, cid):
 
 
 def test_a_word_written_to_a_turn_that_dies_waits_for_the_next_message(runner, fake, clock):
+    """The word counts as started (the fake's wait_message starts it at once in a text-only turn), so it waits behind the
+    caution. The real CLI would still have it queued: `test_a_crash_with_a_word_written_and_never_started` plays that."""
     cid = a_dying_turn(runner, fake, clock, GOOD)
     runner.ask(cid, "second words", clock.t)
     settle(runner, clock, cid)
@@ -6183,7 +6198,9 @@ def test_later_words_go_on_with_the_written_one(runner, fake, clock, monkeypatch
 
 def test_a_limit_with_no_result_doesnt_send_a_read_word_again(runner, fake, clock, monkeypatch):
     """A refusal after init proves no turn closed. A word waiting in the outbox starts a turn, and goes without the one the
-    CLI wrote, which a repeat would only duplicate: the limit keeps what it proved."""
+    CLI wrote, which a repeat would only duplicate: the limit keeps what it proved. (The fake's wait_message starts word A
+    at once, in a text-only turn; the real CLI would keep it queued, never started, and a limit's end would send it again
+    with B: `test_a_limits_end_with_a_word_the_cli_never_started` plays that.)"""
     play(fake, [{"text": "working"}, {"rate_limit": {"status": "rejected", "resetsAt": clock.t + 3600}},
                 {"wait_message": True}, {"exit": 1}], GOOD)
     cid = runner.ask(None, "first", clock.t)
@@ -6205,6 +6222,8 @@ def test_a_limit_with_no_result_doesnt_send_a_read_word_again(runner, fake, cloc
 
 
 def test_a_limit_with_no_result_and_nothing_waiting_says_it_is_out_of_limit(runner, fake, clock):
+    """Word A counts as started (the fake's wait_message starts it at once, in a text-only turn). A word the CLI never
+    started goes again at a limit's end (R31); `test_a_limits_end_with_a_word_the_cli_never_started` plays that."""
     play(fake, [{"text": "working"}, {"rate_limit": {"status": "rejected", "resetsAt": clock.t + 3600}},
                 {"wait_message": True}, {"exit": 1}])
     cid = runner.ask(None, "first", clock.t)
@@ -6329,3 +6348,308 @@ def test_a_set_max_running_still_caps(tmp_path, fake, clock):
     finally:
         runner.close()
         runner.store.close()
+
+
+# -- R31: what Claude Code says it started (`command_lifecycle`, state `started`) --------------------------------------
+# The fake sends the frames as probed on 2.1.326 (2026-11-16), from a CLI whose init lists msg_lifecycle_v1. SILENT is
+# the same CLI without it: no frame at all, so today's rules hold (the oldest word leaves at each init, all at a result,
+# and after an init everything left may have been read).
+
+SILENT = [c for c in fake_claude.CAPABILITIES if c != fake_claude.LIFECYCLE]
+SAYS = None    # the probed capabilities: frames come
+EITHER = pytest.mark.parametrize("caps", [SAYS, SILENT], ids=["says", "silent"])
+
+
+def either(says, silent):
+    """EITHER, for a test whose two variants end differently: each id names what its variant pins."""
+    return pytest.mark.parametrize("caps", [SAYS, SILENT], ids=["says-" + says, "silent-" + silent])
+
+
+def read_by_fake(fake, words, n=0):
+    """The fake's stdin reader has the line: it is queued in Claude Code, and nothing started it."""
+    wait_until(lambda: words in said(fake, n))
+
+
+def held_now(runner, cid):
+    held = row(runner, cid)["agent_held"]
+    return (json.loads(held)["text"], json.loads(held)["typed"]) if held else None
+
+
+@either("bare-and-typed", "behind-the-caution-untyped")
+def test_a_crash_with_a_word_written_and_never_started(runner, fake, clock, gate, caps):
+    """Kill point: after the write. Claude Code read the word into its queue and never started it, so a crash leaves
+    it bare and typed: the next start sends it as typed, and a look takes it in typed mode. A CLI that says nothing
+    holds it behind the caution, untyped, as before."""
+    play(fake, [{"text": "working"}, {"wait_file": str(gate)}, {"kill_self": 9}], GOOD, capabilities=caps)
+    cid = runner.ask(None, "first", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    runner.ask(cid, "never started", clock.t)
+    read_by_fake(fake, "never started")
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "failed" and len(fake.spawns()) == 1
+    says = caps is SAYS
+    assert held_now(runner, cid) == (("never started", True) if says else
+                                     (agentrules.unproved_message("never started"), False))
+    assert [t for t in texts(runner, cid, "agent") if "last words" in t] == [agentrules.kept_words_line(not says)]
+    assert runner.look(cid, clock.t) is True
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1) == ["never started" if says else agentrules.unproved_message("never started")]
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == ("auto" if says else "default")
+    settle(runner, clock, cid)
+
+
+@EITHER
+def test_a_word_started_after_a_good_result_and_cut_before_its_init_starts_its_own_turn(runner, fake, clock, caps):
+    """Kill point: after `started`, before `init`. The good result closed the last turn and nothing began a new one, so
+    the word goes as itself, as before: Claude Code had not saved it (probed: SIGKILL there leaves it off disk)."""
+    play(fake, GOOD + [{"wait_message": True}, {"kill_self": 9}], GOOD, capabilities=caps)
+    cid = runner.ask(None, "first", clock.t)
+    wait_until(lambda: runner._procs[cid].result is not None)
+    runner.ask(cid, "second", clock.t)
+    wait_until(lambda: len(fake.spawns()) == 2 and said(fake, 1))
+    assert said(fake, 1) == ["second"]
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok"
+
+
+@EITHER
+def test_a_word_whose_turn_began_is_not_held_after_a_crash(runner, fake, clock, caps):
+    """Kill point: after `init`. The word began its turn, so it left the held list at that init, as before: what
+    remains is the start window, a word lost when Claude Code is killed outright before it saved it."""
+    play(fake, GOOD + [{"wait_user": True}, {"kill_self": 9}], capabilities=caps)
+    cid = runner.ask(None, "first", clock.t)
+    wait_until(lambda: runner._procs[cid].result is not None)
+    runner.ask(cid, "second", clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "failed" and row(runner, cid)["agent_held"] is None
+    assert len(fake.spawns()) == 1
+
+
+@either("sent-again", "lost")
+@pytest.mark.parametrize("how", ["restart", "hard kill"])
+def test_the_daemons_end_with_a_word_queued_at_a_result(tmp_path, fake, clock, daemon, gate, caps, how):
+    """Kill point: at a `result` with a word still queued (r13, r14, r21 of the probe: the result doesn't cover it). The
+    row's copy keeps it past the result, so a restart or a daemon killed outright still sends it again. A CLI that
+    says nothing: the result cleared it, and it is lost, as before."""
+    hold = tmp_path / "hold"
+    play(fake, [{"text": "working"}, {"wait_file": str(gate)}] + GOOD + [{"wait_file": str(hold)}], GOOD,
+         capabilities=caps)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    runner.ask(cid, "queued at the result", clock.t)
+    read_by_fake(fake, "queued at the result")
+    proc = runner._procs[cid]
+    gate.write_text("")
+    wait_until(lambda: proc.result is not None)    # the row's copy is written before the result is handled
+    says = caps is SAYS
+    assert held_now(runner, cid) == (("queued at the result", True) if says else None)
+    runner = daemon.crash() if how == "hard kill" else daemon.boot()
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1) == [agentrules.restart_message("queued at the result" if says else "")]
+    settle(runner, clock, cid)
+
+
+@either("goes-as-its-own-turn", "lost")
+def test_a_word_queued_at_a_good_result_when_the_cli_dies_before_starting_it(runner, fake, clock, gate, caps):
+    """Kill point: after that `result`, before the word's `started`. The result closed a turn and proves nothing of the
+    word, so it starts a turn of its own. A CLI that says nothing: the result cleared it, and nothing goes."""
+    play(fake, [{"text": "working"}, {"wait_file": str(gate)}] + GOOD + [{"kill_self": 9}], GOOD, capabilities=caps)
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    runner.ask(cid, "queued at the result", clock.t)
+    read_by_fake(fake, "queued at the result")
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok" and row(runner, cid)["agent_held"] is None
+    assert said(fake, 1) == (["queued at the result"] if caps is SAYS else [])
+
+
+def tool_until_done(tmp_path):
+    return {"tool": "Bash", "input": {"command": "sleep 5"}, "until": str(tmp_path / "tool.done"), "seconds": 30,
+            "output": "ok"}
+
+
+def folding_turn(tmp_path, gate, *end):
+    """A turn whose tool runs until `tool.done`; what was written meanwhile is folded in at its result (r07, r16), then
+    it waits for `gate` and does `end`."""
+    return [tool_until_done(tmp_path), {"fold": True}, {"wait_file": str(gate)}, *end]
+
+
+def fold_in(runner, fake, tmp_path, cid, *words):
+    """Writes `words` during the tool, lets the tool end, and waits until Claude Code started them all."""
+    proc = runner._procs[cid]
+    wait_until(lambda: proc.tools)
+    for words_ in words:
+        runner.ask(cid, words_, runner.clock())
+        read_by_fake(fake, words_)
+    (tmp_path / "tool.done").write_text("")
+    wait_until(lambda: len(proc.began) == 1 + len(words))
+    return proc
+
+
+def test_folded_words_stay_held_until_the_result_that_covers_them(runner, fake, clock, tmp_path, gate):
+    """`started` at a tool result, with no init: the words are the turn's now, and leave the held list only at its
+    result, the one result that covers all three."""
+    play(fake, folding_turn(tmp_path, gate, {"text": "both"}, *GOOD))
+    cid = runner.ask(None, "go", clock.t)
+    proc = fold_in(runner, fake, tmp_path, cid, "fold A", "fold B")
+    assert [w for w, _ in proc.unseen] == ["fold A", "fold B"]
+    assert held_now(runner, cid) == ("fold A\n\nfold B", True)    # the row's copy too
+    gate.write_text("")
+    wait_until(lambda: proc.result is not None)
+    assert not proc.unseen
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok" and row(runner, cid)["agent_held"] is None
+    assert len(fake.spawns()) == 1
+
+
+@either("cautions-only-the-started", "cautions-all-of-it")
+def test_a_crash_after_a_fold_and_a_word_written_later(runner, fake, clock, tmp_path, gate, caps):
+    """After an init, a word folded into the cut turn may have been read: it goes behind the caution, untyped. A word
+    written after the fold never started: it goes bare, typed. A CLI that says nothing: both behind the caution."""
+    play(fake, folding_turn(tmp_path, gate, {"kill_self": 9}), capabilities=caps)
+    cid = runner.ask(None, "go", clock.t)
+    if caps is SAYS:
+        fold_in(runner, fake, tmp_path, cid, "fold A")
+    else:
+        wait_until(lambda: runner._procs[cid].tools)
+        runner.ask(cid, "fold A", clock.t)
+        read_by_fake(fake, "fold A")
+        (tmp_path / "tool.done").write_text("")
+        wait_until(lambda: not runner._procs[cid].tools)    # the tool's result is read: the fold comes with it
+    runner.ask(cid, "never started", clock.t)
+    read_by_fake(fake, "never started")
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "failed"
+    if caps is SAYS:
+        assert held_now(runner, cid) == (agentrules.unproved_message("fold A") + "\n\nnever started", True)
+    else:
+        assert held_now(runner, cid) == (agentrules.unproved_message("fold A\n\nnever started"), False)
+    assert [t for t in texts(runner, cid, "agent") if "last words" in t] == [agentrules.kept_words_line(True)]
+
+
+def test_an_end_that_raised_cautions_only_what_the_cli_started(runner, fake, clock, tmp_path, gate, monkeypatch):
+    """`_abandon`, the end of a process whose `_finish` raised, holds what `_finish` would."""
+    real, raised = runner._void_prompts, []
+
+    def fails_once(proc, *args):
+        if not raised:
+            raised.append(1)
+            raise RuntimeError("store hiccup")
+        real(proc, *args)
+    monkeypatch.setattr(runner, "_void_prompts", fails_once)
+    play(fake, folding_turn(tmp_path, gate, {"kill_self": 9}))
+    cid = runner.ask(None, "go", clock.t)
+    fold_in(runner, fake, tmp_path, cid, "fold A")
+    runner.ask(cid, "never started", clock.t)
+    read_by_fake(fake, "never started")
+    gate.write_text("")
+    wait_until(lambda: raised and no_process(runner))
+    assert row(runner, cid)["agent_last"] == "failed"
+    assert held_now(runner, cid) == (agentrules.unproved_message("fold A") + "\n\nnever started", True)
+
+
+def test_a_stop_that_cuts_a_turn_holding_a_folded_word(runner, fake, clock, tmp_path, monkeypatch):
+    """Kill point: an interrupt (the Stop). A word folded into a tool call is the cut turn's own (started, no result yet),
+    so the Stop doesn't call it dropped; a word written after it, still queued in Claude Code, is cancelled and named.
+    Nothing is held and nothing goes again. The answer's list is probed for lines still queued (r26 of the R31 probe). With
+    a folded line in the cut turn it is inferred: r26's cut turn's own line is not listed, and the folded one is taken to
+    be the same. What Claude Code sends for the folded line wasn't probed either: the fake lists only what waits and sends
+    `cancelled` for the folded line, and housekeepd reads only `started`, so no assertion depends on it."""
+    play(fake, [tool_until_done(tmp_path), {"fold": True}, LONG_TOOL])
+    waits_for_the_answer(runner, monkeypatch)
+    cid = runner.ask(None, "go", clock.t)
+    proc = fold_in(runner, fake, tmp_path, cid, "fold A")
+    assert held_now(runner, cid) == ("fold A", True)    # started, and held until the turn's result
+    wait_until(lambda: proc.tools)    # the second tool, which the Stop cuts
+    runner.ask(cid, "still queued", clock.t)
+    read_by_fake(fake, "still queued")
+    runner.stop_turn(cid, "the user", clock.t)
+    assert stop_lines(runner, cid) == ["stopped: the user; dropped what was waiting: still queued"]
+    assert stop_requests(fake) == [{"subtype": "interrupt", "cancel_queued": True}]
+    wait_until(lambda: exited(fake))
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "stopped" and row(runner, cid)["agent_held"] is None
+    assert not ran(runner, cid) and len(fake.spawns()) == 1
+
+
+@either("sent-at-once", "dropped")
+def test_a_limits_end_with_a_word_the_cli_never_started(runner, fake, clock, gate, caps):
+    """A refusal after init: the retry resumes the session, which has what Claude Code started, never what it didn't.
+    That word goes now, as a word the process never got does (its outbox), and finds out. A CLI that says nothing: the
+    word is taken for one in the session, and dropped, as before."""
+    play(fake, [{"text": "working"}, {"rate_limit": {"status": "rejected", "resetsAt": clock.t + 3600}},
+                {"wait_file": str(gate)}, {"exit": 1}], GOOD, capabilities=caps)
+    cid = runner.ask(None, "first", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    runner.ask(cid, "word A", clock.t)
+    read_by_fake(fake, "word A")
+    gate.write_text("")
+    if caps is SAYS:
+        wait_until(lambda: len(fake.spawns()) == 2 and said(fake, 1))
+        assert said(fake, 1) == ["word A"]
+        settle(runner, clock, cid)
+    else:
+        settle(runner, clock, cid, "limited")
+        assert len(fake.spawns()) == 1 and row(runner, cid)["agent_held"] is None
+
+
+@either("takes-nothing", "takes-the-oldest")
+def test_a_background_tasks_init_with_a_word_waiting(runner, fake, clock, tmp_path, gate, caps):
+    """A background task's own turn (b02 of the R31 build: an init and a result, no `started`) doesn't take the word
+    waiting in Claude Code's queue; the word's own turn does. A CLI that says nothing: the task's init takes the oldest
+    word, as before."""
+    task_done = tmp_path / "task.done"
+    play(fake, [{"background": {"id": "b1", "until": str(task_done), "then_result": "task done"}}] + GOOD
+         + [{"wait_file": str(gate)}, {"wait_user": True}, {"text": "ran"}] + GOOD, capabilities=caps)
+    cid = runner.ask(None, "go", clock.t)
+    proc = runner._procs[cid]
+    wait_until(lambda: proc.result is not None)
+    runner.ask(cid, "a word", clock.t)
+    read_by_fake(fake, "a word")
+    task_done.write_text("")
+    wait_until(lambda: proc.result is not None and proc.result.get("result") == "task done")
+    assert [w for w, _ in proc.unseen] == (["a word"] if caps is SAYS else [])
+    gate.write_text("")
+    wait_until(lambda: "ran" in texts(runner, cid, "claude"))
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 1
+
+
+def test_lifecycle_frames_that_name_no_line_of_ours_change_nothing(runner):
+    """Only `started` for a uuid in `stamps` counts. Any other state, an unknown uuid, or a shape the frame doesn't
+    promise is ignored, and the process keeps the rules of one that says nothing."""
+    proc = agent_module._Process(1, "s", "default", False, "first", True)
+    first = proc.unseen[0]
+    agent_module._stamp(proc, first)
+    second = ("second", True)
+    proc.unseen.append(second)
+    stamp = agent_module._stamp(proc, second)
+    for frame in [{"command_uuid": "00000000-0000-4000-8000-000000000000", "state": "started"},
+                  {"command_uuid": stamp, "state": "completed"}, {"command_uuid": stamp, "state": "begun"},
+                  {"command_uuid": stamp, "state": ["started"]}, {"command_uuid": [stamp], "state": "started"},
+                  {"command_uuid": {stamp: 1}, "state": "started"}, {"state": "started"}, {"command_uuid": stamp},
+                  {"command_uuid": None, "state": None}]:
+        runner._on_event(proc, {"type": "command_lifecycle", **frame})
+    assert not proc.began
+    runner._on_event(proc, {"type": "system", "subtype": "init"})
+    assert list(proc.unseen) == [second]    # the oldest left, as a CLI that says nothing has it
+    runner._on_event(proc, {"type": "command_lifecycle", "command_uuid": stamp, "state": "started"})
+    assert proc.began == {id(second)}
+
+
+def test_only_the_started_entry_leaves_though_an_equal_word_waits_before_it(runner):
+    """By identity: the same words typed twice are two entries, and only the one Claude Code started leaves."""
+    proc = agent_module._Process(1, "s", "default", False, "", False)
+    agent_module._stamp(proc, proc.unseen[0])
+    proc.unseen.popleft()
+    one, two = tuple(["yes", True]), tuple(["yes", True])    # built at run time: equal constants can be one object
+    proc.unseen.extend([one, two])
+    agent_module._stamp(proc, one)
+    stamp = agent_module._stamp(proc, two)
+    runner._on_event(proc, {"type": "command_lifecycle", "command_uuid": stamp, "state": "started"})
+    runner._on_event(proc, {"type": "system", "subtype": "init"})
+    assert len(proc.unseen) == 1 and proc.unseen[0] is one
