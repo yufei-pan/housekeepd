@@ -1363,10 +1363,20 @@ entries go last, in the same commit as the change:
 
 ## 2026-11-16 A model that knows a record is open names it
 - Changed: every open case in a daily look's evidence carries its id (only the open items a look raised did), and an
-  attention item may name the open case it is about (`"case": <id>`). One that names an open case on the look's host
-  opens nothing and adds `still open as case <id>: <title>` to the look; a security item counts only when the case it
-  names is a security case, as with titles. `resolved` is told to name only the items a daily look raised (the
-  evidence's first list), as `_look_resolved` already required.
+  attention item may name the open case it is about (`"case": <id>`, the number alone: the evidence prints `id 556`,
+  and the field's text says to give the number with no "id", "#" or "case" before it). One that names an open case on
+  the look's host opens nothing and adds `still open as case <id> (<that case's title>): <item title>` to the look; a
+  security item counts only when the case it names pushes (a security case, or a note flagged security). A security
+  item's title and first why line also go onto the case it names, as an `attention` line; a plain item's do not, as a
+  line on an open ask or idea would reset its idle clock. Items naming no case sort before those naming one (within the security class and within the
+  rest) before the cap of 3, so the cap never drops a new matter for an open one. `resolved` is told to name only the
+  items a daily look raised (the evidence's first list), as `_look_resolved` already required.
+- Bound found by the final review: the id is read by our own strict rule (an integer, an open case on the look's host,
+  not the look itself, and for a security item one that pushes), and gives the model no power it lacked (leaving the
+  item out, or not marking it security, silences it the same way). But nothing checks that the item is about the named
+  case, so a wrong id silences a new security problem only the look found: no case, no push. The first build kept that
+  trace on the look's own closed case under the item's title, where it read as a confirmation; so the look's line shows
+  the named case's own title, and a security item's words stay on the case the user was pushed about.
 - Why we had to change: on 2026-11-14 a root login opened finding security case 556, which pushed. Six minutes
   later that host's daily look (557) began with 556 in its evidence, raised the same login as a security attention item,
   and wrote "Already open as a case." in its why: it opened security case 564 and pushed a second time for one login.
@@ -1377,4 +1387,6 @@ entries go last, in the same commit as the change:
 - Lesson: when a model must not repeat what is already open, give it the open records' ids and a field to name the
   one an item is about, and let the code drop it; a rule to leave the item out fails exactly when the model thinks the
   matter still needs saying. Cf. 2026-11-15 "A model marks a problem on the item that names it": structure the answer
-  so the model's judgement lands on a field the code reads.
+  so the model's judgement lands on a field the code reads. The id is still the model's word: bound what it can do
+  (our own strict rule on the id, a case the user already has), and let a wrong one leave a trace where it is seen
+  (the named record's own title, and for what pushes, the item's words on the record the user was told of).

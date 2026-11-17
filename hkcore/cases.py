@@ -1397,9 +1397,9 @@ class CaseBook:
         """What a verdict does beyond the push, by kind: a note closes when settled and otherwise needs Claude Code;
         a daily look closes the items its check found gone (_look_resolved), opens its attention cases (none for an
         item naming an open case on its host as its `case`, nor one whose title matches an open item a look raised)
-        and closes with its digest lines; a review keeps its suggestions, stays open for the user and marks the host reviewed. Security
-        in a deferred note, or a look's attention item marked security, opens a security case, which pushes (a look's
-        verdict keeps no `security` of its own: triage._KIND_FIELDS)."""
+        and closes with its digest lines; a review keeps its suggestions, stays open for the user and marks the host
+        reviewed. Security in a deferred note, or a look's attention item marked security, opens a security case, which
+        pushes (a look's verdict keeps no `security` of its own: triage._KIND_FIELDS)."""
         kind, cid = case["kind"], case["id"]
         if kind == "note":
             if v.get("security") and not case.get("urgent"):
@@ -1420,9 +1420,18 @@ class CaseBook:
                 title = a.get("title") or case["title"]
                 sec = a.get("security") is True
                 named = open_here.get(a.get("case"))    # the open case the model says the item is about (R39)
-                # the same rule as the titles: a security item is already with the user only as a security case
+                # a security item is already with the user only as a case that pushes: kind security, or a note flagged
+                # security (the titles' rule reads only the security cases a look raised, never a flagged note)
                 if named is not None and (not sec or named["kind"] == "security" or named.get("security")):
-                    self.store.add_line(cid, now, "attention", "still open as case %d: %s" % (named["id"], title))
+                    # the look's line names the case by its own title, so a wrong id reads as one; a security item's
+                    # words also go onto the case it names (nothing else of them is kept where the user was pushed),
+                    # but a plain item's do not: a line a day would stop an open ask or idea going idle
+                    self.store.add_line(cid, now, "attention", "still open as case %d (%s): %s" % (
+                        named["id"], one_line(named["title"] or ""), title))
+                    if sec:
+                        why = (a.get("why") or [""])[0]
+                        self.store.add_line(named["id"], now, "attention", "the daily look (case %d) named this case "
+                                            "for: %s%s" % (cid, title, ": " + why if why else ""))
                     continue
                 # a security item is still open only as a security case: one open as a plain case still pushes
                 seen = (_same_title(LOOK_SECURITY + title) in already_sec if sec else
