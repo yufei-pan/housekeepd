@@ -8,13 +8,16 @@ server's words: nothing here decides what the server answers (RULES principle 10
 
 Keys act on the frame on screen. The list's cursor and an item's view are bound to the item's identity (`tool|host|key`
 for a finding, a case's id, as the page keys them), never to a row number, and a tap's number is taken from the taps
-drawn last, and not at all for a moment after a refresh changed them: so a refresh that moves things never turns a key
-into an action on another item. No frame is drawn over a confirm, a typed line, a prompt's answer or a run's output: those
-views don't follow the status.
+drawn last, and not at all for a moment after a refresh changed them or the view first drew them: so a refresh that moves
+things never turns a key into an action on another item. A key that opens or closes a view ends the keys read with it,
+and what was typed before a view's first frame (while its read blocked) is dropped before the frame is shown: nothing
+acts on a screen that was never drawn. No frame is drawn over a confirm, a typed line, a prompt's answer or a run's
+output: those views don't follow the status.
 
 Keys come through termios in cbreak mode, so Ctrl-C and Ctrl-Z stay signals; the view is on the alternate screen with the
-cursor hidden and autowrap off (cli.WATCH_ON). Every way out (q, Ctrl-C, SIGTERM, an error) puts the terminal back, and so
-does Ctrl-Z, until `fg`. Stdlib only: no curses, whose screen would be a second renderer of what term.py draws."""
+cursor hidden and autowrap off (cli.WATCH_ON). Every way out (q, Ctrl-C, SIGTERM, SIGQUIT, SIGHUP, an error) puts the
+terminal back, and so does Ctrl-Z, until `fg`. Stdlib only: no curses, whose screen would be a second renderer of what
+term.py draws."""
 import codecs
 import os
 import queue
@@ -41,7 +44,8 @@ A full-screen view of housekeepd for a terminal, kept up to date every 2 s:
                 into it; a note's Dismiss). A case: what hk show prints and its taps (Expected asks once). f unfolds a
                 case's tool outputs. o opens the case's conversation with Claude Code in a new zellij tab: between turns
                 the page's resume command, during one `hk ask --case N`, which follows it (outside zellij it shows the
-                command). p answers a prompt that waits on it. Up/Down scroll, Esc goes back.
+                command). p answers a command prompt that waits on it (a question is answered with `hk prompt N
+                answer`). Up/Down and PgUp/PgDn scroll, Esc goes back.
   the tools     pick one, fill its parameters (Up/Down between them), Enter runs it; one that changes something asks
                 once. A run's output shows as it comes; Esc goes back and the run goes on.
 Made for, and checked only in, zellij's web client: another terminal works if it happens to, and a problem there is
@@ -55,7 +59,7 @@ INERT_S = 0.6    # a tap list a refresh just changed takes no number for this lo
 ZELLIJ_TIMEOUT_S = 10    # `zellij action` answered in 0.01 s (query-tab-names, 3 runs, 2026-11-16, on a loaded host):
 #   this only stops a wedged session server from freezing the view
 TURN_STATES = cli.ASK_ACTIVE + ("limited",)    # a turn is going, or due once a limit lifts: `o` follows it (hk ask)
-MIN_ROWS = 6    # a frame shorter than this is cut at the bottom (its keys line goes first)
+TAP_KEYS = tuple("123456789")    # the keys that name a tap: no isdigit(), which takes "²" (int() raises) and "０" (0)
 ALT_ON, ALT_OFF = "\x1b[?1049h", "\x1b[?1049l"
 RAW = "raw"    # a line's style when it is drawn and fitted already (the dashboard's)
 NEED, NOTES, TURNS, OTHER = "Needs you", "Notes", "housekeepd's agent", "Other open cases"
@@ -107,7 +111,8 @@ def rows_of(status):
 
 
 def _case_meta(c):
-    """What a case is, in the page's words (app.js caseMeta): a task, an idea, Claude Code's label, else its kind."""
+    """What a case is, as `hk cases` says it: a task, an idea, Claude Code's label, else its kind as the server names it
+    (the page words some kinds differently: app.js caseMeta, KIND_LABEL)."""
     if c.get("kind") == "suggestion" and c.get("idea") in ("task", "new"):
         return "task" if c["idea"] == "task" else "idea"
     return str(c.get("claude_label") or c.get("kind") or "case")
@@ -153,23 +158,41 @@ def list_lines(status, rows, index, width, height, note=""):
     if not rows:
         body = [("", None), ("Nothing is open.", "dim")]
     room = max(0, height - len(head) - len(foot))
-    top = max(0, at - room + 1)    # the marked row shows: at the bottom once the list is longer than the screen
-    return fit(head, body, foot, height, top)[0]
+    return fit(head, body, foot, height, show_at(at, room))[0]    # the marked row shows
 
 
 def fit(head, body, foot, height, scroll):
-    """(the frame's lines, the scroll used): `head`, then `body` from line `scroll` in the rows left, then `foot` at
-    the bottom. A screen too short keeps the head and cuts the rest from the bottom."""
+    """(the frame's lines, the scroll used, the page a PgDn moves): `head`, then `body` from line `scroll` in the rows
+    left, then `foot` at the bottom. A body cut at the bottom ends in a "… N more lines" row, so a cut is never silent
+    (a command whose last line is hidden would be allowed unseen); that row is why a page is one row less than the room.
+    A screen too short keeps the head and cuts the rest from the bottom."""
     room = max(0, height - len(head) - len(foot))
     scroll = max(0, min(scroll, len(body) - room))
-    lines = head + body[scroll:scroll + room]
+    shown = body[scroll:scroll + room]
+    below = len(body) - scroll - room
+    if below > 0 and room > 1:    # one row is no room for a line and the marker
+        shown = shown[:-1] + [("… %d more lines" % (below + 1), "dim")]
+    lines = head + shown
     lines += [("", None)] * (height - len(foot) - len(lines))
-    return (lines + foot)[:height], scroll
+    return (lines + foot)[:height], scroll, max(1, room - 1)
+
+
+def show_at(at, room):
+    """The scroll of a body of `room` rows that shows its line `at`: as the last row, or just above fit's marker."""
+    return max(0, at - max(room, 2) + 2)
+
+
+def scroll_step(k, page):
+    """How far key `k` moves a scrolling view (a huge step is the start or the end), or None."""
+    return {"down": 1, "j": 1, "up": -1, "k": -1, "pgdn": page, "pgup": -page, "home": -10 ** 9, "g": -10 ** 9,
+            "end": 10 ** 9, "G": 10 ** 9}.get(k)
 
 
 def hard_wrap(lines, width):
     """(text, style) lines cut into pieces of at most `width` columns, at any character: nothing is folded or lost (a
-    command, a table and a log keep every space), a colour span cut across pieces keeps its colour."""
+    command, a table and a log keep every space). A colour span cut across pieces is coloured where its marks are, so a
+    span wider than the screen leaves the pieces between its first and its last plain (term.wrap carries it over; a
+    log line that wide in one colour span is not worth the code here)."""
     out = []
     for text, style in lines:
         while True:
@@ -181,7 +204,7 @@ def hard_wrap(lines, width):
 
 
 def _note_lines(note, width):
-    return hard_wrap([(term.safe(line), "yellow") for line in note.splitlines()], width)[:4] if note else []
+    return hard_wrap([(term.safe(line), "yellow") for line in note.splitlines()], width) if note else []
 
 
 def tap_lines(taps, width):
@@ -224,8 +247,8 @@ def finding_lines(f, status, width, history=None):
     card = card_of(status, f.get("tool"), f.get("host"))
     if card:
         title, sec = card
-        out += [("", None), (term.safe("%s · %s · %s" % (title, sec.get("host"), _age(sec.get("updated"), now)
-                                                         if sec.get("updated") else "no data")), "bold")]
+        out += hard_wrap([("", None), (term.safe("%s · %s · %s" % (title, sec.get("host"), _age(sec.get("updated"), now)
+                                                                   if sec.get("updated") else "no data")), "bold")], width)
         if sec.get("grey"):
             out += hard_wrap([(term.safe("○ " + str(sec["grey"])), "grey")], width)
         if sec.get("markdown"):
@@ -235,9 +258,17 @@ def finding_lines(f, status, width, history=None):
     return out
 
 
-def agent_lines(c):
+def prompt_of(c, want=None):
+    """The prompt `p` answers on case `c` (the prompts waiting in its detail, whole): the one numbered `want` (the prompt's
+    row that opened the case), else the first; None when none waits."""
+    a = c.get("agent") if isinstance(c.get("agent"), dict) else {}
+    prompts = [p for p in a.get("prompts") or [] if isinstance(p, dict)]
+    return next((p for p in prompts if p.get("id") == want), prompts[0] if prompts else None)
+
+
+def agent_lines(c, want=None):
     """A case's conversation: its state, what runs, the limit, the prompts that wait (whole, from the detail), and how to
-    open it."""
+    answer and open it. `want`: the prompt the case was opened from (prompt_of)."""
     a = c.get("agent") if isinstance(c.get("agent"), dict) else None
     if not a or not (a.get("state") or a.get("session") or a.get("prompts")):
         return []
@@ -254,8 +285,9 @@ def agent_lines(c):
     for p in a.get("prompts") or []:
         if isinstance(p, dict):
             out += [(line, "yellow") for line in term.prompt_block(p)]
-    if a.get("prompts"):
-        out.append(("p answers it.", "dim"))
+    p = prompt_of(c, want)
+    if p and p.get("kind") != "question":    # a question's block says how to answer it: hk prompt N answer
+        out.append(("p answers prompt %s." % p.get("id"), "dim"))
     if a.get("resume_cmd") or a.get("state") in TURN_STATES:
         out.append(("o opens it in a new tab.", "dim"))
     return out + [("", None)]
@@ -342,45 +374,11 @@ def confirm_words(a, tools=()):
         " with %s" % ", ".join(args) if args else "") + "?"
 
 
-def done_text(done):
-    """(words, bad) for how a run ended, as the page says it (app.js doneText)."""
-    if not isinstance(done, dict):
-        return "The run ended without a result (connection lost?).", True
-    secs = "%.1f s" % done["wall_s"] if isinstance(done.get("wall_s"), (int, float)) else ""
-    why = ": %s" % done["reason"] if done.get("reason") else ""
-    if done.get("unreachable"):
-        return term.safe("Host unreachable%s." % why), True
-    if done.get("timed_out"):
-        return term.safe("Timed out after %s%s." % (secs, why)), True
-    if done.get("exit") != 0:
-        return term.safe("Failed (exit %s)%s." % (done.get("exit"), why)), True
-    return "Done in %s." % secs, False
-
-
-def offer_text(offer):
-    """A run's safe-list offer, which the CLI token gets without its code: its words, and where to approve it."""
-    return term.safe("Do this automatically next time? %s: approve it on the page, or hk safe approve %s"
-                     % (offer.get("words") or "", offer.get("id")))
-
-
-def tap_words(verb, answer, c):
-    """What a case tap's answer says, in the page's words (app.js caseEls, tapWords, resolveTap)."""
-    already = answer.get("closed") and "Closed already: %s" % answer["closed"] or "Accepted already."
-    if verb == "resolve":
-        if answer.get("already"):
-            return already
-        if answer.get("check"):
-            return "%s.%s" % (answer.get("words") or "", " Closed: %s." % answer["closed"] if answer.get("closed") else "")
-        return "Resolved."
-    if answer.get("note"):
-        return "Added to the notes for %s: %s" % (c.get("host"), answer["note"])
-    if answer.get("already"):
-        return already
-    if verb == "accept":
-        return "Accepted: each change takes a tap."
-    if verb == "dismiss" and _reasoned(c):
-        return "Done." if c.get("idea") == "accepted" else "Dismissed."
-    return "Done."
+def offer_lines(offer):
+    """A run's safe-list offer, which the CLI token gets without its code (so with no button): the server's words, then
+    its button's name and where to approve it."""
+    return [term.safe(offer.get("words") or ""), term.safe("%s: on the page, or hk safe approve %s"
+                                                          % (offer.get("button") or "Approve", offer.get("id")))]
 
 
 def open_command(cid, agent):
@@ -397,27 +395,11 @@ def open_command(cid, agent):
 
 
 def tab_argv(cid, argv):
-    """zellij's command for a new tab of the session this runs in, named for the case, running `argv`."""
-    return ["zellij", "action", "new-tab", "--name", "case %d" % cid, "--"] + list(argv)
-
-
-def question_answers(questions, picks, texts):
-    """The answers a question prompt posts, as the page's form builds them (app.js questionsForm): per question its own
-    words `{"text"}`, else the label picked, or for a pick-any the labels in the options' order."""
-    out = {}
-    for q, picked, text in zip(questions, picks, texts):
-        if text is not None and text.strip():
-            out[q.get("question")] = {"text": text}
-        elif q.get("multiSelect"):
-            out[q.get("question")] = [label for label in _labels(q) if label in picked]
-        else:
-            out[q.get("question")] = picked[0]
-    return out
-
-
-def _labels(q):
-    return [str(o.get("label") if o.get("label") is not None else "") for o in q.get("options") or []
-            if isinstance(o, dict)]
+    """zellij's command for a new tab of the session this runs in, named for the case, running `argv` under this
+    process's own PATH: a tab's command gets the environment of the zellij server, not of the caller, and the server's
+    PATH may lack where `hk` and `claude` live."""
+    return ["zellij", "action", "new-tab", "--name", "case %d" % cid, "--", "env",
+            "PATH=" + os.environ.get("PATH", os.defpath)] + list(argv)
 
 
 def initial_value(p):
@@ -475,9 +457,16 @@ class Screen:
     def size(self):
         try:
             s = os.get_terminal_size(self.fd_out)    # the tty's own: COLUMNS from the environment would hide a resize
-            return max(term.MIN_WIDTH, s.columns), max(MIN_ROWS, s.lines)
+            return max(term.MIN_WIDTH, s.columns), s.lines or 24    # 0 lines: a size nobody set
         except OSError:
             return 80, 24
+
+    def drop_typed(self):
+        """Drops what was typed and not read yet (the terminal's input queue)."""
+        try:
+            termios.tcflush(self.fd_in, termios.TCIFLUSH)
+        except termios.error:    # the terminal went: nothing to drop
+            pass
 
     def show(self, lines):
         """Each line over the one before, cleared to its end, and the rest of the screen cleared: a full redraw that
@@ -603,8 +592,9 @@ class ListView(View):
             row = self.rows[self.index]
             if row.kind == "finding":
                 app.push(FindingView(row.item))
-            else:
-                app.push(CaseView(row.item["case"] if row.kind in ("prompt", "turn") else row.item["id"]))
+            else:    # a prompt's row opens its case, and `p` there answers that prompt
+                app.push(CaseView(row.item["case"] if row.kind in ("prompt", "turn") else row.item["id"],
+                                  row.item["id"] if row.kind == "prompt" else None))
         elif k == "d":
             app.push(DashView())
         elif k == "t":
@@ -635,25 +625,25 @@ class ItemView(View):
 
     def __init__(self):
         super().__init__()
-        self.scroll, self.room, self.taps, self.labels, self.moved = 0, 10, [], None, 0.0
+        self.scroll, self.page, self.taps, self.labels, self.moved = 0, 10, [], None, 0.0
 
     def _drawn(self, taps):
-        """Keeps the taps of this frame, which the number keys act on, and when a refresh last changed them."""
-        labels = [(t.kind, t.label) for t in taps]
-        if self.labels is not None and labels != self.labels:
+        """Keeps the taps of this frame, which the number keys act on, and when they last changed: what a tap is (its
+        data too: a fold's Dismiss that gains a case) and the view's first frame, since a key typed while it loaded was
+        meant for what stood there before."""
+        labels = [(t.kind, t.label, t.data) for t in taps]
+        if labels != self.labels:
             self.moved = time.monotonic()
         self.labels, self.taps = labels, taps
 
     def layout(self, app, head, body, keys, width, height):
         head = hard_wrap(head, width)
         foot = tap_lines(self.taps, width) + _note_lines(app.blip or self.note, width) + [(keys, "dim")]
-        lines, self.scroll = fit(head, body, foot, height, self.scroll)
-        self.room = max(1, height - len(head) - len(foot))
+        lines, self.scroll, self.page = fit(head, body, foot, height, self.scroll)
         return lines
 
     def scroll_key(self, k):
-        step = {"down": 1, "j": 1, "up": -1, "k": -1, "pgdn": self.room, "pgup": -self.room, "home": -10 ** 9,
-                "g": -10 ** 9, "end": 10 ** 9, "G": 10 ** 9}.get(k)
+        step = scroll_step(k, self.page)
         if step is None:
             return False
         self.scroll = max(0, self.scroll + step)
@@ -661,7 +651,7 @@ class ItemView(View):
 
     def tap_key(self, app, k):
         """A number key: the tap it names in the frame on screen. One a refresh just moved takes nothing."""
-        if not (k.isdigit() and k != "0"):
+        if k not in TAP_KEYS:
             return False
         i = int(k) - 1
         if i >= len(self.taps) or self.busy:
@@ -717,7 +707,7 @@ class FindingView(ItemView):
         elif tap.kind == "dismiss-note":
             self.note = "…"
             app.post(self, "/api/cases/%s/dismiss" % ",".join(map(str, tap.data)), {},
-                     lambda app, r: self._said(app, "Dismissed."))
+                     lambda app, answer: self._said(app, cli.dismiss_text(answer, tap.data)))
         elif tap.kind == "open-case":
             app.push(CaseView(tap.data))
 
@@ -732,9 +722,10 @@ class FindingView(ItemView):
 
 
 class CaseView(ItemView):
-    def __init__(self, cid):
+    def __init__(self, cid, prompt=None):
+        """`prompt`: the id of the prompt whose row opened the case, which `p` answers (prompt_of)."""
         super().__init__()
-        self.cid, self.c, self.detail = cid, None, False
+        self.cid, self.prompt, self.c, self.detail = cid, prompt, None, False
 
     def refresh(self, app):
         try:
@@ -750,7 +741,7 @@ class CaseView(ItemView):
         text = cli.case_text(self.c, self.detail, unfold="f").rstrip("\n").split("\n")
         self._drawn(case_taps(self.c))
         head = [(text[0], "bold")] + [(line, None) for line in text[1:2]]
-        body = hard_wrap(agent_lines(self.c) + [(line, None) for line in text[2:]], width)
+        body = hard_wrap(agent_lines(self.c, self.prompt) + [(line, None) for line in text[2:]], width)
         return self.layout(app, head, body, keys, width, height)
 
     def key(self, app, k):
@@ -763,13 +754,13 @@ class CaseView(ItemView):
         elif k == "o":
             self.note = self.open(app)
         elif k == "p":
-            prompts = [p for p in (self.c.get("agent") or {}).get("prompts") or [] if isinstance(p, dict)]
-            if not prompts:
+            p = prompt_of(self.c, self.prompt)
+            if p is None:
                 self.note = "No prompt waits on this case."
-            elif prompts[0].get("kind") == "question":
-                app.push(QuestionView(self, prompts[0]))
+            elif p.get("kind") == "question":    # answering one is not built: the page and hk prompt do it
+                self.note = "Answer a question with hk prompt %s answer <label>…, or follow the turn with o." % p.get("id")
             else:
-                app.push(PromptView(self, prompts[0]))
+                app.push(PromptView(self, p))
 
     def open(self, app):
         """`o`: the conversation in a new zellij tab; outside zellij, the command to type."""
@@ -792,17 +783,20 @@ class CaseView(ItemView):
         c, verb = self.c, tap.data
         path = "/api/cases/%d/%s" % (c["id"], verb)
 
-        def said(app, answer):
-            self.note = tap_words(verb, answer, c)
+        def said(app, answer, reason=""):    # hk's own words for it
+            self.note = (cli.resolve_text(answer, c["id"], reason) if verb == "resolve"
+                         else cli.tap_text(verb, answer, c["id"], reason))
             app.refresh_soon()
 
         if verb == "expected":
             app.push(AskView(str(c.get("expected_words") or "Mark it expected?"),
                              lambda app: app.post(self, path, {}, said)))
         elif verb == "dismiss" and _reasoned(c):
+            def dismiss(app, text):
+                reason = text.strip()
+                app.post(self, path, {"reason": reason} if reason else {}, lambda app, answer: said(app, answer, reason))
             app.push(AskView("Dismiss case %d: a reason, if you like (the scout reads it). Enter sends it." % c["id"],
-                             lambda app, text: app.post(self, path, {"reason": text.strip()} if text.strip() else {},
-                                                        said), line=True))
+                             dismiss, line=True))
         else:
             check = c.get("resolve_check") if verb == "resolve" else None
             self.note = ("Running %s on %s…" % (check.get("tool"), check.get("host"))
@@ -822,12 +816,12 @@ class AskView(View):
     def frame(self, app, width, height):
         body = hard_wrap([(term.safe(line), "bold" if i == 0 else None)
                           for i, line in enumerate(str(self.words).splitlines())], width)
-        if self.typing:
-            body += [("", None)] + hard_wrap([("> " + term.safe(self.text) + "_", None)], width)
-            keys = "Enter send · Esc back"
+        foot = _note_lines(self.note, width)
+        if self.typing:    # what is typed is always on screen
+            foot += hard_wrap([("> " + term.safe(self.text) + "_", None)], width) + [("Enter send · Esc back", "dim")]
         else:
-            keys = "y yes · n no"
-        return fit(body, [], _note_lines(self.note, width) + [(keys, "dim")], height, 0)[0]
+            foot.append(("y yes · n no", "dim"))
+        return fit([], body, foot, height, 0)[0]
 
     def key(self, app, k):
         if not self.typing:
@@ -858,7 +852,7 @@ class RunView(View):
         super().__init__()
         width = app.screen.size()[0]
         self.title, self.lines, self.done, self.failed = title, [], None, None
-        self.scroll, self.top, self.room = None, 0, 10    # scroll None follows the end; `top` and `room` as last drawn
+        self.scroll, self.top, self.page = None, 0, 10    # scroll None follows the end; `top` and `page` as last drawn
         self.live = term.LiveStream(width, app.color, render=lambda text: term.stream_lines(
             text, width, app.history, keep_blank=True))
 
@@ -881,31 +875,29 @@ class RunView(View):
             if kind == "done":
                 self.done = value
             else:    # the stream ended with no result, or never started: the server's words
-                self.failed = value.message if kind == "fail" else done_text(None)[0]
+                self.failed = value.message if kind == "fail" else cli.RUN_CUT
             app.refresh_soon()    # a fix changes what the list shows
 
     def frame(self, app, width, height):
         body = hard_wrap(self.lines, width)
         if self.done is not None:
-            words, bad = done_text(self.done)
-            foot = [(words, "red" if bad else "green")]
+            code, why = cli.run_end(self.done)    # hk run's own words for how it ended
+            foot = hard_wrap([("Failed: " + why, "red") if code else ("Done.", "green")], width)
             if isinstance(self.done.get("offer"), dict):
-                foot += hard_wrap([(offer_text(self.done["offer"]), "yellow")], width)
+                foot += hard_wrap([(line, "yellow") for line in offer_lines(self.done["offer"])], width)
         elif self.failed is not None:
             foot = hard_wrap([(term.safe(self.failed), "red")], width)
         else:
             foot = [("Running… (Esc goes back; the run goes on)", "dim")]
         foot.append(("↑↓ scroll · Esc back · q quit", "dim"))
         head = hard_wrap([(term.safe(self.title), "bold")], width)
-        self.room = max(1, height - len(head) - len(foot))
-        lines, self.top = fit(head, body, foot, height, len(body) if self.scroll is None else self.scroll)
-        if self.top >= len(body) - self.room:    # scrolled to the end: it follows the end again
+        lines, self.top, self.page = fit(head, body, foot, height, len(body) if self.scroll is None else self.scroll)
+        if self.top + self.page + 1 >= len(body):    # scrolled to the end (a page is the room less its marker row)
             self.scroll = None
         return lines
 
     def key(self, app, k):
-        step = {"down": 1, "j": 1, "up": -1, "k": -1, "pgdn": self.room, "pgup": -self.room, "home": -10 ** 9,
-                "g": -10 ** 9}.get(k)
+        step = scroll_step(k, self.page)
         if k == "esc":
             app.pop()
         elif k in ("end", "G"):
@@ -916,12 +908,13 @@ class RunView(View):
 
 class PromptView(View):
     """A command's or a plan's prompt (whole, from the case's detail): a allows it, unless it is cut or the server says
-    what would run differs (`allow_why`: only Deny), d denies it with an optional reason. The page's Allow, Deny."""
+    what would run differs (`allow_why`: only Deny), d denies it with an optional reason. The page's Allow, Deny. A
+    question is not answered here (CaseView says how)."""
     polls = False
 
     def __init__(self, case_view, p):
         super().__init__()
-        self.case_view, self.p, self.scroll = case_view, p, 0
+        self.case_view, self.p, self.scroll, self.page = case_view, p, 0, 10
 
     def allowed(self):
         return not (self.p.get("cut") or self.p.get("allow_why"))
@@ -930,11 +923,13 @@ class PromptView(View):
         p = self.p
         head = hard_wrap([(term.safe("prompt %s on case %s" % (p.get("id"), p.get("case"))), "bold")], width)
         body = hard_wrap([(line, "yellow") for line in term.prompt_block(p)], width)
-        keys = ("a allow · " if self.allowed() else "") + "d deny · ↑↓ scroll · Esc back"
-        lines, self.scroll = fit(head, body, _note_lines(self.note, width) + [(keys, "dim")], height, self.scroll)
+        keys = ("a allow · " if self.allowed() else "") + "d deny · ↑↓ PgUp PgDn scroll · Esc back"
+        lines, self.scroll, self.page = fit(head, body, _note_lines(self.note, width) + [(keys, "dim")], height,
+                                            self.scroll)
         return lines
 
     def key(self, app, k):
+        step = scroll_step(k, self.page)
         if k == "esc":
             app.pop()
         elif k == "a" and self.allowed():
@@ -944,10 +939,8 @@ class PromptView(View):
                              lambda app, text: self.answer(app, {"allow": False, **({"message": text.strip()}
                                                                                     if text.strip() else {})}, "Denied."),
                              line=True))
-        elif k in ("down", "j", "pgdn"):
-            self.scroll += 1
-        elif k in ("up", "k", "pgup"):
-            self.scroll = max(0, self.scroll - 1)
+        elif step is not None:
+            self.scroll = max(0, self.scroll + step)
 
     def answer(self, app, body, words):
         if self.busy:
@@ -970,86 +963,6 @@ class PromptView(View):
             self.answered(app, "already answered")
         else:
             self.note = e.message
-
-
-class QuestionView(PromptView):
-    """A question prompt, one question at a time: a number picks an option (a pick-one moves on; a pick-any toggles, and
-    Enter moves on), o gives your own words, d is the page's "Don't answer" (a deny), Esc goes back a question. The last
-    answer sends them all."""
-
-    def __init__(self, case_view, p):
-        super().__init__(case_view, p)
-        self.qs = [q for q in p.get("questions") or [] if isinstance(q, dict)]
-        self.i, self.picks, self.texts = 0, [[] for _ in self.qs], [None for _ in self.qs]
-
-    def frame(self, app, width, height):
-        p = self.p
-        head = hard_wrap([(term.safe("prompt %s on case %s: question %d of %d" % (p.get("id"), p.get("case"),
-                                                                                  self.i + 1, len(self.qs))), "bold")],
-                         width)
-        if not self.qs:
-            return fit(head, [("No question came with it: d denies it.", None)], [("d deny · Esc back", "dim")],
-                       height, 0)[0]
-        q = self.qs[self.i]
-        body = [(term.safe(q["header"]), "dim")] if q.get("header") else []
-        body.append((term.safe("%s (%s)" % (q.get("question"), "pick any" if q.get("multiSelect") else "pick one")), "bold"))
-        for n, o in enumerate(o for o in q.get("options") or [] if isinstance(o, dict)):
-            label = str(o.get("label") if o.get("label") is not None else "")
-            mark = "[x]" if label in self.picks[self.i] else "[ ]"
-            body.append((term.safe("%s %d %s%s" % (mark, n + 1, label, ": %s" % o["description"] if o.get("description")
-                                                    else "")), None))
-        if self.texts[self.i]:
-            body.append((term.safe("your words: %s" % self.texts[self.i]), None))
-        keys = "1-9 pick · o your own words · %sd don't answer · Esc back" % (
-            "Enter next · " if q.get("multiSelect") else "")
-        return fit(head, hard_wrap(body, width), _note_lines(self.note, width) + [(keys, "dim")], height, 0)[0]
-
-    def key(self, app, k):
-        if self.busy:
-            return
-        if not self.qs:
-            super().key(app, k if k in ("d", "esc") else "")
-            return
-        q = self.qs[self.i]
-        labels = _labels(q)
-        if k.isdigit() and 0 < int(k) <= len(labels):
-            label = labels[int(k) - 1]
-            self.texts[self.i] = None
-            if not q.get("multiSelect"):
-                self.picks[self.i] = [label]
-                self.next(app)
-            elif label in self.picks[self.i]:
-                self.picks[self.i].remove(label)
-            else:
-                self.picks[self.i].append(label)
-        elif k == "enter" and q.get("multiSelect"):
-            if self.picks[self.i] or self.texts[self.i]:
-                self.next(app)
-            else:
-                self.note = "Still to answer: pick an option, or o for your own words."
-        elif k == "o":
-            app.push(AskView("Your own words for: %s" % q.get("question"), self.own, line=True))
-        elif k == "d":
-            app.push(AskView("Don't answer prompt %s: a reason, if you like (Claude reads it). Enter sends it."
-                             % self.p.get("id"), lambda app, text: self.answer(app, {"allow": False, **(
-                                 {"message": text.strip()} if text.strip() else {})}, "Denied."), line=True))
-        elif k == "esc":
-            if self.i:
-                self.i -= 1
-            else:
-                app.pop()
-
-    def own(self, app, text):
-        if text.strip():
-            self.texts[self.i], self.picks[self.i] = text, []
-            self.next(app)
-
-    def next(self, app):
-        self.note = ""
-        if self.i + 1 < len(self.qs):
-            self.i += 1
-            return
-        self.answer(app, {"allow": True, "answers": question_answers(self.qs, self.picks, self.texts)}, "Sent.")
 
 
 class ToolsView(View):
@@ -1082,11 +995,11 @@ class ToolsView(View):
             body.append((term.clip(line, width), "reverse" if i == self.index else None))
         foot = []
         if tools:
-            foot = hard_wrap([(term.safe(tools[self.index].get("description") or ""), "dim")], width)[:3]
+            foot = hard_wrap([(term.safe(tools[self.index].get("description") or ""), "dim")], width)
         foot += _note_lines(app.blip or self.note, width) + [("↑↓ move · Enter fill and run · Esc back · q quit", "dim")]
         head = [("Tools", "bold")]
         room = max(1, height - len(head) - len(foot))
-        return fit(head, body, foot, height, max(0, self.index - room + 1))[0]
+        return fit(head, body, foot, height, show_at(self.index, room))[0]
 
     def key(self, app, k):
         tools = self.tools or []
@@ -1180,7 +1093,8 @@ class FormView(View):
 
 class App:
     """The views on a stack, the status they draw from, and the loop: refresh what the top view follows, draw it, take
-    keys and the jobs' events. Every request runs on a job thread but the reads a refresh makes."""
+    keys and the jobs' events. The reads a refresh makes, `/api/tools` for a confirm's words and the history a chart asks
+    for run in the loop; every request that acts runs on a job thread."""
 
     def __init__(self, client, screen, status):
         self.client, self.screen, self.status = client, screen, status
@@ -1257,32 +1171,38 @@ class App:
             pass
 
     # the loop
-    def draw(self):
+    def draw(self, forget=False):
+        """The top view's frame. `forget`: it is the view's first frame, and what was typed before it (while its read, or
+        the key that opened it, blocked) was not typed for it."""
         width, height = self.screen.size()
         lines = self.stack[-1].frame(self, width, height)
+        if forget:
+            self.screen.drop_typed()    # before the frame shows: a key typed after it is the user's
         self.screen.show([text if style == RAW else term.paint(term.clip(text, width), style, self.color)
                           for text, style in lines[:height]])
 
     def loop(self, keys):
+        shown = None    # the view whose frame is on screen
         while self.stack:
             top = self.stack[-1]
             if top.polls and time.monotonic() >= self.next_poll:
                 top.refresh(self)
                 self.next_poll = time.monotonic() + INTERVAL_S
-            self.draw()
-            wait = max(0.0, self.next_poll - time.monotonic()) if self.stack[-1].polls else None
+            self.draw(forget=top is not shown)
+            shown = top
+            wait = max(0.0, self.next_poll - time.monotonic()) if top.polls else None
             try:
                 typed = keys.read(wait)
             except EOFError:
                 return
             for k in typed:
-                if not self.stack:
-                    break
                 view = self.stack[-1]
                 if k == "q" and not view.typing:
                     self.stack = []
                 else:
                     view.key(self, k)
+                if not self.stack or self.stack[-1] is not view:
+                    break    # the keys left were typed for a screen that is gone, and the new one is not drawn yet
             while True:
                 try:
                     view, event = self.events.get_nowait()
@@ -1294,7 +1214,8 @@ class App:
     def run(self):
         signal.set_wakeup_fd(self.wake_w, warn_on_full_buffer=False)    # a signal wakes the loop: a resize redraws
         signal.signal(signal.SIGINT, self._quit)
-        signal.signal(signal.SIGTERM, self._quit)
+        for sig in (signal.SIGTERM, signal.SIGQUIT, signal.SIGHUP):    # Ctrl-\ is a key, a closed terminal a hangup
+            signal.signal(sig, self._quit)
         signal.signal(signal.SIGTSTP, self._stop)
         signal.signal(signal.SIGWINCH, lambda *_: None)
         try:
@@ -1305,8 +1226,8 @@ class App:
         return 0
 
     def _quit(self, signum, frame):
-        """Ctrl-C and SIGTERM: the terminal back, and out at once: unwinding through a half-read answer helps no one,
-        and the jobs' requests go on, on the server."""
+        """Ctrl-C, SIGTERM, Ctrl-\\ and a hangup: the terminal back, and out at once: unwinding through a half-read answer
+        helps no one, and the jobs' requests go on, on the server."""
         self.screen.leave()
         os._exit(0)
 

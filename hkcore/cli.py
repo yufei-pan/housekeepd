@@ -724,6 +724,9 @@ def parse_run(argv, usage=RUN_USAGE, host_word=False):
     return tool, host, args, detail, raw, fresh
 
 
+RUN_CUT = "housekeepd closed the connection before the run finished"    # a run's stream ended with no `done`
+
+
 def cmd_run(client, argv):
     parsed = parse_run(argv)
     if parsed is None:
@@ -817,12 +820,13 @@ def _stream_tool(client, payload, host, raw):
         if live:
             say(live.finish())    # also when the stream was cut: what arrived is drawn
     if done is None:
-        raise Fail(3, "housekeepd closed the connection before the run finished")
+        raise Fail(3, RUN_CUT)
     return _run_exit(done)
 
 
-def _run_exit(done):
-    """The exit code of a finished run; a failure says why on stderr (the reason: `exit 1: <last stderr line>`)."""
+def run_end(done):
+    """(exit code, why) of a finished run: why is the reason (`exit 1: <last stderr line>`) or the plain cause, as safe
+    text, for a failure (a nonzero code); `hk tui` says it too."""
     code = done.get("exit")
     if done.get("timed_out"):
         code, why = 124, "timed out"
@@ -832,8 +836,14 @@ def _run_exit(done):
         code, why = 1, "no exit status"
     else:
         code, why = (code if 0 <= code <= 255 else 128 - code if code < 0 else 1), "exit %d" % code
+    return code, term.safe(done.get("reason") or why)
+
+
+def _run_exit(done):
+    """The exit code of a finished run; a failure says why on stderr."""
+    code, why = run_end(done)
     if code:
-        say("hk: %s\n" % term.safe(done.get("reason") or why), sys.stderr)
+        say("hk: %s\n" % why, sys.stderr)
     return code
 
 
@@ -1337,29 +1347,36 @@ def _tap_case(client, positional, as_json):
     answer = client.post_json("/api/cases/%d/%s" % (cid, verb), {"reason": reason} if reason else {})
     if reason and verb != "dismiss":
         say("hk: a reason is kept only with resolve and dismiss: this one wasn't\n", sys.stderr)
-    if as_json:
-        say(json.dumps(answer) + "\n")
-    elif answer.get("already") and verb == "dismiss":
-        kept = ": the reason wasn't kept" if reason else ""
-        say(term.safe("case %d: closed already (%s)%s" % (cid, answer.get("closed") or "how isn't known", kept)) + "\n")
-    elif answer.get("already"):
-        say("case %d: accepted already\n" % cid)
-    elif answer.get("note"):
-        say(term.safe("case %d: added to the host's notes: %s" % (cid, answer["note"])) + "\n")
-    else:
-        say("case %d: %s\n" % (cid, TAP_DONE[verb]))
+    say(json.dumps(answer) + "\n" if as_json else tap_text(verb, answer, cid, reason) + "\n")
     return 0
+
+
+def tap_text(verb, answer, cid, reason=""):
+    """The line `hk case <id> <verb>` says for the server's answer (hk resolve's own line for a Resolve; `hk tui` says
+    these too): safe text, no newline. `reason` is what was sent with it."""
+    if answer.get("already") and verb == "dismiss":
+        kept = ": the reason wasn't kept" if reason else ""
+        return term.safe("case %d: closed already (%s)%s" % (cid, answer.get("closed") or "how isn't known", kept))
+    if answer.get("already"):
+        return "case %d: accepted already" % cid
+    if answer.get("note"):
+        return term.safe("case %d: added to the host's notes: %s" % (cid, answer["note"]))
+    return "case %d: %s" % (cid, TAP_DONE.get(verb, "done"))
 
 
 def _dismiss_list(client, ids, reason, as_json):
     """hk case 12-13,15-21 dismiss: one Dismiss of a fold of notes (the server takes a list only when it is one fold:
     one source, host and title), said with the fold's host and title."""
-    if len(ids) == 1:
-        return _tap_case(client, [str(ids[0]), "dismiss"] + ([reason] if reason else []), as_json)
     answer = client.post_json("/api/cases/%s/dismiss" % ",".join(map(str, ids)), {"reason": reason} if reason else {})
-    if as_json:
-        say(json.dumps(answer) + "\n")
-        return 0
+    say(json.dumps(answer) + "\n" if as_json else dismiss_text(answer, ids, reason) + "\n")
+    return 0
+
+
+def dismiss_text(answer, ids, reason=""):
+    """The line for the server's answer to a Dismiss of `ids`: a fold of notes (said with the fold's host and title), or
+    one case (tap_text's). `hk tui` says it too. Safe text, no newline."""
+    if len(ids) == 1:
+        return tap_text("dismiss", answer, ids[0], reason)
     done, before = answer.get("dismissed") or [], answer.get("closed_already") or []
     what = "%s: %s" % (answer["host"], answer["title"]) if answer.get("host") else "cases " + term.case_ranges(ids)
     if done:
@@ -1367,8 +1384,7 @@ def _dismiss_list(client, ids, reason, as_json):
         line += "; closed already: case%s %s" % ("" if len(before) == 1 else "s", term.case_ranges(before)) if before else ""
     else:
         line = "closed already: %s (case%s %s)" % (what, "" if len(before) == 1 else "s", term.case_ranges(before))
-    say(term.safe(line) + "\n")
-    return 0
+    return term.safe(line)
 
 
 def _resolve(client, cid, reason, as_json):
@@ -1376,19 +1392,22 @@ def _resolve(client, cid, reason, as_json):
     found the finding still there or could not tell. A check runs the finding's tool, so the wait is the tool's: the
     server ends it at the tool's timeout, and hk waits for that answer as hk run does."""
     answer = client.post_json("/api/cases/%d/resolve" % cid, {"reason": reason} if reason else {}, timeout=None)
+    say(json.dumps(answer) + "\n" if as_json else resolve_text(answer, cid, reason) + "\n")
+    return 0 if answer.get("already") or answer.get("check") in (None, "fixed") else 1
+
+
+def resolve_text(answer, cid, reason=""):
+    """The line for the server's answer to a Resolve (`hk tui` says it too): closed already, resolved, or what its
+    check found. Safe text, no newline."""
     check = answer.get("check")
-    if as_json:
-        say(json.dumps(answer) + "\n")
-    elif answer.get("already"):
+    if answer.get("already"):
         kept = ": the reason wasn't kept" if reason else ""
-        say(term.safe("case %d: closed already (%s)%s" % (cid, answer.get("closed") or "how isn't known", kept)) + "\n")
-    elif check is None:
-        say(term.safe("case %d: %s" % (cid, answer.get("closed") or "resolved")) + "\n")
-    else:
-        head = {"fixed": "fixed", "still": "still there", "unknown": "not known"}.get(check, str(check))
-        closed = " (closed: %s)" % answer["closed"] if answer.get("closed") else ""
-        say(term.safe("case %d: %s: %s%s" % (cid, head, answer.get("words") or "", closed)) + "\n")
-    return 0 if answer.get("already") or check in (None, "fixed") else 1
+        return term.safe("case %d: closed already (%s)%s" % (cid, answer.get("closed") or "how isn't known", kept))
+    if check is None:
+        return term.safe("case %d: %s" % (cid, answer.get("closed") or "resolved"))
+    head = {"fixed": "fixed", "still": "still there", "unknown": "not known"}.get(check, str(check))
+    closed = " (closed: %s)" % answer["closed"] if answer.get("closed") else ""
+    return term.safe("case %d: %s: %s%s" % (cid, head, answer.get("words") or "", closed))
 
 
 def cmd_resolve(client, argv):

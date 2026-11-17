@@ -130,8 +130,34 @@ def test_list_numbers_the_rows_marks_the_cursor_and_fits_the_screen():
 def test_the_cursor_row_shows_when_the_list_is_longer_than_the_screen():
     st = status()
     rows = tui.rows_of(st)
-    lines = [t for t, _ in tui.list_lines(st, rows, 8, 100, 8)]
-    assert any(t.startswith("> 9 ") for t in lines) and lines[0] == "2 things need you · 1 note"
+    for at in range(len(rows)):
+        lines = [t for t, _ in tui.list_lines(st, rows, at, 100, 8)]
+        assert sum(t.startswith("> ") for t in lines) == 1 and lines[0] == "2 things need you · 1 note"
+        assert len(lines) == 8 and next(t for t in lines if t.startswith("> ")).startswith("> %d " % (at + 1))
+    top = [t for t, _ in tui.list_lines(st, rows, 0, 100, 8)]
+    assert any(re.fullmatch(r"… \d+ more lines", t) for t in top)    # and the last row has none below it
+
+
+def test_a_list_of_ten_numbers_its_rows_to_the_width_of_the_last():
+    st = status()
+    st["findings"].append(dict(st["findings"][3], key="event:10", id=15, case=None, cases=[], dismiss=False))
+    rows = tui.rows_of(st)
+    assert len(rows) == 10
+    lines = [t for t, _ in tui.list_lines(st, rows, 9, 100, 40)]
+    assert any(t.startswith("   1 prompt 31:") for t in lines) and any(t.startswith("   9 case 24 waiting") for t in lines)
+    assert any(t.startswith("> 10 case 25") for t in lines)
+
+
+def test_a_cut_body_says_how_many_lines_it_hides():
+    body = [("line %d" % i, None) for i in range(10)]
+    head, foot = [("head", None)], [("keys", None)]
+    lines, scroll, page = tui.fit(head, body, foot, 6, 0)
+    assert [t for t, _ in lines] == ["head", "line 0", "line 1", "line 2", "… 7 more lines", "keys"] and page == 3
+    lines, scroll, _ = tui.fit(head, body, foot, 6, 4)    # a page down: the marker counts what is left
+    assert [t for t, _ in lines] == ["head", "line 4", "line 5", "line 6", "… 3 more lines", "keys"]
+    lines, scroll, _ = tui.fit(head, body, foot, 6, 99)    # the end shows the last line, with no marker
+    assert [t for t, _ in lines] == ["head", "line 6", "line 7", "line 8", "line 9", "keys"] and scroll == 6
+    assert [t for t, _ in tui.fit(head, body[:4], foot, 6, 0)[0]] == ["head", "line 0", "line 1", "line 2", "line 3", "keys"]
 
 
 def test_a_long_title_is_cut_its_case_tag_kept_and_control_characters_replaced():
@@ -140,6 +166,22 @@ def test_a_long_title_is_cut_its_case_tag_kept_and_control_characters_replaced()
     lines = [t for t, _ in tui.list_lines(st, tui.rows_of(st), 0, 60, 30)]
     row = next(t for t in lines if " 3 " in t[:5])
     assert row.endswith("… [case 21]") and term.vwidth(row) <= 60 and "\x1b" not in row and "�" in row
+
+
+def test_prompt_case_and_turn_rows_replace_control_characters_and_cut_a_long_title():
+    st = status()
+    evil = "evil \x1b[2J title " + "x" * 200
+    st["agent"]["prompts"][0].update(title=evil, say="says \x1b[31m red")
+    for c in st["open_cases"]:
+        c["title"] = evil
+    for t in st["claude"]["agent"]["turns"]:
+        t["title"] = evil
+    rows = tui.rows_of(st)
+    assert {r.kind for r in rows} == {"prompt", "finding", "case", "turn"}
+    for r in rows:
+        if r.kind != "finding":
+            text, _ = tui.row_line(r, 60)
+            assert term.vwidth(text) <= 60 and "\x1b" not in text and "�" in text and text.endswith("…"), (r.key, text)
 
 
 def test_the_cursor_follows_the_item_across_a_refresh_that_reorders_the_list():
@@ -204,17 +246,74 @@ def test_a_cases_taps_are_the_servers_in_the_pages_words():
     assert [t.label for t in tui.case_taps(dict(idea, idea="accepted", taps=["dismiss"]))] == ["Done"]
 
 
-@pytest.mark.parametrize("verb,answer,words", [
-    ("resolve", {"ok": True, "closed": "resolved by you"}, "Resolved."),
-    ("resolve", {"ok": True, "already": True, "closed": "fixed"}, "Closed already: fixed"),
-    ("resolve", {"ok": True, "check": "still", "words": "still there: smbd failed"}, "still there: smbd failed."),
-    ("resolve", {"ok": True, "check": "fixed", "words": "gone", "closed": "fixed"}, "gone. Closed: fixed."),
-    ("noise", {"ok": True, "note": "smbd restarts are noise"}, "Added to the notes for hub: smbd restarts are noise"),
-    ("accept", {"ok": True}, "Accepted: each change takes a tap."), ("accept", {"ok": True, "already": True},
-                                                                      "Accepted already."),
-    ("dismiss", {"ok": True}, "Done."), ("expected", {"ok": True}, "Done.")])
-def test_a_taps_answer_in_the_pages_words(verb, answer, words):
-    assert tui.tap_words(verb, answer, case_detail(23)) == words
+class _Post:
+    """A client that answers every POST with one scripted answer."""
+
+    def __init__(self, answer):
+        self.answer = answer
+
+    def post_json(self, path, body, timeout=cli.GET_TIMEOUT_S):
+        return self.answer
+
+
+TAPS = {"dismiss": lambda c: cli._tap_case(c, ["7", "dismiss"], False),
+        "dismiss why": lambda c: cli._tap_case(c, ["7", "dismiss", "why"], False),
+        "accept": lambda c: cli._tap_case(c, ["7", "accept"], False),
+        "accept why": lambda c: cli._tap_case(c, ["7", "accept", "why"], False),
+        "expected": lambda c: cli._tap_case(c, ["7", "expected"], False),
+        "task": lambda c: cli._tap_case(c, ["7", "task"], False),
+        "resolve": lambda c: cli._resolve(c, 7, "", False),
+        "resolve why": lambda c: cli._resolve(c, 7, "because", False),
+        "fold": lambda c: cli._dismiss_list(c, [4, 5, 7], "", False),
+        "fold of one": lambda c: cli._dismiss_list(c, [4], "r", False)}
+NOTE = {"ok": True, "note": "smbd restarts are noise\x1b[2J"}
+FOLD = {"ok": True, "host": "hub", "title": "Call Trace"}
+HOW = "case 7: closed already (how isn't known)"
+
+
+@pytest.mark.parametrize("call,answer,code,out,err", [
+    ("dismiss", {"ok": True}, 0, "case 7: dismissed", ""),
+    ("expected", {"ok": True}, 0, "case 7: marked expected", ""),
+    ("task", {"ok": True}, 0, "case 7: kept as a task", ""),
+    ("accept", {"ok": True}, 0, "case 7: accepted", ""),
+    ("accept why", {"ok": True}, 0, "case 7: accepted",
+     "hk: a reason is kept only with resolve and dismiss: this one wasn't\n"),
+    ("dismiss", {"ok": True, "already": True}, 0, HOW, ""),
+    ("dismiss why", {"ok": True, "already": True}, 0, HOW + ": the reason wasn't kept", ""),
+    ("dismiss", {"ok": True, "already": True, "closed": "settled by owl"}, 0, "case 7: closed already (settled by owl)", ""),
+    ("accept", {"ok": True, "already": True}, 0, "case 7: accepted already", ""),
+    ("dismiss", NOTE, 0, "case 7: added to the host's notes: smbd restarts are noise\ufffd[2J", ""),
+    ("resolve", {"ok": True}, 0, "case 7: resolved", ""),
+    ("resolve", {"ok": True, "closed": "resolved by you"}, 0, "case 7: resolved by you", ""),
+    ("resolve", {"ok": True, "already": True, "closed": "fixed"}, 0, "case 7: closed already (fixed)", ""),
+    ("resolve why", {"ok": True, "already": True}, 0, HOW + ": the reason wasn't kept", ""),
+    ("resolve", {"ok": True, "check": "fixed", "words": "gone", "closed": "fixed"}, 0,
+     "case 7: fixed: gone (closed: fixed)", ""),
+    ("resolve", {"ok": True, "check": "still", "words": "still there: 2 sectors"}, 1,
+     "case 7: still there: still there: 2 sectors", ""),
+    ("resolve", {"ok": True, "check": "unknown", "words": ""}, 1, "case 7: not known: ", ""),
+    ("fold", dict(FOLD, dismissed=[4, 5], closed_already=[]), 0, "2 notes dismissed: hub: Call Trace", ""),
+    ("fold", dict(FOLD, dismissed=[4], closed_already=[5, 7]), 0,
+     "1 note dismissed: hub: Call Trace; closed already: cases 5, 7", ""),
+    ("fold", dict(FOLD, dismissed=[], closed_already=[4, 5, 7]), 0, "closed already: hub: Call Trace (cases 4-5, 7)", ""),
+    ("fold", {"ok": True, "dismissed": [4, 5], "closed_already": []}, 0, "2 notes dismissed: cases 4-5, 7", ""),
+    ("fold of one", {"ok": True}, 0, "case 4: dismissed", ""),
+    ("fold of one", {"ok": True, "already": True}, 0, HOW.replace("7", "4") + ": the reason wasn't kept", "")])
+def test_hk_says_for_a_taps_answer_what_it_said_before_the_tui_shared_it(capsys, call, answer, code, out, err):
+    """hk case, hk resolve and the fold's Dismiss: the words are cli's tap_text, resolve_text and dismiss_text now."""
+    assert TAPS[call](_Post(answer)) == code
+    assert capsys.readouterr() == (out + "\n", err)
+
+
+@pytest.mark.parametrize("done,code,err", [
+    ({"exit": 0}, 0, ""), ({"exit": 1, "reason": "exit 1: boom\x1b[0m"}, 1, "hk: exit 1: boom\ufffd[0m\n"),
+    ({"exit": 3}, 3, "hk: exit 3\n"), ({"exit": 300}, 1, "hk: exit 300\n"), ({"exit": -2}, 130, "hk: exit -2\n"),
+    ({"exit": None}, 1, "hk: no exit status\n"), ({"exit": 1, "timed_out": True, "reason": "slow"}, 124, "hk: slow\n"),
+    ({"exit": 0, "timed_out": True}, 124, "hk: timed out\n"), ({"unreachable": True}, 255, "hk: host unreachable\n"),
+    ({"unreachable": True, "reason": "ssh: no route"}, 255, "hk: ssh: no route\n")])
+def test_hk_run_says_how_a_run_ended_as_it_did_before(capsys, done, code, err):
+    assert cli._run_exit(done) == code
+    assert capsys.readouterr() == ("", err)
 
 
 def test_a_case_shows_what_hk_show_prints_and_its_conversation():
@@ -231,45 +330,62 @@ def test_a_case_shows_what_hk_show_prints_and_its_conversation():
 
 
 def test_a_waiting_prompt_shows_whole_in_its_case():
-    c = case_detail(24, agent={"state": "waiting", "prompts": [PROMPT]})
+    long = dict(PROMPT, shown="cd /srv\n  nvidia-smi -q\n  echo \"the middle\"\ntail -n 5 log",
+                description="Reads the GPU\nand logs it")
+    c = case_detail(24, agent={"state": "waiting", "prompts": [long]})
     lines = [t for t, _ in tui.agent_lines(c)]
-    assert lines[0] == "Claude Code: waiting" and "p answers it." in lines
-    assert any("nvidia-smi -q" in t for t in lines)
+    assert lines[0] == "Claude Code: waiting" and "p answers prompt 31." in lines
+    for want in ("cd /srv", "nvidia-smi -q", "the middle", "tail -n 5 log", "Reads the GPU", "and logs it"):
+        assert any(want in t for t in lines), want
 
 
-@pytest.mark.parametrize("state", tui.TURN_STATES)
-def test_o_follows_a_turn_that_is_going(state):
+def test_a_question_waiting_shows_its_text_and_says_how_to_answer_it():
+    q = dict(PROMPT, id=33, kind="question", tool="AskUserQuestion", say="Claude asks", shown="", questions=[
+        {"question": "Which disk?", "options": [{"label": "sda"}, {"label": "sdb", "description": "the new one"}]}])
+    c = case_detail(24, agent={"state": "waiting", "prompts": [q]})
+    lines = [t for t, _ in tui.agent_lines(c)]
+    assert any("Which disk? (pick one)" in t for t in lines) and any("sdb: the new one" in t for t in lines)
+    assert any("hk prompt 33 answer <label>" in t for t in lines) and "o opens it in a new tab." in lines
+    assert not any(t.startswith("p answers") for t in lines)    # a question is answered with hk prompt
+    assert tui.prompt_of(c)["id"] == 33 and tui.prompt_of(case_detail(24)) is None
+
+
+def test_p_answers_the_prompt_the_row_named_else_the_first():
+    c = case_detail(24, agent={"state": "waiting", "prompts": [PROMPT, dict(PROMPT, id=32)]})
+    assert tui.prompt_of(c)["id"] == 31 and tui.prompt_of(c, 32)["id"] == 32 and tui.prompt_of(c, 99)["id"] == 31
+    assert "p answers prompt 32." in [t for t, _ in tui.agent_lines(c, 32)]
+
+
+@pytest.mark.parametrize("state", ["queued", "running", "waiting", "closing", "limited"])    # not tui.TURN_STATES
+def test_o_follows_a_turn_that_is_going(state):    # itself: a state dropped from it would be a second writer
     argv, words = tui.open_command(24, {"state": state, "resume_cmd": RESUME})
     assert argv == ["hk", "ask", "--case", "24"] and words == "hk ask --case 24"
-    assert tui.tab_argv(24, argv) == ["zellij", "action", "new-tab", "--name", "case 24", "--", "hk", "ask", "--case",
-                                      "24"]
+
+
+def test_a_tab_runs_its_command_under_the_callers_path(monkeypatch):
+    """zellij starts a tab's command in the zellij server's environment, whose PATH may lack where hk and claude are."""
+    monkeypatch.setenv("PATH", "/made/up/bin:/usr/bin")
+    assert tui.tab_argv(24, ["hk", "ask", "--case", "24"]) == [
+        "zellij", "action", "new-tab", "--name", "case 24", "--", "env", "PATH=/made/up/bin:/usr/bin", "hk", "ask",
+        "--case", "24"]
+    assert tui.tab_argv(23, ["sh", "-c", RESUME])[-5:] == ["env", "PATH=/made/up/bin:/usr/bin", "sh", "-c", RESUME]
 
 
 @pytest.mark.parametrize("state", ["idle", ""])
 def test_o_opens_the_conversation_itself_between_turns(state):
     argv, words = tui.open_command(23, {"state": state, "resume_cmd": RESUME})
     assert argv == ["sh", "-c", RESUME] and words == RESUME
-    assert tui.tab_argv(23, argv)[-3:] == ["sh", "-c", RESUME]
     assert tui.open_command(23, {"state": state, "resume_cmd": ""}) == (None, "No conversation on case 23 yet.")
     assert tui.open_command(23, None) == (None, "No conversation on case 23 yet.")
 
 
-def test_a_questions_answers_are_shaped_as_the_pages():
-    qs = [{"question": "Which?", "options": [{"label": "a"}, {"label": "b"}]},
-          {"question": "Any?", "multiSelect": True, "options": [{"label": "x"}, {"label": "y"}, {"label": "z"}]},
-          {"question": "Words?", "options": [{"label": "p"}]}]
-    assert tui.question_answers(qs, [["b"], ["z", "x"], []], [None, None, " my own "]) == {
-        "Which?": "b", "Any?": ["x", "z"], "Words?": {"text": " my own "}}
-
-
-@pytest.mark.parametrize("done,words", [
-    ({"exit": 0, "wall_s": 1.25}, ("Done in 1.2 s.", False)),
-    ({"exit": 1, "wall_s": 1.0, "reason": "exit 1: boom"}, ("Failed (exit 1): exit 1: boom.", True)),
-    ({"exit": None, "timed_out": True, "wall_s": 30.0}, ("Timed out after 30.0 s.", True)),
-    ({"unreachable": True, "reason": "ssh: no route"}, ("Host unreachable: ssh: no route.", True)),
-    (None, ("The run ended without a result (connection lost?).", True))])
-def test_a_runs_end_in_the_pages_words(done, words):
-    assert tui.done_text(done) == words
+def test_a_resume_offer_is_said_in_the_servers_words_and_its_buttons_name():
+    offer = {"id": 5, "words": "From now on, on hub: when the Host card finds `smbd failed`, restart smbd, at most once a "
+             "day.", "button": "Resume auto-fix", "resume": True}
+    assert tui.offer_lines(offer) == [offer["words"], "Resume auto-fix: on the page, or hk safe approve 5"]
+    new = {"id": 6, "words": "From now on\x1b[2J", "button": "Do this automatically next time", "resume": False}
+    assert tui.offer_lines(new) == ["From now on\ufffd[2J",
+                                    "Do this automatically next time: on the page, or hk safe approve 6"]
 
 
 def test_keys():
@@ -279,6 +395,55 @@ def test_keys():
     assert tui.parse_keys("\x1bq") == ["esc", "q"]    # Esc then q: never a sequence
     assert tui.parse_keys("\x1b[I\x1b[<0;3;4M\x01é") == ["é"]    # a focus or mouse report, a control: nothing
     assert tui._PARTIAL.search("\x1b") and tui._PARTIAL.search("x\x1b[1") and not tui._PARTIAL.search("\x1b[A")
+
+
+def _item_app(st):
+    return type("App", (), {"status": st, "blip": "", "history": None})()
+
+
+def test_only_the_digits_one_to_nine_name_a_tap():
+    st = status()
+    view = tui.FindingView(st["findings"][0])
+    acted = []
+    view.act = lambda app, tap: acted.append(tap.label)
+    app = _item_app(st)
+    view.frame(app, 100, 30)
+    view.moved -= tui.INERT_S + 1    # the first frame's moment has passed
+    for k in ("²", "③", "０", "٠", "0", "x", "up", "10"):    # a superscript, circled, full-width and Arabic-Indic digit
+        assert view.tap_key(app, k) is False
+    assert acted == [] and view.tap_key(app, "1") and view.tap_key(app, "9") and acted == ["Restart smbd"]
+
+
+def test_a_tap_number_takes_nothing_while_the_taps_are_new():
+    st = status()
+    view = tui.FindingView(st["findings"][0])
+    acted = []
+    view.act = lambda app, tap: acted.append(tap.label)
+    app = _item_app(st)
+    view.frame(app, 100, 30)    # the view's first frame: a digit typed while it loaded was meant for something else
+    assert view.tap_key(app, "1") and acted == [] and "just changed" in view.note
+    view.moved -= tui.INERT_S + 0.01
+    view.frame(app, 100, 30)    # the same taps: nothing moved them
+    assert view.tap_key(app, "1") and acted == ["Restart smbd"] and view.note == ""
+
+
+def test_a_tap_whose_data_changed_is_new_too():
+    """A fold's Dismiss that gains a case keeps its label: the key was meant for the fold as it was."""
+    st = status()
+    note = st["findings"][3]
+    note.update(cases=[22, 27], case=22, dismiss=True)
+    view = tui.FindingView(note)
+    acted = []
+    view.act = lambda app, tap: acted.append((tap.label, tap.data))
+    app = _item_app(st)
+    view.frame(app, 100, 30)
+    view.moved -= tui.INERT_S + 1
+    view.frame(app, 100, 30)
+    assert view.tap_key(app, "1") and acted == [("Dismiss", [22, 27])]
+    note["cases"] = [22, 27, 28]
+    view.frame(app, 100, 30)
+    assert view.taps[0].label == "Dismiss" and view.tap_key(app, "1") and acted == [("Dismiss", [22, 27])]
+    assert "just changed" in view.note
 
 
 def test_hard_wrap_loses_and_folds_nothing():
@@ -331,6 +496,7 @@ class _Handler(BaseHTTPRequestHandler):
             answers = {"/api/status": srv.status, "/api/tools": srv.tools, "/api/history": {"points": []}}
             m = re.fullmatch(r"/api/cases/(\d+)", path)
             value = srv.cases.get(int(m.group(1))) if m else answers.get(path)
+        time.sleep(srv.delays.get(path, 0))    # a slow read: the view is blocked in it, and keys pile up
         self._send(404, {"error": "not found"}) if value is None else self._send(200, value)
 
     def do_POST(self):
@@ -361,7 +527,7 @@ class FakeAPI(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     def __init__(self, path):
         super().__init__(path, _Handler)
         self.lock = threading.Lock()
-        self.status, self.tools, self.requests, self.answers = status(), [], [], {}
+        self.status, self.tools, self.requests, self.answers, self.delays = status(), [], [], {}, {}
         self.cases = {cid: case_detail(cid) for cid in (21, 22, 23, 24, 25, 26)}
         self.run_lines = ["## Restarted\n", "smbd is active\n"]
         self.run_done = {"exit": 0, "wall_s": 0.4, "run_id": 5}
@@ -369,6 +535,10 @@ class FakeAPI(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     def posts(self, path=None):
         with self.lock:
             return [(p, b) for m, p, b in self.requests if m == "POST" and (path is None or p == path)]
+
+    def gets(self, path):
+        with self.lock:
+            return sum(1 for m, p, _ in self.requests if m == "GET" and p == path)
 
 
 @pytest.fixture
@@ -435,8 +605,25 @@ class Term:
     def press(self, *keys):
         for k in keys:
             os.write(self.master, {"enter": b"\r", "esc": b"\x1b", "up": b"\x1b[A", "down": b"\x1b[B",
+                                   "pgup": b"\x1b[5~", "pgdn": b"\x1b[6~", "home": b"\x1b[H",
                                    "backspace": b"\x7f"}.get(k, k.encode()))
             self.pump(0.15 if k == "esc" else 0.05)    # an Esc waits ESC_WAIT_S for an arrow key's bytes
+
+    def send(self, text):
+        """`text` in one write, so the TUI reads it together: a paste, or keys typed faster than a frame."""
+        os.write(self.master, text.encode())
+        self.pump(0.1)
+
+    def settle(self):
+        """Waits out a view's first moments, in which a tap's number takes nothing (INERT_S)."""
+        self.pump(tui.INERT_S + 0.15)
+
+    def wait_for_get(self, api, path, count=1, timeout=60):
+        """Until the TUI has asked for `path` `count` times: it is blocked in the read when `delays` slows it."""
+        end = time.monotonic() + timeout
+        while api.gets(path) < count:
+            assert time.monotonic() < end, "no GET %s" % path
+            self.pump(0.02)
 
     def ended(self, timeout=30):
         end = time.monotonic() + timeout
@@ -481,16 +668,21 @@ def test_a_fix_button_confirmed_n_runs_nothing_y_posts_the_pages_run(api, screen
     t.until("2 things need you")
     t.press("down", "enter")    # the second row: the fail finding
     t.until("[1] Restart smbd  [2] Look into it")
+    t.settle()
     t.press("1")
     t.until("Restart smbd on hub?")
     assert "Restarts a unit." in t.frame()
+    t.press("esc")    # Esc says no, as n does
+    t.until("[1] Restart smbd")
+    t.press("1")
+    t.until("Restart smbd on hub?")
     t.press("n")
     t.until("[1] Restart smbd")
     t.press("1")
     t.until("Restart smbd on hub?")
     assert api.posts("/api/run") == []    # a no ran nothing
     t.press("y")
-    t.until("Done in 0.4 s.")
+    t.until("Done.")
     assert "smbd is active" in t.frame() and "Restarted" in t.frame()
     assert api.posts("/api/run") == [("/api/run", {"tool": "unit-restart", "args": {"unit": "smbd"}, "confirm": True,
                                                    "host": "hub", "for": {"tool": "host", "host": "hub", "key": "k2"}})]
@@ -508,6 +700,7 @@ def test_a_refused_run_shows_the_servers_words(api, screen):
     t.until("2 things need you")
     t.press("down", "enter")
     t.until("[1] Restart smbd")
+    t.settle()
     t.press("1")
     t.until("Restart smbd on hub?")
     t.press("y")
@@ -531,10 +724,11 @@ def test_a_refresh_that_reorders_the_list_keeps_the_key_on_its_item(api, screen)
     assert "   2 ● gpu1: nfsd.service failed" in t.frame()
     t.press("enter")
     t.until("[1] Restart smbd")
+    t.settle()
     t.press("1")
     t.until("Restart smbd on hub?")
     t.press("y")
-    t.until("Done in")
+    t.until("Done.")
     assert [b["for"] for _, b in api.posts("/api/run")] == [{"tool": "host", "host": "hub", "key": "k2"}]
 
 
@@ -545,6 +739,7 @@ def test_case_taps_post_the_pages_bodies_and_say_the_answer(api, screen):
     t.until("2 things need you")
     t.press("down", "down", "down", "enter")    # case 23
     t.until("[1] Resolve  [2] Expected  [3] Dismiss")
+    t.settle()
     t.press("2")
     t.until("Mark this as expected on hub?")
     t.press("n")
@@ -553,9 +748,9 @@ def test_case_taps_post_the_pages_bodies_and_say_the_answer(api, screen):
     t.press("2")
     t.until("Mark this as expected on hub?")
     t.press("y")
-    t.until("Done.")
+    t.until("case 23: marked expected")    # hk's words
     t.press("1")
-    t.until("still there: 2 sectors.")
+    t.until("case 23: still there: still there: 2 sectors")
     assert api.posts() == [("/api/cases/23/expected", {}), ("/api/cases/23/resolve", {})]
     api.answers["/api/cases/23/dismiss"] = (400, {"error": "a look case closes when its finding clears"})
     t.press("3")
@@ -568,11 +763,12 @@ def test_a_scouts_dismiss_takes_an_optional_reason(api, screen):
     t.until("2 things need you")
     t.press(*["down"] * 8, "enter")    # case 25, the last row
     t.until("[1] Accept  [2] Make it a task  [3] Dismiss")
+    t.settle()
     t.press("3")
     t.until("a reason, if you like")
     t.press(*"not now q")    # a q here is a letter
     t.press("enter")
-    t.until("Dismissed.")
+    t.until("case 25: dismissed")
     assert api.posts() == [("/api/cases/25/dismiss", {"reason": "not now q"})]
 
 
@@ -581,7 +777,7 @@ def test_p_answers_a_waiting_prompt_from_the_whole_detail(api, screen):
     t = screen()
     t.until("2 things need you")
     t.press("enter")    # the prompt's row opens its case
-    t.until("p answers it.")
+    t.until("p answers prompt 31.")
     t.press("p")
     t.until("a allow · d deny")
     t.press("a")
@@ -595,8 +791,20 @@ def test_p_answers_a_waiting_prompt_from_the_whole_detail(api, screen):
     assert api.posts() == [("/api/prompts/31", {"allow": True}), ("/api/prompts/31", {"allow": False,
                                                                                        "message": "use the log"})]
     api.answers["/api/prompts/31"] = (410, {"error": "that prompt isn't waiting any more"})
-    t.press("p", "a")
+    t.press("p")
+    t.until("a allow · d deny")
+    t.press("a")
     t.until("already answered")
+
+
+def test_a_finding_cards_heading_is_wrapped_with_the_rest_and_keeps_the_host_and_age():
+    st = status()
+    for card in st["cards"]:
+        card["title"] = "Disk usage and free space by filesystem"
+    lines = tui.finding_lines(st["findings"][0], st, 30)
+    assert all(term.vwidth(t) <= 30 for t, _ in lines)
+    text = "".join(t for t, _ in lines)
+    assert "Disk usage and free space by filesystem · hub · " in text and "ago" in text
 
 
 def test_a_prompt_whose_command_differs_offers_only_deny(api, screen):
@@ -604,7 +812,9 @@ def test_a_prompt_whose_command_differs_offers_only_deny(api, screen):
         PROMPT, differs=True, allow_why="what would run differs from what you read")]})
     t = screen()
     t.until("2 things need you")
-    t.press("enter", "p")
+    t.press("enter")
+    t.until("p answers prompt 31.")
+    t.press("p")
     t.until("d deny")
     assert "a allow" not in t.frame() and "what would run differs" in t.frame()
     t.press("a")
@@ -612,28 +822,202 @@ def test_a_prompt_whose_command_differs_offers_only_deny(api, screen):
     assert api.posts() == []
 
 
-def test_a_question_is_answered_as_the_page_answers_it(api, screen):
-    q = dict(PROMPT, kind="question", tool="AskUserQuestion", say="Claude asks", shown="", questions=[
-        {"question": "Which disk?", "options": [{"label": "sda"}, {"label": "sdb", "description": "the new one"}]},
-        {"question": "Which checks?", "multiSelect": True, "options": [{"label": "smart"}, {"label": "fsck"}]},
-        {"question": "Anything else?", "options": [{"label": "no"}]}])
+def test_a_question_shows_its_text_and_p_says_how_to_answer_it(api, screen):
+    q = dict(PROMPT, id=33, kind="question", tool="AskUserQuestion", say="Claude asks", shown="", questions=[
+        {"question": "Which disk?", "options": [{"label": "sda"}, {"label": "sdb", "description": "the new one"}]}])
     api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [q]})
     t = screen()
     t.until("2 things need you")
-    t.press("enter", "p")
-    t.until("Which disk? (pick one)")
-    t.press("2")
-    t.until("Which checks? (pick any)")
     t.press("enter")
-    t.until("Still to answer")
-    t.press("2", "1", "enter")
-    t.until("Anything else?")
-    t.press("o")
-    t.until("Your own words for: Anything else?")
-    t.press(*"keep sdb", "enter")
-    t.until("Sent.")
-    assert api.posts() == [("/api/prompts/31", {"allow": True, "answers": {
-        "Which disk?": "sdb", "Which checks?": ["smart", "fsck"], "Anything else?": {"text": "keep sdb"}}})]
+    t.until("Which disk? (pick one)")
+    assert "sdb: the new one" in t.frame() and "hk prompt 33 answer <label>" in t.frame()
+    t.press("p")
+    t.until("Answer a question with hk prompt 33 answer <label>")
+    t.pump(0.3)
+    assert api.posts() == [] and "a allow" not in t.frame()
+
+
+def test_p_answers_the_prompt_of_the_row_that_opened_the_case(api, screen):
+    two = [dict(PROMPT, cut=True), dict(PROMPT, id=32, shown="rm -rf /tmp/x", cut=True)]
+    api.status["agent"]["prompts"] = two
+    api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [
+        PROMPT, dict(PROMPT, id=32, shown="rm -rf /tmp/x")]})
+    t = screen()
+    t.until("2 things need you")
+    t.press("down", "enter")    # the second prompt's row
+    t.until("p answers prompt 32.")
+    t.press("p")
+    t.until("prompt 32 on case 24")
+    assert "rm -rf /tmp/x" in t.frame() and "nvidia-smi" not in t.frame()
+    t.press("a")
+    t.until("Allowed.")
+    assert api.posts() == [("/api/prompts/32", {"allow": True})]
+
+
+def test_a_long_prompt_says_it_is_cut_and_pages_to_its_last_line(api, screen):
+    shown = "\n".join("line %d" % i for i in range(1, 62))    # 61 lines on 24 rows
+    api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [dict(PROMPT, shown=shown)]})
+    t = screen(rows=24)
+    t.until("2 things need you")
+    t.press("enter")
+    t.until("Claude Code: waiting")
+    assert re.search(r"… \d+ more lines", t.frame())    # the case's body is cut: it says so
+    t.press("p")
+    t.until("a allow · d deny")
+    first = t.frame()
+    assert re.search(r"… \d+ more lines", first) and "line 1\r" in first and "line 61" not in first
+    t.press("pgdn")
+    t.until(lambda f: "line 1\r" not in f and "line 21" in f)    # a page is the 21 rows the marker leaves
+    t.press("pgdn", "pgdn")
+    t.until("line 61")
+    assert "more lines" not in t.frame()    # the end has nothing below it
+    t.press("pgup")
+    t.until("more lines")
+    t.press("home")
+    t.until("line 1\r")
+
+
+def test_a_note_dismiss_the_server_answers_as_closed_already_says_so(api, screen):
+    api.answers["/api/cases/22/dismiss"] = (200, {"ok": True, "already": True, "closed": "settled by owl"})
+    t = screen()
+    t.until("2 things need you")
+    t.press(*["down"] * 5, "enter")
+    t.until("[1] Dismiss  [2] Open case 22")
+    t.settle()
+    t.press("1")
+    t.until("case 22: closed already (settled by owl)")
+    assert "dismissed" not in t.frame()
+
+
+def test_a_folds_dismiss_says_what_hk_says(api, screen):
+    api.status["findings"][3].update(cases=[22, 27])
+    api.answers["/api/cases/22,27/dismiss"] = (200, {"ok": True, "dismissed": [], "closed_already": [22, 27],
+                                                      "host": "hub", "title": "Call Trace"})
+    t = screen()
+    t.until("2 things need you")
+    t.press(*["down"] * 5, "enter")
+    t.until("[1] Dismiss")
+    t.settle()
+    t.press("1")
+    t.until("closed already: hub: Call Trace (cases 22, 27)")
+    assert api.posts() == [("/api/cases/22,27/dismiss", {})]
+
+
+def test_a_failed_run_and_a_resume_offer_are_said_in_hks_words_and_the_servers(api, screen):
+    api.tools = [{"name": "unit-restart", "description": "Restarts a unit."}]
+    api.run_done = {"exit": 1, "wall_s": 0.4, "reason": "exit 1: boom", "offer": {
+        "id": 5, "words": "From now on, on hub: restart smbd, at most once a day.", "button": "Resume auto-fix",
+        "resume": True}}
+    t = screen()
+    t.until("2 things need you")
+    t.press("down", "enter")
+    t.until("[1] Restart smbd")
+    t.settle()
+    t.press("1")
+    t.until("Restart smbd on hub?")
+    t.press("y")
+    t.until("Failed: exit 1: boom")
+    assert "From now on, on hub: restart smbd, at most once a day." in t.frame()
+    assert "Resume auto-fix: on the page, or hk safe approve 5" in t.frame()
+
+
+# -- keys that were not typed for the frame they act on ---------------------------------------------------
+
+def test_keys_read_together_never_act_on_a_view_that_was_not_drawn(api, screen):
+    api.tools = [{"name": "journal", "title": "Journal", "order": 1, "hosts": ["hub"],
+                  "params": {"since": {"type": "text", "default": "1h", "choices": [], "description": ""}}}]
+    api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [PROMPT]})
+    api.cases[25] = case_detail(25, taps=["accept", "task", "dismiss"])
+    t = screen()
+    t.until("2 things need you")
+    t.press("down", "enter")    # a finding: "1y" in one write opens its confirm, which y then never answers
+    t.until("[1] Restart smbd")
+    t.settle()
+    t.send("1y")
+    t.until("Restart smbd on hub?")
+    t.pump(0.5)
+    assert api.posts("/api/run") == []
+    t.press("esc")
+    t.until("[1] Restart smbd")
+    t.press("esc")
+    t.until("2 things need you")
+    t.press("t")    # two lines pasted: the second Enter is for a form that was not drawn
+    t.until("> journal · reads · Journal")
+    t.send("\r\r")
+    t.until("Run Journal on hub")
+    t.pump(0.5)
+    assert api.posts() == [] and "Done." not in t.frame()
+    t.press("esc")
+    t.until("> journal")
+    t.press("esc")
+    t.until("2 things need you")
+    t.press("g", "enter")    # the prompt row: "pa" in one write opens the prompt, which a then never allows
+    t.until("p answers prompt 31.")
+    t.send("pa")
+    t.until("a allow · d deny")
+    t.pump(0.5)
+    assert api.posts() == []
+    t.press("esc")
+    t.until("p answers prompt 31.")
+    t.press("esc")
+    t.until("2 things need you")
+    t.press("G", "enter")    # a typed line pasted with its Enter and a q behind it: the q is not a quit
+    t.until("[3] Dismiss")
+    t.settle()
+    t.press("3")
+    t.until("a reason, if you like")
+    t.send("not now\rq")
+    t.until("case 25: dismissed")
+    t.pump(0.3)
+    assert t.p.poll() is None and api.posts() == [("/api/cases/25/dismiss", {"reason": "not now"})]
+
+
+def test_a_key_typed_while_a_view_loads_is_dropped_before_its_frame_shows(api, screen):
+    api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [PROMPT]})
+    api.delays["/api/cases/24"] = 2.0
+    t = screen()
+    t.until("2 things need you")
+    t.press("enter")    # the prompt's row: its case's read blocks for 2 s
+    t.wait_for_get(api, "/api/cases/24")
+    t.press("p")    # typed meanwhile, for the list that is still on screen: it must not open a prompt it never saw
+    t.until("p answers prompt 31.")
+    t.pump(0.6)
+    assert "d deny" not in t.frame() and api.posts() == []
+    t.press("p")    # a key typed after the frame is the user's
+    t.until("a allow · d deny")
+
+
+def test_a_key_typed_while_a_confirms_words_load_is_dropped_too(api, screen):
+    """The confirm's words come from /api/tools, read before the confirm is drawn: a y typed meanwhile is not an answer."""
+    api.tools = [{"name": "unit-restart", "description": "Restarts a unit."}]
+    api.delays["/api/tools"] = 2.0
+    t = screen()
+    t.until("2 things need you")
+    t.press("down", "enter")
+    t.until("[1] Restart smbd")
+    t.settle()
+    before = api.gets("/api/tools")
+    t.press("1")
+    t.wait_for_get(api, "/api/tools", before + 1)
+    t.press("y")    # typed for a confirm nobody has seen yet
+    t.until("Restart smbd on hub?")
+    t.pump(0.6)
+    assert api.posts("/api/run") == [] and "Restart smbd on hub?" in t.frame()
+    t.press("y")
+    t.until("Done.")
+
+
+def test_a_number_typed_while_a_case_loads_taps_nothing(api, screen):
+    api.cases[23] = case_detail(23, taps=["resolve", "dismiss"])
+    api.delays["/api/cases/23"] = 2.0
+    t = screen()
+    t.until("2 things need you")
+    t.press("down", "down", "down", "enter")
+    t.wait_for_get(api, "/api/cases/23")
+    t.press("1")
+    t.until("[1] Resolve  [2] Dismiss")
+    t.pump(1.0)    # its frame is not new any more, and the number was dropped: nothing was resolved
+    assert api.posts() == []
 
 
 def test_look_into_it_posts_the_finding_and_opens_its_case(api, screen):
@@ -642,6 +1026,7 @@ def test_look_into_it_posts_the_finding_and_opens_its_case(api, screen):
     t.until("2 things need you")
     t.press("down", "enter")
     t.until("[2] Look into it")
+    t.settle()
     t.press("2")
     t.until("case 23 · hub · look")
     assert api.posts() == [("/api/ask", {"finding": 11})]
@@ -652,8 +1037,9 @@ def test_a_notes_dismiss_posts_its_cases(api, screen):
     t.until("2 things need you")
     t.press(*["down"] * 5, "enter")    # the capture's note
     t.until("[1] Dismiss  [2] Open case 22")
+    t.settle()
     t.press("1")
-    t.until("Dismissed.")
+    t.until("case 22: dismissed")
     assert api.posts() == [("/api/cases/22/dismiss", {})]
 
 
@@ -669,13 +1055,17 @@ def test_the_tools_form_runs_with_the_pages_payload_and_confirms_a_change(api, s
     t.press("enter")
     t.until("Run Journal on hub")
     t.press("backspace", "backspace", "2", "d", "enter")
-    t.until("Done in")
-    t.press("esc", "esc", "down", "enter")
+    t.until("Done.")
+    t.press("esc")
+    t.until("↑↓ field")
+    t.press("esc")
+    t.until("↑↓ move · Enter fill and run")
+    t.press("down", "enter")
     t.until("one of: hub, gpu1, vm1")    # "any": every host
     t.press(*"gpu1", "down", *"smbd", "enter")
     t.until("Run unit-restart on gpu1 with unit=smbd?")
     t.press("y")
-    t.until("Done in")
+    t.until("Done.")
     assert api.posts() == [
         ("/api/run", {"tool": "journal", "host": "hub", "args": {"since": "2d"}, "detail": True, "by_hand": True}),
         ("/api/run", {"tool": "unit-restart", "host": "gpu1", "args": {"unit": "smbd"}, "detail": True, "by_hand": True,
@@ -695,38 +1085,45 @@ def _fake_zellij(base):
 def test_o_opens_a_new_zellij_tab_inside_zellij(api, screen, state, command):
     api.cases[23] = case_detail(23, agent={"state": state, "session": "s", "resume_cmd": RESUME})
     args = _fake_zellij(api.base)
-    t = screen(env={"ZELLIJ": "0", "PATH": "%s:%s" % (api.base / "bin", os.environ.get("PATH", ""))})
+    path = "%s:%s" % (api.base / "bin", os.environ.get("PATH", ""))
+    t = screen(env={"ZELLIJ": "0", "PATH": path})
     t.until("2 things need you")
     t.press("down", "down", "down", "enter")
     t.until("o opens it in a new tab.")
     t.press("o")
     t.until("Opened in a new tab:")
-    assert args.read_text().splitlines() == ["action", "new-tab", "--name", "case 23", "--"] + command
+    # the tab's command runs under this process's PATH, not the zellij server's
+    assert args.read_text().splitlines() == ["action", "new-tab", "--name", "case 23", "--", "env", "PATH=" + path] + command
     assert api.posts() == []
 
 
-def test_o_outside_zellij_shows_the_command(api, screen):
-    api.cases[23] = case_detail(23, agent={"state": "idle", "session": "s", "resume_cmd": RESUME})
-    t = screen()
+@pytest.mark.parametrize("state,words", [("idle", "cd /var/lib/housekeepd/agent && claude --resume"),
+                                         ("running", "hk ask --case 23")])
+def test_o_outside_zellij_shows_the_command_and_runs_nothing(api, screen, state, words):
+    api.cases[23] = case_detail(23, agent={"state": state, "session": "s", "resume_cmd": RESUME})
+    args = _fake_zellij(api.base)    # on the PATH, and it must not be called
+    t = screen(env={"PATH": "%s:%s" % (api.base / "bin", os.environ.get("PATH", ""))})
     t.until("2 things need you")
     t.press("down", "down", "down", "enter")
     t.until("o opens it in a new tab.")
     t.press("o")
-    t.until("In a terminal: cd /var/lib/housekeepd/agent && claude --resume")
+    t.until("In a terminal: " + words)
+    t.pump(0.5)
+    assert not args.exists()
 
 
-@pytest.mark.parametrize("how", ["q", "ctrl-c", "sigterm"])
+@pytest.mark.parametrize("how", ["q", "ctrl-c", "sigterm", "ctrl-backslash", "sighup"])
 def test_the_terminal_comes_back(api, screen, how):
     t = screen()
     t.until("2 things need you")
     assert not t.cooked()
+    assert termios.tcgetattr(t.slave)[3] & termios.ISIG    # Ctrl-C and Ctrl-Z stay signals: cbreak, not raw
     if how == "q":
         t.press("q")
-    elif how == "ctrl-c":
-        t.p.send_signal(signal.SIGINT)
     else:
-        t.p.send_signal(signal.SIGTERM)
-    assert t.ended() == 0 and _restored(t)
+        t.p.send_signal({"ctrl-c": signal.SIGINT, "sigterm": signal.SIGTERM, "ctrl-backslash": signal.SIGQUIT,
+                         "sighup": signal.SIGHUP}[how])
+    assert t.ended() == 0 and _restored(t), t.out[-300:]
 
 
 def test_an_error_gives_the_terminal_back(api, screen):
@@ -747,9 +1144,11 @@ def test_ctrl_z_gives_the_terminal_back_until_fg(api, screen):
     t.out = b""
     t.p.send_signal(signal.SIGTSTP)
     t.pump(0.5)
-    stopped = Path("/proc/%d/stat" % t.p.pid).read_text().rsplit(")", 1)[1].split()[0] == "T"
-    if stopped:    # its group may be orphaned under the test runner: then the kernel drops the stop, and it goes on
-        assert t.cooked()
+    end = time.monotonic() + 10
+    while Path("/proc/%d/stat" % t.p.pid).read_text().rsplit(")", 1)[1].split()[0] != "T":    # it stops, as SIGTSTP does
+        assert time.monotonic() < end, "Ctrl-Z did not stop hk tui"
+        t.pump(0.05)
+    assert t.cooked()
     assert (cli.WATCH_OFF + tui.ALT_OFF) in t.out.decode(errors="replace")
     t.p.send_signal(signal.SIGCONT)
     t.until(lambda f: "2 things need you" in f and t.out.decode(errors="replace").rfind(tui.ALT_ON)
