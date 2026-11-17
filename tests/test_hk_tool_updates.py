@@ -202,7 +202,10 @@ def test_a_listing_of_the_test_machines_kernel_folder_fails(tmp_path):
     folder) would let it pass with the answer unread."""
     with pytest.raises(AssertionError, match="a test listed /usr/lib/modules"):
         mod.pending_reboot(has_only("pacman"), never, OLD)
+    with pytest.raises(AssertionError, match="a test listed /usr/lib/modules"):
+        list(os.scandir("/usr/lib/modules"))    # os.walk and glob list through it
     os.listdir(tmp_path)    # any other folder lists as ever
+    list(os.scandir(tmp_path))
 
 
 def test_a_kernel_folder_one_level_down_is_not_a_kernel(tmp_path):

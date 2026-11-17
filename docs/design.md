@@ -657,8 +657,9 @@ reads from it, as the behaviour is today:
 - A kernel downgraded by hand on a host with the hook gets no note before the reboot, since the hook keeps the newer
   folder and it is the newest of its kind. After that reboot, where the hook's cleanup (`linux-modules-cleanup.service`)
   is not enabled, the newer folder stays: the card shows a note naming it, with a Reboot button, on every run (a tap
-  reboots the host and the note is still there) until an upgrade passes that release or someone removes the folder. On
-  a host without the hook a downgrade is noted.
+  reboots the host and the note is still there) until the host runs the newest kernel of its kind or the newer folders
+  are removed; an upgrade that installs a newer kernel changes the release the note names, and does not end it. On a
+  host without the hook a downgrade is noted.
 - A container with a kernel package installed gets a note naming the host's release and the package's kernel, with a
   Reboot button, on every run: its running release is no folder there.
 

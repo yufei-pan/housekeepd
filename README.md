@@ -114,7 +114,8 @@ installed, joined by "or". How that reads in the shapes that are not plain:
 - A kernel downgraded by hand on a host with kernel-modules-hook gets no note before the reboot: the hook keeps the
   newer kernel's folder, and that is the newest of its kind. After that reboot, where the hook's cleanup
   (`linux-modules-cleanup.service`) is not enabled, the newer folder stays, and the card shows a note naming it, with a
-  Reboot button, on every run until something removes that folder.
+  Reboot button, on every run. The note ends when the host runs the newest kernel of its kind, or when the newer
+  folders are removed; an upgrade that installs a newer kernel changes the release it names.
 - No modules folder, or no kernel in it, reads as no reboot pending: a container on its host's kernel, but also a host
   whose last kernel package was removed. A container with a kernel package installed gets a note naming the host's
   release and the package's kernel, with a Reboot button, on every run.
@@ -138,13 +139,13 @@ run (so its answer reaches the page first), once a daily update that runs now ha
 `systemctl stop housekeepd-reboot.timer housekeepd-reboot.service` on the host drops a reboot in either phase). The
 note's button passes `if_pending=true`: with nothing pending any more the run answers "already done" and reboots
 nothing; if the check could not run (the host's kernels or its package manager's check gave no answer, or it has no
-package manager the tool knows) the run goes ahead, since the note said a reboot was pending, and says in one line that
-it could not check. The button goes at the next Updates run after the host answers
-again and the note at the one after (the card runs every 10 minutes and a finding closes after 2 clean runs, so up to
-about 20 minutes after the host answers again), so a note still there after a quick reboot is no sign that it failed,
-and a tap meanwhile is harmless. The Tools list and `hk run reboot --host H` reboot unconditionally. If the note is
-still there two Updates runs after the host answers again (about 20 minutes: by then the card has run twice on the new
-boot) and no update is running, the reboot did not happen, and `hk read journal <host> unit=housekeepd-reboot` says why.
+package manager the tool knows) the run goes ahead, since the note said a reboot was pending, and says in one line
+that it could not check. The button goes at the next Updates run after the host answers again and the note at the one
+after (the card runs every 10 minutes and a finding closes after 2 clean runs, so up to about 20 minutes after the
+host answers again), so a note still there after a quick reboot is no sign that it failed, and a tap meanwhile is
+harmless. The Tools list and `hk run reboot --host H` reboot unconditionally. If the note is still there two Updates
+runs after the host answers again (about 20 minutes: by then the card has run twice on the new boot) and no update is
+running, the reboot did not happen, and `hk read journal <host> unit=housekeepd-reboot` says why.
 `_lib/tunnel-programs.txt` names the programs that carry a tunnel to this host, one a line; the core ships it with `frpc`
 (the one program the reader understands), and a site may replace it with its own list, or with one of comments only to say
 no tunnel runs there. A running one's config, named by `-c <file>`, `-c=<file>`, `--config <file>` or `--config=<file>`
