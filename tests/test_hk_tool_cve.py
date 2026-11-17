@@ -1591,7 +1591,6 @@ def test_a_pacman_kernel_pacman_owns_is_asked_at_its_installed_version(tool, hos
     pacman_host(host, "openssl 3.6.5-1\nlinux 6.12.1-1\n")
     host.answers[("pacman", "-Sl")] = (0, (HK / "tests/fixtures/cve/pacman-sl.txt").read_text()
                                        + "core linux 6.12.1-1 [installed]\n", "")
-    host.answers[("pacman", "-Qlq")] = (0, "/usr/lib/modules/%s/vmlinuz\n" % RELEASE, "")
     fake.tracker_doc = [group("AVG-9", ["linux"], [A], status="Fixed", fixed="6.12.2-1")] + fake.tracker_doc
     fake.add_kev(A, "Linux", "Kernel")
     r = go(tool, host, fake)

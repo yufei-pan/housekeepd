@@ -1524,9 +1524,20 @@ entries go last, in the same commit as the change:
   and compare there. Translating one program's name for a thing into another's holds a rule per packager, and each
   packager not yet seen is the next finding. Found by a step back after the second fix round (RULES, "Step back when
   findings repeat"), not by a third round.
-- Sharpened the same day (the CVE watch's running kernel, `hkinv.replaced_kernel`): where no place shares a name, one
-  translation can't be avoided. The CVE tracker knows a kernel only by its package version, and after an upgrade nothing
-  on the host carries the running kernel's version in pacman's terms. The translation then stays in one function, covers
-  only the packagers the other side knows (the tracker files groups only for the distribution's own kernels, built from
-  one package recipe), names whatever it can't place as not asked, and errs toward showing a CVE (a first release's `.0`
-  reads the kernel older, never newer).
+
+## 2026-11-17 One translation where no place shares a name
+- Changed: on a pacman host, between a kernel upgrade and the reboot, the CVE watch asks the tracker about the running
+  kernel at its own version (`hkinv.replaced_kernel`): the folder kernel-modules-hook keeps names the kind (`pkgbase`),
+  the one installed package of that kind is the package, and the version is the release less the kind's ending with a
+  first release's `.0` dropped. Before, the card named "the running kernel" Not asked and asked the tracker about the
+  installed kernel, which doesn't run, and the kernel's package lost its running mark.
+- Why we had to change: a known-exploited kernel bug fixed by the upgrade read as fixed while the old kernel still ran
+  (the tracker's `linux` groups hold one, fixed in 6.19.12-1), and hosts run weeks and several upgrades between reboots;
+  the push for a known-exploited bug needs the running mark.
+- Original design was wrong because: it took the package that owns the running kernel's file for the running kernel,
+  which holds only until an upgrade replaces the package; pacman keeps one version installed, where dpkg and rpm keep
+  each kernel's package beside the others.
+- Lesson: "Compare where both sides already use one name" holds where such a place exists. Where none does (the tracker
+  speaks only package versions, the host only a release), translate once: in one function, only for the packagers the
+  other side covers (the tracker files groups only for the distribution's own kernels, built from one package recipe),
+  naming whatever it can't place as not asked, and erring toward showing a finding rather than hiding one.
