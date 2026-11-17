@@ -1354,26 +1354,25 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   typed, through the slots if not; then a stop is `idle`/`stopped`, and a good last result `idle`/`ok`; then a turn the
   limit refused is `limited`; then a failure line (the result's words, else stderr's last line, else how it ended) and
   `idle`/`failed`; the failure line comes even when words are waiting. Words written to the process and not proved taken
-  (`_left` lists them) start a turn of their own after a turn that closed. On a failed end they go with whatever
-  does start, or wait in `agent_held` for the next message: nothing retries for them, and a word the CLI did read can be sent
-  again. After an `init` such a word may have been read, so it is held as one untyped message that says so and asks Claude
-  to check what was done first (`agentrules.unproved_message`, `_unproved`): a look or a `tell` that carries it keeps its
-  mode, a person's next word is typed as ever, and a line on the case says the words are kept, naming the note when one
-  goes with them. A process that never reached `init` saved nothing (a line killed between its `started` and the first
-  `init` is not on disk), so its words stay bare and keep their mark, and so does a word that a process which says what
-  it started never started (`_started`): only the words it started go behind the caution. A limit retry's carry-on note
-  is not a word: a failed end holds what was told with it and never the note, and a daemon stop keeps it, since the next
-  start is the retry. A Stop drops them. A limit's end is the exception for what was written to the process: the refusal
-  is the CLI's own answer (not probed: no run reached a refusal), so the session its retry resumes has the words it
-  took, and only what never reached the process (its outbox) or what it says it never started goes with whatever does
-  start, which starts at once and finds out. When the limit closed a turn (a `result` after an `init`), a line the
-  process started after that `result` and before any `init` goes the same way, bare: the session may not have it, and a
-  repeat beats a loss. A word the process had started and lost there, killed outright before it saved it, is a known
-  limitation (docs/limitations.md, "A reply can be lost if a restart lands the moment a turn starts or ends around it";
-  for a CLI that says nothing of what it started, also "A word typed as a turn ends, then a crash in that moment, leaves
-  no trace"). A new `init` forgets the last result, so a crash in a later turn isn't taken for the earlier good one, and
-  a failed result it forgets gets its failure line first (not one a stop caused). A background task flagged `ambient` (a
-  watcher the CLI starts itself) never keeps stdin open.
+  (`_left` lists them) start a turn of their own after a turn that closed. On a failed end they go with whatever does
+  start, or wait in `agent_held` for the next message: nothing retries for them, and a word the CLI did read can be sent
+  again. After an `init` such a word may have been read, so it is held as one untyped message that says so and asks
+  Claude to check what was done first (`agentrules.unproved_message`, `_unproved`): a look or a `tell` that carries it
+  keeps its mode, a person's next word is typed as ever, and a line on the case says the words are kept, naming the note
+  when one goes with them. A process that never reached `init` saved nothing (a line killed between its `started` and
+  the first `init` is not on disk), so its words stay bare and keep their mark, and so does a word that a process which
+  says what it started never started (`_started`): only the words it started go behind the caution. A limit retry's
+  carry-on note is not a word: a failed end holds what was told with it and never the note, and a daemon stop keeps it,
+  since the next start is the retry. A Stop drops them. A limit's end is the exception for what was written to the
+  process: the refusal is the CLI's own answer (not probed: no run reached a refusal), so the session its retry resumes
+  has the words it took, and only what never reached the process (its outbox) or what it says it never started goes with
+  whatever does start, which starts at once and finds out. When the limit closed a turn (a `result` after an `init`), a
+  line the process started after that `result` and before any `init` goes the same way, bare: the session may not have
+  it, and a repeat beats a loss. A word the process had started and lost there, killed outright before it saved it, is a
+  known limitation (docs/limitations.md, "A reply can be lost if Claude Code is killed outright the moment it starts on
+  it", whose last part covers a CLI that says nothing of what it started). A new `init` forgets the last result, so a
+  crash in a later turn isn't taken for the earlier good one, and a failed result it forgets gets its failure line first
+  (not one a stop caused). A background task flagged `ambient` (a watcher the CLI starts itself) never keeps stdin open.
 - *A prompt.* A `can_use_tool` is a row in `agent_prompts` with the redacted command, plan or input (`shown`, and
   `differs` when that isn't what would run), a one-time code, and the case `waiting` until none is open. The raw input is
   in the runner's memory only, for what an Allow sends back as `updatedInput` and the refusal's own check. No client

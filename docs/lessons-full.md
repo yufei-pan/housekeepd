@@ -1457,7 +1457,8 @@ entries go last, in the same commit as the change:
   showed where the guess was wrong. A word queued 18 and 29 ms before a `result` (two probe runs) is not covered by it,
   and one written 2 s before a text-only turn's `result` was queued the same way and began its own turn after it: the
   `result` cleared it, so a crash, or a daemon killed outright, before the word's own turn began lost it (the "ends"
-  half of the limitation "A reply can be lost if a restart lands the moment a turn starts or ends around it"). A
+  half of the limitation then named "A reply can be lost if a restart lands the moment a turn starts or ends around
+  it"). A
   background task's own turn brings an `init` with no line of ours (a real run on 2.1.326: two `init`s, one `started`),
   and the old rule would take the oldest held word at it (nothing was held in that run). And after a crash every word
   left went untyped behind a caution, though the CLI had never started some of them.

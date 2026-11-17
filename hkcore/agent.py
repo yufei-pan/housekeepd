@@ -1682,7 +1682,7 @@ class AgentRunner:
                 # before the write, so the `init` or `result` the CLI sends after it finds the entry in `unseen`, where
                 # both rules act (the reader takes no lock). A silent CLI's `result` read between the two clears it too,
                 # as it clears every word in `unseen`, so the word is not held: that CLI's known limitation
-                # (docs/limitations.md, "A word typed as a turn ends, then a crash in that moment, leaves no trace")
+                # (docs/limitations.md, "A reply can be lost if Claude Code is killed outright...", its last part)
                 proc.unseen.append(seen)
                 stamp = _stamp(proc, seen)    # a `started` finds its line through `stamps`, set before the write
                 if not self._write(proc, _user_line(scrub.redact(text, self.config.secrets()), proc.session, stamp)):
