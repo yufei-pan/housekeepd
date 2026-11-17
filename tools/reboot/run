@@ -13,8 +13,10 @@ handling and card refresh then say whether the host came back.
 `if_pending=true` (the note's button sends it) makes the run act only if a reboot is still pending: after a quick reboot
 the button stays until the Updates card's next run on the new boot and the note until the one after (every 10 minutes),
 so a tap meanwhile would otherwise reboot the host again. With nothing pending it schedules nothing and answers "already done". A check that
-could not run (hktool.pending_reboot gives None: the package manager's check gave no answer, or none is known) is not "nothing pending": the person
-asked for the reboot from a note that said one was, so the run goes ahead and says in one line that it could not check.
+could not run (hktool.pending_reboot gives None: a pacman host's kernel modules folder could not be read, dnf's check
+gave no answer, apt's reboot-required flag, or /boot with no flag, could not be read, or no package manager is known) is
+not "nothing pending": the person asked for the reboot from a note that said one was, so the run goes ahead and says in
+one line that it could not check.
 The Tools list and `hk run reboot --host HOST` leave `if_pending` out, and reboot unconditionally.
 
 A second run while one waits (in its timer's DELAY_S, or behind a running update) starts nothing new: the service is
@@ -50,7 +52,7 @@ UNIT = "housekeepd-reboot"    # the transient timer's and service's name: a fixe
 # runner.py) and the runner's DRAIN_S (2 s) bound the hub's side. 10 s covers those, plus a slow mobile link to the phone.
 DELAY_S = 10    # so the run's answer reaches the page first: see the comment above, and reboot_argv's `--on-active`
 # One systemctl show or systemd-run call: they answer in a few ms (systemctl show took 0.00 s, timed 2026-11-13), and
-# update-retry's `show` and hktool.pending_reboot's pacman give the same calls the same 10 s.
+# update-retry's `show` gives the same call the same 10 s.
 CMD_S = 10
 # The cut for systemd-run's first error line in the status line: the messages seen are one sentence, the longest known
 # ("Failed to start transient timer unit: Unit housekeepd-reboot.timer was already loaded.") is 86 characters, so 200

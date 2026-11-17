@@ -1,6 +1,6 @@
-"""The reboot tool (housekeepd/tools/reboot/run), with fake systemctl, systemd-run and pacman: nothing here reboots.
-It reads what the host boots into and hands the reboot to systemd as its last command. Only a person starts it
-(tool.toml `person_only`): tests/test_hk_person_only.py."""
+"""The reboot tool (housekeepd/tools/reboot/run), with fake systemctl, systemd-run and dnf, and a pacman host's kernel
+modules folder made in a temp folder: nothing here reboots. It reads what the host boots into and hands the reboot to
+systemd as its last command. Only a person starts it (tool.toml `person_only`): tests/test_hk_person_only.py."""
 import datetime
 import io
 import os
@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from hk_testlib import HK, load_run, py39
+from hk_testlib import HK, load_run, modules_folder, py39
 
 mod = load_run("reboot")
 
@@ -21,14 +21,14 @@ def host(monkeypatch):
 
 class Fake:
     """A recording `run`. units: {unit: (LoadState, ActiveState)}, an unlisted unit is not-found; scheduled: the
-    reboot's own service is loaded; run_rc and run_err: systemd-run's answer; pacman: what `pacman -Q <the kernel's package>` prints;
-    show_rc: {unit: rc} for a `systemctl show` that does not answer (1, or 124 for a timeout); race: a tap that raced
-    this one makes the reboot's unit just as systemd-run is called, so systemd-run fails and the service is loaded;
-    dnf_rc: what `dnf -q needs-restarting -r` exits with (1 = a reboot is needed; 124 = it timed out)."""
+    reboot's own service is loaded; run_rc and run_err: systemd-run's answer; show_rc: {unit: rc} for a `systemctl show`
+    that does not answer (1, or 124 for a timeout); race: a tap that raced this one makes the reboot's unit just as
+    systemd-run is called, so systemd-run fails and the service is loaded; dnf_rc: what `dnf -q needs-restarting -r`
+    exits with (1 = a reboot is needed; 124 = it timed out)."""
 
-    def __init__(self, units, scheduled=False, run_rc=0, run_err="", pacman="", show_rc=None, race=False, dnf_rc=None,
+    def __init__(self, units, scheduled=False, run_rc=0, run_err="", show_rc=None, race=False, dnf_rc=None,
                  dnf_plugin=True):
-        self.units, self.scheduled, self.run_rc, self.run_err, self.pacman = units, scheduled, run_rc, run_err, pacman
+        self.units, self.scheduled, self.run_rc, self.run_err = units, scheduled, run_rc, run_err
         self.dnf_plugin = dnf_plugin
         self.show_rc, self.race, self.dnf_rc = show_rc or {}, race, dnf_rc
         self.calls = []
@@ -49,8 +49,6 @@ class Fake:
                 self.scheduled = True
                 return 1, "", "Failed to start transient timer unit: Unit housekeepd-reboot.timer was already loaded.\n"
             return self.run_rc, "Running timer as unit: housekeepd-reboot.timer\n", self.run_err
-        if argv[:2] == ["pacman", "-Q"] and len(argv) == 3:    # pacman answers "<name> <version>", through Provides too
-            return (0, self.pacman + "\n", "") if self.pacman else (1, "", "error: package '%s' was not found\n" % argv[2])
         if argv[:2] == ["dnf", "-q"] and self.dnf_rc is not None:
             if not self.dnf_plugin:    # dnf without needs-restarting: exit 1, its words on stderr (Rocky 9, dnf 4.14)
                 return 1, "", "No such command: needs-restarting. Please use /usr/bin/dnf --help\n"
@@ -64,41 +62,46 @@ def only(*programs):
     return lambda name: "/usr/bin/" + name if name in programs else None
 
 
-def go(fake, has=only(), pacman=None, release="6.1", consoles=None, tmp=None, args=(), proc_stat=None, modules_dir=None):
-    if pacman is not None:
-        fake.pacman = pacman
+def go(fake, has=only(), release="6.1", consoles=None, tmp=None, args=(), proc_stat=None, modules_dir=None):
     buf = io.StringIO()
-    empty = str(HK / "tests" / "no-such-folder")    # no /boot or /var/run of the host running the tests decides one
+    empty = str(HK / "tests" / "no-such-folder")    # no /boot, /var/run or modules folder of the host running the tests
     rc = mod.main(list(args), run=fake, has=has, release=release, out=buf,
                   consoles=consoles if consoles is not None else empty, boot_dir=tmp or empty, flag_dir=tmp or empty,
                   proc_stat=str(proc_stat or empty), modules_dir=str(modules_dir or empty))
     return rc, buf.getvalue()
 
 
-def test_the_reboot_is_left_to_systemd_and_scheduling_is_the_runs_last_command():    # Review Focus 1
+# A pacman host running 7.2.10-arch1-1. PENDING: a newer kernel installed beside it (kernel-modules-hook kept the
+# running one's folder). BOOTED: the running one is the newest installed, and the previous kernel's folder is still
+# there (the state after a reboot into what was installed, where the hook's cleanup has not moved it yet).
+PENDING = {"7.2.10-arch1-1": "linux", "7.2.11-arch1-1": "linux"}
+BOOTED = {"7.2.9-arch1-1": "linux", "7.2.10-arch1-1": "linux"}
+GONE = {"7.2.11-arch1-1": "linux"}    # an upgrade without the hook replaced the running kernel's folder
+NOT_A_FOLDER = __file__    # a file where the modules folder is: it can't be listed, so the check has no answer
+
+
+def test_the_reboot_is_left_to_systemd_and_scheduling_is_the_runs_last_command(tmp_path):    # Review Focus 1
     fake = Fake(units={"update.service": ("loaded", "inactive")})
-    rc, out = go(fake, has=only("pacman"), pacman="linux 7.2.11.arch1-1", release="7.2.10-arch1-1")
+    rc, out = go(fake, has=only("pacman"), release="7.2.10-arch1-1", modules_dir=modules_folder(tmp_path, PENDING))
     assert rc == 0 and fake.calls[-1] == mod.reboot_argv(["update.service"])
     assert not any(c[:2] == ["systemctl", "reboot"] or c[0] in ("reboot", "shutdown") for c in fake.calls)
     assert "Rebooting vps in 10 s: kernel 7.2.10-arch1-1 -> 7.2.11-arch1-1" in out and "ok [reboot] reboot in 10 s" in out
     assert "waits" not in out
 
 
-def test_the_running_kernels_own_package_decides_whether_a_reboot_is_pending(tmp_path):
-    """An Arch Linux ARM kernel is `linux-rpi-<flavour>`: pacman answers `-Q linux-rpi` (the running kernel's pkgbase) through
-    Provides, and the release carries the tag the package's version leaves out."""
-    folder = tmp_path / "6.12.116-1-rpi"
-    folder.mkdir()
-    (folder / "pkgbase").write_text("linux-rpi\n")
+def test_the_running_kernels_own_kind_decides_whether_a_reboot_is_pending(tmp_path):
+    """linux and linux-lts installed, booted into lts: a newer stock kernel is not what boots next, a newer lts is. The
+    kernels are read from their folders: pacman is not asked."""
+    lts = {"6.12.58-1-lts": "linux-lts", "7.2.10-arch1-1": "linux", "7.2.11-arch1-1": "linux"}
     fake = Fake(units={"update.service": ("loaded", "inactive")})
-    rc, out = go(fake, has=only("pacman"), pacman="linux-rpi-box 6.12.120-1", release="6.12.116-1-rpi",
-                 args=["if_pending=true"], modules_dir=tmp_path)
-    assert ["pacman", "-Q", "linux-rpi"] in fake.calls and ["pacman", "-Q", "linux"] not in fake.calls
-    assert "Rebooting vps in 10 s: kernel 6.12.116-1-rpi -> 6.12.120-1" in out and fake.calls[-1][0] == "systemd-run"
+    rc, out = go(fake, has=only("pacman"), release="6.12.58-1-lts", args=["if_pending=true"],
+                 modules_dir=modules_folder(tmp_path / "a", lts))
+    assert "already done: vps runs 6.12.58-1-lts" in out and not [c for c in fake.calls if c[0] == "systemd-run"]
     fake = Fake(units={"update.service": ("loaded", "inactive")})
-    rc, out = go(fake, has=only("pacman"), pacman="linux-rpi-box 6.12.116-1", release="6.12.116-1-rpi",
-                 args=["if_pending=true"], modules_dir=tmp_path)    # booted into what is installed
-    assert "already done: vps runs 6.12.116-1-rpi" in out and not [c for c in fake.calls if c[0] == "systemd-run"]
+    rc, out = go(fake, has=only("pacman"), release="6.12.58-1-lts", args=["if_pending=true"],
+                 modules_dir=modules_folder(tmp_path / "b", dict(lts, **{"6.12.59-1-lts": "linux-lts"})))
+    assert "Rebooting vps in 10 s: kernel 6.12.58-1-lts -> 6.12.59-1-lts" in out and fake.calls[-1][0] == "systemd-run"
+    assert not [c for c in fake.calls if c[0] == "pacman"]
 
 
 def test_the_argv_is_exactly_this():
@@ -195,9 +198,9 @@ def test_a_systemd_run_that_fails_with_nothing_scheduled_is_still_a_fail():
 
 
 @pytest.mark.parametrize("rc", [1, 124])
-def test_a_systemctl_that_does_not_answer_for_an_update_unit_refuses(rc):
+def test_a_systemctl_that_does_not_answer_for_an_update_unit_refuses(rc, tmp_path):
     fake = Fake(units={"update.service": ("loaded", "activating")}, show_rc={"apt-daily-upgrade.service": rc})
-    got, out = go(fake, has=only("pacman"), pacman="linux 7.2.11.arch1-1", release="7.2.10-arch1-1")
+    got, out = go(fake, has=only("pacman"), release="7.2.10-arch1-1", modules_dir=modules_folder(tmp_path, PENDING))
     assert got == 0 and not any(c[0] == "systemd-run" for c in fake.calls)    # nothing was scheduled
     assert ("fail [reboot] systemctl did not answer, so nothing was scheduled: can't tell whether a daily update is "
             "running, and a reboot could cut it") in out
@@ -210,8 +213,9 @@ def test_a_failed_show_of_the_reboots_own_service_reads_as_not_scheduled_and_sys
     assert fake.calls[-1][0] == "systemd-run" and "ok [reboot] reboot in 10 s" in out
 
 
-def test_no_pending_reboot_still_reboots_and_says_so():
-    rc, out = go(Fake(units={}), has=only("pacman"), pacman="linux 7.2.10.arch1-1", release="7.2.10-arch1-1")
+def test_no_pending_reboot_still_reboots_and_says_so(tmp_path):
+    rc, out = go(Fake(units={}), has=only("pacman"), release="7.2.10-arch1-1",
+                 modules_dir=modules_folder(tmp_path, BOOTED))
     assert "Rebooting vps in 10 s: no reboot is pending (it runs 7.2.10-arch1-1)" in out
 
 
@@ -262,40 +266,51 @@ def test_if_pending_with_nothing_pending_schedules_nothing_and_says_it_is_done(t
     stat.write_text("cpu  1 2 3\nbtime 1700000000\nprocesses 5\n")
     since = time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(1700000000))
     fake = Fake(units={"update.service": ("loaded", "inactive")})
-    rc, out = go(fake, has=only("pacman"), pacman="linux 7.2.10.arch1-1", release="7.2.10-arch1-1",
-                 args=["if_pending=true"], proc_stat=stat)
+    rc, out = go(fake, has=only("pacman"), release="7.2.10-arch1-1", args=["if_pending=true"], proc_stat=stat,
+                 modules_dir=modules_folder(tmp_path, BOOTED))    # the old kernel's folder is still there
     assert rc == 0 and out == "```status\nok [reboot] already done: vps runs 7.2.10-arch1-1 since %s\n```\n" % since
     assert not any(c[0] == "systemd-run" for c in fake.calls)    # a tap on a note that outlived the reboot is harmless
     assert "Rebooting" not in out and "open its console" not in out
 
 
-def test_if_pending_without_a_boot_time_still_says_done():
-    rc, out = go(Fake(units={}), has=only("pacman"), pacman="linux 7.2.10.arch1-1", release="7.2.10-arch1-1",
-                 args=["if_pending=true"])
+def test_if_pending_without_a_boot_time_still_says_done(tmp_path):
+    rc, out = go(Fake(units={}), has=only("pacman"), release="7.2.10-arch1-1", args=["if_pending=true"],
+                 modules_dir=modules_folder(tmp_path, BOOTED))
     assert "ok [reboot] already done: vps runs 7.2.10-arch1-1\n" in out
 
 
-def test_if_pending_with_a_pending_reboot_schedules_as_ever():
+def test_if_pending_with_a_pending_reboot_schedules_as_ever(tmp_path):
     fake = Fake(units={"update.service": ("loaded", "inactive")})
-    rc, out = go(fake, has=only("pacman"), pacman="linux 7.2.11.arch1-1", release="7.2.10-arch1-1",
-                 args=["if_pending=true"])
+    rc, out = go(fake, has=only("pacman"), release="7.2.10-arch1-1", args=["if_pending=true"],
+                 modules_dir=modules_folder(tmp_path, PENDING))
     assert fake.calls[-1] == mod.reboot_argv(["update.service"]) and "already done" not in out
     assert "Rebooting vps in 10 s: kernel 7.2.10-arch1-1 -> 7.2.11-arch1-1" in out
 
 
-# A check that could not run (hktool.pending_reboot gives None): pacman failing (the Fake's pacman with no text), dnf
-# timing out, not found or without its needs-restarting command. It is not "nothing pending", so the run does not say
-# "already done".
-NO_ANSWER = [dict(has=only("pacman")), dict(has=only("dnf"), dnf_rc=124), dict(has=only("dnf"), dnf_rc=127),
-             dict(has=only("dnf"), dnf_rc=2), dict(has=only("dnf"), dnf_rc=1, dnf_plugin=False), dict(has=only())]
+def test_if_pending_with_the_running_kernels_folder_gone_reboots_into_what_is_installed(tmp_path):
+    """An upgrade replaced the running kernel's folder: a reboot is pending though no folder has its release."""
+    fake = Fake(units={"update.service": ("loaded", "inactive")})
+    rc, out = go(fake, has=only("pacman"), release="7.2.10-arch1-1", args=["if_pending=true"],
+                 modules_dir=modules_folder(tmp_path, GONE))
+    assert fake.calls[-1] == mod.reboot_argv(["update.service"]) and "already done" not in out
+    assert "Rebooting vps in 10 s: kernel 7.2.10-arch1-1 -> 7.2.11-arch1-1" in out
+    assert not [c for c in fake.calls if c[0] == "pacman"]
+
+
+# A check that could not run (hktool.pending_reboot gives None): a pacman host's modules folder that can't be listed,
+# dnf timing out, not found or without its needs-restarting command. It is not "nothing pending", so the run does not
+# say "already done".
+NO_ANSWER = [dict(has=only("pacman"), modules_dir=NOT_A_FOLDER), dict(has=only("dnf"), dnf_rc=124),
+             dict(has=only("dnf"), dnf_rc=127), dict(has=only("dnf"), dnf_rc=2),
+             dict(has=only("dnf"), dnf_rc=1, dnf_plugin=False), dict(has=only())]
 
 
 @pytest.mark.parametrize("case", NO_ANSWER)
 def test_if_pending_with_a_check_that_could_not_run_goes_ahead_and_says_so(case):
     case = dict(case)
-    has = case.pop("has")
+    has, modules = case.pop("has"), case.pop("modules_dir", None)
     fake = Fake(units={"update.service": ("loaded", "inactive")}, **case)
-    rc, out = go(fake, has=has, release="7.2.10-arch1-1", args=["if_pending=true"])
+    rc, out = go(fake, has=has, release="7.2.10-arch1-1", args=["if_pending=true"], modules_dir=modules)
     assert rc == 0 and fake.calls[-1] == mod.reboot_argv(["update.service"])    # the person asked from a note that said so
     assert "already done" not in out
     assert "Rebooting vps in 10 s: could not check whether a reboot is pending, so it goes ahead (it runs 7.2.10-arch1-1)" in out
@@ -305,7 +320,7 @@ def test_if_pending_with_a_check_that_could_not_run_goes_ahead_and_says_so(case)
 @pytest.mark.parametrize("args", [[], ["if_pending=false"]])
 def test_without_if_pending_a_check_that_could_not_run_reboots_and_says_so(args):
     fake = Fake(units={})
-    rc, out = go(fake, has=only("pacman"), release="7.2.10-arch1-1", args=args)
+    rc, out = go(fake, has=only("pacman"), release="7.2.10-arch1-1", args=args, modules_dir=NOT_A_FOLDER)
     assert fake.calls[-1][0] == "systemd-run"
     assert "Rebooting vps in 10 s: could not check whether a reboot is pending (it runs 7.2.10-arch1-1)" in out
     assert "so it goes ahead" not in out and "no reboot is pending" not in out
@@ -313,12 +328,12 @@ def test_without_if_pending_a_check_that_could_not_run_reboots_and_says_so(args)
 
 def test_the_could_not_check_words_reach_every_branch_of_the_run():
     """Waiting behind an update, a systemd-run that fails, and a second tap: each prints the reason line first."""
-    args = ["if_pending=true"]
-    waits = go(Fake(units={"update.service": ("loaded", "activating")}), has=only("pacman"), args=args)[1]
+    args, cant = ["if_pending=true"], dict(has=only("pacman"), modules_dir=NOT_A_FOLDER)
+    waits = go(Fake(units={"update.service": ("loaded", "activating")}), args=args, **cant)[1]
     assert "Rebooting vps once update.service ends: could not check whether a reboot is pending, so it goes ahead" in waits
-    failed = go(Fake(units={}, run_rc=1, run_err="boom\n"), has=only("pacman"), args=args)[1]
+    failed = go(Fake(units={}, run_rc=1, run_err="boom\n"), args=args, **cant)[1]
     assert "vps: could not check whether a reboot is pending, so it goes ahead" in failed and "fail [reboot] systemd-run" in failed
-    again = go(Fake(units={}, scheduled=True), has=only("pacman"), args=args)[1]
+    again = go(Fake(units={}, scheduled=True), args=args, **cant)[1]
     assert "vps: could not check whether a reboot is pending, so it goes ahead" in again and "already scheduled" in again
 
 
@@ -333,9 +348,10 @@ def test_if_pending_with_dnf_saying_nothing_is_pending_is_still_already_done():
 
 
 @pytest.mark.parametrize("args", [[], ["if_pending=false"], ["IF_PENDING=False"]])
-def test_without_if_pending_it_reboots_even_with_nothing_pending(args):    # the Tools list and `hk run reboot --host H`
+def test_without_if_pending_it_reboots_even_with_nothing_pending(args, tmp_path):    # the Tools list, `hk run reboot`
     fake = Fake(units={})
-    rc, out = go(fake, has=only("pacman"), pacman="linux 7.2.10.arch1-1", release="7.2.10-arch1-1", args=args)
+    rc, out = go(fake, has=only("pacman"), release="7.2.10-arch1-1", args=args,
+                 modules_dir=modules_folder(tmp_path, BOOTED))
     assert fake.calls[-1][0] == "systemd-run" and "already done" not in out
 
 
@@ -367,7 +383,8 @@ def test_the_tool_takes_if_pending_as_a_bool_that_defaults_to_false():
 
 def test_whole_tool_on_python_39(tmp_path):
     """The real file under Python 3.9, its own run_cmd and shutil.which, with PATH holding only fake systemctl,
-    systemd-run and pacman: no real one can be reached."""
+    systemd-run and dnf: no real one can be reached. A dnf host, so no folder of the host running the tests is read
+    (it can't be given a modules folder: a pacman host would read the real one)."""
     py = py39()
     if py is None:
         pytest.skip("no Python 3.9 (uv python find 3.9)")
@@ -378,7 +395,7 @@ def test_whole_tool_on_python_39(tmp_path):
                      'case "$u" in update.service) printf "LoadState=loaded\\nActiveState=activating\\n";;\n'
                      '*) printf "LoadState=not-found\\nActiveState=inactive\\n";; esac\n',
         "systemd-run": '#!/bin/sh\nprintf "%%s\\n" "$@" > %s\necho "Running timer as unit: x.timer" >&2\n' % argv_file,
-        "pacman": '#!/bin/sh\necho "linux 7.2.11.arch1-1"\n',
+        "dnf": '#!/bin/sh\necho "Reboot is required to fully utilize these updates."\nexit 1\n',    # a reboot is needed
     }
     for name, text in fakes.items():
         (bin_dir / name).write_text(text)
@@ -386,6 +403,6 @@ def test_whole_tool_on_python_39(tmp_path):
     env = {"PATH": str(bin_dir), "PYTHONPATH": str(HK / "tools" / "_lib"), "HK_HOST": "vps", "HOME": str(tmp_path)}
     r = subprocess.run([py, str(HK / "tools" / "reboot" / "run")], capture_output=True, text=True, env=env, timeout=60)
     assert r.returncode == 0, r.stderr
-    assert "Rebooting vps once update.service ends: kernel " in r.stdout and " -> 7.2.11-arch1-1" in r.stdout
+    assert "Rebooting vps once update.service ends: core packages updated since boot" in r.stdout
     assert "It is running now, so the reboot waits for it" in r.stdout and "reboot once update.service ends" in r.stdout
     assert argv_file.read_text().splitlines() == mod.reboot_argv(["update.service"])[1:]

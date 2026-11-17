@@ -1,6 +1,7 @@
 """Puts housekeepd/ (for hkcore) and housekeepd/tools/_lib/ (for hktool) on sys.path. An Engine a test makes lists
 the Claude Code sessions of a folder that doesn't exist, never the sessions of whoever runs the tests: a test that
-wants some passes its own `claude_dir`."""
+wants some passes its own `claude_dir`. No test lists the kernel folder of the machine running it
+(`/usr/lib/modules`): a test that wants one passes its own `modules_dir`."""
 import os
 from pathlib import Path
 import sys
@@ -20,3 +21,19 @@ def fake_llm():
     server = FakeLLM().start()
     yield server
     server.stop()
+
+
+@pytest.fixture(autouse=True)
+def no_host_kernel_folder(monkeypatch):
+    """A test that lists /usr/lib/modules fails. The Updates card's pacman check lists it whenever a test leaves out its
+    own modules_dir, and a test machine with no kernel folder (the Docker harness) would pass with the result unread.
+    os.walk and glob list through os.scandir, so it is watched too."""
+    def watch(list_dir):
+        def guarded(path=None):
+            if isinstance(path, (str, os.PathLike)) and os.path.normpath(os.fspath(path)) == "/usr/lib/modules":
+                raise AssertionError("a test listed /usr/lib/modules, the kernel folder of the machine running it")
+            return list_dir() if path is None else list_dir(path)
+        return guarded
+
+    monkeypatch.setattr(os, "listdir", watch(os.listdir))
+    monkeypatch.setattr(os, "scandir", watch(os.scandir))

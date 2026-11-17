@@ -47,6 +47,29 @@ def load_run(tool, root=None):
     return module
 
 
+def modules_folder(root, packaged=(), bare=(), left=(), files=()):
+    """A pacman host's kernel modules folder (`/usr/lib/modules`) under root, in the shape read on an Arch Linux host
+    and an Arch Linux ARM one (2026-11-17), with made-up releases; returns its path. packaged {release: pkgbase}: a
+    kernel package's folder (`pkgbase`, `modules.order`, `vmlinuz`, a `kernel` folder); bare: a kernel with no
+    `pkgbase` (a self-built one, or an Arch Linux ARM generic one); left: a folder an upgrade left behind (DKMS output,
+    no `modules.order`, no `pkgbase`); files: plain files beside them."""
+    m = Path(root) / "modules"
+    m.mkdir(parents=True, exist_ok=True)
+    for release, kind in dict(packaged).items():
+        (m / release / "kernel").mkdir(parents=True, exist_ok=True)
+        (m / release / "pkgbase").write_text(kind + "\n")
+        (m / release / "modules.order").write_text("kernel/fs/x.ko\n")
+        (m / release / "vmlinuz").write_text("")
+    for release in bare:
+        (m / release / "kernel").mkdir(parents=True, exist_ok=True)
+        (m / release / "modules.order").write_text("kernel/fs/x.ko\n")
+    for release in left:
+        (m / release / "updates" / "dkms").mkdir(parents=True, exist_ok=True)
+    for name in files:
+        (m / name).write_text("x\n")
+    return str(m)
+
+
 def make_tool(dir, name, toml, run):
     """Create <dir>/<name>/tool.toml and an executable <dir>/<name>/run; returns the tool folder."""
     folder = Path(dir) / name
