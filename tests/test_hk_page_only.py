@@ -158,6 +158,7 @@ def test_a_fix_code_kept_from_before_the_mark_is_never_shown(e):
     e.store.add_fix_code("legacy", cid, "wipe", "vps", {}, "Wipe", e.clock.t, e.clock.t + 3600, source="card")
     assert e.cases.detail(cid, e.clock.t)["fix"] is None    # CaseBook._shown asks `offered`
     assert e.cases.detail(cid, e.clock.t, with_code=True)["fix"] is None
+    assert e.cases._ensure_fix(e.store.case(cid), None, e.clock.t) is None    # nor a push's button (`_apply`)
 
 
 def test_no_case_gets_a_code_for_it(e):

@@ -569,6 +569,33 @@ def test_live_tty_render_keeps_the_paragraph_spacing(srv):
     assert out == render_stream(md, 80, True) and "Pack\x1b[0m\n\nFirst paragraph.\n\n\nSecond" in out
 
 
+PAGE_ONLY_BUTTON = '```action\n{"label": "Answer B", "tool": "answer", "args": {"id": "U52", "pick": "B"}}\n```\n'
+ESCAPES = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def test_a_tty_run_draws_a_page_only_button_without_a_command(srv):
+    """`hk run` on a terminal asks /api/tools first (`_stream_tool`), so a button of a page-only tool in the run's
+    output is drawn as page only, never as an `hk run` the door refuses."""
+    srv.engine.inventory_result = [{"name": "Answer", "needs_confirm": True, "page_only": True}]
+    srv.engine.runs["pack"] = FakeRun(lines=PAGE_ONLY_BUTTON.splitlines(keepends=True), exit=0)
+    base = ["--socket", srv.sock, "--token-file", srv.token_file]
+    out = ESCAPES.sub("", tty_run(base + ["run", "pack"], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n"))
+    assert "[Answer B] (only on the page)" in out and "hk run answer" not in out
+
+
+def test_a_tty_kept_detail_draws_a_page_only_button_without_a_command(srv):
+    """The same for a kept detail (`hk read <tool> --detail`, `_show_kept`)."""
+    srv.engine.inventory_result = [{"name": "Answer", "needs_confirm": True, "page_only": True}]
+    kept = {"tool": "pack", "host": "hub", "kept": True, "said": "ran at 04:00", "at": time.time() - 60,
+            "output": PAGE_ONLY_BUTTON, "exit": 0, "why": None}
+    srv.engine.kept[("pack", None)] = kept
+    srv.engine.kept[("pack", "hub")] = kept
+    base = ["--socket", srv.sock, "--token-file", srv.token_file]
+    out = ESCAPES.sub("", tty_run(base + ["read", "pack", "--detail"], {"COLUMNS": "80", "TERM": "xterm"})
+                      .replace("\r\n", "\n"))
+    assert "[Answer B] (only on the page)" in out and "hk run answer" not in out
+
+
 def test_a_cut_stream_still_draws_what_arrived(monkeypatch):
     class Cut:
         def get_json(self, path):    # /api/tools, asked before a run is drawn
