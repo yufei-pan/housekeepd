@@ -939,6 +939,9 @@ Each is explained in `docs/limitations.md`.
 
 - A fail push already being sent when its problem clears gets no "Resolved"; the digest lists it.
 - A failing SATA SSD that goes to standby loses its fail.
+- On a host whose update program reboots it (`hktool.REBOOT_UPDATER`) and whose journal lives in RAM, the Updates card
+  reads "update ok" after any reboot: a failed update followed by another reboot shows "update ok" and closes its
+  warn, until the next scheduled run.
 - Anyone who reads your ntfy topic can copy a fix button into a fake push. It still runs only that one proposed
   fix, once, on your tap from a `page_devices` device. A prompt's push carries the whole command too, and a copied
   Allow answers only that one open prompt, once, from such a device. A CVE push names the CVE and the host on the topic.
