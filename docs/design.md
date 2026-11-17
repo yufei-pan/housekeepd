@@ -661,10 +661,11 @@ it is never shown.
 - The modules folder, a kernel folder's `modules.order` or its `pkgbase` there and unreadable: None, and the card's one
   line names no command.
 
-pacman is not asked: no package name to guess (Provides, a kernel by another name) and no package version to turn into
-a release (the tag a version leaves out, an x.y.0 release), each a rule per packager; the folder names are release
-strings already. A pacman that can't answer (a locked or damaged database) does not touch the note. What an operator
-reads from it, as the behaviour is today:
+pacman is not asked: no package name to guess (Provides, a kernel by another name) and no package version to turn into a
+release (the tag a version leaves out, an x.y.0 release), each a rule per packager; the folder names are release strings
+already. (The CVE watch does read a version off a release, once, where the tracker knows a kernel only by its package
+version and pacman no longer owns the running one: the kernel rule of the CVE part above.) A pacman that can't answer (a
+locked or damaged database) does not touch the note. What an operator reads from it, as the behaviour is today:
 
 - The note names a release as `uname -r` prints it, never a package version.
 - A running self-built kernel beside kernels that have a `pkgbase` reads "". Kind "" is one kind, shared with Arch Linux

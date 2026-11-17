@@ -903,7 +903,8 @@ def gather(os_info, feeds, run, root="/", expected=()):
     rc, out, _ = run(["uname", "-r"], hkinv.COMMAND_S)
     release = out.strip() if rc == 0 else ""
     kernel, kernel_ok = hkinv.kernel_package(release, os_info, run) if release else ("", False)
-    running = ""    # the running kernel's version where an upgrade replaced its package, which pacman alone does
+    running = ""    # the running kernel's own version, set only where pacman owns no file of it: an upgrade replaced
+    #   its package, which keeps one version installed (dpkg and rpm keep each kernel's package beside the others)
     if kernel_ok and not kernel and hkinv.package_manager(os_info) == "pacman":
         kernel, running = hkinv.replaced_kernel(release, os_info, run, at(root, "/usr/lib/modules"))
     if not kernel_ok:

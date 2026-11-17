@@ -1524,3 +1524,9 @@ entries go last, in the same commit as the change:
   and compare there. Translating one program's name for a thing into another's holds a rule per packager, and each
   packager not yet seen is the next finding. Found by a step back after the second fix round (RULES, "Step back when
   findings repeat"), not by a third round.
+- Sharpened the same day (the CVE watch's running kernel, `hkinv.replaced_kernel`): where no place shares a name, one
+  translation can't be avoided. The CVE tracker knows a kernel only by its package version, and after an upgrade nothing
+  on the host carries the running kernel's version in pacman's terms. The translation then stays in one function, covers
+  only the packagers the other side knows (the tracker files groups only for the distribution's own kernels, built from
+  one package recipe), names whatever it can't place as not asked, and errs toward showing a CVE (a first release's `.0`
+  reads the kernel older, never newer).

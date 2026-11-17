@@ -417,8 +417,7 @@ def replaced_kernel(release, os_info, run=run_cmd, modules_dir="/usr/lib/modules
     ending = kind[len("linux"):]
     if not kind.startswith("linux") or not release.endswith(ending):
         return "", ""
-    paths = [KERNEL_FILE["pacman"] % name for name, k in kinds.items() if k == kind and name != release]
-    owned, _ = owners(paths, os_info, run) if paths else ({}, True)
+    owned, _ = owners([KERNEL_FILE["pacman"] % name for name, k in kinds.items() if k == kind], os_info, run)
     packages = set(owned.values())
     if len(packages) != 1:
         return "", ""
