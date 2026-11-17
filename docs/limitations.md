@@ -1554,14 +1554,15 @@ change takes it. Reviewers read this first and don't raise these again.
 ### A newer kernel of another kind gets no reboot note
 - Kind: known limitation.
 - What the operator sees: on a pacman host with kernel packages of two kinds installed (linux and linux-lts, say),
-  running one of them, the Updates card compares only the running kind: if the other kind was upgraded, there is no
-  reboot note and no Reboot button, though the next reboot boots that kernel when the boot loader's default entry is
-  it. The mirror: a self-built kernel running beside Arch Linux ARM's generic kernel (neither has a `pkgbase`, so they
-  are one kind) gets a note naming the generic one on every run, false when the boot loader boots the self-built one.
+  running one of them, the Updates card compares only the running kind while the running kernel's folder is there:
+  if the other kind was upgraded, there is no reboot note and no Reboot button, though the next reboot boots it when it
+  is the boot loader's default. The mirror: a self-built kernel running beside a newer Arch Linux ARM generic kernel
+  (neither has a `pkgbase`, so they are one kind) gets a note naming the generic one on every run, false when the boot
+  loader boots the self-built one.
 - Why: which kernel boots next is the boot loader's default, which the card can't read without a parser of each boot
   loader's config; comparing every kind instead would put a note with a Reboot button on a host whose default is the
   running kind, on every run.
-- Revisit when: a watched host has two kernel kinds, or a boot loader's default can be read simply.
+- Revisit when: a watched host has two kernel kinds.
 - Approved: 2026-11-17, chief's decision C88 (not the user's words; the user may reverse it): Q27's option A, a known
   limitation with a README line.
 
@@ -1575,7 +1576,7 @@ change takes it. Reviewers read this first and don't raise these again.
   folders are removed.
 - Why: the check compares kernel folders and asks no command (so a kernel package's name or version never needs
   guessing); telling a hand downgrade from an upgrade needs pacman's record of which folder a package owns, a read this
-  design removed on purpose. The operator who downgraded knows it.
+  design removed on purpose.
 - Revisit when: it is seen on a watched host.
 - Approved: 2026-11-17, chief's decision C88 (not the user's words; the user may reverse it): Q28's option A, a known
   limitation with a README line.

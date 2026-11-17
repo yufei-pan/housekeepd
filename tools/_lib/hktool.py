@@ -868,15 +868,16 @@ def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run", mod
         for name in sorted(kinds, key=version_key):
             newest[kinds[name]] = name
         if release in kinds:
-            # The running kernel is installed: the newest of its kind is what boots next. Not "any other of its kind":
+            # The running kernel is installed: the newest of its kind is what its kind boots next (another kind is the
+            # boot loader's choice, not read). Not "any other of its kind":
             # kernel-modules-hook keeps the old kernel's folder until a cleanup at boot moves it, and for good where
             # that cleanup is not enabled, so the note would outlive the reboot.
             k = newest[kinds[release]]
             return "kernel %s -> %s" % (release, k) if k != release else ""
         if not newest:
             return ""    # no kernel installed here (a container on its host's kernel): none to compare, an answer
-        # The running kernel is no longer installed: an upgrade replaced it, and what is installed boots next (the
-        # newest of each kind, since it can't be told which kind is the running one's)
+        # The running kernel is no longer installed: an upgrade replaced it, and one of what is installed boots next
+        # (the newest of each kind is named, since it can't be told which kind is the running one's)
         return "kernel %s -> %s" % (release, " or ".join(sorted(newest.values(), key=version_key)))
     if has("apt-get"):
         # Proxmox kernels never set reboot-required, so the newest kernel in /boot is compared too
