@@ -1511,3 +1511,18 @@ change takes it. Reviewers read this first and don't raise these again.
   package manager from the system's own.
 - Revisit when: it happens once.
 - Approved: 2026-11-13, "Known limitation (Recommended)".
+
+### An updater that reboots its host reads "ok" after any reboot
+- Kind: known limitation.
+- What the operator sees: on a host whose update program reboots it (the updater `hktool.REBOOT_UPDATER` names) and
+  whose journal and unit state live in RAM, the Updates card reads the update as ok after any reboot, at the boot time
+  (or at its timer's last start, where the timer keeps that across a reboot). So a failed update followed by another
+  reboot (a Reboot tap, a power cut) shows "update ok", and the failure's warn closes, until the next scheduled run
+  says again.
+- Why: the reboot erased the only record of the run: the unit's own result reads "success" after a boot, and the
+  journal that held systemd's closing line for the run is gone. Keeping it would need new stored state on that host.
+  The rebooting updater this was written for does not reboot after a failed step: it stops on the error (read
+  2026-11-16), so it takes another reboot to hide a failure.
+- Revisit when: such a close is seen, or such a host gets a journal that survives reboots.
+- Approved: 2026-11-16, chief's decision C74 (not the user's words; the user may reverse it): "Accept, write it down
+  (Recommended)".

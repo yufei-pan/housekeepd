@@ -1393,3 +1393,28 @@ entries go last, in the same commit as the change:
   so the model's judgement lands on a field the code reads. The id is still the model's word: bound what it can do
   (our own strict rule on the id, a case the user already has), and let a wrong one leave a trace where it is seen
   (the named record's own title, and for what pushes, the item's words on the record the user was told of).
+
+
+## 2026-11-16 A reader that can't answer raises, and a card prints no finding it can't back with its buttons
+- Changed: `hktool.read_journal` raises `hktool.NoAnswer` when journalctl gives no answer (it failed, or run_cmd's 124
+  timeout), where it returned `""`, the value of an empty journal; and a run id whose read gives no answer no longer
+  falls back to the unit's last 400 lines (only an id that answered with no lines does). The Updates card catches it
+  once, in `main`, and prints one line, `update status not read: <the read> gave no answer`, with exit 3 and no status
+  line, finding or button. `update-retry` names no step from a journal that gave no answer.
+- Why we had to change: when journalctl failed or timed out, the card printed its failed finding without a Retry and
+  exited 0, and the engine took that run's buttons, none, for the open case: a case a person had opened on the finding
+  lost its Retry ("this fix has changed"). A silent id read also fell back to the unit's last 400 lines, which can hold
+  an older run's failed step, and the card offered a Retry for that step.
+- Original design was wrong because: the reader gave silence the value of an empty answer, so every caller read "not
+  asked" as "nothing there". The first fix carried a "no answer" value per read to every place that used the read (a
+  state per read, a card line and a note each), and each of three reviews found another place that turned it back
+  into a default: the build grew from +127 to +740 lines, with an engine change that was needed only because the card
+  still printed the finding without its button on exit 3. A design check found the per-read shape was what kept
+  producing findings: with a reader that raises and a card that prints one line, no "no answer" value reaches any use
+  site, and the engine already leaves an open finding, its case and its fix code as they were after an exit-3 run that
+  prints no finding.
+- Lesson: a reader that gets no answer raises, so no caller can take the silence for an empty answer. A card that
+  can't vouch for a run prints no finding it can't back with its buttons: one line naming the read, and exit 3, rather
+  than as much as it can, since a finding printed without its button voids an open case's fix code. Carrying a "no
+  answer" value per read to every use site is a state per read, and each use site that forgets it is the next finding.
+  This sharpens 2026-11-01 (exit 3) and 2026-11-11 "A silent source waits".
