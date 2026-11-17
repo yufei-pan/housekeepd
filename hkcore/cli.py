@@ -619,8 +619,9 @@ def param_text(name, p):
 def cmd_list(client, argv):
     found, extra = split_options(argv, LIST_USAGE, flags=("--json",))
     if found.get("--help"):
-        say(LIST_USAGE + "\n\nEvery tool: name (\"(agent)\" after an agent's), reads, changes or confirm, hosts, parameters "
-            "(name:type=default), title.\nOne that's off or broken says so and why instead.\n")
+        say(LIST_USAGE + "\n\nEvery tool: name (\"(agent)\" after an agent's), reads, changes, confirm or page only (only\n"
+            "the page runs it, never hk run), hosts, parameters (name:type=default), title.\n"
+            "One that's off or broken says so and why instead.\n")
         return 0
     if extra:
         raise UsageError("unexpected argument: %s" % extra[0], LIST_USAGE)
@@ -638,7 +639,9 @@ def cmd_list(client, argv):
             rows.append((name, "broken: " + term.safe(t["error"]), None, None, None))
             continue
         hosts = t.get("hosts")
-        rows.append((name, "changes" if t.get("changes") else "confirm" if t.get("needs_confirm") else "reads",
+        mode = ("page only" if t.get("page_only") else "changes" if t.get("changes")
+                else "confirm" if t.get("needs_confirm") else "reads")
+        rows.append((name, mode,
                      term.safe(hosts if isinstance(hosts, str) else ",".join(hosts or [])),
                      term.safe(" ".join(param_text(n, p) for n, p in (t.get("params") or {}).items())),
                      term.safe(t.get("title") or "")))

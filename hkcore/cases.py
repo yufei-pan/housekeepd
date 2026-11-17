@@ -1134,12 +1134,12 @@ class CaseBook:
         return None
 
     def offered(self, tool, host, args):
-        """Whether a fix may be shown or sent as a button now: not a `person_only` tool (only a person starts it, never
-        a case's fix or a push's button: docs/design.md, "Tools only a person starts"), and not a restart
-        triage.refused_restart names, asked now and stored nowhere (docs/design.md, "Units whose restart is no fix").
-        Whether one runs is run_now's door."""
+        """Whether a fix may be shown or sent as a button now: not a `person_only` or `page_only` tool (only a person
+        starts it, never a case's fix or a push's button: docs/design.md, "Tools only a person starts"), and not a
+        restart triage.refused_restart names, asked now and stored nowhere (docs/design.md, "Units whose restart is no
+        fix"). Whether one runs is run_now's door."""
         found = find_tool(self.tools, tool)
-        if found is not None and found.person_only:
+        if found is not None and (found.person_only or found.page_only):
             return False
         return refused_restart(self.tools, tool, host, args) is None
 

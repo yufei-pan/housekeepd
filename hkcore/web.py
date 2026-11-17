@@ -1442,16 +1442,17 @@ class _Handler(BaseHTTPRequestHandler):
         def work():
             try:
                 out = lambda text: items.put(("out", text))
+                page = who == "page"    # the page's login on a page device: only then does a `page_only` tool run
                 if finding is None:
                     # a run that names its case is a Claude turn's (hk sends HK_CASE): never by hand, whatever it says
                     r = self.server.engine.run_now(tool.strip(), (host or "").strip() or None, args, flags["detail"],
                                                    out, by_hand=flags["by_hand"] and case is None,
-                                                   confirm=flags["confirm"], case=case)
+                                                   confirm=flags["confirm"], case=case, page=page)
                     offer = None
                 else:
                     r, offer = self.server.engine.run_from_finding(tool.strip(), (host or "").strip() or None, args,
                                                                    flags["detail"], out, finding,
-                                                                   confirm=flags["confirm"], case=case)
+                                                                   confirm=flags["confirm"], case=case, page=page)
                 if offer is not None and who != "page":
                     offer = {k: v for k, v in offer.items() if k != "code"}
                 items.put(("done", (r, offer)))

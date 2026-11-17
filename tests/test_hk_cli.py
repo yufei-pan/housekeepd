@@ -2488,6 +2488,17 @@ def test_list_labels_a_tool_that_takes_a_confirm_as_such_not_as_reads(srv):
     assert re.fullmatch(r"asker +confirm +hub +T", lines[0]) and re.fullmatch(r"plain +reads +hub +T", lines[1])
 
 
+def test_list_labels_a_tool_only_the_page_runs_as_page_only(srv):
+    base = {"title": "T", "description": "", "card": False, "order": 100, "every": None, "timeout": 30, "changes": False,
+            "hosts": ["hub"], "user": "root", "params": {}, "error": None, "off": "", "layer": "repo"}
+    srv.engine.inventory_result = [{**base, "name": "answer", "needs_confirm": True, "page_only": True},
+                                   {**base, "name": "wipe", "changes": True, "page_only": True},
+                                   {**base, "name": "asker", "needs_confirm": True, "page_only": False}]
+    lines = run_hk(["list"], srv)[1].splitlines()
+    assert re.fullmatch(r"answer +page only +hub +T", lines[0]) and re.fullmatch(r"wipe +page only +hub +T", lines[1])
+    assert re.fullmatch(r"asker +confirm +hub +T", lines[2])
+
+
 def _folder(base, name="mine"):
     folder = base / "src" / name
     make_tool(base / "src", name, 'title = "Mine"\ncard = true\nevery = "5m"\nhost = "hub"\n', "#!/bin/sh\necho hi\n")

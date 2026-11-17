@@ -42,12 +42,15 @@ folder at start. A tool with a bad `tool.toml` is kept as a broken tool with its
 the tools it turned off, which removing it turns on again.
 
 The keys: `title`, `description`, `card` (false, true or `"per-host"`), `order`, `every`, `timeout`, `changes`,
-`host`, `user`, `run_on`, `auto`, `person_only`, `label`, `triage`, `needs_confirm`, `events`, `keep_detail` and `[params]`. `runs_per_case` is read as
+`host`, `user`, `run_on`, `auto`, `person_only`, `page_only`, `label`, `triage`, `needs_confirm`, `events`, `keep_detail` and `[params]`. `runs_per_case` is read as
 nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 - `auto = true` (needs `changes = true`) lets an approved safe-list entry run the tool on its own; `label` is the
   words for its fix button, such as `"Restart {unit}"`, with each `{param}` filled from the button's arguments.
 - `person_only = true` (needs `changes = true`, and never with `auto`): only a person starts it: see Tools only a
   person starts, under Cases.
+- `page_only = true` (needs `changes = true` or `needs_confirm = true`, and never with `auto`): only the page starts it,
+  never `hk run`: see Tools only the page starts, under Cases. `/api/tools` and `hk list --json` give it as `page_only`,
+  and `hk list` says `page only` in place of reads, changes or confirm.
 - `host` is a name, a list, `"all"` or `"any"` (the caller picks). With no `host`, the tool runs on the host marked
   `local = true`. With no local host that is an error on the tool.
 - A tool with `changes = true` is never scheduled. It runs only from a tap, `hk run`, or a checked fix.
@@ -1487,6 +1490,35 @@ and stores its answer nowhere.
   a housekeepd turn (it names its case). What it does not: it is no wall against a root process. A Claude turn runs as
   root, and with the user's approval of its command it can reboot a host, as it could already with `ssh` or `systemctl
   reboot`. The rule keeps the automatic paths off the tool; it does not claim a person is behind every `by_hand` run.
+
+**Tools only the page starts.** A tool whose tool.toml says `page_only = true` goes further: it runs only for a request
+the page made, so no `hk run` reaches it, the one typed in the user's own terminal included. It is for a tool whose run
+records the user's own word (an answer to a question waiting for them), where any agent session that can run `hk`
+could otherwise write that word for them. The web layer knows who asks (`_user`): `page` is the configured login on a
+`page_devices` device, `cli` the CLI token, which every `hk` on the host sends.
+- **At load** (`toolspec`): it needs `changes = true` or `needs_confirm = true`. Neither is ever scheduled (a scheduled
+  run never passes the door), and a page run of either takes the page's one confirm and carries the run code
+  (`Engine.tool_needs_code`). `auto` beside it makes a broken tool, as for `person_only`.
+- **Triage and fixes:** as for `person_only`: `fix_tools` never lists it, `_check_fix` drops a fix that names it (`fix
+  dropped: <tool> runs only from the page`), and `CaseBook.offered` says no, so no case gets a code for it and no push
+  carries it.
+- **At the door** (`Engine.run_now`, and `run_from_finding`, which passes it on): a keyword `page`, False unless given,
+  which `/api/run` sets from `who == "page"`, never from anything in the request. Without it the door raises
+  `ValueError("not run: <tool> runs only from the page (a tap or the Tools form there)")` before it reads the arguments.
+  For a `page_only` tool this replaces the `person_only` check: a detail view's button is neither `by_hand` nor a
+  finding's, and must run.
+
+  What each caller gets:
+  - the page's Tools form, a finding's button on the home page and a button in a card's detail view: it runs, after the
+    page's one confirm;
+  - `hk run`, by hand or in a Claude turn (the CLI token): 400, exit 2, with the words; a terminal client that speaks with
+    the CLI token can list the tool (`page_only` in `/api/tools`) but never run it;
+  - a fix code (none can be made for it; one kept from before the mark), a safe-list run (none can be approved, as it
+    can't be `auto`) and triage's reads: refused at the door with the same words.
+
+  What it does not guard: like `person_only`, it is no wall against a root process. A process on the host can send the
+  page's identity headers through the root socket, or write what the tool writes itself; a site that uses the mark
+  tells its agents in their notes that the tool's file is the user's.
 
 The model proposes none on a look, a review or a security case: no fix tool ends a CVE or an unexpected
 listener. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`). `POST

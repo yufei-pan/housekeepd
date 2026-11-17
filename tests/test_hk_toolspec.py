@@ -384,8 +384,8 @@ def test_inventory_shape(tmp_path, power_day):
     tools = load_tools(tmp_path, HOSTS)
     inv = inventory(tools)
     assert [i["name"] for i in inv] == ["a-first", "power-day"]
-    assert set(inv[0]) == {"name", "title", "description", "card", "order", "every", "timeout", "changes", "needs_confirm", "hosts",
-                           "user", "params", "error", "auto", "label", "layer", "off"}
+    assert set(inv[0]) == {"name", "title", "description", "card", "order", "every", "timeout", "changes", "needs_confirm",
+                           "page_only", "hosts", "user", "params", "error", "auto", "label", "layer", "off"}
     assert inv[1]["params"]["mode"] == {"type": "choice", "default": "fast", "choices": ["fast", "slow"], "description": "How"}
 
 

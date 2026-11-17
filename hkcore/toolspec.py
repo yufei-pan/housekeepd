@@ -28,6 +28,8 @@ DEFAULT_ORDER = 1000
 CONFIRM_REQUIRED = "confirm required"    # a run that takes `confirm`, without it; `hk read` knows these words
 # Why a `person_only` tool did not run (Engine.run_now's door), filled with the tool's name twice and the host's name
 PERSON_ONLY = "%s runs only when a person asks: its button on an open finding, the Tools list, or hk run %s --host %s"
+# Why a `page_only` tool did not run (Engine.run_now's door), filled with the tool's name
+PAGE_ONLY = "%s runs only from the page (a tap or the Tools form there)"
 HOSTS_TOOL = "hosts"    # the core's own findings about whole hosts: a tool can't take the name (they share the key)
 INVENTORY_TOOL = "inventory"    # the one tool whose `inventory` block is the host's whole inventory (Engine._apply_ok)
 TAMPERED = "changed since you approved it"    # an agent tool whose folder isn't what its row in the store says
@@ -96,6 +98,7 @@ class Tool:
     layers: tuple = ()    # the tool's own folders, public first; empty means (path,). path is the first layer.
     auto: bool = False    # the safe list may run it by itself (needs changes = true)
     person_only: bool = False    # only a person starts it (needs changes = true, never auto): see Engine.run_now
+    page_only: bool = False    # only the page starts it (needs changes or needs_confirm; never auto): run_now's door
     label: str = ""    # the fix's words, with {param} placeholders; "" means the "Run: tool args" form
     layer: str = "repo"    # "repo" (paths.tools) or "agent" (paths.agent_tools)
     off: str = ""    # why it's turned off; "" means it's on
@@ -255,6 +258,13 @@ def _fill(tool, data, host_names, today, local=None):
     tool.needs_confirm = _flag(data, "needs_confirm")
     if tool.needs_confirm and (tool.card or "every" in data):
         raise _SpecError("needs_confirm can't have a card or every: a confirm can't be scheduled")
+    tool.page_only = _flag(data, "page_only")
+    # neither one is ever scheduled (a scheduled run never passes run_now's door), and a page run of either carries the
+    # run code and takes the page's one confirm
+    if tool.page_only and not (tool.changes or tool.needs_confirm):
+        raise _SpecError("page_only needs changes = true or needs_confirm = true")
+    if tool.page_only and tool.auto:
+        raise _SpecError("page_only can't have auto: the safe list would run it with no person")
     tool.events = _flag(data, "events")
     tool.keep_detail = _flag(data, "keep_detail")
     if tool.keep_detail and tool.every is None:
@@ -604,7 +614,8 @@ def inventory(tools):
     return [{
         "name": t.name, "title": label(t) + " (each host)" if "{host}" in t.title else t.title,
         "description": t.description, "card": t.card, "order": t.order,
-        "every": t.every, "timeout": t.timeout, "changes": t.changes, "needs_confirm": t.needs_confirm, "hosts": t.hosts,
+        "every": t.every, "timeout": t.timeout, "changes": t.changes, "needs_confirm": t.needs_confirm,
+        "page_only": t.page_only, "hosts": t.hosts,
         "user": t.user,
         "params": {n: {"type": p.type, "default": p.default, "choices": p.choices, "description": p.description}
                    for n, p in t.params.items()},
