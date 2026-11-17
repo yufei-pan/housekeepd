@@ -7,8 +7,9 @@ wires the real commands. Journal lines are untrusted: the failed-step names go i
 through clean_step(), and --detail shows the journal in a log block. A failed run gets a Retry button
 (update-retry) carrying the raw step names exactly (hktool.steps_arg), or no button when they can't be carried
 exactly or hktool.retry_refusal says no. A pending reboot's note gets a Reboot button (the `reboot` tool, on this host,
-with if_pending=true: it reboots only if a reboot is still pending), which only a person's tap runs. A journal read
-that gets no answer raises hktool.NoAnswer, and the card is then one line naming it, with exit 3."""
+with if_pending=true: it reboots only if a reboot is still pending), which only a person's tap runs. A read that
+gets no answer raises hktool.NoAnswer, and the card is then one line naming it, with exit 3; only a unit's own Result
+that systemctl doesn't give fails the run (exit 1)."""
 from collections import namedtuple
 import json
 import os
@@ -83,11 +84,13 @@ def parse_when(when):
 
 
 def show(run, unit, *props):
-    """{property: value} from `systemctl show`."""
+    """{property: value} from `systemctl show`; hktool.NoAnswer when systemctl gives none (rc != 0)."""
     argv = ["systemctl", "show", unit]
     for p in props:
         argv += ["-p", p]
     rc, out, _ = run(argv, 10)
+    if rc != 0:
+        raise hktool.NoAnswer("systemctl show " + unit)
     values = {}
     for line in out.splitlines():
         k, sep, v = line.partition("=")
@@ -115,7 +118,8 @@ def stamp_text(epoch):
 
 def journal_last_run(run, unit):
     """(when, result, invocation) from the newest line systemd itself logged for the end of the unit's run, or None
-    when there is none (no run in the journal, journalctl failing, a line of another shape). when is stamp_text of
+    when there is none (no run in the journal, a line of another shape); hktool.NoAnswer when journalctl gives no
+    answer (rc != 0: a query that matches nothing answers rc 0 with no output). when is stamp_text of
     the line's time and result "success" or the line's UNIT_RESULT. A reboot erases systemd's own memory of the
     last run (ExecMainExitTimestamp, and Result goes back to "success"), but the journal keeps these lines.
     _PID=1 is what ties a line to systemd: journald adds it, so a process in the unit cannot forge it, while it can
@@ -124,8 +128,10 @@ def journal_last_run(run, unit):
     # (measured here with 3.9 GB of journal: 5 ms in the cache, 0.19 s after the cache was dropped)
     rc, out, _ = run(["journalctl", "-q", "-o", "json", "-n", "1", "--no-pager", "UNIT=" + unit, "_PID=1",
                       "MESSAGE_ID=" + UNIT_SUCCESS, "MESSAGE_ID=" + UNIT_FAILURE_RESULT], 20)
+    if rc != 0:
+        raise hktool.NoAnswer("journalctl for %s's last result" % unit)
     try:
-        entry = json.loads(out.partition("\n")[0]) if rc == 0 else None
+        entry = json.loads(out.partition("\n")[0])
     except ValueError:
         return None
     if not isinstance(entry, dict):
@@ -145,10 +151,16 @@ def last_run(run, unit, boot_stamp=None):
     erases the unit's memory and its Result reads "success" whatever the run did, a timer's LastTriggerUSec gives only
     a time); else the timer's LastTriggerUSec; else `boot_stamp`: the boot time on a host with REBOOT_UPDATER (tmpfs
     journal and unit state, erased by the reboot its update ends with). when "" = never ran. result "" = systemctl
-    gave no answer. timer: whether the unit has a timer, read only when nothing gave a time."""
-    live = show(run, unit, "Result", "ExecMainExitTimestamp")
+    gave no Result (no answer, or none in it): then nothing more is read, and main exits 1. timer: whether the unit
+    has a timer, read only when nothing gave a time. Any other read with no answer raises hktool.NoAnswer."""
+    try:
+        live = show(run, unit, "Result", "ExecMainExitTimestamp")
+    except hktool.NoAnswer:
+        live = {}
     last = LastRun(live.get("ExecMainExitTimestamp", ""), live.get("Result", ""), "", False)
-    if last.result and not last.when:
+    if not last.result:
+        return last
+    if not last.when:
         found = journal_last_run(run, unit)
         if found:
             last = LastRun(found[0], found[1], found[2], False)
@@ -215,7 +227,9 @@ def card_lines(rows):
 
 def collect(run, has, now, release, reboot_updater=REBOOT_UPDATER, uptime="/proc/uptime", boot_dir="/boot",
             flag_dir="/var/run"):
-    """The rows for this host: the package update, then update.service beside apt or dnf."""
+    """The rows for this host: the package update, then update.service beside apt or dnf. The package unit's Result
+    is the first thing systemd is asked, so a systemd that answers nothing makes main exit 1 (the card greys), not 3.
+    A pending-reboot check that could not run raises hktool.NoAnswer."""
     unit = pick_unit(has)
     if unit is None:
         return []
@@ -226,16 +240,21 @@ def collect(run, has, now, release, reboot_updater=REBOOT_UPDATER, uptime="/proc
                 boot_stamp = boot_time_text(now, float(f.read().split()[0]))
         except (OSError, ValueError, IndexError):
             boot_stamp = None
-    units = [("", unit, pending_reboot(has, run, release, boot_dir, flag_dir) or "")]    # a check that could not run: no note
-    if unit != "update.service" and show(run, "update.service", "LoadState").get("LoadState") == "loaded":
-        units.append(("apps", "update.service", ""))
-    rows = []
-    for label, u, reboot in units:
-        last = last_run(run, u, boot_stamp)
-        t = parse_when(last.when)
-        rows.append(Row(label, u, last.result or "unknown", last.when, now - t if t is not None else None, reboot,
-                        last.timer, last.invocation))
+    reboot = pending_reboot(has, run, release, boot_dir, flag_dir)
+    if reboot is None:
+        raise hktool.NoAnswer("the pending-reboot check")
+    rows = [row_of(run, "", unit, reboot, boot_stamp, now)]
+    if rows[0].result != "unknown" and unit != "update.service" and \
+            show(run, "update.service", "LoadState").get("LoadState") == "loaded":
+        rows.append(row_of(run, "apps", "update.service", "", boot_stamp, now))
     return rows
+
+
+def row_of(run, label, unit, reboot, boot_stamp, now):
+    last = last_run(run, unit, boot_stamp)
+    t = parse_when(last.when)
+    return Row(label, unit, last.result or "unknown", last.when, now - t if t is not None else None, reboot, last.timer,
+               last.invocation)
 
 
 def retry_buttons(report, rows, journals, reboot_updater=REBOOT_UPDATER, retry_file=None):

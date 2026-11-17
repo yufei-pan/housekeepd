@@ -604,7 +604,11 @@ when systemd gave no run id or that id's journal answered with no lines. When jo
 `hktool.read_journal` raises `hktool.NoAnswer`: the card's `main` catches it once, prints one line naming the read and
 exits 3, with no finding and no button, so the open finding, a case on it and the case's Retry code stay as they were
 ("Closing" below: a case's buttons follow what a run printed, so a finding printed without its button would void the
-code). `update-retry` names no step from such a journal.
+code). `update-retry` names no step from such a journal. The card's other reads raise it the same way: `show()` (the
+timer, the apps unit's `LoadState`, the failed run's id), `journal_last_run` (systemd's closing line, which answers rc 0
+with no output when nothing matches) and a pending-reboot check that gives None. The one exception is the unit's own
+`Result`: with none (no answer, or none in it) nothing more is read and the run exits 1, greying the card, and it is
+the first thing systemd is asked, so a systemd that answers nothing greys the card rather than leaving it at one line.
 
 ## The markdown stream
 

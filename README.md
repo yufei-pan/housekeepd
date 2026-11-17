@@ -834,7 +834,11 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
   `!! <name> failed`, in the failed run's own journal, or in the unit's last 400 lines when systemd gives no run id or
   that run's journal holds no lines. When journalctl gives no answer, the card is one line, `update status not read:
   journalctl for <unit>'s log gave no answer`, with exit 3 and no finding or button: a journal not read is no list of
-  steps, and an open case keeps the Retry it had.
+  steps, and an open case keeps the Retry it had. The card's other reads work the same way (systemctl for the unit's
+  timer, for `update.service` beside apt or dnf, and for the failed run's id; journalctl for how the last run ended,
+  after a reboot; the pending-reboot check): no answer is never "never ran", no apps line or nothing pending. Only a
+  unit whose own `Result` systemctl doesn't give fails the run (exit 1: the card greys, and warns after 10 minutes);
+  that is the first thing the card asks systemd.
 - **The hand-off.** Just before `systemctl start <unit>`, `update-retry` writes `/run/housekeepd-update-only`,
   mode 0600, through a temp file and a rename. It removes the file after the run in any case. It writes no file
   when there are no steps, or for `apt-daily-upgrade.service` and `dnf-automatic.service`, which rerun whole.
