@@ -431,6 +431,22 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   binary version under its unsigned source name, since a signed image's source and version are only a wrapper's. Every
   other kernel package is `other kernel packages`. `linux` inside an image isn't asked: a container runs on the host's
   kernel.
+- On pacman an upgrade replaces the running kernel's package, so until the reboot pacman owns no file of the running
+  kernel, and the tracker would be asked about the installed one, which doesn't run (hosts run weeks and several
+  upgrades between reboots; the tracker's `linux` groups hold a known-exploited CVE fixed in 6.19.12-1, which a host in
+  that state would have read as fixed). There the running kernel is asked at its own version (`hkinv.replaced_kernel`):
+  kernel-modules-hook keeps its folder till the reboot, the folder's `pkgbase` is its kind (as the reboot note reads it,
+  `hktool.kernel_kinds`), the one package that owns the installed kernel of that kind is the package, and the version is
+  read off the release. Arch Linux's kernel packages build the release from the version, `-<pkgrel>` and the kind past
+  `linux` (linux-lts 6.12.50-1 runs as `6.12.50-1-lts`, a board's kernel of kind `linux-rpi` at 6.12.116-1 as
+  `6.12.116-1-rpi`; linux's own version has its tag after a `.`, where the release has a `-`), vercmp reads a `-` inside
+  a version as a `.`, and a first release, `x.y` to the package, is `x.y.0` to `uname -r`, so that `.0` goes. The reboot
+  note needs no version, so it turns none; the tracker is asked by version, so this is the one place one is read off a
+  release, and only where pacman can't say. With no folder left (no hook), no `pkgbase`, a kind not named `linux...`, a
+  release without its kind's ending, or not exactly one package of that kind installed, the running kernel is Not asked
+  as before. A packager whose version keeps `x.y.0` gets its running first release read as one step older than itself,
+  against a fix at exactly that version: a fixed CVE shown, never an open one hidden (the tracker files groups only for
+  the distribution's own kernels).
 - `querybatch` gives IDs. `osv_detail`, with every ID the batch named, is only for an exposed package (each hit's vector
   and fix) and a Go, PyPI, npm or crates.io package with a hit, since for a distribution's package it can be gigabytes:
   `linux` on Ubuntu never ended. There, an ID that spells no CVE (`USN-`, `DSA-`) is read alone with `osv_record`, once a

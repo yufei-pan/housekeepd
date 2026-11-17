@@ -1539,6 +1539,50 @@ def test_a_package_the_distribution_holds_is_asked_whatever_testing_repository_l
     assert "Asked 3 of 4" in r and "core-testing" not in r
 
 
+RUNNING, INSTALLED = "7.2.14-arch1-1", "7.3.4-arch1-2"    # a real host's, read 2026-11-17: `linux` upgraded, no reboot
+
+
+def replaced_kernel_host(host, fake, keep_folder=True):
+    """A pacman host running RUNNING after an upgrade installed linux 7.3.4.arch1-2: pacman owns only the new kernel's
+    file, and kernel-modules-hook kept the running kernel's folder (`keep_folder`). The tracker has a known-exploited
+    CVE in `linux` fixed in 7.2.15.arch1-1, and the host's vercmp finds only the running version below it."""
+    pacman_host(host, "openssl 3.6.5-1\nlinux 7.3.4.arch1-2\n")
+    host.answers[("pacman", "-Sl")] = (0, (HK / "tests/fixtures/cve/pacman-sl.txt").read_text()
+                                       + "core linux 7.3.4.arch1-2 [installed]\n", "")
+    host.answers[("uname",)] = (0, RUNNING + "\n", "")
+    for release in (RUNNING, INSTALLED) if keep_folder else (INSTALLED,):
+        host.put("usr/lib/modules/%s/modules.order" % release, "kernel/fs/x.ko\n")
+        host.put("usr/lib/modules/%s/pkgbase" % release, "linux\n")
+    host.answers[("pacman", "-Qo")] = (1, "/usr/lib/modules/%s/vmlinuz is owned by linux 7.3.4.arch1-2\n"
+                                       "/usr/lib/systemd/systemd is owned by systemd 257-1\n" % INSTALLED,
+                                       "error: No package owns /usr/lib/modules/%s/vmlinuz\n" % RUNNING)
+    del host.answers[("vercmp",)]
+    host.answers[("vercmp", RUNNING, "7.2.15.arch1-1")] = (0, "-1\n", "")
+    host.answers[("vercmp",)] = (0, "1\n", "")
+    fake.tracker_doc = [group("AVG-9", ["linux"], [A], status="Fixed", fixed="7.2.15.arch1-1")] + fake.tracker_doc
+    fake.add_kev(A, "Linux", "Kernel")
+
+
+def test_a_pacman_kernel_an_upgrade_replaced_is_asked_at_the_running_version(tool, host, fake):
+    """Until the reboot the running kernel is the one asked, as on dpkg: its known-exploited CVE stays, marked running,
+    though the installed `linux` has the fix."""
+    replaced_kernel_host(host, fake)
+    r = go(tool, host, fake)
+    compared = [c[1] for c in host.calls if c[0] == "vercmp"]
+    assert RUNNING in compared and "7.3.4.arch1-2" not in compared
+    assert r.findings[kev_key("linux")].text.endswith(": linux %s; fixed in 7.2.15.arch1-1" % RUNNING)
+    assert "the running kernel" not in r
+
+
+def test_a_pacman_kernel_an_upgrade_replaced_with_no_folder_left_is_named_not_asked(tool, host, fake):
+    """No hook kept the running kernel's folder: nothing says which package or version it was, so the card says so and
+    the installed version is what the tracker is asked about."""
+    replaced_kernel_host(host, fake, keep_folder=False)
+    r = go(tool, host, fake)
+    assert "the running kernel" in r.text.split("Not asked:")[1]
+    assert "7.3.4.arch1-2" in [c[1] for c in host.calls if c[0] == "vercmp"] and kev_key("linux") not in r.findings
+
+
 def test_vercmp_that_fails_is_the_tracker_not_answering(tool, host, fake):
     pacman_host(host)
     host.answers[("vercmp",)] = (127, "", "not found")
@@ -2842,6 +2886,62 @@ def test_a_kernel_nobody_owns_is_an_answer():
     said = "dpkg-query: no path found matching pattern /boot/vmlinuz-r1\n"
     assert hkinv.kernel_package("r1", DEB, lambda a, t=10, errors="replace": (1, "", said)) == ("", True)
     assert hkinv.kernel_package("r1", DEB, lambda a, t=10, errors="replace": (127, "", ""))[1] is False
+
+
+def kernel_folders(tmp_path, *folders):
+    """A modules folder: (release, pkgbase or None for none) per kernel."""
+    for release, kind in folders:
+        (tmp_path / release).mkdir(parents=True)
+        (tmp_path / release / "modules.order").write_text("kernel/fs/x.ko\n")
+        if kind is not None:
+            (tmp_path / release / "pkgbase").write_text(kind + "\n")
+    return str(tmp_path)
+
+
+def pacman_owns(owned):
+    """`pacman -Qo` owning `owned` ({release: package}), and nothing else."""
+    def run(argv, timeout=10, errors="replace"):
+        assert argv[:2] == ["pacman", "-Qo"]
+        lines = ["%s is owned by %s 1-1\n" % (p, owned[p.split("/")[4]]) for p in argv[2:] if p.split("/")[4] in owned]
+        said = ["error: No package owns %s\n" % p for p in argv[2:] if p.split("/")[4] not in owned]
+        return (1 if said else 0), "".join(lines), "".join(said)
+    return run
+
+
+@pytest.mark.parametrize("running, kind, installed, package, version", [
+    ("7.2.14-arch1-1", "linux", "7.3.4-arch1-2", "linux", "7.2.14-arch1-1"),    # a real host's, read 2026-11-17
+    ("6.12.116-1-rpi", "linux-rpi", "6.12.120-1-rpi", "linux-rpi-board", "6.12.116-1"),    # named past its kind
+    ("6.12.50-1-lts", "linux-lts", "6.12.52-1-lts", "linux-lts", "6.12.50-1"),
+    ("7.3.0-arch1-1", "linux", "7.3.4-arch1-2", "linux", "7.3-arch1-1"),    # a first release: `7.3.arch1-1` to pacman
+])
+def test_a_replaced_kernel_is_its_kinds_package_at_the_release_less_its_kinds_ending(
+        tmp_path, running, kind, installed, package, version):
+    other = ("6.6.1-1-lts", "linux-lts") if kind != "linux-lts" else ("7.3.4-arch1-2", "linux")    # another kind beside
+    modules = kernel_folders(tmp_path, (running, kind), (installed, kind), other)
+    run = pacman_owns({installed: package, other[0]: other[1]})
+    assert hkinv.replaced_kernel(running, PAC, run, modules) == (package, version)
+
+
+@pytest.mark.parametrize("folders, owned", [
+    ([("7.3.4-arch1-2", "linux")], {"7.3.4-arch1-2": "linux"}),    # the running kernel's folder is gone
+    ([("7.2.14-arch1-1", None), ("7.3.4-arch1-2", None)], {"7.3.4-arch1-2": "linux-aarch64"}),    # no pkgbase
+    ([("7.2.14-arch1-1", "custom"), ("7.3.4-arch1-2", "custom")], {"7.3.4-arch1-2": "custom"}),    # no `linux` kind
+    ([("7.2.14-arch1-1", "linux-lts"), ("7.3.4-arch1-2", "linux-lts")], {"7.3.4-arch1-2": "linux-lts"}),    # no ending
+    ([("7.2.14-arch1-1", "linux")], {}),    # nothing else of its kind installed
+    ([("7.2.14-arch1-1", "linux"), ("7.3.4-arch1-2", "linux")], {}),    # pacman owns nothing of the kind
+    ([("7.2.14-arch1-1", "linux"), ("7.3.4-arch1-2", "linux"), ("7.3.5-arch1-1", "linux")],
+     {"7.3.4-arch1-2": "linux", "7.3.5-arch1-1": "linux-other"}),    # two packages of the kind
+])
+def test_a_replaced_kernel_that_cant_be_told_is_none(tmp_path, folders, owned):
+    modules = kernel_folders(tmp_path, *folders)
+    assert hkinv.replaced_kernel("7.2.14-arch1-1", PAC, pacman_owns(owned), modules) == ("", "")
+
+
+def test_a_replaced_kernel_with_no_modules_folder_or_an_unreadable_one_is_none(tmp_path):
+    run = pacman_owns({})
+    assert hkinv.replaced_kernel("7.2.14-arch1-1", PAC, run, str(tmp_path / "none")) == ("", "")
+    (tmp_path / "file").write_text("")
+    assert hkinv.replaced_kernel("7.2.14-arch1-1", PAC, run, str(tmp_path / "file")) == ("", "")
 
 
 def test_one_detail_run_gives_the_card_and_the_detail(tool, host, fake):

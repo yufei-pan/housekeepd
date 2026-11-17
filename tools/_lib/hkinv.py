@@ -400,6 +400,32 @@ def kernel_package(release, os_info, run=run_cmd):
     return owned.get(path, "").split(":")[0], ok
 
 
+def replaced_kernel(release, os_info, run=run_cmd, modules_dir="/usr/lib/modules"):
+    """(package, version) of a pacman host's running kernel `release` once an upgrade has replaced its package, or ("",
+    "") when that can't be told. pacman then owns no file of it, but kernel-modules-hook keeps its folder until the
+    reboot, `pkgbase` and all (`hktool.kernel_kinds`): the installed kernel of that kind names the package. The version
+    is read off the release, which Arch Linux's kernel packages build from it: the version, `-<pkgrel>`, then the kind
+    past `linux` (`6.12.50-1-lts` is linux-lts 6.12.50-1, `6.12.116-1-rpi` a board's linux-rpi 6.12.116-1; linux's own
+    version has its tag after a `.`, where the release has a `-`). vercmp reads a `-` inside a version as it reads `.`,
+    so the release less that ending compares as the version does; but a kernel's first release is `x.y` to the package
+    and `x.y.0` to `uname -r` (Linux's Makefile), so a `.0` there goes. A packager who keeps `x.y.0` gets a running
+    kernel read one step older than itself, against a fix at exactly that version: a fixed CVE shown, never an open one
+    hidden. A folder gone (no hook), no `pkgbase`, a kind that isn't `linux...`, a release without its kind's ending, or
+    no single installed package of the kind: ("", "")."""
+    kinds = hktool.kernel_kinds(modules_dir) or {}
+    kind = kinds.get(release, "")
+    ending = kind[len("linux"):]
+    if not kind.startswith("linux") or not release.endswith(ending):
+        return "", ""
+    paths = [KERNEL_FILE["pacman"] % name for name, k in kinds.items() if k == kind and name != release]
+    owned, _ = owners(paths, os_info, run) if paths else ({}, True)
+    packages = set(owned.values())
+    if len(packages) != 1:
+        return "", ""
+    version = release[:len(release) - len(ending)]
+    return packages.pop(), re.sub(r"^(\d+\.\d+)\.0(?=-)", r"\1", version)
+
+
 def files_only(lines):
     """The files among the paths of package lists, as a set. A list names its folders too, which a process may hold open
     without running anything of the package: in a dpkg or rpm list a folder with anything of the package under it is the

@@ -281,9 +281,11 @@ def dpkg_subjects(r, pkgs, kernel):
             r.facts.asked += 1
 
 
-def tracker_subjects(r, pkgs):
+def tracker_subjects(r, pkgs, kernel="", running=""):
     """A host with pacman: the tracker's groups, compared by the host's own vercmp. It knows the distribution's own
-    repositories (`pacman -Sl` says which one each package came from); a package from any other is not asked."""
+    repositories (`pacman -Sl` says which one each package came from); a package from any other is not asked. The
+    running kernel's package is asked at `running`, the running kernel's own version, where an upgrade replaced it
+    (`hkinv.replaced_kernel`), as dpkg asks the running kernel's: until the reboot the installed one doesn't run."""
     compared = {}
 
     def vercmp(a, b):
@@ -312,19 +314,23 @@ def tracker_subjects(r, pkgs):
         else:
             asked.append(p)
 
+    version = {p.name: p.version for p in asked}
+    if running and kernel in version:
+        version[kernel] = running
+
     def question():
-        return cvefeeds.vercmp_open(r.feeds.tracker_groups(), {p.name: p.version for p in asked}, vercmp)
+        return cvefeeds.vercmp_open(r.feeds.tracker_groups(), version, vercmp)
     answer = r.ask("the tracker", question)
     if answer is None:
         return
     hits, undecided = answer
     r.facts.undecided = len(undecided)
     r.facts.asked = len(asked)
-    versions = {p.name: p for p in asked}
+    origins = {p.name: p.origin for p in asked}
     for hit in hits:
-        s = r.subject("", hit.package, versions[hit.package].version)
+        s = r.subject("", hit.package, version[hit.package])
         s.packages.add(hit.package)
-        if versions[hit.package].origin == "":
+        if origins[hit.package] == "":
             s.orphans.add(hit.package)
         rating = "high" if hit.severity in TRACKER_HIGH else None if hit.severity == "Unknown" else "low"
         for key in hit.cve_ids or [hit.group]:
@@ -417,14 +423,14 @@ def dnf_subjects(r, pkgs):
                 v.fixed.add(fixed)
 
 
-def host_subjects(r, pkgs, kernel):
+def host_subjects(r, pkgs, kernel, running=""):
     manager = hkinv.package_manager(r.info)
     if manager == "dpkg":
         dpkg_subjects(r, pkgs, kernel)
     elif manager == "rpm":
         dnf_subjects(r, pkgs)
     else:
-        tracker_subjects(r, pkgs)
+        tracker_subjects(r, pkgs, kernel, running)
 
 
 # -- what runs -------------------------------------------------------------------------------------------------------
@@ -895,7 +901,11 @@ def gather(os_info, feeds, run, root="/", expected=()):
         silent.append("package origins")
 
     rc, out, _ = run(["uname", "-r"], hkinv.COMMAND_S)
-    kernel, kernel_ok = hkinv.kernel_package(out.strip(), os_info, run) if rc == 0 and out.strip() else ("", False)
+    release = out.strip() if rc == 0 else ""
+    kernel, kernel_ok = hkinv.kernel_package(release, os_info, run) if release else ("", False)
+    running = ""    # the running kernel's version where an upgrade replaced its package, which pacman alone does
+    if kernel_ok and not kernel and hkinv.package_manager(os_info) == "pacman":
+        kernel, running = hkinv.replaced_kernel(release, os_info, run, at(root, "/usr/lib/modules"))
     if not kernel_ok:
         silent.append("the running kernel")
     elif not kernel:
@@ -924,7 +934,7 @@ def gather(os_info, feeds, run, root="/", expected=()):
     if not owners_ok:
         silent.append("package owners")
 
-    host_subjects(r, pkgs, kernel)
+    host_subjects(r, pkgs, kernel, running)
     if owners_ok:
         program_subjects(r, host_procs, owned, by_pid, serving)
     tools, tools_silent = hkinv.lang_tools(run, hkinv.homes(root), root)
