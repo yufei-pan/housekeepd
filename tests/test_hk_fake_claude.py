@@ -1088,7 +1088,8 @@ def test_output_that_is_not_an_event(tmp_path, start):
 
 
 def test_the_text_steps_and_the_rate_limit_have_the_probed_shape(tmp_path, start):
-    """The probed shapes, but for the rejected rate limit, which is assumed (see `do_rate_limit`)."""
+    """The probed shapes, but for the rejected rate limit (assumed, see `do_rate_limit`), a subagent's text and a success
+    with is_error, which no log here has."""
     fake = make_fake_claude(tmp_path, [[
         {"partial": "ab"},
         {"text": "hello", "parent": "toolu_p"},
