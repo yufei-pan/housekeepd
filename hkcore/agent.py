@@ -1679,7 +1679,8 @@ class AgentRunner:
             while proc.stdin is not None and proc.outbox and proc.saw_init and not proc.dropped:
                 text, typed = proc.outbox[0]
                 seen = (text, _typed_to(proc, typed))
-                proc.unseen.append(seen)    # before the write: an `init` or `result` read between the two takes it, never misses it
+                proc.unseen.append(seen)    # before the write, so a `started` for it always finds its entry; a silent CLI's
+                # `result` read between the two clears it, as it clears every word written before it, not leaving it held
                 stamp = _stamp(proc, seen)
                 if not self._write(proc, _user_line(scrub.redact(text, self.config.secrets()), proc.session, stamp)):
                     proc.stamps.pop(stamp)

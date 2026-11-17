@@ -21,10 +21,10 @@ around every tool_use. Error results have `errors` and no `result`; a question o
 
 A message with a uuid gets `command_lifecycle` frames, as probed on 2.1.326 (2026-11-16), from a CLI whose capabilities
 list `msg_lifecycle_v1` (none from an old one): `queued` when stdin is read, `started` when a turn takes it (before
-the `init` of the turn it begins, or with no `init` when `fold` or `wait_message` takes it into the turn under way),
-`completed` for a folded one just before the turn's `result` and for the turn's own one just after it, `cancelled` for
-the turn's own one after an interrupt's error result and for each that `cancel_queued` drops. A background task's own
-turn has an `init` and a `result` and no frame."""
+the `init` of the turn it begins, or with no `init` when `fold` or `wait_message` takes it into the turn under way:
+only `fold` is the real order, see `do_wait_message`), `completed` for a folded one just before the turn's `result` and
+for the turn's own one just after it, `cancelled` for the turn's own one after an interrupt's error result and for each
+that `cancel_queued` drops. A background task's own turn has an `init` and a `result` and no frame."""
 from collections import deque
 from contextlib import contextmanager
 import fcntl
@@ -296,8 +296,12 @@ class Fake:
             if not isinstance(line, dict):
                 self.log(stdin={"unparsed": raw.decode(errors="replace")})
                 continue
-            self.log(stdin=line)
-            self.sort(line)
+            if line.get("type") == "user":    # queued first: a test that sees it logged may end a tool that folds it in
+                self.sort(line)
+                self.log(stdin=line)
+            else:    # logged first: an interrupt's answer, which a test reads, comes from `sort`
+                self.log(stdin=line)
+                self.sort(line)
         with self.cond:
             self.eof = True
             self.cond.notify_all()
@@ -576,7 +580,11 @@ class Fake:
             raise Aborted
 
     def do_wait_message(self, step):
-        """Waits for the next message, and takes it into the turn under way: `started`, with no init or result."""
+        """Waits for the next message, and takes it into the turn under way: `started`, with no init or result. Not the real
+        order: a line written during a text-only turn stays queued until the turn's result and then begins a turn of its
+        own (probed 2026-11-16); one is taken into a turn under way only at a tool result (`fold`). The older tests that
+        script this start the line early and exercise housekeepd's rule for a started line, not the real order; a new
+        test of a line taken mid-turn uses `fold`."""
         stamp = self.stamp_of(self.next_message())
         if stamp:
             self.folded.append(stamp)

@@ -1272,17 +1272,19 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   the event. The words are still written: a message during a stop goes to `agent_held`, and so does what a dead
   process's outbox holds, and what it was given that it may not have taken (`proc.unseen`, each with whether it was
   typed, which a reply to a strict process never is). Once the process has said it started one of its lines (a
-  `command_lifecycle` frame, state `started`, for a uuid in `stamps`: probed on 2.1.326, 2026-11-16, not in the public
-  docs), only the lines it started leave `unseen`, at the `init` of the turn a line begins or at the `result` of the
+  `command_lifecycle` frame, state `started`, for a uuid in `stamps`: probed on 2.1.326, 2026-11-16; undocumented as far
+  as we found), only the lines it started leave `unseen`, at the `init` of the turn a line begins or at the `result` of the
   turn it was folded into at a tool result; so a word queued as a `result` comes stays (the CLI starts it next, as a
   turn of its own), and an `init` it started nothing for (a background task's own turn) takes none. A process that never
   says so keeps the older guess: the oldest leaves at each `init`, all at a `result`. No capability decides which: the
   first `started` comes 30 to 250 ms before the first `init`, which is where `msg_lifecycle_v1` is listed, and the
-  listing doesn't promise a frame for every line. The first message has its place too, even with no words, so its `init`
-  takes that and not the next word; the spawn that replaces a `--resume` with no session carries every word the old
+  listing doesn't promise a frame for every line (none was seen missing; a line it took with no `started` is not taken
+  out by an `init` or a `result`, and goes again at the process's end or the next restart: a repeat, never a loss). The
+  first message has its place too, even with no words, so its `init` takes that and not the next word; the spawn that replaces a `--resume` with no session carries every word the old
   process was given in its one first line, so they are one entry. They are held because the stop may have killed the
-  CLI before it took them, and `started` says it took a line, not that it saved it: the line reaches the transcript 95
-  to 385 ms later, and a process killed outright in that window loses it (docs/limitations.md). A graceful stop
+  CLI before it took them, and `started` says it took a line, not that it saved it: a line that begins its own turn
+  reaches the transcript 95 to 385 ms later (31 lines), one folded into a turn under way 7 to 100 ms later (5 lines; the
+  7 ms with a SIGTERM arriving), and a process killed outright in that window loses it (docs/limitations.md). A graceful stop
   (SIGTERM to the group, as systemd sends it) saved every line it reached at or after its `started` (4 runs, 2026-11-17),
   but a new session's first line before its `init` (1 run), which is still held then; a line still queued is never
   saved, and goes again with the held words. The
@@ -1343,13 +1345,14 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   again. After an `init` such a word may have been read, so it is held as one untyped message that says so and asks Claude
   to check what was done first (`agentrules.unproved_message`, `_unproved`): a look or a `tell` that carries it keeps its
   mode, a person's next word is typed as ever, and a line on the case says the words are kept, naming the note when one
-  goes with them. A process that never reached `init` took nothing, so its words stay bare and keep their mark, and so
-  does a word that a process which says what it started never started (`_started`): only the words it started go behind
-  the caution. A limit retry's carry-on note is not a word: a failed end
+  goes with them. A process that never reached `init` saved nothing (a line killed between its `started` and the first `init` is not on
+  disk), so its words stay bare and keep their mark, and so does a word that a process which says what it started never
+  started (`_started`): only the words it started go behind the caution. A limit retry's carry-on note is not a word: a failed end
   holds what was told with it and never the note, and a daemon stop keeps it, since the next start is the retry. A Stop drops them. A limit's end is the exception for what was written to the process: the refusal is
   the CLI's own answer, so the session its retry resumes has the words it took, and only what never reached the process
-  (its outbox) or what it says it never started goes with whatever does start, which starts at once and finds out; a word lost there, with the process dying before its result, is a known
-  limitation (docs/limitations.md, "A word typed as a turn ends, then a crash in that moment, leaves no trace"). A new
+  (its outbox) or what it says it never started goes with whatever does start, which starts at once and finds out; a word the process had started and lost there, killed outright before it saved it, is a known limitation
+  (docs/limitations.md, "A reply can be lost if a restart lands the moment a turn starts or ends around it"; for a CLI
+  that says nothing of what it started, also "A word typed as a turn ends, then a crash in that moment, leaves no trace"). A new
   `init` forgets the last result, so a crash in a later turn isn't taken for the earlier good one, and a failed result it forgets gets its failure line first (not one a
   stop caused). A background task flagged `ambient` (a watcher the CLI starts itself) never keeps stdin open.
 - *A prompt.* A `can_use_tool` is a row in `agent_prompts` with the redacted command, plan or input (`shown`, and

@@ -299,7 +299,8 @@ def restart_message(held):
 
 
 def unproved_message(words):
-    """Words a process ended on with nothing to show it took them: they go again, and say so."""
+    """Words a process ended on that it may have read (it said it started them, or it said nothing at all): they go again,
+    and say so."""
     return "%s\n\n%s" % (UNPROVED_NOTE, words)
 
 

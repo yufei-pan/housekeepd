@@ -520,9 +520,10 @@ def marks(proc):
 
 
 def test_lifecycle_frames_come_as_probed(tmp_path, start):
-    """As probed on 2.1.326 (r07, r12, r16 of 2026-11-16): the first line starts before its init; two lines written
-    during a tool start together at its result (`fold`) with no init, and one result covers all three, the folded ones'
-    `completed` before it and the turn's own after; a line written then begins a turn of its own."""
+    """As probed on 2.1.326 (r07, r16 of 2026-11-16): the first line starts before its init; two lines written during a
+    tool start together at its result (`fold`) with no init, and one result covers all three, the folded ones'
+    `completed` before it and the turn's own after; a line written then, to an idle CLI, begins a turn of its own (a line
+    written at the result itself, r12 to r14, is not played here)."""
     go = tmp_path / "tool.done"
     fake = make_fake_claude(tmp_path / "f", [[{"tool": "Bash", "input": {"command": "sleep 5"}, "until": str(go),
                                                "seconds": 30, "output": ""}, {"fold": True}, {"text": "both"}, DONE,
@@ -532,7 +533,7 @@ def test_lifecycle_frames_come_as_probed(tmp_path, start):
     wait_until(lambda: proc.blocks("tool_use"))
     proc.say("a", U2)
     proc.say("b", U3)
-    wait_until(lambda: (U3, "queued") in lifecycle(proc))
+    wait_until(lambda: len(fake.stdin(0)) == 3)    # logged once queued: the `queued` frame comes just before the queuing
     go.write_text("")
     wait_until(lambda: (U1, "completed") in lifecycle(proc))
     proc.say("c", U4)
@@ -553,7 +554,7 @@ def test_a_cli_that_doesnt_list_msg_lifecycle_sends_no_frame(tmp_path, start, ca
     wait_until(lambda: proc.blocks("tool_use"))
     proc.say("queued", U2)
     wait_until(lambda: len(fake.stdin(0)) == 2)
-    proc.interrupt(cancel_queued=True)    # an old CLI ignores it, and runs the queued line: neither gets a frame
+    proc.interrupt(cancel_queued=True)    # [] ignores it and runs the line; the other cancels it: neither gets a frame
     proc.next("result")
     proc.finish()
     assert not proc.of("command_lifecycle")
@@ -803,7 +804,8 @@ def test_a_spawn_closed_before_any_message_exits_0(tmp_path, start):
 
 
 def test_wait_message_takes_a_message_in_the_same_turn(tmp_path, start):
-    # Real queued sends may coalesce into fewer turns, so a daemon must never count writes against results.
+    # Real queued sends may coalesce into fewer turns (at a tool result: r16), so a daemon must never count writes against
+    # results. The fake does it in any turn; the real CLI keeps a line written in a text-only turn queued for its own.
     fake = make_fake_claude(tmp_path, [[{"wait_message": True}, {"result": "success", "text": "both"}]])
     proc = start(fake)
     proc.say("one")
