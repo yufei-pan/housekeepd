@@ -22,7 +22,8 @@ tool's block is dropped, rows and all, with no error. A tool that can't read one
 what that source would have listed doesn't go gone.
 
 Exit codes: 0 when the run is whole. INCOMPLETE (3) when one of the tool's sources did not answer (a command
-timed out, a status file could not be read): print everything else as usual and exit 3. housekeepd then applies
+timed out, a status file could not be read): print everything else as usual and exit 3, unless the card's readers
+raise NoAnswer, which prints one line instead (see `NoAnswer`). housekeepd then applies
 the findings the run printed (new and changed ones count) but closes none for being missing, so a silent source
 never "resolves" a problem it would have shown; the housekeepd card names a tool that is often incomplete. Any
 other exit fails the run: the card goes grey and keeps its last good output and findings. Exit 2 means a refused
@@ -55,9 +56,9 @@ INCOMPLETE = 3    # the exit when one of the tool's sources did not answer (see 
 
 class NoAnswer(Exception):
     """A read gave no answer (its command failed or timed out); str() names the read. A reader raises it rather than
-    return an empty answer, so no caller can take the silence for "nothing there". A card whose findings and buttons
-    all hang on that read catches it once in main, prints one line naming the read and exits INCOMPLETE: it prints no
-    finding it can't back with its buttons, so an open case keeps its own (the Updates card)."""
+    return an empty answer, so no caller can take the silence for "nothing there". The card's `main` catches it once,
+    prints one line naming the read and exits INCOMPLETE, with no finding: a finding printed without its button would
+    void an open case's fix code (the Updates card)."""
 
 
 _LEVELS = {"ok": "ok", "good": "ok", "note": "note", "info": "note", "warn": "warn", "warning": "warn",
@@ -825,10 +826,11 @@ def version_key(name):
 
 def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run"):
     """Why a reboot is pending, "" when none is, None when the check could not run: the Updates card's note, and what
-    the reboot tool says it boots into. A source that did not answer (pacman failing, dnf timing out or not found, a /boot
-    or reboot-required file that can't be read, no package manager here) is never "nothing pending": the Updates card
-    turns None into its one line and exit 3 (it can't vouch for the reboot note), and the reboot tool's `if_pending`
-    goes ahead on it (tools/reboot/run)."""
+    the reboot tool says it boots into. A source that did not answer gives None, never "": pacman failing, dnf timing
+    out or not found, the reboot-required flag unreadable, or /boot unreadable with no flag. The Updates card turns None
+    into its one line and exit 3 (it can't vouch for the reboot note), and the reboot tool's `if_pending` goes ahead on
+    it (tools/reboot/run). With no package manager nothing is asked: the Updates card never calls it (it shows "update
+    status unknown" and exits 0)."""
     if has("pacman"):
         rc, out, _ = run(["pacman", "-Q", "linux"], 10)
         fields = out.split()

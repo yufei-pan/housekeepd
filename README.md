@@ -804,9 +804,10 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
 
 - Exit 0 when the run is whole. Exit 3 (`hktool.INCOMPLETE`) when one of its sources did not answer: housekeepd
   keeps the findings it printed but closes none for being missing, so a silent source never sends a false
-  "Resolved". A card that can't print each finding together with its button on such a run prints one line naming the
-  source instead, and no finding: an open case's fix buttons follow the run's, so a finding printed without its button
-  voids the case's fix code. The Updates card does this: its readers raise `hktool.NoAnswer`, which `main` catches once. Exit 2 is a refused
+  "Resolved". A card whose read gives no answer on such a run may print one line naming that read instead, and no
+  finding: an open case's fix buttons follow the run's, so a finding printed without its button voids the case's fix
+  code. The Updates card does this for every read but a unit's own `Result`, which exits 1 instead (the card greys):
+  its readers raise `hktool.NoAnswer`, which `main` catches once. Exit 2 is a refused
   argument (`hk run --help`): it greys the card like any other exit, but a run someone asked for by hand isn't counted
   as a failure, since it was answered where it was typed. Any other exit greys the card and keeps its last good output.
 - `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first.
