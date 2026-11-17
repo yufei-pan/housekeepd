@@ -1368,13 +1368,16 @@ entries go last, in the same commit as the change:
   the look's host opens nothing and adds `still open as case <id> (<that case's title>): <item title>` to the look; a
   security item counts only when the case it names pushes (a security case, or a note flagged security). A security
   item's title and first why line also go onto the case it names, as an `attention` line; a plain item's do not, as a
-  line on an open ask or idea would reset its idle clock. Items naming no case sort before those naming one (within the security class and within the
-  rest) before the cap of 3, so the cap never drops a new matter for an open one. `resolved` is told to name only the
-  items a daily look raised (the evidence's first list), as `_look_resolved` already required.
-- Bound found by the final review: the id is read by our own strict rule (an integer, an open case on the look's host,
-  not the look itself, and for a security item one that pushes), and gives the model no power it lacked (leaving the
-  item out, or not marking it security, silences it the same way). But nothing checks that the item is about the named
-  case, so a wrong id silences a new security problem only the look found: no case, no push. The first build kept that
+  line on an open ask or idea would reset its idle clock. Items that name no case id sort before those that name one
+  (within the security class and within the rest) before the cap of 3, so the cap does not drop a new matter in favour
+  of one already open. The sort reads only the shape of the id, not whether it names an open case (that is decided
+  after the verdict is read): an id that names no open case still sorts as named, and with 4 or more items the cap can
+  cut it though it would have opened (not seen in 27 real looks). `resolved` is told to name only the items a daily
+  look raised (the evidence's first list), as `_look_resolved` already required.
+- Bound found by the final review: the id is read by our own strict rule (the number alone, as an integer or a string
+  of digits; an open case on the look's host, not the look itself, and for a security item one that pushes), and gives
+  the model no power it lacked (leaving the item out, or not marking it security, silences it the same way). But
+  nothing checks that the item is about the named case, so a wrong id silences a new security problem only the look found: no case, no push. The first build kept that
   trace on the look's own closed case under the item's title, where it read as a confirmation; so the look's line shows
   the named case's own title, and a security item's words stay on the case the user was pushed about.
 - Why we had to change: on 2026-11-14 a root login opened finding security case 556, which pushed. Six minutes

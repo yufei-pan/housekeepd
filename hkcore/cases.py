@@ -1399,7 +1399,9 @@ class CaseBook:
         item naming an open case on its host as its `case`, nor one whose title matches an open item a look raised)
         and closes with its digest lines; a review keeps its suggestions, stays open for the user and marks the host
         reviewed. Security in a deferred note, or a look's attention item marked security, opens a security case, which
-        pushes (a look's verdict keeps no `security` of its own: triage._KIND_FIELDS)."""
+        pushes (a look's verdict keeps no `security` of its own: triage._KIND_FIELDS). A security item counts as naming
+        a case only when that case pushes (a security case, or a note flagged security); one naming any other case still
+        opens a security case and pushes, unless its title matches an open security case a look raised."""
         kind, cid = case["kind"], case["id"]
         if kind == "note":
             if v.get("security") and not case.get("urgent"):

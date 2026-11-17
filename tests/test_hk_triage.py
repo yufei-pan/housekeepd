@@ -217,8 +217,9 @@ def test_an_attention_item_names_the_open_case_it_is_about():    # R39
 
 
 def test_a_new_attention_item_is_kept_ahead_of_ones_naming_an_open_case():    # R39
-    """The model names open matters every day, and a named item opens nothing: when it gives more than the cap of 3,
-    the one dropped is never a new matter for one already open."""
+    """The model names open matters every day, and an item naming an open case opens nothing: when it gives more than
+    the cap of 3, the cap never drops a new matter in favour of one already open. The sort ranks an item as named when
+    its `case` parses as an id (check_verdict has no open-case set), so an id naming no open case sorts as named too."""
     def kept(items):
         look, _ = check_verdict({"why": "w", "attention": items}, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
         return [(a["title"], a["security"], a.get("case")) for a in look.attention]

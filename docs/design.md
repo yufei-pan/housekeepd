@@ -963,8 +963,9 @@ security item's line says `security` where this says `look`; the other open case
 attention item's `case`, but only these may be named under `resolved`), and then the items the looks closed (`- look, closed
 (resolved by the daily look: <why>): <title>`); both lists stand outside the evidence's cap, so a cut never reaches an
 item it may name under `resolved` or a close the next look must see. The other open cases, which an attention item may
-name as its `case`, sit inside the cap (`LOOK_EVIDENCE_MAX`): one the cap cut from the middle can't be named, and its item
-opens as it would without an id. The other closed cases are those of the last 24 h or since the
+name as its `case`, sit inside the cap (`LOOK_EVIDENCE_MAX`): the model is shown no id for one the cap cut from the middle,
+so its item opens as it would without an id. Open cases a scout raised are left out of the evidence besides (a security one already
+decided stays in), so the model is shown no id to name them by. The other closed cases are those of the last 24 h or since the
 last look that read the host began, whichever reaches further back, so a close made after a look began is read by the
 next look however late that starts. That last look is the last one closed `looked` (`last_closed_case` with that reason): one that
 gave up or was dismissed read nothing and closed nothing, and does not move the window. The verdict may name, under
@@ -1689,9 +1690,12 @@ naming any other case is judged by its title, and opens a security case, as befo
 `attention` line (`the daily look (case <n>) named this case for: <item title>: <its first why line>`): a wrong id
 silences the item, and the case the user was pushed about is then the only place its words are kept. A plain item
 leaves no line on the case it names: the line would count as activity, and an open ask or idea goes idle, or expires,
-by its last line. Items naming no case come before those naming one, within each of the security class and the rest,
-before the cap of 3, so the cap never drops a new matter for an open one (a named item opens nothing, and the model
-raises open matters daily). Why: on 2026-11-14 a root login opened finding security case
+by its last line. Items that name no case id come before those that name one, within each of the security class and the
+rest, before the cap of 3, so the cap does not drop a new matter in favour of one already open (an item naming an open
+case opens nothing, and the model raises open matters daily). The sort reads only the shape of the id (the number
+alone), not whether it names an open case: that is decided after the verdict is read, so an id that names no open case
+still sorts as named, and with 4 or more items the cap can cut it though it would have opened (a shape not seen in 27
+real looks). Why: on 2026-11-14 a root login opened finding security case
 556 (pushed), and the next look raised the same login as a security item while its why said "Already open as a
 case.": a finding's case has no title a look's item could match, and the prompt's "one already open as a case needs
 no second one" (since 2026-11-03) did not hold the model; it opened 564 and pushed again. Since 2026-11-15 a look is not asked for a `security` of its own, and its parsed verdict keeps

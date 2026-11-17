@@ -568,9 +568,12 @@ def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
     if kind == "look":
         verdict.digest = _lines(v.get("digest"), DIGEST_LINES)
         # security items first, so the cap never cuts one (the look's own mark, gone, was their only backstop); within
-        # each, an item naming no open case before one that does, so a new matter is never the one the cap drops for
-        # a matter already open (a named item opens nothing, and the model raises open matters daily: in the real-model
-        # run 30 items were about an open matter, and 25 of them named its case)
+        # each, an item that names no case id before one that does, so a new matter is never the one the cap drops for
+        # a matter already open (an item naming an open case opens nothing, and the model raises open matters daily: in
+        # the real-model run 30 items were about an open matter, and 25 of them named its case). The sort reads only
+        # the id's shape (_case_id), not whether it names an open case (_after_verdict decides that later): an id that
+        # names no open case still sorts as named, and with 4 or more items the cap can cut it though it would have
+        # opened (not seen in 27 real looks)
         def rank(i):
             d = isinstance(i, dict)
             return (not (d and i.get("security") is True), d and _case_id(i.get("case")) is not None)
@@ -581,7 +584,7 @@ def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
             if title and len(verdict.attention) < ATTENTION_MAX:
                 verdict.attention.append({"title": title, "why": _lines(item.get("why"), WHY_LINES),
                                           "security": item.get("security") is True})
-                named = _case_id(item.get("case"))    # the open case it is about: it opens nothing (_after_verdict)
+                named = _case_id(item.get("case"))    # the id it names; _after_verdict opens nothing for one open here
                 if named is not None:
                     verdict.attention[-1]["case"] = named
         verdict.resolved, note = _resolved(v.get("resolved"), known)
