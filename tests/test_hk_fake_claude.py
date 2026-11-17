@@ -1044,10 +1044,11 @@ def test_sigint_and_sighup(tmp_path, start):
 
 
 def test_ignore_term_logs_it_and_lives_until_kill(tmp_path, start):
-    fake = make_fake_claude(tmp_path, [[{"ignore_term": True}, {"sleep": 60}]])
+    fake = make_fake_claude(tmp_path, [[{"ignore_term": True}, {"text": "ready"}, {"sleep": 60}]])
     proc = start(fake)
     proc.say("x")
-    proc.next("system", "init")
+    wait_until(lambda: {"type": "text", "text": "ready"} in proc.blocks("text"))    # after the step that sets
+    #   ignore_term: the first line's init comes before any step
     proc.close()    # neither stdin's end nor SIGTERM stops a sleep
     proc.p.send_signal(signal.SIGTERM)
     wait_until(lambda: fake.signals(0) == [signal.SIGTERM])
