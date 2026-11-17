@@ -16,7 +16,7 @@ from hkcore.blocks import SPAN, SPAN_LEVELS, Settler, parse, segments, span_leve
 from hkcore.config import find_host
 
 SPARKS = "▁▂▃▄▅▆▇█"
-CODES = {"bold": "1", "dim": "2", "red": "31", "green": "32", "yellow": "33", "blue": "34", "grey": "90"}
+CODES = {"bold": "1", "dim": "2", "reverse": "7", "red": "31", "green": "32", "yellow": "33", "blue": "34", "grey": "90"}
 LEVEL_STYLE = {"ok": "green", "note": "blue", "warn": "yellow", "fail": "red"}
 SPAN_STYLE = [{"dim": "dim"}.get(lv) or LEVEL_STYLE[lv] for lv in SPAN_LEVELS]
 CARD_STYLE = {"green": "green", "blue": "blue", "amber": "yellow", "red": "red", "grey": "grey"}
@@ -440,10 +440,11 @@ def _table_tail(text):
 class LiveStream:
     """render_stream for output that arrives in pieces: `feed(piece)` returns what can be drawn now (whole lines
     outside a fence, and not a table that may still grow), `finish()` the rest. The pieces together draw exactly
-    what render_stream draws for the whole."""
+    what render_stream draws for the whole. `render` (text to what is drawn, empty for "") takes render_stream's place:
+    `hk tui` keeps the (text, style) lines of stream_lines, to fit them to its screen."""
 
-    def __init__(self, width, color, history=None):
-        self._args = (width, color, history)
+    def __init__(self, width, color, history=None, render=None):
+        self._render = render or (lambda text: render_stream(text, width, color, history))
         self._settler = Settler()
         self._held = ""    # trailing table rows, drawn with the rest of their table
 
@@ -451,11 +452,11 @@ class LiveStream:
         done = self._held + self._settler.feed(piece)
         cut = _table_tail(done)
         done, self._held = done[:cut], done[cut:]
-        return render_stream(done, *self._args[:2], history=self._args[2]) if done else ""
+        return self._render(done)
 
     def finish(self):
         rest, self._held = self._held + self._settler.rest(), ""
-        return render_stream(rest, *self._args[:2], history=self._args[2]) if rest else ""
+        return self._render(rest)
 
 
 # -- the dashboard ----------------------------------------------------------------------------------

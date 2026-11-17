@@ -15,7 +15,7 @@ of the home page. The same program: `hwstat` is `hk dashboard` with hwstat's own
     hk ask [--case N] [--no-wait] [--json] TEXT... | -    hk ask --case N [--look]    hk ask --finding N    hk stop <case>
     hk prompts [--json]    hk prompt <id> allow|deny [reason...]    hk prompt <id> answer [<label>...] [--other TEXT]...
     hk inventory [HOST] [WORDS...] [--host H] [--kind K] [--changes 7d] [--limit N] [--json]
-    hk scout [--json]
+    hk scout [--json]    hk tui
 
 Every request opens its own connection (housekeepd closes the connection after any error answer). Exit codes:
 0 ok, 1 something needs you (`status`) or housekeepd answered with an error, 2 a wrong command line (the
@@ -128,6 +128,8 @@ Commands:
                 hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] [--json] BODY... | -
   scout       start the scout's look now, beside its daily one; one runs at a time:
                 hk scout [--json]
+  tui         a full-screen view for a terminal: what needs you as a list, the dashboard, an item's taps, prompts and
+              the tools, kept up to date; made for zellij's web client (hk tui -h says it all)
   expected    Expected by item (a known listener, a Security review's entry), or its Undo (also: expect):
                 hk expected HOST TOOL KEY [--undo] [--json]
   tell        leave a note for housekeepd's agent, now or for the daily look (hk tell -h says it all):
@@ -1443,6 +1445,18 @@ def _show_case(client, cid, as_json, detail):
     if as_json:
         say(json.dumps(c) + "\n")
         return 0
+    out = case_text(c, detail)
+    taps = [t for t in c.get("taps") or [] if isinstance(t, str)]
+    if taps:
+        out += "\n" + term.safe("Taps: hk case %s %s" % (c.get("id"), " | ".join(taps))) + "\n"
+    say(out)
+    return 0
+
+
+def case_text(c, detail=False, unfold="--detail"):
+    """One case's detail (GET /api/cases/<id>) as `hk show <id>` prints it, less its taps: the header, title, evidence,
+    why, the fix on offer and the timeline, tool outputs folded unless `detail` (a fold names `unfold`, what unfolds
+    it). Safe text, every line ending "\\n"; `hk tui` shows the same."""
     head = "case %s · %s · %s · %s · opened %s (%s)" % (c.get("id"), c.get("host"), c.get("kind"), _case_state(c),
                                                         _stamp(c.get("opened")), _age_of(c.get("opened")))
     out = [term.safe(head) + "\n", term.safe(c.get("title") or "") + "\n"]
@@ -1481,13 +1495,9 @@ def _show_case(client, cid, as_json, detail):
                 out.append(_indented(ln["detail"], " " * 15))
             else:
                 n = len(str(ln["detail"]).splitlines())
-                out.append(" " * 15 + "▸ %d line%s of output folded (--detail shows them)\n"
-                           % (n, "" if n == 1 else "s"))
-    taps = [t for t in c.get("taps") or [] if isinstance(t, str)]
-    if taps:
-        out.append("\n" + term.safe("Taps: hk case %s %s" % (c.get("id"), " | ".join(taps))) + "\n")
-    say("".join(out))
-    return 0
+                out.append(" " * 15 + "▸ %d line%s of output folded (%s shows them)\n"
+                           % (n, "" if n == 1 else "s", unfold))
+    return "".join(out)
 
 
 def _proposal_lines(p):
@@ -2313,10 +2323,11 @@ COMMANDS = {"dashboard": "dashboard", "status": "status", "list": "list", "ls": 
             "safe": "safe", "safe-list": "safe", "safe_list": "safe", "safelist": "safe",
             "show": "show", "read": "read", "settle": "settle", "ask": "ask", "stop": "stop", "prompt": "prompt",
             "prompts": "prompt", "tool": "tool", "inventory": "inventory", "inv": "inventory", "suggest": "suggest",
-            "scout": "scout", **{word: "resolve" for word in RESOLVE_WORDS}}
+            "scout": "scout", "tui": "tui", **{word: "resolve" for word in RESOLVE_WORDS}}
 AGENT_REFUSED = {"ask": "an agent doesn't type as the user: hk ask is the user's",
                  "prompt": "an agent answers no prompt, its own or another's: that is the user's",
-                 "prompts": "an agent answers no prompt, so it has no use for their list: that is the user's"}
+                 "prompts": "an agent answers no prompt, so it has no use for their list: that is the user's",
+                 "tui": "an agent doesn't act as the user: hk tui taps, runs and answers prompts as the user"}
 
 
 def agent_refusal(argv, env):
@@ -2370,6 +2381,9 @@ def main(argv, prog="hk"):
             return cmd_dashboard(client, parse_dashboard(argv[1:], prog, "hk dashboard"), "hk dashboard")
         if command is None:    # no command: the dashboard, with whatever options and host were typed
             return cmd_dashboard(client, parse_dashboard(argv, prog, "hk"), "hk")
+        if command == "tui":
+            from hkcore import tui    # here: tui is built on this module
+            return tui.main(client, argv[1:])
         return {"status": cmd_status, "list": cmd_list, "run": cmd_run, "history": cmd_history, "cases": cmd_cases,
                 "tell": cmd_tell, "notes": cmd_notes, "expected": cmd_expected,
                 "safe": cmd_safe, "show": cmd_show, "read": cmd_read, "settle": cmd_settle, "ask": cmd_ask,

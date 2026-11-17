@@ -1490,3 +1490,14 @@ change takes it. Reviewers read this first and don't raise these again.
   package manager from the system's own.
 - Revisit when: it happens once.
 - Approved: 2026-11-13, "Known limitation (Recommended)".
+
+### `hk tui` is checked only in zellij's web client
+- Kind: known limitation.
+- What the operator sees: `hk tui` is made for, and checked only in, zellij's web client. Another terminal works if it
+  reads the same things: the keys in cbreak mode, the usual arrow-key sequences, the alternate screen, autowrap off. A key
+  or a screen that comes out wrong in another terminal stays wrong until someone reports it. `hk tui -h` says so.
+- Why: the TUI has one use, in zellij's web client, and supporting more terminals means checking each of them.
+- Revisit when: someone reports a terminal where it goes wrong.
+- Approved: 2026-11-16, the user: "it is for use in zellij web client […]. This is the only use case that you need to
+  verify. however if we can support more terminal types that's better however should be in a
+  not-going-to-fix-unless-someone-complain state."
