@@ -825,6 +825,40 @@ def version_key(name):
     return key + [(1, 0, "")]    # the name's end: after an rc, before a number or text that goes on
 
 
+def kernel_kinds(modules_dir="/usr/lib/modules"):
+    """{release: kind} of the kernels installed on a pacman host, {} for none, None when the folder did not answer. A
+    kernel is installed where a folder of the modules folder holds `modules.order`: a file of every kernel package (the
+    mark pacman's own depmod hook tests to tell an installed kernel's folder from one being removed), and of a
+    self-built kernel's `make modules_install`. The folder's name is the kernel's release, what `uname -r` prints when
+    it runs (modprobe finds its modules in that folder). Its `pkgbase`, where the package wrote one (the file
+    mkinitcpio's pacman hook finds kernels by; Arch Linux ARM's generic kernels write none), is its kind: `linux`,
+    `linux-lts`, `linux-rpi`, "" for none. None when the folder, a `modules.order` or a `pkgbase` there can't be read;
+    {} with no modules folder (a container), an answer."""
+    try:
+        names = os.listdir(modules_dir)
+    except FileNotFoundError:
+        return {}    # no modules folder (a container): no kernel here, an answer
+    except OSError:
+        return None    # the folder did not answer
+    kinds = {}
+    for name in names:
+        folder = os.path.join(modules_dir, name)
+        try:
+            os.stat(os.path.join(folder, "modules.order"))
+        except (FileNotFoundError, NotADirectoryError):
+            continue    # no kernel's folder: one an upgrade left behind (DKMS output in it), a helper's, a file
+        except OSError:
+            return None    # it can't be told whether this is a kernel
+        try:
+            with open(os.path.join(folder, "pkgbase"), errors="replace") as f:
+                kinds[name] = f.read().strip()    # compared, never shown
+        except FileNotFoundError:
+            kinds[name] = ""    # a kernel whose package writes no pkgbase, or a self-built one
+        except OSError:
+            return None
+    return kinds
+
+
 def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run", modules_dir="/usr/lib/modules"):
     """Why a reboot is pending, "" when none is, None when the check could not run: the Updates card's note, and what
     the reboot tool says it boots into. A source that did not answer gives None, never "": on a pacman host the modules
@@ -835,35 +869,11 @@ def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run", mod
     it (tools/reboot/run). With no package manager nothing is asked: the Updates card never calls it (it shows "update
     status unknown" and exits 0)."""
     if has("pacman"):
-        # A kernel is installed where a folder of the modules folder holds `modules.order`: a file of every kernel
-        # package (the mark pacman's own depmod hook tests to tell an installed kernel's folder from one being
-        # removed), and of a self-built kernel's `make modules_install`. The folder's name is the kernel's release,
-        # what `uname -r` prints when it runs (modprobe finds its modules in that folder). Its `pkgbase`, where the
-        # package wrote one (the file mkinitcpio's pacman hook finds kernels by; Arch Linux ARM's generic kernels write
-        # none), is its kind: `linux`, `linux-lts`, `linux-rpi`, "" for none, so a host with two kinds compares each
-        # with its own. pacman is not asked: no package name to guess, no package version to turn into a release.
-        try:
-            names = os.listdir(modules_dir)
-        except FileNotFoundError:
-            names = []    # no modules folder (a container): no kernel here to compare, an answer
-        except OSError:
-            return None    # the folder did not answer
-        kinds = {}    # release: kind
-        for name in names:
-            folder = os.path.join(modules_dir, name)
-            try:
-                os.stat(os.path.join(folder, "modules.order"))
-            except (FileNotFoundError, NotADirectoryError):
-                continue    # no kernel's folder: one an upgrade left behind (DKMS output in it), a helper's, a file
-            except OSError:
-                return None    # it can't be told whether this is a kernel
-            try:
-                with open(os.path.join(folder, "pkgbase"), errors="replace") as f:
-                    kinds[name] = f.read().strip()    # compared, never passed on
-            except FileNotFoundError:
-                kinds[name] = ""    # a kernel whose package writes no pkgbase, or a self-built one
-            except OSError:
-                return None
+        # The installed kernels by their folders (`kernel_kinds`), so a host with two kinds compares each with its own.
+        # pacman is not asked: no package name to guess, no package version to turn into a release.
+        kinds = kernel_kinds(modules_dir)
+        if kinds is None:
+            return None
         newest = {}    # kind: its newest release, in `sort -V` order
         for name in sorted(kinds, key=version_key):
             newest[kinds[name]] = name

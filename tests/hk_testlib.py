@@ -159,7 +159,8 @@ def tree_paths(folder):
 
 def wait_until(fn, timeout=30.0, every=0.02):
     """Call fn until it returns something true, and return that; AssertionError with its last value at the timeout, which
-    only says when a failing test gives up: a loaded host takes over 10 s on a 9 MiB line."""
+    only says when a failing test gives up: no passing wait came near it at load 230 (2026-11-17, four agent suites at
+    once)."""
     deadline = time.monotonic() + timeout
     while True:
         value = fn()

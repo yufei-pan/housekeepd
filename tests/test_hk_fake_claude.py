@@ -1,4 +1,5 @@
 """The fake `claude`: each test drives it as the daemon will, with Popen and raw JSON lines."""
+import io
 import itertools
 import json
 import os
@@ -36,7 +37,9 @@ class Proc:
         self.reader.start()
 
     def _read(self):
-        for line in self.p.stdout:
+        # buffered, as the daemon reads it (hkcore/agent.py): a line read off the unbuffered pipe itself takes one read
+        # call per byte, about 2 s for the 9 MiB line unloaded, and past wait_until's 30 s on a host at load 370
+        for line in io.BufferedReader(self.p.stdout, 1 << 16):
             self.raw.append(line)
             try:
                 self.events.append(json.loads(line))
