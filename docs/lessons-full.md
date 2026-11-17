@@ -1246,7 +1246,7 @@ entries go last, in the same commit as the change:
   Stop with no answer then went wrong three reviews in a row, each time the other way, because every list of "words
   that may still run" was built from state made for other questions (`unseen`, which a `result` clears; `stamps`, a
   write log never pruned): the first named a word nowhere, the next a word long done or the stopped turn's own. After a
-  design check the line names none of the words it sent on that path and says what is known (decided 2026-11-15); a known
+  design check the line names none of the words it sent on that path and says what is known (chief's decision C31, 2026-11-15); a known
   limitation in `docs/limitations.md` is the price.
 - Lesson: a line that says what an action dropped reads every place the words wait (what was never written, and what
   the other program lists), never through a reading built for another question; a copy kept for crash safety is not

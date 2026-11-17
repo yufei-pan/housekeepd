@@ -826,8 +826,9 @@ def version_key(name):
 def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run"):
     """Why a reboot is pending, "" when none is, None when the check could not run: the Updates card's note, and what
     the reboot tool says it boots into. A source that did not answer (pacman failing, dnf timing out or not found, a /boot
-    or reboot-required file that can't be read, no package manager here) is never "nothing pending": the card shows no
-    note for None, as for "", and the reboot tool's `if_pending` goes ahead on it (tools/reboot/run)."""
+    or reboot-required file that can't be read, no package manager here) is never "nothing pending": the Updates card
+    turns None into its one line and exit 3 (it can't vouch for the reboot note), and the reboot tool's `if_pending`
+    goes ahead on it (tools/reboot/run)."""
     if has("pacman"):
         rc, out, _ = run(["pacman", "-Q", "linux"], 10)
         fields = out.split()
