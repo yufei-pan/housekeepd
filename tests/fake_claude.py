@@ -26,11 +26,29 @@ for a folded one just before the turn's `result` and for the turn's own one just
 own one after an interrupt's error result and for each that `cancel_queued` drops. A background task's own turn has an
 `init` and a `result` and no frame.
 
-It plays only the orders the real CLI was seen to produce. A message written while a turn runs is taken into it only at
-a tool result, where every message waiting is folded in (r07, r16 of that probe; b03 of the R31 build, a line written
-while a prompt waits). One written during a text-only stretch stays queued through the turn's `result` and then begins
-a turn of its own (r21), which the script gives it with a `wait_user`. No step starts a message in the middle of a
-text-only turn."""
+As to when a message starts, it plays only the orders the real CLI was seen to produce. A message written while a turn
+runs is taken into it only at a tool result, where every message waiting is folded in (r07, r16 of that probe; b03 of
+the R31 build, a line written while a prompt waits). One written in a text-only turn stays queued through the turn's
+`result` and then begins a turn of its own (r21), which the script gives it with a `wait_user`; a tool result after the
+write takes it in instead. No step starts a message in the middle of a text-only turn.
+
+What it plays that the real CLI was not seen to (a later real-CLI probe is to settle these):
+- a new session's hook frames come after the first line's `started` (real: before `queued`, r07);
+- a message still queued when the steps end is never started (real: r21 starts it after the result; b02 `close_queued`
+  runs it);
+- a subagent's tool result takes nothing in and sends no status (not probed);
+- a plain interrupt in a text-only stretch is answered and the turn goes on (not probed);
+- stdin's end in mid-turn exits 0 with no result (real: the turn finishes, b02 `close_queued`);
+- a message written before a tool_use, or at the init, is taken in at that tool's result (not probed: the probes wrote
+  theirs while the tool ran or its prompt waited);
+- a denial's or a refusal's result takes in what waits (not probed);
+- a result while a permission prompt is open, a prompt after a result, a can_use_tool with no tool_use before it (not
+  probed);
+- a cancel answer's list leaves out a message already folded in (not probed; r26 lists only lines still queued);
+- a SIGTERM's status after a fold names the folded lines too, as every status does (not probed; b02 `term_queued` has
+  only the turn's own line);
+- a rejected `rate_limit_event` followed by an exit with no result (the rejected shape is assumed: the logs hold
+  `allowed` and `allowed_warning` events only)."""
 from collections import deque
 from contextlib import contextmanager
 import fcntl
@@ -386,10 +404,12 @@ class Fake:
             self.log(kill_at=state)
             os.kill(os.getpid(), signal.SIGKILL)
 
-    def status(self):
-        """The `status` that comes before each model request, naming the uuids of the turn's lines (as seen)."""
-        stamps = [s for s in (self.own, *self.folded) if s]
-        self.system("status", status="requesting", **({"user_message_uuids": stamps} if stamps else {}))
+    def status(self, stamps=None):
+        """The `status` that comes before each model request, naming the uuids of the turn's lines (as seen): `stamps`
+        where the caller gives them (a turn's opening), else the turn's own line and the ones folded into it."""
+        if stamps is None:
+            stamps = [s for s in (self.own, *self.folded) if s]
+        self.system("status", status="requesting", **({"user_message_uuids": list(stamps)} if stamps else {}))
 
     def stream(self, event):
         """A stream_event, which exists only with --include-partial-messages."""
@@ -439,7 +459,8 @@ class Fake:
         2026-11-16 probe), after an allowed prompt's (b03 of the R31 build), and, with nothing waiting, the status alone
         (b02 of the R31 build). Not probed, and taken to be the same, as the turn goes on to its next request all the
         same: any other tool result (a denial, a refusal, no such tool, an answered question or plan), and a message
-        written before the tool call (the probes wrote theirs while the tool ran or its prompt waited)."""
+        written before the tool call (the probes wrote theirs while the tool ran or its prompt waited). A subagent's tool
+        result (`parent`) takes nothing in and sends no status: not probed either."""
         with self.cond:
             taken = list(self.messages)
             self.messages.clear()
@@ -484,7 +505,7 @@ class Fake:
                 self.system("hook_response", **fields, output="", stdout="", stderr="", exit_code=0,
                             outcome="success")
         self.init()
-        self.system("status", status="requesting", **({"user_message_uuids": list(stamps)} if stamps else {}))
+        self.status(stamps)
         if doomed:
             return
         self.system("thinking_tokens", estimated_tokens=50, estimated_tokens_delta=50)
@@ -621,17 +642,22 @@ class Fake:
             raise Aborted
 
     def do_wait_queued(self, step):
-        """Waits (with no timer) until `wait_queued` messages (true: 1) wait in the queue, or stdin has ended, and takes
-        none: the turn goes on, and they stay queued until a tool result folds them in or, after the turn's result, a
-        `wait_user` takes the first. A test's way to hold the turn until what it writes has reached the CLI."""
+        """Waits until `wait_queued` messages (true: 1) wait in the queue, or stdin has ended, and takes none: the turn
+        goes on, and they stay queued until a tool result folds them in or, after the turn's result, a `wait_user` takes
+        the first. A test's way to hold the turn until what it writes has reached the CLI. The wait is 60 s at most, as
+        the other waits' are (a line's `queued` came 1 to 6 ms after its write in all 25 later lines of the 2026-11-16
+        probes), and then a script error: the test never wrote what it waits for."""
         count = 1 if step["wait_queued"] is True else step["wait_queued"]
         with self.cond:
-            self.cond.wait_for(lambda: len(self.messages) >= count or self.eof)
+            came = self.cond.wait_for(lambda: len(self.messages) >= count or self.eof, 60)
+        if not came:
+            self.bad_script("wait_queued: %d message(s) did not wait within 60 s" % count)
 
     def do_kill_at(self, step):
         """The process kills itself (SIGKILL) right after its next `command_lifecycle` frame of that state, where the
-        probes killed it: `started` before the `init` of the turn the line begins (r02 to r04 of the 2026-11-16 probe; r0,
-        "kill_started_2nd", for a line after a good result), or at a tool result's fold (r10)."""
+        probes killed it: `started` before the `init` of the turn a line begins, for a line after a good result (r0
+        "kill_started_2nd" of the 2026-11-16 probe), or at a tool result's fold (r10). Not a first line killed at its
+        `started` (r02 to r04): run() takes the first line before any step, so the step can't be placed before it."""
         self.kill_at = step["kill_at"]
 
     def do_partial(self, step):
@@ -760,6 +786,7 @@ class Fake:
         self.result(step["result"], step.get("text", ""), step.get("is_error"), step.get("denials"))
 
     def do_rate_limit(self, step):
+        """The rejected shape is assumed: the logs hold `allowed` and `allowed_warning` events only, none rejected."""
         self.event("rate_limit_event", rate_limit_info={"rateLimitType": "five_hour", **step["rate_limit"]})
 
     def do_noise(self, step):

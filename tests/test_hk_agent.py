@@ -562,7 +562,11 @@ def test_message_crossing_result_is_answered_before_the_close(runner, fake, cloc
     {"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "thinking", "thinking": ""}]}},
 ], ids=["init", "assistant"])
 def test_a_new_turn_within_the_grace_cancels_the_close(runner, fake, clock, monkeypatch, next_turn):
-    """The CLI took a message that crossed `result` on the wire: its next turn's first event alone cancels the close."""
+    """A turn's first event after the result alone cancels the close, as it would for a message that crossed `result` on
+    the wire and that the CLI took; here the turn is scripted bare, and the message written after it waits through the
+    turn's result and gets its own turn (r21). The `init` variant is the probed first event. The `assistant` one is kept
+    for the branch it pins (`_on_assistant` clears the close): no probed order reaches it first, as every probed start of
+    a turn that wasn't cut sent its `init` right after `started`."""
     play(fake, [{"result": "success", "text": "one"}, {"event": next_turn},
                 {"wait_queued": True}, {"result": "success", "text": "two"}] + ITS_OWN_TURN)
     seen = []
@@ -928,7 +932,9 @@ def test_words_typed_to_claude_go_through_the_door(runner, fake, clock):
     play(fake, [{"ask": BASH}] + GOOD)
     cid = runner.ask(None, "first words " + k, clock.t)
     p = asked(runner, cid)
-    runner.ask(cid, "then " + k, clock.t)    # both wait while the prompt does, and are folded in at its result (b03)
+    # both wait while the prompt does. b03 (an allowed prompt) shows a word written then folded in at the tool result after
+    # the answer; this answer is a denial, which the fake folds the same way (not probed), and no assertion depends on it
+    runner.ask(cid, "then " + k, clock.t)
     runner.tell(cid, "a verdict about " + k, clock.t)
     runner.answer(prompt_id=p["id"], allow=False, message="not with " + k, who="hk", now=clock.t)
     settle(runner, clock, cid)
@@ -1045,6 +1051,19 @@ def test_runner_lock_is_a_leaf(runner, fake, clock, monkeypatch):
         monkeypatch.setattr(owner, name, wrapped)
 
     free_of_lock(agent_module.subprocess, "Popen")
+    spawn = agent_module.subprocess.Popen    # as free_of_lock wrapped it
+
+    def with_a_noted_pipe(*args, **kw):
+        """The write to the pipe itself, which `_write` is entered before and can hold the lock across."""
+        popen = spawn(*args, **kw)
+        write = popen.stdin.write
+
+        def noted(data):
+            calls.append(("stdin.write", runner._lock._is_owned()))
+            return write(data)
+        popen.stdin.write = noted    # bufsize=0 makes the pipe a FileIO, which takes attributes
+        return popen
+    monkeypatch.setattr(agent_module.subprocess, "Popen", with_a_noted_pipe)
     free_of_lock(runner, "_write")
     for name in ("add_agent_line", "open_ask", "evidence_for"):
         free_of_lock(runner.cases, name)
@@ -1054,7 +1073,7 @@ def test_runner_lock_is_a_leaf(runner, fake, clock, monkeypatch):
     settle(runner, clock, cid, "closing")
     runner.ask(cid, "held", clock.t)
     settle(runner, clock, cid)
-    assert {name for name, _ in calls} == {"Popen", "_write", "add_agent_line", "open_ask", "evidence_for"}
+    assert {name for name, _ in calls} == {"Popen", "_write", "stdin.write", "add_agent_line", "open_ask", "evidence_for"}
     assert not any(owned for _, owned in calls), [c for c in calls if c[1]]
 
 
@@ -4715,10 +4734,13 @@ def test_an_init_takes_the_first_words_out_of_the_rows_copy(runner, fake, clock,
 
 def test_a_reply_the_cli_took_is_not_sent_again_after_a_hard_kill(tmp_path, fake, clock, daemon, gate):
     """The row's copy of a reply is there until a result shows the CLI took it, then it goes: a hard kill then holds what
-    a stop would. The reply is written during a tool and folded in at its result (r07), which the turn's result covers."""
-    before = tmp_path / "before.go"    # holds the tool, and so the turn's result, so the copy is looked at while it is there
+    a stop would. The reply is written during a tool and folded in at its result (r07), which the turn's result covers:
+    the copy is still there once the CLI has started the reply and its status has come, and goes with the result."""
+    before = tmp_path / "before.go"    # holds the tool, so the copy is looked at while the reply is only written
+    to_result = tmp_path / "to_result.go"    # holds the turn's result, so the copy is looked at after the fold
     play(fake, [{"text": "working"}, {"tool": "Bash", "input": {"command": "sleep 5"}, "until": str(before), "seconds": 30},
-                {"text": "on it"}, {"result": "success", "text": "done"}, {"wait_file": str(gate)}], GOOD)
+                {"text": "on it"}, {"wait_file": str(to_result)}, {"result": "success", "text": "done"},
+                {"wait_file": str(gate)}], GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: runner._procs[cid].tools)
@@ -4726,6 +4748,10 @@ def test_a_reply_the_cli_took_is_not_sent_again_after_a_hard_kill(tmp_path, fake
     read_by_fake(fake, "and also do Y")
     assert json.loads(row(runner, cid)["agent_held"])["text"] == "and also do Y"    # in the row until the result
     before.write_text("")
+    wait_until(lambda: "on it" in texts(runner, cid, "claude"))    # after the fold's started and status, which came first
+    assert len(runner._procs[cid].began) == 2    # the first line and the reply
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "and also do Y"    # folded in, and still there
+    to_result.write_text("")
     wait_until(lambda: runner._procs[cid].result is not None)
     assert row(runner, cid)["agent_held"] is None
     runner = daemon.crash()
@@ -6126,8 +6152,10 @@ def what_is_held(runner, cid):
 
 
 def test_a_word_written_to_a_turn_that_dies_waits_for_the_next_message(runner, fake, clock):
-    """Claude Code had the word in its queue, written during a text-only turn, and never started it (r21), so it waits
-    for the next message bare and typed: no caution, as nothing could have read it."""
+    """Claude Code had the word in its queue, written during a text-only turn, and never started it (r21: such a word waits
+    for the turn's result; r08 and r09: one queued when the CLI dies is only an enqueue entry, and a `--resume` neither
+    runs it nor knows of it), so it waits for the next message bare and typed: no caution, as nothing could have read
+    it."""
     cid = a_dying_turn(runner, fake, clock, GOOD)
     runner.ask(cid, "second words", clock.t)
     settle(runner, clock, cid)
@@ -6584,8 +6612,10 @@ def test_a_stop_that_cuts_a_turn_holding_a_folded_word(runner, fake, clock, tmp_
     so the Stop doesn't call it dropped; a word written after it, still queued in Claude Code, is cancelled and named.
     Nothing is held and nothing goes again. The answer's list is probed for lines still queued (r26 of the R31 probe). With
     a folded line in the cut turn it is inferred: r26's cut turn's own line is not listed, and the folded one is taken to
-    be the same. What Claude Code sends for the folded line wasn't probed either: the fake lists only what waits and sends
-    `cancelled` for the folded line, and housekeepd reads only `started`, so no assertion depends on it."""
+    be the same, and the stop line depends on it: the Stop names the words the answer lists (`_on_answer`,
+    `_stop_process`), so an answer listing the folded word would put it in the line. The fake lists only what waits. What
+    Claude Code sends for the folded line is not probed either: the fake sends `cancelled` for it, which housekeepd
+    doesn't read."""
     play(fake, [tool_until_done(tmp_path), LONG_TOOL])
     waits_for_the_answer(runner, monkeypatch)
     cid = runner.ask(None, "go", clock.t)

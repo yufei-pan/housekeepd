@@ -824,8 +824,10 @@ def test_a_line_written_during_a_text_only_turn_waits_for_its_result_and_begins_
 
 
 def test_wait_queued_counts_what_waits_and_goes_on_at_stdins_end(tmp_path, start):
-    """`wait_queued: 2` holds until two lines wait; a tool result then folds both in. At stdin's end it holds no longer:
-    the turn goes on to its result, as the real CLI finishes a turn whose stdin closed (b02 of the R31 build)."""
+    """`wait_queued: 2` holds until two lines wait; a tool result then folds both in, with r16's frame order. Both are
+    written before the tool call, which is the fake's inference (the probes wrote theirs while the tool ran). At stdin's
+    end it holds no longer: the turn goes on to its result, as the real CLI finishes a turn whose stdin closed (b02 of
+    the R31 build)."""
     fake = make_fake_claude(tmp_path / "two", [[{"wait_queued": 2}, {"tool": "Bash", "input": {"command": "ls"}}, DONE]])
     proc = start(fake)
     proc.say("x", U1)
@@ -895,6 +897,47 @@ def test_kill_at_started_dies_before_the_turn_the_line_begins(tmp_path, start, c
     assert lifecycle(proc) == ([(U1, "queued"), (U1, "started"), (U1, "completed"), (U2, "queued"), (U2, "started")]
                                if capabilities is None else [])
     assert {"spawn": 0, "kill_at": "started"} in fake._log()
+
+
+def test_kill_at_started_dies_at_a_folds_started_before_the_status_naming_both(tmp_path, start):
+    """Where a probe killed it (r10 of 2026-11-16): a line written while a tool ran starts at the tool's result, with no
+    init, and the process dies by SIGKILL right after that `started`: the last frame is the line's, and no status names
+    both lines."""
+    go = tmp_path / "tool.done"
+    fake = make_fake_claude(tmp_path / "f", [[{"wait_user": True}, {"kill_at": "started"},
+                                              {"tool": "Bash", "input": {"command": "sleep 5"}, "until": str(go),
+                                               "seconds": 30, "output": ""}, DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    wait_until(lambda: proc.blocks("tool_use"))
+    proc.say("y", U2)
+    wait_until(lambda: len(fake.stdin(0)) == 2)    # a line is logged in the step that queues it
+    go.write_text("")
+    assert proc.p.wait(10) == -signal.SIGKILL
+    proc.reader.join(10)
+    assert len(proc.tool_results()) == 1 and not proc.of("result") and len(proc.of("system", "init")) == 1
+    assert marks(proc) == [(U1, "queued"), (U1, "started"), "init", ("status", U1), (U2, "queued"), (U2, "started")]
+    assert proc.events[-1]["type"] == "command_lifecycle"
+    assert {"spawn": 0, "kill_at": "started"} in fake._log()
+
+
+def test_a_line_written_while_a_prompt_waits_starts_at_the_answers_tool_result(tmp_path, start):
+    """As probed on 2.1.326 (b03 of the R31 build, an allowed prompt): the line stays queued while the prompt waits and
+    through the answer; the tool's result takes it in (`started`, no init) and a status names both lines, then one result
+    covers both."""
+    fake = make_fake_claude(tmp_path, [[{"ask": {"tool": "Bash", "input": {"command": "touch x"}}}, {"text": "both"},
+                                        DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    req = proc.request()
+    proc.say("y", U2)
+    wait_until(lambda: (U2, "queued") in lifecycle(proc))
+    assert (U2, "started") not in lifecycle(proc)    # held while the prompt waits
+    proc.answer(req["request_id"], {"behavior": "allow", "updatedInput": req["request"]["input"]})
+    proc.next("result")
+    assert proc.finish() == 0
+    assert marks(proc) == [(U1, "queued"), (U1, "started"), "init", ("status", U1), (U2, "queued"), (U2, "started"),
+                           ("status", U1, U2), (U2, "completed"), "result", (U1, "completed")]
 
 
 def test_two_messages_during_the_spawn_are_both_taken(tmp_path, start):
@@ -1194,6 +1237,7 @@ def test_a_wait_user_inside_a_turn_fails_loudly(tmp_path, start):
     proc.say("x")
     proc.say("y")
     assert proc.p.wait(10) == 3
+    proc.reader.join(10)    # the exit says the fake is gone, not that the reader has parsed its last line
     assert "wait_user while a turn is under way" in proc.stderr()
     assert len(proc.of("system", "init")) == 1
 
