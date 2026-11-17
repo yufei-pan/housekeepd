@@ -2383,6 +2383,20 @@ async function showTools(...tools) {
 
 const toolRow = (name) => document.getElementById("tools").children.find((d) => d.textContent.includes(name));
 
+test("a tool that runs on any host offers the fleet's hosts, not the letters of \"any\"", async () => {
+  const fleet = { ...status(T, []), run_code: "code-9", hosts: [{ name: "hub", address: "", aliases: [] },
+    { name: "vps", address: "", aliases: [] }] };
+  statuses.length = 0;
+  statuses.push(fleet, fleet);    // this poll's, and the one showTools starts with the tools' load
+  poll();
+  await settle();
+  await showTools({ ...TOOL, name: "journal", hosts: "any" }, { ...TOOL, name: "one-host", hosts: ["hub"] });
+  const pick = toolRow("journal").descendants().find((e) => e.tagName === "SELECT");
+  assert.deepEqual(pick.children.map((o) => o.textContent), ["choose…", "hub", "vps"]);
+  assert.equal(toolRow("one-host").descendants().find((e) => e.tagName === "SELECT"), undefined);
+  assert.ok(toolRow("one-host").textContent.includes("on hub"));
+});
+
 test("tool rows offer turn off, turn on and remove as they should", async () => {
   await pollWith({});
   await showTools(TOOL, { ...TOOL, name: "agent-tool", layer: "agent" },
