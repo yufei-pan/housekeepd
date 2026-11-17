@@ -23,6 +23,7 @@ class Fake:
         self.only, self.active, self.result, self.journal = only, active, result, journal
         self.start_rc, self.reads, self.show_rc, self.invocation = start_rc, reads, show_rc, invocation
         self.journalctl_rc = 0
+        self.log_rc, self.older = 0, None    # the run's own journal read's exit; what `-u` answers (None: as the run's)
         self.prev, self.show_rc_after = prev, show_rc_after    # prev: the InvocationID before any start ("" never ran)
         self.skipped, self.err, self.ran = skipped, err, False    # skipped: the start makes no new run (id unchanged)
         self.printed = ""    # what the script's only_read printed to the journal
@@ -53,6 +54,10 @@ class Fake:
             exact = [a[len("MESSAGE="):] for a in argv if a.startswith("MESSAGE=")]
             if exact:    # the exact-message lookup of one line in the run's invocation, whatever its length
                 return self.journalctl_rc, ("%s\n" % exact[0]) if exact[0] in text.split("\n") else "", ""
+            if argv[1] == "-u" and self.older is not None:
+                return 0, self.older, ""
+            if argv[1].startswith("_SYSTEMD_INVOCATION_ID=") and self.log_rc:
+                return self.log_rc, "", ""
             return 0, text, ""
         return 127, "", "not found"
 
@@ -243,6 +248,19 @@ def test_retry_reports_steps_that_failed_again(tmp_path):
     rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
     assert rc == 0 and "note [retry] update.service is still running after 85 min" in out
     assert not os.path.exists(only)
+
+
+@pytest.mark.parametrize("rc", [1, 124])    # journalctl failing, or run_cmd's timeout
+def test_retry_names_no_step_from_a_journal_that_gave_no_answer(tmp_path, rc):
+    """The new run's journal gave no answer while the unit's last 400 lines hold an older run's failed step: no step
+    is named and no log shown."""
+    only = str(tmp_path / "update-only")
+    fake = Fake(only, result="exit-code", journal="!! demo-cli (user) failed\n", start_rc=1, reads=True)
+    fake.log_rc, fake.older = rc, "!! old-step failed\n"
+    out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)[1]
+    assert "fail [retry] update.service ended 'exit-code'\n" in out
+    assert "old-step" not in out and "failed again" not in out and "```log" not in out
+    assert not [a for a, _ in fake.calls if a[:2] == ["journalctl", "-u"]]
 
 
 @pytest.mark.parametrize("argv", [

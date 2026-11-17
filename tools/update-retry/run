@@ -21,7 +21,8 @@ hktool.parse_steps); `steps` never reaches a shell.
    success without it was whole: a `fail`, not an `ok`; a failed run without it keeps its own text plus "; the
    step hand-off was not taken". When the invocation can't be found or journalctl fails, a successful run is a
    `note` (not confirmed).
-7. The new run's Result and failed steps, read as the Updates card reads them, make the status line."""
+7. The new run's Result and failed steps, read as the Updates card reads them, make the status line. A journal
+   that gives no answer names no step (hktool.read_journal raises NoAnswer)."""
 import os
 import signal
 import sys
@@ -145,7 +146,10 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
         return 0
     st = st or {}
     result = st.get("Result", "") or "unknown"
-    journal = read_journal(run, unit, st.get("InvocationID", ""))
+    try:
+        journal = read_journal(run, unit, st.get("InvocationID", ""))
+    except hktool.NoAnswer:    # no step is named and no log shown: the verdict is Result's, which answered
+        journal = ""
     lines = hktool.ANSI.sub("", journal).replace("\r", "").rstrip("\n").split("\n")[-40:]
     took = taken(run, st.get("InvocationID", ""), steps) if handoff and rc != 124 else True
     if journal.strip():

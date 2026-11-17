@@ -599,7 +599,12 @@ button (and `update-retry` refuses) on a host with the rebooting updater, for wh
 skips, and for `update.service` with no named step unless a `whole` rule allows it. The tool hands the steps to
 the update script through `/run/housekeepd-update-only`, which it writes just before `systemctl start` and removes
 after it in any case. The script deletes it on reading and trusts it only for its own unit within 120 s, so no
-state outlives the one run.
+state outlives the one run. The steps come from the failed run's own journal, or from the unit's last 400 lines only
+when systemd gave no run id or that id's journal answered with no lines. When journalctl gives no answer,
+`hktool.read_journal` raises `hktool.NoAnswer`: the card's `main` catches it once, prints one line naming the read and
+exits 3, with no finding and no button, so the open finding, a case on it and the case's Retry code stay as they were
+("Closing" below: a case's buttons follow what a run printed, so a finding printed without its button would void the
+code). `update-retry` names no step from such a journal.
 
 ## The markdown stream
 

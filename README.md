@@ -804,9 +804,11 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
 
 - Exit 0 when the run is whole. Exit 3 (`hktool.INCOMPLETE`) when one of its sources did not answer: housekeepd
   keeps the findings it printed but closes none for being missing, so a silent source never sends a false
-  "Resolved". Exit 2 is a refused argument (`hk run --help`): it greys the card like any other exit, but a run someone
-  asked for by hand isn't counted as a failure, since it was answered where it was typed. Any other exit greys the card
-  and keeps its last good output.
+  "Resolved". A card whose findings and buttons all hang on that source prints one line naming it instead, and no
+  finding: an open case's fix buttons follow the run's, so a finding printed without its button voids the case's fix
+  code. The Updates card does this: its readers raise `hktool.NoAnswer`, which `main` catches once. Exit 2 is a refused
+  argument (`hk run --help`): it greys the card like any other exit, but a run someone asked for by hand isn't counted
+  as a failure, since it was answered where it was typed. Any other exit greys the card and keeps its last good output.
 - `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first.
 - A finding can be marked `kind="security"`, `"hog"` or `"detector"`, with `hold=` for a hog and `known=` for an
   item in the first baseline, and `again=` for an item seen before that is back with no open security finding (default
@@ -829,7 +831,10 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
   `["app (all hosts)","demo-cli (user)"]`. `""` and `[]` both mean no step. It holds at most 10 names, each 1–120
   characters, with no control characters. When the failed steps don't fit, there is no button, never a cut list.
   The card finds the names in lines of three shapes: `  FAILED  <name>`, `== <name>: FAILED` and
-  `!! <name> failed`.
+  `!! <name> failed`, in the failed run's own journal, or in the unit's last 400 lines when systemd gives no run id or
+  that run's journal holds no lines. When journalctl gives no answer, the card is one line, `update status not read:
+  journalctl for <unit>'s log gave no answer`, with exit 3 and no finding or button: a journal not read is no list of
+  steps, and an open case keeps the Retry it had.
 - **The hand-off.** Just before `systemctl start <unit>`, `update-retry` writes `/run/housekeepd-update-only`,
   mode 0600, through a temp file and a rename. It removes the file after the run in any case. It writes no file
   when there are no steps, or for `apt-daily-upgrade.service` and `dnf-automatic.service`, which rerun whole.
@@ -871,7 +876,7 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
   card says which line (`update-retry-rules`).
 - `update-retry` refuses anything the rules refuse (a `fail`) and leaves a unit that is running now alone (a `note`:
   nothing failed, and the Updates card judges the run it finds). It reports one of these, with the new run's last
-  40 journal lines:
+  40 journal lines (when journalctl gives no answer: no lines, and no step named):
   - `ok <unit> ended success`;
   - `fail <unit> ended '<result>': failed again at <steps>`;
   - `fail systemctl start <unit> exited <N>: <message>`, when systemd refused the start (a masked unit), with

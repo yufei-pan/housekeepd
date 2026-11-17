@@ -7,7 +7,8 @@ wires the real commands. Journal lines are untrusted: the failed-step names go i
 through clean_step(), and --detail shows the journal in a log block. A failed run gets a Retry button
 (update-retry) carrying the raw step names exactly (hktool.steps_arg), or no button when they can't be carried
 exactly or hktool.retry_refusal says no. A pending reboot's note gets a Reboot button (the `reboot` tool, on this host,
-with if_pending=true: it reboots only if a reboot is still pending), which only a person's tap runs."""
+with if_pending=true: it reboots only if a reboot is still pending), which only a person's tap runs. A journal read
+that gets no answer raises hktool.NoAnswer, and the card is then one line naming it, with exit 3."""
 from collections import namedtuple
 import json
 import os
@@ -260,6 +261,16 @@ def retry_buttons(report, rows, journals, reboot_updater=REBOOT_UPDATER, retry_f
 def main(argv=None, run=run_cmd, has=shutil.which, now=None, release=None, out=None, retry_file=None, **paths):
     argv = list(sys.argv[1:] if argv is None else argv)
     now = time.time() if now is None else now
+    try:
+        return card(argv, run, has, now, release, out, retry_file, paths)
+    except hktool.NoAnswer as e:    # one line and nothing else: a finding without its button would void a case's Retry
+        report = Report()
+        report.md("update status not read: %s gave no answer" % e)
+        report.emit(out)
+        return hktool.INCOMPLETE
+
+
+def card(argv, run, has, now, release, out, retry_file, paths):
     rows = collect(run, has, now, release or os.uname().release, **paths)
     if any(r.result == "unknown" for r in rows):
         sys.stderr.write("systemctl gave no Result for %s\n" % ", ".join(r.unit for r in rows if r.result == "unknown"))

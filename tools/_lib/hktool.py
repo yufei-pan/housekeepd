@@ -52,6 +52,14 @@ import unicodedata
 
 INCOMPLETE = 3    # the exit when one of the tool's sources did not answer (see above)
 
+
+class NoAnswer(Exception):
+    """A read gave no answer (its command failed or timed out); str() names the read. A reader raises it rather than
+    return an empty answer, so no caller can take the silence for "nothing there". A card whose findings and buttons
+    all hang on that read catches it once in main, prints one line naming the read and exits INCOMPLETE: it prints no
+    finding it can't back with its buttons, so an open case keeps its own (the Updates card)."""
+
+
 _LEVELS = {"ok": "ok", "good": "ok", "note": "note", "info": "note", "warn": "warn", "warning": "warn",
            "fail": "fail", "error": "fail", "crit": "fail", "critical": "fail", "bad": "fail"}
 
@@ -862,11 +870,17 @@ def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run"):
 
 
 def read_journal(run, unit, invocation):
-    """The unit's last run's journal text: its invocation when systemd knows the id, else its last 400 lines. Even
-    the invocation is capped (2000 lines, newest kept) so a runaway unit cannot flood the tool."""
+    """The unit's last run's journal text: its invocation when systemd knows the id, else its last 400 lines (also
+    when the id's read answered empty). Even the invocation is capped (2000 lines, newest kept) so a runaway unit
+    cannot flood the tool. Raises NoAnswer when journalctl gives none (rc != 0: it failed, or run_cmd's 124 timeout):
+    an unread journal names no step, and the last 400 lines may be an older run's."""
     if invocation:
         rc, out, _ = run(["journalctl", "_SYSTEMD_INVOCATION_ID=" + invocation, "-n", "2000", "-o", "cat", "--no-pager"], 20)
-        if rc == 0 and out.strip():
+        if rc != 0:
+            raise NoAnswer("journalctl for %s's log" % unit)
+        if out.strip():
             return out
     rc, out, _ = run(["journalctl", "-u", unit, "-n", "400", "-o", "cat", "--no-pager"], 20)
-    return out if rc == 0 else ""
+    if rc != 0:
+        raise NoAnswer("journalctl for %s's log" % unit)
+    return out

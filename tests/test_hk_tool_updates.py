@@ -213,11 +213,13 @@ class Systemd:
     entries: the journal's entries, as dicts in the shape of `journalctl -o json`. A `journalctl -o json` call matches
     them the way journalctl does (a field named twice is an OR, different fields are an AND) and answers the newest
     -n of them, one JSON object a line, or nothing (rc 0, as the real one answers with -q) when none matches.
-    `shown`, when set, is what that call prints instead."""
+    `shown`, when set, is what that call prints instead. `silent(argv)`, when it says so, makes that call give no
+    answer: exit `silent_rc` (1 a failure, 124 run_cmd's timeout) and no output."""
 
-    def __init__(self, units, journals=None, pacman="linux 7.2.11.arch1-1\n", entries=None, shown=None):
+    def __init__(self, units, journals=None, pacman="linux 7.2.11.arch1-1\n", entries=None, shown=None, silent=None,
+                 silent_rc=1):
         self.units, self.journals, self.calls, self.pacman = units, journals or {}, [], pacman
-        self.entries, self.shown = entries or [], shown
+        self.entries, self.shown, self.silent, self.silent_rc = entries or [], shown, silent, silent_rc
 
     def match(self, argv):
         wanted = {}
@@ -230,6 +232,8 @@ class Systemd:
 
     def __call__(self, argv, timeout=10):
         self.calls.append(list(argv))
+        if self.silent and self.silent(argv):
+            return self.silent_rc, "", "" if self.silent_rc == 124 else "Failed to connect to bus\n"
         if argv[:2] == ["systemctl", "show"]:
             props = self.units.get(argv[2])
             if props is None:
@@ -711,3 +715,65 @@ def test_broken_retry_rules_give_no_button_and_say_so(monkeypatch, tmp_path):
     rc, text = failed_run(GPU1_JOURNAL, monkeypatch, retry_file=str(rules))
     assert rc == 0 and actions_of(text) == []
     assert any(line.startswith("warn [update-retry-rules] ") and "line 1" in line for line in blocks(text)["status"][0].split("\n"))
+
+
+# -- a read with no answer ---------------------------------------------------------------------------------------------
+
+GPU1_ID = "0123456789abcdef0123456789abcdef"
+JOURNALCTL = lambda argv: argv[0] == "journalctl"    # noqa: E731
+
+
+@pytest.mark.parametrize("rc", [1, 124])    # journalctl failing, or run_cmd's timeout
+@pytest.mark.parametrize("units", [GPU1_UNITS, {"update.service": dict(GPU1_UNITS["update.service"], InvocationID="")}])
+def test_a_journal_with_no_answer_makes_the_card_one_line_and_exit_3(monkeypatch, units, rc):
+    """The run's own journal or, with no run id, the unit's last 400 lines: no status line, finding or button."""
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    sd = Systemd(units, {GPU1_ID: GPU1_JOURNAL, "update.service": GPU1_JOURNAL}, silent=JOURNALCTL, silent_rc=rc)
+    line = "update status not read: journalctl for update.service's log gave no answer\n"
+    assert go([], sd) == (3, line)
+    assert go(["--detail"], sd) == (3, line)
+
+
+def test_a_run_id_read_with_no_answer_never_falls_back_to_an_older_run(monkeypatch):
+    """The id's read gave no answer while the unit's last 400 lines hold an older run's failed step: no step and no
+    Retry are offered. Only an id that answered with no lines still falls back to them."""
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    older = {"update.service": "!! old-step failed\n"}
+    sd = Systemd(GPU1_UNITS, older, silent=lambda argv: argv[1].startswith("_SYSTEMD_INVOCATION_ID="))
+    rc, text = go([], sd)
+    assert rc == 3 and "old-step" not in text and actions_of(text) == []
+    assert not [c for c in sd.calls if c[:2] == ["journalctl", "-u"]]
+    rc, text = go([], Systemd(GPU1_UNITS, older))    # the id answered, with no lines
+    assert rc == 0 and "daily update failed at old-step" in text
+
+
+def test_a_silent_journal_leaves_an_open_cases_retry_as_it_was(tmp_path, monkeypatch):
+    """The engine with the card's real output: on exit 3 with no finding printed, the open finding, the case a person
+    opened on it and that case's Retry code stay as they were. A run that printed the finding without its button
+    would void the code ("this fix has changed")."""
+    from hkcore.toolspec import load_tools
+    from hk_testlib import make_tool
+    from test_hk_engine import HOSTS, RUN, feed, make_engine, make_tools
+    folder = tmp_path / "tools"
+    make_tools(folder)
+    make_tool(folder, "update-retry", (HK / "tools" / "update-retry" / "tool.toml").read_text(), RUN)
+    engine = make_engine(tmp_path, tools=load_tools(folder, [h.name for h in HOSTS]))
+    monkeypatch.setenv("HK_HOST", "vps")
+    journals = {GPU1_ID: GPU1_JOURNAL}
+    try:
+        rc, text = go([], Systemd(GPU1_UNITS, journals))
+        feed(engine, "updates", "vps", [], extra=text, exit=rc, step=600)
+        finding = engine.store.open_finding("updates", "vps", "update:update.service")
+        case = engine.finding_case(finding["id"], engine.clock.t)    # a person's Look into it
+        code = engine.store.case_fix_code(case, engine.clock.t)["code"]
+        assert engine.store.fix_code(code)["tool"] == "update-retry"
+        rc, text = go([], Systemd(GPU1_UNITS, journals, silent=JOURNALCTL))
+        for _ in range(3):
+            feed(engine, "updates", "vps", [], extra=text, exit=rc, step=600)
+        assert engine.store.fix_code(code)["void"] is None
+        assert engine.store.case_fix_code(case, engine.clock.t)["code"] == code
+        assert engine.store.open_finding("updates", "vps", "update:update.service")["id"] == finding["id"]
+        assert rc == 3
+    finally:
+        engine.close()
+        engine.store.close()
