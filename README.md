@@ -848,8 +848,8 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
   timer, for `update.service` beside apt or dnf, and for the failed run's id; journalctl for how the last run ended,
   after a reboot; the pending-reboot check, whose line names the command that gave none, such as
   `dnf -q needs-restarting -r` on a dnf host without that command): no answer is never "never ran", no apps line or
-  nothing pending. A dnf host needs dnf-plugins-core (the `needs-restarting` command); without it the card stays that
-  one line on every run (docs/limitations.md). Only a
+  nothing pending. On a dnf host, install dnf-plugins-core (the `needs-restarting` command); without it the card stays
+  that one line on every run (docs/limitations.md). Only a
   unit whose own `Result` systemctl doesn't give fails the run (exit 1: the card greys, and warns after 10 minutes);
   that is the first thing the card asks systemd.
 - **The hand-off.** Just before `systemctl start <unit>`, `update-retry` writes `/run/housekeepd-update-only`,

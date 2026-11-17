@@ -1534,9 +1534,9 @@ change takes it. Reviewers read this first and don't raise these again.
   gave no answer`, with exit 3: no failure finding and no Retry, so a failed daily update there is not shown until the
   plugin is installed.
 - Why: without the command dnf exits 1 with nothing on stdout, and exit 1 is also its "a reboot is needed"; reading it
-  as "no answer" is the honest reading (before, it showed a false reboot note whose button rebooted the host). Making
-  the missing command a finding of its own would give the reboot check a third answer, about 20 more lines, for a state
-  no watched host is in.
+  as "no answer" is the honest reading (until 2026-11-17 it showed a false reboot note whose button rebooted the host).
+  Making the missing command a finding of its own would give the reboot check a third answer, for a state no watched
+  host was in on 2026-11-17.
 - Revisit when: a host is seen in that state.
-- Approved: 2026-11-17, chief's decision C84 (not the user's words; the user may reverse it): "A (Recommended): a known
-  limitation".
+- Approved: 2026-11-17, chief's decision C84 (not the user's words; the user may reverse it): Q21's option A, a known
+  limitation with a README line.
