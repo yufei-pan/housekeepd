@@ -1907,9 +1907,12 @@ class Engine:
 
     def inventory(self):
         """The tool list, each tool with the names of the tools it has turned off (`replaces`: removing it turns them
-        on)."""
+        on). A tool's `hosts` is always a list of host names: `host = "any"` reaches the clients as the fleet's names,
+        as `"all"` does (the page, `hk list` and `hk tui` read one answer, none maps "any" itself)."""
         states = self.store.tool_states()
-        return [{**t, "replaces": sorted(s["name"] for s in states if s["replaced_by"] == t["name"])}
+        names = [h.name for h in self.hosts]
+        return [{**t, "hosts": list(names) if t["hosts"] == "any" else t["hosts"],
+                 "replaces": sorted(s["name"] for s in states if s["replaced_by"] == t["name"])}
                 for t in toolspec.inventory(self.tools)]
 
     def installed_rows(self, host, kinds, words, limit):

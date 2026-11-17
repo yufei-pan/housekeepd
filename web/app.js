@@ -2357,8 +2357,7 @@ function toolEl(t) {
     return d;
   }
   if (t.off) return d;    // it can't run: a Run here would only be refused
-  // "any": every host of the fleet, from the status (the tools load after it); else the tool's own list
-  const hosts = t.hosts === "any" ? ((lastStatus && lastStatus.hosts) || []).map((h) => h.name) : t.hosts || [];
+  const hosts = t.hosts || [];
   if (!hosts.length) {
     d.append(el("p", { class: "dim" }, "Runs on no host."));
     return d;

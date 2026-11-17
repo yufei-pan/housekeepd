@@ -1418,3 +1418,24 @@ entries go last, in the same commit as the change:
   than as much as it can, since a finding printed without its button voids an open case's fix code. Carrying a "no
   answer" value per read to every use site is a state per read, and each use site that forgets it is the next finding.
   This sharpens 2026-11-01 (exit 3) and 2026-11-11 "A silent source waits".
+
+## 2026-11-17 A word that stands for the fleet is resolved by the server
+- Changed: `/api/tools` (and so `hk list` and `hk list --json`) gives a tool's `hosts` as a list of host names for a
+  tool whose tool.toml says `host = "any"`, as it already did for `"all"` (`Engine.inventory`). Before, those tools
+  carried the string `any`, and each client had to turn it into hosts. `Tool.hosts == "any"` stays inside the server,
+  where the engine, the safe list, the cases and triage use it. `hk list` still prints a string if a server sends one.
+- Why we had to change: the page's Run form read the letters of `any` (a pick of `a`, `n`, `y`) for journal, reboot,
+  unit-restart, unit-status and update-retry. The first fix mapped the word in the page, from the last status, when the
+  row was built. A review reproduced two states where that stays wrong: the page's first status read fails while the
+  tools load (the row says "Runs on no host."), and a host joins the fleet while a page is open. In both the page
+  kept the row, because `loadTools` keeps an element whose `/api/tools` entry is unchanged, and the status' hosts
+  were not part of the entry. Only a reload cleared it. `hk list` printed the word, and the terminal view (an
+  unmerged branch) had its own mapping from the status.
+- Original design was wrong because: the word means "the fleet's hosts", and only the server knows the fleet, yet
+  every client was left to resolve it, each from a different source at a different moment (the tools list, the status,
+  a status read at Enter). A second copy of the mapping in a client can disagree with the first, and a cache keyed on
+  the tool's entry cannot follow a list that is not in the entry.
+- Lesson: a word that stands for a part of the server's state is resolved by the server and sent as data. The
+  tool's own entry then changes when the fleet does, so a cache keyed on it follows, and no client holds a case for
+  the word. This is 2026-11-03 "a finding's class and 'needs you' are fields, set once at the source", for a host
+  list, and the first fix here was the second copy that lesson warns about.

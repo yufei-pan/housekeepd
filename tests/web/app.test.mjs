@@ -2383,18 +2383,17 @@ async function showTools(...tools) {
 
 const toolRow = (name) => document.getElementById("tools").children.find((d) => d.textContent.includes(name));
 
-test("a tool that runs on any host offers the fleet's hosts, not the letters of \"any\"", async () => {
-  const fleet = { ...status(T, []), run_code: "code-9", hosts: [{ name: "hub", address: "", aliases: [] },
-    { name: "vps", address: "", aliases: [] }] };
-  statuses.length = 0;
-  statuses.push(fleet, fleet);    // this poll's, and the one showTools starts with the tools' load
-  poll();
-  await settle();
-  await showTools({ ...TOOL, name: "journal", hosts: "any" }, { ...TOOL, name: "one-host", hosts: ["hub"] });
+test("a tool's Run form offers the hosts the server lists, whatever the status holds", async () => {
+  // the server sends "all" and "any" as the fleet's names (Engine.inventory), so the page has no case of its own
+  await pollWith({});    // a status that lists no host: the form does not read it
+  await showTools({ ...TOOL, name: "journal", hosts: ["hub", "vps"] }, { ...TOOL, name: "one-host", hosts: ["hub"] });
   const pick = toolRow("journal").descendants().find((e) => e.tagName === "SELECT");
   assert.deepEqual(pick.children.map((o) => o.textContent), ["choose…", "hub", "vps"]);
   assert.equal(toolRow("one-host").descendants().find((e) => e.tagName === "SELECT"), undefined);
   assert.ok(toolRow("one-host").textContent.includes("on hub"));
+  await showTools({ ...TOOL, name: "journal", hosts: ["hub", "vps", "nas"] });    // a host joins the fleet: the form follows
+  assert.deepEqual(toolRow("journal").descendants().find((e) => e.tagName === "SELECT").children.map((o) => o.textContent),
+    ["choose…", "hub", "vps", "nas"]);
 });
 
 test("tool rows offer turn off, turn on and remove as they should", async () => {
