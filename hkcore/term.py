@@ -131,20 +131,24 @@ def _cw(ch):
 
 
 def _clusters(text):
-    """(piece, columns) of `text`, cut where a terminal may cut: VS16 and colour marks stay with the character
-    before them. VS16 turns a one-column base such as ⚠ into a two-column emoji, as terminals draw it; a colour
-    mark between the base and its VS16 changes nothing."""
-    out = []
+    """(piece, columns) of `text`, one at a time, cut where a terminal may cut: VS16 and colour marks stay with the
+    character before them. VS16 turns a one-column base such as ⚠ into a two-column emoji, as terminals draw it; a
+    colour mark between the base and its VS16 changes nothing. A generator: a caller that stops early (clip,
+    _split_word) reads no further, so cutting a long line into pieces reads each character once, not the whole rest
+    of the line for every piece."""
+    piece, w, base = None, 0, None
     for c in text:
-        if out and (c == _VS16 or "\ufdd0" <= c <= "\ufdef"):
-            piece, w, base = out[-1]
+        if piece is not None and (c == _VS16 or "\ufdd0" <= c <= "\ufdef"):
             if c == _VS16 and base is not None and _VS16 not in piece and _cw(base) == 1:
                 w += 1
-            out[-1] = (piece + c, w, base)
+            piece += c
         else:
+            if piece is not None:
+                yield piece, w
             mark = "\ufdd0" <= c <= "\ufdef"
-            out.append((c, _cw(c), None if mark or c == _VS16 else c))
-    return [(piece, w) for piece, w, _ in out]
+            piece, w, base = c, _cw(c), None if mark or c == _VS16 else c
+    if piece is not None:
+        yield piece, w
 
 
 def vwidth(text):
@@ -173,6 +177,17 @@ def clip(text, width):
     return out + "…" + _close_open(out)[0]
 
 
+def _fits(text, room):
+    """Whether `text` takes at most `room` columns, read only as far as it takes to tell: a long word is measured once
+    per line it fills, not whole for every line."""
+    n = 0
+    for _, w in _clusters(text):
+        n += w
+        if n > room:
+            return False
+    return True
+
+
 def _split_word(word, room):
     """The head of `word` that fits `room` columns (at least one piece: an emoji and its VS16 are never parted,
     and no character is lost), and the rest."""
@@ -196,7 +211,7 @@ def wrap(text, width, indent=""):
     for word in (w for w in text.split(" ") if w):
         while word:
             room = width - vwidth(prefix) - vwidth(cur) - (1 if cur else 0)
-            if vwidth(word) <= room:
+            if _fits(word, room):
                 cur += (" " if cur else "") + word
                 break
             if cur:

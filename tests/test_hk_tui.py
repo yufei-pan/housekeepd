@@ -1,5 +1,6 @@
 """hkcore/tui.py, `hk tui`: its screens as functions of status fixtures shaped as Engine.status sends them, what each
-action posts (the page's payloads), and keys driven through a pty against a fake API on a Unix socket."""
+action posts (the page's payloads), the loop driven with scripted keys, and keys driven through a pty against a fake
+API on a Unix socket."""
 import fcntl
 import json
 import os
@@ -7,7 +8,6 @@ from pathlib import Path
 import pty
 import re
 import select
-import shlex
 import shutil
 import signal
 import socketserver
@@ -24,6 +24,7 @@ import pytest
 
 from hk_testlib import HK
 from hkcore import cli, sessions, term, tui
+from hkcore.tui import App    # by name: the private leak gate reads the module's name and this one as a domain
 from test_hk_term import NOW, host_status
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -45,6 +46,13 @@ PROMPT = {"id": 31, "case": 24, "host": "gpu1", "title": "why is gpu1 slow", "ki
           "say": "Claude wants to run on hub", "shown": "nvidia-smi -q", "cut": False, "differs": False,
           "allow_why": "", "description": "Read the GPU's state", "subagent": "", "questions": [], "opened": NOW - 30,
           "mark": ""}
+QUESTION = dict(PROMPT, id=33, kind="question", tool="AskUserQuestion", say="Claude asks", shown="", questions=[
+    {"question": "Which disk?", "options": [{"label": "sda"}, {"label": "sdb", "description": "the new one"}]}])
+CHANGES = {"name": "unit-restart", "title": "Restart a unit", "order": 2, "changes": True, "hosts": ["hub"],
+           "description": "Restarts a unit.",
+           "params": {"unit": {"type": "text", "default": None, "choices": [], "description": "a unit"}}}
+JOURNAL = {"name": "journal", "title": "Journal", "order": 1, "hosts": ["hub"],
+           "params": {"since": {"type": "text", "default": "1h", "choices": [], "description": ""}}}
 
 
 def status():
@@ -90,6 +98,23 @@ def plain(text):
     return ANSI.sub("", text)
 
 
+def _app(st=None, **kw):
+    """What a view's frame reads of the app, with no loop behind it."""
+    return type("App", (), {"status": st if st is not None else status(), "blip": "", "history": None, "color": False,
+                            **kw})()
+
+
+def texts(lines):
+    return [t for t, _ in lines]
+
+
+def _list(st, index, width, height):
+    """The list's frame with the cursor on row `index`."""
+    view = tui.ListView()
+    view.at = tui.rows_of(st)[index].key
+    return texts(view.frame(_app(st), width, height))
+
+
 # -- the list ------------------------------------------------------------------------------------------
 
 def test_rows_are_in_the_servers_order_each_case_once():
@@ -113,11 +138,10 @@ def test_rows_take_odd_values_without_breaking():
 
 def test_list_numbers_the_rows_marks_the_cursor_and_fits_the_screen():
     st = status()
-    rows = tui.rows_of(st)
     for width, height in ((100, 30), (40, 12), (20, 6)):
-        lines = tui.list_lines(st, rows, 2, width, height)
-        assert len(lines) == height and all(term.vwidth(term.clip(t, width)) <= width for t, _ in lines)
-    lines = [t for t, _ in tui.list_lines(st, rows, 2, 100, 30)]
+        lines = _list(st, 2, width, height)
+        assert len(lines) == height and all(term.vwidth(t) <= width for t in lines)
+    lines = _list(st, 2, 100, 30)
     assert lines[0] == "2 things need you · 1 note"
     assert "Needs you:" in lines and "Notes:" in lines and "housekeepd's agent:" in lines and "Other open cases:" in lines
     assert "  1 prompt 31: Claude wants to run on hub · case 24 on gpu1: why is gpu1 slow" in lines
@@ -125,34 +149,38 @@ def test_list_numbers_the_rows_marks_the_cursor_and_fits_the_screen():
     assert "  4 case 23 hub: disk sectors" in lines
     assert "  7 case 26 working: a turn at work" in lines and "  8 case 24 waiting for you: why is gpu1 slow" in lines
     assert "  9 case 25 hub: an idea from the scout · idea" in lines
-    assert lines[-1].startswith("↑↓ move · Enter open")
+    assert lines[-1] == tui.LIST_KEYS
 
 
 def test_the_cursor_row_shows_when_the_list_is_longer_than_the_screen():
     st = status()
     rows = tui.rows_of(st)
-    for at in range(len(rows)):
-        lines = [t for t, _ in tui.list_lines(st, rows, at, 100, 8)]
+    view = tui.ListView()
+    app = _app(st)
+    seen, tops = [], []
+    for at in list(range(len(rows))) + list(range(len(rows) - 2, -1, -1)):    # down to the last row and back up
+        view.at = rows[at].key
+        lines = texts(view.frame(app, 100, 8))
         assert sum(t.startswith("> ") for t in lines) == 1 and lines[0] == "2 things need you · 1 note"
         assert len(lines) == 8 and next(t for t in lines if t.startswith("> ")).startswith("> %d " % (at + 1))
-    top = [t for t, _ in tui.list_lines(st, rows, 0, 100, 8)]
-    assert any(re.fullmatch(r"… \d+ more lines", t) for t in top)
-    last = [t for t, _ in tui.list_lines(st, rows, len(rows) - 1, 100, 8)]
-    assert not any("more lines" in t for t in last)    # the last row has nothing below it
+        seen.append(lines)
+        tops.append(view.top)
+    assert any(re.fullmatch(r"… \d+ more lines", t) for t in seen[0])
+    assert not any("more lines" in t for t in seen[len(rows) - 1])    # the last row has nothing below it
+    assert tops[len(rows)] == tops[len(rows) - 1] > 0    # one row up shows already: the window stays where it is
+    assert tops[-1] == 0 and seen[-1][1:3] == ["", "Needs you:"]    # the first row of a group shows its heading
 
 
 def test_a_list_of_ten_numbers_its_rows_to_the_width_of_the_last():
     st = status()
     st["findings"].append(dict(st["findings"][3], key="event:10", id=15, case=None, cases=[], dismiss=False))
-    rows = tui.rows_of(st)
-    assert len(rows) == 10
-    lines = [t for t, _ in tui.list_lines(st, rows, 9, 100, 40)]
+    assert len(tui.rows_of(st)) == 10
+    lines = _list(st, 9, 100, 40)
     assert any(t.startswith("   1 prompt 31:") for t in lines) and any(t.startswith("   9 case 24 waiting") for t in lines)
     assert any(t.startswith("> 10 case 25") for t in lines)
     st["findings"] += [dict(st["findings"][3], key="event:%d" % i, id=100 + i, case=None, cases=[], dismiss=False)
                        for i in range(100, 200)]    # 110 rows: the numbers take three columns, as the last takes
-    rows = tui.rows_of(st)
-    lines = [t for t, _ in tui.list_lines(st, rows, 0, 100, 60)]
+    lines = _list(st, 0, 100, 60)
     assert any(t.startswith(">   1 prompt 31:") for t in lines) and any(t.startswith("   10 ● hub") for t in lines)
 
 
@@ -160,28 +188,27 @@ def test_a_cut_body_says_how_many_lines_it_hides():
     body = [("line %d" % i, None) for i in range(10)]
     head, foot = [("head", None)], [("keys", None)]
     lines, scroll, page = tui.fit(head, body, foot, 6, 0)
-    assert [t for t, _ in lines] == ["head", "line 0", "line 1", "line 2", "… 7 more lines", "keys"] and page == 3
+    assert texts(lines) == ["head", "line 0", "line 1", "line 2", "… 7 more lines", "keys"] and page == 3
     lines, scroll, _ = tui.fit(head, body, foot, 6, 4)    # a page down: the marker counts what is left
-    assert [t for t, _ in lines] == ["head", "line 4", "line 5", "line 6", "… 3 more lines", "keys"]
+    assert texts(lines) == ["head", "line 4", "line 5", "line 6", "… 3 more lines", "keys"]
     lines, scroll, _ = tui.fit(head, body, foot, 6, 99)    # the end shows the last line, with no marker
-    assert [t for t, _ in lines] == ["head", "line 6", "line 7", "line 8", "line 9", "keys"] and scroll == 6
-    assert [t for t, _ in tui.fit(head, body[:4], foot, 6, 0)[0]] == ["head", "line 0", "line 1", "line 2", "line 3", "keys"]
+    assert texts(lines) == ["head", "line 6", "line 7", "line 8", "line 9", "keys"] and scroll == 6
+    assert texts(tui.fit(head, body[:4], foot, 6, 0)[0]) == ["head", "line 0", "line 1", "line 2", "line 3", "keys"]
 
 
 def test_a_cut_with_one_row_left_is_the_marker_and_never_silent():
     body = [("line %d" % i, None) for i in range(3)]
     head, foot = [("head", None)], [("keys", None)]
     lines, _, page = tui.fit(head, body, foot, 3, 0)
-    assert [t for t, _ in lines] == ["head", "… 3 more lines", "keys"] and page == 1    # the one row is the marker
-    assert [t for t, _ in tui.fit(head, body[:1], foot, 3, 0)[0]] == ["head", "line 0", "keys"]    # one line fits whole
-    assert [t for t, _ in tui.fit(head, body, foot, 2, 0)[0]] == ["head", "keys"]    # no row at all: no one runs that
+    assert texts(lines) == ["head", "… 3 more lines", "keys"] and page == 1    # the one row is the marker
+    assert texts(tui.fit(head, body[:1], foot, 3, 0)[0]) == ["head", "line 0", "keys"]    # one line fits whole
+    assert texts(tui.fit(head, body, foot, 2, 0)[0]) == ["head", "keys"]    # no row at all: no one runs that
 
 
 def test_a_long_title_is_cut_its_case_tag_kept_and_control_characters_replaced():
     st = status()
     st["findings"][1]["text"] = "evil \x1b[2J title " + "x" * 200
-    lines = [t for t, _ in tui.list_lines(st, tui.rows_of(st), 0, 60, 30)]
-    row = next(t for t in lines if " 3 " in t[:5])
+    row = next(t for t in _list(st, 0, 60, 30) if " 3 " in t[:5])
     assert row.endswith("… [case 21]") and term.vwidth(row) <= 60 and "\x1b" not in row and "�" in row
 
 
@@ -201,10 +228,19 @@ def test_prompt_case_and_turn_rows_replace_control_characters_and_cut_a_long_tit
             assert term.vwidth(text) <= 60 and "\x1b" not in text and "�" in text and text.endswith("…"), (r.key, text)
 
 
+def test_a_head_row_too_long_for_the_width_is_whole_at_the_top_of_the_body():
+    st = status()
+    st["tools_off_line"] = "Tools off: " + ", ".join("tool%d (broken)" % i for i in range(12))
+    lines = _list(st, 0, 60, 30)
+    assert lines[0] == "2 things need you · 1 note" and lines[1].endswith("…") and term.vwidth(lines[1]) <= 60
+    assert "".join(lines[2:6]).startswith(st["tools_off_line"][:200])    # the whole line, wrapped, opens the body
+    assert "> 1 prompt 31" in "\n".join(lines)
+
+
 def test_the_cursor_follows_the_item_across_a_refresh_that_reorders_the_list():
     st = status()
     view = tui.ListView()
-    app = type("App", (), {"status": st, "blip": ""})()
+    app = _app(st)
     view.frame(app, 100, 30)
     view.key(app, "down")
     view.key(app, "down")    # on the warn finding, the third row
@@ -213,7 +249,7 @@ def test_the_cursor_follows_the_item_across_a_refresh_that_reorders_the_list():
     st2["findings"] = [st2["findings"][1], st2["findings"][0]] + st2["findings"][2:]    # the two swap
     st2["agent"]["prompts"] = []    # and the prompt row goes
     app.status = st2
-    lines = [t for t, _ in view.frame(app, 100, 30)]
+    lines = texts(view.frame(app, 100, 30))
     assert view.rows[view.index].key == "f:updates|gpu1|k1" and "> 1 ● gpu1: daily update failed [case 21]" in lines
 
 
@@ -227,6 +263,19 @@ def test_a_findings_taps_are_its_rows_on_the_page():
         ("Dismiss", "dismiss-note", [22]), ("Open case 22", "open-case", 22)]
     fold = dict(capture, cases=[22, 27, 28])
     assert [(t.label, t.data) for t in tui.finding_taps(fold)] == [("Dismiss", [22, 27, 28])]    # one tap for the fold
+
+
+def test_a_button_of_a_tool_only_the_page_runs_is_drawn_so_and_is_no_tap(monkeypatch):
+    """cli.know_page_only fills term.PAGE_ONLY from /api/tools: the CLI token's run of such a tool is refused, so its
+    button is drawn as hk draws it, with no number."""
+    monkeypatch.setattr(term, "PAGE_ONLY", frozenset({"unit-restart"}))
+    st = status()
+    fail = st["findings"][0]
+    assert [t.label for t in tui.finding_taps(fail)] == ["Look into it"]
+    assert tui.page_only_lines(fail) == [("  [Restart smbd] (only on the page)", "dim")]
+    lines = texts(tui.FindingView(fail).frame(_app(st), 100, 30))
+    assert "  [Restart smbd] (only on the page)" in lines and "  [1] Look into it" in lines
+    assert not any(t.startswith("  [2]") for t in lines)
 
 
 def test_a_fix_button_posts_what_the_page_posts():
@@ -261,6 +310,18 @@ def test_a_cases_taps_are_the_servers_in_the_pages_words():
     idea = case_detail(25, taps=["accept", "task", "dismiss"])
     assert [t.label for t in tui.case_taps(idea)] == ["Accept", "Make it a task", "Dismiss"]
     assert [t.label for t in tui.case_taps(dict(idea, idea="accepted", taps=["dismiss"]))] == ["Done"]
+
+
+def test_allow_and_deny_are_taps_named_for_their_prompt():
+    """One pair for each command prompt that waits; no Allow where the server says the prompt is cut or what would run
+    differs; none for a question, which hk prompt answers."""
+    c = case_detail(24, agent={"state": "waiting", "prompts": [PROMPT, dict(PROMPT, id=32, cut=True),
+                                                               dict(PROMPT, id=34, differs=True, allow_why="it differs"),
+                                                               QUESTION, {"id": "x"}, "odd"]})
+    assert [(t.label, t.kind, t.data) for t in tui.prompt_taps(c)] == [
+        ("Allow prompt 31", "allow", 31), ("Deny prompt 31", "deny", 31), ("Deny prompt 32", "deny", 32),
+        ("Deny prompt 34", "deny", 34)]
+    assert tui.prompt_taps(case_detail(23)) == [] and tui.prompt_taps({"agent": None}) == []
 
 
 class _Post:
@@ -300,7 +361,7 @@ HOW = "case 7: closed already (how isn't known)"
     ("dismiss why", {"ok": True, "already": True}, 0, HOW + ": the reason wasn't kept", ""),
     ("dismiss", {"ok": True, "already": True, "closed": "settled by owl"}, 0, "case 7: closed already (settled by owl)", ""),
     ("accept", {"ok": True, "already": True}, 0, "case 7: accepted already", ""),
-    ("dismiss", NOTE, 0, "case 7: added to the host's notes: smbd restarts are noise\ufffd[2J", ""),
+    ("dismiss", NOTE, 0, "case 7: added to the host's notes: smbd restarts are noise�[2J", ""),
     ("resolve", {"ok": True}, 0, "case 7: resolved", ""),
     ("resolve", {"ok": True, "closed": "resolved by you"}, 0, "case 7: resolved by you", ""),
     ("resolve", {"ok": True, "already": True, "closed": "fixed"}, 0, "case 7: closed already (fixed)", ""),
@@ -323,7 +384,7 @@ def test_hk_says_for_a_taps_answer_what_it_said_before_the_tui_shared_it(capsys,
 
 
 @pytest.mark.parametrize("done,code,err", [
-    ({"exit": 0}, 0, ""), ({"exit": 1, "reason": "exit 1: boom\x1b[0m"}, 1, "hk: exit 1: boom\ufffd[0m\n"),
+    ({"exit": 0}, 0, ""), ({"exit": 1, "reason": "exit 1: boom\x1b[0m"}, 1, "hk: exit 1: boom�[0m\n"),
     ({"exit": 3}, 3, "hk: exit 3\n"), ({"exit": 300}, 1, "hk: exit 300\n"), ({"exit": -2}, 130, "hk: exit -2\n"),
     ({"exit": None}, 1, "hk: no exit status\n"), ({"exit": 1, "timed_out": True, "reason": "slow"}, 124, "hk: slow\n"),
     ({"exit": 0, "timed_out": True}, 124, "hk: timed out\n"), ({"unreachable": True}, 255, "hk: host unreachable\n"),
@@ -333,72 +394,64 @@ def test_hk_run_says_how_a_run_ended_as_it_did_before(capsys, done, code, err):
     assert capsys.readouterr() == ("", err)
 
 
-def test_a_case_shows_what_hk_show_prints_and_its_conversation():
+def test_a_case_shows_its_conversation_its_taps_then_what_hk_show_prints():
     c = case_detail(23, agent={"state": "idle", "session": "s", "resume_cmd": RESUME, "limit_text": "near the limit"})
     view = tui.CaseView(23)
     view.c = c
-    app = type("App", (), {"blip": ""})()
-    lines = [t for t, _ in view.frame(app, 100, 40)]
+    lines = texts(view.frame(_app(), 100, 40))
     text = cli.case_text(c, unfold="f").rstrip("\n").split("\n")
-    assert lines[:2] == text[:2]
-    assert lines[2:5] == ["Claude Code: idle", "near the limit", "o opens it in a new tab."]
-    body = [t for t in lines if t]
-    assert all(t in body for t in text[2:] if t) and "[1] Resolve  [2] Dismiss" in lines
+    assert lines[0] == text[0]
+    assert lines[1:9] == [text[1], "", "Claude Code: idle", "near the limit", "", "  [1] Resolve", "  [2] Dismiss",
+                          "  [3] Open the conversation"]    # what it is and what can be done, then the long text
+    assert all(t in lines for t in text[2:] if t) and lines[-1] == tui.CASE_KEYS
 
 
 def test_the_conversation_lines_show_a_waiting_prompt_whole():
     long = dict(PROMPT, shown="cd /srv\n  nvidia-smi -q\n  echo \"the middle\"\ntail -n 5 log",
                 description="Reads the GPU\nand logs it")
     c = case_detail(24, agent={"state": "waiting", "prompts": [long]})
-    lines = [t for t, _ in tui.agent_lines(c)]
-    assert lines[0] == "Claude Code: waiting" and "p answers prompt 31." in lines
+    lines = texts(tui.agent_lines(c))
+    assert lines[0] == "Claude Code: waiting"
     for want in ("cd /srv", "nvidia-smi -q", "the middle", "tail -n 5 log", "Reads the GPU", "and logs it"):
         assert any(want in t for t in lines), want
 
 
-def test_a_question_waiting_shows_its_text_and_says_how_to_answer_it():
-    q = dict(PROMPT, id=33, kind="question", tool="AskUserQuestion", say="Claude asks", shown="", questions=[
-        {"question": "Which disk?", "options": [{"label": "sda"}, {"label": "sdb", "description": "the new one"}]}])
-    c = case_detail(24, agent={"state": "waiting", "prompts": [q]})
-    lines = [t for t, _ in tui.agent_lines(c)]
+def test_a_question_waiting_shows_its_text_and_how_to_answer_it_and_has_no_taps():
+    c = case_detail(24, agent={"state": "waiting", "prompts": [QUESTION]})
+    lines = texts(tui.agent_lines(c))
     assert any("Which disk? (pick one)" in t for t in lines) and any("sdb: the new one" in t for t in lines)
-    assert any("hk prompt 33 answer <label>" in t for t in lines) and "o opens it in a new tab." in lines
-    assert not any(t.startswith("p answers") for t in lines)    # a question is answered with hk prompt
-    assert tui.prompt_of(c)["id"] == 33 and tui.prompt_of(case_detail(24)) is None
-
-
-def test_p_answers_the_prompt_the_row_named_else_the_first():
-    c = case_detail(24, agent={"state": "waiting", "prompts": [PROMPT, dict(PROMPT, id=32)]})
-    assert tui.prompt_of(c)["id"] == 31 and tui.prompt_of(c, 32)["id"] == 32 and tui.prompt_of(c, 99)["id"] == 31
-    assert "p answers prompt 32." in [t for t, _ in tui.agent_lines(c, 32)]
+    assert any("hk prompt 33 answer <label>" in t for t in lines)
+    assert tui.prompt_taps(c) == []
 
 
 @pytest.mark.parametrize("state", ["queued", "running", "waiting", "closing", "limited"])    # not tui.TURN_STATES
-def test_o_follows_a_turn_that_is_going(state):    # itself: a state dropped from it would be a second writer
-    argv, words = tui.open_command(24, {"state": state, "resume_cmd": RESUME})
-    assert argv == ["hk", "ask", "--case", "24"] and words == "hk ask --case 24"
+def test_the_conversation_tap_follows_a_turn_that_is_going(state):    # itself: a state dropped would be a second writer
+    assert tui.open_command(24, {"state": state, "resume_cmd": RESUME}) == "hk ask --case 24"
 
 
 def test_a_tab_runs_its_command_in_the_users_interactive_shell(monkeypatch):
     """zellij starts a tab's command in the zellij server's environment: the user's shell rc file (`~/.bashrc` for bash)
-    gives it what `hk` and `claude` need, as it does in a tab opened by hand."""
+    gives it what `hk` and `claude` need, as it does in a tab opened by hand. The command is the shell's own words: the
+    words "In a terminal:" shows."""
     monkeypatch.setenv("SHELL", "/made/up/zsh")
-    assert tui.tab_argv(24, ["hk", "ask", "--case", "24"]) == [
+    assert tui.tab_argv(24, "hk ask --case 24") == [
         "zellij", "action", "new-tab", "--name", "case 24", "--", "/made/up/zsh", "-ic", "hk ask --case 24"]
-    assert tui.tab_argv(23, ["sh", "-c", RESUME])[-3:] == [
-        "/made/up/zsh", "-ic", "sh -c 'cd /var/lib/housekeepd/agent && claude --resume 0b7e4c1a-5d2f-4e8a-9c3b-1a2b3c4d5e6f'"]
+    assert tui.tab_argv(23, RESUME)[-3:] == ["/made/up/zsh", "-ic", RESUME]
     monkeypatch.setenv("SHELL", "")    # no shell named: sh
-    assert tui.tab_argv(24, ["hk", "ask", "--case", "24"])[-3:-1] == ["/bin/sh", "-ic"]
+    assert tui.tab_argv(24, "hk ask --case 24")[-3:-1] == ["/bin/sh", "-ic"]
     monkeypatch.delenv("SHELL")
-    assert tui.tab_argv(24, ["hk", "ask", "--case", "24"])[-3:-1] == ["/bin/sh", "-ic"]
+    assert tui.tab_argv(24, "hk ask --case 24")[-3:-1] == ["/bin/sh", "-ic"]
 
 
 @pytest.mark.parametrize("state", ["idle", ""])
-def test_o_opens_the_conversation_itself_between_turns(state):
-    argv, words = tui.open_command(23, {"state": state, "resume_cmd": RESUME})
-    assert argv == ["sh", "-c", RESUME] and words == RESUME
-    assert tui.open_command(23, {"state": state, "resume_cmd": ""}) == (None, "No conversation on case 23 yet.")
-    assert tui.open_command(23, None) == (None, "No conversation on case 23 yet.")
+def test_the_conversation_tap_opens_the_conversation_itself_between_turns(state):
+    assert tui.open_command(23, {"state": state, "resume_cmd": RESUME}) == RESUME
+    assert tui.open_command(23, {"state": state, "resume_cmd": ""}) is None
+    assert tui.open_command(23, None) is None
+    view = tui.CaseView(23)
+    view.c = case_detail(23, agent={"state": state, "resume_cmd": ""})
+    view.frame(_app(), 100, 30)
+    assert [t.label for t in view.taps] == ["Resolve", "Dismiss"]    # no conversation yet: no tap
 
 
 def test_a_resume_offer_is_said_in_the_servers_words_and_its_buttons_name():
@@ -406,7 +459,7 @@ def test_a_resume_offer_is_said_in_the_servers_words_and_its_buttons_name():
              "day.", "button": "Resume auto-fix", "resume": True}
     assert tui.offer_lines(offer) == [offer["words"], "Resume auto-fix: on the page, or hk safe approve 5"]
     new = {"id": 6, "words": "From now on\x1b[2J", "button": "Do this automatically next time", "resume": False}
-    assert tui.offer_lines(new) == ["From now on\ufffd[2J",
+    assert tui.offer_lines(new) == ["From now on�[2J",
                                     "Do this automatically next time: on the page, or hk safe approve 6"]
 
 
@@ -419,85 +472,107 @@ def test_keys():
     assert tui._PARTIAL.search("\x1b") and tui._PARTIAL.search("x\x1b[1") and not tui._PARTIAL.search("\x1b[A")
 
 
-def _item_app(st):
-    return type("App", (), {"status": st, "blip": "", "history": None})()
+def _marked(lines):
+    return [t for t in lines if t.startswith("> [")]
 
 
-def test_only_the_digits_one_to_nine_name_a_tap():
+def test_only_the_digits_one_to_nine_mark_a_tap():
     st = status()
-    view = tui.FindingView(st["findings"][0])
-    acted = []
-    view.act = lambda app, tap: acted.append(tap.label)
-    app = _item_app(st)
+    view = tui.FindingView(st["findings"][0])    # [1] Restart smbd, [2] Look into it
+    app = _app(st)
     view.frame(app, 100, 30)
-    view.moved -= tui.INERT_S + 1    # the first frame's moment has passed
-    for k in ("²", "③", "０", "٠", "0", "x", "up", "10"):    # a superscript, circled, full-width and Arabic-Indic digit
-        assert view.tap_key(app, k) is False
-    assert acted == [] and view.tap_key(app, "1") and view.tap_key(app, "9") and acted == ["Restart smbd"]
+    for k in ("²", "③", "０", "٠", "0", "x", "up", "10", "3", "9"):    # superscript, circled, full-width, Arabic-Indic
+        view.key(app, k)
+        assert view.mark is None, k
+    view.key(app, "2")
+    assert view.mark == ("look", "Look into it", 11) and _marked(texts(view.frame(app, 100, 30))) == [
+        "> [2] Look into it"]
+    view.key(app, "0")    # marks nothing: the mark stays where it was
+    assert view.mark == ("look", "Look into it", 11)
 
 
-def test_a_tap_number_takes_nothing_while_the_taps_are_new():
+def test_the_mark_stays_on_its_tap_across_a_refresh_and_goes_when_the_tap_changes():
     st = status()
-    view = tui.FindingView(st["findings"][0])
-    acted = []
-    view.act = lambda app, tap: acted.append(tap.label)
-    app = _item_app(st)
-    view.frame(app, 100, 30)    # the view's first frame: a digit typed while it loaded was meant for something else
-    assert view.tap_key(app, "1") and acted == [] and view.note == "The taps are new: look, then press again."
-    view.moved -= tui.INERT_S + 0.01
-    view.frame(app, 100, 30)    # the same taps: nothing moved them
-    assert view.tap_key(app, "1") and acted == ["Restart smbd"] and view.note == ""
-
-
-def test_only_the_taps_that_were_drawn_take_a_number():
-    """A short pane cuts the tap rows from the bottom, and a number then names nothing that is on screen (a hidden
-    Look into it would start a turn)."""
-    st = status()
-    view = tui.FindingView(st["findings"][0])    # [1] Restart smbd, [2] Look into it: two rows at 20 columns
-    acted = []
-    view.act = lambda app, tap: acted.append(tap.label)
-    app = _item_app(st)
-    for height, labels in ((30, ["Restart smbd", "Look into it"]), (3, ["Restart smbd", "Look into it"]),
-                           (2, ["Restart smbd"]), (1, [])):
-        lines = [t for t, _ in view.frame(app, 20, height)]
-        assert [t.label for t in view.taps] == labels and len(lines) == height, height
-        assert all(any(t.startswith("[%d]" % (i + 1)) for t in lines) for i in range(len(labels)))
-        view.moved -= tui.INERT_S + 1
-        for k in "12":
-            view.tap_key(app, k)
-        assert acted == labels, height    # a number acts only on a tap whose row was drawn
-        acted.clear()
-
-
-def test_a_tap_whose_data_changed_is_new_too():
-    """A fold's Dismiss that gains a case keeps its label: the key was meant for the fold as it was."""
-    st = status()
-    note = st["findings"][3]
+    fail = st["findings"][0]
+    fail["actions"].append({"label": "Reset smbd", "tool": "unit-reset", "host": "hub", "args": {"unit": "smbd"}})
+    view = tui.FindingView(fail)
+    app = _app(st)
+    view.frame(app, 100, 30)
+    view.key(app, "2")
+    assert _marked(texts(view.frame(app, 100, 30))) == ["> [2] Reset smbd"]
+    st2 = status()    # a refresh that puts the other button first: the mark goes with its tap, to its new number
+    st2["findings"][0]["actions"].insert(0, dict(fail["actions"][1]))
+    app.status = st2
+    assert _marked(texts(view.frame(app, 100, 30))) == ["> [1] Reset smbd"]
+    st3 = status()    # its arguments changed: another tap, and the mark lets go
+    st3["findings"][0]["actions"].insert(0, dict(fail["actions"][1], args={"unit": "nmbd"}))
+    app.status = st3
+    assert _marked(texts(view.frame(app, 100, 30))) == [] and view.mark is None
+    view.key(app, "1")
+    app.status = status()    # the tap goes
+    assert _marked(texts(view.frame(app, 100, 30))) == [] and view.mark is None
+    view.key(app, "enter")    # nothing marked: nothing is sent (act would raise here: it has no app to post with)
+    note = status()["findings"][3]    # a fold's Dismiss that gains a case keeps its label, and is another tap
     note.update(cases=[22, 27], case=22, dismiss=True)
     view = tui.FindingView(note)
-    acted = []
-    view.act = lambda app, tap: acted.append((tap.label, tap.data))
-    app = _item_app(st)
+    st4 = status()
+    st4["findings"][3] = note
+    app.status = st4
     view.frame(app, 100, 30)
-    view.moved -= tui.INERT_S + 1
-    view.frame(app, 100, 30)
-    assert view.tap_key(app, "1") and acted == [("Dismiss", [22, 27])]
+    view.key(app, "1")
+    assert view.mark == ("dismiss-note", "Dismiss", [22, 27])
     note["cases"] = [22, 27, 28]
     view.frame(app, 100, 30)
-    assert view.taps[0].label == "Dismiss" and view.tap_key(app, "1") and acted == [("Dismiss", [22, 27])]
-    assert "are new" in view.note
+    assert view.mark is None
+
+
+def test_tab_marks_the_next_tap_and_reaches_a_tenth():
+    prompts = [dict(PROMPT, id=40 + i, cut=True) for i in range(9)]    # nine Deny taps, then Resolve and Dismiss
+    view = tui.CaseView(24)
+    view.c = case_detail(24, agent={"state": "", "prompts": prompts})
+    app = _app()
+    view.frame(app, 100, 60)
+    labels = [t.label for t in view.taps]
+    assert len(labels) == 11 and labels[9] == "Resolve"
+    for _ in range(10):
+        view.key(app, "tab")
+    assert view.mark[1] == "Resolve" and _marked(texts(view.frame(app, 100, 60))) == ["> [10] Resolve"]
+    view.key(app, "tab")
+    view.key(app, "tab")    # past the last: the first again
+    assert view.mark[1] == "Deny prompt 40"
+    view.key(app, "backtab")
+    assert view.mark[1] == "Dismiss"
+    view.mark = None
+    view.key(app, "backtab")    # from no mark, Shift-Tab marks the last
+    assert view.mark[1] == "Dismiss"
+
+
+def test_a_marked_tap_is_scrolled_into_view_on_a_short_pane():
+    st = status()
+    view = tui.FindingView(st["findings"][3])    # the capture: [1] Dismiss, [2] Open case 22
+    view.f["text"] = "a long text " * 40
+    app = _app(st)
+    for height in range(4, 12):
+        view.mark, view.top, view.follow = None, 0, True
+        view.frame(app, 20, height)
+        view.key(app, "2")
+        lines = texts(view.frame(app, 20, height))
+        assert len(lines) == height and any(t.startswith("> [2] Open case") for t in lines), height
 
 
 def test_a_forms_active_field_is_scrolled_into_view():
-    tool = {"name": "many", "params": {"p%d" % i: {"type": "text", "description": "number %d" % i} for i in range(12)}}
+    tool = {"name": "many", "description": "what it does\nin two lines",
+            "params": {"p%d" % i: {"type": "text", "description": "number %d" % i} for i in range(12)}}
     view = tui.FormView(tool, ["hub"])
     for height in (6, 8, 10, 30):
-        for i in range(len(view.fields)):
+        for i in list(range(len(view.fields))) + list(range(len(view.fields) - 1, -1, -1)):
             view.i = i
-            lines = [t for t, _ in view.frame(_item_app(status()), 40, height)]
+            lines = texts(view.frame(_app(), 40, height))
             assert len(lines) == height and "> p%d: _" % i in lines, (height, i)
     view.i, view.values[8] = 8, "zz"
-    assert "> p8: zz_" in [t for t, _ in view.frame(_item_app(status()), 40, 10)]
+    assert "> p8: zz_" in texts(view.frame(_app(), 40, 10))
+    view.i = 0
+    assert texts(view.frame(_app(), 40, 30))[1:3] == ["what it does", "in two lines"]    # the description, in the form
 
 
 def test_hard_wrap_loses_and_folds_nothing():
@@ -507,23 +582,22 @@ def test_hard_wrap_loses_and_folds_nothing():
     assert {s for _, s in pieces} == {"dim"} and tui.hard_wrap([("", None)], 5) == [("", None)]
 
 
-def test_a_long_note_is_cut_with_a_marker_and_the_body_and_keys_stay():
+def test_a_long_note_covers_the_window_for_one_key_and_the_keys_row_stays():
     words = "x" * 2400    # a finding's text, whole, in a check's words: 30 rows at 80 columns
-    lines = tui._note_lines(words, 80)
-    assert len(lines) == tui.NOTE_ROWS and lines[:-1] == [("x" * 80, "yellow")] * (tui.NOTE_ROWS - 1)
-    assert lines[-1][0] == "… 27 more lines"    # 30 rows, the first 3 kept
-    assert tui._note_lines("one line", 80) == [("one line", "yellow")] and tui._note_lines("", 80) == []
     view = tui.CaseView(23)
     view.c, view.note = case_detail(23), words
-    shown = [t for t, _ in view.frame(_item_app(status()), 80, 24)]
-    assert len(shown) == 24 and shown[-1].startswith("1-9 tap") and "[1] Resolve  [2] Dismiss" in shown
-    assert sum(t.startswith("x" * 80) for t in shown) == tui.NOTE_ROWS - 1 and "… 27 more lines" in shown
-    assert sum(1 for t in shown if t) >= 12    # and the case's own text has the rest
+    shown = texts(view.frame(_app(), 80, 24))
+    assert len(shown) == 24 and shown[-1] == tui.CASE_KEYS and shown[0].startswith("case 23 · hub")
+    assert shown[1:22] == ["x" * 80] * 21 and shown[22] == "… 9 more lines"    # 30 rows in a window of 22
+    view.note = "one line"
+    shown = texts(view.frame(_app(), 80, 24))
+    assert shown[-2:] == ["one line", tui.CASE_KEYS] and "  [1] Resolve" in shown
+    assert tui.note_rows("", 80, 5) == [] and tui.note_rows("a\nb", 80, 0) == []
 
 
 class _RunApp:
     """What a RunView asks of the app, with no job behind it."""
-    color, history = False, None
+    color, history, blip = False, None, ""
 
     def __init__(self):
         self.screen = type("Screen", (), {"size": lambda self: (80, 24)})()
@@ -539,30 +613,414 @@ def test_a_long_end_to_a_run_is_the_bodys_last_rows_and_scrolls_the_keys_stay():
     app = _RunApp()
     view = tui.RunView(app, "unit-restart on hub", {})
     view.lines = [("out %d" % i, None) for i in range(30)]
+    keys = "↑↓ scroll · Esc back · q quit"
     view.done = {"exit": 1, "reason": "exit 1: " + "boom " * 360, "offer": {"id": 5, "words": "From now on", "button": "Go"}}
-    shown = [t for t, _ in view.frame(app, 80, 24)]
-    assert len(shown) == 24 and shown[-3:] == ["From now on", "Go: on the page, or hk safe approve 5",
-                                                "↑↓ scroll · Esc back · q quit"] and "boom" in shown[-4]
+    shown = texts(view.frame(app, 80, 24))
+    assert shown[0] == "unit-restart on hub · failed"
+    assert len(shown) == 24 and shown[-3:] == ["From now on", "Go: on the page, or hk safe approve 5", keys]
+    assert "boom" in shown[-4]
     seen = set(shown)
     for _ in range(40):    # PgUp to the top: the output is there, then back down to the offer
         view.key(app, "pgup")
-        seen |= {t for t, _ in view.frame(app, 80, 24)}
+        seen |= set(texts(view.frame(app, 80, 24)))
     assert "out 0" in seen and any(t.startswith("Failed: exit 1: boom") for t in seen)
     view.key(app, "end")
-    shown = [t for t, _ in view.frame(app, 80, 24)]
-    assert shown[-2:] == ["Go: on the page, or hk safe approve 5", "↑↓ scroll · Esc back · q quit"]
+    assert texts(view.frame(app, 80, 24))[-2:] == ["Go: on the page, or hk safe approve 5", keys]
     view.done = {"exit": 0}
-    view.scroll = None
-    assert [t for t, _ in view.frame(app, 80, 24)][-2:] == ["Done.", "↑↓ scroll · Esc back · q quit"]
-    assert [t for t, _ in view.frame(app, 80, 24)][-3] == "out 29"
+    shown = texts(view.frame(app, 80, 24))
+    assert shown[-3:] == ["out 29", "Done.", keys] and shown[0] == "unit-restart on hub · done"
+
+
+def test_a_run_that_ends_while_scrolled_up_says_so_in_its_head_row():
+    app = _RunApp()
+    view = tui.RunView(app, "journal on hub", {})
+    view.lines = [("out %d" % i, None) for i in range(100)]
+    assert texts(view.frame(app, 80, 24))[0] == "journal on hub · running"
+    for _ in range(3):
+        view.key(app, "pgup")
+    view.frame(app, 80, 24)
+    view.feed(app, ("out", "more\n"))
+    view.feed(app, ("done", {"exit": 1, "reason": "exit 1: gone"}))
+    shown = texts(view.frame(app, 80, 24))
+    assert shown[0] == "journal on hub · failed" and "Failed: exit 1: gone" not in shown    # scrolled up, it stays
+    view.key(app, "end")
+    assert "Failed: exit 1: gone" in texts(view.frame(app, 80, 24))
+    long = tui.RunView(app, "a title much too long for its row " * 5, {})
+    assert texts(long.frame(app, 40, 10))[0].endswith("… · running")    # the state is never cut
+
+
+def test_a_sixty_line_confirm_scrolls_and_its_typed_line_shows():
+    view = tui.confirm("\n".join("line %d" % i for i in range(1, 61)), lambda app: None)
+    app = _app()
+    first = texts(view.frame(app, 80, 24))
+    assert first[0] == "line 1" and first[-2:] == ["> _", tui.CONFIRM_KEYS] and "line 60" in first
+    for _ in range(80):
+        view.key(app, "up")
+    top = texts(view.frame(app, 80, 24))
+    assert "line 2" in top and re.fullmatch(r"… \d+ more lines", top[-2])
+    view.key(app, "y")    # typing takes the window back to the line
+    assert texts(view.frame(app, 80, 24))[-2] == "> y_"
 
 
 def test_the_dashboard_view_is_what_hk_dashboard_draws():
     st = status()
-    app = type("App", (), {"status": st, "color": False, "history": None, "blip": ""})()
-    lines = [t for t, _ in tui.DashView().frame(app, 120, 30)]
+    lines = texts(tui.DashView().frame(_app(st), 120, 30))
     drawn = term.render_dashboard(st, 120, False, rows=30).rstrip("\n").split("\n")
     assert lines[:len(drawn)] == drawn and lines[-1] == "Esc back · q quit" and len(lines) == 30
+
+
+# -- the loop, driven with scripted keys ---------------------------------------------------------------
+
+class _Client:
+    """housekeepd's API for an App driven with no terminal: reads answered from fixtures, every POST and run kept."""
+
+    def __init__(self, st=None, cases=None, tools=()):
+        self.st = st or status()
+        self.cases = {cid: case_detail(cid) for cid in (21, 22, 23, 24, 25, 26)}
+        self.cases.update(cases or {})
+        self.tools, self.posts, self.lock = list(tools), [], threading.Lock()
+
+    def get_json(self, path, timeout=None):
+        if path == "/api/status":
+            return self.st
+        if path == "/api/tools":
+            return self.tools
+        if path.startswith("/api/history"):
+            return {"points": []}
+        return self.cases[int(re.fullmatch(r"/api/cases/(\d+)", path).group(1))]
+
+    def post_json(self, path, body, timeout=None):
+        with self.lock:
+            self.posts.append((path, body))
+        return {"ok": True, "case": 23}
+
+    def stream_run(self, request):
+        with self.lock:
+            self.posts.append(("/api/run", request))
+        yield {"done": {"exit": 0}}
+
+
+class _Keys:
+    """The reads of keys, scripted: each batch is what one read returns; then the terminal closes."""
+
+    def __init__(self, batches):
+        self.batches = list(batches)
+
+    def read(self, timeout):
+        if not self.batches:
+            raise EOFError
+        return self.batches.pop(0)
+
+
+def _drive(client, views, batches, size=(100, 30)):
+    """App.loop with `views` pushed over the list and `batches` as the reads of keys, until they run out; then its jobs
+    are waited for, so whatever they would post has been posted. The app, with `frames` as drawn."""
+    frames = []
+    screen = type("Screen", (), {"size": lambda self: size, "show": lambda self, lines: frames.append(lines)})()
+    app = App(client, screen, client.st)
+    app.stack += views
+    app.refresh_soon()    # the top view reads what it follows before its first frame, as a pushed one does
+    app.frames = frames
+    try:
+        app.loop(_Keys(batches))
+    finally:
+        for th in threading.enumerate():
+            if th.name == "hk-tui-job":
+                th.join(30)
+        os.close(app.wake_r)
+        os.close(app.wake_w)
+    while not app.events.empty():    # what the jobs answered after the last read, as the loop would hand it on
+        view, event = app.events.get_nowait()
+        if view in app.stack:
+            view.feed(app, event)
+    return app
+
+
+def _acting():
+    """Every view that can act, over the list as the keys reach it: a finding, a case with a waiting prompt (and its
+    conversation), a confirm, a reason line, the tools list and a form of a tool that changes something."""
+    st = status()
+    f = st["findings"][0]
+    waiting = case_detail(24, agent={"state": "waiting", "prompts": [PROMPT], "resume_cmd": RESUME})
+    tools = [JOURNAL, CHANGES]
+
+    def finding():
+        return [tui.FindingView(f)]
+
+    def case():
+        return [tui.CaseView(24)]
+
+    def confirm():
+        req = tui.button_request(f["actions"][0], f)
+        return [tui.FindingView(f), tui.confirm("Restart smbd on hub?",
+                                                lambda app: app.push(tui.RunView(app, "Restart smbd", req)))]
+
+    def reason():
+        cv = tui.CaseView(24)
+        return [cv, tui.AskView("Deny prompt 31: a reason", lambda app, text: cv.answer(app, 31, {"allow": False}, "x"))]
+
+    def tools_list():
+        return [tui.ToolsView()]
+
+    def form():
+        return [tui.ToolsView(), tui.FormView(CHANGES, ["hub"])]
+    return {"finding": finding, "case": case, "confirm": confirm, "reason": reason, "tools": tools_list,
+            "form": form}, (st, {24: waiting}, tools)
+
+
+PASTED_AS_KEYS = ["see 2 lines below", "rm -rf /tmp/a", "error 1 of 3", "1y", "pa", "yes"]
+ONE_KEYS = [chr(c) for c in range(0x20, 0x7f)] + ["tab", "backtab", "up", "down", "left", "right", "pgup", "pgdn",
+                                                  "home", "end", "esc"]
+
+
+@pytest.mark.parametrize("name", ["finding", "case", "confirm", "reason", "tools", "form"])
+def test_only_enter_sends(monkeypatch, name):
+    """Every printable key, Tab, the arrows and Esc, one at a time, and texts a paste with no marks (a touch device)
+    holds, read together and one key a read: nothing is posted and no zellij runs, in any view that can act."""
+    ran = []
+    monkeypatch.setattr(tui.subprocess, "run", lambda *a, **kw: ran.append(a))
+    monkeypatch.setenv("ZELLIJ", "0")
+    views, (st, cases, tools) = _acting()
+    runs = [[[k]] for k in ONE_KEYS]
+    runs += [[tui.parse_keys(text)] for text in PASTED_AS_KEYS] + [[[k] for k in text] for text in PASTED_AS_KEYS]
+    runs.append([["tab"]] * 6 + [[k] for k in "".join(PASTED_AS_KEYS)])    # with a tap marked first
+    for batches in runs:
+        client = _Client(st, cases, tools)
+        app = _drive(client, views[name](), batches)
+        assert client.posts == [] and ran == [], (name, batches)
+        assert len(app.frames) >= 1
+    client = _Client(st, cases, tools)    # and Enter does send, where something is marked or typed
+    sent = {"finding": [["2"], ["enter"]], "case": [["1"], ["enter"]], "confirm": [["y"], ["enter"]],
+            "reason": [["enter"]], "tools": [["enter"], ["enter"]], "form": [["enter"], ["y"], ["enter"]]}[name]
+    _drive(client, views[name](), sent)
+    assert client.posts, name
+
+
+def test_enter_with_nothing_marked_sends_nothing_and_a_tap_is_sent_once():
+    client = _Client()
+    note = client.st["findings"][3]    # the capture: [1] Dismiss, [2] Open case 22
+    app = _drive(client, [tui.FindingView(note)], [["enter"], ["enter"], ["1"], ["enter"]])
+    assert client.posts == [("/api/cases/22/dismiss", {})]
+    assert app.stack[-1].mark is None and "case 22: dismissed" in texts(app.stack[-1].frame(app, 100, 30))
+    for batches in ([["1"], ["enter"], ["enter"], ["enter"]], [["1", "enter", "enter"]]):    # the second read: still once
+        client = _Client()
+        _drive(client, [tui.FindingView(note)], batches)
+        assert client.posts == [("/api/cases/22/dismiss", {})], batches
+
+
+def test_enter_while_an_answer_is_on_its_way_sends_nothing():
+    client = _Client()
+    view = tui.CaseView(23)
+    view.busy = "…"    # Resolve was sent and its answer has not come: a second tap would cross it
+    app = _drive(client, [view], [["1"], ["enter"], ["2"], ["enter"]])
+    assert client.posts == [] and view.mark == ("dismiss", "Dismiss", "dismiss")
+    assert "…" in texts(view.frame(app, 100, 30))
+
+
+def test_a_tenth_tap_is_sent_with_tab_and_enter():
+    prompts = [dict(PROMPT, id=40 + i, cut=True) for i in range(9)]
+    client = _Client(cases={24: case_detail(24, agent={"state": "", "prompts": prompts})})
+    _drive(client, [tui.CaseView(24)], [["tab"]] * 10 + [["enter"]])
+    assert client.posts == [("/api/cases/24/resolve", {})]
+
+
+def _expected():
+    c = case_detail(23, taps=["resolve", "expected", "dismiss"], expected_words="Mark this as expected on hub?")
+    return _Client(cases={23: c}), [tui.CaseView(23)], [["2"], ["enter"]], ("/api/cases/23/expected", {})
+
+
+def _fix():
+    client = _Client(tools=[{"name": "unit-restart", "description": "Restarts a unit."}])
+    return client, [tui.FindingView(client.st["findings"][0])], [["1"], ["enter"]], (
+        "/api/run", {"tool": "unit-restart", "args": {"unit": "smbd"}, "confirm": True, "host": "hub",
+                     "for": {"tool": "host", "host": "hub", "key": "k2"}})
+
+
+def _changes():
+    client = _Client(tools=[CHANGES])
+    return client, [tui.ToolsView(), tui.FormView(CHANGES, ["hub"])], [list("smbd"), ["enter"]], (
+        "/api/run", {"tool": "unit-restart", "host": "hub", "args": {"unit": "smbd"}, "detail": True, "by_hand": True,
+                     "confirm": True})
+
+
+@pytest.mark.parametrize("make", [_fix, _expected, _changes], ids=["fix button", "expected", "a tool that changes"])
+def test_a_confirm_goes_ahead_only_on_y_and_enter(make):
+    for no in ([["enter"]], [["esc"]], [list("no"), ["enter"]], [list("yy"), ["enter"]], [list("yes please"), ["enter"]],
+               [["y"]], [["y"], ["esc"]], [list("1y")]):
+        client, views, opening, _ = make()
+        app = _drive(client, views, opening + no)
+        assert client.posts == [], no
+        assert not isinstance(app.stack[-1], tui.RunView)
+    for yes in ("y", "Y", "yes", " YES "):
+        client, views, opening, want = make()
+        _drive(client, views, opening + [list(yes), ["enter"]])
+        assert client.posts == [want], yes
+
+
+def test_the_conversation_tap_runs_zellij_only_on_enter(monkeypatch):
+    ran = []
+    monkeypatch.setattr(tui.subprocess, "run", lambda argv, **kw: ran.append(argv) or subprocess.CompletedProcess(
+        argv, 0, "", ""))
+    monkeypatch.setenv("ZELLIJ", "0")
+    monkeypatch.setenv("SHELL", "/made/up/sh")
+    client = _Client(cases={23: case_detail(23, agent={"state": "idle", "session": "s", "resume_cmd": RESUME})})
+    app = _drive(client, [tui.CaseView(23)], [["3"], ["o"], ["p"]])
+    assert ran == []
+    app = _drive(client, [tui.CaseView(23)], [["3"], ["enter"]])
+    assert ran == [["zellij", "action", "new-tab", "--name", "case 23", "--", "/made/up/sh", "-ic", RESUME]]
+    assert "Opened in a new tab: " + RESUME in "".join(texts(app.stack[-1].frame(app, 200, 30)))
+    assert client.posts == []
+
+
+def test_a_note_is_cleared_by_the_next_key():
+    client = _Client()
+    app = _drive(client, [], [[tui.Paste("x")]])
+    assert app.stack[-1].note == tui.PASTE_DROPPED
+    app = _drive(client, [], [[tui.Paste("x")], ["down"]])
+    assert app.stack[-1].note == ""
+
+
+# -- every frame, enumerated ------------------------------------------------------------------------------
+
+def _frames():
+    """Every view, with a short body and a long one: (name, a fresh view in its state, the status it draws, how many head
+    rows it has, its head row at a width or None, its keys row, the start of the row it names or None)."""
+    st = status()
+    many = status()
+    many["findings"] += [dict(many["findings"][3], key="event:%d" % i, id=100 + i, case=None, cases=[], dismiss=False,
+                              text="note %d " % i + "word " * (i % 7)) for i in range(60)]
+    many["tools_off_line"] = "Tools off: " + "x, " * 40
+    long_f = dict(st["findings"][0], text="smbd.service failed " * 12)
+    with_long = dict(st, findings=[long_f])
+    long_case = case_detail(24, evidence="evidence line\n" * 50,
+                            agent={"state": "waiting", "resume_cmd": RESUME, "prompts": [
+                                dict(PROMPT, shown="\n".join("line %d" % i for i in range(40)))]})
+    tools = [dict(JOURNAL, name="tool%d" % i, title="a tool " * (i % 5)) for i in range(50)]
+    form_tool = dict(CHANGES, description="what it does " * 30,
+                     params={"p%d" % i: {"type": "text", "description": "number %d " % i * 4} for i in range(12)})
+    case_head = cli.case_text(case_detail(23)).split("\n")[0]
+    long_head = cli.case_text(long_case).split("\n")[0]
+    run_keys = "↑↓ scroll · Esc back%s · q quit"
+
+    def lst(status_, at):
+        view = tui.ListView()
+        view.at = tui.rows_of(status_)[at].key
+        return view
+
+    def item(view, status_, c=None, mark=None):
+        if c is not None:
+            view.c = c
+        view.frame(_app(status_), 100, 30)
+        if mark:
+            view.key(_app(status_), mark)
+        return view
+
+    def run(lines, done):
+        view = tui.RunView(_RunApp(), "journal on hub " * 4, {})
+        view.lines, view.done = [("out %d" % i, None) for i in range(lines)], done
+        return view
+
+    def run_head(state):
+        return lambda w: term.clip("journal on hub " * 4, w - len(" · " + state)) + " · " + state
+
+    def ask(words, text):
+        view = tui.AskView(words, lambda app, t: None)
+        view.text = text
+        return view
+
+    def tools_view(ts, index):
+        view = tui.ToolsView()
+        view.tools, view.index = ts, index
+        return view
+
+    def form(tool, i):
+        view = tui.FormView(tool, ["hub", "gpu1"])
+        view.i = i
+        return view
+
+    def clipped(text):
+        return lambda w: term.clip(text, w)
+
+    verdict = clipped("2 things need you · 1 note")
+    reason = "Deny prompt 31: a reason, if you like"
+    form_keys = "↑↓ field · type to edit · Enter run · Esc back"
+    tools_keys = "↑↓ move · Enter fill and run · Esc back · q quit"
+    return [
+        ("list", lambda: lst(st, 0), st, 1, verdict, tui.LIST_KEYS, "> 1 "),
+        ("list long", lambda: lst(many, 40), many, 2, verdict, tui.LIST_KEYS, "> 41 "),
+        ("dashboard", tui.DashView, st, 0, None, "Esc back · q quit", None),
+        ("dashboard long", tui.DashView, many, 0, None, "Esc back · q quit", None),
+        ("finding", lambda: item(tui.FindingView(st["findings"][1]), st), st, 1, clipped("finding · gpu1 · updates"),
+         tui.ITEM_KEYS, None),
+        ("finding long", lambda: item(tui.FindingView(long_f), with_long, mark="2"), with_long, 1,
+         clipped("finding · hub · host"), tui.ITEM_KEYS, "> [2] Look into it"),
+        ("case", lambda: item(tui.CaseView(23), st, case_detail(23)), st, 1, clipped(case_head), tui.CASE_KEYS, None),
+        ("case long", lambda: item(tui.CaseView(24), st, long_case, mark="5"), st, 1, clipped(long_head), tui.CASE_KEYS,
+         "> [5] Open the"),
+        ("reason", lambda: ask(reason, ""), st, 1, clipped(reason), tui.LINE_KEYS, "> _"),
+        ("reason long", lambda: ask(reason + " and more" * 9, "pasted " * 450), st, 1, clipped(reason + " and more" * 9),
+         tui.LINE_KEYS, "_"),
+        ("confirm", lambda: tui.confirm("Restart smbd on hub?", lambda app: None), st, 1,
+         clipped("Restart smbd on hub?"), tui.CONFIRM_KEYS, "> _"),
+        ("confirm long", lambda: tui.confirm("\n".join("line %d" % i for i in range(60)), lambda app: None), st, 1,
+         clipped("line 0"), tui.CONFIRM_KEYS, "> _"),
+        ("run", lambda: run(2, {"exit": 0}), st, 1, run_head("done"), run_keys % "", "Done."),
+        ("run long", lambda: run(200, None), st, 1, run_head("running"), run_keys % ", the run goes on", "out 199"),
+        ("tools", lambda: tools_view([JOURNAL, CHANGES], 1), st, 1, clipped("Tools"), tools_keys, "> unit-restart"),
+        ("tools long", lambda: tools_view(tools, 33), st, 1, clipped("Tools"), tools_keys, "> tool33 "),
+        ("form", lambda: form(JOURNAL, 1), st, 1, clipped("Run Journal"), form_keys, "> since: 1h_"),
+        ("form long", lambda: form(form_tool, 9), st, 1, clipped("Run Restart a unit"), form_keys, "> p8: _")]
+
+
+FRAMES = _frames()
+NOTES = ["", "a short note", "x" * 2400]
+
+
+@pytest.mark.parametrize("width", range(20, 121))
+def test_every_frame_has_its_head_its_window_and_its_keys_row(monkeypatch, width):
+    """Every view, a short body and a long one, every height from 3 to 40 rows and every note: exactly `height` rows, the
+    head first and the keys row last, none wider than the width, a body cut below ending in its marker with the right
+    count, and the row the view names in the window whenever the window has two rows and no note shows."""
+    bodies = []
+    layout = tui.View.layout
+
+    def spy(self, app, head, body, *rest, **kw):    # how long the body was: the marker's count is checked against it
+        bodies.append(len(body))
+        return layout(self, app, head, body, *rest, **kw)
+    monkeypatch.setattr(tui.View, "layout", spy)
+    for name, make, st, n_head, head, keys, named in FRAMES:
+        view = make()
+        app = _app(st)
+        for height in range(3, 41):
+            for note in NOTES:
+                view.note = note
+                lines = texts(view.frame(app, width, height))
+                where = (name, width, height, len(note))
+                assert len(lines) == height, where
+                assert all(term.vwidth(t) <= width for t in lines), where
+                assert lines[-1] == term.clip(keys, width), where
+                shown_head = min(n_head, height - 2)
+                if head:
+                    assert lines[0] == head(width), where
+                window = height - shown_head - 1
+                room = window - len(tui.note_rows(note, width, window))
+                below = bodies[-1] - view.top - room
+                if room > 0 and below > 0:
+                    assert lines[shown_head + room - 1] == "… %d more lines" % (below + 1), where
+                if named and not note and window >= 2:
+                    assert any(t.startswith(named) or named == "_" and t.endswith(named)
+                               for t in lines[shown_head:shown_head + room]), (where, lines)
+        view.note = ""
+
+
+def test_a_pane_three_rows_tall_keeps_its_head_a_window_row_and_its_keys():
+    st = status()
+    st["tools_off_line"] = "Tools off: x"
+    view = tui.ListView()
+    lines = texts(view.frame(_app(st), 60, 3))
+    assert lines[0] == "2 things need you · 1 note" and lines[2] == tui.LIST_KEYS    # the head's second row gave way
+    view = tui.FindingView(st["findings"][0])
+    assert texts(view.frame(_app(st), 60, 3))[0] == "finding · hub · host"
 
 
 # -- through a pty, against a fake API ---------------------------------------------------------------------
@@ -711,14 +1169,26 @@ class Term:
     def press(self, *keys):
         for k in keys:
             os.write(self.master, {"enter": b"\r", "esc": b"\x1b", "up": b"\x1b[A", "down": b"\x1b[B",
-                                   "pgup": b"\x1b[5~", "pgdn": b"\x1b[6~", "home": b"\x1b[H",
-                                   "backspace": b"\x7f"}.get(k, k.encode()))
+                                   "pgup": b"\x1b[5~", "pgdn": b"\x1b[6~", "home": b"\x1b[H", "end": b"\x1b[F",
+                                   "tab": b"\t", "backtab": b"\x1b[Z", "backspace": b"\x7f"}.get(k, k.encode()))
             self.pump(0.15 if k == "esc" else 0.05)    # an Esc waits ESC_WAIT_S for an arrow key's bytes
 
+    def tap(self, n):
+        """Marks tap `n` and sends it."""
+        self.press(str(n))
+        self.until("> [%d]" % n)
+        self.press("enter")
+
     def send(self, text):
-        """`text` in one write, so the TUI reads it together: a paste, or keys typed faster than a frame."""
+        """`text` in one write, so the TUI reads it together: a paste with no marks, or keys typed faster than a frame."""
         os.write(self.master, text.encode())
         self.pump(0.1)
+
+    def trickle(self, text):
+        """`text` one character each 2 ms, as zellij's web client sends a paste on a touch device (no paste marks)."""
+        for c in text:
+            os.write(self.master, c.encode())
+            self.pump(0.002)
 
     def paste(self, text, chunk=None, split_end=False):
         """`text` as a terminal sends a paste (bracketed paste): between its marks, in one write, or `chunk` bytes at a
@@ -731,10 +1201,6 @@ class Term:
         if split_end:
             os.write(self.master, end[3:].encode())
         self.pump(0.1)
-
-    def settle(self):
-        """Waits out a view's first moments, in which a tap's number takes nothing (INERT_S)."""
-        self.pump(tui.INERT_S + 0.15)
 
     def wait_for_get(self, api, path, count=1, timeout=60):
         """Until the TUI has asked for `path` `count` times: it is blocked in the read when `delays` slows it."""
@@ -780,35 +1246,46 @@ def _restored(t):
     return t.cooked() and text.rstrip().endswith(cli.WATCH_OFF + tui.ALT_OFF)
 
 
-def test_a_fix_button_confirmed_n_runs_nothing_y_posts_the_pages_run(api, screen):
+def _back_to(t, api, path, want):
+    """Esc, then waits until the view below is on screen (`want`) and has made its read (`path`): the keys before it
+    were handled by then, and a request they started has gone out. A barrier, not a pause."""
+    before = api.gets(path)
+    t.press("esc")
+    t.until(want)
+    t.wait_for_get(api, path, before + 1)
+
+
+def test_a_fix_button_marked_then_sent_asks_once_and_posts_the_pages_run(api, screen):
     api.tools = [{"name": "unit-restart", "description": "Restarts a unit."}]
     t = screen()
     t.until("2 things need you")
     t.press("down", "enter")    # the second row: the fail finding
-    t.until("[1] Restart smbd  [2] Look into it")
-    t.settle()
-    t.press("1")
+    t.until("  [1] Restart smbd")
+    assert "  [2] Look into it" in t.frame()
+    t.press("enter")    # nothing marked: nothing happens
+    t.tap(1)
     t.until("Restart smbd on hub?")
-    assert "Restarts a unit." in t.frame()
-    t.press("esc")    # Esc says no, as n does
-    t.until("[1] Restart smbd")
-    assert api.posts("/api/run") == []
-    t.press("1")
+    assert "Restarts a unit." in t.frame() and "> _" in t.frame()
+    t.press("esc")    # Esc says no
+    t.until(lambda f: "  [1] Restart smbd" in f and "> [1]" not in f)    # the mark went with the Enter that sent it
+    t.tap(1)
     t.until("Restart smbd on hub?")
-    t.press("n")
-    t.until("[1] Restart smbd")
-    t.press("1")
+    t.press("enter")    # Enter alone says no
+    t.until("  [1] Restart smbd")
+    t.tap(1)
     t.until("Restart smbd on hub?")
-    assert api.posts("/api/run") == []    # a no ran nothing
     t.press("y")
+    t.until("> y_")
+    assert api.posts("/api/run") == []    # a y is not an answer until Enter
+    t.press("enter")
     t.until("Done.")
-    assert "smbd is active" in t.frame() and "Restarted" in t.frame()
+    assert "smbd is active" in t.frame() and "Restarted" in t.frame() and "Restart smbd on hub · done" in t.frame()
     assert api.posts("/api/run") == [("/api/run", {"tool": "unit-restart", "args": {"unit": "smbd"}, "confirm": True,
                                                    "host": "hub", "for": {"tool": "host", "host": "hub", "key": "k2"}})]
     t.press("esc")
     t.until("[1] Restart smbd")
     t.press("esc")
-    t.until("↑↓ move · Enter open")
+    t.until(tui.LIST_KEYS)
     t.press("q")
     assert t.ended() == 0 and _restored(t)
 
@@ -819,10 +1296,9 @@ def test_a_refused_run_shows_the_servers_words(api, screen):
     t.until("2 things need you")
     t.press("down", "enter")
     t.until("[1] Restart smbd")
-    t.settle()
-    t.press("1")
+    t.tap(1)
     t.until("Restart smbd on hub?")
-    t.press("y")
+    t.press("y", "enter")
     t.until("a fix for this problem is running")
 
 
@@ -843,10 +1319,9 @@ def test_a_refresh_that_reorders_the_list_keeps_the_key_on_its_item(api, screen)
     assert "   2 ● gpu1: nfsd.service failed" in t.frame()
     t.press("enter")
     t.until("[1] Restart smbd")
-    t.settle()
-    t.press("1")
+    t.tap(1)
     t.until("Restart smbd on hub?")
-    t.press("y")
+    t.press("y", "enter")
     t.until("Done.")
     assert [b["for"] for _, b in api.posts("/api/run")] == [{"tool": "host", "host": "hub", "key": "k2"}]
 
@@ -857,22 +1332,22 @@ def test_case_taps_post_the_pages_bodies_and_say_the_answer(api, screen):
     t = screen()
     t.until("2 things need you")
     t.press("down", "down", "down", "enter")    # case 23
-    t.until("[1] Resolve  [2] Expected  [3] Dismiss")
-    t.settle()
-    t.press("2")
+    t.until("[1] Resolve")
+    assert "[2] Expected" in t.frame() and "[3] Dismiss" in t.frame()
+    t.tap(2)
     t.until("Mark this as expected on hub?")
-    t.press("n")
+    t.press("enter")    # no
     t.until("[1] Resolve")
     assert api.posts() == []
-    t.press("2")
+    t.tap(2)
     t.until("Mark this as expected on hub?")
-    t.press("y")
+    t.press("y", "enter")
     t.until("case 23: marked expected")    # hk's words
-    t.press("1")
+    t.tap(1)
     t.until("case 23: still there: " + STILL)
     assert api.posts() == [("/api/cases/23/expected", {}), ("/api/cases/23/resolve", {})]
     api.answers["/api/cases/23/dismiss"] = (400, {"error": "a look case closes when its finding clears"})
-    t.press("3")
+    t.tap(3)
     t.until("a look case closes when its finding clears")
 
 
@@ -881,9 +1356,8 @@ def test_a_scouts_dismiss_takes_an_optional_reason(api, screen):
     t = screen()
     t.until("2 things need you")
     t.press(*["down"] * 8, "enter")    # case 25, the last row
-    t.until("[1] Accept  [2] Make it a task  [3] Dismiss")
-    t.settle()
-    t.press("3")
+    t.until("[3] Dismiss")
+    t.tap(3)
     t.until("a reason, if you like")
     t.press(*"not now q")    # a q here is a letter
     t.press("enter")
@@ -891,118 +1365,93 @@ def test_a_scouts_dismiss_takes_an_optional_reason(api, screen):
     assert api.posts() == [("/api/cases/25/dismiss", {"reason": "not now q"})]
 
 
-def test_p_answers_a_waiting_prompt_from_the_whole_detail(api, screen):
+def test_allow_and_deny_answer_a_waiting_prompt(api, screen):
     api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [PROMPT]})
     t = screen()
     t.until("2 things need you")
     t.press("enter")    # the prompt's row opens its case
-    t.until("p answers prompt 31.")
-    t.press("p")
-    t.until("a allow · d deny")
-    t.press("a")
+    t.until("[2] Deny prompt 31")
+    assert "  [1] Allow prompt 31" in t.frame() and "nvidia-smi -q" in t.frame()
+    t.tap(1)
     t.until("Allowed.")
-    t.press("p")
-    t.until("a allow · d deny")
-    t.press("d")
+    t.tap(2)
     t.until("a reason, if you like")
     t.press(*"use the log", "enter")
     t.until("Denied.")
     assert api.posts() == [("/api/prompts/31", {"allow": True}), ("/api/prompts/31", {"allow": False,
                                                                                        "message": "use the log"})]
     api.answers["/api/prompts/31"] = (410, {"error": "this prompt was already answered or is no longer waiting"})
-    t.press("p")
-    t.until("a allow · d deny")
-    t.press("a")
+    t.tap(1)
     t.until("this prompt was already answered or is no longer waiting")    # the server's words, not a shorter guess
+
+
+def test_each_prompt_has_its_own_taps(api, screen):
+    two = [PROMPT, dict(PROMPT, id=32, shown="rm -rf /tmp/x")]
+    api.status["agent"]["prompts"] = [dict(p, cut=True) for p in two]
+    api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": two})
+    t = screen()
+    t.until("2 things need you")
+    t.press("down", "enter")    # the second prompt's row: its case, with both prompts and their taps
+    t.until("[4] Deny prompt 32")
+    assert "[3] Allow prompt 32" in t.frame() and "rm -rf /tmp/x" in t.frame()
+    t.tap(3)
+    t.until("Allowed.")
+    assert api.posts() == [("/api/prompts/32", {"allow": True})]
 
 
 def test_a_finding_cards_heading_is_wrapped_with_the_rest_and_keeps_the_host_and_age():
     st = status()
     for card in st["cards"]:
         card["title"] = "Disk usage and free space by filesystem"
-    lines = tui.finding_lines(st["findings"][0], st, 30)
+    lines = tui.card_lines(st["findings"][0], st, 30)
     assert all(term.vwidth(t) <= 30 for t, _ in lines)
     text = "".join(t for t, _ in lines)
     assert "Disk usage and free space by filesystem · hub · 2m ago" in text    # the section's age: NOW - 120 s
 
 
-def _after_keys(t, api, case, *keys):
-    """Presses `keys` and then Esc, which goes back to the case and so reads it again: the read that follows proves the
-    keys were handled, and a request they started has gone out by then. A barrier, not a pause."""
-    before = api.gets("/api/cases/%d" % case)
-    t.press(*keys, "esc")
-    t.until("p answers prompt")
-    t.wait_for_get(api, "/api/cases/%d" % case, before + 1)
-
-
 @pytest.mark.parametrize("kw,says", [(dict(differs=True, allow_why="what would run differs from what you read"),
                                       "what would run differs"), (dict(cut=True), "")])
-def test_a_prompt_the_server_calls_cut_or_different_offers_only_deny(api, screen, kw, says):
+def test_a_prompt_the_server_calls_cut_or_different_has_only_deny(api, screen, kw, says):
     api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [dict(PROMPT, **kw)]})
     t = screen()
     t.until("2 things need you")
     t.press("enter")
-    t.until("p answers prompt 31.")
-    t.press("p")
-    t.until("d deny")
-    assert "a allow" not in t.frame() and says in t.frame()
-    _after_keys(t, api, 24, "a")
+    t.until("[1] Deny prompt 31")
+    assert "Allow prompt" not in t.frame() and says in t.frame()
+    t.tap(1)    # Deny opens its reason line, and Esc leaves it with nothing sent
+    t.until("a reason, if you like")
+    t.press(*"anything")
+    _back_to(t, api, "/api/cases/24", "[1] Deny prompt 31")
+    _back_to(t, api, "/api/status", tui.LIST_KEYS)
     assert api.posts() == []
 
 
-def test_a_question_shows_its_text_and_p_says_how_to_answer_it(api, screen):
-    q = dict(PROMPT, id=33, kind="question", tool="AskUserQuestion", say="Claude asks", shown="", questions=[
-        {"question": "Which disk?", "options": [{"label": "sda"}, {"label": "sdb", "description": "the new one"}]}])
-    api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [q]})
+def test_a_question_shows_its_text_and_how_to_answer_it_and_has_no_taps(api, screen):
+    api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [QUESTION]})
     t = screen()
     t.until("2 things need you")
     t.press("enter")
     t.until("Which disk? (pick one)")
     assert "sdb: the new one" in t.frame() and "hk prompt 33 answer <label>" in t.frame()
-    t.press("p")
-    t.until("Answer a question with hk prompt 33 answer <label>")
-    t.pump(0.3)
-    assert api.posts() == [] and "a allow" not in t.frame()
+    assert "Allow" not in t.frame() and "Deny" not in t.frame()
 
 
-def test_p_answers_the_prompt_of_the_row_that_opened_the_case(api, screen):
-    two = [dict(PROMPT, cut=True), dict(PROMPT, id=32, shown="rm -rf /tmp/x", cut=True)]
-    api.status["agent"]["prompts"] = two
-    api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [
-        PROMPT, dict(PROMPT, id=32, shown="rm -rf /tmp/x")]})
-    t = screen()
-    t.until("2 things need you")
-    t.press("down", "enter")    # the second prompt's row
-    t.until("p answers prompt 32.")
-    t.press("p")
-    t.until("prompt 32 on case 24")
-    assert "rm -rf /tmp/x" in t.frame() and "nvidia-smi" not in t.frame()
-    t.press("a")
-    t.until("Allowed.")
-    assert api.posts() == [("/api/prompts/32", {"allow": True})]
-
-
-def test_a_long_prompt_says_it_is_cut_and_pages_to_its_last_line(api, screen):
+def test_a_long_prompt_shows_whole_and_marking_allow_scrolls_to_its_end(api, screen):
     shown = "\n".join("line %d" % i for i in range(1, 62))    # 61 lines on 24 rows
     api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [dict(PROMPT, shown=shown)]})
     t = screen(rows=24)
     t.until("2 things need you")
     t.press("enter")
     t.until("Claude Code: waiting")
-    assert re.search(r"… \d+ more lines", t.frame())    # the case's body is cut: it says so
-    t.press("p")
-    t.until("a allow · d deny")
     first = t.frame()
     assert re.search(r"… \d+ more lines", first) and "line 1\r" in first and "line 61" not in first
-    t.press("pgdn")
-    t.until(lambda f: "line 1\r" not in f and "line 21" in f)    # a page is the 21 rows the marker leaves
-    t.press("pgdn", "pgdn")
-    t.until("line 61")
-    assert "more lines" not in t.frame()    # the end has nothing below it
-    t.press("pgup")
-    t.until("more lines")
+    t.press("1")    # Allow, below the command: marking it shows the command's end above it
+    t.until(lambda f: "> [1] Allow prompt 31" in f and "line 61" in f)
     t.press("home")
     t.until("line 1\r")
+    t.press("pgdn")
+    t.until(lambda f: "line 1\r" not in f and "line 21" in f)    # a page is the 21 rows the marker leaves
+    assert api.posts() == []
 
 
 def test_a_note_dismiss_the_server_answers_as_closed_already_says_so(api, screen):
@@ -1010,9 +1459,8 @@ def test_a_note_dismiss_the_server_answers_as_closed_already_says_so(api, screen
     t = screen()
     t.until("2 things need you")
     t.press(*["down"] * 5, "enter")
-    t.until("[1] Dismiss  [2] Open case 22")
-    t.settle()
-    t.press("1")
+    t.until("[2] Open case 22")
+    t.tap(1)
     t.until("case 22: closed already (settled by owl)")
     assert "dismissed" not in t.frame()
 
@@ -1025,8 +1473,7 @@ def test_a_folds_dismiss_says_what_hk_says(api, screen):
     t.until("2 things need you")
     t.press(*["down"] * 5, "enter")
     t.until("[1] Dismiss")
-    t.settle()
-    t.press("1")
+    t.tap(1)
     t.until("closed already: hub: Call Trace (cases 22, 27)")
     assert api.posts() == [("/api/cases/22,27/dismiss", {})]
 
@@ -1040,59 +1487,39 @@ def test_a_failed_run_and_a_resume_offer_are_said_in_hks_words_and_the_servers(a
     t.until("2 things need you")
     t.press("down", "enter")
     t.until("[1] Restart smbd")
-    t.settle()
-    t.press("1")
+    t.tap(1)
     t.until("Restart smbd on hub?")
-    t.press("y")
+    t.press("y", "enter")
     t.until("Failed: exit 1: boom")
     assert "From now on, on hub: restart smbd, at most once a day." in t.frame()
-    assert "Resume auto-fix: on the page, or hk safe approve 5" in t.frame()
+    assert "Resume auto-fix: on the page, or hk safe approve 5" in t.frame() and "Restart smbd on hub · failed" in t.frame()
 
 
 # -- keys that were not typed for the frame they act on ---------------------------------------------------
 
 def test_keys_read_together_never_act_on_a_view_that_was_not_drawn(api, screen):
-    api.tools = [{"name": "journal", "title": "Journal", "order": 1, "hosts": ["hub"],
-                  "params": {"since": {"type": "text", "default": "1h", "choices": [], "description": ""}}}]
-    api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [PROMPT]})
+    api.tools = [JOURNAL]
     api.cases[25] = case_detail(25, taps=["accept", "task", "dismiss"])
     t = screen()
     t.until("2 things need you")
-    t.press("down", "enter")    # a finding: "1y" in one write opens its confirm, which y then never answers
+    t.press("down", "enter")    # a finding: "1y" in one write marks a tap and opens nothing
     t.until("[1] Restart smbd")
-    t.settle()
     t.send("1y")
-    t.until("Restart smbd on hub?")
-    t.pump(0.5)
-    assert api.posts("/api/run") == []
-    t.press("esc")
-    t.until("[1] Restart smbd")
-    t.press("esc")
-    t.until("2 things need you")
-    t.press("t")    # two lines pasted: the second Enter is for a form that was not drawn
+    t.until("> [1] Restart smbd")
+    assert "Restart smbd on hub?" not in t.frame()
+    _back_to(t, api, "/api/status", tui.LIST_KEYS)
+    assert api.posts() == []
+    t.press("t")    # two Enters in one read: the second is for a form that was not drawn
     t.until("> journal · reads · Journal")
     t.send("\r\r")
     t.until("Run Journal on hub")
-    t.pump(0.5)
-    assert api.posts() == [] and "Done." not in t.frame()
     t.press("esc")
-    t.until("> journal")
-    t.press("esc")
-    t.until("2 things need you")
-    t.press("g", "enter")    # the prompt row: "pa" in one write opens the prompt, which a then never allows
-    t.until("p answers prompt 31.")
-    t.send("pa")
-    t.until("a allow · d deny")
-    t.pump(0.5)
+    t.until("↑↓ move · Enter fill and run")
+    _back_to(t, api, "/api/status", tui.LIST_KEYS)    # (the tools list reads nothing again; the list does)
     assert api.posts() == []
-    t.press("esc")
-    t.until("p answers prompt 31.")
-    t.press("esc")
-    t.until("2 things need you")
-    t.press("G", "enter")    # a typed line pasted with its Enter and a q behind it: the q is not a quit
+    t.press("G", "enter")    # a typed line sent with its Enter and a q behind it: the q is not a quit
     t.until("[3] Dismiss")
-    t.settle()
-    t.press("3")
+    t.tap(3)
     t.until("a reason, if you like")
     t.send("not now\rq")
     t.until("case 25: dismissed")
@@ -1100,42 +1527,8 @@ def test_keys_read_together_never_act_on_a_view_that_was_not_drawn(api, screen):
     assert t.p.poll() is None and api.posts() == [("/api/cases/25/dismiss", {"reason": "not now"})]
 
 
-def test_a_key_typed_while_a_view_loads_is_dropped_before_its_frame_shows(api, screen):
-    api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [PROMPT]})
-    api.delays["/api/cases/24"] = 2.0
-    t = screen()
-    t.until("2 things need you")
-    t.press("enter")    # the prompt's row: its case's read blocks for 2 s
-    t.wait_for_get(api, "/api/cases/24")
-    t.press("p")    # typed meanwhile, for the list that is still on screen: it must not open a prompt it never saw
-    t.until("p answers prompt 31.")
-    t.pump(0.6)
-    assert "d deny" not in t.frame() and api.posts() == []
-    t.press("p")    # a key typed after the frame is the user's
-    t.until("a allow · d deny")
-
-
-def test_a_key_typed_while_a_confirms_words_load_is_dropped_too(api, screen):
-    """The confirm's words come from /api/tools, read before the confirm is drawn: a y typed meanwhile is not an answer."""
-    api.tools = [{"name": "unit-restart", "description": "Restarts a unit."}]
-    api.delays["/api/tools"] = 2.0
-    t = screen()
-    t.until("2 things need you")
-    t.press("down", "enter")
-    t.until("[1] Restart smbd")
-    t.settle()
-    before = api.gets("/api/tools")
-    t.press("1")
-    t.wait_for_get(api, "/api/tools", before + 1)
-    t.press("y")    # typed for a confirm nobody has seen yet
-    t.until("Restart smbd on hub?")
-    t.pump(0.6)
-    assert api.posts("/api/run") == [] and "Restart smbd on hub?" in t.frame()
-    t.press("y")
-    t.until("Done.")
-
-
-def test_a_number_typed_while_a_case_loads_taps_nothing(api, screen):
+def test_a_key_typed_while_a_view_loads_marks_and_sends_nothing(api, screen):
+    """Typed ahead while a case's read blocked: the number marks its tap once the frame is drawn, and only Enter sends."""
     api.cases[23] = case_detail(23, taps=["resolve", "dismiss"])
     api.delays["/api/cases/23"] = 2.0
     t = screen()
@@ -1143,9 +1536,30 @@ def test_a_number_typed_while_a_case_loads_taps_nothing(api, screen):
     t.press("down", "down", "down", "enter")
     t.wait_for_get(api, "/api/cases/23")
     t.press("1")
-    t.until("[1] Resolve  [2] Dismiss")
-    t.pump(1.0)    # its frame is not new any more, and the number was dropped: nothing was resolved
+    t.until("> [1] Resolve")
     assert api.posts() == []
+    t.press("enter")
+    t.until("case 23: resolved")
+    assert api.posts() == [("/api/cases/23/resolve", {})]
+
+
+def test_a_key_typed_while_a_confirms_words_load_is_only_typed(api, screen):
+    """The confirm's words come from /api/tools, read before the confirm is drawn: a y typed meanwhile is text in its
+    line, and nothing runs until Enter."""
+    api.tools = [{"name": "unit-restart", "description": "Restarts a unit."}]
+    api.delays["/api/tools"] = 2.0
+    t = screen()
+    t.until("2 things need you")
+    t.press("down", "enter")
+    t.until("[1] Restart smbd")
+    before = api.gets("/api/tools")
+    t.press("1", "enter")
+    t.wait_for_get(api, "/api/tools", before + 1)
+    t.press("y")
+    t.until("> y_")
+    assert api.posts("/api/run") == [] and "Restart smbd on hub?" in t.frame()
+    t.press("enter")
+    t.until("Done.")
 
 
 def test_look_into_it_posts_the_finding_and_opens_its_case(api, screen):
@@ -1154,8 +1568,7 @@ def test_look_into_it_posts_the_finding_and_opens_its_case(api, screen):
     t.until("2 things need you")
     t.press("down", "enter")
     t.until("[2] Look into it")
-    t.settle()
-    t.press("2")
+    t.tap(2)
     t.until("case 23 · hub · look")
     assert api.posts() == [("/api/ask", {"finding": 11})]
 
@@ -1164,22 +1577,21 @@ def test_a_notes_dismiss_posts_its_cases(api, screen):
     t = screen()
     t.until("2 things need you")
     t.press(*["down"] * 5, "enter")    # the capture's note
-    t.until("[1] Dismiss  [2] Open case 22")
-    t.settle()
-    t.press("1")
+    t.until("[2] Open case 22")
+    t.tap(1)
     t.until("case 22: dismissed")
     assert api.posts() == [("/api/cases/22/dismiss", {})]
 
 
 def test_the_tools_form_runs_with_the_pages_payload_and_confirms_a_change(api, screen):
-    api.tools = [{"name": "unit-restart", "title": "Restart a unit", "order": 2, "changes": True, "hosts": "any",
-                  "params": {"unit": {"type": "text", "default": None, "choices": [], "description": "a unit"}}},
-                 {"name": "journal", "title": "Journal", "order": 1, "hosts": ["hub"],
-                  "params": {"since": {"type": "text", "default": "1h", "choices": [], "description": ""}}}]
+    api.tools = [dict(CHANGES, hosts=["hub", "gpu1", "vm1"]), JOURNAL,    # a tool on "any" host: the server names them
+                 {"name": "answer", "title": "Answer", "order": 3, "needs_confirm": True, "page_only": True,
+                  "hosts": ["hub"], "params": {}}]
     t = screen()
     t.until("2 things need you")
     t.press("t")
     t.until("> journal · reads · Journal")    # the page's order
+    assert "answer · page only · Answer" in t.frame()
     t.press("enter")
     t.until("Run Journal on hub")
     t.press("backspace", "backspace", "2", "d", "enter")
@@ -1189,11 +1601,19 @@ def test_the_tools_form_runs_with_the_pages_payload_and_confirms_a_change(api, s
     t.press("esc")
     t.until("↑↓ move · Enter fill and run")
     t.press("down", "enter")
-    t.until("one of: hub, gpu1, vm1")    # "any": every host
+    t.until("one of: hub, gpu1, vm1")
+    assert "Restarts a unit." in t.frame()    # its description, in its form
     t.press(*"gpu1", "down", *"smbd", "enter")
     t.until("Run unit-restart on gpu1 with unit=smbd?")
-    t.press("y")
+    t.press("y", "enter")
     t.until("Done.")
+    t.press("esc")
+    t.until("↑↓ field")
+    t.press("esc")
+    t.until("↑↓ move · Enter fill and run")
+    t.press("down", "enter")    # page only: no form
+    t.until("answer runs only from the page.")
+    assert "Run Answer" not in t.frame()
     assert api.posts() == [
         ("/api/run", {"tool": "journal", "host": "hub", "args": {"since": "2d"}, "detail": True, "by_hand": True}),
         ("/api/run", {"tool": "unit-restart", "host": "gpu1", "args": {"unit": "smbd"}, "detail": True, "by_hand": True,
@@ -1209,36 +1629,81 @@ def _fake_zellij(base):
     return base / "zellij.args"
 
 
-@pytest.mark.parametrize("state,command", [("idle", ["sh", "-c", RESUME]), ("running", ["hk", "ask", "--case", "23"])])
-def test_o_opens_a_new_zellij_tab_inside_zellij(api, screen, state, command):
+@pytest.mark.parametrize("state,command", [("idle", RESUME), ("running", "hk ask --case 23")])
+def test_the_conversation_tap_opens_a_new_zellij_tab_inside_zellij(api, screen, state, command):
     api.cases[23] = case_detail(23, agent={"state": state, "session": "s", "resume_cmd": RESUME})
     args = _fake_zellij(api.base)
     path = "%s:%s" % (api.base / "bin", os.environ.get("PATH", ""))
     t = screen(env={"ZELLIJ": "0", "PATH": path, "SHELL": "/made/up/shell"})
     t.until("2 things need you")
     t.press("down", "down", "down", "enter")
-    t.until("o opens it in a new tab.")
-    t.press("o")
+    t.until("[3] Open the conversation")
+    t.press("3", "o")
+    t.until("> [3] Open the conversation")
+    assert not args.exists()    # a mark runs nothing
+    t.press("enter")
     t.until("Opened in a new tab:")
     # the tab's command runs in the user's own interactive shell, not in the zellij server's environment
     assert args.read_text().splitlines() == ["action", "new-tab", "--name", "case 23", "--", "/made/up/shell", "-ic",
-                                             shlex.join(command)]
+                                             command]
     assert api.posts() == []
 
 
 @pytest.mark.parametrize("state,words", [("idle", "cd /var/lib/housekeepd/agent && claude --resume"),
                                          ("running", "hk ask --case 23")])
-def test_o_outside_zellij_shows_the_command_and_runs_nothing(api, screen, state, words):
+def test_the_conversation_tap_outside_zellij_shows_the_command_and_runs_nothing(api, screen, state, words):
     api.cases[23] = case_detail(23, agent={"state": state, "session": "s", "resume_cmd": RESUME})
     args = _fake_zellij(api.base)    # on the PATH, and it must not be called
     t = screen(env={"PATH": "%s:%s" % (api.base / "bin", os.environ.get("PATH", ""))})
     t.until("2 things need you")
     t.press("down", "down", "down", "enter")
-    t.until("o opens it in a new tab.")
-    t.press("o")
+    t.until("[3] Open the conversation")
+    t.tap(3)
     t.until("In a terminal: " + words)
-    t.pump(0.5)
     assert not args.exists()
+
+
+def test_texts_trickled_as_a_touch_device_pastes_post_nothing_and_run_no_zellij(api, screen):
+    """zellij's web client on a touch device sends a paste as single characters, a few ms apart, with no paste marks and
+    no line breaks: in every view that can act, they mark, scroll or are typed, and nothing is sent."""
+    api.tools = [CHANGES]
+    api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [PROMPT], "resume_cmd": RESUME})
+    args = _fake_zellij(api.base)
+    t = screen(env={"ZELLIJ": "0", "PATH": "%s:%s" % (api.base / "bin", os.environ.get("PATH", ""))})
+    words = "".join(PASTED_AS_KEYS)
+    t.until("2 things need you")
+    t.press("down", "enter")    # a finding
+    t.until("[2] Look into it")
+    t.trickle(words)
+    _back_to(t, api, "/api/status", tui.LIST_KEYS)
+    t.press("up", "enter")    # a case with a waiting prompt, and its conversation
+    t.until("[5] Open the conversation")
+    t.trickle(words)
+    _back_to(t, api, "/api/status", tui.LIST_KEYS)
+    t.press("down", "enter")    # a confirm
+    t.until("[1] Restart smbd")
+    t.tap(1)
+    t.until("Restart smbd on hub?")
+    t.trickle(words)
+    _back_to(t, api, "/api/status", "[2] Look into it")    # Esc leaves the confirm with the words typed, run nothing
+    _back_to(t, api, "/api/status", tui.LIST_KEYS)
+    t.press("up", "enter")    # a reason line
+    t.until("[2] Deny prompt 31")
+    t.tap(2)
+    t.until("a reason, if you like")
+    t.trickle(words)
+    _back_to(t, api, "/api/cases/24", "[2] Deny prompt 31")
+    _back_to(t, api, "/api/status", tui.LIST_KEYS)
+    t.press("t")    # the tools list, then a form
+    t.until("> unit-restart · changes")
+    t.trickle(words)
+    t.press("enter")
+    t.until("Run Restart a unit on hub")
+    t.trickle(words)
+    t.press("esc")
+    t.until("↑↓ move · Enter fill and run")
+    _back_to(t, api, "/api/status", tui.LIST_KEYS)
+    assert api.posts() == [] and not args.exists()
 
 
 @pytest.mark.parametrize("how", ["q", "sigint", "sigterm", "sigquit", "sighup"])
@@ -1320,6 +1785,8 @@ def test_not_a_terminal_help_and_an_agent(api):
     assert r.returncode == 2 and "needs a terminal" in r.stderr
     r = hk("tui", "-h")
     assert r.returncode == 0 and "zellij's web client" in r.stdout and "docs/limitations.md" in r.stdout
+    assert "Enter sends it" in r.stdout and "type y, Enter" in r.stdout
+    assert max(len(line) for line in r.stdout.splitlines()) <= 120
     assert hk("tui", "x").returncode == 2
     r = subprocess.run([sys.executable, str(HK / "bin" / "hk"), "tui"], capture_output=True, text=True, timeout=60,
                        env={**os.environ, "HK_AGENT": "1"})
@@ -1338,6 +1805,16 @@ def test_hk_show_prints_what_it_did(api):
     assert r.stdout.startswith("case 23 · hub · look · open · opened ")
 
 
+def test_the_guards_route_k_replaced_are_gone():
+    """Only Enter sends, so no tap waits out a time after a refresh (INERT_S), nothing typed while a view loads is
+    dropped (Keys.drop), and a note is bounded by the window, not by a count of rows (NOTE_ROWS)."""
+    for path in (HK / "hkcore" / "tui.py", HK / "docs" / "design.md"):
+        text = path.read_text()
+        for name in ("INERT_S", "drop(", "NOTE_ROWS", "settle(", "The taps are new"):
+            assert name not in text, (path.name, name)
+    assert "def " + "settle" not in Path(__file__).read_text()
+
+
 # -- pasted text is text, never keys ------------------------------------------------------------------------
 
 MARKED = "ab" + tui.PASTE_START + "see 2\r\ny\x1b[2J\x1b[A1q" + tui.PASTE_END + "c"
@@ -1345,25 +1822,24 @@ MARKED_KEYS = ["a", "b", tui.Paste("see 2\r\ny\x1b[2J\x1b[A1q"), "c"]
 
 
 @pytest.mark.parametrize("cut", range(len(MARKED) + 1))
-def test_a_paste_is_one_item_however_the_reads_cut_it(monkeypatch, cut):
-    """A writer thread cuts the bytes in two writes at every offset, marks included; the reader takes what it gets."""
-    monkeypatch.setattr(tui, "ESC_WAIT_S", 10)    # a cut-off mark waits for its rest: the time a loaded host may need
+def test_a_paste_is_one_item_however_the_reads_cut_it(cut):
+    """The bytes come in two writes, cut at every offset, marks included: the second is written the moment the first
+    is read, as zellij writes a mark and its text back to back, so the shipped ESC_WAIT_S holds a cut-off start mark."""
     r, w = os.pipe()
     wake_r, wake_w = os.pipe()
+    chunks = [c for c in (MARKED[:cut], MARKED[cut:]) if c]
 
-    def write():
-        for chunk in (MARKED[:cut], MARKED[cut:]):
-            if chunk:
-                os.write(w, chunk.encode())
-                time.sleep(0.01)
-    writer = threading.Thread(target=write)
-    keys, got = tui.Keys(r, wake_r), []
+    class Keys(tui.Keys):
+        def _take(self):
+            text = super()._take()
+            if chunks:
+                os.write(w, chunks.pop(0).encode())
+            return text
+    keys, got = Keys(r, wake_r), []
     try:
-        writer.start()
-        end = time.monotonic() + 30
-        while time.monotonic() < end and (writer.is_alive() or len(got) < len(MARKED_KEYS)):
-            got += keys.read(0.3)
-        writer.join()
+        os.write(w, chunks.pop(0).encode())
+        while chunks or select.select([r], [], [], 0)[0]:
+            got += keys.read(5)
         assert got == MARKED_KEYS
     finally:
         for fd in (r, w, wake_r, wake_w):
@@ -1378,24 +1854,6 @@ def test_a_paste_going_on_holds_the_start_of_its_end_mark_until_the_next_read():
     assert keys._scan("\x1b[201~q") == ["q"]    # a stray end mark is nothing, as any report we don't know
 
 
-def test_a_paste_that_began_before_a_views_first_frame_is_dropped_whole():
-    r, w = os.pipe()
-    wake_r, wake_w = os.pipe()
-    keys = tui.Keys(r, wake_r)
-    try:
-        os.write(w, (tui.PASTE_START + "1y\r").encode())    # typed while the view loaded: its end comes after the frame
-        keys.drop()
-        os.write(w, ("more" + tui.PASTE_END + "x").encode())
-        assert keys.read(5) == ["x"]
-        os.write(w, b"typed")
-        keys.drop()
-        os.write(w, b"y")
-        assert keys.read(5) == ["y"]
-    finally:
-        for fd in (r, w, wake_r, wake_w):
-            os.close(fd)
-
-
 def test_a_field_takes_pasted_text_with_line_breaks_as_spaces_and_no_control_characters():
     assert tui.paste_text("a\r\nb\rc\nd\te\x1b[2Jf\x00g") == "a b c d e[2Jfg"
 
@@ -1404,8 +1862,7 @@ PASTED = "see 2 lines below\r\n1 yes please\r\ny\r\n1\ry\rq\r\n"    # digits, En
 
 
 def test_pasted_text_posts_nothing_and_answers_no_confirm(api, screen):
-    api.tools = [{"name": "unit-restart", "title": "Restart a unit", "changes": True, "hosts": ["hub"],
-                  "params": {"unit": {"type": "text", "default": None, "choices": [], "description": "a unit"}}}]
+    api.tools = [CHANGES]
     api.cases[23] = case_detail(23, taps=["resolve", "dismiss"])
     t = screen()
     t.until("2 things need you")
@@ -1416,18 +1873,16 @@ def test_pasted_text_posts_nothing_and_answers_no_confirm(api, screen):
     assert t.p.poll() is None and "2 things need you" in t.frame() and api.posts() == []
     t.press("down", "enter")    # a finding
     t.until("[1] Restart smbd")
-    t.settle()
     t.paste(PASTED)
     t.until(tui.PASTE_DROPPED)
-    assert "Restart smbd on hub?" not in t.frame() and "[1] Restart smbd" in t.frame()
+    assert "Restart smbd on hub?" not in t.frame() and "  [1] Restart smbd" in t.frame()
     t.press("esc")
     t.until("2 things need you")
     t.press("down", "down", "enter")    # a case
-    t.until("[1] Resolve  [2] Dismiss")
-    t.settle()
+    t.until("[2] Dismiss")
     t.paste(PASTED)
     t.until(tui.PASTE_DROPPED)
-    assert "[1] Resolve  [2] Dismiss" in t.frame() and "Resolve" not in t.frame().split("[1]")[0]
+    assert "  [1] Resolve" in t.frame()
     t.press("esc")
     t.until("2 things need you")
     t.press("t")    # a form that changes something: its field takes the text, the Enters in it are spaces
@@ -1439,9 +1894,8 @@ def test_pasted_text_posts_nothing_and_answers_no_confirm(api, screen):
     assert "Run unit-restart on hub" not in t.frame() and api.posts() == []
     t.press("enter")    # the confirm names what the field took
     t.until("Run unit-restart on hub with unit=smbd y?")
-    t.pump(0.3)
-    assert api.posts() == []
-    t.press("n")
+    t.press("esc")
+    t.until("↑↓ field")
     t.press("esc")
     t.until("↑↓ move · Enter fill and run")
     t.press("esc")
@@ -1452,14 +1906,12 @@ def test_pasted_text_posts_nothing_and_answers_no_confirm(api, screen):
 
 
 def test_a_large_paste_split_across_reads_posts_nothing_and_answers_no_confirm(api, screen):
-    api.tools = [{"name": "unit-restart", "title": "Restart a unit", "changes": True, "hosts": ["hub"],
-                  "params": {"unit": {"type": "text", "default": None, "choices": [], "description": "a unit"}}}]
+    api.tools = [CHANGES]
     log = "1 yes please\r\ny\r\n" * 6000    # 100 KB: more than a pty holds, so the TUI reads it in pieces
     t = screen()
     t.until("2 things need you")
     t.press("down", "enter")
     t.until("[1] Restart smbd")
-    t.settle()
     t.paste(log, chunk=4096, split_end=True)    # a finding: nothing is tapped, and no confirm opens to answer
     t.until(tui.PASTE_DROPPED)
     assert "Restart smbd on hub?" not in t.frame() and api.posts() == []
@@ -1470,35 +1922,32 @@ def test_a_large_paste_split_across_reads_posts_nothing_and_answers_no_confirm(a
     t.press("enter")
     t.until("Run Restart a unit on hub")
     t.paste("smbd\r\n" + log, chunk=4096, split_end=True)    # a form: the field takes all of it, and nothing runs
-    t.until("1 yes please")    # the end of the field shows, where the cursor is
-    t.pump(0.3)
+    t.until(lambda f: "1 yes please" in f and "_" in f)    # the end of the field shows, where the cursor is
     assert "Run unit-restart on hub" not in t.frame() and api.posts() == []
     t.press("esc")    # Esc goes back, and the field's text is never sent
     t.until("↑↓ move · Enter fill and run")
     assert api.posts() == []
 
 
-def test_a_confirm_that_is_not_a_typed_line_drops_a_paste_and_a_typed_line_takes_it(api, screen):
+def test_a_paste_into_a_confirms_line_is_text_and_runs_nothing_without_enter(api, screen):
     api.tools = [{"name": "unit-restart", "description": "Restarts a unit."}]
+    api.cases[25] = case_detail(25, taps=["accept", "task", "dismiss"])
     t = screen()
     t.until("2 things need you")
     t.press("down", "enter")
     t.until("[1] Restart smbd")
-    t.settle()
-    t.press("1")
+    t.tap(1)
     t.until("Restart smbd on hub?")
-    t.paste("y\r\ny")    # the y in it is no answer
-    t.until(tui.PASTE_DROPPED)
-    t.pump(0.3)
-    assert api.posts("/api/run") == [] and "Restart smbd on hub?" in t.frame()
-    t.press("n")
+    t.paste("y\ny")    # the line takes "y y", which is no yes
+    t.until("> y y_")
+    assert api.posts("/api/run") == []
+    t.press("enter")
+    t.until("[1] Restart smbd")
     t.press("esc")
     t.until("2 things need you")
-    api.cases[25] = case_detail(25, taps=["accept", "task", "dismiss"])
     t.press("G", "enter")
     t.until("[3] Dismiss")
-    t.settle()
-    t.press("3")
+    t.tap(3)
     t.until("a reason, if you like")
     t.paste("not now\rand q\r")    # a typed line: the text, the breaks spaces; the Enters in it send nothing
     t.until("> not now and q _")
@@ -1508,25 +1957,26 @@ def test_a_confirm_that_is_not_a_typed_line_drops_a_paste_and_a_typed_line_takes
     assert api.posts() == [("/api/cases/25/dismiss", {"reason": "not now and q"})]
 
 
+def test_a_3_kb_paste_into_a_reason_shows_the_cursor_and_the_keys_and_up_reaches_the_question(api, screen):
+    api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [PROMPT]})
+    t = screen(cols=60, rows=24)
+    t.until("2 things need you")
+    t.press("enter")
+    t.until("[2] Deny prompt 31")
+    t.tap(2)
+    t.until("a reason, if you like")
+    log = "".join("%04d a log line of the kind one pastes\n" % i for i in range(75))    # 3 KB
+    t.paste(log)
+    t.until(lambda f: "0074 a log line of the kind one pastes _" in f and tui.LINE_KEYS in f)
+    assert "Deny prompt 31: a reason" in t.frame()    # the head row keeps the question's start
+    t.press(*["up"] * 60)
+    t.until("er denies it.")    # the question, whole (wrapped at the 60th column), at the top of the window
+    assert api.posts() == []
+    t.press("x")    # typing takes the window back to the line
+    t.until("pastes x_")
+
+
 # -- smaller rules ---------------------------------------------------------------------------------------------
-
-def test_d_while_an_answer_is_on_its_way_is_ignored():
-    pushed = []
-    app = type("App", (), {"push": lambda self, view: pushed.append(view)})()
-    view = tui.PromptView(None, PROMPT)
-    view.busy = True    # Allow was just pressed: a deny typed now would be lost
-    view.key(app, "d")
-    assert pushed == []
-    view.busy = False
-    view.key(app, "d")
-    assert len(pushed) == 1 and isinstance(pushed[0], tui.AskView)
-
-
-def test_a_prompt_in_a_pane_one_row_tall_for_its_command_shows_the_cut():
-    view = tui.PromptView(None, dict(PROMPT, shown="\n".join("echo %d" % i for i in range(5))))
-    lines = [t for t, _ in view.frame(None, 60, 3)]    # the head, one row for the body, the keys
-    assert len(lines) == 3 and re.fullmatch(r"… \d+ more lines", lines[1]) and lines[2].startswith("a allow")
-
 
 def test_a_run_whose_stream_ends_with_no_result_says_so(api, screen):
     """The server closed the stream before its last line, the one with the result: hk run exits 3 with these words."""
@@ -1536,10 +1986,9 @@ def test_a_run_whose_stream_ends_with_no_result_says_so(api, screen):
     t.until("2 things need you")
     t.press("down", "enter")
     t.until("[1] Restart smbd")
-    t.settle()
-    t.press("1")
+    t.tap(1)
     t.until("Restart smbd on hub?")
-    t.press("y")
+    t.press("y", "enter")
     t.until("housekeepd closed the connection before the run finished")    # hk run's words
     assert "Done." not in t.frame() and "smbd is active" in t.frame()    # what arrived is shown
 
