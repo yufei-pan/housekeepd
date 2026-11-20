@@ -2832,7 +2832,8 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   So no request that changes anything, and no `zellij action`, goes out on any key but Enter, and text with no line
   break in it can only mark, scroll, type or open a view. That is what keeps a paste safe where the terminal sends it
   as keys: zellij's web client on a touch device (a phone, a tablet, a laptop with a touch screen) sends a paste as one
-  character at a time, with no paste marks, and its input field drops line breaks. The list's cursor holds the item's
+  character at a time, with no paste marks, and its input field drops line breaks (read in zellij 0.46.0's web client,
+  not tried on a device). The list's cursor holds the item's
   identity (`tool|host|key`, a case's id, as the page keys them) and the mark the tap's (its kind, label and data),
   never a row number: a refresh that reorders the list or the taps keeps them on what they named, and one that changes
   or removes the marked tap lets go of the mark. Taps are taken from the frame drawn last, so a number read before a
