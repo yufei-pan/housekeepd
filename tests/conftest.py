@@ -43,9 +43,10 @@ def no_host_kernel_folder(monkeypatch):
 def fake_claude_script_errors():
     """A test whose fake Claude Code hit a script error fails, unless the test expects one: a fake that exits 3 looks
     like any failed turn to housekeepd, so the test's own assertions may never notice (a resend with no run scripted for
-    it ended a case `failed` while the test passed on "idle"). It reads each fake's folder once, after every fixture has
-    ended its processes, so a fake belongs under `tmp_path`, never in a folder a fixture removes: a missing folder fails
-    the test too, as a log nobody could read says nothing."""
+    it ended a case `failed` while the test passed on "idle"). It reads each fake's folder once, after every other
+    fixture's teardown (a fake in its own session that a fixture's kill can't reach may still log after it), so a fake
+    belongs under `tmp_path`, never in a folder a fixture removes: a missing folder fails the test too, as a log nobody
+    could read says nothing."""
     from hk_testlib import MADE_FAKES
     yield
     made = list(MADE_FAKES)

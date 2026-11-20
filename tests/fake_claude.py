@@ -8,7 +8,8 @@ unknown or used session) still takes its number: give it `[]`. A reader thread s
 steps. Step vocabulary: the handlers below, named do_<step>. The first step of a run is an implied wait_user, after a
 `start_after` if the run begins with one. After the last step it waits for stdin's end. Anything a test author got
 wrong (a step it doesn't know, or one that leaves out a key it needs, a spawn past the script, an `ask` without
-`--permission-prompt-tool stdio`) prints why on stderr, logs it as a script error and exits 3.
+`--permission-prompt-tool stdio`) prints why on stderr, logs it as a script error and exits 3. So does a step that
+raises for any other reason, a bug in this fake included: its traceback on stderr names the line.
 
 An interrupt with `cancel_queued`, from a CLI that lists CANCELS, drops every message waiting and lists the uuids of
 those that had one; a plain one leaves them, and once the script's steps are done each gets a turn of its own, as the

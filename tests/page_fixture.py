@@ -20,7 +20,7 @@ A browser container that is already running (an MCP server) reaches it by name o
 --network <that network> --bind 0.0.0.0 --page-url http://hk-fixture:8877/ (0.0.0.0 in the fixture's own container,
 which only that network reaches). A browser's POST carries Origin, which must equal the page's origin, so pass
 --page-url with the URL the browser opens. Prints its URL once it is ready; SIGTERM (docker stop) ends it, with exit 1
-and the reason on stderr if a spawn of its fake had no script."""
+and the reason on stderr if its fake hit a script error."""
 import argparse
 import datetime
 import json
