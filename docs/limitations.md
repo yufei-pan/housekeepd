@@ -1604,8 +1604,8 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: `uname -r` still names the running release, but not which package it came from or which part of it is that
   package's version. The kind (`pkgbase`) in the kernel's folder answers both (`hkinv.replaced_kernel`): the package
   that owns the installed kernel of that kind, and the ending to cut off the release. The hook keeps the folder until
-  the reboot; without it nothing on the host ties the release to a package, and reading it another way (by the
-  release's ending, or from pacman's log of what was installed when the host booted) would be a new part and a guess.
+  the reboot; without it only a guess ties the release to a package (by the release's ending, or from pacman's log of
+  what was installed when the host booted), and each would be a new part.
 - Revisit when: a watched pacman host has no kernel-modules-hook.
 - Approved: 2026-11-17, chief's decision C98 (not the user's words; the user may reverse it): Q32's option A, a known
   limitation with a README line.

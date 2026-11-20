@@ -117,9 +117,9 @@ installed, joined by "or". How that reads in the shapes that are not plain:
   Reboot button, on every run. The note ends when the host runs the newest kernel of its kind, or when the newer
   folders are removed; an upgrade that installs a newer kernel changes the release it names.
 - No modules folder, or no kernel in it, reads as no reboot pending: a container on its host's kernel, but also a host
-  whose last kernel package was removed. A container with a kernel package installed gets a note naming the host's
-  release and the package's kernel, with a Reboot button, on every run, though no reboot is pending (a known limit: a
-  tap reboots the container and the note comes back).
+  whose last kernel package was removed. A container with a kernel package installed (pacman or apt) gets a note naming
+  the host's release and the package's kernel, with a Reboot button, on every run, though no reboot is pending (a known
+  limit: a tap reboots the container and the note comes back).
 - Kind "" is shared by self-built kernels and Arch Linux ARM's generic kernels (`linux-aarch64`, `linux-armv7`, which
   write no `pkgbase`). A running self-built kernel reads "" beside kernels that have a `pkgbase`, and gets a note when
   a newer kernel of kind "" is installed beside it, a generic one or another self-built kernel.

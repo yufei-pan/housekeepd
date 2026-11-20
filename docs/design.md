@@ -678,9 +678,9 @@ today:
   reboots the host and the note is still there) until the host runs the newest kernel of its kind or the newer folders
   are removed; an upgrade that installs a newer kernel changes the release the note names, and does not end it. On a
   host without the hook a downgrade is noted.
-- A container with a kernel package installed gets a note naming the host's release and the package's kernel, with a
-  Reboot button, on every run, though no reboot is pending (a tap reboots the container and the note comes back;
-  docs/limitations.md): its running release is no folder there.
+- A container with a kernel package installed (pacman or apt) gets a note naming the host's release and the package's
+  kernel, with a Reboot button, on every run, though no reboot is pending (a tap reboots the container and the note
+  comes back; docs/limitations.md): its running release is no folder there.
 
 ## The markdown stream
 
