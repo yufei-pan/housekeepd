@@ -1398,6 +1398,19 @@ def test_inventory_and_history_delegate(engine):
     assert engine.history("host.cpu_pct", "router", t - 1, t + 1) == [(t, 3, 3, 3)]
 
 
+def test_inventory_gives_the_fleets_names_for_a_tool_that_runs_on_any_host(engine):
+    """`hosts` reaches every client as a list of names ("all" and "any" alike), so none maps the word itself: the page
+    once read the letters of "any" and then, fixed there, kept a list built from a status that was not there yet."""
+    hosts = {t["name"]: t["hosts"] for t in engine.inventory()}
+    names = [h.name for h in HOSTS]
+    assert hosts["unit-restart"] == names    # host = "any"
+    assert hosts["updates"] == names         # host = "all"
+    assert hosts["power"] == ["hub"]         # a named host stays as written
+    engine.hosts = HOSTS[:1]    # the list is read from the fleet each time: nothing is kept that could go stale
+    assert {t["name"]: t["hosts"] for t in engine.inventory()}["unit-restart"] == [HOSTS[0].name]
+    assert engine.tools["unit-restart"].hosts == "any"    # the word stays inside the server
+
+
 def test_self_stats_shape(engine):
     feed(engine, "host", "router", [])
     feed(engine, "host", "router", [], exit=1, reason="exit 1: nope")
@@ -3744,12 +3757,12 @@ def test_needs_you_is_one_set_for_the_verdict_the_exit_code_and_the_case_lines(e
     out = term.render_status(s, 100, False)
     assert sorted(int(l.split()[1]) for l in out.splitlines() if l.strip().startswith("case ")) == flagged
     monkeypatch.setattr(cli, "say", lambda *a: None)
-    assert cli.cmd_status(type("C", (), {"get_json": lambda self, path: s})(), []) == 1
+    assert cli.cmd_status(type("C", (), {"get_json": lambda self, path: s if path == "/api/status" else []})(), []) == 1
     for cid in flagged:
         engine.store.update_case(cid, closed=engine.clock.t, close_reason="dismissed")
     s = engine.status(engine.clock.t)
     assert s["verdict"]["need_you"] == 0 and s["verdict"]["text"] == "All good"
-    assert cli.cmd_status(type("C", (), {"get_json": lambda self, path: s})(), []) == 0
+    assert cli.cmd_status(type("C", (), {"get_json": lambda self, path: s if path == "/api/status" else []})(), []) == 0
     assert not [l for l in term.render_status(s, 100, False).splitlines() if l.strip().startswith("case ")]
 
 
@@ -5059,7 +5072,7 @@ def test_a_bad_rows_line_reaches_the_stream_and_the_text_alike(engine):
 def test_a_held_scout_security_case_needs_you_from_filing_and_sets_the_exit(engine, monkeypatch):
     from hkcore import cli
     monkeypatch.setattr(cli, "say", lambda *a: None)
-    client = type("C", (), {"get_json": lambda self, path: engine.status(NOW)})()
+    client = type("C", (), {"get_json": lambda self, path: engine.status(NOW) if path == "/api/status" else []})()
     scout = engine.cases.open_scout(NOW)
     engine.store.update_case(scout, agent_state="running")
     engine.cases.suggest(scout, key="quiet", title="A quiet idea", body="Why", now=NOW)

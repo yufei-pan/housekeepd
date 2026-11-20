@@ -569,8 +569,38 @@ def test_live_tty_render_keeps_the_paragraph_spacing(srv):
     assert out == render_stream(md, 80, True) and "Pack\x1b[0m\n\nFirst paragraph.\n\n\nSecond" in out
 
 
+PAGE_ONLY_BUTTON = '```action\n{"label": "Answer B", "tool": "answer", "args": {"id": "U52", "pick": "B"}}\n```\n'
+ESCAPES = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def test_a_tty_run_draws_a_page_only_button_without_a_command(srv):
+    """`hk run` on a terminal asks /api/tools first (`_stream_tool`), so a button of a page-only tool in the run's
+    output is drawn as page only, never as an `hk run` the door refuses."""
+    srv.engine.inventory_result = [{"name": "Answer", "needs_confirm": True, "page_only": True}]
+    srv.engine.runs["pack"] = FakeRun(lines=PAGE_ONLY_BUTTON.splitlines(keepends=True), exit=0)
+    base = ["--socket", srv.sock, "--token-file", srv.token_file]
+    out = ESCAPES.sub("", tty_run(base + ["run", "pack"], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n"))
+    assert "[Answer B] (only on the page)" in out and "hk run answer" not in out
+
+
+def test_a_tty_kept_detail_draws_a_page_only_button_without_a_command(srv):
+    """The same for a kept detail (`hk read <tool> --detail`, `_show_kept`)."""
+    srv.engine.inventory_result = [{"name": "Answer", "needs_confirm": True, "page_only": True}]
+    kept = {"tool": "pack", "host": "hub", "kept": True, "said": "ran at 04:00", "at": time.time() - 60,
+            "output": PAGE_ONLY_BUTTON, "exit": 0, "why": None}
+    srv.engine.kept[("pack", None)] = kept
+    srv.engine.kept[("pack", "hub")] = kept
+    base = ["--socket", srv.sock, "--token-file", srv.token_file]
+    out = ESCAPES.sub("", tty_run(base + ["read", "pack", "--detail"], {"COLUMNS": "80", "TERM": "xterm"})
+                      .replace("\r\n", "\n"))
+    assert "[Answer B] (only on the page)" in out and "hk run answer" not in out
+
+
 def test_a_cut_stream_still_draws_what_arrived(monkeypatch):
     class Cut:
+        def get_json(self, path):    # /api/tools, asked before a run is drawn
+            return []
+
         def stream_run(self, payload):
             yield {"out": "## Half\n```status\nwarn [x] still open"}
             raise cli.Fail(3, "housekeepd stopped answering on /x before the run finished")
@@ -1641,7 +1671,10 @@ def test_ask_limited_exits_1_and_says_when(cli_agent):
 
 def test_ask_no_wait_returns_at_once(cli_agent):
     release = cli_agent.base / "release"
-    cli_agent.play([{"wait_file": str(release)}, GOOD_END])
+    # the word typed during the turn waits for its result and gets a turn of its own (r21 of 2026-11-16): the second
+    # wait_user and result are that turn. Without them the fake would never start it, housekeepd would send it again in
+    # a second spawn the script has no run for, and the case would end failed
+    cli_agent.play([{"wait_file": str(release)}, GOOD_END, {"wait_user": True}, GOOD_END])
     code, out, _ = run_hk(["ask", "--no-wait", "go"], cli_agent)
     cid = case_of(out)
     assert code == 0 and cli_agent.store.case(cid)["agent_state"] != "idle" and "you:" not in out
@@ -1649,6 +1682,7 @@ def test_ask_no_wait_returns_at_once(cli_agent):
     assert (code, json.loads(out)) == (0, {"case": cid})
     release.write_text("")
     idle(cli_agent, cid)
+    assert cli_agent.store.case(cid)["agent_last"] == "ok" and len(cli_agent.fake.spawns()) == 1
 
 
 def test_ask_look_needs_a_case(srv):
@@ -2486,6 +2520,47 @@ def test_list_labels_a_tool_that_takes_a_confirm_as_such_not_as_reads(srv):
                                    {**base, "name": "plain", "needs_confirm": False}]
     lines = run_hk(["list"], srv)[1].splitlines()
     assert re.fullmatch(r"asker +confirm +hub +T", lines[0]) and re.fullmatch(r"plain +reads +hub +T", lines[1])
+
+
+def test_list_labels_a_tool_only_the_page_runs_as_page_only(srv):
+    base = {"title": "T", "description": "", "card": False, "order": 100, "every": None, "timeout": 30, "changes": False,
+            "hosts": ["hub"], "user": "root", "params": {}, "error": None, "off": "", "layer": "repo"}
+    srv.engine.inventory_result = [{**base, "name": "answer", "needs_confirm": True, "page_only": True},
+                                   {**base, "name": "wipe", "changes": True, "page_only": True},
+                                   {**base, "name": "asker", "needs_confirm": True, "page_only": False}]
+    lines = run_hk(["list"], srv)[1].splitlines()
+    assert re.fullmatch(r"answer +page only +hub +T", lines[0]) and re.fullmatch(r"wipe +page only +hub +T", lines[1])
+    assert re.fullmatch(r"asker +confirm +hub +T", lines[2])
+
+
+def test_hk_status_and_the_dashboard_draw_no_command_for_a_tool_only_the_page_runs(srv):
+    """The CLI asks GET /api/tools which tools are page only, and a finding's button of one is drawn "(only on the
+    page)": typed as `hk run`, it would be refused with exit 2."""
+    base = {"title": "T", "description": "", "card": False, "order": 100, "every": None, "timeout": 30, "hosts": ["hub"],
+            "user": "root", "params": {}, "error": None, "off": "", "layer": "repo"}
+    srv.engine.inventory_result = [{**base, "name": "unit-restart", "changes": True},
+                                   {**base, "name": "Answer", "needs_confirm": True, "page_only": True}]
+    st = host_status()
+    st["findings"][0]["actions"] += [{"label": "Answer B", "tool": "answer", "host": "hub", "args": {"id": "U52"}}]
+    srv.engine.status_result = st
+    for argv in (["status"], []):
+        code, out, err = run_hk(argv, srv, env={"COLUMNS": "120"})
+        assert err == "" and "  → hk run unit-restart --host hub unit=smbd" in out.splitlines(), argv
+        assert "  → [Answer B] (only on the page)" in out.splitlines() and "hk run answer" not in out, argv
+    srv.engine.inventory_result = []    # no tool is page only (or an older daemon): every button is a command
+    assert "  → hk run answer --host hub id=U52" in run_hk(["status"], srv)[1].splitlines()
+
+
+def test_know_page_only_reads_the_names_and_an_unanswered_daemon_leaves_none(monkeypatch):
+    monkeypatch.setattr(cli.term, "PAGE_ONLY", frozenset())
+    ask = SimpleNamespace(get_json=lambda path: [{"name": "Answer", "page_only": True}, {"name": "wipe"}])
+    cli.know_page_only(ask)
+    assert cli.term.PAGE_ONLY == {"answer"}    # lower case: the door takes any spelling of a tool's name
+
+    def silent(path):
+        raise cli.Fail(3, "housekeepd is not answering")
+    cli.know_page_only(SimpleNamespace(get_json=silent))
+    assert cli.term.PAGE_ONLY == frozenset()
 
 
 def _folder(base, name="mine"):
@@ -3370,7 +3445,7 @@ def test_watch_reads_the_rows_each_frame_and_one_shot_passes_none(monkeypatch):
     monkeypatch.setattr(cli.term, "render_dashboard", render)
     monkeypatch.setattr(cli.signal, "signal", lambda *a: None)
     monkeypatch.setattr(cli, "_leave_on_ctrl_c", lambda *a, **k: None)
-    client = SimpleNamespace(get_json=lambda path: tall_status())
+    client = SimpleNamespace(get_json=lambda path: tall_status() if path == "/api/status" else [])
     frames = []
 
     class Done(Exception):
@@ -3401,7 +3476,7 @@ def test_watch_turns_autowrap_off_with_the_cursor_and_puts_both_back(monkeypatch
     """A line a terminal draws wider than computed would wrap onto a row of its own and push the verdict off the top;
     with autowrap off it is cut at the edge. Every way out restores it, and a pipe gets no codes at all."""
     from test_hk_term import tall_status
-    client = SimpleNamespace(get_json=lambda path: tall_status())
+    client = SimpleNamespace(get_json=lambda path: tall_status() if path == "/api/status" else [])
     monkeypatch.setattr(cli.signal, "signal", lambda *a: None)
     monkeypatch.setattr(cli.shutil, "get_terminal_size", lambda fallback=None: os.terminal_size((120, 30)))
     ctrl_c = []

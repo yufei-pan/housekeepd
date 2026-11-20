@@ -785,7 +785,7 @@ class Engine:
         return "From the run at %s" % when.strftime("%H:%M" if when.date() == today else "%Y-%m-%d %H:%M")
 
     def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, by_hand, confirm=False, case=None,
-                finding=None):
+                finding=None, page=False):
         """The one door every run passes but a card's own (its scheduled run and the Resolve check's, with no
         arguments, which restart nothing): a button's tap, a fix code, a safe-list rule, triage's reads, `hk run` and
         the Tools form. A restart that triage.refused_restart names (asked here, now) runs only `by_hand`: otherwise
@@ -798,6 +798,11 @@ class Engine:
         (`_button_fix`, asked here, now), and the request names no case (a run that names one is a Claude turn's).
         Otherwise ValueError(NOT_RUN % PERSON_ONLY), so a fix code, a rule, triage or a button drawn before its finding
         closed never runs it. Leaving `finding` out can only refuse.
+        A `page_only` tool runs only for a request the page made (`page`: `/api/run` sets it from who asks, the page's
+        login on a `page_devices` device, never the CLI token): a tap on a finding's or a detail view's button, or the
+        Tools form. Otherwise ValueError(NOT_RUN % PAGE_ONLY), before its arguments are read, so `hk run`, a Claude
+        turn, a fix code, a rule and triage never run it. For such a tool this replaces the `person_only` check: a
+        detail view's button is neither `by_hand` nor a finding's. Leaving `page` out can only refuse.
         An unscheduled (manual) run, by hand or not: never touches findings or the card's latest output, except the
         scheduled run's twin: a detail run, with no arguments, of a tool that keeps its detail (`keep_detail`) runs
         exactly as its scheduled run does, so it is applied as one, and the card, its findings and the stored detail all
@@ -806,13 +811,15 @@ class Engine:
         taken (its scheduled run, or another twin, is running) is a plain manual run: shown, applied to nothing. `case`
         puts the case on the run's row."""
         tool, host = self._instance(tool_name, host_name)
+        if tool.page_only and not page:
+            raise ValueError(NOT_RUN % (toolspec.PAGE_ONLY % tool.name))
         args = toolspec.resolve_args(tool, raw_args, self._today())
         if (tool.changes or tool.needs_confirm) and not confirm:
             raise PermissionError(toolspec.CONFIRM_REQUIRED)
         refused = None if by_hand else refused_restart(self.tools, tool.name, host.name, raw_args)
         if refused:
             raise ValueError(NOT_RUN % refused)
-        if tool.person_only and not by_hand and not (
+        if tool.person_only and not tool.page_only and not by_hand and not (
                 case is None and isinstance(finding, dict)
                 and self._button_fix(tool.name, host.name, raw_args, finding) is not None):
             raise ValueError(NOT_RUN % (toolspec.PERSON_ONLY % (tool.name, tool.name, host.name)))
@@ -1399,17 +1406,17 @@ class Engine:
                  "method": "POST"}]
 
     def run_from_finding(self, tool_name, host_name, raw_args, detail, on_output, finding, *, confirm=False,
-                         case=None):
+                         case=None, page=False):
         """A run from a finding's button on the home page (`/api/run` with `for`): (its result, an offer or None).
         The run goes ahead as run_now's would (a `changes` tool needs `confirm`: `for` never implies it). It can lead
         to an offer only when the finding ({tool, host, key}) is open, one of its card's current buttons is this very
         fix (tool, host and canonical arguments), and the fix worked; SafeList.offer_for_fix decides the rest.
         ValueError(NOT_RUN) from run_now's door for a restart the site's list refuses now, even if the button was drawn
         before the list named the unit: nothing ran, so no offer follows. The finding goes on to that door, which runs
-        a `person_only` tool only for this very button on the open finding, from a request that names no case.
-        RuntimeError(BUSY) while an auto-fix runs or
-        is being checked for the finding, RuntimeError(FIXING) while another tapped fix runs for it (as run_fix);
-        nothing runs.
+        a `person_only` tool only for this very button on the open finding, from a request that names no case, and a
+        `page_only` tool only for a request the page made (`page`, passed on). RuntimeError(BUSY) while an auto-fix
+        runs or is being checked for the finding, RuntimeError(FIXING) while another tapped fix runs for it (as
+        run_fix); nothing runs.
         While it runs, the finding's problem is in `_fixing`, so no auto-fix for it starts (as run_fix)."""
         fix = self._button_fix(tool_name, host_name, raw_args, finding)
         f_host = find_host(self.hosts, str(finding.get("host") or ""))
@@ -1423,7 +1430,7 @@ class Engine:
                 self._fixing.add(problem)    # no auto-fix for the same problem starts while this one runs
         try:
             r = self.run_now(tool_name, host_name, raw_args, detail, on_output, by_hand=False, confirm=confirm,
-                             case=case, finding=finding)
+                             case=case, finding=finding, page=page)
         finally:
             if problem is not None:
                 with self._lock:
@@ -1907,9 +1914,12 @@ class Engine:
 
     def inventory(self):
         """The tool list, each tool with the names of the tools it has turned off (`replaces`: removing it turns them
-        on)."""
+        on). A tool's `hosts` is always a list of host names: `host = "any"` reaches the clients as the fleet's names,
+        as `"all"` does (the page and `hk list` read one answer, and no client maps "any" itself)."""
         states = self.store.tool_states()
-        return [{**t, "replaces": sorted(s["name"] for s in states if s["replaced_by"] == t["name"])}
+        names = [h.name for h in self.hosts]
+        return [{**t, "hosts": list(names) if t["hosts"] == "any" else t["hosts"],
+                 "replaces": sorted(s["name"] for s in states if s["replaced_by"] == t["name"])}
                 for t in toolspec.inventory(self.tools)]
 
     def installed_rows(self, host, kinds, words, limit):

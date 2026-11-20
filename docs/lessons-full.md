@@ -1418,3 +1418,126 @@ entries go last, in the same commit as the change:
   than as much as it can, since a finding printed without its button voids an open case's fix code. Carrying a "no
   answer" value per read to every use site is a state per read, and each use site that forgets it is the next finding.
   This sharpens 2026-11-01 (exit 3) and 2026-11-11 "A silent source waits".
+
+## 2026-11-17 A word that stands for the fleet is resolved by the server
+- Changed: `/api/tools` (and so `hk list` and `hk list --json`) gives a tool's `hosts` as a list of host names for a
+  tool whose tool.toml says `host = "any"`, as it already did for `"all"` (`Engine.inventory`). Before, those tools
+  carried the string `any`, and each client had to turn it into hosts. `Tool.hosts == "any"` stays inside the server,
+  where the engine, the safe list, the cases and triage use it. `hk list` still prints a string if a server sends one.
+- Why we had to change: the page's Run form read the letters of `any` (a pick of `a`, `n`, `y`) for journal, reboot,
+  unit-restart, unit-status and update-retry. The first fix mapped the word in the page, from the last status, when the
+  row was built. A review reproduced two states where that stays wrong: the page's first status read fails while the
+  tools load (the row says "Runs on no host."), and a host joins the fleet while a page is open. In both the page
+  kept the row, because `loadTools` keeps an element whose `/api/tools` entry is unchanged, and the status' hosts
+  were not part of the entry. Only a reload cleared it. `hk list` printed the word, and the terminal view (an
+  unmerged branch) had its own mapping from the status.
+- Original design was wrong because: the word means "the fleet's hosts", and only the server knows the fleet, yet
+  every client was left to resolve it, each from a different source at a different moment (the tools list, the status,
+  a status read at Enter). A second copy of the mapping in a client can disagree with the first, and a cache keyed on
+  the tool's entry cannot follow a list that is not in the entry.
+- Lesson: a word that stands for a part of the server's state is resolved by the server and sent as data. The
+  tool's own entry then changes when the fleet does, so a cache keyed on it follows, and no client holds a case for
+  the word. This is 2026-11-03 "a finding's class and 'needs you' are fields, set once at the source", for a host
+  list, and the first fix here was the second copy that lesson warns about.
+
+## 2026-11-17 A word that is the user's comes from the page, not from by_hand
+- Changed: tool.toml gained `page_only = true` (needs `changes` or `needs_confirm`, never `auto`). `Engine.run_now` and
+  `run_from_finding` take a keyword `page`, False unless given, which `/api/run` sets from `who == "page"` (the
+  configured login on a `page_devices` device) and from nothing in the request; a `page_only` tool refused without it
+  (`ValueError`, a 400, exit 2 from `hk`) before its arguments are read, and for such a tool the door ignores
+  `person_only`'s `by_hand`. `fix_tools`, `_check_fix` and `CaseBook.offered` leave it out, as for `person_only`.
+  `/api/tools` and `hk list --json` give `page_only`; `hk list` says `page only`; a proposal's review says it; the
+  terminal draws a button of such a tool as `(only on the page)`, as `hk run` would be refused.
+- Why we had to change: a site tool records the user's own word (an answer to a question another agent session waits
+  on), and that session reads the record as the user's. `person_only` could not keep an agent from writing it: its
+  door asks `by_hand`, which every `hk run` sends, and an agent session's `hk run` carries the CLI token like the
+  user's own terminal does. It also refused the one place the word is given, a button in a card's detail view (neither
+  `by_hand` nor a finding's).
+- Original design was wrong because: `person_only` told "a person" from "not a person" by a flag the caller sets
+  (`by_hand`), and every `hk run` sets it. The server already knew who asked (`_user`: the page's identity or
+  the CLI token) and `person_only` did not use it. The first reading of "the user's own word" (the 2026-11-13 lesson)
+  stopped at the request; the request is the caller's to write, and who sent it is the server's to know.
+- Lesson: a word that is only the user's is told by who asked (the channel only the user has), never by a flag the
+  request carries or by what it lacks. Mark the tool that records it, check the marker at the one door every run that
+  can reach it passes (a scheduled run and the Resolve check never can), and default the keyword that opens the door to
+  closed, so a caller that forgets it is refused. A door this way is no wall against a process that can use that channel
+  itself (a root process on the host): say so where the door is described. Sharpens 2026-11-13 "The no-restart list is
+  asked at the one door..." ("By hand" is said by the request that is the user's own word).
+
+## 2026-11-17 A word leaves the held list when Claude Code says it started it
+- Changed: housekeepd reads one `command_lifecycle` frame, state `started`, for a uuid it gave one of its lines (probed
+  on 2.1.326, 2026-11-16; undocumented as far as we found). Once a process has sent one, only the lines it started leave
+  the held list (`unseen`), at the first `init` or `result` after their `started`: the `init` of the turn a line begins,
+  or the `result` of the turn it was folded into at a tool result. A word queued at a `result` stays until its own turn
+  starts; a background task's own `init` takes none unless one of our started lines is still waiting (no run showed
+  that); at a process's end a line it started and hadn't left goes again behind the caution only when the process had an
+  `init` and no good or limited `result` had closed a turn (a limit's end that closed no turn leaves it to the session
+  the retry resumes; one that closed a turn sends it again bare, with what was never started: a repeat, never a loss),
+  and a line it never started goes bare, with its typed mark; a limit's end sends a never-started line at once, as it
+  does the outbox, where it dropped it. The limit path was not probed: no run reached a refusal. A process that never
+  sends `started` keeps the old rules exactly: the oldest held word leaves at each `init`, all of them at a `result`,
+  and after an `init` all that is left goes behind the caution. No capability is checked, and the `queued`, `completed`
+  and `cancelled` states are not read.
+- Why we had to change: the old rules were a guess at what the CLI had taken, from the edges of its turns, and the probe
+  showed where the guess was wrong. A word queued 18 and 29 ms before a `result` (two probe runs) is not covered by it,
+  and one written 2 s before a text-only turn's `result` was queued the same way and began its own turn after it: the
+  `result` cleared it, so a crash, or a daemon killed outright, before the word's own turn began lost it (the "ends"
+  half of the limitation then named "A reply can be lost if a restart lands the moment a turn starts or ends around
+  it"). A background task's own turn brings an `init` with no line of ours (a real run on 2.1.326: two `init`s, one
+  `started`), and the old rule would take the oldest held word at it (nothing was held in that run). And after a crash
+  every word left went untyped behind a caution, though the CLI had never started some of them.
+- Original design was wrong because: it was written when the lines carried no id and the CLI said nothing of each one
+  (2026-11-05, "A write to a pipe isn't delivery"), so it could only guess from turn edges; when the lines gained ids
+  for the Stop (2026-11-14) the CLI's per-line frames came with them and were left unread, as the design said.
+- Lesson: when the other program states per message, by the id you gave it, what it took, read that statement (only the
+  state you need, matched by that id) in place of the guess from its turn edges, and keep the guess for a program that
+  says nothing. Let the statement's own arrival switch the rule, not a capability: `msg_lifecycle_v1` is listed only
+  with the `init`, after the first `started`, and promises no frame for every line. Taken is not saved: `started` comes
+  95 to 384 ms before a line that begins its own turn reaches the transcript (80 to 95 ms for one folded into a turn
+  under way; a SIGTERM at the line's `started` or `init` saved it sooner, 7 to 60 ms), so a hard kill between them still
+  loses it (the same 2026-11-05 limitation, narrowed to that window), and "is it on disk?" is never settled from another
+  program's timing. This sharpens 2026-11-05 "A write to a pipe isn't delivery".
+
+## 2026-11-17 Compare where both sides already use one name
+- Changed: the Updates card's pending-reboot check on a pacman host (`hktool.pending_reboot`) no longer asks
+  `pacman -Q` for the running kernel's package and turns that package's version into a release. It compares
+  `uname -r` with the kernel folders in `/usr/lib/modules`: a folder holding `modules.order` is a kernel, its name is
+  the release, its `pkgbase` text its kind. `hktool.kernel_package` and the three version and name patterns are gone,
+  and the check asks no command. Two rules of the note change with it: a missing running-kernel folder now means a
+  reboot is pending when another kernel is installed (the design said a missing folder never did; with none
+  installed it reads "nothing pending"), and the note names a release where it named a package version (with an
+  Arch Linux ARM kernel's `-rpi` tag, which the version leaves out). With the running folder gone and two kinds
+  installed, the note names the newest of each, joined by "or". `hktool.version_key`, which apt's `/boot` rule shares,
+  now ranks a release candidate (`-rc`) below its final release; `sort -V` ranked it above, so an apt host running the
+  final release with its rc still in `/boot` got a false note naming the rc.
+- Why we had to change: every review round of the pacman route found another case where one of its two guesses
+  failed: which package is the running kernel's (a kernel by another name, Provides, `linux-lts` on a host with no
+  `linux`), and how that package's version reads as a release (the tag a version leaves out, an x.y.0 release). What
+  an operator saw: an lts-only host without kernel-modules-hook was the card's one line until its reboot; a host with
+  two kinds got a note for the other kind, false if the boot loader's default entry is the kind that runs (the card
+  does not read it), or named the wrong kernel; a self-built kernel beside the stock package got a note for the stock
+  kernel on every run, false if the loader boots the self-built one; a container was the one line for good.
+- Original design was wrong because: it asked one program for a name in its own terms (a package and its version) and
+  translated it into another's (the kernel's release), which holds a rule per packager, while the place where both
+  already use the same name (the modules folder, named by release, its files the package's) was read only for a hint.
+- Lesson: when a check compares what runs with what is installed, find the place where both already carry one name,
+  and compare there. Translating one program's name for a thing into another's holds a rule per packager, and each
+  packager not yet seen is the next finding. Found by a step back after the second fix round (RULES, "Step back when
+  findings repeat"), not by a third round.
+
+## 2026-11-17 One translation where no place shares a name
+- Changed: on a pacman host, between a kernel upgrade and the reboot, the CVE watch asks the tracker about the running
+  kernel at its own version (`hkinv.replaced_kernel`): the folder kernel-modules-hook keeps names the kind (`pkgbase`),
+  the one installed package of that kind is the package, and the version is the release less the kind's ending with a
+  first release's `.0` dropped. Before, the card named "the running kernel" Not asked and asked the tracker about the
+  installed kernel, which doesn't run, and the kernel's package lost its running mark.
+- Why we had to change: a known-exploited kernel bug fixed by the upgrade read as fixed while the old kernel still ran
+  (the tracker's `linux` groups hold one, fixed in 6.19.12-1), and hosts run weeks and several upgrades between reboots;
+  the push for a known-exploited bug needs the running mark.
+- Original design was wrong because: it took the package that owns the running kernel's file for the running kernel,
+  which holds only until an upgrade replaces the package; pacman keeps one version installed, where dpkg and rpm keep
+  each kernel's package beside the others.
+- Lesson: "Compare where both sides already use one name" holds where such a place exists. Where none does (the tracker
+  speaks only package versions, the host only a release), translate once: in one function, only for the packagers the
+  other side covers (the tracker files groups only for the distribution's own kernels, built from one package recipe),
+  naming whatever it can't place as not asked, and erring toward showing a finding rather than hiding one.

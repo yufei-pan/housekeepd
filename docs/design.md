@@ -39,15 +39,20 @@ thread and a stderr thread.
 A tool is a folder: `tool.toml`, an executable `run`, and any data files. `toolspec.load_tools()` reads every
 folder at start. A tool with a bad `tool.toml` is kept as a broken tool with its error, so the page can show it.
 `hk list` and `/api/tools` give each tool's `layer`: `repo` (from `paths.tools`) or `agent`, and `replaces`: the names of
-the tools it turned off, which removing it turns on again.
+the tools it turned off, which removing it turns on again. A tool's `hosts` there is always a list of host names:
+`host = "all"` and `host = "any"` both reach the clients as the fleet's names (`Engine.inventory`), so the page's Run
+form and `hk list` read one answer and no client maps the word itself.
 
 The keys: `title`, `description`, `card` (false, true or `"per-host"`), `order`, `every`, `timeout`, `changes`,
-`host`, `user`, `run_on`, `auto`, `person_only`, `label`, `triage`, `needs_confirm`, `events`, `keep_detail` and `[params]`. `runs_per_case` is read as
+`host`, `user`, `run_on`, `auto`, `person_only`, `page_only`, `label`, `triage`, `needs_confirm`, `events`, `keep_detail` and `[params]`. `runs_per_case` is read as
 nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 - `auto = true` (needs `changes = true`) lets an approved safe-list entry run the tool on its own; `label` is the
   words for its fix button, such as `"Restart {unit}"`, with each `{param}` filled from the button's arguments.
 - `person_only = true` (needs `changes = true`, and never with `auto`): only a person starts it: see Tools only a
   person starts, under Cases.
+- `page_only = true` (needs `changes = true` or `needs_confirm = true`, and never with `auto`): only the page starts it,
+  never `hk run`: see Tools only the page starts, under Cases. `/api/tools` and `hk list --json` give it as `page_only`,
+  and `hk list` says `page only` in place of changes or confirm.
 - `host` is a name, a list, `"all"` or `"any"` (the caller picks). With no `host`, the tool runs on the host marked
   `local = true`. With no local host that is an error on the tool.
 - A tool with `changes = true` is never scheduled. It runs only from a tap, `hk run`, or a checked fix.
@@ -426,6 +431,22 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   binary version under its unsigned source name, since a signed image's source and version are only a wrapper's. Every
   other kernel package is `other kernel packages`. `linux` inside an image isn't asked: a container runs on the host's
   kernel.
+- On pacman an upgrade replaces the running kernel's package, so until the reboot pacman owns no file of the running
+  kernel, and the tracker would be asked about the installed one, which doesn't run (hosts run weeks and several
+  upgrades between reboots; the tracker's `linux` groups hold a known-exploited CVE fixed in 6.19.12-1, which a host in
+  that state would have read as fixed). There the running kernel is asked at its own version (`hkinv.replaced_kernel`):
+  kernel-modules-hook keeps its folder till the reboot, the folder's `pkgbase` is its kind (as the reboot note reads it,
+  `hktool.kernel_kinds`), the one package that owns the installed kernel of that kind is the package, and the version is
+  read off the release. Arch Linux's kernel packages build the release from the version, `-<pkgrel>` and the kind past
+  `linux` (linux-lts 6.12.50-1 runs as `6.12.50-1-lts`, a board's kernel of kind `linux-rpi` at 6.12.116-1 as
+  `6.12.116-1-rpi`; linux's own version has its tag after a `.`, where the release has a `-`), vercmp reads a `-` inside
+  a version as a `.`, and a first release, `x.y` to the package, is `x.y.0` to `uname -r`, so that `.0` goes. The reboot
+  note needs no version, so it turns none; the tracker is asked by version, so this is the one place one is read off a
+  release, and only where pacman can't say. With no folder left (no hook), no `pkgbase`, a kind not named `linux...`, a
+  release without its kind's ending, or not exactly one package of that kind installed, the running kernel is Not asked
+  as before. A packager whose version keeps `x.y.0` gets its running first release read as one step older than itself,
+  against a fix at exactly that version: a fixed CVE shown, never an open one hidden (the tracker files groups only for
+  the distribution's own kernels).
 - `querybatch` gives IDs. `osv_detail`, with every ID the batch named, is only for an exposed package (each hit's vector
   and fix) and a Go, PyPI, npm or crates.io package with a hit, since for a distribution's package it can be gigabytes:
   `linux` on Ubuntu never ended. There, an ID that spells no CVE (`USN-`, `DSA-`) is read alone with `osv_record`, once a
@@ -599,8 +620,10 @@ button (and `update-retry` refuses) on a host with the rebooting updater, for wh
 skips, and for `update.service` with no named step unless a `whole` rule allows it. The tool hands the steps to
 the update script through `/run/housekeepd-update-only`, which it writes just before `systemctl start` and removes
 after it in any case. The script deletes it on reading and trusts it only for its own unit within 120 s, so no
-state outlives the one run. The steps come from the failed run's own journal, or from the unit's last 400 lines only
-when systemd gave no run id or that id's journal answered with no lines. When journalctl gives no answer,
+state outlives the one run. The steps come from the failed run's own journal (its processes' lines, and systemd's own
+lines about the run: `journalctl _SYSTEMD_INVOCATION_ID=<id> + INVOCATION_ID=<id> _PID=1`), or from the unit's last 400
+lines only when systemd gave no run id; an id whose journal answered with no lines names no step (the run failed before it
+logged, and the last 400 lines would be an older run's). When journalctl gives no answer,
 `hktool.read_journal` raises `hktool.NoAnswer`: the card's `main` catches it once, prints one line naming the read and
 exits 3, with no finding and no button, so the open finding, a case on it and the case's Retry code stay as they were
 ("Closing" below: a case's buttons follow what a run printed, so a finding printed without its button would void the
@@ -611,6 +634,52 @@ nothing more is read and the run exits 1, greying the card, and it is the first 
 that answers nothing greys the card rather than leaving it at one line. After its start, `update-retry` gives a read
 with no answer (`systemctl show`, the new run's journal) one answer: the reading ends and the start's own exit decides
 (124 still running, 0 a note, anything else a fail with systemctl's words), with no step named.
+
+On a pacman host the pending-reboot check compares `uname -r` with the kernels installed, read from their folders in
+`/usr/lib/modules`; it asks no command. A kernel is a direct child folder there that holds `modules.order`: a file of
+every kernel package (the mark pacman's own depmod hook tests to tell an installed kernel's folder from one being
+removed) and of a self-built kernel's `make modules_install`. A folder an upgrade left behind (DKMS output in it) and
+plain files hold none, nor do `.old` and `backup`: kernel-modules-hook's cleanup moves old kernels' folders into `.old`
+(one folder down, `.old/<release>`, removed after four weeks), and the hook keeps a copy of the running kernel's folder
+in `backup/<release>` while pacman replaces it. Neither is read, so a copy there is never a second kernel. The folder's
+name is the kernel's release, what `uname -r` prints when it runs. Its kind is the text of its `pkgbase` (`linux`,
+`linux-lts`, `linux-rpi`: the file mkinitcpio's pacman hook finds kernels by), or "" where there is none: Arch Linux
+ARM's generic `linux-aarch64` and `linux-armv7` write none, nor does a self-built kernel, so kind "" is shared by those.
+A host with `linux` and `linux-lts` compares each kind with its own. The kind only decides which folders are compared;
+it is never shown.
+
+- The running kernel's folder is there: the note is `kernel <running> -> <newest of its kind>` when that newest
+  (`sort -V` order but for a release candidate, which is older than its final release; `hktool.version_key`, as apt's
+  `/boot` rule) is another release, else "". Not "any other folder of its kind": kernel-modules-hook keeps the running
+  kernel's folder through an upgrade until a cleanup at boot moves it (for good where that cleanup is not enabled), so
+  the note would outlive the reboot. A newer kernel of another kind is not noted: which kind boots is the boot loader's
+  choice, and the check does not read it.
+- The running kernel's folder is gone (an upgrade without the hook removed it) and another kernel is installed: the
+  note names the newest of each kind installed, joined by " or ", since which one boots is the boot loader's.
+- No modules folder, or no kernel in it: "", an answer, as apt's missing `/boot`. That is a container on its host's
+  kernel, but also a host whose last kernel package was removed.
+- The modules folder, a kernel folder's `modules.order` or its `pkgbase` there and unreadable: None, and the card's one
+  line names no command.
+
+pacman is not asked: no package name to guess (Provides, a kernel by another name) and no package version to turn into a
+release (the tag a version leaves out, an x.y.0 release), each a rule per packager; the folder names are release strings
+already. (The CVE watch does read a version off a release, once, where the tracker knows a kernel only by its package
+version and pacman no longer owns the running one: the pacman kernel bullet of the CVE part above.) A pacman that can't
+answer (a locked or damaged database) does not touch the note. What an operator reads from it, as the behaviour is
+today:
+
+- The note names a release as `uname -r` prints it, never a package version.
+- A running self-built kernel beside kernels that have a `pkgbase` reads "". Kind "" is one kind, shared with Arch Linux
+  ARM's generic kernels, so beside another self-built kernel or a generic one a newer one gives a note while the older
+  runs.
+- A kernel downgraded by hand on a host with the hook gets no note before the reboot, since the hook keeps the newer
+  folder and it is the newest of its kind. After that reboot, where the hook's cleanup (`linux-modules-cleanup.service`)
+  is not enabled, the newer folder stays: the card shows a note naming it, with a Reboot button, on every run (a tap
+  reboots the host and the note is still there) until the host runs the newest kernel of its kind or the newer folders
+  are removed; an upgrade that installs a newer kernel changes the release the note names, and does not end it. On a
+  host without the hook a downgrade is noted.
+- A container with a kernel package installed gets a note naming the host's release and the package's kernel, with a
+  Reboot button, on every run: its running release is no folder there.
 
 ## The markdown stream
 
@@ -1219,8 +1288,8 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   stdin. Words told meanwhile wait in the outbox and are dropped unwritten. `_stop_process` sorts the process's words
   under its write lock, where no flush is half-way, so each is in one place: never written (the outbox, and a first
   message the Stop beat) or listed as `cancelled` is dropped and named. A listed word is found by its uuid in `stamps`,
-  the words in the order written, not in `unseen`: a `result` clears that, and a word the turn did not fold in is still
-  queued in the CLI then. A written word the answer doesn't list was taken by a turn that has ended or by the stopped one (a
+  the words in the order written, not in `unseen`: from a CLI that says nothing of what it started, a `result` clears
+  that, and a word the turn did not fold in is still queued in the CLI then. A written word the answer doesn't list was taken by a turn that has ended or by the stopped one (a
   word the CLI folded into it, or the first message just started), so it isn't named. With no answer read (no cancel asked, as with
   an older CLI, or none within `CANCEL_WAIT_S`) and a follow-up line ever written, nothing says which of the sent words
   still wait, and any list would be a guess (three reviews each found a wrong one): the line names none of the sent words, and adds
@@ -1240,8 +1309,8 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   interrupt's error `result` no failure; prompts are voided through the one path that also forgets their raw input and
   their tool, so a `control_cancel_request` and a cut `tool_result` add no line; unwritten words are dropped;
   `interrupt` goes in, and stdin closes when the interrupt's `result` comes, or at once when no turn is running
-  (SIGTERM is the backstop). Only the answer to that interrupt is read of the `control_response`s; the
-  `command_lifecycle` frames uuid-stamped lines bring are ignored. `tick` sends SIGTERM to the group 10 s after `stop_at`, SIGKILL 5 s after that. A stop
+  (SIGTERM is the backstop). Only the answer to that interrupt is read of the `control_response`s; of the
+  `command_lifecycle` frames uuid-stamped lines bring, only `started` is read, for the held words (*Restart*). `tick` sends SIGTERM to the group 10 s after `stop_at`, SIGKILL 5 s after that. A stop
   beats a missing session and a limit, also one that lands while the exit's lines are being written (`_finish` looks
   again under its last lock). A message after a Stop is new intent: it is held, and starts `--resume` at exit. A Stop
   during the `Popen` sends no first message. No process is stopped for its age (the 6-hour stop went on 2026-11-07:
@@ -1270,34 +1339,53 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   first, before the held words: the unit's SIGTERM can reach the child just before the daemon sees it, so a process that
   didn't end by itself (no `result`, or a code other than the 0 or 1 of stdin's end) first waits up to `STOP_WAIT_S` for
   the event. The words are still written: a message during a stop goes to `agent_held`, and so does what a dead
-  process's outbox holds, and what it was given that it may not have taken (`proc.unseen`: the oldest leaves at each
-  `init`, all at a `result`; each with whether it was typed, which a reply to a strict process never is; the first message has its place too, even with no words, so its `init`
-  takes that and not the next word; the spawn that replaces a `--resume` with no session carries every word the old
-  process was given in its one first line, so they are one entry), because the CLI has no ack and the stop may have killed it before it took them. The
-  same holds when a process dies on its own after a good or limited result and before its next `init`: words written in
-  between are held again, as a result older than they are proves nothing of them. The next start sends them again: a repeat is
-  better than a loss. A daemon killed outright (SIGKILL or an OOM kill) runs no exit, so the row has them
-  already: the same `_hold_words` writes what a stop would hold when a process is launched (the words that start it, before
-  its first line is written), each time a word is told to a `running` or `waiting` process (one store write per message,
-  before it is written to stdin) and each time an `init` or a `result` proves some of it taken. Such a row's
-  `agent_held` is only that copy, never words of its own (a message during a stop waits unwritten in the outbox), so the process's end reads it as nothing held, and the close and a Stop take it away: a
-  `closing` row holds only words for after the close. A tool the stop cut gets its `claude-tool` line if its `tool_result` arrives,
-  unless the store is closed by then. An Allow or Deny during a stop is a `PromptGone`: the prompt is voided, with its
-  line, at the next start. A spawn the stop catches, before or just after its `Popen`, never ran, so it goes `queued`
-  with its words. At the next start every open prompt row is void, whatever its case's state: only the old daemon's
-  memory could have answered it, and a stale row keeps the next turn's stdin from closing. Each `running`, `waiting` or
-  `closing` case then goes one of three ways. If `agent_continued` is 0, it is set to 1 before the spawn, and a strict
-  `--resume` goes through the slots with `restart_message(held)`, in typed mode only when the words it carries were
-  typed to a process that was not strict. If it is 1, the case goes `idle`/`failed` with a line and a push, and any
-  held words stay for the next message. A
-  `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a user's Stop that the exit
-  never got to write (`stop_turn` writes that word early for this), or a good `result` (`tick` writes `ok` when it
-  closes stdin). It is never continued and never told it was cut off, and it goes `idle`, or `queued` when words came
-  after it; this comes before the no-command check, so a Stop is never reported as a failure. A good `result` resets
-  `agent_continued`, and so do typed words; an error `result` doesn't, so a failed `--resume` that starts a new session
-  keeps its count. A `queued` case starts its own text from `tick`, and a `limited` one keeps its `agent_resume_at`.
-  With no usable `command`, `running`, `waiting`, `closing` and `queued` cases go `idle`/`failed` with a line saying
-  why, and keep their words; a turn that was cut off also pushes. A `limited` one finds out at its next try.
+  process's outbox holds, and what it was given that it may not have taken (`proc.unseen`, each with whether it was
+  typed, which a reply to a strict process never is). Once the process has said it started one of its lines (a
+  `command_lifecycle` frame, state `started`, for a uuid in `stamps`: probed on 2.1.326, 2026-11-16; undocumented as far
+  as we found), only the lines it started leave `unseen`, at the first `init` or `result` after their `started`: the
+  `init` of the turn a line begins, or the `result` of the turn it was folded into at a tool result. So a word queued at
+  a `result` stays (the CLI starts it next, as a turn of its own), and a background task's own `init` takes none unless
+  one of our started lines is still waiting for its own `init` or its turn's `result` (no run showed that). A process
+  that never says so keeps the older guess: the oldest leaves at each `init`, all at a `result`. No capability decides
+  which: the first `started` comes 25 to 275 ms before the first `init`, which is where `msg_lifecycle_v1` is listed,
+  and the listing doesn't promise a frame for every line (none was seen missing for a fresh uuid; a reused one got a
+  lone `completed` and no turn; a line it took with no `started` is not taken out by an `init` or a `result`, and goes
+  again at the process's end or the next restart: a repeat, never a loss). The first message has its place too, even
+  with no words, so its `init` takes that and not the next word; the spawn that replaces a `--resume` with no session
+  carries every word the old process was given in its one first line, so they are one entry. They are held because the
+  stop may have killed the CLI before it took them, and `started` says it took a line, not that it saved it: a line that
+  begins its own turn reaches the transcript 95 to 384 ms later (32 lines, in the runs with no kill or signal; 15, 17
+  and 60 ms in the three runs where a SIGTERM came at the line's `started` or `init`), one folded into a turn under way
+  80 to 95 ms later (9 of 10 lines; the tenth, 7 ms, had a SIGTERM at its `started`, and one of the nine had stdin
+  closed at its `started`; a line that began its own turn with stdin closed at its `started` took 100 ms), and a process
+  killed outright in that window loses it (docs/limitations.md). A graceful stop (SIGTERM to the group, as systemd sends
+  it) saved every line it reached at or after its `started` (4 runs, 2026-11-17), but a new session's first line before
+  its `init` (1 run), which is still held then; a line still queued is never saved, and goes again with the held words.
+  The same holds when a process dies on its own after a good or limited result and before its next `init`: words written
+  in between are held again, as a result older than they are proves nothing of them. The next start sends them again: a
+  repeat is better than a loss. A daemon killed outright (SIGKILL or an OOM kill) runs no exit, so the row has them
+  already: the same `_hold_words` writes what a stop would hold when a process is launched (the words that start it,
+  before its first line is written), each time a word is told to a `running` or `waiting` process (one store write per
+  message, before it is written to stdin) and each time an `init` or a `result` proves some of it taken. Such a row's
+  `agent_held` is only that copy, never words of its own (a message during a stop waits unwritten in the outbox), so the
+  process's end reads it as nothing held, and the close and a Stop take it away: a `closing` row holds only words for
+  after the close. A tool the stop cut gets its `claude-tool` line if its `tool_result` arrives, unless the store is
+  closed by then. An Allow or Deny during a stop is a `PromptGone`: the prompt is voided, with its line, at the next
+  start. A spawn the stop catches, before or just after its `Popen`, never ran, so it goes `queued` with its words. At
+  the next start every open prompt row is void, whatever its case's state: only the old daemon's memory could have
+  answered it, and a stale row keeps the next turn's stdin from closing. Each `running`, `waiting` or `closing` case
+  then goes one of three ways. If `agent_continued` is 0, it is set to 1 before the spawn, and a strict `--resume` goes
+  through the slots with `restart_message(held)`, in typed mode only when the words it carries were typed to a process
+  that was not strict. If it is 1, the case goes `idle`/`failed` with a line and a push, and any held words stay for the
+  next message. A `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a user's Stop
+  that the exit never got to write (`stop_turn` writes that word early for this), or a good `result` (`tick` writes `ok`
+  when it closes stdin). It is never continued and never told it was cut off, and it goes `idle`, or `queued` when words
+  came after it; this comes before the no-command check, so a Stop is never reported as a failure. A good `result`
+  resets `agent_continued`, and so do typed words; an error `result` doesn't, so a failed `--resume` that starts a new
+  session keeps its count. A `queued` case starts its own text from `tick`, and a `limited` one keeps its
+  `agent_resume_at`. With no usable `command`, `running`, `waiting`, `closing` and `queued` cases go `idle`/`failed`
+  with a line saying why, and keep their words; a turn that was cut off also pushes. A `limited` one finds out at its
+  next try.
 - *A spawn that can't start* (`Popen` fails, or no thread for the reader) is a failure line, `idle`/`failed`, and the
   words it was given and never answered (its own, and what reached its outbox, each with whether someone typed it) wait
   in `agent_held` for the next message; nothing retries. A new session that never began isn't kept. The same ending
@@ -1326,18 +1414,25 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   typed, through the slots if not; then a stop is `idle`/`stopped`, and a good last result `idle`/`ok`; then a turn the
   limit refused is `limited`; then a failure line (the result's words, else stderr's last line, else how it ended) and
   `idle`/`failed`; the failure line comes even when words are waiting. Words written to the process and not proved taken
-  (`_left` lists them) start a turn of their own after a turn that closed. On a failed end they go with whatever
-  does start, or wait in `agent_held` for the next message: nothing retries for them, and a word the CLI did read can be sent
-  again. After an `init` such a word may have been read, so it is held as one untyped message that says so and asks Claude
-  to check what was done first (`agentrules.unproved_message`, `_unproved`): a look or a `tell` that carries it keeps its
-  mode, a person's next word is typed as ever, and a line on the case says the words are kept. A process that never
-  reached `init` took nothing, so its words stay bare and keep their mark. A limit retry's carry-on note is not a word: a failed end
-  holds what was told with it and never the note, and a daemon stop keeps it, since the next start is the retry. A Stop drops them. A limit's end is the exception for what was written to the process: the refusal is
-  the CLI's own answer, so the session its retry resumes has the words, and only what never reached the process (its
-  outbox) goes with whatever does start; a word lost there, with the process dying before its result, is a known
-  limitation (docs/limitations.md, "A word typed as a turn ends, then a crash in that moment, leaves no trace"). A new
-  `init` forgets the last result, so a crash in a later turn isn't taken for the earlier good one, and a failed result it forgets gets its failure line first (not one a
-  stop caused). A background task flagged `ambient` (a watcher the CLI starts itself) never keeps stdin open.
+  (`_left` lists them) start a turn of their own after a turn that closed. On a failed end they go with whatever does
+  start, or wait in `agent_held` for the next message: nothing retries for them, and a word the CLI did read can be sent
+  again. After an `init` such a word may have been read, so it is held as one untyped message that says so and asks
+  Claude to check what was done first (`agentrules.unproved_message`, `_unproved`): a look or a `tell` that carries it
+  keeps its mode, a person's next word is typed as ever, and a line on the case says the words are kept, naming the note
+  when one goes with them. A process that never reached `init` saved nothing (a line killed between its `started` and
+  the first `init` is not on disk), so its words stay bare and keep their mark, and so does a word that a process which
+  says what it started never started (`_started`): only the words it started go behind the caution. A limit retry's
+  carry-on note is not a word: a failed end holds what was told with it and never the note, and a daemon stop keeps it,
+  since the next start is the retry. A Stop drops them. A limit's end is the exception for what was written to the
+  process: the refusal is the CLI's own answer (not probed: no run reached a refusal), so the session its retry resumes
+  has the words it took, and only what never reached the process (its outbox) or what it says it never started goes with
+  whatever does start, which starts at once and finds out. When the limit closed a turn (a `result` after an `init`), a
+  line the process started after that `result` and before any `init` goes the same way, bare: the session may not have
+  it, and a repeat beats a loss. A word the process had started and lost there, killed outright before it saved it, is a
+  known limitation (docs/limitations.md, "A reply can be lost if Claude Code is killed outright the moment it starts on
+  it", whose last part covers a CLI that says nothing of what it started). A new `init` forgets the last result, so a
+  crash in a later turn isn't taken for the earlier good one, and a failed result it forgets gets its failure line first
+  (not one a stop caused). A background task flagged `ambient` (a watcher the CLI starts itself) never keeps stdin open.
 - *A prompt.* A `can_use_tool` is a row in `agent_prompts` with the redacted command, plan or input (`shown`, and
   `differs` when that isn't what would run), a one-time code, and the case `waiting` until none is open. The raw input is
   in the runner's memory only, for what an Allow sends back as `updatedInput` and the refusal's own check. No client
@@ -1487,6 +1582,44 @@ and stores its answer nowhere.
   a housekeepd turn (it names its case). What it does not: it is no wall against a root process. A Claude turn runs as
   root, and with the user's approval of its command it can reboot a host, as it could already with `ssh` or `systemctl
   reboot`. The rule keeps the automatic paths off the tool; it does not claim a person is behind every `by_hand` run.
+
+**Tools only the page starts.** A tool whose tool.toml says `page_only = true` goes further: it runs only for a request
+the page made, so no `hk run` reaches it, the one typed in the user's own terminal included. It is for a tool whose run
+records the user's own word (an answer to a question waiting for them), where any agent session that can run `hk`
+could otherwise write that word for them. The web layer knows who asks (`_user`): `page` is the configured login on a
+`page_devices` device, `cli` the CLI token, which every `hk` on the host sends. The login is checked first: a request
+with the page's login from a listed device is the page's even if it carries the token too, and one whose login is
+refused falls through to the token check (`cli` with a valid token). `hk` sends no login header.
+- **At load** (`toolspec`): it needs `changes = true` or `needs_confirm = true`. Neither is ever scheduled (a scheduled
+  run never passes the door), and a page run of either takes the page's one confirm and carries the run code
+  (`Engine.tool_needs_code`). `auto` beside it makes a broken tool, as for `person_only`.
+- **Triage and fixes:** as for `person_only`: `fix_tools` never lists it, `_check_fix` drops a fix that names it (`fix
+  dropped: <tool> runs only from the page`; for a `needs_confirm` tool with no `changes`, which is no fix tool at all,
+  `fix dropped: <tool> is not a fix tool`), and `CaseBook.offered` says no, so no case gets a code for it and no push
+  carries it.
+- **At the door** (`Engine.run_now`, and `run_from_finding`, which passes it on): a keyword `page`, False unless given,
+  which `/api/run` sets from `who == "page"`, never from the request's body or arguments. Without it the door raises
+  `ValueError("not run: <tool> runs only from the page (a tap or the Tools form there)")` before it reads the arguments.
+  For a `page_only` tool this replaces the `person_only` check: a detail view's button is neither `by_hand` nor a
+  finding's, and must run.
+
+  What each caller gets:
+  - the page's Tools form, a finding's button on the home page and a button in a card's detail view: it runs, after the
+    page's one confirm;
+  - `hk run`, by hand or in a Claude turn (the CLI token): 400, exit 2, with the words; a terminal client that speaks with
+    the CLI token can list the tool (`page_only` in `/api/tools`) but never run it;
+  - a fix code (none can be made for it; one kept from before the mark), a safe-list run (none can be approved, as it
+    can't be `auto`) and triage's reads: refused at the door with the same words.
+
+  What it does not guard: like `person_only`, it is no wall against a root process (docs/limitations.md, "The agent
+  runs as root, and its rules narrow it without walling it in"). A root process on the host can send the page's identity
+  headers through the root socket, or write what the tool writes itself; a site that uses the mark tells its agents in
+  their notes that the tool's file is the user's. What it stops is the CLI token, so every `hk run` (a Claude turn's
+  too), a fix code, triage and the safe list.
+
+  The terminal does not draw a command that is refused: `hk` reads `page_only` from `/api/tools` (`term.PAGE_ONLY`)
+  and a button of such a tool, in a finding or a detail view, shows `(only on the page)` where its `hk run` line
+  would stand.
 
 The model proposes none on a look, a review or a security case: no fix tool ends a CVE or an unexpected
 listener. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`). `POST

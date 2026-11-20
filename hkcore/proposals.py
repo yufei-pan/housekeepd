@@ -316,6 +316,11 @@ def fact_words(facts):
         out.append({"text": "A run takes a confirm, and `hk read` refuses it", "warn": False})
     elif not facts["changes"]:
         out.append({"text": "Claude can run it with no tap through `hk read`", "warn": True})
+    if facts["page_only"]:    # page_only takes the door of person_only when a tool has both
+        out.append({"text": "Only the page starts it: `hk run` and `hk read` refuse it, so a Claude turn can't start it that way",
+                    "warn": False})
+    elif facts["person_only"]:
+        out.append({"text": "Only a person starts it: never a case's fix, a push's button or an auto-fix", "warn": False})
     if facts["scheduled"]:
         out.append({"text": "Runs by itself %s as %s on %s" % (facts["schedule"], user, where), "warn": True})
     else:
@@ -479,7 +484,8 @@ class Proposals:
 
     def _facts(self, name, folder):
         tool = self._load(name, folder)
-        return {"changes": tool.changes, "needs_confirm": tool.needs_confirm, "auto": tool.auto, "hosts": tool.hosts,
+        return {"changes": tool.changes, "needs_confirm": tool.needs_confirm, "auto": tool.auto,
+                "person_only": tool.person_only, "page_only": tool.page_only, "hosts": tool.hosts,
                 "user": tool.user, "run_on": tool.run_on, "here": self.engine.here, "schedule": _schedule(tool.every),
                 "scheduled": self.engine._schedulable(tool), "belt": bool(triage.belt({name: tool})),
                 "card": tool.card, "timeout": tool.timeout, "params": toolspec.inventory({name: tool})[0]["params"]}

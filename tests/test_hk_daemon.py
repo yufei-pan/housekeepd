@@ -239,6 +239,16 @@ def test_daemon_survives_a_broken_tool(daemon):
     assert unix_request(daemon.sock, "GET", "/api/health")[0] == 200 and daemon.proc.poll() is None
 
 
+def test_the_tool_list_names_the_hosts_of_a_tool_that_runs_on_any_host(daemon):
+    """/api/tools (the page's Run form, `hk list`) never carries the word "any": clients get the fleet's names."""
+    make_tool(daemon.tools, "anywhere", 'title = "Anywhere"\nchanges = true\nhost = "any"\n', CALM)
+    make_tool(daemon.tools, "everywhere", 'title = "Everywhere"\nhost = "all"\n', CALM)
+    make_tool(daemon.tools, "here", 'title = "Here"\nhost = "hub"\n', CALM)
+    daemon.start()
+    tools = {t["name"]: t["hosts"] for t in daemon.get("/api/tools")}
+    assert tools == {"anywhere": ["hub"], "everywhere": ["hub"], "here": ["hub"]}
+
+
 def test_daemon_exits_cleanly_on_sigterm_and_kills_tools(daemon):
     slow, manual = daemon.base / "slow.pid", daemon.base / "manual.pid"
     make_tool(daemon.tools, "slow", 'title = "Slow"\ncard = true\ntimeout = "120s"\nhost = "hub"\n',
@@ -248,9 +258,14 @@ def test_daemon_exits_cleanly_on_sigterm_and_kills_tools(daemon):
     daemon.start()
     answers = []
     token = daemon.token_file.read_text()
-    client = threading.Thread(target=lambda: answers.append(unix_request(
-        daemon.sock, "POST", "/api/run", body={"tool": "manual"}, headers={"Authorization": "Bearer " + token},
-        timeout=20)))
+
+    def call():
+        try:
+            answers.append(unix_request(daemon.sock, "POST", "/api/run", body={"tool": "manual"},
+                                        headers={"Authorization": "Bearer " + token}, timeout=20))
+        except (http.client.IncompleteRead, ConnectionError):
+            pass    # the stream cut as the daemon exits, which the end of the test allows
+    client = threading.Thread(target=call)
     client.start()
     assert wait_for(lambda: slow.exists() and slow.read_text().strip() and manual.exists() and
                     manual.read_text().strip(), 10)
@@ -285,8 +300,7 @@ def test_daemon_exits_cleanly_on_sigterm_and_kills_tools(daemon):
 def test_sigterm_mid_turn_continues_after_the_next_start(daemon):
     """A real SIGTERM: the child, in its own group, is ended within the grace, the row stays `running`, the exit is
     clean, and the next start continues the turn with --resume in strict mode."""
-    fake = make_fake_claude(daemon.base / "fake", [[{"text": "working"}, {"wait_message": True}],
-                                                   [{"text": "working again"}, {"wait_message": True}]])
+    fake = make_fake_claude(daemon.base / "fake", [[{"text": "working"}], [{"text": "working again"}]])    # mid-turn
     with open(daemon.base / "hk.toml", "a") as f:
         f.write('[agent]\ncommand = "%s"\n' % fake.path)
     (daemon.base / "db").mkdir(exist_ok=True)

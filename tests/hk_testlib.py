@@ -47,6 +47,29 @@ def load_run(tool, root=None):
     return module
 
 
+def modules_folder(root, packaged=(), bare=(), left=(), files=()):
+    """A pacman host's kernel modules folder (`/usr/lib/modules`) under root, in the shape read on an Arch Linux host
+    and an Arch Linux ARM one (2026-11-17), with made-up releases; returns its path. packaged {release: pkgbase}: a
+    kernel package's folder (`pkgbase`, `modules.order`, `vmlinuz`, a `kernel` folder); bare: a kernel with no
+    `pkgbase` (a self-built one, or an Arch Linux ARM generic one); left: a folder an upgrade left behind (DKMS output,
+    no `modules.order`, no `pkgbase`); files: plain files beside them."""
+    m = Path(root) / "modules"
+    m.mkdir(parents=True, exist_ok=True)
+    for release, kind in dict(packaged).items():
+        (m / release / "kernel").mkdir(parents=True, exist_ok=True)
+        (m / release / "pkgbase").write_text(kind + "\n")
+        (m / release / "modules.order").write_text("kernel/fs/x.ko\n")
+        (m / release / "vmlinuz").write_text("")
+    for release in bare:
+        (m / release / "kernel").mkdir(parents=True, exist_ok=True)
+        (m / release / "modules.order").write_text("kernel/fs/x.ko\n")
+    for release in left:
+        (m / release / "updates" / "dkms").mkdir(parents=True, exist_ok=True)
+    for name in files:
+        (m / name).write_text("x\n")
+    return str(m)
+
+
 def make_tool(dir, name, toml, run):
     """Create <dir>/<name>/tool.toml and an executable <dir>/<name>/run; returns the tool folder."""
     folder = Path(dir) / name
@@ -136,7 +159,8 @@ def tree_paths(folder):
 
 def wait_until(fn, timeout=30.0, every=0.02):
     """Call fn until it returns something true, and return that; AssertionError with its last value at the timeout, which
-    only says when a failing test gives up: a loaded host takes over 10 s on a 9 MiB line."""
+    only says when a failing test gives up: no passing wait came near it at load 230 (2026-11-17, four agent suites at
+    once)."""
     deadline = time.monotonic() + timeout
     while True:
         value = fn()
@@ -147,13 +171,20 @@ def wait_until(fn, timeout=30.0, every=0.02):
         time.sleep(every)
 
 
+MADE_FAKES = []    # every FakeClaude made since the last test ended, for tests/conftest.py's script-error check
+
+
 class FakeClaude:
     """What make_fake_claude wrote: `.path` to spawn, and what those spawns did, from <dir>/claude.log. A spawn's
-    number n counts from 0, in the order they started; n=None means all of them."""
+    number n counts from 0, in the order they started; n=None means all of them. A spawn whose script was wrong (no run
+    for it, an unknown step, an order the real CLI doesn't produce) logs a script error, and the test fails at its end
+    unless it set `script_errors_expected`."""
 
     def __init__(self, dir):
         self.dir = Path(dir)
         self.path = str(self.dir / "claude")
+        self.script_errors_expected = False
+        MADE_FAKES.append(self)
 
     def _log(self):
         try:
@@ -166,6 +197,10 @@ class FakeClaude:
 
     def _field(self, name, n):
         return [e[name] for e in self._log() if name in e and n in (None, e["spawn"])]
+
+    def script_errors(self, n=None):
+        """Why each spawn's script was wrong, in its own words ("no script for spawn 2 ...")."""
+        return self._field("script_error", n)
 
     def spawns(self):
         """One {"argv", "env", "cwd"} per spawn. argv is what the caller passed; env is HK_CASE, HK_AGENT, HK_SOCKET,
@@ -286,6 +321,7 @@ class FakeEngine:
         self.calls = []    # (method name, *arguments)
         self.run_cases = []    # run_now's `case`, call by call
         self.by_hand = []    # and its `by_hand`
+        self.pages = []    # and its `page`
         self.events = []    # (client, payload, now)
         self.status_result = {"verdict": {"text": "All good", "need_you": 0, "notes": 0}, "generated": 0,
                               "findings": [], "cards": [], "hosts": [], "links": {"page": "", "zellij": ""},
@@ -485,10 +521,12 @@ class FakeEngine:
         run = self.runs.get(name)
         return bool(run is not None and (run.changes or run.needs_confirm))
 
-    def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, by_hand, confirm=False, case=None):
+    def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, by_hand, confirm=False, case=None,
+                page=False):
         from hkcore.runner import RunResult
         self._call("run_now", tool_name, host_name, dict(raw_args), detail, confirm)
         self.by_hand.append(by_hand)
+        self.pages.append(page)
         self.run_cases.append(case)
         run = self.runs.get(tool_name)
         if run is None:

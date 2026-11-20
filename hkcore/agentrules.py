@@ -289,8 +289,8 @@ def scout_message(brief, *, now, zone, known):
 
 RESTART_NOTE = ("housekeepd restarted, which ended your last turn. Carry on from where you were. A command you had "
                 "running may or may not have finished, so check before repeating one that changes something.")
-UNPROVED_NOTE = ("Claude Code ended before it showed it had taken the words below, so they may or may not have reached "
-                 "you. Check what was done before repeating anything that changes something.")
+UNPROVED_NOTE = ("Claude Code ended before it finished with the words below, so they may or may not have reached you. "
+                 "Check what was done before repeating anything that changes something.")
 
 
 def restart_message(held):
@@ -299,7 +299,8 @@ def restart_message(held):
 
 
 def unproved_message(words):
-    """Words a process ended on with nothing to show it took them: they go again, and say so."""
+    """Words a process ended on that it may have read (it said it started them, or it said nothing at all): they go again,
+    and say so."""
     return "%s\n\n%s" % (UNPROVED_NOTE, words)
 
 

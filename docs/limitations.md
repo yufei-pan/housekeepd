@@ -142,14 +142,26 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: this is seen to lose an exchange.
 - Approved: 2026-11-04, "Accept, write it down (Recommended)".
 
-### A reply can be lost if a restart lands the moment a turn starts or ends around it
+### A reply can be lost if Claude Code is killed outright the moment it starts on it
 - Kind: known limitation.
-- What the operator sees: their reply is on the case, and Claude never acts on it. Saying it again works. Otherwise a
-  restart sends unconfirmed words again, so a reply can also reach Claude twice.
-- Why: Claude Code never says which words it took, so housekeepd can't always tell in that moment. In randomized
-  restart tests, none of 3153 words were lost.
-- Revisit when: this happens in practice, or Claude Code confirms the messages it took.
-- Approved: 2026-11-05, "Accept, write it down (Recommended)".
+- What the operator sees: their reply is on the case, and Claude never acts on it. Saying it again works. It takes
+  Claude Code being killed outright (SIGKILL, an out-of-memory kill, a power loss) in the fraction of a second between
+  starting on the reply and saving it. A restart of housekeepd ends Claude Code with SIGTERM (and SIGKILL 2 s later if
+  it is still running); in six checks of a SIGTERM to its process group none was lost: Claude Code had saved the reply,
+  or housekeepd still held it and sent it again. A restart also sends again a reply Claude Code had taken into a running
+  tool call, or had started on in the instant before its turn began, so such a reply can reach Claude twice. With a
+  Claude Code that sends no `command_lifecycle` frames, housekeepd goes by where its turns start and end, as before: a
+  reply typed as a turn ends (or as the usage limit is hit), with a restart or a crash in that moment, can also be lost,
+  and after a crash in a turn every word still held goes behind the note.
+- Why: Claude Code says which words it started, not when it saved them: a reply that begins its own turn reaches its
+  transcript 95 to 384 ms after it starts (80 to 95 ms when it is folded into a turn under way). Holding a reply past
+  the start of its turn would send it again at every restart that cuts the turn, though Claude did read it. A resend
+  under the reply's own id, which Claude Code drops when it has it (seen once; not documented as far as we found), could
+  close the window; holding the reply until its first model output could too, at the cost of a repeat at a restart in
+  that second or two.
+- Revisit when: this happens in practice, or Claude Code documents that it drops a message id it already has.
+- Approved: 2026-11-05, "Accept, write it down (Recommended)". Narrowed 2026-11-17 (R31), chief's decision C82 (not the
+  user's words; the user may reverse it): Q22's option A, "replace the entry with this narrower one".
 
 ### A lost answer to Send, then Send again, sends the words twice
 - Kind: known limitation.
@@ -851,25 +863,19 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a real one is missed.
 - Approved: 2026-11-06, "Accept, write it down (Recommended)".
 
-### A word typed as a turn ends, then a crash in that moment, leaves no trace
+### A word Claude Code had started on can reach it twice after a crash
 - Kind: known limitation.
-- What the operator sees: a word typed just as a turn ends, with a crash in that same moment, is gone: no reply, and no
-  line saying it was lost. So is a word sent just as Claude Code hits the usage limit, if it crashes before its result.
-  Saying it again works.
-- Why: Claude Code doesn't confirm what it read, so housekeepd can't tell a word taken from one that wasn't. After a
-  limit the retry resumes the session, so holding the word would repeat one it had read.
-- Revisit when: the CLI acknowledges its input, or a word is seen lost at a limit.
-- Approved: 2026-11-06, "Accept, write it down (Recommended)"; the limit, 2026-11-06, the same pick.
-
-### A word after a crash can reach Claude twice
-- Kind: known limitation.
-- What the operator sees: Claude Code dies with no result after words were sent to it. The case says they go with the
-  next message, and that message carries them behind a note to check what was done first. Claude may already have read
-  them, so the same instruction can reach it twice, however long after.
-- Why: Claude Code never says which words it took, so the choice is a possible repeat or a possible loss, and a repeat
-  beats a loss. The note asks it to check before repeating anything that changes something.
-- Revisit when: Claude Code confirms the messages it took.
-- Approved: 2026-11-06, "Keep and resend, write it down (Recommended)".
+- What the operator sees: Claude Code dies with no result after it had started on words sent during a turn (taken into a
+  running tool call, or started just before their own turn began). The case says they go with the next message, and that
+  message carries them behind a note to check what was done first. Claude may already have read them, so the same
+  instruction can reach it twice, however long after. Words it never started go with the next message as they were
+  typed; when both kinds wait, they follow the noted ones in the same message.
+- Why: Claude Code says it started a word, not whether its turn got to it before the end, so the choice is a possible
+  repeat or a possible loss, and a repeat beats a loss. The note asks it to check before repeating anything that
+  changes something.
+- Revisit when: this happens in practice, or Claude Code documents that it drops a message id it already has.
+- Approved: 2026-11-06, "Keep and resend, write it down (Recommended)". Narrowed 2026-11-17 (R31), chief's decision C82
+  (not the user's words; the user may reverse it): Q24's option A, "replace the entry with the narrower one".
 
 ### A Stop that gets no answer to its cancel names none of the words it sent
 - Kind: known limitation.
@@ -881,16 +887,20 @@ change takes it. Reviewers read this first and don't raise these again.
   each as a line, and whatever Claude Code does run shows there as its own lines.
 - Why: with no answer housekeepd has no source for which sent words still wait. Three reviews each found a wrong list
   there (names of words long done, of the turn just stopped, or a false all-clear), because the lists were guesses from
-  state built for other questions. The sentence says what is known and no more; an exact list would need Claude Code's
-  `command_lifecycle` messages, which housekeepd doesn't read. On the 2.1.325 probes the answer came in 2 to 9 ms after
-  its init, during a running tool and during model output.
+  state built for other questions. The sentence says what is known and no more; an exact list would need more of Claude
+  Code's `command_lifecycle` messages than the `started` housekeepd reads (since R31, for its held words). On the
+  2.1.325 probes the answer came in 2 to 9 ms after its init, during a running tool and during model output.
 - Revisit when: the cancel's answer is measured over 1 s during a tool, a Claude Code without the cancel is in use, or
-  `command_lifecycle` is read.
+  the sentence is seen after a good turn closes. Since R31 one clause could drop it when every written line was started
+  and the interrupt was written (not when stdin was already closed), with a test: its own change, not built (chief's
+  decision C83, 2026-11-17).
 - Approved: 2026-11-15, chief's decision C31 (the main session's, not the user's words; the user may reverse it): "On the
   no-answer path the Stop line says the cancel wasn't confirmed and names nothing there; the normal case stays as built.
   The known limitation that comes with it is approved as "chief's decision": on that path a word Claude Code did cancel
   isn't named, and a tap in the second after a good turn closes can show the sentence when nothing will run; revisit when
-  the cancel answer is measured over 1 s during a tool, or a Claude Code without the cancel is in use."
+  the cancel answer is measured over 1 s during a tool, or a Claude Code without the cancel is in use." Kept as it is
+  2026-11-17 after R31, chief's decision C83 (not the user's words; the user may reverse it): option A, the clause not
+  built.
 
 ### An agent turn can message your other live Claude sessions
 - Kind: known limitation.
@@ -1537,3 +1547,74 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: such a close is seen, or such a host gets a journal that survives reboots.
 - Approved: 2026-11-16, chief's decision C74 (not the user's words; the user may reverse it): "Accept, write it down
   (Recommended)".
+
+### A dnf host without dnf-plugins-core shows its Updates card as one line
+- Kind: known limitation.
+- What the operator sees: on a dnf host without the `needs-restarting` command (it comes with dnf-plugins-core), the
+  Updates card is one line on every run, `update status not read: the pending-reboot check (dnf -q needs-restarting -r)
+  gave no answer`, with exit 3: no failure finding and no Retry, so a failed daily update there is not shown until the
+  plugin is installed.
+- Why: without the command dnf exits 1 with nothing on stdout, and exit 1 is also its "a reboot is needed"; reading it
+  as "no answer" is the honest reading (until 2026-11-17 it showed a false reboot note whose button rebooted the host).
+  Making the missing command a finding of its own would give the reboot check a third answer, for a state no watched
+  host was in on 2026-11-17.
+- Revisit when: a host is seen in that state.
+- Approved: 2026-11-17, chief's decision C84 (not the user's words; the user may reverse it): Q21's option A, a known
+  limitation with a README line.
+
+### A newer kernel of another kind gets no reboot note
+- Kind: known limitation.
+- What the operator sees: on a pacman host with kernel packages of two kinds installed (linux and linux-lts, say),
+  running one of them, the Updates card compares only the running kind while the running kernel's folder is there:
+  if the other kind was upgraded, there is no reboot note and no Reboot button, though the next reboot boots it when it
+  is the boot loader's default. The mirror: a self-built kernel running beside a newer Arch Linux ARM generic kernel
+  (neither has a `pkgbase`, so they are one kind) gets a note naming the generic one on every run, false when the boot
+  loader boots the self-built one.
+- Why: which kernel boots next is the boot loader's default, which the card can't read without a parser of each boot
+  loader's config; comparing every kind instead would put a note with a Reboot button on a host whose default is the
+  running kind, on every run.
+- Revisit when: a watched host has two kernel kinds.
+- Approved: 2026-11-17, chief's decision C88 (not the user's words; the user may reverse it): Q27's option A, a known
+  limitation with a README line.
+
+### A kernel downgraded by hand gets no reboot note
+- Kind: known limitation.
+- What the operator sees: on a pacman host with kernel-modules-hook, a kernel downgraded by hand (`pacman -U` of an
+  older version) gets no reboot note before the reboot: the hook keeps the running, newer kernel's folder, and it is
+  still the newest of its kind, though the next reboot boots the older one. Where `linux-modules-cleanup.service` is not
+  enabled, after that reboot the newer folder stays, so the card shows a "reboot pending" note with a Reboot button on
+  every run (a tap reboots and the note is still there) until the host runs the newest kernel of its kind or the newer
+  folders are removed.
+- Why: the check compares kernel folders and asks no command (so a kernel package's name or version never needs
+  guessing); telling a hand downgrade from an upgrade needs pacman's record of which folder a package owns, a read this
+  design removed on purpose.
+- Revisit when: it is seen on a watched host.
+- Approved: 2026-11-17, chief's decision C88 (not the user's words; the user may reverse it): Q28's option A, a known
+  limitation with a README line.
+
+### A container with a kernel package installed reads a reboot as pending
+- Kind: known limitation.
+- What the operator sees: a container (an LXC, say) with a kernel package installed runs on its host's kernel, so
+  `uname -r` there names the host's release, which none of the container's own kernels match. On a pacman host (its
+  kernel folders) and an apt host (its `/boot`) the Updates card then shows a "reboot pending" note naming the host's
+  release and the package's kernel, with a Reboot button, on every run. The mirror, on pacman: a host whose kernel
+  folders are all gone (every kernel package removed while it runs) reads no reboot pending, as a container with no
+  kernel does.
+- Why: the folders and `/boot` can't tell a container from a host; telling them apart needs one more read (systemd's
+  `/run/systemd/container`), not tried on a real container, for a shape no host has been seen in.
+- Revisit when: a watched host is a container with a kernel package installed.
+- Approved: 2026-11-17, chief's decision C97 (not the user's words; the user may reverse it): Q26's option A, a known
+  limitation with a README line.
+
+### A pacman host without kernel-modules-hook has its running kernel Not asked until the reboot
+- Kind: known limitation.
+- What the operator sees: on a pacman host without kernel-modules-hook (a stock Arch Linux install), a kernel upgrade
+  removes the running kernel's folder, so from the upgrade to the reboot the CVE card says "Not asked: the running
+  kernel", and the tracker is asked about the installed kernel, which doesn't run yet: a bug the upgrade fixed reads as
+  fixed while the old kernel still runs.
+- Why: the running kernel's version is read off its folder, which the hook keeps until the reboot
+  (`hkinv.replaced_kernel`); without it nothing on the host still names that version, and reading it another way
+  (pacman's log of what was installed when the host booted) would be a new part and a guess by time.
+- Revisit when: a watched pacman host has no kernel-modules-hook.
+- Approved: 2026-11-17, chief's decision C98 (not the user's words; the user may reverse it): Q32's option A, a known
+  limitation with a README line.

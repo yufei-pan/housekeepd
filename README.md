@@ -101,6 +101,32 @@ A tap on a card opens its detail, each host's tool run live with `--detail`. A t
 its card is grey, why no run since replaced it), with Run now for a fresh one; `hk read <tool> <host> --detail` prints
 it the same way.
 
+The Updates card's reboot note says why a reboot is pending: on an apt host the newest kernel in `/boot` when it is not
+the running one, or the packages `reboot-required` names; on a dnf host `dnf -q needs-restarting -r`. On a pacman host
+it compares the running kernel (`uname -r`) with the kernel folders in `/usr/lib/modules` and asks pacman nothing. A
+kernel is a folder there that holds `modules.order`, its kind the text of its `pkgbase` (`linux`, `linux-lts`,
+`linux-rpi`) or "" where it has none. The note names the newest installed kernel of the running one's own kind, when
+that is another release. Once an upgrade has removed the running kernel's folder, it names the newest of each kind
+installed, joined by "or". How that reads in the shapes that are not plain:
+
+- A newer kernel of another kind (`linux` upgraded while `linux-lts` runs) is not noted: which kind boots is the boot
+  loader's choice, and the card does not read it.
+- A kernel downgraded by hand on a host with kernel-modules-hook gets no note before the reboot: the hook keeps the
+  newer kernel's folder, and that is the newest of its kind. After that reboot, where the hook's cleanup
+  (`linux-modules-cleanup.service`) is not enabled, the newer folder stays, and the card shows a note naming it, with a
+  Reboot button, on every run. The note ends when the host runs the newest kernel of its kind, or when the newer
+  folders are removed; an upgrade that installs a newer kernel changes the release it names.
+- No modules folder, or no kernel in it, reads as no reboot pending: a container on its host's kernel, but also a host
+  whose last kernel package was removed. A container with a kernel package installed gets a note naming the host's
+  release and the package's kernel, with a Reboot button, on every run.
+- Kind "" is shared by self-built kernels and Arch Linux ARM's generic kernels (`linux-aarch64`, `linux-armv7`, which
+  write no `pkgbase`). A running self-built kernel reads "" beside kernels that have a `pkgbase`, and gets a note when
+  a newer kernel of kind "" is installed beside it, a generic one or another self-built kernel.
+- `.old` (where the hook's cleanup moves old kernels' folders) and the hook's `backup` (a copy of the running kernel's
+  folder, one folder down) are not read: neither holds a `modules.order` itself.
+- A modules folder, a `modules.order` or a `pkgbase` that can't be read makes the card its one line, which names no
+  command there.
+
 Some tools read site data from their folder: `host/hosts.txt` (each host's purpose and core units) and
 `security/expected/<host>.txt` (the listeners you expect). Without them the tools still run: `security` notes
 that the host has no list, and the host card shows no purpose or core units. You add them through the site layer.
@@ -112,13 +138,14 @@ reboot itself is systemd's: a transient timer and service, `housekeepd-reboot`, 
 run (so its answer reaches the page first), once a daily update that runs now has ended (however long that takes;
 `systemctl stop housekeepd-reboot.timer housekeepd-reboot.service` on the host drops a reboot in either phase). The
 note's button passes `if_pending=true`: with nothing pending any more the run answers "already done" and reboots
-nothing; if the check could not run (the package manager's check gave no answer, or the host has none it knows) the run goes ahead, since the note said a reboot was
-pending, and says in one line that it could not check. The button goes at the next Updates run after the host answers
-again and the note at the one after (the card runs every 10 minutes and a finding closes after 2 clean runs, so up to
-about 20 minutes after the host answers again), so a note still there after a quick reboot is no sign that it failed,
-and a tap meanwhile is harmless. The Tools list and `hk run reboot --host H` reboot unconditionally. If the note is
-still there two Updates runs after the host answers again (about 20 minutes: by then the card has run twice on the new
-boot) and no update is running, the reboot did not happen, and `hk read journal <host> unit=housekeepd-reboot` says why.
+nothing; if the check could not run (the host's kernels or its package manager's check gave no answer, or it has no
+package manager the tool knows) the run goes ahead, since the note said a reboot was pending, and says in one line
+that it could not check. The button goes at the next Updates run after the host answers again and the note at the one
+after (the card runs every 10 minutes and a finding closes after 2 clean runs, so up to about 20 minutes after the
+host answers again), so a note still there after a quick reboot is no sign that it failed, and a tap meanwhile is
+harmless. The Tools list and `hk run reboot --host H` reboot unconditionally. If the note is still there two Updates
+runs after the host answers again (about 20 minutes: by then the card has run twice on the new boot) and no update is
+running, the reboot did not happen, and `hk read journal <host> unit=housekeepd-reboot` says why.
 `_lib/tunnel-programs.txt` names the programs that carry a tunnel to this host, one a line; the core ships it with `frpc`
 (the one program the reader understands), and a site may replace it with its own list, or with one of comments only to say
 no tunnel runs there. A running one's config, named by `-c <file>`, `-c=<file>`, `--config <file>` or `--config=<file>`
@@ -304,7 +331,13 @@ button: when the button changes, an older push's button answers "this fix has ch
 new one. A second push says whether the fix worked, failed, or is not confirmed (it exited 0 but said `note` or
 `warn`, such as "still restarting", or its output was cut off). With `fix_buttons = "view"` the button opens the
 case instead, where the fix runs after one confirm. A tool marked `person_only` (the shipped `reboot`) is never a
-case's fix, a push's button or an auto-fix: only its button on the finding, the Tools list or `hk run` start it.
+case's fix, a push's button or an auto-fix: only its button on the finding, the Tools list or `hk run` start it. One
+marked `page_only` (for a tool that records your own word, such as an answer to a question) runs only from the page:
+a tap on its button, after the one confirm, or the Tools form. `hk run` and `hk read` are refused: `hk: not run: <tool>
+runs only from the page (a tap or the Tools form there)`, exit 2. That keeps out the CLI token (every `hk` on the host,
+a Claude turn's too), a fix code, triage and the safe list. It is no wall against a root process, which can send the
+page's headers to the socket (docs/limitations.md, "The agent runs as root, and its rules narrow it without walling it
+in"). `hk list` says `page only`.
 
 **The safe list.** When a card's own fix button worked, with a tool that says `auto = true`, the result push offers
 that exact rule with one more button, **Do this automatically next time**, and says it in one line: "From now on,
@@ -488,9 +521,10 @@ a time until a turn ends well, so a long outage costs a note an hour and one pus
 counts the notes labelled `for Claude Code`, not those Claude looked at.
 
 Restarting housekeepd doesn't lose a turn. A turn it cut off carries on once by itself, in the strict mode, with a
-message telling Claude to check what finished before repeating a step, and with any words that were waiting or that
-it may not have taken in before the stop (so a reply can reach it twice; it can be lost only if the stop lands in
-the moment a turn starts or ends around that reply, because Claude Code never says which words it took). Open
+message telling Claude to check what finished before repeating a step, and with any words that were still waiting,
+or that Claude Code had taken into a running tool call (so a reply can reach it twice; with a Claude Code that says
+which words it started, it can be lost only if Claude Code is killed outright in the fraction of a second between
+starting on that reply and saving it, because it says which words it started, not when it saved them). Open
 prompts are void, and Claude asks again. If a restart cuts the same turn off a second time, the case goes idle with a
 line and a push, and waits for you; a turn that finishes, or anything you type, starts the count again. A queued case
 starts its own text, and an out-of-limit case keeps its time. So a restart or a reboot of the hub can be one of Claude's
@@ -666,7 +700,8 @@ marked seeded and not reviewed.
 
     hk                       the dashboard (also --watch, --no-gpu, --no-ai, --no-bak, [user@]host)
     hk status                the open findings (exit 1 when something needs you)
-    hk list                  the tools and their arguments; says "(agent)" and "off: why" (--json has layer and off)
+    hk list                  the tools and their arguments; says "(agent)", "page only" and "off: why" (--json has
+                             layer, page_only and off)
     hk tool disable <name> [reason...]   turn a tool off (also: off; again with a new reason replaces it); the verdict's
                              next line and each digest say so
     hk tool enable <name>    turn it back on, due at once (also: on)
@@ -785,6 +820,7 @@ A tool is a folder in a tools folder: `tool.toml` and an executable `run`. Copy 
     # run_on = "local"    # each host's instance runs on the hub (for tools that read housekeepd's history)
     # auto = true         # with changes = true: the safe list may run it by itself, once you approve a rule
     # person_only = true  # with changes = true: only a person starts it (its button on a finding, the Tools list, hk run); never auto
+    # page_only = true    # with changes or needs_confirm: only the page starts it (a tap, the Tools form), never hk run; never auto
     # label = "Restart {unit}"   # its words on buttons and pushes; {name} is a param's value, {{ }} a brace
 
     [params]
@@ -837,12 +873,16 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
   `["app (all hosts)","demo-cli (user)"]`. `""` and `[]` both mean no step. It holds at most 10 names, each 1–120
   characters, with no control characters. When the failed steps don't fit, there is no button, never a cut list.
   The card finds the names in lines of three shapes: `  FAILED  <name>`, `== <name>: FAILED` and
-  `!! <name> failed`, in the failed run's own journal, or in the unit's last 400 lines when systemd gives no run id or
-  that run's journal holds no lines. When journalctl gives no answer, the card is one line, `update status not read:
+  `!! <name> failed`, in the failed run's own journal (what its processes logged, and systemd's own lines about the run,
+  so a run killed before it printed still shows why in `--detail`), or in the unit's last 400 lines when systemd gives no
+  run id (a run's journal with no lines names no step). When journalctl gives no answer, the card is one line, `update status not read:
   journalctl for <unit>'s log gave no answer`, with exit 3 and no finding or button: a journal not read is no list of
   steps, and an open case keeps the Retry it had. The card's other reads work the same way (systemctl for the unit's
   timer, for `update.service` beside apt or dnf, and for the failed run's id; journalctl for how the last run ended,
-  after a reboot; the pending-reboot check): no answer is never "never ran", no apps line or nothing pending. Only a
+  after a reboot; the pending-reboot check, whose line names the command that gave none, such as
+  `dnf -q needs-restarting -r` on a dnf host without that command, and none on an apt or pacman host, where it reads
+  files): no answer is never "never ran", no apps line or nothing pending. On a dnf host, install dnf-plugins-core (the
+  `needs-restarting` command); without it the card stays that one line on every run (docs/limitations.md). Only a
   unit whose own `Result` systemctl doesn't give fails the run (exit 1: the card greys, and warns after 10 minutes);
   that is the first thing the card asks systemd.
 - **The hand-off.** Just before `systemctl start <unit>`, `update-retry` writes `/run/housekeepd-update-only`,
@@ -948,6 +988,16 @@ Each is explained in `docs/limitations.md`.
 - On a host whose update program reboots it (`hktool.REBOOT_UPDATER`) and whose journal lives in RAM, the Updates card
   reads "update ok" after any reboot: a failed update followed by another reboot shows "update ok" and closes its
   warn, until the next scheduled run.
+- On a pacman host, while the running kernel's folder is there, the reboot note compares it only with kernels of its
+  own kind: a newer kernel of another kind (linux beside linux-lts) gets no note, and a self-built kernel beside
+  Arch Linux ARM's generic one can get a false one, since which kernel boots next is the boot loader's choice.
+- A kernel downgraded by hand on a pacman host with kernel-modules-hook gets no reboot note before the reboot; without
+  `linux-modules-cleanup.service`, a note with a Reboot button stays after it until the host runs the newest kernel
+  of its kind or that folder is removed.
+- A container with a kernel package installed (pacman or apt) gets a reboot note with a Reboot button on every run:
+  it runs on its host's kernel, which none of its own kernels match.
+- On a pacman host without kernel-modules-hook, from a kernel upgrade to the reboot the CVE card names the running
+  kernel Not asked, and asks the tracker about the installed one.
 - Anyone who reads your ntfy topic can copy a fix button into a fake push. It still runs only that one proposed
   fix, once, on your tap from a `page_devices` device. A prompt's push carries the whole command too, and a copied
   Allow answers only that one open prompt, once, from such a device. A CVE push names the CVE and the host on the topic.
@@ -1086,8 +1136,9 @@ Each is explained in `docs/limitations.md`.
   distribution says doesn't apply can still push; one Expected tap ends it.
 - A CVE is matched by source package, so a container that runs only one part of a source (the `ssh` client) is flagged
   for a flaw in another (`sshd`); one Expected tap on the CVE ends it.
-- A word typed as a turn ends, or as Claude Code hits the usage limit, followed by a crash in that moment, leaves no trace.
-- After a crash, your last words go with your next message behind a note to check first, so they can reach Claude twice.
+- After a crash in a turn, words Claude Code had started on go with your next message behind a note to check first, so
+  they can reach Claude twice; words it never started go as you typed them (with a Claude Code that says nothing of
+  what it started, every word still held goes behind the note).
 - When Claude Code doesn't answer a Stop's cancel after a follow-up was sent (an older Claude Code, an answer later than
   1 s, or its input already closed), the line says it wasn't confirmed and that what was sent may still run, and names none of those words, though
   Claude Code may have cancelled them.

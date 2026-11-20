@@ -299,7 +299,9 @@ def _check_fix(fix, case, tools, hosts, today, seen="", known=()):
         return None, "fix dropped: %s is off: %s" % (tool.name, tool.off)
     if tool.error or not tool.changes:
         return None, "fix dropped: %s is not a fix tool" % tool.name
-    if tool.person_only:    # fix_tools never lists it; a model that names it anyway gets nothing
+    if tool.page_only:    # fix_tools never lists it; a model that names it anyway gets nothing
+        return None, "fix dropped: %s runs only from the page" % tool.name
+    if tool.person_only:    # the same
         return None, "fix dropped: %s runs only when a person asks" % tool.name
     if not runs_on(tool, host, hosts):
         return None, "fix dropped: %s does not run on %s" % (tool.name, host)
@@ -626,9 +628,10 @@ def belt(tools):
 
 
 def fix_tools(tools, host, hosts):
-    """The fix tools the model may propose for a case on `host`: never a `person_only` one."""
+    """The fix tools the model may propose for a case on `host`: never a `person_only` or `page_only` one."""
     return [_describe(t) for _, t in sorted(tools.items())
-            if t.changes and not t.person_only and not t.error and not t.off and runs_on(t, host, hosts)]
+            if t.changes and not t.person_only and not t.page_only and not t.error and not t.off
+            and runs_on(t, host, hosts)]
 
 
 _FIELDS = {

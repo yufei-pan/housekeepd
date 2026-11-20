@@ -807,9 +807,6 @@ def retry_refusal(rules, host, unit, steps, reboot_updater=REBOOT_UPDATER):
 
 # A unit's ActiveState while it runs: a oneshot such as the daily update is `activating` until it ends
 RUNNING = ("active", "activating", "reloading", "deactivating")
-# A pacman kernel version as uname prints it: the dot between the version and the distribution's tag is a dash
-# (1.2.3.tag1-1 becomes 1.2.3-tag1-1)
-PACMAN_KERNEL = re.compile(r"^(\d+(?:\.\d+)*)\.(?=[A-Za-z])")
 
 
 def clean_step(text, limit=60):
@@ -820,30 +817,84 @@ def clean_step(text, limit=60):
 
 
 def version_key(name):
-    """A sort key that orders kernel versions the way `sort -V` does."""
-    return [(0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.findall(r"\d+|\D+", name)]
+    """A sort key that orders kernel versions the way `sort -V` does, except that a release candidate (`-rc1`) is older
+    than its final release, where `sort -V` orders the rc after the final (the final's name ends first, and `-rc` is
+    more text)."""
+    key = [(2, int(t), "") if t.isdigit() else (0 if re.fullmatch(r"[-.~_]?rc", t) else 3, 0, t)
+           for t in re.findall(r"\d+|\D+", name)]
+    return key + [(1, 0, "")]    # the name's end: after an rc, before a number or text that goes on
 
 
-def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run"):
+def kernel_kinds(modules_dir="/usr/lib/modules"):
+    """{release: kind} of the kernels installed on a pacman host, {} for none, None when the folder did not answer. A
+    kernel is installed where a folder of the modules folder holds `modules.order`: a file of every kernel package (the
+    mark pacman's own depmod hook tests to tell an installed kernel's folder from one being removed), and of a
+    self-built kernel's `make modules_install`. The folder's name is the kernel's release, what `uname -r` prints when
+    it runs (modprobe finds its modules in that folder). Its `pkgbase`, where the package wrote one (the file
+    mkinitcpio's pacman hook finds kernels by; Arch Linux ARM's generic kernels write none), is its kind: `linux`,
+    `linux-lts`, `linux-rpi`, "" for none. None when the folder, a `modules.order` or a `pkgbase` there can't be read;
+    {} with no modules folder (a container), an answer."""
+    try:
+        names = os.listdir(modules_dir)
+    except FileNotFoundError:
+        return {}    # no modules folder (a container): no kernel here, an answer
+    except OSError:
+        return None    # the folder did not answer
+    kinds = {}
+    for name in names:
+        folder = os.path.join(modules_dir, name)
+        try:
+            os.stat(os.path.join(folder, "modules.order"))
+        except (FileNotFoundError, NotADirectoryError):
+            continue    # no kernel's folder: one an upgrade left behind (DKMS output in it), a helper's, a file
+        except OSError:
+            return None    # it can't be told whether this is a kernel
+        try:
+            with open(os.path.join(folder, "pkgbase"), errors="replace") as f:
+                kinds[name] = f.read().strip()    # compared, never shown
+        except FileNotFoundError:
+            kinds[name] = ""    # a kernel whose package writes no pkgbase, or a self-built one
+        except OSError:
+            return None
+    return kinds
+
+
+def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run", modules_dir="/usr/lib/modules"):
     """Why a reboot is pending, "" when none is, None when the check could not run: the Updates card's note, and what
-    the reboot tool says it boots into. A source that did not answer gives None, never "": pacman failing, dnf timing
-    out or not found, the reboot-required flag unreadable, or /boot unreadable with no flag. The Updates card turns None
+    the reboot tool says it boots into. A source that did not answer gives None, never "": on a pacman host the modules
+    folder, a kernel's `modules.order` or its `pkgbase` there and unreadable; dnf timing out, not found or without its
+    needs-restarting command; the reboot-required flag unreadable, or /boot unreadable with no flag. A source that
+    answered "nothing here" gives "": no /boot folder, no modules folder or no kernel in it. The Updates card turns None
     into its one line and exit 3 (it can't vouch for the reboot note), and the reboot tool's `if_pending` goes ahead on
     it (tools/reboot/run). With no package manager nothing is asked: the Updates card never calls it (it shows "update
     status unknown" and exits 0)."""
     if has("pacman"):
-        rc, out, _ = run(["pacman", "-Q", "linux"], 10)
-        fields = out.split()
-        if rc != 0 or len(fields) < 2:
+        # The installed kernels by their folders (`kernel_kinds`), so a host with two kinds compares each with its own.
+        # pacman is not asked: no package name to guess, no package version to turn into a release.
+        kinds = kernel_kinds(modules_dir)
+        if kinds is None:
             return None
-        k = PACMAN_KERNEL.sub(r"\1-", fields[1], count=1)
-        if k != release and k + "-rpi" != release:
-            return "kernel %s -> %s" % (release, k)
-        return ""
+        newest = {}    # kind: its newest release, in `sort -V` order
+        for name in sorted(kinds, key=version_key):
+            newest[kinds[name]] = name
+        if release in kinds:
+            # The running kernel is installed: the newest of its kind is what its kind boots next (another kind is the
+            # boot loader's choice, not read). Not "any other of its kind":
+            # kernel-modules-hook keeps the old kernel's folder until a cleanup at boot moves it, and for good where
+            # that cleanup is not enabled, so the note would outlive the reboot.
+            k = newest[kinds[release]]
+            return "kernel %s -> %s" % (release, k) if k != release else ""
+        if not newest:
+            return ""    # no kernel installed here (a container on its host's kernel): none to compare, an answer
+        # The running kernel is no longer installed: an upgrade replaced it, and one of what is installed boots next
+        # (the newest of each kind is named, since it can't be told which kind is the running one's)
+        return "kernel %s -> %s" % (release, " or ".join(sorted(newest.values(), key=version_key)))
     if has("apt-get"):
         # Proxmox kernels never set reboot-required, so the newest kernel in /boot is compared too
         try:
             names = [n[len("vmlinuz-"):] for n in os.listdir(boot_dir) if n.startswith("vmlinuz-")]
+        except FileNotFoundError:
+            names = []    # no /boot (a container): no kernel there to compare, an answer
         except OSError:
             names = None    # /boot did not answer: the kernels are not compared
         k = sorted(names, key=version_key)[-1] if names else ""
@@ -865,24 +916,31 @@ def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run"):
             return "reboot-required is set, no package named"
         return "for " + ",".join(clean_step(p, 40) for p in pkgs)
     if has("dnf"):
-        rc, _, _ = run(["dnf", "-q", "needs-restarting", "-r"], 30)
-        if rc == 1:    # dnf's own words: 1 = a reboot is needed, 0 = none is; anything else (124 timeout, 127 not found) is no answer
+        rc, out, _ = run(["dnf", "-q", "needs-restarting", "-r"], 30)
+        # dnf's own words: 1 = a reboot is needed, 0 = none is; anything else (124 timeout, 127 not found) is no answer.
+        # Without its plugin dnf also exits 1, with nothing on stdout ("No such command" goes to stderr); the command
+        # itself prints its answer on stdout, -q or not (both read on Rocky 9's dnf 4.14, 2026-11-17)
+        if rc == 1 and out.strip():
             return "core packages updated since boot"
         return "" if rc == 0 else None
     return None    # no package manager the Updates tool knows: nothing was asked
 
 
 def read_journal(run, unit, invocation):
-    """The unit's last run's journal text: its invocation when systemd knows the id, else its last 400 lines (also
-    when the id's read answered empty). Even the invocation is capped (2000 lines, newest kept) so a runaway unit
-    cannot flood the tool. Raises NoAnswer when journalctl gives none (rc != 0: it failed, or run_cmd's 124 timeout):
-    an unread journal names no step, and the last 400 lines may be an older run's."""
+    """The unit's last run's journal text: its invocation when systemd knows the id, else its last 400 lines. The
+    invocation's text is what its processes logged plus systemd's own lines about the run (`INVOCATION_ID=` from pid 1:
+    "Main process exited", "Failed with result"; its processes carry `_SYSTEMD_INVOCATION_ID=`, systemd's lines do not),
+    so a run that failed before it logged still says why. An id whose read answered with no lines at all is that run's
+    answer: the last 400 lines would be an older run's, naming its failed step and offering a Retry for it. Even the
+    invocation is capped (2000 lines, newest kept) so a runaway unit cannot flood the tool. Raises NoAnswer when
+    journalctl gives none (rc != 0: it failed, or run_cmd's 124 timeout): an unread journal names no step."""
     if invocation:
-        rc, out, _ = run(["journalctl", "_SYSTEMD_INVOCATION_ID=" + invocation, "-n", "2000", "-o", "cat", "--no-pager"], 20)
+        # `+` is journalctl's OR: the run's own processes, or pid 1's lines about the run
+        rc, out, _ = run(["journalctl", "_SYSTEMD_INVOCATION_ID=" + invocation, "+", "INVOCATION_ID=" + invocation,
+                          "_PID=1", "-n", "2000", "-o", "cat", "--no-pager"], 20)
         if rc != 0:
             raise NoAnswer("journalctl for %s's log" % unit)
-        if out.strip():
-            return out
+        return out
     rc, out, _ = run(["journalctl", "-u", unit, "-n", "400", "-o", "cat", "--no-pager"], 20)
     if rc != 0:
         raise NoAnswer("journalctl for %s's log" % unit)
