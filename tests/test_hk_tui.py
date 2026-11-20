@@ -981,13 +981,20 @@ def test_every_frame_has_its_head_its_window_and_its_keys_row(monkeypatch, width
     """Every view, a short body and a long one, every height from 3 to 40 rows and every note: exactly `height` rows, the
     head first and the keys row last, none wider than the width, a body cut below ending in its marker with the right
     count, and the row the view names in the window whenever the window has two rows and no note shows."""
-    bodies = []
-    layout = tui.View.layout
+    bodies, drawn = [], {}
+    layout, render = tui.View.layout, term.render_dashboard
 
     def spy(self, app, head, body, *rest, **kw):    # how long the body was: the marker's count is checked against it
         bodies.append(len(body))
         return layout(self, app, head, body, *rest, **kw)
+
+    def once(status_, width_, color, **kw):    # a pure function: a dashboard of the same rows is drawn once here
+        key = (id(status_), width_, color, kw.get("rows"))
+        if key not in drawn:
+            drawn[key] = render(status_, width_, color, **kw)
+        return drawn[key]
     monkeypatch.setattr(tui.View, "layout", spy)
+    monkeypatch.setattr(term, "render_dashboard", once)
     for name, make, st, n_head, head, keys, named in FRAMES:
         view = make()
         app = _app(st)
