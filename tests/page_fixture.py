@@ -19,7 +19,8 @@ fixture's loopback (from the repo's root):
 A browser container that is already running (an MCP server) reaches it by name on its network: start the fixture with
 --network <that network> --bind 0.0.0.0 --page-url http://hk-fixture:8877/ (0.0.0.0 in the fixture's own container,
 which only that network reaches). A browser's POST carries Origin, which must equal the page's origin, so pass
---page-url with the URL the browser opens. Prints its URL once it is ready; SIGTERM (docker stop) ends it."""
+--page-url with the URL the browser opens. Prints its URL once it is ready; SIGTERM (docker stop) ends it, with exit 1
+and the reason on stderr if a spawn of its fake had no script."""
 import argparse
 import datetime
 import json
@@ -362,6 +363,8 @@ def main():
         engine.agent.close()
         engine.close()
         store.close()
+        if fake.script_errors():    # this process's fake is in no pytest process's list: the exit code says it
+            sys.exit("the fake Claude Code's script was wrong: %s" % "; ".join(fake.script_errors()))
     finally:
         shutil.rmtree(base, ignore_errors=True)
 
