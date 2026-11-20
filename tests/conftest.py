@@ -43,10 +43,10 @@ def no_host_kernel_folder(monkeypatch):
 def fake_claude_script_errors():
     """A test whose fake Claude Code hit a script error fails, unless the test expects one: a fake that exits 3 looks
     like any failed turn to housekeepd, so the test's own assertions may never notice (a resend with no run scripted for
-    it ended a case `failed` while the test passed on "idle"). It reads each fake's folder once, after every other
-    fixture's teardown (a fake in its own session that a fixture's kill can't reach may still log after it), so a fake
-    belongs under `tmp_path`, never in a folder a fixture removes: a missing folder fails the test too, as a log nobody
-    could read says nothing."""
+    it ended a case `failed` while the test passed on "idle"). It reads each fake's folder once, after the fixtures
+    that end its processes and remove their folders have torn down (a fake in its own session that a fixture's kill
+    can't reach may still log after it), so a fake belongs under `tmp_path`, never in a folder a fixture removes: a
+    missing folder fails the test too, as a log nobody could read says nothing."""
     from hk_testlib import MADE_FAKES
     yield
     made = list(MADE_FAKES)
@@ -57,6 +57,7 @@ def fake_claude_script_errors():
         if not folder.is_dir():
             gone.append("the fake Claude Code's folder was gone before its log was read: %s" % folder)
         elif folder not in expected:
-            wrong += ["the fake Claude Code's script was wrong: %s: %s" % (folder, e) for e in fake.script_errors()]
+            wrong += ["the fake Claude Code logged a script error (its script, or a bug in the fake): %s: %s"
+                      % (folder, e) for e in fake.script_errors()]
     if gone or wrong:
         pytest.fail("; ".join(gone + wrong))

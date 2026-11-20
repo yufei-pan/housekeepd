@@ -364,7 +364,8 @@ def main():
         engine.close()
         store.close()
         if fake.script_errors():    # this process's fake is in no pytest process's list: the exit code says it
-            sys.exit("the fake Claude Code's script was wrong: %s" % "; ".join(fake.script_errors()))
+            sys.exit("the fake Claude Code logged a script error (its script, or a bug in the fake): %s"
+                     % "; ".join(fake.script_errors()))
     finally:
         shutil.rmtree(base, ignore_errors=True)
 
