@@ -1243,6 +1243,15 @@ def test_a_step_it_does_not_know_fails_loudly(tmp_path, start):
     assert "no_such_step" in proc.stderr() and "no_such_step" in fake.script_errors()[0]
 
 
+def test_a_step_missing_a_key_fails_loudly(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[{"denied": {"tool": "Bash"}}]])    # a denial with no message
+    fake.script_errors_expected = True
+    proc = start(fake)
+    proc.say("x")
+    assert proc.p.wait(10) == 3
+    assert "KeyError: 'message'" in proc.stderr() and "KeyError('message')" in fake.script_errors()[0]    # no crash, no exit 1
+
+
 def test_a_wait_user_inside_a_turn_fails_loudly(tmp_path, start):
     """The real CLI starts a line during a turn only at a tool result (r21 of 2026-11-16): a script that would start one
     mid-turn, with an init of its own and no result before it, is a test author's mistake."""

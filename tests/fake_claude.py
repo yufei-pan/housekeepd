@@ -7,8 +7,8 @@ lists: null for the probed ones, [] for an old CLI) and claude.log. A spawn that
 unknown or used session) still takes its number: give it `[]`. A reader thread sorts stdin; the main thread runs the
 steps. Step vocabulary: the handlers below, named do_<step>. The first step of a run is an implied wait_user, after a
 `start_after` if the run begins with one. After the last step it waits for stdin's end. Anything a test author got
-wrong (a step it doesn't know, a spawn past the script, an `ask` without `--permission-prompt-tool stdio`) prints why
-on stderr and exits 3.
+wrong (a step it doesn't know, or one that leaves out a key it needs, a spawn past the script, an `ask` without
+`--permission-prompt-tool stdio`) prints why on stderr, logs it as a script error and exits 3.
 
 An interrupt with `cancel_queued`, from a CLI that lists CANCELS, drops every message waiting and lists the uuids of
 those that had one; a plain one leaves them, and once the script's steps are done each gets a turn of its own, as the
@@ -60,6 +60,7 @@ import signal
 import sys
 import threading
 import time
+import traceback
 import uuid
 
 LOG_ENV = ("HK_CASE", "HK_AGENT", "HK_SOCKET", "HK_TOKEN_FILE", "PATH", "BASH_DEFAULT_TIMEOUT_MS")
@@ -893,6 +894,9 @@ class Fake:
                 getattr(self, "do_" + name)(step)
             except Aborted:
                 skipping = True
+            except Exception as e:    # a step with a key it needs left out is a test author's mistake, like an unknown step
+                write_all(2, traceback.format_exc().encode())
+                self.bad_script("step %r failed: %r" % (step, e))
         if self.run_queued:
             self.run_the_queued()
         with self.cond:
