@@ -1584,11 +1584,11 @@ change takes it. Reviewers read this first and don't raise these again.
 ### A container with a kernel package installed reads a reboot as pending
 - Kind: known limitation.
 - What the operator sees: a container (an LXC, say) with a kernel package installed runs on its host's kernel, so
-  `uname -r` there names the host's release, which none of the container's own kernels match. On a pacman host (its
-  kernel folders) and an apt host (its `/boot`) the Updates card then shows a "reboot pending" note naming the host's
-  release and the package's kernel, with a Reboot button, on every run. The mirror, on pacman: a host whose kernel
-  folders are all gone (every kernel package removed while it runs) reads no reboot pending, as a container with no
-  kernel does.
+  `uname -r` there names the host's release, which none of the container's own kernels match. In a pacman container
+  (read from its kernel folders) and an apt one (read from its `/boot`) the Updates card then shows a "reboot pending"
+  note naming the host's release and the package's kernel, with a Reboot button, on every run: a tap reboots the
+  container and the note comes back. The other way round, on pacman: a host whose kernel folders are all gone (every
+  kernel package removed while it runs) reads no reboot pending, as a container with no kernel does.
 - Why: the folders and `/boot` can't tell a container from a host; telling them apart needs one more read (systemd's
   `/run/systemd/container`), not tried on a real container, for a shape no host has been seen in.
 - Revisit when: a watched host is a container with a kernel package installed.
@@ -1598,12 +1598,14 @@ change takes it. Reviewers read this first and don't raise these again.
 ### A pacman host without kernel-modules-hook has its running kernel Not asked until the reboot
 - Kind: known limitation.
 - What the operator sees: on a pacman host without kernel-modules-hook (a stock Arch Linux install), a kernel upgrade
-  removes the running kernel's folder, so from the upgrade to the reboot the CVE card says "Not asked: the running
-  kernel", and the tracker is asked about the installed kernel, which doesn't run yet: a bug the upgrade fixed reads as
-  fixed while the old kernel still runs.
-- Why: the running kernel's version is read off its folder, which the hook keeps until the reboot
-  (`hkinv.replaced_kernel`); without it nothing on the host still names that version, and reading it another way
-  (pacman's log of what was installed when the host booted) would be a new part and a guess by time.
+  removes the running kernel's folder (or leaves only a DKMS module's files in it), so from the upgrade to the reboot
+  the CVE card lists the running kernel under "Not asked", and the tracker is asked about the installed kernel, which
+  doesn't run yet: a bug the upgrade fixed reads as fixed while the old kernel still runs.
+- Why: `uname -r` still names the running release, but not which package it came from or which part of it is that
+  package's version. The kind (`pkgbase`) in the kernel's folder answers both (`hkinv.replaced_kernel`): the package
+  that owns the installed kernel of that kind, and the ending to cut off the release. The hook keeps the folder until
+  the reboot; without it nothing on the host ties the release to a package, and reading it another way (by the
+  release's ending, or from pacman's log of what was installed when the host booted) would be a new part and a guess.
 - Revisit when: a watched pacman host has no kernel-modules-hook.
 - Approved: 2026-11-17, chief's decision C98 (not the user's words; the user may reverse it): Q32's option A, a known
   limitation with a README line.

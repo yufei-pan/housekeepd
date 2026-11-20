@@ -118,7 +118,8 @@ installed, joined by "or". How that reads in the shapes that are not plain:
   folders are removed; an upgrade that installs a newer kernel changes the release it names.
 - No modules folder, or no kernel in it, reads as no reboot pending: a container on its host's kernel, but also a host
   whose last kernel package was removed. A container with a kernel package installed gets a note naming the host's
-  release and the package's kernel, with a Reboot button, on every run.
+  release and the package's kernel, with a Reboot button, on every run, though no reboot is pending (a known limit: a
+  tap reboots the container and the note comes back).
 - Kind "" is shared by self-built kernels and Arch Linux ARM's generic kernels (`linux-aarch64`, `linux-armv7`, which
   write no `pkgbase`). A running self-built kernel reads "" beside kernels that have a `pkgbase`, and gets a note when
   a newer kernel of kind "" is installed beside it, a generic one or another self-built kernel.
@@ -990,9 +991,11 @@ Each is explained in `docs/limitations.md`.
   `linux-modules-cleanup.service`, a note with a Reboot button stays after it until the host runs the newest kernel
   of its kind or that folder is removed.
 - A container with a kernel package installed (pacman or apt) gets a reboot note with a Reboot button on every run:
-  it runs on its host's kernel, which none of its own kernels match.
-- On a pacman host without kernel-modules-hook, from a kernel upgrade to the reboot the CVE card names the running
-  kernel Not asked, and asks the tracker about the installed one.
+  it runs on its host's kernel, which none of its own kernels match, and a tap reboots the container and the note
+  comes back.
+- On a pacman host without kernel-modules-hook, from a kernel upgrade to the reboot the CVE card lists the running
+  kernel under Not asked, and asks the tracker about the installed one, so a bug the upgrade fixed reads as fixed before
+  the reboot.
 - Anyone who reads your ntfy topic can copy a fix button into a fake push. It still runs only that one proposed
   fix, once, on your tap from a `page_devices` device. A prompt's push carries the whole command too, and a copied
   Allow answers only that one open prompt, once, from such a device. A CVE push names the CVE and the host on the topic.
