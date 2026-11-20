@@ -57,7 +57,8 @@ A full-screen view of housekeepd for a terminal, kept up to date every 2 s:
                 zellij it shows the command). f unfolds a case's tool outputs. Up/Down and PgUp/PgDn scroll, Esc
                 goes back.
   the tools     pick one, fill its parameters (Up/Down between them), Enter runs it; one that changes something asks
-                once. A run's output shows as it comes; Esc goes back and the run goes on.
+                once, and one marked page only runs only from the page. A run's output shows as it comes; Esc goes
+                back and the run goes on.
 A paste goes into a field (a tool's parameter, a reason, a confirm's line) and is dropped anywhere else.
 Made for, and checked only in, zellij's web client: another terminal works if it happens to, and a problem there is
 fixed only when someone reports it (docs/limitations.md).
