@@ -234,11 +234,17 @@ def make_fake_claude(dir, runs, sessions=(), capabilities=None):
     """Write <dir>/claude, a fake of the Claude Code CLI (tests/fake_claude.py has its steps). runs[n] is the list of
     steps of the n-th spawn, and a spawn that fails at startup (a --resume the fake doesn't know) takes its number
     too: give it []. sessions are ids a --resume finds from the start. capabilities are what its init lists: None for
-    those probed on 2.1.325, [] for an old CLI that can't cancel what waits. Returns a FakeClaude."""
+    those probed on 2.1.325, [] for an old CLI that can't cancel what waits. Returns a FakeClaude. Made again for a folder
+    that has run (a replay: a test's `play`), it keeps the spawn count and the sessions those spawns made, so a --resume
+    finds them; `forget_sessions` drops them."""
     dir = Path(dir)
     dir.mkdir(parents=True, exist_ok=True)
     _write_json(dir / "script.json", runs)
-    _write_json(dir / "sessions.json", {sid: {"mode": "default"} for sid in sessions})
+    try:
+        kept = json.loads((dir / "sessions.json").read_text())
+    except FileNotFoundError:
+        kept = {}
+    _write_json(dir / "sessions.json", {**kept, **{sid: {"mode": "default"} for sid in sessions}})
     _write_json(dir / "cli.json", {"capabilities": capabilities})
     script = dir / "claude"
     script.write_text("#!/bin/sh\nexec %s -I %s --dir %s \"$@\"\n" % (

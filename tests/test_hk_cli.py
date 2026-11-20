@@ -1546,11 +1546,12 @@ EXTRAS = {"question": "Which extras?", "header": "Extras", "multiSelect": True,
 
 
 @pytest.fixture
-def cli_agent():
+def cli_agent(tmp_path):
     """`srv` with a real Engine and the fake claude as its [agent] command, ticked as the daemon ticks it. `play(*runs)`
-    scripts the fake, one list of steps per spawn."""
+    scripts the fake, one list of steps per spawn. The fake lives under tmp_path, which outlasts the fixture: the check
+    for its script errors (tests/conftest.py) reads its log after `base` is gone."""
     base = Path(tempfile.mkdtemp(prefix="hkc-", dir="/tmp"))
-    fake = make_fake_claude(base / "fake", [])
+    fake = make_fake_claude(tmp_path / "fake", [])
     (base / "web").mkdir()
     (base / "out").mkdir()
     (base / "db").mkdir()
@@ -2750,10 +2751,13 @@ def test_ask_finding_opens_its_case_and_prints_the_turn(cli_agent):
     assert cli_agent.store.case(cid)["kind"] == "finding" and cli_agent.store.finding(fid)["case_id"] == cid
     assert "claude: it died at 03:00" in out.splitlines() and lines_of(cli_agent, cid, "you") == []
     assert cli_agent.fake.mode(0) == "default"
-    cli_agent.play([GOOD_END])
+    cli_agent.play([], [{"text": "and again"}, GOOD_END])    # the fake counts spawns across plays: this is spawn 1
     code, out, err = run_hk(["ask", "--no-wait", "--finding=#%d" % fid], cli_agent)    # the same case again
     assert code == 0 and case_of(out) == cid and len(cli_agent.store.cases()) == 1
+    wait_until(lambda: "and again" in lines_of(cli_agent, cid, "claude"))
     idle(cli_agent, cid)
+    assert lines_of(cli_agent, cid, "claude") == ["it died at 03:00", "and again"]    # the turn ran, on the session it resumed
+    assert "--resume" in cli_agent.fake.spawns()[1]["argv"]
 
 
 def test_ask_finding_refusals(cli_agent):

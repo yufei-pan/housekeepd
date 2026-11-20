@@ -1881,11 +1881,13 @@ ONE_QUESTION = [{"question": "Which color?", "header": "Color", "multiSelect": F
 
 
 @pytest.fixture
-def agent_srv():
+def agent_srv(tmp_path):
     """A real Engine behind `serve`, its [agent] command a fake claude and every path under a temp folder. `play(*runs)`
-    scripts the fake, one list of steps per spawn. The clock is the real one: a child is waited for with wait_until."""
+    scripts the fake, one list of steps per spawn. The clock is the real one: a child is waited for with wait_until. The
+    fake lives under tmp_path, which outlasts the fixture: the check for its script errors (tests/conftest.py) reads
+    its log after `base` is gone."""
     base = Path(tempfile.mkdtemp(prefix="hka-", dir="/tmp"))
-    fake = make_fake_claude(base / "fake", [])
+    fake = make_fake_claude(tmp_path / "fake", [])
     config = Config(db=base / "db" / "h.sqlite", socket=base / "agent.sock", cli_token=base / "agent.token",
                     timezone="UTC", tokens={"vps": KNOWN_SECRET},
                     agent=AgentConfig(command=fake.path, path=("/opt/hk-test-bin",), typed_mode="auto"))
@@ -1982,7 +1984,7 @@ def test_ask_refuses_what_it_cant_read(agent_srv, body, want):
 
 
 def test_every_new_page_post_needs_the_run_code(agent_srv):
-    cid, prompt = ask_and_wait_prompt(agent_srv, [BASH_ASK, GOOD_END])
+    cid, prompt = ask_and_wait_prompt(agent_srv, [BASH_ASK, GOOD_END], [GOOD_END])    # the second: the CLI token's /api/ask below
     routes = [("/api/ask", {"text": "x"}), ("/api/ask/%d/stop" % cid, {}), ("/api/prompts/%d" % prompt["id"], {"allow": False})]
     for path, body in routes:
         status, answer = call(agent_srv, "POST", path, body, NTFY_LIKE)

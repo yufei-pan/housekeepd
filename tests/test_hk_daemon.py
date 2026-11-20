@@ -203,11 +203,11 @@ def test_daemon_starts_runs_cards_and_serves_status(daemon):
     assert "triage off (no triage_url or triage_key)" in daemon.log.read_text()
 
 
-def test_daemon_status_says_the_agent_is_enabled(daemon):
+def test_daemon_status_says_the_agent_is_enabled(daemon, tmp_path):
     off = daemon.start().get("/api/status")["agent"]
     assert off["enabled"] is False and "command" in off["why"] and off["running"] == []
     daemon.stop()
-    fake = make_fake_claude(daemon.base / "fake", [])
+    fake = make_fake_claude(tmp_path / "fake", [])
     with open(daemon.base / "hk.toml", "a") as f:
         f.write('[agent]\ncommand = "%s"\n' % fake.path)
     status = daemon.start().get("/api/status")
@@ -297,10 +297,10 @@ def test_daemon_exits_cleanly_on_sigterm_and_kills_tools(daemon):
     assert daemon.proc.wait(10) == 0
 
 
-def test_sigterm_mid_turn_continues_after_the_next_start(daemon):
+def test_sigterm_mid_turn_continues_after_the_next_start(daemon, tmp_path):
     """A real SIGTERM: the child, in its own group, is ended within the grace, the row stays `running`, the exit is
     clean, and the next start continues the turn with --resume in strict mode."""
-    fake = make_fake_claude(daemon.base / "fake", [[{"text": "working"}], [{"text": "working again"}]])    # mid-turn
+    fake = make_fake_claude(tmp_path / "fake", [[{"text": "working"}], [{"text": "working again"}]])    # mid-turn
     with open(daemon.base / "hk.toml", "a") as f:
         f.write('[agent]\ncommand = "%s"\n' % fake.path)
     (daemon.base / "db").mkdir(exist_ok=True)
@@ -626,8 +626,8 @@ def test_paths_that_cant_be_made_arent_fatal(daemon):
     assert str(daemon.base / "a-file" / "t") in log and str(daemon.base / "a-file" / "p") in log
 
 
-def test_the_daemon_has_a_scout_loop(daemon):
-    fake = make_fake_claude(daemon.base / "fake", [[{"text": "Looked."}, {"result": "success", "text": "Looked."}]])
+def test_the_daemon_has_a_scout_loop(daemon, tmp_path):
+    fake = make_fake_claude(tmp_path / "fake", [[{"text": "Looked."}, {"result": "success", "text": "Looked."}]])
     with open(daemon.base / "hk.toml", "a") as config:
         config.write('[agent]\ncommand = "%s"\n[scout]\nat = "00:00"\n' % fake.path)
     daemon.start()
