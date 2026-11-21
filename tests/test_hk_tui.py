@@ -984,6 +984,9 @@ def test_the_conversation_tap_runs_zellij_only_on_enter(monkeypatch):
     assert ran == [["zellij", "action", "new-tab", "--name", "case 23", "--", "/made/up/sh", "-ic", RESUME]]
     assert "Opened in a new tab: " + RESUME in "".join(texts(app.stack[-1].frame(app, 200, 30)))
     assert client.posts == []
+    monkeypatch.delenv("SHELL")    # no shell named: the tab runs /bin/sh
+    _drive(client, [tui.CaseView(23)], [["3"], ["enter"]])
+    assert ran[-1][5:8] == ["--", "/bin/sh", "-ic"] and ran[-1][-1] == RESUME
 
 
 def test_a_note_is_cleared_by_the_next_key():
@@ -1199,11 +1202,17 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True})
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson")
+        if srv.run_reset:
+            self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
+        if srv.run_reset:
+            self.wfile.write(b'40\r\n{"out": "smbd is ')    # a chunk of 64 bytes, 15 of them sent: then the connection ends
+            return
         for line in srv.run_lines:
             self.wfile.write((json.dumps({"out": line}) + "\n").encode())
             self.wfile.flush()
-        self.wfile.write((json.dumps({"done": srv.run_done}) + "\n").encode())
+        if srv.run_done is not None:    # None: the stream ends here, before its last line, the one with the result
+            self.wfile.write((json.dumps({"done": srv.run_done}) + "\n").encode())
 
 
 class FakeAPI(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -1217,6 +1226,7 @@ class FakeAPI(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.cases = {cid: case_detail(cid) for cid in (21, 22, 23, 24, 25, 26)}
         self.run_lines = ["## Restarted\n", "smbd is active\n"]
         self.run_done = {"exit": 0, "wall_s": 0.4, "run_id": 5}
+        self.run_reset = False    # the stream breaks in the middle of a chunk: what a reset or a cut body gives the client
 
     def posts(self, path=None):
         with self.lock:
@@ -1534,7 +1544,7 @@ def test_a_finding_cards_heading_is_wrapped_with_the_rest_and_keeps_the_host_and
 
 
 @pytest.mark.parametrize("kw,says", [(dict(differs=True, allow_why="what would run differs from what you read"),
-                                      "what would run differs"), (dict(cut=True), "")])
+                                      "what would run differs"), (dict(cut=True), "cut: hk ask --case 24 shows it whole")])
 def test_a_prompt_the_server_calls_cut_or_different_has_only_deny(api, screen, kw, says):
     api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [dict(PROMPT, **kw)]})
     t = screen()
@@ -1937,7 +1947,8 @@ def test_the_guards_route_k_replaced_are_gone():
     dropped (Keys.drop), and a note is bounded by the window, not by a count of rows (NOTE_ROWS)."""
     for path in (HK / "hkcore" / "tui.py", HK / "docs" / "design.md"):
         text = path.read_text()
-        for name in ("INERT_S", "drop(", "NOTE_ROWS", "settle(", "The taps are new"):
+        for name in ("INERT_S", "drop(", "NOTE_ROWS", "settle(", "The taps are new", "PromptView", "prompt_of", "_ignore",
+                     "forget=", "sh -c"):
             assert name not in text, (path.name, name)
     assert "def " + "settle" not in Path(__file__).read_text()
 
@@ -2108,7 +2119,8 @@ def test_a_3_kb_paste_into_a_reason_shows_the_cursor_and_the_keys_and_up_reaches
 # -- smaller rules ---------------------------------------------------------------------------------------------
 
 def test_a_run_whose_stream_ends_with_no_result_says_so(api, screen):
-    """The server closed the stream before its last line, the one with the result: hk run exits 3 with these words."""
+    """The server ends the stream before its last line, the one with the result (the fake sends none when `run_done` is
+    None): hk run exits 3 with these words."""
     api.tools = [{"name": "unit-restart", "description": "Restarts a unit."}]
     api.run_done = None
     t = screen()
@@ -2129,3 +2141,27 @@ def test_hk_run_whose_stream_ends_with_no_result_exits_3_with_the_same_words(api
                        stdin=subprocess.DEVNULL)
     assert r.returncode == 3 and "smbd is active" in r.stdout
     assert r.stderr == "hk: housekeepd closed the connection before the run finished\n"
+
+
+def test_a_run_whose_connection_breaks_mid_stream_says_housekeepd_stopped_answering(api, screen):
+    """A cut body (what a reset gives the client) is not the server's closing the stream: the words are another."""
+    api.tools = [{"name": "unit-restart", "description": "Restarts a unit."}]
+    api.run_reset = True
+    t = screen()
+    t.until("2 things need you")
+    t.press("down", "enter")
+    t.until("[1] Restart smbd")
+    t.tap(1)
+    t.until("Restart smbd on hub?")
+    t.press("y", "enter")
+    t.until("housekeepd stopped answering on %s before the run finished" % api.sock)
+    assert "Done." not in t.frame() and "closed the connection" not in t.frame()
+
+
+def test_hk_run_whose_connection_breaks_mid_stream_exits_3_with_the_same_words(api):
+    api.run_reset = True
+    r = subprocess.run([sys.executable, str(HK / "bin" / "hk"), "--socket", api.sock, "--token-file", api.token_file,
+                        "run", "unit-restart", "--host", "hub"], capture_output=True, text=True, timeout=60,
+                       stdin=subprocess.DEVNULL)
+    assert r.returncode == 3
+    assert r.stderr == "hk: housekeepd stopped answering on %s before the run finished\n" % api.sock
