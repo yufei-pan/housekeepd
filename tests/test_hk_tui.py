@@ -536,7 +536,8 @@ def test_tab_marks_the_next_tap_and_reaches_a_tenth():
     assert len(labels) == 11 and labels[9] == "Resolve"
     for _ in range(10):
         view.key(app, "tab")
-    assert view.mark[1] == "Resolve" and _marked(texts(view.frame(app, 100, 60))) == ["> [10] Resolve"]
+    lines = texts(view.frame(app, 100, 60))
+    assert view.mark[1] == "Resolve" and "> Resolve" in lines and _marked(lines) == []    # the tenth has no number
     view.key(app, "tab")
     view.key(app, "tab")    # past the last: the first again
     assert view.mark[1] == "Deny prompt 40"
@@ -545,6 +546,29 @@ def test_tab_marks_the_next_tap_and_reaches_a_tenth():
     view.mark = None
     view.key(app, "backtab")    # from no mark, Shift-Tab marks the last
     assert view.mark[1] == "Dismiss"
+
+
+def test_taps_ten_and_up_are_drawn_with_no_number_since_no_key_types_one():
+    """A case with two command prompts, five verbs and a conversation has ten taps: `[10]` would be read as 1 then 0,
+    and 1 marks Allow prompt 31. Only the first nine are numbered; Tab reaches a later one."""
+    prompts = [PROMPT, dict(PROMPT, id=32)]
+    view = tui.CaseView(24)
+    view.c = case_detail(24, taps=["resolve", "noise", "should-push", "expected", "dismiss"],
+                         agent={"state": "idle", "session": "s", "resume_cmd": RESUME, "prompts": prompts})
+    app = _app()
+    lines = texts(view.frame(app, 100, 60))
+    taps = [t for t in lines if re.match(r"[ >] (\[\d+\] )?(Allow|Deny|Resolve|Noise|Should|Expected|Dismiss|Open the)", t)]
+    assert len(view.taps) == 10 and taps == [
+        "  [1] Allow prompt 31", "  [2] Deny prompt 31", "  [3] Allow prompt 32", "  [4] Deny prompt 32",
+        "  [5] Resolve", "  [6] Noise", "  [7] Should have pushed", "  [8] Expected", "  [9] Dismiss",
+        "  Open the conversation"]
+    assert not any("[10]" in t for t in lines)
+    for k in ("1", "0"):    # typing what the old picture said: 1 marks Allow, and the 0 marks nothing more
+        view.key(app, k)
+    assert view.mark == ("allow", "Allow prompt 31", 31)
+    for _ in range(9):
+        view.key(app, "tab")
+    assert view.mark[1] == "Open the conversation" and "> Open the conversation" in texts(view.frame(app, 100, 60))
 
 
 def test_a_marked_tap_is_scrolled_into_view_on_a_short_pane():

@@ -392,13 +392,15 @@ def case_taps(c):
 
 
 def tap_rows(taps, mark, width):
-    """The taps one a row, `[1] Resolve`, the marked one drawn as the list's marked row; and the marked row's place."""
+    """The taps one a row, `[1] Resolve`, the marked one drawn as the list's marked row; and the marked row's place. Only
+    the first nine have a number, since no key types a tenth (`[10]` would be read as 1 then 0): Tab reaches a later one."""
     rows, at = [], None
     for i, t in enumerate(taps):
         marked = t.id() == mark
         if marked:
             at = len(rows)
-        rows += hard_wrap([("%s[%d] %s" % ("> " if marked else "  ", i + 1, term.safe(t.label)),
+        number = "[%d] " % (i + 1) if i < len(TAP_KEYS) else ""
+        rows += hard_wrap([("%s%s%s" % ("> " if marked else "  ", number, term.safe(t.label)),
                             "reverse bold" if marked else "bold")], width)
     return rows, at
 
