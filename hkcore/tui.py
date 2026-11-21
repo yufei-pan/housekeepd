@@ -796,9 +796,13 @@ class ItemView(View):
                 self.mark, self.follow = ids[(i + (1 if k == "tab" else -1)) % len(ids)], True
         elif k == "enter":
             tap = next((t for t in self.taps if t.id() == self.mark), None)
-            if tap is not None and not self.busy:    # one request at a time: the next would cross its answer
-                self.mark = None
-                self.act(app, tap)
+            if tap is None or self.busy:    # one request at a time: the next would cross its answer
+                return
+            if not self.follow:    # scrolled away from the marked tap: Enter brings it back and sends nothing; a tap
+                self.follow = True    # goes out only while it is drawn marked in the window (layout sets `follow` so)
+                return
+            self.mark = None
+            self.act(app, tap)
         elif not self.scroll_key(k):
             self.other_key(app, k)
 

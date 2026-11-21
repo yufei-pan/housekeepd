@@ -850,6 +850,32 @@ def test_a_tenth_tap_is_sent_with_tab_and_enter():
     assert client.posts == [("/api/cases/24/resolve", {})]
 
 
+def test_enter_sends_only_a_tap_that_is_drawn_marked_in_the_window():
+    """Mark Allow under a long command's text, scroll until it is gone, Enter: the window goes back to the tap and
+    nothing is sent; the next Enter sends it, with its tap and its command in view."""
+    def read():
+        return _Client(cases={24: case_detail(24, evidence="evidence line\n" * 60,
+                                              agent={"state": "waiting", "prompts": [PROMPT]})})
+    size, scroll = (100, 12), [["1"]] + [["pgdn"]] * 3
+
+    def shown(app):
+        return [plain(t) for t in app.frames[-1]]
+    client = read()
+    app = _drive(client, [tui.CaseView(24)], scroll, size)
+    assert client.posts == [] and not any("Allow prompt 31" in t for t in shown(app))    # marked, and out of the window
+    assert app.stack[-1].mark == ("allow", "Allow prompt 31", 31)
+    client = read()
+    app = _drive(client, [tui.CaseView(24)], scroll + [["enter"]], size)
+    assert client.posts == [] and "> [1] Allow prompt 31" in shown(app)    # back in the window, and not sent
+    assert app.stack[-1].mark is not None
+    client = read()
+    _drive(client, [tui.CaseView(24)], scroll + [["enter"], ["enter"]], size)
+    assert client.posts == [("/api/prompts/31", {"allow": True})]
+    client = read()    # the scroll and the Enter in one read: no frame between them, and still nothing is sent
+    _drive(client, [tui.CaseView(24)], [["1"], ["pgdn", "pgdn", "pgdn", "enter"]], size)
+    assert client.posts == []
+
+
 def _expected():
     c = case_detail(23, taps=["resolve", "expected", "dismiss"], expected_words="Mark this as expected on hub?")
     return _Client(cases={23: c}), [tui.CaseView(23)], [["2"], ["enter"]], ("/api/cases/23/expected", {})
