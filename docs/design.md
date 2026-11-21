@@ -2848,8 +2848,11 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   as spaces; every other view drops it with a note. So pasted digits, Enter and "y" never send, even where the marks
   come. zellij writes a paste's start mark as its own write and holds a paste until its end (measured through zellij
   0.46.0), so a start mark is never split by more than the Esc wait and a paste always ends. An end mark inside the
-  pasted text itself ends the paste early and the rest is read as keys; that takes a crafted clipboard pasted outside
-  a field, and even then only Enter sends (not an issue).
+  pasted text itself ends the paste there, and the rest of the text is typed keys, Enter among them: the TUI cannot
+  tell a forged end mark from the real one (the protocol has no nonce), and the same text pasted at the shell's prompt
+  in the same pane ends the shell's paste at the same mark and runs its tail as a command line. So no code here: a
+  guard in the TUI would protect the smaller target while the shell stays open, and the fix belongs in the terminal
+  that builds the paste, which should strip the end mark from the pasted text.
 - **Every action is a route the page uses, with its payload.** A finding's fix button posts `/api/run` `{tool, host,
   args, confirm: true, for: {tool, host, key}}` after its one confirm in the page's words (the server's `fix_label` on
   the host and the tool's description from `/api/tools`, else the tool, host and arguments; `confirm_words`); a button
