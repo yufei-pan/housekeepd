@@ -2279,7 +2279,10 @@ def test_ambient_background_tasks_do_not_hold_stdin_open(runner, fake, clock):
 # -- stop, slots, the 6 h limit, out of limit -------------------------------------------------------------------------
 
 LONG_TOOL = {"tool": "Bash", "input": {"command": "sleep 60"}, "seconds": 60, "output": "never"}
-WONT_GO = [{"ignore_term": True}, {"text": "in"}, {"sleep": 30}]
+# A turn an interrupt doesn't end and a SIGTERM doesn't stop. No probe showed a real CLI do either: an interrupt while
+# Claude wrote ended the turn at once (p01 to p05 of the R57 probe, 2.1.330). It stands in for a stuck one, which the
+# Stop's SIGTERM and SIGKILL are for.
+WONT_GO = [{"ignore_term": True}, {"ignore_interrupt": True}, {"text": "in"}, {"sleep": 30}]
 OUT = {"result": "success", "text": "You've hit your limit", "is_error": True}
 
 
@@ -2352,7 +2355,7 @@ def test_stop_interrupts_closes_and_voids(runner, fake, clock):
 
 def test_stop_holds_stdin_open_until_the_interrupts_result(runner, fake, clock):
     """Interrupt, then the result, then the end: the interrupt followed at once by the end was never probed."""
-    play(fake, WONT_GO)    # answers the interrupt and goes on: no result comes
+    play(fake, WONT_GO)    # a stuck turn: the interrupt is answered and no result comes
     cid = runner.ask(None, "go", clock.t)
     stuck(runner, cid)
     proc = runner._procs[cid]
@@ -3546,9 +3549,14 @@ def test_a_process_whose_end_raised_voids_its_open_prompt(runner, fake, clock, m
 # -- a restart: what the daemon's stop leaves, and what the next start does with it ---------------------------------
 
 
-# A text-only turn in the middle of something, until it is killed or its stdin ends: the fake's steps end there. A word
-# written to it stays queued in Claude Code, never started, as the real CLI keeps one until the turn's result (r21).
+# A text-only turn in the middle of something, until it is killed, its stdin ends or an interrupt ends it: the fake's
+# steps end there. A word written to it stays queued in Claude Code, never started, as the real CLI keeps one until the
+# turn's result (r21).
 WORKING = [{"text": "working"}]
+# The same, stopped with its process still on its way out when the daemon stops: the interrupt ends the turn at once, as
+# the real CLI's did (p01 to p05 of the R57 probe), and the process stays until it is killed, where the real one left
+# 0.3 to 0.7 s after stdin's end.
+LEAVING = [{"linger": True}, *WORKING]
 
 
 class Booted:
@@ -3598,9 +3606,9 @@ def daemon(tmp_path, fake, clock):
     booted.down()
 
 
-def mid_turn(daemon, fake, *more, words="go"):
+def mid_turn(daemon, fake, *more, words="go", first=WORKING):
     """A first start with a typed turn in the middle of something; the case."""
-    play(fake, WORKING, *more)
+    play(fake, first, *more)
     runner = daemon.boot()
     cid = runner.ask(None, words, daemon.clock.t)
     wait_until(lambda: "working" in texts(runner, cid, "claude"))
@@ -3991,7 +3999,7 @@ def test_a_claim_that_loses_the_race_with_the_stop_goes_back_to_the_queue(tmp_pa
 
 
 def test_a_user_stop_just_before_the_daemons_is_not_continued(tmp_path, fake, clock, daemon):
-    cid = mid_turn(daemon, fake)
+    cid = mid_turn(daemon, fake, first=LEAVING)
     runner = daemon.runner
     runner.stop_turn(cid, "", clock.t)
     daemon.stop.set()
@@ -4001,7 +4009,7 @@ def test_a_user_stop_just_before_the_daemons_is_not_continued(tmp_path, fake, cl
 
 
 def test_words_after_a_user_stop_start_as_themselves_after_a_restart(tmp_path, fake, clock, daemon):
-    cid = mid_turn(daemon, fake, GOOD)
+    cid = mid_turn(daemon, fake, GOOD, first=LEAVING)
     runner = daemon.runner
     runner.stop_turn(cid, "", clock.t)
     runner.ask(cid, "new intent", clock.t)
@@ -4999,14 +5007,16 @@ def test_a_stop_after_the_turns_result_names_a_word_the_cli_then_cancels(runner,
 def test_a_stop_after_the_turns_result_to_an_old_cli_says_the_cancel_wasnt_confirmed(runner, fake, clock, tmp_path):
     """The same word, to a Claude Code whose init lists no CANCELS: the plain interrupt cancels nothing, no answer lists
     anything, and `unseen` no longer holds the word, so the line must still say the cancel wasn't confirmed (it reads
-    `stamps`, never `unseen`), and the word does run, as the CLI's plain interrupt leaves a queued word to."""
+    `stamps`, never `unseen`). The word's own turn is the one the interrupt ends: the real CLI starts it at once after
+    the result (r21; p23 of the R57 probe), and a plain interrupt with no turn running ends the turn of the line about
+    to start (runs 10 and 12 of the 2.1.325 probe), before any model call, so it never runs."""
     cid, hold = a_word_queued_at_a_result(runner, fake, clock, tmp_path, capabilities=[])
     runner.stop_turn(cid, "the user", clock.t)
     assert stop_lines(runner, cid) == ["stopped: the user; " + UNCONFIRMED]
     wait_until(lambda: stop_requests(fake) == [{"subtype": "interrupt"}])
     hold.write_text("")
     wait_until(lambda: exited(fake))
-    assert ran(runner, cid) == ["ran: also check X"]
+    assert not ran(runner, cid)
     settle(runner, clock, cid)
     assert row(runner, cid)["agent_last"] == "stopped" and row(runner, cid)["agent_held"] is None
     assert len(fake.spawns()) == 1
@@ -5365,7 +5375,7 @@ def test_a_restart_with_no_usable_command_pushes_for_a_cut_off_turn_only(tmp_pat
 
 
 def test_a_users_stop_the_exit_never_wrote_beats_an_unusable_command(tmp_path, fake, clock, daemon):
-    cid = mid_turn(daemon, fake)
+    cid = mid_turn(daemon, fake, first=LEAVING)
     runner = daemon.runner
     runner.stop_turn(cid, "", clock.t)
     daemon.stop.set()
@@ -5390,7 +5400,8 @@ def use(id, command):
 
 
 def test_a_prompt_crossing_a_stop_is_no_block_and_no_run(runner, fake, clock, gate):
-    """The CLI wrote a can_use_tool just before it read the interrupt, then cancelled it; its error result lists it."""
+    """The CLI wrote a can_use_tool just before it read the interrupt, then cancelled it; its error result lists it. The
+    script plays that answer to the interrupt as raw events, so the fake's own ends nothing (`ignore_interrupt`)."""
     cut = {"event": {"type": "user", "parent_tool_use_id": None, "message": {"content": [
         {"type": "tool_result", "tool_use_id": "t1", "content": "The user doesn't want to proceed.", "is_error": True}]}}}
     denied = {"event": {"type": "result", "subtype": "error_during_execution", "is_error": True,
@@ -5400,7 +5411,8 @@ def test_a_prompt_crossing_a_stop_is_no_block_and_no_run(runner, fake, clock, ga
     request = {"event": {"type": "control_request", "request_id": "r1", "request": {
         "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "touch /srv/x"}, "tool_use_id": "t1"}}}
     cancel = {"event": {"type": "control_cancel_request", "request_id": "r1"}}
-    play(fake, [use("t1", "touch /srv/x"), {"wait_file": str(gate)}, request, cancel, cut, denied])
+    play(fake, [{"ignore_interrupt": True}, use("t1", "touch /srv/x"), {"wait_file": str(gate)}, request, cancel, cut,
+                denied])
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: (runner.view(row(runner, cid))["live"] or {}).get("tool"))
     runner.stop_turn(cid, "the user", clock.t)

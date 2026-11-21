@@ -1147,9 +1147,10 @@ def replying(runner, fake, clock, tmp_path):
 
 
 def stopped_look(runner, fake, clock, tmp_path):
-    """A look a person stopped, its process still on its way out."""
+    """A look a person stopped, its process still on its way out: the interrupt ends its turn at once, as the real CLI's
+    did (p01 to p05 of the R57 probe), and the process stays until the gate, where the real one takes 0.3 to 0.7 s."""
     gate = tmp_path / "gate"
-    play(fake, [{"wait_file": str(gate)}], GOOD)
+    play(fake, [{"linger": str(gate)}, {"wait_file": str(gate)}], GOOD)
     cid = runner.scout_now(clock.t)
     wait_until(lambda: len(fake.spawns()) == 1 and runner._procs[cid].saw_init)
     runner.stop_turn(cid, "", clock.t)
