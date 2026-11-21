@@ -776,7 +776,8 @@ ONE_KEYS = [chr(c) for c in range(0x20, 0x7f)] + ["tab", "backtab", "up", "down"
 @pytest.mark.parametrize("name", ["finding", "case", "confirm", "reason", "tools", "form"])
 def test_only_enter_sends(monkeypatch, name):
     """Every printable key, Tab, the arrows and Esc, one at a time, and texts a paste with no marks (a touch device)
-    holds, read together and one key a read: nothing is posted and no zellij runs, in any view that can act."""
+    holds, read together and one key a read: nothing is posted and no zellij runs, in any view that can act. Also
+    after a tap is marked (six Tabs): the texts, and then each key that is no character (Esc, the arrows, PgDn...)."""
     ran = []
     monkeypatch.setattr(tui.subprocess, "run", lambda *a, **kw: ran.append(a))
     monkeypatch.setenv("ZELLIJ", "0")
@@ -784,6 +785,7 @@ def test_only_enter_sends(monkeypatch, name):
     runs = [[[k]] for k in ONE_KEYS]
     runs += [[tui.parse_keys(text)] for text in PASTED_AS_KEYS] + [[[k] for k in text] for text in PASTED_AS_KEYS]
     runs.append([["tab"]] * 6 + [[k] for k in "".join(PASTED_AS_KEYS)])    # with a tap marked first
+    runs += [[["tab"]] * 6 + [[k]] for k in ONE_KEYS if len(k) > 1]    # and Esc, the arrows, PgDn... after a mark
     for batches in runs:
         client = _Client(st, cases, tools)
         app = _drive(client, views[name](), batches)
