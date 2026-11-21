@@ -2807,14 +2807,17 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
 - **Screens are functions of what the server sent.** `rows_of(status)` is the list: what needs you (the prompts
   waiting, the warn and fail findings, then the open cases with `needs_you` and no prompt, as the page's Needs you),
   the notes, housekeepd's agent turns (`claude.agent.turns`), then the other open cases (the page's Cases), each case
-  once, numbered in that order. The dashboard view is `term.render_dashboard` fitted to the window; a finding's view is
-  its line and the why of its case, its taps, then its card's section (`term.stream_lines`); a case's is its title and
-  its conversation's state with the prompts that wait, whole (`term.prompt_block`, from the detail, never the status's
-  cut copy), its taps, then the rest of `cli.case_text`, what `hk show <id>` prints (`f` unfolds its tool outputs). So
-  a view opens on what it is and what can be done. Every piece of text goes through `term.safe` first; a body is cut
-  into the width at any character, so a command or a log keeps every space.
+  once among the case rows (a case with a waiting prompt or a turn has that row too), numbered in that order. The
+  dashboard view is `term.render_dashboard` fitted to the window; a finding's view is its line and the why of its case,
+  its taps, then its card's section (`term.stream_lines`); a case's is its title and its conversation's state with the
+  prompts that wait, whole (`term.prompt_block`, from the detail, never the status's cut copy), its taps, then the rest
+  of `cli.case_text`, what `hk show <id>` prints (`f` unfolds its tool outputs). So a view opens on what it is and what
+  can be done. Every piece of text goes through `term.safe` first; a body is cut into the width at any character, so a
+  command or a log keeps every space.
 - **A frame is a head, one window and a keys row.** The head is a fixed row (two on the list: the verdict and the line
-  that says which tools are off), clipped, never wrapped; a title too long for its row is whole at the top of the body.
+  that says which tools are off), clipped, never wrapped; the list's head, and a case's, a confirm's, a reason's and a
+  form's title, when too long for its row, are whole at the top of the body (a finding's head, which names its host and
+  tool, and a run's, whose state is kept in view, are only clipped).
   The keys row is last, clipped. Everything that grows is a row of the window between them: an item's lines and its
   taps (one a row), a confirm's words and its typed line, a form's tool description and fields, a run's output and how
   it ended. So only `fit` ever cuts, and a body cut at the bottom always ends in a "… N more lines" row, even when one
@@ -2826,14 +2829,17 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   A run's state is in its head row ("· running", "· done", "· failed"), so it shows while the output is scrolled up.
   A pane too short for the head, one window row and the keys loses the head's second row first.
 - **Only Enter sends.** A number (1 to 9 only: no `isdigit`) or Tab and Shift-Tab mark a tap, which is drawn as the
-  list's marked row, and Enter sends the marked one and lets go of it; Enter with nothing marked does nothing. A confirm
+  list's marked row (only the first nine taps are numbered, since no key types a tenth: Tab reaches the rest), and
+  Enter sends the marked one and lets go of it; Enter with nothing marked does nothing, and so does an Enter while the
+  window is scrolled away from the marked tap, except that it takes the window back to it, so a tap goes out only
+  while it is drawn marked in the window. A confirm
   is a typed line under its words: `y` (or `yes`) and Enter goes ahead; Enter on anything else, or Esc, runs nothing and
   goes back. Everything that sends is a tap: a case's Allow and Deny of each command prompt, and Open the conversation.
   So no request that changes anything, and no `zellij action`, goes out on any key but Enter, and text with no line
-  break in it can only mark, scroll, type or open a view. That is what keeps a paste safe where the terminal sends it
-  as keys: zellij's web client on a touch device (a phone, a tablet, a laptop with a touch screen) sends a paste as one
-  character at a time, with no paste marks, and its input field drops line breaks (read in zellij 0.46.0's web client,
-  not tried on a device). The list's cursor holds the item's
+  break in it can only mark, scroll, type, open a view or quit (a `q` outside a typed line quits; nothing is sent). That
+  is what keeps a paste safe where the terminal sends it as keys: zellij's web client on a touch device (a phone, a
+  tablet, a laptop with a touch screen) sends a paste as one character at a time, with no paste marks, and its input
+  field drops line breaks (read in zellij 0.46.0's web client, not tried on a device). The list's cursor holds the item's
   identity (`tool|host|key`, a case's id, as the page keys them) and the mark the tap's (its kind, label and data),
   never a row number: a refresh that reorders the list or the taps keeps them on what they named, and one that changes
   or removes the marked tap lets go of the mark. Taps are taken from the frame drawn last, so a number read before a

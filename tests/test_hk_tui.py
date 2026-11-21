@@ -1015,7 +1015,7 @@ def _frames():
     verdict = clipped("2 things need you · 1 note")
     reason = "Deny prompt 31: a reason, if you like"
     form_keys = "↑↓ field · type to edit · Enter run · Esc back"
-    tools_keys = "↑↓ move · Enter fill and run · Esc back · q quit"
+    tools_keys = tui.TOOLS_KEYS
     return [
         ("list", lambda: lst(st, 0), st, 1, verdict, tui.LIST_KEYS, "> 1 "),
         ("list long", lambda: lst(many, 40), many, 2, verdict, tui.LIST_KEYS, "> 41 "),
@@ -1592,7 +1592,7 @@ def test_keys_read_together_never_act_on_a_view_that_was_not_drawn(api, screen):
     t.send("\r\r")
     t.until("Run Journal on hub")
     t.press("esc")
-    t.until("↑↓ move · Enter fill and run")
+    t.until(tui.TOOLS_KEYS)
     _back_to(t, api, "/api/status", tui.LIST_KEYS)    # (the tools list reads nothing again; the list does)
     assert api.posts() == []
     t.press("G", "enter")    # a typed line sent with its Enter and a q behind it: the q is not a quit
@@ -1677,7 +1677,7 @@ def test_the_tools_form_runs_with_the_pages_payload_and_confirms_a_change(api, s
     t.press("esc")
     t.until("↑↓ field")
     t.press("esc")
-    t.until("↑↓ move · Enter fill and run")
+    t.until(tui.TOOLS_KEYS)
     t.press("down", "enter")
     t.until("one of: hub, gpu1, vm1")
     assert "Restarts a unit." in t.frame()    # its description, in its form
@@ -1688,7 +1688,7 @@ def test_the_tools_form_runs_with_the_pages_payload_and_confirms_a_change(api, s
     t.press("esc")
     t.until("↑↓ field")
     t.press("esc")
-    t.until("↑↓ move · Enter fill and run")
+    t.until(tui.TOOLS_KEYS)
     t.press("down", "enter")    # page only: no form
     t.until("answer runs only from the page.")
     assert "Run Answer" not in t.frame()
@@ -1743,7 +1743,8 @@ def test_the_conversation_tap_outside_zellij_shows_the_command_and_runs_nothing(
 
 def test_texts_trickled_as_a_touch_device_pastes_post_nothing_and_run_no_zellij(api, screen):
     """zellij's web client on a touch device sends a paste as single characters, a few ms apart, with no paste marks and
-    no line breaks: in every view that can act, they mark, scroll or are typed, and nothing is sent."""
+    no line breaks: in every view that can act, they mark, scroll or are typed, and nothing is sent. A q outside a typed
+    line quits (the docstring of hkcore/tui.py says so)."""
     api.tools = [CHANGES]
     api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [PROMPT], "resume_cmd": RESUME})
     args = _fake_zellij(api.base)
@@ -1779,9 +1780,11 @@ def test_texts_trickled_as_a_touch_device_pastes_post_nothing_and_run_no_zellij(
     t.until("Run Restart a unit on hub")
     t.trickle(words)
     t.press("esc")
-    t.until("↑↓ move · Enter fill and run")
+    t.until(tui.TOOLS_KEYS)
     _back_to(t, api, "/api/status", tui.LIST_KEYS)
     assert api.posts() == [] and not args.exists()
+    t.trickle("see q")    # a q outside a typed line is a quit, pasted or typed: nothing is sent, and the terminal is back
+    assert t.ended() == 0 and _restored(t) and api.posts() == [] and not args.exists()
 
 
 @pytest.mark.parametrize("how", ["q", "sigint", "sigterm", "sigquit", "sighup"])
@@ -1863,7 +1866,7 @@ def test_not_a_terminal_help_and_an_agent(api):
     assert r.returncode == 2 and "needs a terminal" in r.stderr
     r = hk("tui", "-h")
     assert r.returncode == 0 and "zellij's web client" in r.stdout and "docs/limitations.md" in r.stdout
-    assert "Enter sends it" in r.stdout and "type y, Enter" in r.stdout
+    assert "Enter sends it" in r.stdout and "type y, Enter" in r.stdout and "grouped as the page groups them" in r.stdout
     assert max(len(line) for line in r.stdout.splitlines()) <= 120
     assert hk("tui", "x").returncode == 2
     r = subprocess.run([sys.executable, str(HK / "bin" / "hk"), "tui"], capture_output=True, text=True, timeout=60,
@@ -1977,7 +1980,7 @@ def test_pasted_text_posts_nothing_and_answers_no_confirm(api, screen):
     t.press("esc")
     t.until("↑↓ field")
     t.press("esc")
-    t.until("↑↓ move · Enter fill and run")
+    t.until(tui.TOOLS_KEYS)
     t.press("esc")
     t.until("2 things need you")
     t.press("q")
@@ -2005,7 +2008,7 @@ def test_a_large_paste_split_across_reads_posts_nothing_and_answers_no_confirm(a
     t.until(lambda f: "1 yes please" in f and "_" in f)    # the end of the field shows, where the cursor is
     assert "Run unit-restart on hub" not in t.frame() and api.posts() == []
     t.press("esc")    # Esc goes back, and the field's text is never sent
-    t.until("↑↓ move · Enter fill and run")
+    t.until(tui.TOOLS_KEYS)
     assert api.posts() == []
 
 
