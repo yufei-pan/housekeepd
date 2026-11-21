@@ -1160,7 +1160,7 @@ class FormView(View):
         elif k in ("pgup", "pgdn", "home", "end"):
             self.scroll_key(k)
         elif not self.fields:
-            return
+            self.scroll_key(k)    # a description longer than the pane scrolls with the arrows too
         elif k == "backspace":
             self.values[self.i], self.follow = self.values[self.i][:-1], True
         elif k == "ctrl-u":

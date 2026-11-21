@@ -599,6 +599,25 @@ def test_a_forms_active_field_is_scrolled_into_view():
     assert texts(view.frame(_app(), 40, 30))[1:3] == ["what it does", "in two lines"]    # the description, in the form
 
 
+def test_a_form_with_no_fields_scrolls_its_description_with_the_arrows():
+    tool = {"name": "plain", "title": "Plain", "hosts": ["hub"], "params": {},
+            "description": "\n".join("line %d" % i for i in range(1, 61))}
+    view = tui.FormView(tool, ["hub"])
+    app = _app()
+    first = texts(view.frame(app, 80, 10))
+    assert first[:2] == ["Run Plain on hub", "line 1"] and first[-2] == "… 55 more lines"    # the pane shows 7 of 61
+    view.key(app, "down")
+    assert texts(view.frame(app, 80, 10))[1] == "line 2"
+    view.key(app, "down")
+    view.key(app, "up")
+    assert texts(view.frame(app, 80, 10))[1] == "line 2"
+    view.key(app, "pgdn")    # the page keys did already
+    assert texts(view.frame(app, 80, 10))[1] == "line 9"
+    for k in ("x", "j", "tab", "backspace"):    # nothing here takes text, and a letter is no scroll key
+        view.key(app, k)
+    assert texts(view.frame(app, 80, 10))[1] == "line 9"
+
+
 def test_hard_wrap_loses_and_folds_nothing():
     text = "a  b" + "x" * 30 + "  |  " + "日本" * 5
     pieces = tui.hard_wrap([(text, "dim")], 7)
