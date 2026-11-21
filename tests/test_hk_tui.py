@@ -126,6 +126,18 @@ def test_rows_are_in_the_servers_order_each_case_once():
         (tui.OTHER, "c:25")]    # 21 and 22 are their findings' rows, 24 its prompt's and its turn's, 26 its turn's
 
 
+def test_a_cases_meta_is_a_task_an_idea_claudes_label_or_its_kind():
+    assert tui._case_meta({"kind": "suggestion", "idea": "task"}) == "task"
+    assert tui._case_meta({"kind": "suggestion", "idea": "new"}) == "idea"
+    assert tui._case_meta({"kind": "suggestion", "idea": "accepted"}) == "suggestion"
+    assert tui._case_meta({"kind": "ask", "claude_label": "asked Claude"}) == "asked Claude"
+    assert tui._case_meta({"kind": "look"}) == "look" and tui._case_meta({}) == "case"
+    st = status()
+    next(c for c in st["open_cases"] if c["id"] == 25).update(idea="task")    # the scout's idea, kept as a task
+    row = next(r for r in tui.rows_of(st) if r.key == "c:25")
+    assert tui.row_line(row, 100)[0] == "case 25 hub: an idea from the scout · task"
+
+
 def test_rows_take_odd_values_without_breaking():
     st = status()
     st["findings"].append("not a finding")
@@ -150,6 +162,25 @@ def test_list_numbers_the_rows_marks_the_cursor_and_fits_the_screen():
     assert "  7 case 26 working: a turn at work" in lines and "  8 case 24 waiting for you: why is gpu1 slow" in lines
     assert "  9 case 25 hub: an idea from the scout · idea" in lines
     assert lines[-1] == tui.LIST_KEYS
+
+
+def test_the_cursor_row_is_reverse_and_each_row_has_its_levels_colour():
+    view = tui.ListView()
+    view.at = tui.rows_of(status())[2].key
+    style = {t[:4]: s for t, s in view.frame(_app(), 100, 30)}    # by the row's number
+    assert style["  1 "] == "yellow"    # a prompt waits
+    assert style["  2 "] == "red"    # a fail finding
+    assert style["> 3 "] == "reverse yellow"    # the cursor's row (a warn finding): reversed, in its colour
+    assert style["  4 "] == "yellow"    # a case that needs you, level warn
+    assert style["  5 "] == "blue" and style["  6 "] == "blue"    # the notes
+    assert style["  7 "] is None    # a turn at work
+    assert style["  8 "] == "yellow"    # a turn that waits for you
+    assert style["  9 "] == "blue"    # an idea, level note
+
+
+def test_an_empty_list_says_nothing_is_open():
+    lines = texts(tui.ListView().frame(_app({}), 60, 6))
+    assert lines[1:3] == ["", "Nothing is open."] and lines[-1] == tui.LIST_KEYS and len(lines) == 6
 
 
 def test_the_cursor_row_shows_when_the_list_is_longer_than_the_screen():
@@ -233,7 +264,7 @@ def test_a_head_row_too_long_for_the_width_is_whole_at_the_top_of_the_body():
     st["tools_off_line"] = "Tools off: " + ", ".join("tool%d (broken)" % i for i in range(12))
     lines = _list(st, 0, 60, 30)
     assert lines[0] == "2 things need you · 1 note" and lines[1].endswith("…") and term.vwidth(lines[1]) <= 60
-    assert "".join(lines[2:6]).startswith(st["tools_off_line"][:200])    # the whole line, wrapped, opens the body
+    assert "".join(lines[2:6]) == st["tools_off_line"]    # the whole line (203 characters), wrapped, opens the body
     assert "> 1 prompt 31" in "\n".join(lines)
 
 
@@ -416,6 +447,17 @@ def test_the_conversation_lines_show_a_waiting_prompt_whole():
         assert any(want in t for t in lines), want
 
 
+def test_the_conversation_lines_say_what_runs_the_limit_and_why_the_agent_is_off():
+    running = case_detail(24, agent={"state": "running", "session": "s", "working": "reading the journal",
+                                     "live": {"tool": {"text": "journalctl -u smbd\nsecond line"}},
+                                     "limit_text": "near the limit"})
+    assert texts(tui.agent_lines(running)) == ["Claude Code: running", "reading the journal",
+                                               "running: journalctl -u smbd", "near the limit"]
+    off = case_detail(24, agent={"enabled": False, "why": "switched off in the config", "state": "", "session": "s"})
+    assert texts(tui.agent_lines(off)) == ["Claude Code: idle", "switched off in the config"]
+    assert tui.agent_lines(case_detail(23, agent={"state": "", "session": ""})) == []    # nothing to say: no lines
+
+
 def test_a_question_waiting_shows_its_text_and_how_to_answer_it_and_has_no_taps():
     c = case_detail(24, agent={"state": "waiting", "prompts": [QUESTION]})
     lines = texts(tui.agent_lines(c))
@@ -448,10 +490,11 @@ def test_the_conversation_tap_opens_the_conversation_itself_between_turns(state)
     assert tui.open_command(23, {"state": state, "resume_cmd": RESUME}) == RESUME
     assert tui.open_command(23, {"state": state, "resume_cmd": ""}) is None
     assert tui.open_command(23, None) is None
-    view = tui.CaseView(23)
-    view.c = case_detail(23, agent={"state": state, "resume_cmd": ""})
-    view.frame(_app(), 100, 30)
-    assert [t.label for t in view.taps] == ["Resolve", "Dismiss"]    # no conversation yet: no tap
+    for resume, labels in ((RESUME, ["Resolve", "Dismiss", tui.OPEN_TAP]), ("", ["Resolve", "Dismiss"])):
+        view = tui.CaseView(23)
+        view.c = case_detail(23, agent={"state": state, "resume_cmd": resume})
+        view.frame(_app(), 100, 30)
+        assert [t.label for t in view.taps] == labels    # no conversation yet: no tap
 
 
 def test_a_resume_offer_is_said_in_the_servers_words_and_its_buttons_name():
@@ -1097,8 +1140,11 @@ def test_a_pane_three_rows_tall_keeps_its_head_a_window_row_and_its_keys():
     view = tui.ListView()
     lines = texts(view.frame(_app(st), 60, 3))
     assert lines[0] == "2 things need you · 1 note" and lines[2] == tui.LIST_KEYS    # the head's second row gave way
+    assert re.fullmatch(r"… \d+ more lines", lines[1])    # the one window row is fit's marker: a cut is never silent
     view = tui.FindingView(st["findings"][0])
-    assert texts(view.frame(_app(st), 60, 3))[0] == "finding · hub · host"
+    lines = texts(view.frame(_app(st), 60, 3))
+    assert lines[0] == "finding · hub · host" and lines[2] == term.clip(tui.ITEM_KEYS, 60)
+    assert re.fullmatch(r"… \d+ more lines", lines[1])    # (a body left one row shows the marker alone)
 
 
 # -- through a pty, against a fake API ---------------------------------------------------------------------
