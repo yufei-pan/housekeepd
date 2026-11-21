@@ -572,8 +572,9 @@ class Paste:
 
 
 def paste_text(text):
-    """What a typed field takes of pasted `text`: each line break or tab a space, any other control character nothing."""
-    return "".join(c for c in re.sub(r"\r\n|[\r\n\t]", " ", text) if c.isprintable())
+    """What a typed field takes of pasted `text`: every whitespace character a space (a line break, a tab, and what a web
+    page carries: a no-break space, U+2028, a vertical tab; CR LF is one space), any other control character nothing."""
+    return "".join(c for c in re.sub(r"\r\n|\s", " ", text) if c.isprintable())
 
 
 class Keys:

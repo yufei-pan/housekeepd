@@ -1934,6 +1934,8 @@ def test_a_paste_going_on_holds_the_start_of_its_end_mark_until_the_next_read():
 
 def test_a_field_takes_pasted_text_with_line_breaks_as_spaces_and_no_control_characters():
     assert tui.paste_text("a\r\nb\rc\nd\te\x1b[2Jf\x00g") == "a b c d e[2Jfg"
+    # what a web page's text carries: a no-break space, a line separator, a vertical tab and a form feed are spaces too
+    assert tui.paste_text("disk\u00a0full a\u2028b c\x0bd\x0ce\u3000f") == "disk full a b c d e f"
 
 
 PASTED = "see 2 lines below\r\n1 yes please\r\ny\r\n1\ry\rq\r\n"    # digits, Enter, y and q: all of it acts if typed
