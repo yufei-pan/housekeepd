@@ -8,10 +8,11 @@ or used session) still takes its number: give it `[]`. A reader thread sorts std
 vocabulary: the handlers below, named do_<step>. The first step of a run is an implied wait_user, after the `start_after`,
 `kill_at` and `linger` steps a run may begin with. After the last step it waits for stdin's end; a turn still open goes
 on meanwhile, as the model would, and stdin's end lets it finish with a result (p22; b02 `close_queued` of the R31 build)
-or an interrupt ends it. Anything a test author got wrong (a step it doesn't know, or one that leaves out a key it
-needs, a spawn past the script, an `ask` without `--permission-prompt-tool stdio`) prints why on stderr, logs it as a
-script error and exits 3. So does a step that raises for any other reason, a bug in this fake included: its traceback on
-stderr names the line.
+or an interrupt ends it. A line still waiting then starts at once, as a turn of its own, and the exit follows its
+result (p23); with several waiting, each gets a turn in the order written, which no log shows (listed below). Anything a
+test author got wrong (a step it doesn't know, or one that leaves out a key it needs, a spawn past the script, an `ask`
+without `--permission-prompt-tool stdio`) prints why on stderr, logs it as a script error and exits 3. So does a step
+that raises for any other reason, a bug in this fake included: its traceback on stderr names the line.
 
 An interrupt with `cancel_queued`, from a CLI that lists CANCELS, drops every message waiting and lists the uuids of
 those that had one, never one a tool result already took in (p13 of the R57 probe); a plain one leaves them, and each
@@ -47,12 +48,13 @@ is taken into it at the next tool result of the turn's own (not a subagent's: p1
 folded in: whether it was written while the tool ran or its prompt waited (r07, r16 of the R31 probe; b03 of the R31
 build), before the tool_use or at the init (p06 to p08), and whatever the result was: a run, an allowed or denied
 prompt's, a rule's refusal (p09, p10). One written in a text-only turn stays queued through the turn's `result` and then
-begins a turn of its own (r21, p23), which the script gives it with a `wait_user`. No step starts a message in the
-middle of a text-only turn. A session exists once its first line's turn is past its `init` and `status`: a first line
-killed at its `started` or `init`, or SIGTERMed at its `started`, leaves none, and a `--resume` then finds no
-conversation (p16, p17, p25); one SIGTERMed at its `init` is kept (p26); a SIGKILL after the `init` is below. A SIGTERM
-lets the frames under way out first, as the real CLI's did: a tool result's or a fold's `status`, a turn's `init` and
-`status` (p18 to p20, p26), and then exits 143 with no result.
+begins a turn of its own (r21, p23), which the script gives it with a `wait_user`; once the steps are done and stdin has
+ended, the fake starts it by itself, right after the result of the turn the close found open, if any (p23). No step
+starts a message in the middle of a text-only turn. A session exists once its first line's turn is past its `init` and
+`status`: a first line killed at its `started` or `init`, or SIGTERMed at its `started`, leaves none, and a `--resume`
+then finds no conversation (p16, p17, p25); one SIGTERMed at its `init` is kept (p26); a SIGKILL after the `init` is
+below. A SIGTERM lets the frames under way out first, as the real CLI's did: a tool result's or a fold's `status`, a
+turn's `init` and `status` (p18 to p20, p26), and then exits 143 with no result.
 
 A foreground Bash call's `task_started` comes 3 s into its run (`TASK_AFTER_S`), and only when it runs that long: one
 cut sooner by an interrupt or a SIGTERM has none (p13 to p15), nor its `task_notification`. A background call's comes
@@ -69,7 +71,14 @@ What it plays that no log showed:
 - an interrupt read between a tool_use and the start of a tool that needs no prompt (a rule allows it, as `sleep` was
   in the probes): it cuts a running tool (`CUT_RUNNING`, `aborted_tools`). No log has an interrupt there: p32 and p35
   are a tool that needed a prompt;
-- the words of the turn a plain interrupt's waiting line gets (`ran: <its words>`), which the real model chose;
+- the words of the turn a waiting line gets after a plain interrupt or at stdin's end (`ran: <its words>`), which the
+  real model chose;
+- several lines waiting at a result or at stdin's end, each as its own turn in the order written: p23 and r21 had one
+  line waiting, and no probe wrote two during a text-only turn. Claude Code may join lines queued together into one
+  turn (not probed; the `status` frame's `user_message_uuids` is a list);
+- a line waiting after a failed result that wasn't an interrupt's: at stdin's end it runs as a good turn, and the exit
+  is 0 after it. The logs' failed results with a line waiting are an interrupt's (p02, p14), where the line starts at
+  once; p23's result was a good one;
 - a rejected `rate_limit_event` followed by an exit with no result (the rejected shape is assumed: the probes' `.full`
   logs hold `allowed` and `allowed_warning` events only, and a rejected one can't be provoked on purpose);
 - a plain interrupt with no turn open dooms the line about to start, wherever the script stands. 2.1.325's runs 10 and 12,
@@ -92,9 +101,9 @@ What it plays that no log showed:
   interrupt) cut its call: the rejection's result came 3 ms after the cancel.
 
 What the logs show that it doesn't play:
-- a message waiting when stdin ends, or at a result: the real CLI starts it at once, after the turn's result (p23, r21)
-  and exits 0 after its own. Here it is never started, unless a plain interrupt was read before the steps end: a test
-  that wants it run gives it a `wait_user` (R55's call: playing it rewrites the tests of held words that end there);
+- a message waiting at a result while stdin is still open: the real CLI starts it at once (r21, p23). Here a script's
+  `wait_user` starts it; with none left, it waits for stdin's end and starts then, after any turn still open has its
+  result;
 - the background subagent's prompt still open at the main turn's result (p24): `control()` holds its step until the
   answer, so the main turn's own result can't go out meanwhile. A prompt sent after a result (p11) is playable (a
   `result` step, then an `ask` with `parent` and `agent_id`); a background agent's own frames are not (`do_task` sends
@@ -844,9 +853,10 @@ class Fake:
     def do_wait_queued(self, step):
         """Waits until `wait_queued` messages (true: 1) wait in the queue, or stdin has ended, and takes none: the turn
         goes on, and they stay queued until a tool result folds them in or, after the turn's result, a `wait_user` takes
-        the first. A test's way to hold the turn until what it writes has reached the CLI. The wait is 60 s at most, as
-        the other waits' are (a line's `queued` came 1 to 6 ms after its write in all 31 later lines of the 2026-11-16
-        probes), and then a script error: the test never wrote what it waits for."""
+        the first, or stdin's end starts each (`finish`). A test's way to hold the turn until what it writes has reached
+        the CLI. The wait is 60 s at most, as the other waits' are (a line's `queued` came 1 to 6 ms after its write in
+        all 31 later lines of the 2026-11-16 probes), and then a script error: the test never wrote what it waits
+        for."""
         count = 1 if step["wait_queued"] is True else step["wait_queued"]
         came = self.wait(lambda: len(self.messages) >= count or self.eof, 60)
         if not came:
@@ -1054,8 +1064,10 @@ class Fake:
         self.do_wait_file({"wait_file": step["start_after"]})
 
     def run_the_queued(self):
-        """After a plain interrupt, each message still waiting once the steps are done gets a turn of its own, as the
-        real CLI runs them (probed on 2.1.325): a good result saying `ran: <its words>`."""
+        """Each message still waiting once the steps are done gets a turn of its own: after a plain interrupt, as the
+        real CLI runs them (probed on 2.1.325; p02 and p14 of the R57 probe, on 2.1.330), and at stdin's end (p23, which
+        had one line waiting; with several, one turn each is the fake's own order): a good result saying `ran: <its
+        words>`."""
         while True:
             with self.cond:
                 if not self.messages:
@@ -1139,7 +1151,10 @@ class Fake:
     def finish(self):
         """After the last step: a plain interrupt's leftovers each get a turn, and then it waits for stdin's end. A turn
         the steps left open goes on meanwhile, as the model would: an interrupt ends it (check_cut), and stdin's end
-        lets it finish with a result, as the real one's did (p22 of the R57 probe; b02 `close_queued` of the R31 build)."""
+        lets it finish with a result, as the real one's did (p22 of the R57 probe; b02 `close_queued` of the R31 build).
+        Then a line still waiting starts at once, after that result, as a turn of its own, and the exit follows its
+        result (p23 of the R57 probe, r21 of R31's: one line each; several get a turn each, in order, as the module's
+        list of what no log showed says)."""
         while True:
             with self.cond:
                 run = self.run_queued and not self.turn_open    # `sort` sets `cut` with it: a cut turn ends first
@@ -1154,6 +1169,7 @@ class Fake:
             break
         if self.turn_open:
             self.result("success", "")
+        self.run_the_queued()
         self.exit_on_eof()
 
 

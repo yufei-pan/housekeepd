@@ -625,9 +625,13 @@ class AgentRunner:
         self._pick_up(now)
 
     def _stopping(self):
-        """The daemon's stop event is set, or `close()` was called. From here nothing spawns and no line is written; a
-        process's end leaves its row as it is, for the next start. The words are the one thing still written, when a
-        spawn or a message they were meant for can't happen now."""
+        """The daemon's stop event is set, or `close()` was called. From here nothing spawns, and a process's end leaves
+        its row as it is, for the next start. What the next start reads is still done: the words are written when a
+        spawn or a message they were meant for can't happen now, and the frames that say which of them a process took
+        are still read; a turn that crossed the close clears the row's `ok` at its `init`, in `_on_event` ahead of this
+        check; and a tool the stop cut gets its line (`_say`'s `cut`, from `_on_user`). A call from outside that lands
+        in a stop (an `ask`, a Stop) writes its own lines as at any time, and an `ask`'s words are held for the next
+        start. Skipping any of these while stopping loses what the next start needs."""
         return self._closed.is_set() or (self._stop is not None and self._stop.is_set())
 
     def close(self, timeout=2.0):
@@ -1800,6 +1804,15 @@ class AgentRunner:
             with self._lock:    # where a close or a Stop takes the copy away
                 if proc.kept and self._procs.get(proc.case_id) is proc:
                     self._hold_words(proc, True)    # the row's copy loses what the CLI took
+        if kind == "system" and event.get("subtype") == "init":
+            with self._lock:    # a turn that crossed the close (p23): the row's `ok` was the close's, for the turn
+                # before, and a restart reads it as nothing to carry on. Before the stop check, like the words: a daemon
+                # that stops before this `init` is handled still has to carry the turn on, whose word Claude Code began
+                if proc.closed_at is not None and proc.stop_at is None:
+                    try:
+                        self.store.update_case(proc.case_id, agent_last="")
+                    except Exception as e:    # only the clear is lost: the handler below must still drop the old
+                        self._log("clearing case %d's ok" % proc.case_id, e)    # result, or `tick` ends the turn for it
         if not self._stopping() or kind == "user":    # a user event: the tool the stop cut shows how it ended
             handler(proc, event)
 

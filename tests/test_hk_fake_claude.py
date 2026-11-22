@@ -1110,6 +1110,45 @@ def test_a_turn_the_steps_left_open_finishes_with_a_result_at_stdins_end(tmp_pat
     assert marks(proc)[-2:] == ["result", (U1, "completed")]
 
 
+def test_a_line_queued_in_a_turn_open_at_stdins_end_runs_after_its_result(tmp_path, start):
+    """As probed on 2.1.330 (p23 of the R57 probe, both runs): a line written during a text-only turn, then stdin's end
+    with the turn still open. The turn finishes with its result, the line starts at once after it (its `started`, its
+    own init and status, its result, its `completed`), and the exit, 0, follows that result. The script has no
+    `wait_user` for it: the fake starts it by itself, as the real CLI does."""
+    fake = make_fake_claude(tmp_path, [[{"text": "1\n2"}]])
+    proc = start(fake)
+    proc.say("count", U1)
+    wait_until(lambda: proc.blocks("text"))
+    proc.say("reply BRAVO", U2)
+    wait_until(lambda: (U2, "queued") in lifecycle(proc))
+    proc.close()
+    assert proc.finish() == 0
+    assert marks(proc) == [(U1, "queued"), (U1, "started"), "init", ("status", U1), (U2, "queued"), "result",
+                           (U1, "completed"), (U2, "started"), "init", ("status", U2), "result", (U2, "completed")]
+    assert [r["result"] for r in proc.of("result")] == ["", "ran: reply BRAVO"]
+    assert proc.events[-1] == proc.of("command_lifecycle")[-1]    # nothing after the line's `completed`: the exit
+
+
+def test_lines_still_waiting_after_the_last_result_each_run_at_stdins_end(tmp_path, start):
+    """The steps end on a result with two lines waiting, and no `wait_user` for them. No log shows this: p23 and r21 had
+    one line waiting, and Claude Code may join lines queued together into one turn (not probed). So this is the fake's
+    own order, listed in its docstring as played with no log behind it: at stdin's end each line gets a turn, in the
+    order written, and the exit follows the last one's result."""
+    fake = make_fake_claude(tmp_path, [[{"wait_queued": 2}, DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    proc.next("system", "init")
+    proc.say("one", U2)
+    proc.say("two", U3)
+    proc.next("result")
+    proc.close()
+    assert proc.finish() == 0
+    assert [r["result"] for r in proc.of("result")] == ["done", "ran: one", "ran: two"]
+    assert marks(proc) == [(U1, "queued"), (U1, "started"), "init", ("status", U1), (U2, "queued"), (U3, "queued"),
+                           "result", (U1, "completed"), (U2, "started"), "init", ("status", U2), "result",
+                           (U2, "completed"), (U3, "started"), "init", ("status", U3), "result", (U3, "completed")]
+
+
 def test_a_sigterm_at_a_folds_started_lets_its_status_out_first(tmp_path, start):
     """As probed on 2.1.330 (p18 of the R57 probe; b02 `term_started_mid` of the R31 build): a SIGTERM that lands as a
     tool result folds a line in, with no tool running, lets the status naming both lines out, then exits 143 with no
@@ -1780,10 +1819,9 @@ def test_a_waiting_line_waits_on_while_a_stuck_turn_stays_open(tmp_path, start):
     """The steps end with a stuck turn open (`ignore_interrupt`) and a line waiting, after a plain interrupt that set
     `run_queued` as it does anywhere. Stdin's end gives the stuck turn its result, and `finish`'s `turn_open` guard
     keeps it from running the waiting line inside that open turn (without the guard the process exits 3, "wait_user
-    while a turn is under way"). After the result the line doesn't start either, and that is the fake's own choice: the
-    real CLI starts a waiting line after a turn's result (p23 of the R57 probe, r21 of R31's). The test pins the fake's
-    non-start until the deferred entry "The test fake doesn't start a line that waits when stdin closes"
-    (`docs/limitations.md`) is done. The race test above pins the same guard in a cut turn."""
+    while a turn is under way"). After that result the line starts at once, as a turn of its own, and the exit follows
+    its result, as the real CLI's did (p23 of the R57 probe, r21 of R31's). The race test above pins the same guard in a
+    cut turn."""
     gate = tmp_path / "go"
     fake = make_fake_claude(tmp_path / "f", [[{"ignore_interrupt": True}, {"text": "in"}, {"wait_file": str(gate)}]])
     proc = start(fake)
@@ -1794,9 +1832,10 @@ def test_a_waiting_line_waits_on_while_a_stuck_turn_stays_open(tmp_path, start):
     proc.interrupt()
     proc.next("control_response")
     gate.write_text("")
-    assert proc.finish() == 0    # stdin's end gives the stuck turn its result
-    assert [r["result"] for r in proc.of("result")] == [""]
-    assert (U2, "started") not in lifecycle(proc)
+    assert proc.finish() == 0    # stdin's end gives the stuck turn its result, then the line its own turn
+    assert [r["result"] for r in proc.of("result")] == ["", "ran: y"]
+    assert marks(proc)[-7:] == ["result", (U1, "completed"), (U2, "started"), "init", ("status", U2), "result",
+                                (U2, "completed")]
 
 
 def test_an_interrupt_in_an_absent_tools_result_frames_is_answered(tmp_path):
