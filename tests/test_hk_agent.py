@@ -4065,6 +4065,17 @@ def test_a_result_resets_continued(tmp_path, fake, clock, daemon):
     assert row(runner, cid)["agent_continued"] == 0
 
 
+def test_a_good_result_that_doesnt_say_how_many_turns_ran_resets_continued(tmp_path, fake, clock, daemon):
+    """Only a result that says it ran no model turn (`num_turns` 0, the lead of a resume) is no turn's end: one without
+    the key counts as a turn, as before the key was read."""
+    cid = mid_turn(daemon, fake, [{"event": {"type": "result", "subtype": "success", "is_error": False,
+                                             "result": "done"}}])
+    runner = daemon.boot()
+    assert row(runner, cid)["agent_continued"] == 1
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_continued"] == 0
+
+
 def test_a_failed_restart_resume_keeps_continued(tmp_path, fake, clock, daemon):
     cid = mid_turn(daemon, fake, [], WORKING)
     daemon.down()
@@ -4278,6 +4289,64 @@ def test_a_restart_between_a_background_tasks_end_and_its_turn_carries_on(tmp_pa
     settle(runner, clock, cid)
     assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 2
     assert "carried on" in texts(runner, cid, "claude")    # the note's own turn: its reply reaches the case
+
+
+def a_task_still_runs_at_the_first_restart(daemon, fake, clock, *more):
+    """A typed turn that leaves a background task running at its good result, then a daemon restart: no `over`, so the
+    next start carries on (`agent_continued` 1). `more` are the carry-on's spawn and any after it. The case."""
+    play(fake, [{"background": {"id": "bg1", "description": "wait"}}] + GOOD, *more)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: runner._procs[cid].tasks and runner._procs[cid].result is not None)
+    return cid
+
+
+def stays_stopped_after_a_second_restart(runner, fake, cid):
+    """The guard of `test_second_interruption_goes_idle_with_a_push`: no third spawn, the case `idle`/`failed` with
+    `agent_continued` still 1, its line and its push."""
+    case = row(runner, cid)
+    assert (case["agent_state"], case["agent_last"], case["agent_continued"]) == ("idle", "failed", 1)
+    assert len(fake.spawns()) == 2 and not runner._procs
+    assert "housekeepd restarted again before this turn finished: it stays stopped until you reply" in texts(
+        runner, cid, "agent")
+    assert len(runner.notifier.pushes) == 1 and "cut off by a second restart" in runner.notifier.pushes[0][0][1]
+
+
+def test_a_second_restart_in_the_notes_turn_after_the_resumes_lead_leaves_the_case_stopped(tmp_path, fake, clock,
+                                                                                          daemon):
+    """The carry-on's `--resume` begins with the lead, as every resume after a stop with a task still running did (R73
+    probe, 25 of 25): the task's `stopped` notice, an `init` and an empty good result that ran no model turn
+    (`num_turns` 0), then the restart note's own turn. That result answers no word of ours, so it resets no
+    `agent_continued`: a second restart during the note's own turn is a second restart before the carried-on turn
+    finished, and the case stays stopped. When it reset the count, that restart carried on again (R73's third replay
+    test). The third spawn's script is what the real CLI would play there: no lead, which comes once (R73's p08)."""
+    note_go = tmp_path / "note.go"
+    cid = a_task_still_runs_at_the_first_restart(
+        daemon, fake, clock, [{"stopped_task": "bg1"}, {"text": "working"}, {"wait_file": str(note_go)}] + GOOD,
+        [{"text": "working again"}] + GOOD)
+    runner = daemon.boot()    # the first restart: carried on
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))    # the note's own turn, after the lead
+    assert row(runner, cid)["agent_continued"] == 1
+    runner = daemon.boot()    # the second, in the note's turn
+    stays_stopped_after_a_second_restart(runner, fake, cid)
+
+
+def test_a_second_restart_between_the_resumes_lead_and_the_notes_turn_leaves_the_case_stopped(tmp_path, fake, clock,
+                                                                                             daemon):
+    """The same restart in the moment between the lead's empty result and the note's `init` (9 to 38 ms in the R73
+    probe), held there by `start_after` behind `stopped_task`. The lead's result set no `over`, so the daemon's stop
+    leaves a row that says nothing of the turn, and `agent_continued` is still 1: the guard leaves the case stopped,
+    with its line and its push. When that result set `over`, the stop wrote the turn as over (`closing`/`ok`), the case
+    went idle and the note's turn was lost with no word."""
+    never = tmp_path / "note.go"    # never written: the process stays between the lead's result and the note's take
+    cid = a_task_still_runs_at_the_first_restart(
+        daemon, fake, clock, [{"stopped_task": "bg1"}, {"start_after": str(never)}, {"text": "carried on"}] + GOOD,
+        [{"text": "carried on again"}] + GOOD)
+    runner = daemon.boot()    # the first restart: carried on
+    wait_until(lambda: cid in runner._procs and (runner._procs[cid].result or {}).get("num_turns") == 0)    # the lead's
+    runner = daemon.boot()    # the second, before the note's `init`
+    stays_stopped_after_a_second_restart(runner, fake, cid)
+    assert "carried on" not in texts(runner, cid, "claude")    # the note's turn never began
 
 
 def a_task_ends_mid_turn(fake, tmp_path, *more, own_turn=None):

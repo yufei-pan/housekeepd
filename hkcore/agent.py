@@ -382,10 +382,10 @@ class _Process:
     `stamps` names the entry each written line carried by the line's uuid, so a Stop can name what the CLI says it
     cancelled, and a `started` frame the entry it took. `over` is the reader's last word on the turn, which only its end
     acts on (`_finish`, at a daemon's stop): set at each `result` the reader handles (one read while the daemon stops
-    doesn't count), true only for a good one that left no background task running and saw none end since the turn's
-    `init` (`task_ended`: Claude Code may still start a turn of its own for that end), and cleared at every `init`, as
-    `task_ended` is. Where the runner says a last turn "had ended well", it means `over`. Only the reader thread touches
-    them."""
+    doesn't count, nor one that ran no model turn: `_on_result`), true only for a good one that left no background task
+    running and saw none end since the turn's `init` (`task_ended`: Claude Code may still start a turn of its own for
+    that end), and cleared at every `init`, as `task_ended` is. Where the runner says a last turn "had ended well", it
+    means `over`. Only the reader thread touches them."""
 
     def __init__(self, case_id, session, mode, resumed, words, typed):
         self.case_id, self.session, self.mode, self.resumed = case_id, session, mode, resumed
@@ -1945,11 +1945,16 @@ class AgentRunner:
         """A turn's end. `over` is set here, behind the stop check as every handler but a `user` event's is: a result
         read while the daemon stops doesn't count, since the text of its turn read during the stop never reached the
         case (`_say` writes only a cut tool's line then). The next start carries it on, once: it sends the restart note,
-        and the case gets Claude's reply to it."""
+        and the case gets Claude's reply to it. A result that ran no model turn (`num_turns` 0) ends no turn of ours:
+        it is Claude Code's own empty turn, which answers no word, such as the one a `--resume` begins with after a
+        stop that left a background task with no end on record. It sets no `over` and resets no `agent_continued`; a
+        result without the key counts as a turn."""
+        turn = event.get("num_turns") != 0
         with self._lock:    # first: a store that fails on a line below must not lose the result, or stdin never closes
             proc.result = event
-            # a task still running, or one that ended in this turn, can start a turn of its own after this result
-            proc.over = _good(event) and not proc.tasks and not proc.task_ended
+            if turn:
+                # a task still running, or one that ended in this turn, can start a turn of its own after this result
+                proc.over = _good(event) and not proc.tasks and not proc.task_ended
             proc.live_text = ""
             if proc.closed_at is not None:    # a turn that crossed the close: its exit is waited for from here
                 proc.closed_at, proc.termed = self.clock(), False
@@ -1963,7 +1968,7 @@ class AgentRunner:
             stopping = proc.stop_at is not None
         if stopping:    # the interrupt has been answered: nothing is left for stdin to carry but its end
             self._close_stdin(proc)
-        if _good(event):    # the turn is done: the next restart may continue a new one. An error result isn't.
+        if turn and _good(event):    # the turn is done: the next restart may continue a new one. An error result isn't.
             self.store.update_case(proc.case_id, agent_continued=0)
 
     def _arm_close(self, proc):
