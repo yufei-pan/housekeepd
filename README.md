@@ -849,8 +849,9 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   keeps the findings it printed but closes none for being missing, so a silent source never sends a false
   "Resolved". A card whose read gives no answer on such a run may print one line naming that read instead, and no
   finding: an open case's fix buttons follow the run's, so a finding printed without its button voids the case's fix
-  code. The Updates card does this for every read but a unit's own `Result`, which exits 1 instead (the card greys):
-  its readers raise `hktool.NoAnswer`, which `main` catches once. Exit 2 is a refused
+  code. The Updates card does this for every read but two: a unit's own `Result`, which exits 1 instead (the card
+  greys), and a read made only for a run's notes, which prints the rest of the card and exits 3 (see "The update run's
+  notes"). Its readers raise `hktool.NoAnswer`, which `main` catches once. Exit 2 is a refused
   argument (`hk run --help`): it greys the card like any other exit, but a run someone asked for by hand isn't counted
   as a failure, since it was answered where it was typed. Any other exit greys the card and keeps its last good output.
 - `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first.
@@ -880,10 +881,11 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
   run id (a run's journal with no lines names no step). When journalctl gives no answer, the card is one line, `update status not read:
   journalctl for <unit>'s log gave no answer`, with exit 3 and no finding or button: a journal not read is no list of
   steps, and an open case keeps the Retry it had. The card's other reads work the same way (systemctl for the unit's
-  timer, for `update.service` beside apt or dnf, and for the last run's id; journalctl for how the last run ended,
+  timer, for `update.service` beside apt or dnf, and for the failed run's id; journalctl for how the last run ended,
   after a reboot; the pending-reboot check, whose line names the command that gave none, such as
   `dnf -q needs-restarting -r` on a dnf host without that command, and none on an apt or pacman host, where it reads
-  files): no answer is never "never ran", no apps line or nothing pending. On a dnf host, install dnf-plugins-core (the
+  files): no answer is never "never ran", no apps line or nothing pending. The reads made only for a run's notes are
+  the exception (see "The update run's notes"). On a dnf host, install dnf-plugins-core (the
   `needs-restarting` command); without it the card stays that one line on every run (docs/limitations.md). Only a
   unit whose own `Result` systemctl doesn't give fails the run (exit 1: the card greys, and warns after 10 minutes);
   that is the first thing the card asks systemd.
@@ -957,7 +959,8 @@ A site's update script (the one `update.service` runs) can tell you what its own
 new major version it did not install, firmware it only reports, or config files it left for you to merge. Each such
 line is a **note**. The Updates card reads `update.service`'s last run on every run, whether the run worked or not,
 and shows each of its notes as a `note` finding: under Notes on the page and in `hk`, and among the notes in the
-digest. A note is never under Needs you and never pushed. It closes when a later run no longer prints it.
+digest. A note is never under Needs you and makes no push of its own; the daily digest lists it. It closes after two
+runs of the card in a row that no longer print it.
 
 The shape is a contract between the card and the scripts:
 
@@ -966,17 +969,23 @@ The shape is a contract between the card and the scripts:
   `  note    opencode: Major 3 is available, not installed: opencode upgrade --major`. The spaces after `note` are
   the script's own column.
 - No other line is a note, whatever it says: `note:` from a tool, `Note`, a `note` with more or less than two spaces
-  before it, or with nothing after it. Such a line is journal text, which `--detail` shows for a failed or stale run.
+  before it, or with nothing after it. Such a line is only journal text, which `--detail` shows only among a failed or
+  stale run's last 40 journal lines.
 - Print a note's text on one line. The card turns what can't print into a space and runs of spaces into one, and cuts
   nothing. The same note printed twice in one run is one note.
+- Print the notes together, in the run's summary at its end. The card reads a run's newest 2000 lines, so a note printed
+  early in a longer run is not read.
 - Don't print as a note what the card shows on its own: a pending reboot (the card's reboot note) or a failed step.
   Give those their own word, such as `  reboot   running kernel ..., reboot to switch` or `  FAILED  <step>`.
 - Each note is its own finding, keyed `update-note:<text>`. A note whose text changes (a newer version in it) is a new
   finding, and the old one closes.
 - The card reads the run the way it reads a failed one: by the run's id, or the unit's last 400 lines when systemd
-  gives none. When journalctl gives no answer, the card is its one line with exit 3, so no note closes for that.
-- Only `update.service` is read for notes. `apt-daily-upgrade.service` and `dnf-automatic.service` belong to the
-  distribution and print none.
+  gives none. Those lines can hold an earlier run's summary too, so its notes show with the last run's, and close
+  only once its lines are no longer among the 400.
+- When a read made only for the notes gives no answer (systemctl for the run's id, or journalctl), the card prints
+  what it has read and exits 3, so no note closes for that. A failed run's read still makes the card one line, as
+  above, so that an open case keeps its Retry.
+- Only `update.service` is read for notes. The distribution's own units are not, whatever their journals hold.
 
 ## The watchdog
 

@@ -1547,8 +1547,8 @@ entries go last, in the same commit as the change:
   and `read_journal`), and shows each line of one fixed shape as a plain `note` finding keyed `update-note:<text>`: with
   the colour codes out, two spaces, `note`, one or more spaces, the text. The shape is a new contract with the site's
   update scripts (README "The update run's notes"). A script prints what the card shows on its own, a pending reboot,
-  in another word (`  reboot   ...`), so the card holds no rule about a note's words. A journal with no answer now makes
-  a good run's card the one line with exit 3 too, as it did a failed run's.
+  in another word (`  reboot   ...`), so the card holds no rule about a note's words. A notes read that gives no answer
+  makes the card print the rest as usual and exit 3; a failed run's read still makes it one line, as before.
 - Why we had to change: the scripts' own rules held things back and said so only in their journal's summary (a new
   major version of a tool not installed, firmware only reported, config files left to merge), and the card read a
   run's journal only when the run failed, so a person was never told what the rules decided not to install.
