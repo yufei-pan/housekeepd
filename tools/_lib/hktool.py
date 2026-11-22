@@ -58,7 +58,8 @@ class NoAnswer(Exception):
     """A read gave no answer (its command failed or timed out); str() names the read. A reader raises it rather than
     return an empty answer, so no caller can take the silence for "nothing there". The card's `main` catches it once,
     prints one line naming the read and exits INCOMPLETE, with no finding: a finding printed without its button would
-    void an open case's fix code (the Updates card)."""
+    void an open case's fix code (the Updates card). A read that no button follows (the Updates card's, for a run's
+    notes) is caught by the card itself, which prints the rest and exits INCOMPLETE."""
 
 
 _LEVELS = {"ok": "ok", "good": "ok", "note": "note", "info": "note", "warn": "warn", "warning": "warn",

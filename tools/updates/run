@@ -3,15 +3,15 @@
 update last ran, whether it worked, which step failed, whether a reboot is pending, and what the run noted.
 
 The readers and judges take their inputs as values (Row, journal text), so the tests feed them fixtures; main()
-wires the real commands. Journal lines are untrusted: the failed-step names go into the one-line warn text
-through clean_step(), each note of update.service's last run (NOTE, README "The update run's notes") is a `note`
-finding through clean_step() uncut, and --detail shows a failed or stale run's journal in a log block. A failed run
-gets a Retry button
-(update-retry) carrying the raw step names exactly (hktool.steps_arg), or no button when they can't be carried
-exactly or hktool.retry_refusal says no. A pending reboot's note gets a Reboot button (the `reboot` tool, on this host,
-with if_pending=true: it reboots only if a reboot is still pending), which only a person's tap runs. A read that
-gets no answer raises hktool.NoAnswer, and the card is then one line naming it, with exit 3; only a unit's own Result
-that systemctl doesn't give fails the run (exit 1)."""
+wires the real commands. Journal lines are untrusted: the failed-step names go into the one-line warn text through
+clean_step(), each note of update.service's last run (NOTE, README "The update run's notes") is a `note` finding
+through clean_step() uncut, and --detail shows the last 40 lines of a failed or stale run's journal in a log block.
+A failed run gets a Retry button (update-retry) carrying the raw step names exactly (hktool.steps_arg), or no button
+when they can't be carried exactly or hktool.retry_refusal says no. A pending reboot's note gets a Reboot button (the
+`reboot` tool, on this host, with if_pending=true: it reboots only if a reboot is still pending), which only a person's
+tap runs. A read that gets no answer raises hktool.NoAnswer, and the card is then one line naming it, with exit 3; the
+read made only for a run's notes is the exception: card() prints the rest and exits 3. Only a unit's own Result that
+systemctl doesn't give fails the run (exit 1)."""
 from collections import namedtuple
 import json
 import os
@@ -46,10 +46,10 @@ UNIT_FAILURE_RESULT = "d9b373ed55a64feb8242e02dbe79a49c"
 MICROSECONDS = re.compile(r"^[0-9]{16}$")    # journald's __REALTIME_TIMESTAMP (16 digits from 2001 to 2286)
 INVOCATION_ID = re.compile(r"^[0-9a-f]{32}$")
 MAX_STEPS = 5
-# The note-line contract (README "The update run's notes"): the one unit whose runs print notes is the site's own update
-# script's (apt's and dnf's own units are the distribution's), and a note is a line of its journal that, with the colour
-# codes taken out (hktool.ANSI), is two spaces, the word `note`, one or more spaces and the text. No other line is a
-# note, whatever its words: a tool's `note:`, a script's `  reboot` line (the card's own reboot note covers a reboot).
+# The note-line contract (README "The update run's notes"): the one unit read for notes is the site's own update
+# script's (the distribution's own units are not), and a note is a line of its journal that, with the colour codes
+# taken out (hktool.ANSI), is two spaces, the word `note`, one or more spaces and the text. No other line is a note,
+# whatever its words: a tool's `note:`, a script's `  reboot` line (the card's own reboot note covers a reboot).
 NOTES_UNIT = "update.service"
 NOTE = re.compile(r"^  note +(\S.*)$")
 
@@ -203,7 +203,8 @@ def boot_time_text(now, uptime):
 def judge_updates(rows, journals=None):
     """Findings for the rows. journals: {unit: journal text} for the units whose last run to read. Each note in
     NOTES_UNIT's journal is a plain `note` finding, its key `update-note:<text>`, whatever the run's result: a note
-    opens no case, never pushes and is not under Needs you, and it closes when a later run no longer prints it."""
+    opens no case, makes no push of its own and is not under Needs you, and the engine closes it after two runs of the
+    card in a row that no longer print it."""
     journals = journals or {}
     findings = []
     for r in rows:
@@ -332,15 +333,23 @@ def card(argv, run, has, now, release, out, retry_file, paths):
         report.emit(out)
         return 0
     report.md("\n".join(card_lines(rows)))
-    journals, logged = {}, []
+    journals, logged, unread = {}, [], False
     for r in rows:
         failed = r.result != "success"
         stale = r.when and r.age is not None and r.age > STALE
         shown = failed or (stale and hktool.detail(argv))    # the rows whose journal --detail shows
         if shown or (r.unit == NOTES_UNIT and r.when):    # and update.service's last run on every run, for its notes
-            # a run the journal gave (after a reboot systemd has no id) is the last run: its failed steps, its notes
-            invocation = r.invocation or show(run, r.unit, "InvocationID").get("InvocationID", "")
-            journals[r.unit] = read_journal(run, r.unit, invocation)
+            try:
+                # a run the journal gave (after a reboot systemd has no id) is the last run: its failed steps, its notes
+                invocation = r.invocation or show(run, r.unit, "InvocationID").get("InvocationID", "")
+                journals[r.unit] = read_journal(run, r.unit, invocation)
+            except hktool.NoAnswer as e:
+                if shown:    # a failed run's steps and Retry, or the detail log, need it: main prints its one line
+                    raise
+                # the notes alone: print what was read, and exit 3, so no note closes for being missing
+                sys.stderr.write("notes of %s not read: %s gave no answer\n" % (r.unit, e))
+                unread = True
+                continue
             if shown:
                 logged.append(r.unit)
     for f in judge_updates(rows, journals):
@@ -354,7 +363,7 @@ def card(argv, run, has, now, release, out, retry_file, paths):
             lines = ANSI.sub("", journals[u]).replace("\r", "").rstrip("\n").split("\n")[-40:]
             report.log(lines, "%s, last 40 journal lines" % u)
     report.emit(out)
-    return 0
+    return hktool.INCOMPLETE if unread else 0
 
 
 if __name__ == "__main__":
