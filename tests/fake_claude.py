@@ -200,9 +200,10 @@ BAD_SCRIPT = 3
 # `background` sends it.
 TASK_AFTER_S = 3
 # A background task that ends while a line's turn is under way, and that no tool result of that turn folds in, gets its
-# own turn this long after that turn's result. R71 probe, 2.1.330: the `init` came 8 to 21 ms after the result (median
-# 9 ms) in the 20 runs where the task ended after the turn's last tool result (p02, p03, p05 to p08); one that ended
-# during a foreground call was folded in at the call's result, with no turn of its own (p01, two runs).
+# own turn this long after that turn's result. R71 probe, 2.1.330: with the task's end after the turn's last tool
+# result, the `init` came 8 to 21 ms after the result (median 9 ms) in all 20 runs that let it out (p02, p03, p06 to
+# p08; a SIGTERM in the first ~1 ms let none out, p05, p07); an end during a foreground call was folded in at the
+# call's result, with no turn of its own (p01, two runs).
 TASK_TURN_AFTER_S = 0.009
 # What a run may begin with, before its first line is taken: how the process starts (`start_after`), what it finds in
 # the session (`stopped_task`), what it will do (`kill_at`) and how it will leave (`linger`). A turn's own steps can't

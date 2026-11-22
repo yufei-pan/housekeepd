@@ -4293,7 +4293,7 @@ def end_the_task_mid_turn(runner, cid, task_done, turn_go):
 def test_a_restart_before_the_turn_of_a_task_that_ended_mid_turn_carries_it_on(tmp_path, fake, clock, daemon):
     """A background task that ends while the model writes sends its end mid-turn, so no task is left at the turn's good
     result, and Claude Code starts a turn of its own for it after that result: its `init` came 8 to 21 ms later in 20
-    runs of the R71 probe (p02, p03, p05 to p08). The daemon's SIGTERM in the first ~1 ms of that gap ended the CLI with
+    runs of the R71 probe (p02, p03, p06 to p08). The daemon's SIGTERM in the first ~1 ms of that gap ended the CLI with
     no `init` (8 of 8), and that turn never ran, not at a `--resume` either. So that result is not the process's last
     word: the next start carries the turn on. Its `--resume` begins as the real one did (p05): the task's `stopped`
     notification and an empty turn, then the restart note's own turn, whose reply reaches the case; the empty result's
