@@ -993,7 +993,9 @@ def test_a_reply_with_its_good_result_closing_at_a_restart_is_not_a_look_closing
     cid = failed_scout(runner, fake, clock, [{"text": REPLY_SAID}, {"result": "success", "text": REPLY_SAID},
                                              {"ignore_term": True}, {"sleep": 30}])    # outlives the tick that closes it
     runner.ask(cid, "restart the unit", clock.t)
-    wait_until(lambda: runner._procs[cid].result is not None)
+    # the close armed, not the result alone: `_on_result` sets the result first and arms the close after the result's
+    # lines, and a tick between the two closes nothing; the close armed after it is due past the one tick below (R67)
+    wait_until(lambda: runner._procs[cid].close_at is not None)
     clock.t += runner.CLOSE_GRACE_S + 0.5
     runner._next_from_the_queue, real = (lambda: None), runner._next_from_the_queue
     runner.tick(clock.t)
