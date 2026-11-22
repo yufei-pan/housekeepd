@@ -597,15 +597,20 @@ class Fake:
             self.turn_open, self.cut = False, False
         self.own, self.folded = None, []
 
-    def check_cut(self):
+    def check_cut(self, tool=None):
         """An interrupt came while the turn had nothing busy (model output, or the wait before it): it was answered at
         once, and the turn ends here, before anything else of it, as probed on 2.1.330 (p01 to p05 of the R57 probe):
         `[Request interrupted by user]`, an error result `aborted_streaming`, the lines `cancelled`. The real one also
-        sent the partial text it had, which a step here never has. A plain interrupt's waiting lines run after it."""
+        sent the partial text it had and the stream's last two events (`message_delta`, `message_stop`), which a step
+        here never has. A plain interrupt's waiting lines run after it. `tool` is (id, parent) of a tool_use that went out
+        with no result: its result, with the refusal's words, comes first, as for an interrupt between a tool_use and its
+        prompt, which was then never sent (p32)."""
         with self.cond:
             cut, self.cut = self.cut, False
         if not cut:
             return
+        if tool:
+            self.tool_result(tool[0], CUT, True, tool[1], goes_on=False)
         self.event("user", message={"role": "user", "content": [{"type": "text", "text": INTERRUPTED_START}]},
                    parent_tool_use_id=None)
         self.result("error_during_execution", STREAM_DIAGNOSTIC, None, None, "aborted_streaming", None)
@@ -659,7 +664,7 @@ class Fake:
         self.result("error_during_execution", "", None, None, "aborted_tools", "tool_use")
         raise Aborted
 
-    def control(self, withdraw=False, **request):
+    def control(self, withdraw=False, parent=None, **request):
         """Send a control_request (as probed, nothing else on its envelope) and wait for its answer. Returns
         (kind, id, answer): kind is "answered", "closed" (stdin ended while waiting), "gone" (it had ended
         already, so nothing was sent), "interrupted" (a cancel request was sent) or "withdrawn" (cancelled by the
@@ -673,7 +678,8 @@ class Fake:
                 return "gone", id, None
             if not cut:
                 self.busy, self.interrupted = "prompt", None
-        self.check_cut()    # an interrupt that cut the turn before the prompt went out ends it here
+        # an interrupt that cut the turn before the prompt went out ends it here, the tool_use cut with it (p32)
+        self.check_cut((request["tool_use_id"], parent) if "tool_use_id" in request else None)
         self.emit({"type": "control_request", "request_id": id, "request": request})
         if withdraw:
             self.emit({"type": "control_cancel_request", "request_id": id})
@@ -710,8 +716,8 @@ class Fake:
         if self.mode == "dontAsk":    # no prompt at all, and the script goes on
             self.refuse(tool, id, input, DONT_ASK % tool, "mode", parent)
             return id, None
-        kind, request_id, answer = self.control(withdraw, subtype="can_use_tool", tool_name=tool, display_name=tool,
-                                                input=input, tool_use_id=id, **extra)
+        kind, request_id, answer = self.control(withdraw, parent, subtype="can_use_tool", tool_name=tool,
+                                                display_name=tool, input=input, tool_use_id=id, **extra)
         if kind == "withdrawn":    # the CLI allowed it by itself in the meantime
             return id, input
         denial = {"tool_name": tool, "tool_use_id": id, "tool_input": input}

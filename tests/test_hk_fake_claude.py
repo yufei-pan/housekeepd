@@ -1784,3 +1784,52 @@ def test_a_linger_comes_before_the_first_line_so_an_early_interrupt_cant_skip_it
         proc.p.wait(0.5)
     release.write_text("")
     assert proc.finish() == 1
+
+
+def test_an_interrupt_with_a_background_task_running_and_no_turn_is_answered_and_the_task_goes_on(tmp_path, start):
+    """As probed on 2.1.330 (p30 of the R57 probe, both runs): between turns, with a background task running, an interrupt
+    gets its answer and nothing else; the task ends on its own later and its turn follows."""
+    go = tmp_path / "task.done"
+    fake = make_fake_claude(tmp_path / "f", [[{"background": {"id": "b1", "until": str(go), "then_result": "task done"}},
+                                              DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    proc.next("result")
+    seen = len(proc.events)
+    proc.interrupt()
+    proc.next("control_response")
+    assert proc.tail(seen) == [("control_response", None)]
+    assert proc.events[seen]["response"]["response"] == {"still_queued": []}
+    go.write_text("")
+    assert proc.next("result", count=2)["result"] == "task done"
+    assert proc.finish() == 0
+    assert proc.of("system", "task_notification")[0]["status"] == "completed"
+
+
+def test_an_interrupt_between_a_tool_use_and_its_prompt_cuts_the_tool_use_and_sends_no_prompt(tmp_path):
+    """As probed on 2.1.330 (p32 of the R57 probe, both runs): an interrupt read after the tool_use and before its
+    can_use_tool sends no prompt. The answer comes, then the tool_use's own result with the refusal's words, then `[Request
+    interrupted by user]` (not the one for a tool) and an error result `aborted_streaming`, with no denial: the turn
+    ended outside a prompt. (Run in this process: the real window was about 40 ms, which no read from outside reaches
+    twice in a row.)"""
+    fake, frames = in_process(tmp_path)
+    fake.sort(user_line("one", U1))
+    fake.do_wait_user({})
+    emit_tool_use = fake.tool_use
+    sent = []
+
+    def tool_use_then_interrupt(*args, **kw):
+        sent.append(emit_tool_use(*args, **kw))
+        fake.sort(INTERRUPT)    # the reader thread reads it as the tool_use goes out
+        return sent[0]
+    fake.tool_use = tool_use_then_interrupt
+    with pytest.raises(fake_claude.Aborted):
+        fake.do_ask({"ask": {"tool": "Bash", "input": {"command": "touch x"}}})
+    after = frames[[f.get("type") for f in frames].index("control_response"):]
+    assert [f["type"] for f in after] == ["control_response", "user", "user", "result", "command_lifecycle"]
+    cut = after[1]["message"]["content"][0]
+    assert (cut["tool_use_id"], cut["is_error"], cut["content"]) == (sent[0], True, fake_claude.CUT)
+    assert after[2]["message"]["content"] == [{"type": "text", "text": "[Request interrupted by user]"}]
+    assert (after[3]["terminal_reason"], after[3]["stop_reason"], after[3]["permission_denials"]) == (
+        "aborted_streaming", None, [])
+    assert after[4]["state"] == "cancelled" and not [f for f in frames if f.get("type") == "control_request"]
