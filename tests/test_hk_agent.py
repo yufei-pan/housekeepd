@@ -7498,8 +7498,8 @@ def test_a_background_tasks_init_with_a_word_waiting(runner, fake, clock, tmp_pa
 
 
 def test_lifecycle_frames_that_name_no_line_of_ours_change_nothing(runner):
-    """Only `started` for a uuid in `stamps` counts. Any other state, an unknown uuid, or a shape the frame doesn't
-    promise is ignored, and the process keeps the rules of one that says nothing."""
+    """Only `started` and `queued` (the tests below) for a uuid in `stamps` count. Any other state, an unknown uuid, or
+    a shape the frame doesn't promise is ignored, and the process keeps the rules of one that says nothing."""
     proc = agent_module._Process(1, "s", "default", False, "first", True)
     first = proc.unseen[0]
     agent_module._stamp(proc, first)
