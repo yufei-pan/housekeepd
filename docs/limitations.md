@@ -1620,19 +1620,3 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a watched pacman host has no kernel-modules-hook.
 - Approved: 2026-11-17, chief's decision C98 (not the user's words; the user may reverse it): Q32's option A, a known
   limitation with a README line.
-
-### The test fake doesn't start a line that waits when stdin closes
-- Kind: deferred.
-- What the operator sees: nothing: it is `tests/fake_claude.py`. The real Claude Code starts a line that waits when
-  stdin closes (or was queued during a text-only turn) at once after the turn's result, and exits 0 after that line's
-  own result (p23 of the R57 probe, r21 of the R31 probe). The fake never starts it unless a plain interrupt was read
-  before the steps end, so no test plays the p23 order (a line queued at a result, started at once and run after
-  housekeepd closed stdin). Two tests check a result after the close: the reply to a plain Stop
-  (`test_a_stop_after_a_reply_to_an_old_cli_says_the_cancel_wasnt_confirmed_and_names_no_word`) and a second, good result
-  after a good one (`test_a_denial_after_stdin_closed_is_not_called_a_block`, which checks only its denial lines): a
-  regression in how a second result reaches the same case after a good one (a second answer, a held word sent again)
-  would pass the suite.
-- Why: playing it reverses R55's call (a test that wants the line run gives it a `wait_user`) and rewrites the tests of
-  held words that end their story with a line still waiting at stdin's end.
-- Revisit when: row R66, the next change after R57 merges; sooner with a change to the close path (`_arm_close`,
-  `_on_result`) in `hkcore/agent.py`, or a test of a held word that needs the real order.

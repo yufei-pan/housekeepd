@@ -644,6 +644,39 @@ def test_a_new_turn_within_the_grace_cancels_the_close(runner, fake, clock, monk
     assert len(fake.spawns()) == 1
 
 
+def test_a_word_queued_at_a_result_runs_after_the_close_and_its_result_reaches_the_case_once(runner, fake, clock,
+                                                                                             monkeypatch):
+    """p23 of the R57 probe through housekeepd: a word written during a text-only turn waits in Claude Code's queue
+    through the turn's result (r21), the grace runs out and stdin closes with the word still queued, and Claude Code
+    starts it at once after the close, as a turn of its own whose result comes after the close (here the fake starts it
+    at stdin's end; the real CLI starts it right after the result, so this is the close crossing that start). Its
+    result reaches the same case once: one line of its words, one push of the result asked for, the case `ok`. And the
+    word is sent once: its init took it, so the exit holds nothing and no `--resume` carries it again."""
+    play(fake, [{"text": "working"}, {"wait_queued": True}] + GOOD)
+    results = []    # each result as it is handled, and whether stdin had closed by then
+    real = runner._on_event
+
+    def recorded(proc, event):
+        if event.get("type") == "result":
+            results.append((event.get("result"), proc.stdin is None))
+        real(proc, event)
+    monkeypatch.setattr(runner, "_on_event", recorded)
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    runner.ask(cid, "also check X", clock.t)
+    runner.store.update_case(cid, agent_push_result=1)    # a tap asked for this turn's result
+    settle(runner, clock, cid)
+    assert results == [("done", False), ("ran: also check X", True)]
+    assert len(fake.spawns()) == 1 and said(fake)[1:] == ["also check X"]
+    assert texts(runner, cid, "claude") == ["working", "ran: also check X"]
+    assert not [t for t in texts(runner, cid, "agent") if "last words" in t or "exited" in t]
+    case = row(runner, cid)
+    assert (case["agent_state"], case["agent_last"], case["agent_held"]) == ("idle", "ok", None)
+    assert [(title.split(": ", 1)[1], body) for _, title, body, _ in pushes(runner)] == [
+        ("Claude finished", "ran: also check X")]
+
+
+
 def test_a_word_answered_before_its_write_returns_is_not_sent_again(runner, fake, clock, tmp_path, monkeypatch):
     """The CLI can answer a word before the writing thread is back from the write: written during a tool, the word is
     folded in at its result (r07), and the turn's `result` follows with no `init` (an `init`'s flush would wait for the
