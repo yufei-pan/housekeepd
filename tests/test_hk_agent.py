@@ -4189,7 +4189,7 @@ def test_a_restart_in_a_good_turns_grace_is_not_told_it_was_cut_off(tmp_path, fa
 
 
 def test_a_restart_after_a_failed_result_carries_on(tmp_path, fake, clock, daemon, gate):
-    """Only a good result says a turn ended well: after a failed one, with its process still on its way out, a restart
+    """Only a good result says a turn ended well: after a failed one, with its process not yet exited, a restart
     carries the turn on, as it does any turn it cuts off. (With `over` set by any result, the process's end wrote `ok`
     and the next start read the failed turn as over: nothing carried it on.)"""
     play(fake, [{"text": "x"}, {"result": "error_during_execution", "text": "the turn broke"},

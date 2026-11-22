@@ -1402,12 +1402,12 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   the turn, and the next start carries the finished turn on once: a "restarted" line and one more `--resume` turn, never
   a lost one. An end whose write fails does the same, and so does a good `result` that left a background task running,
   when the task then ends with no turn of its own (Claude Code started one in all ten runs of the R57 probe that ended a
-  task: p11, p24, p30, p31, p34): `over` stays unset, so a stop before the process's exit leaves a row that says nothing
-  of the turn. A good `result` resets `agent_continued`, and so do typed words; an error `result` doesn't, so a failed
-  `--resume` that starts a new session keeps its count. A `queued` case starts its own text from `tick`, and a `limited`
-  one keeps its `agent_resume_at`. With no usable `command`, `running`, `waiting`, `closing` and `queued` cases go
-  `idle`/`failed` with a line saying why, and keep their words; a turn that was cut off also pushes. A `limited` one
-  finds out at its next try.
+  task: p11, p24, p30, p31, p34): `over` stays unset, so a daemon's stop before the process's exit leaves a row that
+  says nothing of the turn. A good `result` resets `agent_continued`, and so do typed words; an error `result` doesn't,
+  so a failed `--resume` that starts a new session keeps its count. A `queued` case starts its own text from `tick`, and
+  a `limited` one keeps its `agent_resume_at`. With no usable `command`, `running`, `waiting`, `closing` and `queued`
+  cases go `idle`/`failed` with a line saying why, and keep their words; a turn that was cut off also pushes. A
+  `limited` one finds out at its next try.
 - *A spawn that can't start* (`Popen` fails, or no thread for the reader) is a failure line, `idle`/`failed`, and the
   words it was given and never answered (its own, and what reached its outbox, each with whether someone typed it) wait
   in `agent_held` for the next message; nothing retries. A new session that never began isn't kept. The same ending

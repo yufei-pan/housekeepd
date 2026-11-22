@@ -1588,10 +1588,10 @@ class AgentRunner:
         stop would. Only the few statements from `_claim` to `_launch` leave a spawn's words in memory alone. That copy is the whole of a `running` or `waiting` row's `agent_held`
         (`_own_row`): such a row holds no words of its own, and a close or a Stop takes the copy away. A process that
         began leaves its row as it is here, for the next start to continue (its end then writes `closing`/`ok` when its
-        last turn had ended well, `_finish`). One that never did (`began` False) is no turn to continue: it leaves the
-        table and its row goes back to `queued`, a new session that never began unkept, so the words start as
-        themselves. A user's Stop in the same moment has dropped them. A store that fails costs the words, never the
-        caller: this runs where a closed store is possible."""
+        last turn had ended well and no Stop came, `_finish`). One that never did (`began` False) is no turn to
+        continue: it leaves the table and its row goes back to `queued`, a new session that never began unkept, so the
+        words start as themselves. A user's Stop in the same moment has dropped them. A store that fails costs the
+        words, never the caller: this runs where a closed store is possible."""
         try:
             with self._lock:
                 if not began:
