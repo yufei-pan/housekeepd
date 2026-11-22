@@ -1044,7 +1044,12 @@ def test_a_number_after_a_scroll_brings_its_tap_into_view_drawn_marked():
     assert MARKED_ALLOW not in _sent(away, size)[1]    # scrolled away from the tap
     assert MARKED_ALLOW in _sent(away + [["1"]], size)[1]    # its number brings the row back, drawn marked
     assert "> [2] Deny prompt 31" in _sent(away + [["2"]], size)[1]    # another number brings its row too
-    assert _sent(away + [["1", "enter"]], size)[0] == [ALLOW]    # a number and Enter typed together send at once
+
+
+def test_a_number_and_enter_typed_together_after_a_scroll_send_at_once():
+    """The design's ruling: keys typed together are deliberate, so the pair sends though no frame drew the tap."""
+    size, away = (100, 12), [["1"]] + [["pgdn"]] * 3
+    assert _sent(away + [["1", "enter"]], size)[0] == [ALLOW]
 
 
 def test_tab_after_a_scroll_brings_the_next_tap_into_view():

@@ -2847,10 +2847,10 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   changes or removes the marked tap lets go of the mark. Taps are taken from the frame drawn last, so a number read
   before a view's first frame marks nothing. A key that opens or closes a view ends the keys read with it, so keys read
   together never reach a screen that was not drawn. Keys typed ahead while a view loads act once its frame is drawn, so
-  "1, Enter, y, Enter" typed fast runs a fix when its keys come in separate reads: four deliberate keys, as in a shell
-  (a ruling, not a bug); read together, the keys after the Enter that opens the confirm are dropped, as above. A view
-  sends one request at a time: Enter while an answer is on its way sends nothing. A confirm, a typed line and a run's
-  output follow no refresh: nothing redraws them but their own keys and events.
+  "1, Enter, y, Enter" typed fast runs a fix when the keys after its Enter come in a later read: four deliberate keys,
+  as in a shell (a ruling, not a bug); read together, the keys after the Enter that opens the confirm are dropped, as
+  above. A view sends one request at a time: Enter while an answer is on its way sends nothing. A confirm, a typed line
+  and a run's output follow no refresh: nothing redraws them but their own keys and events.
 - **A marked paste is never keys.** The terminal is asked to mark a paste (bracketed paste, `?2004`, turned off on every
   way out), and `Keys` holds a "pasting" state across reads and yields the whole paste as one `Paste`, however many
   reads it takes. A field that is typed into (the Tools form, a reason, a confirm's line) takes it as text, line breaks
