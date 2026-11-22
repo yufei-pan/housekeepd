@@ -282,10 +282,30 @@ def test_a_stale_runs_notes_show_beside_its_stale_warn_and_its_journal_is_read_o
         "warn [update-stale:update.service] update.service has not run since Sun 2026-11-01 04:01 PST",
         "note [update-note:%s] %s" % (OPENCODE, OPENCODE), "note [update-note:%s] %s" % (PACNEW, PACNEW)])]
     assert "```log" not in text and actions_of(text) == []
+    assert [c for c in sd.calls if c[0] == "journalctl"] == [run_read(NOTES_ID)]
     sd = Systemd(units, {NOTES_ID: GPU1_RUN})
     rc, text = go(["--detail"], sd, now=GPU1_NOW + 3 * 86400)
     assert "update.service, last 40 journal lines" in text and "update-note:%s" % PACNEW in text
     assert [c for c in sd.calls if c[0] == "journalctl"] == [run_read(NOTES_ID)]
+
+
+@pytest.mark.parametrize("rc", [1, 124])    # journalctl failing, or run_cmd's timeout
+def test_a_stale_runs_notes_with_no_answer_keep_its_stale_warn_and_exit_3(monkeypatch, capsys, rc):
+    """A stale row has no button, so its journal read is only for the notes unless --detail asks for its log block: with
+    no answer the card prints the rest, its stale warn included, and exits 3 (the notes read's own rule). Under
+    --detail the same read feeds the log block, so it is the one line."""
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    units = {"update.service": dict(GOOD["update.service"])}
+    later = GPU1_NOW + 3 * 86400
+    sd = Systemd(units, {NOTES_ID: GPU1_RUN}, silent=JOURNALCTL, silent_rc=rc)
+    rc_, text = go([], sd, now=later)
+    assert rc_ == 3 and strip_spans(text).startswith("update stale · Sun 04:01 PST\n")
+    assert blocks(text)["status"] == ["warn [update-stale:update.service] update.service has not run since "
+                                      "Sun 2026-11-01 04:01 PST"]
+    assert ("notes of update.service not read: journalctl for update.service's log gave no answer"
+            in capsys.readouterr().err)
+    assert go(["--detail"], Systemd(units, {NOTES_ID: GPU1_RUN}, silent=JOURNALCTL, silent_rc=rc), now=later) == (
+        3, "update status not read: journalctl for update.service's log gave no answer\n")
 
 
 def test_a_unit_that_never_ran_is_not_read_for_notes(monkeypatch):
@@ -1199,7 +1219,8 @@ def test_a_failed_runs_journal_with_no_answer_makes_the_card_one_line_and_exit_3
 def test_a_good_runs_notes_with_no_answer_leave_the_rest_of_the_card_and_exit_3(monkeypatch, tmp_path, capsys, units,
                                                                                 silent, read, rc):
     """The notes' read of a run that worked: the card prints what it has read (its line, the reboot note and button)
-    and no note, and exits 3, so no note closes for being missing. Only a failed run's read makes the card one line."""
+    and no note, and exits 3, so no note closes for being missing. A failed run's read, or a stale run's under --detail
+    (its log block is that read), still makes the card one line, as the card's other reads do."""
     monkeypatch.setenv("HK_HOST", "gpu1")
     sd = Systemd(units, {NOTES_ID: GPU1_RUN, "update.service": GPU1_RUN}, silent=silent, silent_rc=rc)
     for argv in ([], ["--detail"]):
