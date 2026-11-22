@@ -1437,13 +1437,13 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   logs (27: R73's 25 and two of R71's) was the empty turn Claude Code runs for the `stopped` notice below, which answers
   no word of ours, so the reader sets no `over` and resets no `agent_continued` at it, and until the process has said
   `started` for a line of ours takes no word at it (after that, any result takes the lines it started). When Claude
-  Code dies by itself right after it, the process's end still reads it as a good end, and the held words then start as
-  a turn of their own (a result without the key counts as a turn; the six error results with 0 were failed
-  `--resume`s, which change nothing either way). Every `--resume` after a stop that left a background task with no end
-  in its transcript begins with such a turn: the CLI's `stopped` notice for the task, the restart note's `queued`, an
-  `init` and that empty good result, then the note's own `started` 0 to 3 ms after that result and its `init` 9 to 38 ms
-  after it (R73 probe, 25 of 25); no result of a turn that ran had 0 (185 such results in the R57, R71 and R73 probes'
-  logs, besides the 33 with 0 above). Read as a
+  Code dies by itself right after it, outside a daemon's stop, the process's end still reads it as a good end, and the
+  held words then start as a turn of their own (a result without the key counts as a turn; the six error results with 0
+  were failed `--resume`s, which change nothing either way). Every `--resume` after a stop that left a background task
+  with no end in its transcript begins with such a turn: the CLI's `stopped` notice for the task, the restart note's
+  `queued`, an `init` and that empty good result, then the note's own `started` 0 to 3 ms after that result and its
+  `init` 9 to 38 ms after it (R73 probe, 25 of 25); no result of a turn that ran had 0 (185 such results in the R57, R71
+  and R73 probes' logs, besides the 33 with 0 above). Read as a
   turn's end, it would reset the count before the note's own turn ran, so a second restart in that turn would carry on
   again, and a second restart just before the note's `init` would read the turn as over and drop the note's turn with no
   word. As it is, both are a second restart before the carried-on turn finished: the case stays stopped, with the line
