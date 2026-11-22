@@ -1,6 +1,7 @@
 """The scout's turn: a real AgentRunner over the fake claude, the clock moved for the schedule and a child waited for."""
 import datetime
 import json
+import sys
 import threading
 
 import pytest
@@ -1049,15 +1050,20 @@ def test_a_look_that_never_had_a_reply_has_no_reply_mark_through_a_restart_and_a
         again.close()
 
 
+IDLE = [sys.executable, "-I", "-c", "import sys; sys.stdin.read()"]    # does nothing until its stdin closes
+
+
 def a_word_typed_during_the_popen_then_a_stop(runner, monkeypatch, clock):
-    """The look's `Popen` is held while a person types a word to it, then the daemon stops; returns the case."""
+    """The look's `Popen` is held while a person types a word to it, then the daemon stops; returns the case. The held
+    `Popen` starts IDLE, not the fake Claude Code: the runner kills it at once (the stop caught it), and a fake killed at
+    some point of its start-up would have taken a spawn number, or logged one, that the restarted look then lacks."""
     import hkcore.agent as agent
     inside, release, real = threading.Event(), threading.Event(), agent.subprocess.Popen
 
-    def held(*args, **kw):
+    def held(_argv, *args, **kw):
         inside.set()
         assert release.wait(10)
-        return real(*args, **kw)
+        return real(IDLE, *args, **kw)
     monkeypatch.setattr(agent.subprocess, "Popen", held)
     started = threading.Thread(target=runner.maybe_scout, args=(clock.t,))
     started.start()
