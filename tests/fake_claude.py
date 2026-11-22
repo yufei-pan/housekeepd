@@ -61,12 +61,12 @@ cut sooner by an interrupt or a SIGTERM has none (p13 to p15), nor its `task_not
 at once (p30, p31, p34).
 
 A background task's end, its `task_notification` and the `background_tasks_changed` that drops it, goes out when it
-ends, mid-turn too, and its turn of its own (`then_result`: an init no line started, its text, a result) follows. Between
-turns that turn comes at once (b02 of the R31 build). A task that ends while a line's turn is under way waits for that
-turn: a tool result of the turn folds its end in, and it gets no turn of its own (p01 of the R71 probe); otherwise its
-turn comes TASK_TURN_AFTER_S after that turn's result (p02, p03), and a SIGTERM in between exits with no init (p05, p07);
-`then_after` holds that turn until a file exists, for a test that stops there. The `--resume` after such a SIGTERM
-begins with the task's `stopped` notification and an empty turn (`stopped_task`, p05).
+ends, mid-turn too, and its turn of its own (`then_result`: an init no line started, its text, a result) follows.
+Between turns that turn comes at once (b02 of the R31 build). A task that ends while a line's turn is under way waits
+for that turn: a tool result of the turn folds its end in, and it gets no turn of its own (p01 of the R71 probe);
+otherwise its turn comes TASK_TURN_AFTER_S after that turn's result (p02, p03), and a SIGTERM in between exits with no
+init (p05, p07); `then_after` holds that turn until a file exists, for a test that stops there. The `--resume` after
+such a SIGTERM begins with the task's `stopped` notification and an empty turn (`stopped_task`, p05).
 
 What it plays that no log showed:
 - an `ignore_interrupt` step: an interrupt is answered and ends nothing, a stand-in for a CLI whose turn is stuck, which
@@ -721,9 +721,9 @@ class Fake:
     def after_turn(self):
         """A line's turn has its result out: each background task that ended in it, and that no tool result folded in,
         gets a turn of its own now, TASK_TURN_AFTER_S after that result, in this thread, before anything else the script
-        does (p02, p03 of the R71 probe). A SIGTERM before its `init` exits with none, and the turn never runs (p05, p07:
-        the real CLI's first ~1 ms); one later lets the `init` and `status` out first (`turn`'s burst), and stdin's end
-        changes nothing (p06). An interrupt's error result is followed by them too (not probed)."""
+        does (p02, p03 of the R71 probe). A SIGTERM before its `init` exits with none, and the turn never runs (p05,
+        p07: the real CLI's first ~1 ms); one later lets the `init` and `status` out first (`turn`'s burst), and stdin's
+        end changes nothing (p06). An interrupt's error result is followed by them too (not probed)."""
         with self.cond:
             ended, self.task_turns = self.task_turns or [], None
         for bg in ended:
@@ -1065,9 +1065,9 @@ class Fake:
 
     def task_turn(self, bg, after, burst):
         """A background task's own turn, which no line started: an init and a status naming none, its text, and a result
-        with no lifecycle frame (b02 of the R31 build; p02, p03 of the R71 probe). It begins `after` seconds from now, or
-        with `then_after` once that file exists (60 s at most): a test that needs a stop before the turn stretches the
-        gap."""
+        with no lifecycle frame (b02 of the R31 build; p02, p03 of the R71 probe). It begins `after` seconds from now,
+        or with `then_after` once that file exists (60 s at most): a test that needs a stop before the turn stretches
+        the gap."""
         gate = bg.get("then_after")
         if gate is None:
             time.sleep(after)

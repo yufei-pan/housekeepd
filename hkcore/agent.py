@@ -382,8 +382,10 @@ class _Process:
     `stamps` names the entry each written line carried by the line's uuid, so a Stop can name what the CLI says it
     cancelled, and a `started` frame the entry it took. `over` is the reader's last word on the turn, which only its end
     acts on (`_finish`, at a daemon's stop): set at each `result` the reader handles (one read while the daemon stops
-    doesn't count), true only for a good one that left no background task running, and cleared at every `init`. Where
-    the runner says a last turn "had ended well", it means `over`. Only the reader thread touches it."""
+    doesn't count), true only for a good one that left no background task running and saw none end since the turn's
+    `init` (`task_ended`: Claude Code may still start a turn of its own for that end), and cleared at every `init`, as
+    `task_ended` is. Where the runner says a last turn "had ended well", it means `over`. Only the reader thread touches
+    them."""
 
     def __init__(self, case_id, session, mode, resumed, words, typed):
         self.case_id, self.session, self.mode, self.resumed = case_id, session, mode, resumed
@@ -402,6 +404,7 @@ class _Process:
         self.saw_init = False
         self.result = None    # the last result, until a new turn starts
         self.over = False    # a good result left no task running and no turn began since: the reader's word
+        self.task_ended = False    # a background task ended since the last `init`
         self.tasks = []    # background tasks, from the last background_tasks_changed
         self.tools = {}    # tool_use id -> {"text", "started"[, "output" kept back]}: no line yet, in order
         self.live_text = ""
@@ -1783,7 +1786,8 @@ class AgentRunner:
         """Only what is listed here is read, by `.get`; the stream is full of other things. A subagent's events aren't
         the conversation: its parent's Agent tool line and result are. A stop skips every handler but a `user` event's,
         so what the process's end needs is done ahead of that check: the words a frame proves taken leave `unseen`, and
-        an `init` clears `over` (once a turn begins, the last result is not the process's last word)."""
+        an `init` clears `over` (once a turn begins, the last result is not the process's last word) and `task_ended`
+        (a task's end before it is that turn's to answer)."""
         kind = event.get("type")
         if kind == "command_lifecycle":    # only `started` is read: the CLI took that line into a turn (2.1.326, R31)
             stamp = event.get("command_uuid")
@@ -1814,7 +1818,7 @@ class AgentRunner:
                 if proc.kept and self._procs.get(proc.case_id) is proc:
                     self._hold_words(proc, True)    # the row's copy loses what the CLI took
         if kind == "system" and event.get("subtype") == "init":
-            proc.over = False    # a turn began: counted even when the stop skips its handler
+            proc.over = proc.task_ended = False    # a turn began: counted even when the stop skips its handler
         if not self._stopping() or kind == "user":    # a user event: the tool the stop cut shows how it ended
             handler(proc, event)
 
@@ -1849,8 +1853,12 @@ class AgentRunner:
             elif subtype == "background_tasks_changed":
                 tasks = event.get("tasks")
                 # ambient ones are watchers and the like, never activity: they may not end by themselves
-                proc.tasks = [t for t in tasks if not (isinstance(t, dict) and t.get("ambient"))] \
+                tasks = [t for t in tasks if not (isinstance(t, dict) and t.get("ambient"))] \
                     if isinstance(tasks, list) else []
+                # a list without a task it had: that task ended, and Claude Code tells the model in a turn of its own
+                # after this turn's result, unless a tool result of this turn takes it in first (R71 probe)
+                proc.task_ended = proc.task_ended or any(t not in tasks for t in proc.tasks)
+                proc.tasks = tasks
                 self._arm_close(proc)
         if subtype == "init":    # what was told before the first one is written now, behind the turn it starts
             self._flush(proc)
@@ -1937,7 +1945,8 @@ class AgentRunner:
         and the case gets Claude's reply to it."""
         with self._lock:    # first: a store that fails on a line below must not lose the result, or stdin never closes
             proc.result = event
-            proc.over = _good(event) and not proc.tasks    # a task still running starts a turn of its own when it ends
+            # a task still running, or one that ended in this turn, can start a turn of its own after this result
+            proc.over = _good(event) and not proc.tasks and not proc.task_ended
             proc.live_text = ""
             if proc.closed_at is not None:    # a turn that crossed the close: its exit is waited for from here
                 proc.closed_at, proc.termed = self.clock(), False

@@ -1389,8 +1389,15 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   Nothing writes `ok` while the process lives, `tick`'s close included: a live CLI can start another turn by itself (a
   word queued at the result, a background task's own turn), and a row that called its turn over would drop that turn at
   a restart. The reader keeps its last word on the turn in memory (`proc.over`): set at each `result` the reader handles
-  (true only for a good one that left no background task running), and cleared at every `init`, ahead of the stop check
-  where the `init`'s words are taken, so an `init` read during the stop counts. At a daemon's stop the process's end,
+  (true only for a good one that left no background task running and saw none end since the turn's `init`), and cleared
+  at every `init`, ahead of the stop check where the `init`'s words are taken, so an `init` read during the stop counts.
+  A turn in which a background task ended doesn't have the last word either: the end comes mid-turn (a
+  `background_tasks_changed` list without the task, the frame that empties `proc.tasks`; a foreground call's task, whose
+  `task_notification` comes too, never entered that list in the probes), and unless a tool result of the turn takes it
+  in, Claude Code tells the model in a turn of its own 8 to 21 ms after the turn's `result` (20 runs of the R71 probe,
+  2.1.330). A SIGTERM in the first ~1 ms of that gap ended Claude Code with no `init`, and the task's turn never ran,
+  not at a `--resume` either. So the reader notes the end (`task_ended`, cleared with `over`), and such a turn's
+  `result` doesn't set `over`. At a daemon's stop the process's end,
   which has read the pipe to its end, writes `closing`/`ok` after the held words when `over` is set and no Stop came
   (`stop_at`, read under the runner's lock: `stop_turn` sets it where it writes `stopped`, and so does `_open_prompt`,
   for a prompt that comes after the input closed, with no `stopped`). A `result` read during the stop doesn't count: the
@@ -1403,7 +1410,10 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   "restarted" line and one more `--resume` turn, never a lost one. An end whose write fails does the same, and so does a
   good `result` that left a background task running, when the task then ends with no turn of its own (Claude Code
   started one in both runs of each of the five R57 probe shapes that ended a task: p11, p24, p30, p31, p34): `over`
-  stays unset, so a daemon's stop before the process's exit leaves a row that says nothing of the turn. A good `result`
+  stays unset, so a daemon's stop before the process's exit leaves a row that says nothing of the turn. So does a turn
+  in which a task ended during a foreground call: Claude Code folds that end into the turn at the call's result and
+  starts no turn of its own for it (both runs of p01 of the R71 probe), but its end came mid-turn all the same, and the
+  reader can't tell it from an end whose own turn is still to come. A good `result`
   the reader handles (not one read during a daemon's stop) resets `agent_continued`, and so do typed words; an error
   `result` doesn't, so a failed `--resume` that starts a new session keeps its count. A `queued` case starts its own
   text from `tick`, and a `limited` one keeps its `agent_resume_at`. With no usable `command`, `running`, `waiting`,

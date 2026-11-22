@@ -595,8 +595,8 @@ def frame_names(proc):
             out.append("tasks=%d" % len(e["tasks"]))
         elif e.get("type") == "system" and e.get("subtype") in ("init", "status", "task_started"):
             out.append(e["subtype"])
-        elif e.get("type") in ("result", "user") or e.get("type") == "assistant" and e["message"]["content"][0]["type"] \
-                in ("text", "tool_use"):
+        elif e.get("type") in ("result", "user") \
+                or e.get("type") == "assistant" and e["message"]["content"][0]["type"] in ("text", "tool_use"):
             out.append(e["type"])
     return out
 
@@ -606,8 +606,8 @@ def test_a_task_that_ends_while_the_model_writes_gets_its_turn_after_the_turns_r
     and result follow, and the task's own turn begins only after that result (its init 8 to 21 ms later), never inside
     the turn."""
     go, said = tmp_path / "task.done", tmp_path / "said"
-    fake = make_fake_claude(tmp_path / "f", [[{"background": {"id": "b1", "until": str(go), "then_result": "task done"}},
-                                              {"text": "1 2 3"}, {"wait_file": str(said)}, DONE]])
+    task = {"id": "b1", "until": str(go), "then_result": "task done"}
+    fake = make_fake_claude(tmp_path / "f", [[{"background": task}, {"text": "1 2 3"}, {"wait_file": str(said)}, DONE]])
     proc = start(fake)
     proc.say("x", U1)
     proc.next("assistant", count=3)    # the thinking, the background call, the text
@@ -616,8 +616,9 @@ def test_a_task_that_ends_while_the_model_writes_gets_its_turn_after_the_turns_r
     said.write_text("")
     assert proc.next("result", count=2)["result"] == "task done"
     assert proc.finish() == 0
-    assert frame_names(proc) == ["init", "status", "assistant", "tasks=1", "task_started", "user", "status", "assistant",
-                                 "end completed", "tasks=0", "result", "init", "status", "assistant", "result"]
+    launch = ["init", "status", "assistant", "tasks=1", "task_started", "user", "status"]
+    assert frame_names(proc) == [*launch, "assistant", "end completed", "tasks=0", "result",
+                                 "init", "status", "assistant", "result"]
 
 
 def test_a_task_that_ends_during_a_foreground_call_is_folded_in_with_no_turn_of_its_own(tmp_path, start):
@@ -635,8 +636,8 @@ def test_a_task_that_ends_during_a_foreground_call_is_folded_in_with_no_turn_of_
     call_done.write_text("")
     proc.next("result")
     assert proc.finish() == 0    # stdin's end, after the turn: the exit comes, with no other turn before it
-    assert frame_names(proc) == ["init", "status", "assistant", "tasks=1", "task_started", "user", "status", "assistant",
-                                 "end completed", "tasks=0", "user", "status", "result"]
+    launch = ["init", "status", "assistant", "tasks=1", "task_started", "user", "status"]
+    assert frame_names(proc) == [*launch, "assistant", "end completed", "tasks=0", "user", "status", "result"]
 
 
 def test_a_sigterm_before_the_tasks_own_turn_ends_it_with_no_init(tmp_path, start):
