@@ -1630,10 +1630,11 @@ change takes it. Reviewers read this first and don't raise these again.
   "housekeepd restarted again before this turn finished" and a push; its words are on the case as lines, Claude never
   got them, and housekeepd holds them nowhere, so the next message doesn't carry them. (B) A word typed to the case
   while that Claude Code starts up is written to it at the empty turn's start, and housekeepd stops holding it 1 to 3 ms
-  later, when that turn ends; if the note's turn is then cut before Claude Code starts on the word (a second restart, a
-  hard kill, a crash, possibly minutes later), the word is on the case, Claude Code had it queued, and housekeepd holds
-  nothing: the next carry-on tells Claude only the restart note. Saying the word again works. B is no window of
-  milliseconds.
+  later, when that turn ends; if the note's turn is then cut before Claude Code starts on the word (a second restart or
+  a hard kill of housekeepd, or Claude Code dying, possibly minutes later), the word is on the case, Claude Code had it
+  queued, and housekeepd holds nothing: after housekeepd's second restart or kill the next carry-on tells Claude only
+  the restart note, and after Claude Code dies the case goes `idle`/`failed` and the next message goes without the
+  word. Saying the word again works. B is no window of milliseconds.
 - Why: the empty turn is the first logged order where a process's first `init` comes before any `started`, so the reader
   takes it by the rule for a Claude Code that says nothing: an `init` takes the oldest word not yet started, and a
   result clears the rest. Fixing it changes the reader of which words Claude Code started, which has its own probes and
@@ -1641,4 +1642,5 @@ change takes it. Reviewers read this first and don't raise these again.
   `started` takes nothing, and a result that ran no model turn takes no word. Letting any lifecycle frame move the
   reader to the `started` rule would give up the fallback for a Claude Code that stops sending `started`, and would
   repeat a typed word at every good end of one that sends `queued` and never `started`.
-- Revisit when: the next change, row R77, built as that narrower form, with tests for both cases through the fake.
+- Revisit when: the next change to how housekeepd reads which words Claude Code took, built as that narrower form,
+  with tests for both cases through the fake.

@@ -1429,14 +1429,15 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   counts as a turn; the six error results with 0 were failed `--resume`s, which change nothing either way). Every
   `--resume` after a stop that left a background task with no end on record begins with such a turn: the CLI's `stopped`
   notice for the task, an `init` and that empty good result, then the restart note's own `started` 0 to 3 ms after that
-  result and its `init` 9 to 38 ms after it (R73 probe, 25 of 25); no result of a turn that ran had 0 (218 results in
-  three probes' logs). Read as a turn's end, it would reset the count before the note's own turn ran, so a second
-  restart in that turn would carry on again, and a second restart just before the note's `init` would read the turn as
-  over and drop the note's turn with no word. As it is, both are a second restart before the carried-on turn finished:
-  the case stays stopped, with the line and the push. A `queued` case starts its own text from `tick`, and a `limited`
-  one keeps its `agent_resume_at`. With no usable `command`, `running`, `waiting`, `closing` and `queued` cases go
-  `idle`/`failed` with a line saying why, and keep their words; a turn that was cut off also pushes. A `limited` one
-  finds out at its next try.
+  result and its `init` 9 to 38 ms after it (R73 probe, 25 of 25); no result of a turn that ran had 0 (185 such results
+  in three probes' logs, besides the 33 with 0 above). Read as a turn's end, it would reset the count before the note's
+  own turn ran, so a second restart in that turn would carry on again, and a second restart just before the note's
+  `init` would read the turn as over and drop the note's turn with no word. As it is, both are a second restart before
+  the carried-on turn finished: the case stays stopped, with the line and the push, unless a word typed since the
+  carry-on began reset the count. A `queued` case starts its own text from `tick`, and a `limited` one keeps its
+  `agent_resume_at`. With no usable `command`, `running`, `waiting`, `closing` and `queued` cases go `idle`/`failed`
+  with a line saying why, and keep their words; a turn that was cut off also pushes. A `limited` one finds out at its
+  next try.
 - *A spawn that can't start* (`Popen` fails, or no thread for the reader) is a failure line, `idle`/`failed`, and the
   words it was given and never answered (its own, and what reached its outbox, each with whether someone typed it) wait
   in `agent_held` for the next message; nothing retries. A new session that never began isn't kept. The same ending

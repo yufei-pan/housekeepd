@@ -7396,11 +7396,12 @@ def test_a_limits_end_with_a_word_the_cli_never_started(runner, fake, clock, gat
 
 @either("takes-nothing", "takes-the-oldest")
 def test_a_background_tasks_init_with_a_word_waiting(runner, fake, clock, tmp_path, gate, caps):
-    """A background task's own turn (b02 of the R31 build had no word waiting; its frames: an init and a result, no
-    `started`) doesn't take the word waiting in Claude Code's queue, by the rule for a CLI that says `started`; the
-    word's own turn does. A CLI that says nothing: the task's init takes the oldest word, as before. The script plays
-    the task's turn ahead of the waiting word, which no probe showed: the real CLI started a line written between turns
-    at once (p30 of the R57 probe) and one waiting at a result 4 ms after it (r21 of the R31 probe, p23)."""
+    """A background task's own turn (b02 of the R31 build had no word waiting; its frames: an init, a status, a text
+    and a result, and no `started`) doesn't take the word waiting in Claude Code's queue, by the rule for a CLI that
+    says `started`; the word's own turn does. A CLI that says nothing: the task's init takes the oldest word, as before.
+    The script plays the task's turn ahead of the waiting word, which no probe showed: the real CLI started a line
+    written between turns at once (p30 of the R57 probe) and one waiting at a result 4 ms after it (r21 of the R31
+    probe, p23)."""
     task_done = tmp_path / "task.done"
     play(fake, [{"background": {"id": "b1"}}] + GOOD
          + [{"wait_file": str(task_done)}, {"task_end": "b1"}, {"task_turn": "task done"}, {"wait_file": str(gate)},

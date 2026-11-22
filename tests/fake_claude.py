@@ -73,14 +73,14 @@ turn's last tool result gets its `task_turn` after the turn's result (p02, p03; 
 gets it next (R57's p11, p24, p30, p31, p34). A `task_turn` inside a turn is a script error: the real CLI began none
 there. A SIGTERM read 0 or 1 ms after a result that a task's own turn was to follow ended the real CLI with no `init`,
 and the turn never ran (p05; p07 termd_0 and termd_1: 8 runs): a script plays that stop with a `kill_at` of `completed`
-and signal 15, given before the result, which exits 143 at the line's `completed`, with no `init`. With no `task_turn`
-and no signal the turn just doesn't run, and the fake exits 0 at stdin's end. One read 2 ms or later let the `init` and
-`status` out first (p07 termd_2 to termd_24, 11 runs): a `kill_at` of `init` with signal 15, given before the
+and signal 15, given before the result, which exits 143 at the turn's next `completed` frame, with no `init` (a line
+folded into the turn gets its `completed` just before the result, so there the exit comes before the result). With no
+`task_turn` and no signal the turn just doesn't run, and the fake exits 0 at stdin's end. One read 2 ms or later let the
+`init` and `status` out first (p07 termd_2 to termd_24, 11 runs): a `kill_at` of `init` with signal 15, given before the
 `task_turn`. The first `--resume` after the first kind begins with the task's `stopped` notification and an empty turn
 (`stopped_task`: p05's two resumes), and so does the first one after a stop that left a task running (R73 probe, 25 of
 25: a SIGTERM or a SIGKILL, after the turn's result or in the turn); the one resume looked at after the second kind (p07
 termd_8) had neither, nor had a second resume of a session whose first had played it (R73's p08, two runs).
-
 What it plays that no log showed:
 - an `ignore_interrupt` step: an interrupt is answered and ends nothing, a stand-in for a CLI whose turn is stuck, which
   the daemon's SIGTERM backstop is for (no probe showed one);
@@ -159,8 +159,9 @@ What the logs show that it doesn't play:
   out (p02 a and b, p03 a and b, p06 a and b, p07's eleven, p08 33, 35 and 37), and 5 to 14 ms after it, after the
   signal, in the 8 runs that dropped the turn. A SIGTERM read in the millisecond of `completed` or the next let the
   `init` out (p07 termd_3 a to c, termd_4). Here `completed` goes out right after the result, so a `kill_at` of
-  `completed` ends the process there with no `init`, as in those 8 runs, with the signal at the frame where theirs came
-  before it; the stop of termd_3 and termd_4 is not played;
+  `completed` ends the process there with no `init`, as in those 8 runs: the frames out match, but the fake's signal
+  comes just after the frame, where theirs came just before it (0 or 1 ms after the result); the stop of termd_3
+  and termd_4 is not played;
 - a background task's end at a SIGTERM: with one running, the real CLI sent its `task_notification` `stopped`, a
   `task_updated` and the `background_tasks_changed` that drops it 3 to 10 ms after the signal, ahead of a cut call's
   result, and exited 143 0.45 to 0.76 s later (17 of 17 SIGTERM runs of the R73 probe). Here the exit comes with no
@@ -1068,9 +1069,9 @@ class Fake:
         self.background_ends(step["task_end"])
 
     def do_task_turn(self, step):
-        """A background task's own turn, which no line started, whole: an init and a status naming none, its text, and
-        a result with no lifecycle frame (b02 of the R31 build; p02, p03 of the R71 probe). Only between turns: the real
-        CLI began none inside a turn (p02, p03, p08)."""
+        """A background task's own turn, which no line started, whole: an init and a status naming none, a thinking
+        block, its text, and a result with no lifecycle frame (b02 of the R31 build; p02, p03 of the R71 probe). Only
+        between turns: the real CLI began none inside a turn (p02, p03, p08)."""
         if self.turn_open:
             self.bad_script("task_turn while a turn is under way: give that turn its result first")
         self.turn()
@@ -1102,7 +1103,7 @@ class Fake:
 
     def do_event(self, step):
         """A raw event, as the test wrote it. A `result` closes the turn as a result step does, and sends no lifecycle
-        frame."""
+        frame; unlike a result step's, an error result here sets no exit code for stdin's end."""
         if step["event"].get("type") == "result":
             self.close_turn()
         self.emit({"uuid": str(uuid.uuid4()), "session_id": self.sid, **step["event"]})
@@ -1121,7 +1122,7 @@ class Fake:
         self.wait(lambda: os.path.exists(step["wait_file"]), 60, 0.01)
 
     def do_start_after(self, step):
-        """Meant as one of a run's lead steps (`LEAD_STEPS`, with a `kill_at` or a `linger` beside it): the CLI's
+        """Meant as one of a run's lead steps (`LEAD_STEPS`): the CLI's
         start-up lasts until the file exists (60 s at most), so what is written meanwhile (messages, an interrupt)
         reaches it before its first init. Anywhere else in a script it is a `wait_file` where it stands, and nothing
         refuses it. The real one's first `queued` came 0.44 to 0.92 s after the spawn when the line was written at once
