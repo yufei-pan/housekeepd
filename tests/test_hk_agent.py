@@ -513,8 +513,10 @@ def test_a_long_calls_age_doesnt_drop_when_claude_code_says_its_task_started(run
 @pytest.mark.parametrize("ends", ["allowed", "withdrawn"])
 def test_a_prompted_calls_age_starts_when_its_prompt_ends(runner, fake, clock, tmp_path, ends):
     """The call runs from the answer, not from its tool_use: the wait at the prompt is no run (nor was it for the real
-    CLI's own 3 s to task_started, p11 and p24 of the R57 probe). The same when Claude Code withdraws the prompt and
-    runs the call itself."""
+    CLI's own 3 s to task_started, p11 and p24 of the R57 probe). The same when Claude Code withdraws the prompt (a
+    `control_cancel_request`): the test plays only the withdrawal, so the call is still in `proc.tools` and its start
+    moves to it, with no run. The one withdrawal in the logs (p29, under an interrupt) ended its call with the cancel's
+    own result; none shows a withdrawn call that then runs."""
     go = tmp_path / "withdraw.go"
     withdraw = [{"wait_file": str(go)}, {"event": {"type": "control_cancel_request", "request_id": "r1"}}]
     play(fake, [tool_use_event("t1", "Bash", "sleep 60"), prompt_event("r1", "t1", "sleep 60"),

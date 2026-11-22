@@ -720,13 +720,13 @@ def test_closing_stdin_during_a_prompt_denies_it_and_the_turn_goes_on(tmp_path, 
 
 
 def test_a_bash_call_of_exactly_three_seconds_has_a_task_started(tmp_path, start):
-    """As probed on 2.1.330 (the R57 probe's `sleep 3` calls, p06 to p08, six runs): a foreground Bash call that ran 3 s
-    had its task_started 3.05 s after the assistant frame that carries it, a few ms before its task_notification. None
-    came in a call that ran 1.525 s or less (the `sleep 20` calls cut at 1.5 s, p13 to p15), and the shortest call with
-    one ran 3.136 s, so the threshold lies in (1.525, 3.136] s of run time (a wait at a permission prompt not counted).
-    The fake sends the frame `TASK_AFTER_S` into the run: a step of exactly that long gets it, just before its end (a
-    strict `>` gave it none). The call runs its 3 s here, with no interrupt: one sent after 3 s on a stalled host would
-    find the call done."""
+    """As probed on 2.1.330 (the R57 probe's `sleep 3` calls, p06 to p08, six runs): a foreground Bash `sleep 3` ran
+    3.14 to 3.22 s from its assistant frame to its result, with its task_started 3.05 s after that frame, a few ms
+    before its task_notification. None came in a call that ran 1.525 s or less (the `sleep 20` calls cut at 1.5 s,
+    p13 to p15), and the shortest call with one ran 3.136 s, so the threshold lies in (1.525, 3.136] s of run time (a
+    wait at a permission prompt not counted). The fake sends the frame `TASK_AFTER_S`, 3 s, its own choice inside that
+    bound, into the run: a step of exactly that long gets it, just before its end (a strict `>` gave it none). The
+    call runs its 3 s here, with no interrupt: one sent after 3 s on a stalled host would find the call done."""
     fake = make_fake_claude(tmp_path, [[{"tool": "Bash", "input": {"command": "sleep 3"}, "seconds": 3}, DONE]])
     proc = start(fake)
     proc.say("x")
@@ -740,14 +740,18 @@ def test_a_bash_call_of_exactly_three_seconds_has_a_task_started(tmp_path, start
 def test_a_long_bash_calls_task_started_comes_three_seconds_into_its_run(tmp_path, start):
     """As probed on 2.1.330 (p18 of the R57 probe, `sleep 4`): the call's task_started 3.09 and 3.05 s after the
     assistant frame that carries it, not at its start; its task_notification at its end, then its result. The call began
-    after the line was written, so a frame `TASK_AFTER_S` into it can't be seen sooner than that after the write,
-    however loaded the host."""
+    after the line was written, so a frame 3 s into it can't be seen sooner than that after the write, however loaded
+    the host. The frames from the tool_use go out in p18's order, without the `rate_limit_event` and the second line's
+    `queued` that its log has between the stream events and the task frame: the fake sends the first only from a
+    `rate_limit` step, and the test writes one line."""
     fake = make_fake_claude(tmp_path, [[{"tool": "Bash", "input": {"command": "sleep 4"}, "seconds": 4}, DONE]])
     proc = start(fake)
     written = time.monotonic()
     proc.say("x")
     started = proc.next("system", "task_started")
-    assert time.monotonic() - written >= fake_claude.TASK_AFTER_S
+    # 3, not `TASK_AFTER_S`, which a change of it would move with: the real frames came 3.04 to 3.14 s in and the probes
+    # bound the threshold to (1.525, 3.136] s, where the fake's 3 s is its own choice (it was 2 once)
+    assert time.monotonic() - written >= 3
     proc.next("result")
     assert proc.finish() == 0
     use = next(n for n, e in enumerate(proc.events) if e["type"] == "assistant" and proc.blocks("tool_use")[0] in
