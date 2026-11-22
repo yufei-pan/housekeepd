@@ -1827,7 +1827,8 @@ class AgentRunner:
                 if proc.result is not None and not _good(proc.result) and proc.stop_at is None:
                     failed = proc.result    # the failed turn gets its line; a stop's own result is no failure
                 proc.close_at = proc.result = None
-            elif subtype == "task_started":    # no start of a call's run: a foreground Bash call's comes 3 s into it
+            elif subtype == "task_started":    # not the start of a call's run (a foreground Bash call's comes 3 s into
+                # it): it records the task's description, where a subagent's prompt finds its name
                 if isinstance(event.get("task_id"), str) and isinstance(event.get("description"), str):
                     proc.subagents[event["task_id"]] = event["description"]
             elif subtype == "background_tasks_changed":

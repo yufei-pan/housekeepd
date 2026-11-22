@@ -113,7 +113,10 @@ What the logs show that it doesn't play:
   signal (housekeepd adds them to a live text), then exit 143 with no assistant text and no result. Here it exits at
   once;
 - the turn's text in the result stdin's end gives a turn the steps left open (p22): empty here (a good result's words
-  are unread).
+  are unread);
+- an allowed `ask`'s run: the real CLI runs the call after the allow (p11, p24: 0.13 to 0.21 s from the allow to the
+  result), and here the result goes out at the answer. No time runs, so no interrupt or SIGTERM can cut an allowed
+  prompted call, and no frame comes.
 A test may still script, as raw `event` steps, a `can_use_tool` with no tool_use before it, which no probe showed: every
 one had its tool_use first (b03; p09, p11, p24)."""
 from collections import deque

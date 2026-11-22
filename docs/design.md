@@ -1402,8 +1402,9 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   `view` builds it. While a prompt waits for one of the main turn's tools, no tool is shown as running: the turn is
   blocked on the answer. A tool's `started`, from which the page counts its age, is when it began to run: its
   `tool_use` block, or the end of the prompt that held it (the answer, or Claude Code withdrawing it). A `task_started`
-  moves nothing: Claude Code sends a foreground Bash call's 3 s into its run (R57 probe, 2026-11-21). A tool with no
-  result by the turn's end gets its line, with `(no output: the turn ended)`.
+  doesn't move it, as Claude Code sends a foreground Bash call's 3 s into its run (R57 probe, 2026-11-21); it only
+  records the task's description, where a subagent's prompt finds its name. A tool with no result by the turn's end
+  gets its line, with `(no output: the turn ended)`.
 - *A turn's end.* A `result` with no background task and no open prompt starts a 1 s grace, timed by the clock and acted
   on by `tick`. A `system/init`, an `assistant` event or a message written in it cancels the close; this covers a message
   crossing `result`, which the CLI starts on at once. When the background list empties after a `result`, the grace starts
