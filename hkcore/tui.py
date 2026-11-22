@@ -13,9 +13,9 @@ web client on a touch device sends a paste as single characters, with no paste m
 view or quit. The list's cursor and the mark hold the item's and the tap's identity (`tool|host|key`
 for a finding, a case's id, as the page keys them; a tap's kind, label and data), never a row number, so a refresh that
 moves things keeps them on what they named or lets go. A key that opens or closes a view ends the keys read with it.
-No frame is drawn over a confirm, a typed line or a run's output: those views don't follow the status. Pasted text is
-never typed keys: the terminal marks a paste (bracketed paste), and a typed field takes it as text while every other
-view drops it with a note.
+No frame is drawn over a confirm, a typed line or a run's output: those views don't follow the status. Text the terminal
+marks as pasted (bracketed paste) is never typed keys: a typed field takes it as text while every other view drops it
+with a note.
 
 A frame is one fixed head row (two on the list), one window that scrolls, and one keys row: everything that grows (an
 item's lines and its taps, a confirm's words and its typed line, a form's fields, a run's output) is a row of the
@@ -47,8 +47,8 @@ HELP = """%s
 
 A full-screen view of housekeepd for a terminal, kept up to date every 2 s:
   the list      what needs you (prompts, warn and fail findings, cases), the notes, housekeepd's agent turns and the
-                other open cases, grouped as the page groups them. Up/Down or j/k move, Enter opens, d the dashboard,
-                t the tools, q quits.
+                other open cases, each under its own heading (Needs you, Notes, housekeepd's agent, Other open
+                cases). Up/Down or j/k move, Enter opens, d the dashboard, t the tools, q quits.
   an item       a finding: its line, its taps, then its card. A case: its conversation with the prompts that wait on
                 it, its taps, then what hk show prints. A number (1-9) or Tab marks a tap and Enter sends it: no other
                 key sends anything. A fix button, Expected and a tool that changes something ask once: type y, Enter.
@@ -58,8 +58,8 @@ A full-screen view of housekeepd for a terminal, kept up to date every 2 s:
                 zellij it shows the command). f unfolds a case's tool outputs. Up/Down and PgUp/PgDn scroll, Esc
                 goes back.
   the tools     pick one, fill its parameters (Up/Down between them), Enter runs it; one that changes something asks
-                once, and one marked page only runs only from the page. A run's output shows as it comes; Esc goes
-                back and the run goes on.
+                once, and a tool marked "page only" runs only from the page. A run's output shows as it comes; Esc
+                goes back and the run goes on.
 A paste goes into a field (a tool's parameter, a reason, a confirm's line) and is dropped anywhere else.
 Made for, and checked only in, zellij's web client: another terminal works if it happens to, and a problem there is
 fixed only when someone reports it (docs/limitations.md).
@@ -115,8 +115,9 @@ def finding_key(f):
 def rows_of(status):
     """The list's rows in the server's order: what needs you (the prompts waiting, the warn and fail findings, then the
     open cases that need you and have no prompt, as the page's Needs you), the notes, the agent's turns
-    (`claude.agent.turns`), then every other open case (the page's Cases), each case once among the case rows (one that
-    has a prompt or a turn has that row too)."""
+    (`claude.agent.turns`), then every other open case (the page's Cases), each case at most once among the case rows (a
+    case shown by its prompt, its turn or its finding has no case row of its own, unless it needs you with no prompt
+    waiting: then it is a Needs you row)."""
     findings = [f for f in status.get("findings") or [] if isinstance(f, dict)]
     prompts = [p for p in term._open_prompts(status) if _case_id(p.get("case")) and _case_id(p.get("id"))]
     cases = [c for c in status.get("open_cases") or [] if isinstance(c, dict) and _case_id(c.get("id"))]

@@ -2807,7 +2807,8 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
 - **Screens are functions of what the server sent.** `rows_of(status)` is the list: what needs you (the prompts
   waiting, the warn and fail findings, then the open cases with `needs_you` and no prompt, as the page's Needs you),
   the notes, housekeepd's agent turns (`claude.agent.turns`), then the other open cases (the page's Cases), each case
-  once among the case rows (a case with a waiting prompt or a turn has that row too), numbered in that order. The
+  at most once among the case rows (a case shown by its prompt, its turn or its finding has no case row of its own,
+  unless it needs you with no prompt waiting: then it is a Needs you row), numbered in that order. The
   dashboard view is `term.render_dashboard` fitted to the window; a finding's view is its line and the why of its case,
   its taps, then its card's section (`term.stream_lines`); a case's is its title and its conversation's state with the
   prompts that wait, whole (`term.prompt_block`, from the detail, never the status's cut copy), its taps, then the rest
@@ -2849,11 +2850,11 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   Enter, y, Enter" typed fast runs a fix: four deliberate keys, as in a shell (a ruling, not a bug). A view sends one
   request at a time: Enter while an answer is on its way sends nothing. A confirm, a typed line and a run's output
   follow no refresh: nothing redraws them but their own keys and events.
-- **Pasted text is never keys.** The terminal is asked to mark a paste (bracketed paste, `?2004`, turned off on every
+- **A marked paste is never keys.** The terminal is asked to mark a paste (bracketed paste, `?2004`, turned off on every
   way out), and `Keys` holds a "pasting" state across reads and yields the whole paste as one `Paste`, however many
   reads it takes. A field that is typed into (the Tools form, a reason, a confirm's line) takes it as text, line breaks
-  as spaces; every other view drops it with a note. So pasted digits, Enter and "y" never send, even where the marks
-  come. zellij writes a paste's start mark as its own write and holds a paste until its end (measured through zellij
+  as spaces; every other view drops it with a note. So digits, Enter and "y" between a paste's marks never send.
+  zellij writes a paste's start mark as its own write and holds a paste until its end (measured through zellij
   0.46.0), so a start mark is never split by more than the Esc wait and a paste always ends. An end mark inside the
   pasted text itself ends the paste there, and the rest of the text is typed keys, Enter among them: the TUI cannot
   tell a forged end mark from the real one (the protocol has no nonce), and the same text pasted at the shell's prompt

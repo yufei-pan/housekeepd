@@ -2029,7 +2029,9 @@ def test_not_a_terminal_help_and_an_agent(api):
     assert r.returncode == 2 and "needs a terminal" in r.stderr
     r = hk("tui", "-h")
     assert r.returncode == 0 and "zellij's web client" in r.stdout and "docs/limitations.md" in r.stdout
-    assert "Enter sends it" in r.stdout and "type y, Enter" in r.stdout and "grouped as the page groups them" in r.stdout
+    assert "Enter sends it" in r.stdout and "type y, Enter" in r.stdout
+    assert "each under its own heading (Needs you, Notes, housekeepd's agent, Other open" in r.stdout    # its groups
+    assert 'a tool marked "page only" runs only from the page.' in r.stdout
     assert max(len(line) for line in r.stdout.splitlines()) <= 120
     assert hk("tui", "x").returncode == 2
     r = subprocess.run([sys.executable, str(HK / "bin" / "hk"), "tui"], capture_output=True, text=True, timeout=60,
