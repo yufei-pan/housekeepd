@@ -380,7 +380,10 @@ class _Process:
     that never says so: the oldest leaves at each `init`, all of them at a `result`. The first message has its place
     too, even with no words (empty text), so its `init` takes that and not the next word; an empty one is never held.
     `stamps` names the entry each written line carried by the line's uuid, so a Stop can name what the CLI says it
-    cancelled, and a `started` frame the entry it took."""
+    cancelled, and a `started` frame the entry it took. `over` is the reader's last word on the turn, which only its end
+    acts on (`_finish`, at a daemon's stop): set at each `result` the reader handles (one read while the daemon stops
+    doesn't count), true only for a good one that left no background task running, and cleared at every `init`. Where
+    the runner says a last turn "had ended well", it means `over`. Only the reader thread touches it."""
 
     def __init__(self, case_id, session, mode, resumed, words, typed):
         self.case_id, self.session, self.mode, self.resumed = case_id, session, mode, resumed
@@ -398,6 +401,7 @@ class _Process:
         self.closed_at = None    # when `tick` closed it after a turn: the CLI has STOP_TERM_S to exit, then it is ended
         self.saw_init = False
         self.result = None    # the last result, until a new turn starts
+        self.over = False    # a good result left no task running and no turn began since: the reader's word
         self.tasks = []    # background tasks, from the last background_tasks_changed
         self.tools = {}    # tool_use id -> {"text", "started"[, "output" kept back]}: no line yet, in order
         self.live_text = ""
@@ -527,8 +531,9 @@ class AgentRunner:
         a reply to a strict process stays strict."""
         cid, held = case["id"], _held_of(case)
         if case["agent_state"] == "closing" and case["agent_last"] in ("stopped", "ok"):
-            # the turn was over, by a user's Stop or a good result, which the exit never got to write: nothing to
-            # continue. Words after it start by themselves.
+            # the turn was over, by a Stop (`stop_turn` wrote its word when it was called) or by a good result (the
+            # process's end wrote its word at the daemon's stop, `_finish`), and the exit never got to go idle: nothing
+            # to continue. Words after it start by themselves.
             fields = {"agent_state": "queued" if held else "idle"}
             over = case["agent_last"] == "ok" and not held    # as `_finish` ends a good turn
             if over:
@@ -566,8 +571,10 @@ class AgentRunner:
         """Closes stdin of every process whose grace ran out, ends a stopped one that won't go and a finished one that
         stays after stdin closed, pushes a prompt open for PROMPT_PUSH_S, notes a typed turn past TYPED_PUSH_S,
         and starts what waits for a slot: a `limited` case at its reset becomes a queued one, so one queue decides who is
-        next, and a slot the queue leaves free picks up a note. A store that fails on one process costs only that
-        process its close, which the next tick tries again; nothing else in this tick waits on it."""
+        next, and a slot the queue leaves free picks up a note. The close writes `closing` and nothing of the turn: a
+        live CLI can still start another by itself (a word queued at the result), so only the process's end says the
+        turn was over (`_finish`). A store that fails on one process costs only that process its close, which the next
+        tick tries again; nothing else in this tick waits on it."""
         if self._stopping():
             return
         due, term, kill, lingering = [], [], [], []
@@ -583,8 +590,6 @@ class AgentRunner:
                         proc.long_typed = True
                 if proc.close_at is not None and now >= proc.close_at:
                     fields = {"agent_state": "closing"}
-                    if proc.result is not None and _good(proc.result):    # a restart before the exit has nothing to run on
-                        fields["agent_last"] = "ok"
                     if proc.kept:    # a `closing` row holds only words for after the close: the copy goes (`_hold_words`)
                         fields["agent_held"] = None
                     try:
@@ -626,16 +631,17 @@ class AgentRunner:
 
     def _stopping(self):
         """The daemon's stop event is set, or `close()` was called. From here nothing spawns, and a process's end leaves
-        its row as it is, for the next start. What the next start reads is still done: the words are written when a
-        spawn or a message they were meant for can't happen now, and the frames that say which of them a process took
-        are still read; a turn that crossed the close clears the row's `ok` at its `init`, in `_on_event` ahead of this
-        check; and a tool the stop cut gets its line (`_say`'s `cut`, from `_on_user`). A call from outside that lands
-        in a stop (an `ask`, a Stop) writes its own lines as at any time, and an `ask`'s words are held for the next
-        start. Skipping any of these while stopping loses what the next start needs."""
+        its row for the next start. What the next start reads is still done: the words are written when a spawn or a
+        message they were meant for can't happen now, and the frames that say which of them a process took are still
+        read; a process's end says when its last turn had ended well (`_finish`, from `over`, which an `init` clears in
+        `_on_event` ahead of this check); and a tool the stop cut gets its line (`_say`'s `cut`, from `_on_user`). A
+        call from outside that lands in a stop (an `ask`, a Stop) writes its own lines as at any time, and an `ask`'s
+        words are held for the next start. Skipping any of these while stopping loses what the next start needs."""
         return self._closed.is_set() or (self._stop is not None and self._stop.is_set())
 
     def close(self, timeout=2.0):
-        """Ends the live processes and waits for their readers; each case keeps the state it had."""
+        """Ends the live processes and waits for their readers; each case keeps the state it had, but one whose
+        process's last turn had ended well (`over`), with no Stop: its end writes `closing`/`ok` (`_finish`)."""
         self._closed.set()
         with self._lock:
             procs = [p for p in self._procs.values() if p.popen is not None]
@@ -965,7 +971,7 @@ class AgentRunner:
             fields = {"agent_held": None, "agent_resume_at": None, "agent_push_result": 0}
             if proc is None:
                 fields.update(agent_state="idle", agent_last="stopped")
-            else:    # `stopped` now as well as at the exit: a daemon stopping first writes nothing at the exit
+            else:    # `stopped` now as well as at the exit: a daemon stopping first writes no Stop's word at the exit
                 fields.update(agent_state="closing", agent_last="stopped")
             self.store.update_case(cid, **fields)
             if proc is not None:    # marked in the block that drops the words: a message landing between the two
@@ -1581,8 +1587,9 @@ class AgentRunner:
         first line is written), each time a word is told to the live process and each time an `init` or a `result`
         proves some of them taken (`kept`), so a daemon killed outright (SIGKILL or an OOM kill) leaves the row what a
         stop would. Only the few statements from `_claim` to `_launch` leave a spawn's words in memory alone. That copy is the whole of a `running` or `waiting` row's `agent_held`
-        (`_own_row`): such a row holds no words of its own, and a close or a Stop takes the copy away. A process that
-        began leaves its row as it is, for the next start to continue. One that never did (`began` False) is no turn to
+        (`_own_row`): such a row holds no words of its own, and a close or a Stop takes the copy away. At the daemon's
+        stop, a process that began leaves its state as it is, for the next start to continue, unless its end then writes
+        `closing`/`ok` (`_finish`: `over` set and no Stop). One that never did (`began` False) is no turn to
         continue: it leaves the table and its row goes back to `queued`, a new session that never began unkept, so the
         words start as themselves. A user's Stop in the same moment has dropped them. A store that fails costs the
         words, never the caller: this runs where a closed store is possible."""
@@ -1774,7 +1781,9 @@ class AgentRunner:
 
     def _on_event(self, proc, event):
         """Only what is listed here is read, by `.get`; the stream is full of other things. A subagent's events aren't
-        the conversation: its parent's Agent tool line and result are."""
+        the conversation: its parent's Agent tool line and result are. A stop skips every handler but a `user` event's,
+        so what the process's end needs is done ahead of that check: the words a frame proves taken leave `unseen`, and
+        an `init` clears `over` (once a turn begins, the last result is not the process's last word)."""
         kind = event.get("type")
         if kind == "command_lifecycle":    # only `started` is read: the CLI took that line into a turn (2.1.326, R31)
             stamp = event.get("command_uuid")
@@ -1805,14 +1814,7 @@ class AgentRunner:
                 if proc.kept and self._procs.get(proc.case_id) is proc:
                     self._hold_words(proc, True)    # the row's copy loses what the CLI took
         if kind == "system" and event.get("subtype") == "init":
-            with self._lock:    # a turn that crossed the close (p23): the row's `ok` was the close's, for the turn
-                # before, and a restart reads it as nothing to carry on. Before the stop check, like the words: a daemon
-                # that stops before this `init` is handled still has to carry the turn on, whose word Claude Code began
-                if proc.closed_at is not None and proc.stop_at is None:
-                    try:
-                        self.store.update_case(proc.case_id, agent_last="")
-                    except Exception as e:    # only the clear is lost: the handler below must still drop the old
-                        self._log("clearing case %d's ok" % proc.case_id, e)    # result, or `tick` ends the turn for it
+            proc.over = False    # a turn began: counted even when the stop skips its handler
         if not self._stopping() or kind == "user":    # a user event: the tool the stop cut shows how it ended
             handler(proc, event)
 
@@ -1929,8 +1931,13 @@ class AgentRunner:
             self._say(proc, "claude-tool", tool["text"], tool.get("output", NO_OUTPUT))
 
     def _on_result(self, proc, event):
+        """A turn's end. `over` is set here, behind the stop check as every handler but a `user` event's is: a result
+        read while the daemon stops doesn't count, since the text of its turn read during the stop never reached the
+        case (`_say` writes only a cut tool's line then). The next start carries it on, once: it sends the restart note,
+        and the case gets Claude's reply to it."""
         with self._lock:    # first: a store that fails on a line below must not lose the result, or stdin never closes
             proc.result = event
+            proc.over = _good(event) and not proc.tasks    # a task still running starts a turn of its own when it ends
             proc.live_text = ""
             if proc.closed_at is not None:    # a turn that crossed the close: its exit is waited for from here
                 proc.closed_at, proc.termed = self.clock(), False
@@ -2026,13 +2033,20 @@ class AgentRunner:
         good or stopped turn goes idle; a failed one the limit refused waits for its reset; a session that isn't there
         starts over once with the evidence and every word it was given; anything else is a failure line, and nothing else
         retries by itself: words written and not proved taken go with whatever does start, or wait in `agent_held` for
-        the next message. While the daemon stops, none of that: the row stays for the next start, which continues the
-        turn."""
+        the next message. While the daemon stops, none of that: the words are held and the row stays for the next start,
+        which continues the turn, unless the reader saw the last turn end well (`over`) and no Stop came. Then the end
+        writes `closing`/`ok`, which the next start reads as a turn that was over. Only the end can say so: a live CLI
+        can start another turn by itself (a word queued at the result, a background task's own turn), and only now has
+        the reader read the pipe to its end."""
         code = proc.popen.wait()
         proc.stderr_reader.join(STDERR_WAIT_S)
         self._drop_stdin(proc)    # from here no one flushes this outbox, and a message still reaches it until below
         if self._daemon_stopping(proc, code):
             self._hold_words(proc, True)
+            with self._lock:    # where a Stop writes its own word. After the words, which read the row's state. A write
+                # that fails costs one carry-on of a finished turn (`_read` logs it), never a turn
+                if proc.over and proc.stop_at is None:
+                    self.store.update_case(proc.case_id, agent_state="closing", agent_last="ok")
             return
         self._void_prompts(proc)
         self._tools_end(proc)

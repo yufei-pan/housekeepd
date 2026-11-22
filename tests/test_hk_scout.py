@@ -987,8 +987,9 @@ def test_a_reply_that_hit_the_limit_carries_on_as_a_general_turn(build, fake, cl
 
 
 def test_a_reply_with_its_good_result_closing_at_a_restart_is_not_a_look_closing(build, fake, clock):
-    """`_after_restart` closes a scout whose good result the exit never wrote, unless a person replied to it: then the
-    result is the reply's, and the look it answered stays as it was (failed, open, no summary)."""
+    """`_after_restart` closes a scout whose good result the daemon's stop caught before its exit (the process's end
+    wrote `closing`/`ok`), unless a person replied to it: then the result is the reply's, and the look it answered stays
+    as it was (open, no summary)."""
     runner = build()
     cid = failed_scout(runner, fake, clock, [{"text": REPLY_SAID}, {"result": "success", "text": REPLY_SAID},
                                              {"ignore_term": True}, {"sleep": 30}])    # outlives the tick that closes it
@@ -1001,8 +1002,8 @@ def test_a_reply_with_its_good_result_closing_at_a_restart_is_not_a_look_closing
     runner.tick(clock.t)
     runner._next_from_the_queue = real
     wait_until(lambda: state(runner, cid) == "closing")
-    assert row(runner, cid)["agent_last"] == "ok" and row(runner, cid)["agent_reply"] == 1
-    again = restarted(runner)
+    assert row(runner, cid)["agent_last"] == "" and row(runner, cid)["agent_reply"] == 1
+    again = restarted(runner)    # the process's end, at the stop, writes `ok`: what the next start reads
     try:
         case = row(again, cid)
         assert case["closed"] is None and case["agent_reply"] == 1 and case["agent_state"] == "idle"
@@ -1229,7 +1230,7 @@ def test_a_good_look_in_closing_is_still_on(runner, fake, clock, tmp_path):
     play(fake, GOOD + [{"wait_file": str(gate)}])
     cid = runner.scout_now(clock.t)
     settle(runner, clock, cid, "closing")
-    assert row(runner, cid)["agent_last"] == "ok"
+    assert row(runner, cid)["agent_last"] == ""
     with pytest.raises(ScoutBusy):
         runner.scout_now(clock.t)
     gate.write_text("")
