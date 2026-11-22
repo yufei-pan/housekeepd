@@ -4057,21 +4057,26 @@ def test_second_interruption_goes_idle_with_a_push(tmp_path, fake, clock, daemon
     assert len(runner.notifier.pushes) == 1 and "restart" in runner.notifier.pushes[0][0][1]
 
 
-def test_a_result_resets_continued(tmp_path, fake, clock, daemon):
-    cid = mid_turn(daemon, fake, GOOD)
+def test_a_result_resets_continued(tmp_path, fake, clock, daemon, gate):
+    """The carry-on's result waits for `gate`: nothing but the test lets it reset the count, so the first read sees the
+    1 however late the test's thread comes to it."""
+    cid = mid_turn(daemon, fake, [{"wait_file": str(gate)}] + GOOD)
     runner = daemon.boot()
     assert row(runner, cid)["agent_continued"] == 1
+    gate.write_text("")
     settle(runner, clock, cid)
     assert row(runner, cid)["agent_continued"] == 0
 
 
-def test_a_good_result_that_doesnt_say_how_many_turns_ran_resets_continued(tmp_path, fake, clock, daemon):
+def test_a_good_result_that_doesnt_say_how_many_turns_ran_resets_continued(tmp_path, fake, clock, daemon, gate):
     """Only a result that says it ran no model turn (`num_turns` 0, the lead of a resume) is no turn's end: one without
-    the key counts as a turn, as before the key was read."""
-    cid = mid_turn(daemon, fake, [{"event": {"type": "result", "subtype": "success", "is_error": False,
+    the key counts as a turn, as before the key was read. The result waits for `gate`, as in the test above."""
+    cid = mid_turn(daemon, fake, [{"wait_file": str(gate)},
+                                  {"event": {"type": "result", "subtype": "success", "is_error": False,
                                              "result": "done"}}])
     runner = daemon.boot()
     assert row(runner, cid)["agent_continued"] == 1
+    gate.write_text("")
     settle(runner, clock, cid)
     assert row(runner, cid)["agent_continued"] == 0
 
