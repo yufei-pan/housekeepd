@@ -743,8 +743,8 @@ def test_a_long_bash_calls_task_started_comes_three_seconds_into_its_run(tmp_pat
     assistant frame that carries it, not at its start; its task_notification at its end, then its result. The call began
     after the line was written, so a frame 3 s into it can't be seen sooner than that after the write, however loaded
     the host. The frames from the tool_use go out in p18's order, without the `rate_limit_event` and the second line's
-    `queued` that its log has between the stream events and the task frame: the fake sends the rate_limit_event only
-    from a `rate_limit` step, and the test writes one line."""
+    `queued` that its log has between the stream events and the task frame: this script has no step that sends a
+    rate_limit_event, and the test writes one line."""
     fake = make_fake_claude(tmp_path, [[{"tool": "Bash", "input": {"command": "sleep 4"}, "seconds": 4}, DONE]])
     proc = start(fake)
     written = time.monotonic()
