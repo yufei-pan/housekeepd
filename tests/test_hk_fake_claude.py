@@ -9,6 +9,7 @@ import threading
 
 import pytest
 
+import fake_claude
 from hk_testlib import make_fake_claude, wait_until
 
 SID = "11111111-1111-4111-8111-111111111111"
@@ -1651,3 +1652,135 @@ def test_a_second_process_on_a_live_session_is_logged_as_an_overlap(tmp_path, st
     start(fake, "--resume", SID, "--permission-mode", "manual")    # the others are dead: no lock held
     wait_until(lambda: len(fake.spawns()) == 3)
     assert len([e for e in fake._log() if "overlap" in e]) == 1
+
+
+# --- races inside the fake. Each window is a few milliseconds wide from outside, so these run the fake in this process:
+# the state a reader thread leaves is made by `sort`, where the test says, and a hook runs where the thread would.
+
+
+class Exited(Exception):
+    """The in-process fake's exit: args[0] is its code."""
+
+
+def in_process(tmp_path, *flags):
+    """A fake_claude.Fake driven by the test: its frames go to a list, `exit` raises Exited, and the turn it is given is
+    the first line's. Returns (fake, frames)."""
+    fake = fake_claude.Fake(str(tmp_path), [*BASE, "--session-id", SID, "--permission-mode", "manual", *flags])
+    fake.spawn, fake.sid, fake.mode = 0, SID, "default"
+    frames = []
+    fake.emit = frames.append
+
+    def leave(rc):
+        raise Exited(rc)
+    fake.exit = leave
+    return fake, frames
+
+
+def user_line(text, uuid):
+    return {"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None, "session_id": SID,
+            "uuid": uuid}
+
+
+INTERRUPT = {"type": "control_request", "request_id": "int-1", "request": {"subtype": "interrupt"}}
+
+
+def test_finish_ends_a_cut_turn_before_it_runs_a_waiting_line(tmp_path):
+    """The steps ended with the turn open, and the interrupt that cuts it was read just before `finish` looked: `sort`
+    leaves `cut` and `run_queued` set together, the turn still open, a line waiting. The line ran in the open turn at
+    once, a script error (exit 3, "wait_user while a turn is under way"); the turn ends first, then the line runs."""
+    fake, frames = in_process(tmp_path)
+    fake.sort(user_line("one", U1))
+    fake.do_wait_user({})
+    fake.sort(user_line("two", U2))
+    fake.sort(INTERRUPT)
+    fake.eof = True    # stdin's end, read since
+    with pytest.raises(Exited) as left:
+        fake.finish()
+    assert left.value.args == (0,)
+    results = [f for f in frames if f.get("type") == "result"]
+    assert [(r["terminal_reason"], r.get("result")) for r in results] == [
+        ("aborted_streaming", None), ("completed", "ran: two")]
+
+
+def test_ignore_interrupt_schedules_no_waiting_line(tmp_path, start):
+    """A plain interrupt under `ignore_interrupt` ends nothing and runs nothing: at the steps' end the stuck turn is open,
+    and the line that waited still waits. It ran that line in the open turn: exit 3, a script error."""
+    gate = tmp_path / "go"
+    fake = make_fake_claude(tmp_path / "f", [[{"ignore_interrupt": True}, {"text": "in"}, {"wait_file": str(gate)}]])
+    proc = start(fake)
+    proc.say("x", U1)
+    wait_until(lambda: proc.blocks("text"))
+    proc.say("y", U2)
+    wait_until(lambda: (U2, "queued") in lifecycle(proc))
+    proc.interrupt()
+    proc.next("control_response")
+    gate.write_text("")
+    assert proc.finish() == 0    # stdin's end gives the stuck turn its result
+    assert [r["result"] for r in proc.of("result")] == [""]
+    assert (U2, "started") not in lifecycle(proc)
+
+
+def test_an_interrupt_in_an_absent_tools_result_frames_is_answered(tmp_path):
+    """A tool `--tools` left out has no step to cut: it isn't busy, so an interrupt read between its tool_use and its
+    result is answered at once and ends the turn at the next check, as at any other moment. It was busy with nothing to
+    answer it: the interrupt sat in `interrupted`, never answered."""
+    fake, frames = in_process(tmp_path, "--tools", "Bash")
+    fake.sort(user_line("one", U1))
+    fake.do_wait_user({})
+    emit_tool_use = fake.tool_use
+
+    def tool_use_then_interrupt(*args, **kw):
+        id = emit_tool_use(*args, **kw)
+        fake.sort(INTERRUPT)
+        return id
+    fake.tool_use = tool_use_then_interrupt
+    fake.do_tool({"tool": "Edit", "input": {}})
+    assert [f for f in frames if f.get("type") == "control_response"][0]["response"]["request_id"] == "int-1"
+    with pytest.raises(fake_claude.Aborted):
+        fake.check_cut()
+
+
+def test_a_background_turn_leaves_the_main_threads_burst_alone(tmp_path):
+    """`finish_background` plays its turn in a thread of its own: the flag that makes a SIGTERM wait for the frames of
+    the main thread's burst isn't its to clear. It cleared it, so a SIGTERM in the main thread's fold exited before
+    the fold's status."""
+    fake, frames = in_process(tmp_path)
+    fake.burst = True    # the main thread is sending a fold's frames
+    fake.finish_background({"id": "bg1", "then_result": "done"}, "toolu_1")
+    assert fake.burst
+
+
+def test_a_sigterm_in_a_background_turn_still_cuts_the_running_tool(tmp_path):
+    """The main thread's tool is running and the signal lands in the background turn's frames: the tool is cut, its
+    result and the status come, then exit 143, as with no background turn. The background turn's burst had the signal
+    wait for its end, which exited with the tool's result never sent."""
+    fake, frames = in_process(tmp_path)
+    fake.cur = ("toolu_1", None, None)    # the tool the main thread runs
+    send_init = fake.init
+
+    def init_then_sigterm():
+        send_init()
+        fake.on_signal(signal.SIGTERM, None)
+    fake.init = init_then_sigterm
+    with pytest.raises(Exited) as left:
+        fake.finish_background({"id": "bg1", "then_result": "done"}, "toolu_2")
+    assert left.value.args == (143,)
+    assert [b["content"] for f in frames if f.get("type") == "user" for b in f["message"]["content"]] == ["Exit code 137"]
+
+
+def test_a_linger_comes_before_the_first_line_so_an_early_interrupt_cant_skip_it(tmp_path, start):
+    """`linger` is a mode of the process, not a step of the turn: an interrupt that dooms the first line (read before it
+    is taken) skips the rest of that turn's steps, the linger with them, and the process left 50 ms after stdin's end."""
+    start_gate, release = tmp_path / "start", tmp_path / "release"
+    fake = make_fake_claude(tmp_path / "f", [[{"start_after": str(start_gate)}, {"linger": str(release)}, {"text": "x"}]])
+    proc = start(fake)
+    proc.say("x", U1)
+    proc.interrupt()
+    wait_until(lambda: len(fake.stdin(0)) == 2)    # both read before the line is taken: it is doomed
+    start_gate.write_text("")
+    assert proc.next("result")["terminal_reason"] == "aborted_streaming"
+    proc.close()
+    with pytest.raises(subprocess.TimeoutExpired):    # on its way out until the file exists
+        proc.p.wait(0.5)
+    release.write_text("")
+    assert proc.finish() == 1

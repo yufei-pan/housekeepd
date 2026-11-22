@@ -5,8 +5,8 @@ hk_testlib.make_fake_claude; stdlib only, run with `python3 -I`.
 `--dir` holds script.json (runs[n] is the n-th spawn's list of steps), sessions.json, cli.json (the capabilities init
 lists: null for the probed ones, [] for an old CLI) and claude.log. A spawn that fails at startup (bad flags, an unknown
 or used session) still takes its number: give it `[]`. A reader thread sorts stdin; the main thread runs the steps. Step
-vocabulary: the handlers below, named do_<step>. The first step of a run is an implied wait_user, after a `start_after`
-or a `kill_at` if the run begins with them. After the last step it waits for stdin's end; a turn still open goes on
+vocabulary: the handlers below, named do_<step>. The first step of a run is an implied wait_user, after the `start_after`,
+`kill_at` and `linger` steps a run may begin with. After the last step it waits for stdin's end; a turn still open goes on
 meanwhile, as the model would, and stdin's end lets it finish with a result (p22; b02 `close_queued` of the R31 build)
 or an interrupt ends it. Anything a test author got wrong (a step it doesn't know, or one that leaves out a key it
 needs, a spawn past the script, an `ask` without `--permission-prompt-tool stdio`) prints why on stderr, logs it as a
@@ -89,6 +89,10 @@ EOF_EXIT_S = 0.05    # the real CLI took 0.3 to 0.7 s (34 R57 probe runs that cl
 LINGER_MAX_S = 60    # as the other waits'
 BAD_SCRIPT = 3
 TASK_AFTER_S = 2    # a foreground Bash gets a task_started when it runs longer: short ones had none (threshold not probed)
+# What a run may begin with, before its first line is taken: how the process starts (`start_after`), what it will do
+# (`kill_at`) and how it will leave (`linger`). A turn's own steps can't carry them: an interrupt that cuts the turn first
+# skips them.
+LEAD_STEPS = ("start_after", "kill_at", "linger")
 SESSION_ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 # A step's name is the first of these it holds: {"result":…,"text":…} is a result.
 STEPS = ("wait_user", "wait_queued", "result", "tool", "ask", "question", "plan", "control", "denied", "task",
@@ -377,9 +381,10 @@ class Fake:
                         self.lifecycle(stamp, "cancelled")
                     self.answers_of[line.get("request_id")] = {"still_queued": [], "cancelled": stamped}
                 else:
-                    self.run_queued = True
-                    if not (self.busy or self.turn_open or self.ignore_interrupt) and self.messages:
-                        self.doomed = self.messages[0]    # the turn it was about to start
+                    if not self.ignore_interrupt:    # a stuck turn ends nothing and starts nothing
+                        self.run_queued = True
+                        if not (self.busy or self.turn_open) and self.messages:
+                            self.doomed = self.messages[0]    # the turn it was about to start
                     self.answers_of[line.get("request_id")] = {
                         "still_queued": stamped if CANCELS in self.capabilities else []}
                 if self.busy and not self.ignore_interrupt:    # the step in progress answers it, in the order seen
@@ -543,12 +548,14 @@ class Fake:
             self.system("hook_started", **fields)
             self.system("hook_response", **fields, output="", stdout="", stderr="", exit_code=0, outcome="success")
 
-    def turn(self, doomed=False, stamps=()):
+    def turn(self, doomed=False, stamps=(), burst=True):
         """What opens a turn. A resumed plan session's first one has a status naming plan; every turn has the init, a
         status with no mode (naming the uuids of the turn's lines, as seen), and a thinking block, but one an interrupt
         ended before any model call (`doomed`). The session exists from here: the real CLI saved the line once past its
-        init (p26), and a first line killed before then left none (p16, p17, p25)."""
-        self.burst = True
+        init (p26), and a first line killed before then left none (p16, p17, p25). A background task's turn runs in a
+        thread of its own and is no `burst`: that flag is the main thread's, which a SIGTERM waits for."""
+        if burst:
+            self.burst = True
         if self.first_turn:
             self.first_turn = False
             if self.sticky_plan:
@@ -556,7 +563,8 @@ class Fake:
         self.init()
         self.status(stamps)
         self.register()
-        self.end_burst()
+        if burst:
+            self.end_burst()
         if doomed:
             return
         self.system("thinking_tokens", estimated_tokens=50, estimated_tokens_delta=50)
@@ -681,10 +689,14 @@ class Fake:
             return "withdrawn", id, None
         return ("answered", id, answer) if answer is not None else ("closed", id, None)
 
+    def listed(self, tool):
+        """Whether the turn has the tool: `--tools` names it. `Agent` is listed as Task, and an MCP tool is the user's,
+        which `--tools` doesn't name and `--strict-mcp-config` takes away."""
+        return ("Task" if tool == "Agent" else tool) in self.tools or tool.startswith("mcp__") and not self.strict_mcp
+
     def absent(self, tool, id, parent):
-        """`--tools` is what the turn has: anything else is no such tool, before any rule or mode. `Agent` is listed as
-        Task, and an MCP tool is the user's, which `--tools` doesn't name and `--strict-mcp-config` takes away."""
-        if ("Task" if tool == "Agent" else tool) in self.tools or tool.startswith("mcp__") and not self.strict_mcp:
+        """`--tools` is what the turn has: anything else is no such tool, before any rule or mode."""
+        if self.listed(tool):
             return False
         self.tool_result(id, NO_SUCH_TOOL % tool, True, parent)
         return True
@@ -768,11 +780,12 @@ class Fake:
         waits for, instead of `seconds`. A Bash tool that runs over TASK_AFTER_S seconds has a task_started (and a
         task_notification); "task_started": true/false forces it."""
         parent, seconds = step.get("parent"), step.get("seconds", 0)
-        self.go_busy("tool")    # before tool_use: the host may interrupt on seeing it
+        if self.listed(step["tool"]):
+            self.go_busy("tool")    # before tool_use: the host may interrupt on seeing it
+        else:    # nothing runs, so nothing is busy to answer an interrupt: one is answered at once, as anywhere else
+            self.check_cut()
         id = self.tool_use(step["tool"], step.get("input", {}), parent, step.get("id"))
         if self.absent(step["tool"], id, parent):
-            with self.cond:
-                self.busy = None
             return
         if self.mode == "auto":
             self.system("permission_check_status", tool_use_id=id, status="checking")
@@ -862,8 +875,8 @@ class Fake:
         threading.Thread(target=self.finish_background, args=(bg, id), daemon=True).start()
 
     def finish_background(self, bg, id):
-        """It ends after `seconds`, or once the file `until` names exists (60 s at most). Its own thread: no interrupt
-        of the turn reaches it."""
+        """It ends after `seconds`, or once the file `until` names exists (60 s at most). Its own thread, and it is no
+        `burst` of the main thread's."""
         if "until" in bg:
             end = time.monotonic() + 60
             while not os.path.exists(bg["until"]) and time.monotonic() < end:
@@ -873,7 +886,7 @@ class Fake:
         self.task_end(bg["id"], id, "completed")
         self.background_changed(drop=bg["id"])
         if "then_result" in bg:    # as seen: a new turn of its own, an init that no line started (b02 of the R31 build)
-            self.turn()
+            self.turn(burst=False)
             self.assistant({"type": "text", "text": bg["then_result"]})
             self.result("success", bg["then_result"], False, [], lines=False)
 
@@ -983,7 +996,7 @@ class Fake:
         if self.spawn >= len(runs):
             self.bad_script("no script for spawn %d (the script has %d)" % (self.spawn, len(runs)))
         steps = runs[self.spawn]
-        lead = next((i for i, step in enumerate(steps) if not ("start_after" in step or "kill_at" in step)), len(steps))
+        lead = next((i for i, step in enumerate(steps) if not any(k in step for k in LEAD_STEPS)), len(steps))
         lead, steps = steps[:lead], steps[lead:]    # before the first line is taken
         if not (steps and steps[0].get("wait_user")):
             steps = [{"wait_user": True}] + steps
@@ -1013,7 +1026,9 @@ class Fake:
         the steps left open goes on meanwhile, as the model would: an interrupt ends it (check_cut), and stdin's end
         lets it finish with a result, as the real one's did (p22 of the R57 probe; b02 `close_queued` of the R31 build)."""
         while True:
-            if self.run_queued:
+            with self.cond:
+                run = self.run_queued and not self.turn_open    # `sort` sets `cut` with it: a cut turn ends first
+            if run:
                 self.run_the_queued()
             with self.cond:
                 self.cond.wait_for(lambda: self.eof or self.cut)
