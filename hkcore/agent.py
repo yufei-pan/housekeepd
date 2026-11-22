@@ -1808,8 +1808,8 @@ class AgentRunner:
         (the note of a task's end holds until the next turn begins, whichever turn that is)."""
         kind = event.get("type")
         if kind == "command_lifecycle":    # of our lines (2.1.326, R31): `started`, the CLI took that line into a
-            # turn; `queued`, it has that line waiting, and says `started` before the `init` of the turn it begins
-            # (`tells_starts`)
+            # turn; `queued`, it has that line waiting, and in every probed run it said `started` before the `init`
+            # of a turn that line begins (`tells_starts`)
             stamp = event.get("command_uuid")
             entry = proc.stamps.get(stamp) if isinstance(stamp, str) else None
             state = event.get("state")
@@ -1969,12 +1969,12 @@ class AgentRunner:
         read while the daemon stops doesn't count, since the text of its turn read during the stop never reached the
         case (`_say` writes only a cut tool's line then). The next start carries it on, once: it sends the restart note,
         and the case gets Claude's reply to it. Every good result with `num_turns` 0 in the probes' logs (27, R71's and
-        R73's) was the empty turn a `--resume` begins with after a stop that left a background task with no end on
-        record, which answers no word of ours; a failed `--resume`'s error result has 0 too. So a result that ran no
-        model turn sets no `over` and resets no `agent_continued` (`_finish` still reads it as a good end when Claude
-        Code dies right after it), and until the CLI has said `started` for a line of ours `_on_event` takes no word at
-        it (`_Process`: after that, any result takes the lines the CLI started). A result without the key counts as a
-        turn."""
+        R73's) was the empty turn a `--resume` begins with after a stop that left a background task with no end in
+        its transcript, which answers no word of ours; a failed `--resume`'s error result has 0 too. So a result that
+        ran no model turn sets no `over` and resets no `agent_continued` (`_finish` still reads it as a good end when
+        Claude Code dies by itself right after it), and until the CLI has said `started` for a line of ours `_on_event`
+        takes no word at it (`_Process`: after that, any result takes the lines the CLI started). A result without the
+        key counts as a turn."""
         turn = _ran_a_turn(event)
         with self._lock:    # first: a store that fails on a line below must not lose the result, or stdin never closes
             proc.result = event

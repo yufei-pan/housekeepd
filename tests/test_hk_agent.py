@@ -4308,21 +4308,24 @@ def a_task_still_runs_at_the_first_restart(daemon, fake, clock, *more):
 
 
 def a_word_waits_in_an_open_turn_a_task_outlives(daemon, fake, words, *more):
-    """The logged route to a word Claude Code has queued and never started, with a background task still running: a
-    typed turn launches the task and writes text, and while that text-only turn is open (it never ends here: no
-    `result`) `words` are typed to it. A line written in a text-only turn stays `queued` until the turn's `result` (r21
-    of the R31 probe: written at 2.160 s, `queued` at 2.161, `started` at 4.224, after the result at 4.220), and a kill
-    leaves a queued line never started (r08, r09, in a turn with a tool running); a line written between two turns
-    starts at once (p30 of the R57 probe), so that is no route to a held word. The helper does no restart: the caller's
-    `boot()` is the first, and the stop's SIGTERM cuts the turn before its result with the task still running, as the
-    stops mid-turn of the R73 probe did (p02, p04, p05 and p07, each with a foreground call running: the 11 `--resume`s
-    after them all began with the lead). `more` are the carry-on's spawn and any after it. Returns the case id."""
+    """A word Claude Code has queued and never started, with a background task still running, by two logged pieces
+    joined (no probe logged the whole): a typed turn launches the task (a tool call and its result) and writes text,
+    and while that turn is open (it never ends here: no `result`) `words` are typed to it. A line written in a turn with
+    no tool result after it stays `queued` until the turn's `result` (r21 of the R31 probe, a text-only turn: written
+    at 2.160 s, `queued` at 2.161, `started` at 4.224, after the result at 4.220; p03 b of R57's, after the turn's last
+    tool result); a line written between two turns starts at once (p30 of the R57 probe), so that is no route to a held
+    word. The helper does no restart: the caller's `boot()` is the first restart, whose SIGTERM cuts the turn before its
+    result with the task still running. A stop leaves a queued line never started (p15 of the R57 probe, a SIGTERM; r08
+    and r09 of R31's, a SIGKILL), a SIGTERM in a turn's text ends it with no result (p33 of R57's), and after a stop
+    mid-turn with a task still running every `--resume` began with the lead (R73 probe, p02, p04, p05 and p07, each cut
+    during a foreground call, p05 by SIGKILL: 11 of 11). `more` are the carry-on's spawn and any after it. Returns the
+    case id."""
     cid = mid_turn(daemon, fake, *more, first=[{"background": {"id": "bg1", "description": "wait"}}] + WORKING)
     runner = daemon.runner
     wait_until(lambda: runner._procs[cid].tasks)
     runner.ask(cid, words, daemon.clock.t)
     read_by_fake(fake, words)
-    assert [w for w, _ in runner._procs[cid].unseen] == [words]    # "go" began its turn; these never started
+    assert [w for w, _ in runner._procs[cid].unseen] == [words]    # written, never proved read
     return cid
 
 
@@ -4386,14 +4389,14 @@ def cut_again(daemon, cut):
 @SECOND_CUT
 def test_words_a_carry_on_holds_are_still_held_when_it_is_cut_between_the_resumes_lead_and_the_notes_init(
         tmp_path, fake, clock, daemon, cut):
-    """A word typed while the first process's turn is open, which Claude Code queues and starts only after that turn's
-    result (r21 of the R31 probe), is held when the first restart cuts the turn, and goes with the restart note. The
-    carry-on's `--resume` begins with the lead, as all 25 of the R73 probe's did after a stop with a task still running
-    (11 of them after a stop mid-turn, p02's six among them): the note's `queued`, the lead's `init` and its empty
-    result, and only then the note's `started` and `init`. Neither the lead's `init` nor its result began the note's
-    line, so neither takes the word: cut there, the case stays stopped (`agent_continued` 1) with the word held, and
-    the next message carries it. When the lead's `init` took it, it was held nowhere and the next message went without
-    it."""
+    """A word typed while the first process's turn is open, after its last tool result, which Claude Code queues and
+    starts only after that turn's result (r21 of the R31 probe; p03 b of R57's), is held when the first restart cuts the
+    turn, and goes with the restart note. The carry-on's `--resume` begins with the lead, as all 25 of the R73 probe's
+    did after a stop with a task still running (11 of them after a stop mid-turn, p02's six among them): the note's
+    `queued`, the lead's `init` and its empty result, and only then the note's `started` and `init`. Neither the lead's
+    `init` nor its result began the note's line, so neither takes the word: cut there, the case stays stopped
+    (`agent_continued` 1) with the word held, and the next message carries it. When the lead's `init` took it, it was
+    held nowhere and the next message went without it."""
     never = tmp_path / "note.go"    # never written: the process stays between the lead's result and the note's take
     cid = a_word_waits_in_an_open_turn_a_task_outlives(
         daemon, fake, "typed and never started",
@@ -4464,7 +4467,8 @@ def test_a_word_told_as_a_carry_on_starts_is_held_when_claude_code_dies_in_the_n
 def test_words_a_carry_on_holds_leave_at_the_notes_own_init_after_the_resumes_lead(tmp_path, fake, clock, daemon):
     """The same carry-on left to run, the word typed while the first process's turn was open: the note's own `started`
     and `init` take its line, so from there the word is held nowhere (in memory or in the row), and the good end has
-    nothing to send again."""
+    nothing to send again. A guard: master ends the same (its lead's `init` took the word), and a rule that kept the
+    word past the note's own `init` fails it."""
     note_go = tmp_path / "note.go"
     cid = a_word_waits_in_an_open_turn_a_task_outlives(
         daemon, fake, "typed and never started",
