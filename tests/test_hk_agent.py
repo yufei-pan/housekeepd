@@ -480,6 +480,48 @@ def test_a_subagents_prompt_leaves_its_parents_tool_running(runner, fake, clock)
     assert runner.view(row(runner, cid))["live"]["tool"]["text"] == "Agent"
 
 
+def test_a_long_calls_age_doesnt_drop_when_claude_code_says_its_task_started(runner, fake, clock, tmp_path):
+    """Claude Code sends a foreground Bash call's task_started 3 s into its run (R57 probe: 3.04 to 3.14 s after the
+    call's frame, in 18 of 18 calls of 3 s or more), and so does the fake. The age counts from the call, so on the page
+    it goes on past 3 s and never drops to 0. The frame has been read once its task is recorded (`subagents`, where a
+    subagent's prompt finds its name)."""
+    go = tmp_path / "tool.done"
+    play(fake, [{"tool": "Bash", "input": {"command": "sleep 60", "description": "Wait a minute"}, "until": str(go),
+                 "seconds": 30}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    live = wait_until(lambda: (runner.view(row(runner, cid))["live"] or {}).get("tool"))
+    began = clock.t
+    assert live["started"] == began
+    clock.t += 3.05    # where the frame comes, as p06's did
+    proc = runner._procs[cid]
+    wait_until(lambda: proc.subagents)
+    assert runner.view(row(runner, cid))["live"]["tool"]["started"] == began
+    go.write_text("")
+    settle(runner, clock, cid)
+    assert [ln["text"] for ln in lines(runner, cid, "claude-tool")] == ["Bash: sleep 60"]
+
+
+@pytest.mark.parametrize("ends", ["allowed", "withdrawn"])
+def test_a_prompted_calls_age_starts_when_its_prompt_ends(runner, fake, clock, tmp_path, ends):
+    """The call runs from the answer, not from its tool_use: the wait at the prompt is no run (nor was it for the real
+    CLI's own 3 s to task_started, p11 and p24 of the R57 probe). The same when Claude Code withdraws the prompt and
+    runs the call itself."""
+    go = tmp_path / "withdraw.go"
+    withdraw = [{"wait_file": str(go)}, {"event": {"type": "control_cancel_request", "request_id": "r1"}}]
+    play(fake, [tool_use_event("t1", "Bash", "sleep 60"), prompt_event("r1", "t1", "sleep 60"),
+                *(withdraw if ends == "withdrawn" else [])])
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    clock.t += 120    # the answer comes two minutes later
+    if ends == "allowed":
+        runner.answer(prompt_id=p["id"], allow=True, who="page", now=clock.t)
+    else:
+        go.write_text("")
+        wait_until(lambda: runner.store.prompt(p["id"])["state"] == "void")
+    tool = wait_until(lambda: (runner.view(row(runner, cid))["live"] or {}).get("tool"))
+    assert tool["text"] == "Bash: sleep 60" and tool["started"] == clock.t
+
+
 def test_live_is_scrubbed_when_built(runner, fake, clock):
     play(fake, [{"partial": "key %s and {{ok:x}}" % SECRET},
                 {"tool": "Bash", "input": {"command": "use %s" % SECRET}, "seconds": 30}])

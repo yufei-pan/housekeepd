@@ -2378,7 +2378,7 @@ def test_a_tool_whose_start_time_moves_is_still_named_once(no_sleep, capsys):
     quiet = poll("running")    # a poll that finds no tool running: the next one is named again
     client = ScriptedClient(running(5), running(7.5), running(9), quiet, running(20), poll("idle", "ok"),
                             poll("idle", "ok"))
-    assert cli._follow(client, 3, 0, True, False, True) == 0    # task_started moves `started` once the tool runs long
+    assert cli._follow(client, 3, 0, True, False, True) == 0    # a prompted call's `started` moves to its answer
     assert capsys.readouterr().out == "running: Bash: sleep 60\nrunning: Bash: sleep 60\n"
 
 

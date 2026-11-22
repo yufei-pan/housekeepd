@@ -1946,8 +1946,8 @@ def _follow(client, cid, after, wait, as_json, asked):
         tool = (agent.get("live") or {}).get("tool") if isinstance(agent.get("live"), dict) else None
         if not isinstance(tool, dict):
             running = None    # nothing runs: the next tool is named again
-        elif (tool.get("id") or tool.get("text")) != running:    # the call's id; `started` is no key: it moves
-            running = tool.get("id") or tool.get("text")    # while the tool runs. A long command is not a silent wait
+        elif (tool.get("id") or tool.get("text")) != running:    # the call's id; `started` is no key: it moves to
+            running = tool.get("id") or tool.get("text")    # a prompt's answer. A long command is not a silent wait
             said, quiet = False, 0
             first = (str(tool.get("text") or "").splitlines() or [""])[0]
             say(json.dumps({"running": first}) + "\n" if as_json else term.safe("running: %s" % first) + "\n")

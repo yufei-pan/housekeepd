@@ -1335,10 +1335,13 @@ class AgentRunner:
 
     def _prompt_over(self, id, asked, outcome):
         """Memory forgets it, its `asked` line, a push still queued is withdrawn, and the case goes back to `running` when
-        nothing else waits."""
+        nothing else waits. A call it held and that is still there (allowed, or the prompt withdrawn) runs from now."""
         proc = asked["proc"]
         with self._lock:
             self._asked.pop(id, None)
+            tool = proc.tools.get(asked["tool_use_id"])
+            if tool is not None:    # the wait for the answer is no run; and it shows again only from here (`_live`)
+                tool["started"] = self.clock()
         try:
             self._say(proc, "asked", "%s: %s" % (asked["subject"], outcome))
         except Exception as e:    # the line is the story's, not the answer's: the state below still has to follow
@@ -1824,10 +1827,7 @@ class AgentRunner:
                 if proc.result is not None and not _good(proc.result) and proc.stop_at is None:
                     failed = proc.result    # the failed turn gets its line; a stop's own result is no failure
                 proc.close_at = proc.result = None
-            elif subtype == "task_started":
-                tool = proc.tools.get(event.get("tool_use_id"))
-                if tool is not None:
-                    tool["started"] = self.clock()
+            elif subtype == "task_started":    # no start of a call's run: a foreground Bash call's comes 3 s into it
                 if isinstance(event.get("task_id"), str) and isinstance(event.get("description"), str):
                     proc.subagents[event["task_id"]] = event["description"]
             elif subtype == "background_tasks_changed":
@@ -1859,7 +1859,8 @@ class AgentRunner:
                 with self._lock:
                     proc.live_text = ""
             elif kind == "tool_use":
-                with self._lock:
+                with self._lock:    # `started`: the age the page shows is how long the call has run, from here, or
+                    # from the end of the prompt that held it (`_prompt_over`)
                     proc.tools[block.get("id")] = {"text": self._tool_label(block.get("name"), block.get("input")),
                                                    "started": self.clock()}
 
