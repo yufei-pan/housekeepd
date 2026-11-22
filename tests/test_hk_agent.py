@@ -2394,8 +2394,9 @@ def test_stop_holds_stdin_open_until_the_interrupts_result(runner, fake, clock):
 
 def test_a_stop_while_claude_writes_ends_on_the_interrupts_result(runner, fake, clock):
     """As probed on 2.1.330 (p01 to p05 of the R57 probe): an interrupt while Claude writes, or waits for the model, ends
-    the turn with an error result; stdin closes on it and the process leaves by itself, with no SIGTERM, and its error
-    result is no failure."""
+    the turn with an error result, and after a reply and stdin's end the process exits 0 with no SIGTERM. No probe
+    closed stdin on an error result: the daemon does (`_on_result`, by design), so this test is what shows that the
+    close lets the process leave by itself, with no SIGTERM, and that the error result is no failure."""
     play(fake, [{"text": "in"}, {"sleep": 30}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
     stuck(runner, cid)
@@ -2423,8 +2424,11 @@ def test_stop_with_a_prompt_open_adds_no_second_line(runner, fake, clock):
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
     runner.stop_turn(cid, "the user", clock.t)
+    # It leaves by itself (the daemon ignores a stopped process's code). Wait in real time first: settle's clock would
+    # send the SIGTERM to a process still there, and a 143 would pass too.
+    wait_until(lambda: exits(fake))
     settle(runner, clock, cid)
-    wait_until(lambda: exits(fake))    # it leaves by itself; the daemon ignores a stopped process's code
+    assert not fake.signals(0)
     assert texts(runner, cid, "asked") == ["Claude asked to run `touch /srv/data/x`: void, stopped"]
     assert texts(runner, cid, "agent") == ["started", "stopped: the user"]
     assert not tool_lines(runner, cid)    # it never ran
@@ -3598,7 +3602,7 @@ def test_a_process_whose_end_raised_voids_its_open_prompt(runner, fake, clock, m
 WORKING = [{"text": "working"}]
 # The same, stopped with its process still on its way out when the daemon stops: the interrupt ends the turn at once, as
 # the real CLI's did (p01 to p05 of the R57 probe), and the process stays until it is killed (or 60 s), where the real one
-# left 0.26 to 0.72 s after stdin's end (the 47 probe runs listed at `EOF_EXIT_S` in tests/fake_claude.py).
+# left 0.26 to 0.72 s after stdin's end (the 47 probe runs described at `EOF_EXIT_S` in tests/fake_claude.py).
 LEAVING = [{"linger": True}, *WORKING]
 
 

@@ -23,6 +23,9 @@ prompt, which is then never sent: the tool_use gets a result with the refusal's 
 and p35). p32's interrupt was read before the tool_use message's `message_stop` (stop_reason null, the stream's last two
 events after the user text); p35's was sent on that `message_stop`, in the 25 to 32 ms before the prompt would have gone
 out (the stream had ended: stop_reason `tool_use`), which is the order the fake plays. Later in that window is not probed.
+Nor is an interrupt while the model streams a tool_use's input, from its `content_block_start` to the assistant frame
+that completes the call (a few tenths of a second per tool_use in the probes): none was sent there, p32's came at that
+frame. No step plays it either, as `tool_use()` sends the whole block at once.
 With no turn running, it aborts the turn of the message waiting to start, before any model call: the init and status,
 the user text and the error result (as probed on 2.1.325); with a background task running and no turn, it is answered
 and the task goes on (p30).
@@ -57,8 +60,8 @@ What it plays that no log showed:
 - a `linger` step: the exit at stdin's end waits for a file, or for a signal (60 s at most), where a test needs a process
   still on its way out. The real exit took 0.26 to 0.72 s (`EOF_EXIT_S` has the run set), the fake's own is 0.05 s;
 - an `ignore_term` step: SIGTERM is ignored, a stand-in for a process that won't go (every SIGTERM probe exited 143);
-- a call of a tool `--tools` leaves out: its result is `NO_SUCH_TOOL`'s, with no rule, prompt or denial (M17 checks it on
-  the real CLI; no R57 log has one);
+- a call of a tool `--tools` leaves out: its result is `NO_SUCH_TOOL`'s, with no rule, prompt or denial (the scout's M17
+  recorded only "no such tool" for such calls, with no text; no R57 log has one);
 - an interrupt read between a tool_use and the start of a tool that needs no prompt (a rule allows it, as `sleep` was
   in the probes): it cuts a running tool (`CUT_RUNNING`, `aborted_tools`). No log has an interrupt there: p32 and p35
   are a tool that needed a prompt;
@@ -73,7 +76,12 @@ What it plays that no log showed:
   right after the turn's opening keeps a session the real CLI most likely wouldn't. A SIGKILL later in the first turn
   was not tried;
 - the exit code 1 at stdin's end after a text-only abort: R31's r26 (an `aborted_tools` result, then exit 1) is the only
-  log, and none closes stdin after a text-only abort with nothing after it.
+  log, and none closes stdin after a text-only abort with nothing after it;
+- a Bash `task_started` keyed on the step's declared `seconds`, not on the run (`TASK_AFTER_S`): a step declared 3 s or
+  more that an interrupt cuts early still gets the frame (the `sleep 20` calls p13 to p15 cut at 1.5 s had none); an
+  `until` step with no `seconds` gets none however long it runs, where the real CLI sends one 3 s in; and a prompted Bash
+  (`ask`) never gets one, though no probe has a prompted call that ran 3 s after its allow (p11's and p24's ran 0.13 to
+  0.21 s and had none, which fits a timer that starts at the allow).
 
 What the logs show that it doesn't play:
 - a message waiting when stdin ends, or at a result: the real CLI starts it at once, after the turn's result (p23, r21)
@@ -91,6 +99,9 @@ What the logs show that it doesn't play:
 - the `stop_reason` of an `aborted_streaming` result in a turn that ran a tool earlier (p05): `tool_use` there, null
   here, which housekeepd doesn't read. (An `aborted_tools` result says `tool_use` here as there, p29, and so does a
   cut tool_use that never got its prompt, p35.);
+- p32's null: a tool_use cut before its prompt, with the interrupt read before the message's `message_stop`, had
+  `stop_reason` null. The fake sends the whole stream before `check_cut` can run, so a cut tool_use always says
+  `tool_use` here (p35's), which housekeepd doesn't read;
 - p04: a turn an interrupt ends at its `init` has no thinking block, which housekeepd doesn't read. Here the block comes,
   unless the interrupt was read before the line was taken;
 - a SIGTERM while the model writes, no tool running (p33): the stream's text deltas went on for 0.40 to 0.53 s after the
@@ -99,7 +110,8 @@ What the logs show that it doesn't play:
 - the turn's text in the result stdin's end gives a turn the steps left open (p22): empty here (a good result's words
   are unread);
 - a foreground Bash's `task_started` 3 s into the call (`TASK_AFTER_S`): sent at its start here, where housekeepd takes
-  the call's start from it (the page's running age drops by 3 s: a deferred row in `docs/limitations.md`).
+  the call's start from it (the page's running age drops by 3 s: a deferred entry in `docs/limitations.md`). The frame
+  at the real time, 3 s in, waits for row R65, which changes that.
 A test may still script, as raw `event` steps, a `can_use_tool` with no tool_use before it, which no probe showed: every
 one had its tool_use first (b03; p09, p11, p24)."""
 from collections import deque
@@ -130,22 +142,28 @@ TOOLS = ["Task", "AskUserQuestion", "Bash", "CronCreate", "CronDelete", "CronLis
          "EnterWorktree", "ExitPlanMode", "ExitWorktree", "ListAgents", "LSP", "Monitor", "NotebookEdit", "PushNotification",
          "Read", "RemoteTrigger", "ReportFindings", "ScheduleWakeup", "SendMessage", "Skill", "TaskStop", "ToolSearch",
          "WebFetch", "WebSearch", "Workflow", "Write"]
-# What a call of a tool `--tools` left out gets. Not captured yet (M17 checks it on the real CLI): no rule, no prompt, no denial.
+# What a call of a tool `--tools` left out gets: no rule, no prompt, no denial. The text is not captured: the scout's M17
+# recorded only "no such tool" for `ListAgents`, `SendMessage` and `CronList`.
 NO_SUCH_TOOL = "<tool_use_error>Error: No such tool available: %s</tool_use_error>"
 # The fake's beat between stdin's end and its exit; its first commit kept no reason for 0.05. The real CLI took 0.264 to
-# 0.715 s after stdin's end in the 47 R57 probe runs (p01 to p35, p30_a's 0.264 s the shortest) that closed it with nothing
-# left to run: every run that closed stdin but p22 and p23 (a turn open at the close) and p28 (2.0 s: its start-up hooks
-# were still running). No test needs that window but the ones that ask for it with `linger`, and 665 fakes of one suite
-# run (6230 tests) end at stdin's end: the real wait would add about 140 to 440 s of worker time to it.
+# 0.715 s after stdin's end in the 47 R57 probe runs (p01 to p35, 0.264 s the shortest, in p30_a and p31's no-launch run)
+# that closed it with nothing left to run: every run that closed stdin but p22 and p23 (a turn open at the close) and p28
+# (2.0 s, no measured cause: its start-up hooks had ended 0.9 to 1.1 s before the exit). No test needs that window but the
+# ones that ask for it with `linger`, and 665 fakes of one suite run (about 6230 tests) end at stdin's end: the real wait
+# would add about 140 to 440 s of worker time to it.
 EOF_EXIT_S = 0.05
 LINGER_MAX_S = 60    # `linger`'s cap, as the other waits': twice wait_until's 30 s, so a test that never releases it fails
 # on its own timeout first, and the process still ends
 BAD_SCRIPT = 3
-# A foreground Bash gets a task_started when it runs this long or longer. R57 probe, 2.1.330: 3.04 to 3.14 s after the
-# assistant frame that carries the call, in 18 of 18 calls that ran 3 s or more (sleeps of 3, 4 and 6 s, p06 to p08, p12
-# to p15, p18, p24), none in the calls that ran less than 1.6 s. So the probes bound the real threshold to (1.6, 3.0] s,
-# and a step of exactly 3 s gets the frame, as a real `sleep 3` did. The real frame comes that long into the call; this
-# fake sends it at the tool's start.
+# A foreground Bash step gets a task_started when its declared `seconds` is this or more, a step of exactly 3 s too, as a
+# real `sleep 3` did. R57 probe, 2.1.330: the real frame came 3.04 to 3.14 s after the assistant frame that carries the
+# call, in 18 of 18 foreground calls that ran 3 s or more (sleeps of 3, 4 and 6 s, p06 to p08, p12 to p15, p18, p24), and
+# in none that ran 1.525 s or less (the `sleep 20` calls cut at 1.5 s, p13 to p15). The measured bound on the real
+# threshold is (1.525, 3.136] s of run time after the allow: for a call a rule allows, after the assistant frame that
+# carries it, where 3.136 s is the shortest run with a frame (p06 b). A wait at a permission prompt is no run: p11's and
+# p24's prompted calls had 3.2 to 10.4 s from the assistant frame to the result, ran 0.13 to 0.21 s after the allow, and
+# got none. The real frame comes that long into the call; this fake sends it at the tool's start, and on the step's
+# declared length (see the list of what it plays with no log).
 TASK_AFTER_S = 3
 # What a run may begin with, before its first line is taken: how the process starts (`start_after`), what it will do
 # (`kill_at`) and how it will leave (`linger`). A turn's own steps can't carry them: an interrupt that cuts the turn first
@@ -846,9 +864,9 @@ class Fake:
 
     def do_tool(self, step):
         """Optional "id" names the tool_use, for a script whose later steps refer to it; "until" is a file the tool
-        waits for, instead of `seconds`. A Bash tool that runs TASK_AFTER_S seconds or more has a task_started (sent when it
-        starts, where the real one's came TASK_AFTER_S seconds in) and a task_notification; "task_started": true/false
-        forces it."""
+        waits for, instead of `seconds`. A Bash tool whose declared `seconds` is TASK_AFTER_S or more has a task_started
+        (sent when it starts, where the real one's came TASK_AFTER_S seconds in) and a task_notification, whether or not
+        an interrupt cuts it short; an `until` step with no `seconds` has none; "task_started": true/false forces it."""
         parent, seconds = step.get("parent"), step.get("seconds", 0)
         if self.listed(step["tool"]):
             self.go_busy("tool")    # before tool_use: the host may interrupt on seeing it
@@ -1049,8 +1067,8 @@ class Fake:
 
     def do_linger(self, step):
         """From here the exit at stdin's end waits until the file exists (true: no file, so until a signal ends it; 60 s
-        at most). The real CLI left 0.26 to 0.72 s after stdin's end (47 R57 probe runs, listed at EOF_EXIT_S; 2 s in p28,
-        with its hooks still starting), where EOF_EXIT_S is 0.05 s: a test that needs a process still on its way out, a
+        at most). The real CLI left 0.26 to 0.72 s after stdin's end (47 R57 probe runs, described at EOF_EXIT_S; 2 s in
+        p28, whose cause is not known), where EOF_EXIT_S is 0.05 s: a test that needs a process still on its way out, a
         stopped turn's when the daemon stops or the next look starts, stretches that."""
         self.linger = step["linger"]
 
