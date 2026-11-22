@@ -138,8 +138,9 @@ def _good(event):
 
 
 def _ran_a_turn(result):
-    """False for a result that says it ran no model turn (`num_turns` 0), which answers no word of ours (`_on_result`
-    says why); one without the key counts as a turn."""
+    """False for a result that says it ran no model turn (`num_turns` 0): every one in the probes' logs was the empty
+    turn a `--resume` begins with, or a failed `--resume`'s error (`_on_result`). One without the key counts as a
+    turn."""
     return result.get("num_turns") != 0
 
 
@@ -389,7 +390,7 @@ class _Process:
     began a line of ours, as a `--resume`'s empty lead turn didn't. The first message has its place too, even with no
     words (empty text), so its `init` takes that and not the next word; an empty one is never held.
     `stamps` names the entry each written line carried by the line's uuid, so a Stop can name what the CLI says it
-    cancelled, and a `started` frame the entry it took. `over` is the reader's last word on the turn, which only its end
+    cancelled, and a lifecycle frame the entry it names. `over` is the reader's last word on the turn, which only its end
     acts on (`_finish`, at a daemon's stop): set at each `result` the reader handles (one read while the daemon stops
     doesn't count, nor one that ran no model turn: `_on_result`), true only for a good one that left no background task
     running and saw none end since the turn's `init` (`task_ended`: Claude Code may still start a turn of its own for
@@ -546,9 +547,9 @@ class AgentRunner:
     def _after_restart(self, case, why, now):
         """One case the last stop left with no process. Words it holds are never dropped here: they stay held when it
         goes idle, and go along when it carries on, in typed mode only if they were typed to a process that was not
-        strict: a reply to a strict process stays strict. Carried on, they hold the note's place in `unseen` until the
-        CLI takes the note's line (`_Process`), so a second stop before then holds them again, and a daemon killed
-        outright leaves them in the row (`_hold_words`)."""
+        strict: a reply to a strict process stays strict. Carried on, they hold the note's place in `unseen` until
+        `_Process`'s rules take it, so a second stop before then holds them again, and a daemon killed outright leaves
+        them in the row (`_hold_words`)."""
         cid, held = case["id"], _held_of(case)
         if case["agent_state"] == "closing" and case["agent_last"] in ("stopped", "ok"):
             # the turn was over, by a Stop (`stop_turn` wrote its word when it was called) or by a good result (the
@@ -1807,7 +1808,8 @@ class AgentRunner:
         (the note of a task's end holds until the next turn begins, whichever turn that is)."""
         kind = event.get("type")
         if kind == "command_lifecycle":    # of our lines (2.1.326, R31): `started`, the CLI took that line into a
-            # turn; `queued`, it has that line waiting, so it says when it starts one (`tells_starts`)
+            # turn; `queued`, it has that line waiting, and says `started` before the `init` of the turn it begins
+            # (`tells_starts`)
             stamp = event.get("command_uuid")
             entry = proc.stamps.get(stamp) if isinstance(stamp, str) else None
             state = event.get("state")
@@ -1829,7 +1831,7 @@ class AgentRunner:
             if proc.began:    # it says what it started: that leaves, and only that (a word queued at a result stays)
                 taken = _take_started(proc)
             elif kind == "result":
-                if _ran_a_turn(event):    # one that ran no model turn answered no word of ours
+                if _ran_a_turn(event):    # only a turn's result takes them: not the empty turn a `--resume` begins with
                     proc.unseen.clear()
                     taken = True
             elif proc.unseen and not proc.tells_starts:
@@ -1966,11 +1968,13 @@ class AgentRunner:
         """A turn's end. `over` is set here, behind the stop check as every handler but a `user` event's is: a result
         read while the daemon stops doesn't count, since the text of its turn read during the stop never reached the
         case (`_say` writes only a cut tool's line then). The next start carries it on, once: it sends the restart note,
-        and the case gets Claude's reply to it. A result that ran no model turn (`num_turns` 0) ends no turn of ours:
-        every good one in the probes' logs (27, R71's and R73's) was the empty turn a `--resume` begins with after a
-        stop that left a background task with no end on record, which answers no word of ours; a failed `--resume`'s
-        error result has 0 too. It sets no `over`, resets no `agent_continued` and proves no word taken (`_Process`); a
-        result without the key counts as a turn."""
+        and the case gets Claude's reply to it. Every good result with `num_turns` 0 in the probes' logs (27, R71's and
+        R73's) was the empty turn a `--resume` begins with after a stop that left a background task with no end on
+        record, which answers no word of ours; a failed `--resume`'s error result has 0 too. So a result that ran no
+        model turn sets no `over` and resets no `agent_continued` (`_finish` still reads it as a good end when Claude
+        Code dies right after it), and until the CLI has said `started` for a line of ours `_on_event` takes no word at
+        it (`_Process`: after that, any result takes the lines the CLI started). A result without the key counts as a
+        turn."""
         turn = _ran_a_turn(event)
         with self._lock:    # first: a store that fails on a line below must not lose the result, or stdin never closes
             proc.result = event

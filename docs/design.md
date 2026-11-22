@@ -1311,7 +1311,7 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   their tool, so a `control_cancel_request` and a cut `tool_result` add no line; unwritten words are dropped;
   `interrupt` goes in, and stdin closes when the interrupt's `result` comes, or at once when no turn is running
   (SIGTERM is the backstop). Only the answer to that interrupt is read of the `control_response`s; of the
-  `command_lifecycle` frames uuid-stamped lines bring, only `started` and `queued` are read, for the held words (*Restart*). `tick` sends SIGTERM to the group 10 s after `stop_at`, SIGKILL 5 s after that. A stop
+  `command_lifecycle` frames uuid-stamped lines bring, only the states the held words' rules name are read (*Restart*). `tick` sends SIGTERM to the group 10 s after `stop_at`, SIGKILL 5 s after that. A stop
   beats a missing session and a limit, also one that lands while the exit's lines are being written (`_finish` looks
   again under its last lock). A message after a Stop is new intent: it is held, and starts `--resume` at exit. A Stop
   during the `Popen` sends no first message. No process is stopped for its age (the 6-hour stop went on 2026-11-07:
@@ -1356,15 +1356,18 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   `init` once the process has said `queued` for one of our lines (it has that line waiting): such a CLI says a line's
   `started` before the `init` of the turn the line begins (R31's probe, 33 of 33 runs, and R73's 25 below), so an `init`
   before any `started` begins a turn of the CLI's own, as the empty turn a `--resume` can begin with (below) does. A
-  process that sends no frame for our lines keeps the guess whole; from one that said `queued` and never `started`, each
-  turn's `result` takes the words, so a typed word runs once. No capability decides which rule: the first line's
-  `queued` comes before the process's first `init`, which is where `msg_lifecycle_v1` is listed, its `started` before
-  the `init` of the turn it begins (25 to 275 ms before it; 8 to 35 ms where a `--resume`'s empty turn came first), and
-  the listing doesn't promise a frame for every line (none was seen missing for a fresh uuid; a reused one got a lone
-  `completed` and no turn; a line it took with no `started` is not taken out by an `init` or a `result`, and goes again
-  at the process's end or the next restart: a repeat, never a loss). The first message has its place too, even with no
-  words, so its `init` takes that and not the next word; the spawn that replaces a `--resume` with no session carries
-  every word the old process was given in its one first line, so they are one entry. They are held because the
+  process that sends no frame for our lines keeps the older guess at each `init`: the oldest leaves at every one, so a
+  `--resume`'s empty turn (below) takes the note's entry at its `init`, and a word told at start-up leaves at the
+  note's own `init`; a `result` that ran no model turn takes none from it either. From one that said `queued` and never
+  `started`, each turn's `result` takes the words, so a typed word runs once. No capability decides which rule: the
+  first line's `queued` comes before the process's first `init`, which is where `msg_lifecycle_v1` is listed, its
+  `started` before the `init` of the turn it begins (25 to 275 ms before it; 8 to 35 ms where a `--resume`'s empty turn
+  came first), and the listing doesn't promise a frame for every line (none was seen missing for a fresh uuid; a reused
+  one got a lone `completed` and no turn; a line it took with no `started`, in a process that has said `started` for
+  another line of ours, is not taken out by an `init` or a `result`, and goes again at the process's end or the next
+  restart: a repeat, never a loss). The first message has its place too, even with no words, so its `init` takes that
+  and not the next word; the spawn that replaces a `--resume` with no session carries every word the old process was
+  given in its one first line, so they are one entry. They are held because the
   stop may have killed the CLI before it took them, and `started` says it took a line, not that it saved it: a line that
   begins its own turn reaches the transcript 95 to 384 ms later (32 lines, in the runs with no kill or signal; 15, 17
   and 60 ms in the three runs where a SIGTERM came at the line's `started` or `init`), one folded into a turn under way
@@ -1432,19 +1435,24 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   resets `agent_continued`, and so do typed words; an error `result` doesn't, so a failed `--resume` that starts a new
   session keeps its count. A `result` that ran no model turn (`num_turns` 0) does neither: every good one in the probes'
   logs (27: R73's 25 and two of R71's) was the empty turn Claude Code runs for the `stopped` notice below, which answers
-  no word of ours, so it ends no turn, and it sets no `over`, resets no `agent_continued` and proves no word taken (a
-  result without the key counts as a turn; the six error results with 0 were failed `--resume`s, which change nothing
-  either way). Every `--resume` after a stop that left a background task with no end on record begins with such a turn:
-  the CLI's `stopped` notice for the task, the restart note's `queued`, an `init` and that empty good result, then the
-  note's own `started` 0 to 3 ms after that result and its `init` 9 to 38 ms after it (R73 probe, 25 of 25); no result
-  of a turn that ran had 0 (185 such results in three probes' logs, besides the 33 with 0 above). Read as a turn's end,
-  it would reset the count before the note's own turn ran, so a second restart in that turn would carry on again, and a
-  second restart just before the note's `init` would read the turn as over and drop the note's turn with no word. As it
-  is, both are a second restart before the carried-on turn finished: the case stays stopped, with the line and the push,
-  unless words sent to the case since the carry-on began reset the count. The empty turn takes none of the words either,
-  those the note carries or a word told while the CLI started up (written at that `init` and queued behind the note): by
-  the reader's rules above, the note's own `init` takes the note's line, and a cut before Claude Code starts a word
-  holds it for the next start or message. A `queued` case starts its own text from `tick`, and a `limited` one keeps its
+  no word of ours, so the reader sets no `over` and resets no `agent_continued` at it, and until the process has said
+  `started` for a line of ours takes no word at it (after that, any result takes the lines it started). The process's
+  end still reads it as a good end if Claude Code dies right after it, and the held words then start as a turn of their
+  own (a result without the key counts as a turn; the six error results with 0 were failed `--resume`s, which change
+  nothing either way). Every `--resume` after a stop that left a background task with no end on record begins with such
+  a turn: the CLI's `stopped` notice for the task, the restart note's `queued`, an `init` and that empty good result,
+  then the note's own `started` 0 to 3 ms after that result and its `init` 9 to 38 ms after it (R73 probe, 25 of 25); no
+  result of a turn that ran had 0 (185 such results in three probes' logs, besides the 33 with 0 above). Read as a
+  turn's end, it would reset the count before the note's own turn ran, so a second restart in that turn would carry on
+  again, and a second restart just before the note's `init` would read the turn as over and drop the note's turn with no
+  word. As it is, both are a second restart before the carried-on turn finished: the case stays stopped, with the line
+  and the push, unless words sent to the case since the carry-on began reset the count. From a process that says
+  `queued` for our lines, as the one probed does, the empty turn takes none of the words either, those the note carries
+  or a word told while the CLI started up (written at that `init` and queued behind the note): by the reader's rules
+  above, the note's own `init` takes the note's line, and a cut before Claude Code starts a word holds it for the next
+  start or message. A process that sends no frame keeps its guess at each `init`: the empty turn's `init` takes the
+  note's entry, and the note's own takes a word told at start-up, so a cut after either holds those words nowhere, and
+  the next message goes without them. A `queued` case starts its own text from `tick`, and a `limited` one keeps its
   `agent_resume_at`. With no usable `command`, `running`, `waiting`, `closing` and `queued` cases go `idle`/`failed`
   with a line saying why, and keep their words; a turn that was cut off also pushes. A `limited` one finds out at its
   next try.
