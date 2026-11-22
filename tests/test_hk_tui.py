@@ -55,6 +55,11 @@ JOURNAL = {"name": "journal", "title": "Journal", "order": 1, "hosts": ["hub"],
            "params": {"since": {"type": "text", "default": "1h", "choices": [], "description": ""}}}
 
 
+NO_FIELDS = {"name": "plain", "title": "Plain", "order": 3, "hosts": ["hub"], "params": {},
+             "description": "\n".join("line %d" % i for i in range(1, 61))}    # a form of 62 rows and no field
+NO_FIELDS_KEYS = "↑↓ scroll · Enter run · Esc back · q quit"
+
+
 def status():
     """test_hk_term's host_status with what Engine.status adds: ids, case links, Look and Dismiss, the fix's words, the
     open cases, a prompt waiting and housekeepd's agent's turns (sessions.agent_item)."""
@@ -657,12 +662,11 @@ def test_a_forms_active_field_is_scrolled_into_view():
 
 
 def test_a_form_with_no_fields_scrolls_its_description_with_the_arrows():
-    tool = {"name": "plain", "title": "Plain", "hosts": ["hub"], "params": {},
-            "description": "\n".join("line %d" % i for i in range(1, 61))}
-    view = tui.FormView(tool, ["hub"])
+    view = tui.FormView(NO_FIELDS, ["hub"])
     app = _app()
     first = texts(view.frame(app, 80, 10))
-    assert first[:2] == ["Run Plain on hub", "line 1"] and first[-2] == "… 55 more lines"    # the pane shows 7 of 61
+    assert first[:2] == ["Run Plain on hub", "line 1"] and first[-2] == "… 55 more lines"    # the pane shows 7 of 62
+    assert first[-1] == NO_FIELDS_KEYS and not view.typing    # no typed line: its keys row names the scroll keys
     view.key(app, "down")
     assert texts(view.frame(app, 80, 10))[1] == "line 2"
     view.key(app, "down")
@@ -670,9 +674,26 @@ def test_a_form_with_no_fields_scrolls_its_description_with_the_arrows():
     assert texts(view.frame(app, 80, 10))[1] == "line 2"
     view.key(app, "pgdn")    # the page keys did already
     assert texts(view.frame(app, 80, 10))[1] == "line 9"
-    for k in ("x", "j", "tab", "backspace"):    # nothing here takes text, and a letter is no scroll key
+    for k in ("x", "tab", "backspace"):    # nothing here takes text, and these are no scroll keys
         view.key(app, k)
     assert texts(view.frame(app, 80, 10))[1] == "line 9"
+    view.key(app, "j")    # as in any view that is not typed into, j and k scroll a line, g and G go to the ends
+    assert texts(view.frame(app, 80, 10))[1] == "line 10"
+    view.key(app, "k")
+    assert texts(view.frame(app, 80, 10))[1] == "line 9"
+    view.key(app, "G")
+    assert texts(view.frame(app, 80, 10))[-2:] == ["No parameters.", NO_FIELDS_KEYS]
+    view.key(app, "g")
+    assert texts(view.frame(app, 80, 10))[1] == "line 1"
+
+
+def test_q_quits_from_a_form_with_no_fields_and_is_a_letter_in_one_with_fields():
+    """`q` outside a typed line quits (App.loop asks the view's `typing`); a form with no fields has no typed line."""
+    app = _drive(_Client(), [tui.ToolsView(), tui.FormView(NO_FIELDS, ["hub"])], [["q"]])
+    assert app.stack == []
+    view = tui.FormView(JOURNAL, ["hub"])    # one field: a typed line
+    app = _drive(_Client(), [tui.ToolsView(), view], [["q"]])
+    assert len(app.stack) == 3 and view.values == ["1hq"] and view.typing
 
 
 def test_hard_wrap_loses_and_folds_nothing():
@@ -1166,7 +1187,9 @@ def _frames():
         ("tools", lambda: tools_view([JOURNAL, CHANGES], 1), st, 1, clipped("Tools"), tools_keys, "> unit-restart"),
         ("tools long", lambda: tools_view(tools, 33), st, 1, clipped("Tools"), tools_keys, "> tool33 "),
         ("form", lambda: form(JOURNAL, 1), st, 1, clipped("Run Journal"), form_keys, "> since: 1h_"),
-        ("form long", lambda: form(form_tool, 9), st, 1, clipped("Run Restart a unit"), form_keys, "> p8: _")]
+        ("form long", lambda: form(form_tool, 9), st, 1, clipped("Run Restart a unit"), form_keys, "> p8: _"),
+        ("form with no fields", lambda: tui.FormView(NO_FIELDS, ["hub"]), st, 1, clipped("Run Plain on hub"),
+         NO_FIELDS_KEYS, None)]
 
 
 FRAMES = _frames()

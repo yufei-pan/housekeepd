@@ -83,6 +83,8 @@ CASE_TAPS = {"resolve": "Resolve", "noise": "Noise", "should-push": "Should have
 OPEN_TAP = "Open the conversation"
 LIST_KEYS = "↑↓ move · Enter open · d dashboard · t tools · q quit"
 TOOLS_KEYS = "↑↓ move · Enter open its form · Esc back · q quit"    # the form's own keys row says Enter there runs
+FORM_KEYS = "↑↓ field · type to edit · Enter run · Esc back"
+NO_FIELDS_KEYS = "↑↓ scroll · Enter run · Esc back · q quit"    # no typed line: q quits, the arrows scroll
 ITEM_KEYS = "1-9 or Tab mark · Enter send · ↑↓ scroll · Esc back · q quit"
 CASE_KEYS = "1-9 or Tab mark · Enter send · f unfold · ↑↓ scroll · Esc back · q quit"
 LINE_KEYS = "Enter send · Esc back · ↑↓ scroll"
@@ -1120,9 +1122,9 @@ def _what(t):
 class FormView(View):
     """A tool's form: its description, then one field a line: the host when it runs on several, then its parameters as
     the page fills them (initial_value). Up and Down move between fields, Enter runs it (after one confirm for a tool
-    that changes something or takes one)."""
+    that changes something or takes one). A form with no fields has no typed line: its arrows scroll the description,
+    and `q` quits."""
     polls = False
-    typing = True
 
     def __init__(self, tool, hosts):
         super().__init__()
@@ -1134,6 +1136,10 @@ class FormView(View):
                                        "default %s" % p["default"] if p.get("default") else "") if x)) for n, p in params]
         self.values = ([""] if len(hosts) > 1 else []) + [initial_value(p) for _, p in params]
         self.i = 0
+
+    @property
+    def typing(self):
+        return bool(self.fields)
 
     def frame(self, app, width, height):
         t = self.tool
@@ -1152,7 +1158,8 @@ class FormView(View):
                 body += hard_wrap([("    " + term.safe(hint), "dim")], width)
         if not self.fields:
             body.append(("No parameters.", "dim"))
-        return self.layout(app, head, body, at, "↑↓ field · type to edit · Enter run · Esc back", width, height)
+        keys = FORM_KEYS if self.fields else NO_FIELDS_KEYS
+        return self.layout(app, head, body, at, keys, width, height)
 
     def key(self, app, k):
         if k == "esc":

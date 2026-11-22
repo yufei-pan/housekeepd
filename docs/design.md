@@ -2877,7 +2877,8 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   for it says so in its "… N more lines" row, and the command sits right above its taps, so marking Allow scrolls the
   window to the command's last lines before Enter sends; the page's Allow does not wait for a scroll either. A question
   is not answered here: it shows its text and `hk prompt <id> answer`. The Tools list says which tools only the page
-  runs ("page only") and opens no form for one; the form posts `{tool, host, args, detail: true, by_hand: true}`, each
+  runs ("page only") and opens no form for one; a form with no parameters has no typed line (`q` quits there, and the
+  arrows scroll its description); the form posts `{tool, host, args, detail: true, by_hand: true}`, each
   field as the page fills it (`initial_value`), trimmed and left out when empty, the host one of the names the server
   sends (a tool that runs on any host comes as the fleet's names), and `confirm: true` after its one confirm for a
   `changes` or `needs_confirm` tool. A refusal shows the server's words, a 410 on a prompt too. A run's output streams
