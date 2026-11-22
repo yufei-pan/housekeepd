@@ -1001,6 +1001,8 @@ Each is explained in `docs/limitations.md`.
 - On a pacman host without kernel-modules-hook, from a kernel upgrade to the reboot the CVE card lists the running
   kernel under Not asked, and asks the tracker about the installed one, so a bug the upgrade fixed reads as fixed before
   the reboot.
+- On the page, the "Running: ..." age of a foreground Bash call that runs longer than 3 s counts up to 3 s, drops to 0
+  and counts on from there, so it reads 3 s short.
 - Anyone who reads your ntfy topic can copy a fix button into a fake push. It still runs only that one proposed
   fix, once, on your tap from a `page_devices` device. A prompt's push carries the whole command too, and a copied
   Allow answers only that one open prompt, once, from such a device. A CVE push names the CVE and the host on the topic.

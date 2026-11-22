@@ -9,6 +9,7 @@ import threading
 
 import pytest
 
+import fake_claude
 from hk_testlib import make_fake_claude, wait_until
 
 SID = "11111111-1111-4111-8111-111111111111"
@@ -456,7 +457,7 @@ def test_interrupt_ends_a_tool_in_the_order_seen(tmp_path, start):
         {"result": "success", "text": "second turn"}]])
     proc = start(fake)
     proc.say("x")
-    started = proc.next("system", "task_started")    # over two seconds, so it has one
+    started = proc.next("system", "task_started")    # over three seconds, so it has one
     use = proc.blocks("tool_use")[0]
     assert started["tool_use_id"] == use["id"]
     assert started["task_type"] == "local_bash"
@@ -673,6 +674,9 @@ def test_before_init_cancel_queued_drops_both_and_no_turn_runs(tmp_path, start):
 
 
 def test_interrupt_ends_a_prompt_in_the_order_seen(tmp_path, start):
+    """As probed on 2.1.330 (p29 of the R57 probe, both runs): the prompt's `control_cancel_request`
+    first, then the interrupt's answer, the cut tool_result (the short words), `[Request interrupted by user for tool
+    use]` and an error result `aborted_tools`, with the open prompt counted as a denial."""
     ask = {"tool": "Bash", "input": {"command": "touch x"}}
     fake = make_fake_claude(tmp_path, [[{"ask": ask}, {"text": "not after an interrupt"}, DONE]])
     proc = start(fake)
@@ -711,6 +715,24 @@ def test_closing_stdin_during_a_prompt_denies_it_and_the_turn_goes_on(tmp_path, 
     assert first["request"]["tool_use_id"] == proc.blocks("tool_use")[0]["id"]
     assert proc.finish() == 0
     assert not proc.of("control_cancel_request")
+
+
+def test_a_bash_call_of_exactly_three_seconds_has_a_task_started(tmp_path, start):
+    """As probed on 2.1.330 (the R57 probe's `sleep 3` calls, p06 to p08, six runs): a foreground Bash call that ran 3 s
+    had its task_started 3.05 s after the assistant frame that carries it, a few ms before its task_notification. None
+    came in a call that ran 1.525 s or less (the `sleep 20` calls cut at 1.5 s, p13 to p15), and the shortest call with
+    one ran 3.136 s, so the threshold lies in (1.525, 3.136] s of run time (a wait at a permission prompt not counted).
+    The fake keys the frame on the step's declared `seconds`: a step of exactly `TASK_AFTER_S` seconds gets it (a strict
+    `>` gave it none). The call runs its 3 s here, with no interrupt: one sent after 3 s on a stalled host would find
+    the call done."""
+    fake = make_fake_claude(tmp_path, [[{"tool": "Bash", "input": {"command": "sleep 3"}, "seconds": 3}, DONE]])
+    proc = start(fake)
+    proc.say("x")
+    assert proc.next("system", "task_started")["tool_use_id"] == proc.blocks("tool_use")[0]["id"]
+    assert proc.next("system", "task_notification")["status"] == "completed"
+    assert proc.next("result")["result"] == "done"
+    assert proc.tool_results()[0]["tool_use_id"] == proc.blocks("tool_use")[0]["id"]
+    assert proc.finish() == 0
 
 
 def test_a_tool_runs_its_time_and_reports_at_the_end(tmp_path, start):
@@ -801,10 +823,11 @@ def test_a_clean_close_exits_with_the_last_result(tmp_path, start):
 
 
 def test_a_spawn_closed_before_any_message_exits_0(tmp_path, start):
+    """A new session's hook frames come at start-up all the same (p28 of the R57 probe, 2.1.330), and nothing else."""
     fake = make_fake_claude(tmp_path, [[DONE]])
     proc = start(fake)
     assert proc.finish() == 0
-    assert proc.events == []
+    assert proc.tail(0) == [("system", "hook_started"), ("system", "hook_response")]
 
 
 def test_a_line_written_during_a_text_only_turn_waits_for_its_result_and_begins_its_own(tmp_path, start):
@@ -827,9 +850,9 @@ def test_a_line_written_during_a_text_only_turn_waits_for_its_result_and_begins_
 
 def test_wait_queued_counts_what_waits_and_goes_on_at_stdins_end(tmp_path, start):
     """`wait_queued: 2` holds until two lines wait; a tool result then folds both in, with r16's frame order. Both are
-    written before the tool call, which is the fake's inference (the probes wrote theirs while the tool ran). At stdin's
-    end it holds no longer: the turn goes on to its result, as the real CLI finishes a turn whose stdin closed (b02 of
-    the R31 build)."""
+    written before the tool call, as p06 to p08 of the R57 probe wrote theirs (at the init, at the model's first output,
+    with the first line), which the tool's result folded in all the same. At stdin's end it holds no longer: the turn
+    goes on to its result, as the real CLI finishes a turn whose stdin closed (b02 of the R31 build)."""
     fake = make_fake_claude(tmp_path / "two", [[{"wait_queued": 2}, {"tool": "Bash", "input": {"command": "ls"}}, DONE]])
     proc = start(fake)
     proc.say("x", U1)
@@ -921,6 +944,196 @@ def test_kill_at_started_dies_at_a_folds_started_before_the_status_naming_both(t
     assert marks(proc) == [(U1, "queued"), (U1, "started"), "init", ("status", U1), (U2, "queued"), (U2, "started")]
     assert proc.events[-1]["type"] == "command_lifecycle"
     assert {"spawn": 0, "kill_at": "started"} in fake._log()
+
+
+def test_a_new_sessions_hooks_come_before_any_line_is_read(tmp_path, start):
+    """As probed on 2.1.330 (every new session of the R57 probe; p27 wrote nothing for 3 s and had them all the same):
+    the SessionStart hook's frames come at start-up, before the first line's `queued`."""
+    fake = make_fake_claude(tmp_path, [[DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    proc.next("result")
+    assert proc.finish() == 0
+    assert proc.tail(0)[:3] == [("system", "hook_started"), ("system", "hook_response"), ("command_lifecycle", None)]
+
+
+HOLDS = {"sleep": {"sleep": 60}, "wait_file": {"wait_file": "/nonexistent/r57"}, "wait_queued": {"wait_queued": 5},
+         "wait_eof": {"wait_eof": True}}
+
+
+@pytest.mark.parametrize("hold", [*HOLDS, "steps_ended"])
+def test_a_plain_interrupt_outside_a_tool_ends_the_turn_and_what_waits_runs_after(tmp_path, start, hold):
+    """As probed on 2.1.330 (p01, p02 of the R57 probe): an interrupt while the model writes is answered at once (listing
+    the waiting line as still queued), and the turn ends: `[Request interrupted by user]`, an error result
+    `aborted_streaming` with stop_reason null, the line `cancelled`. The waiting line then starts a turn of its own. The
+    text is out in every case, and each holds the turn another way: every step that holds a turn, and the end of the
+    steps with the turn open, plays model output. (p04, an interrupt on the `init`, before any output, is not a case.)"""
+    fake = make_fake_claude(tmp_path, [[{"text": "1\n2\n3"}, *([HOLDS[hold]] if hold in HOLDS else []), DONE]
+                                       if hold in HOLDS else [{"text": "1\n2\n3"}]])
+    proc = start(fake)
+    proc.say("count", U1)
+    wait_until(lambda: proc.blocks("text"))
+    proc.say("two", U2)
+    wait_until(lambda: (U2, "queued") in lifecycle(proc))
+    seen = len(proc.events)
+    proc.interrupt()
+    first = proc.next("result")
+    assert proc.events[seen]["response"]["response"] == {"still_queued": [U2]}
+    assert proc.tail(seen)[:3] == [("control_response", None), ("user", None), ("result", "error_during_execution")]
+    assert proc.events[seen + 1]["message"]["content"] == [{"type": "text", "text": "[Request interrupted by user]"}]
+    assert (first["terminal_reason"], first["stop_reason"], first["errors"]) == (
+        "aborted_streaming", None, ["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null"])
+    assert proc.next("result", count=2)["result"] == "ran: two"
+    assert proc.finish() == 0
+    assert marks(proc) == [(U1, "queued"), (U1, "started"), "init", ("status", U1), (U2, "queued"), "result",
+                           (U1, "cancelled"), (U2, "started"), "init", ("status", U2), "result", (U2, "completed")]
+    assert proc.blocks("text")[0]["text"] == "1\n2\n3" and len(proc.blocks("text")) == 2    # nothing more of the first
+
+
+def test_cancel_queued_outside_a_tool_drops_what_waits_and_ends_the_turn(tmp_path, start):
+    """As probed on 2.1.330 (p03 of the R57 probe): the waiting line is cancelled before the answer, which lists it, and
+    the turn ends as a plain interrupt ends it; nothing else runs. The exit 1 at stdin's end is extrapolated: R31's r26
+    (an `aborted_tools` result, then exit 1) is the only log of one, and none closes stdin after a text-only abort."""
+    fake = make_fake_claude(tmp_path, [[{"text": "1"}, {"sleep": 60}, DONE, {"wait_user": True}, DONE]])
+    proc = start(fake)
+    proc.say("count", U1)
+    wait_until(lambda: proc.blocks("text"))
+    proc.say("two", U2)
+    wait_until(lambda: (U2, "queued") in lifecycle(proc))
+    seen = len(proc.events)
+    proc.interrupt(cancel_queued=True)
+    assert proc.next("result")["terminal_reason"] == "aborted_streaming"
+    assert proc.events[seen + 1]["response"]["response"] == {"still_queued": [], "cancelled": [U2]}
+    assert proc.finish() == 1
+    assert marks(proc) == [(U1, "queued"), (U1, "started"), "init", ("status", U1), (U2, "queued"), (U2, "cancelled"),
+                           "result", (U1, "cancelled")]
+
+
+def test_an_interrupt_after_a_fold_cancels_the_folded_line_and_lists_only_the_queued(tmp_path, start):
+    """As probed on 2.1.330 (p13 of the R57 probe): a line folded in at a tool result is no longer queued, so a
+    `cancel_queued` answer lists only the line still waiting; the folded one is `cancelled` just before the error result
+    and the turn's own just after it."""
+    go = tmp_path / "tool.done"
+    fake = make_fake_claude(tmp_path / "f", [[{"tool": "Bash", "input": {"command": "sleep 3"}, "until": str(go),
+                                               "seconds": 30}, LONG, DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    wait_until(lambda: proc.blocks("tool_use"))
+    proc.say("folded", U2)
+    wait_until(lambda: (U2, "queued") in lifecycle(proc))
+    go.write_text("")
+    wait_until(lambda: len(proc.blocks("tool_use")) == 2)
+    proc.say("queued", U3)
+    wait_until(lambda: (U3, "queued") in lifecycle(proc))
+    proc.interrupt(cancel_queued=True)
+    assert proc.next("result")["terminal_reason"] == "aborted_tools"
+    assert proc.next("control_response")["response"]["response"] == {"still_queued": [], "cancelled": [U3]}
+    assert proc.finish() == 1
+    assert marks(proc) == [(U1, "queued"), (U1, "started"), "init", ("status", U1), (U2, "queued"), (U2, "started"),
+                           ("status", U1, U2), (U3, "queued"), (U3, "cancelled"), (U2, "cancelled"), "result",
+                           (U1, "cancelled")]
+
+
+def test_ignore_interrupt_answers_and_ends_nothing(tmp_path, start):
+    """The stand-in for a stuck turn, which no probe showed: the interrupt is answered and the turn goes on."""
+    gate = tmp_path / "go"
+    fake = make_fake_claude(tmp_path / "f", [[{"ignore_interrupt": True}, {"text": "in"}, {"wait_file": str(gate)},
+                                              DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    wait_until(lambda: proc.blocks("text"))
+    proc.interrupt()
+    proc.next("control_response")
+    gate.write_text("")
+    assert proc.next("result")["result"] == "done"
+    assert proc.finish() == 0
+    assert (U1, "completed") in lifecycle(proc)
+
+
+def test_a_turn_the_steps_left_open_finishes_with_a_result_at_stdins_end(tmp_path, start):
+    """As probed on 2.1.330 (p22 of the R57 probe; b02 `close_queued` of the R31 build): stdin's end in mid-turn lets
+    the turn finish, with a good result and its line `completed`, and the exit is 0."""
+    fake = make_fake_claude(tmp_path, [[{"text": "1\n2"}]])
+    proc = start(fake)
+    proc.say("count", U1)
+    wait_until(lambda: proc.blocks("text"))
+    proc.close()
+    assert proc.next("result")["subtype"] == "success"
+    assert proc.finish() == 0
+    assert marks(proc)[-2:] == ["result", (U1, "completed")]
+
+
+def test_a_sigterm_at_a_folds_started_lets_its_status_out_first(tmp_path, start):
+    """As probed on 2.1.330 (p18 of the R57 probe; b02 `term_started_mid` of the R31 build): a SIGTERM that lands as a
+    tool result folds a line in, with no tool running, lets the status naming both lines out, then exits 143 with no
+    result."""
+    go = tmp_path / "tool.done"
+    fake = make_fake_claude(tmp_path / "f", [[{"wait_user": True}, {"kill_at": "started", "signal": 15},
+                                              {"tool": "Bash", "input": {"command": "sleep 4"}, "until": str(go),
+                                               "seconds": 30, "output": ""}, DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    wait_until(lambda: proc.blocks("tool_use"))
+    proc.say("y", U2)
+    wait_until(lambda: (U2, "queued") in lifecycle(proc))
+    go.write_text("")
+    assert proc.p.wait(10) == 143
+    proc.reader.join(10)
+    assert marks(proc)[-2:] == [(U2, "started"), ("status", U1, U2)] and not proc.of("result")
+    assert {"spawn": 0, "signal": 15} in fake._log()
+
+
+@pytest.mark.parametrize("frame", ["started", "init"])
+def test_a_sigterm_at_a_later_lines_started_lets_its_init_and_status_out_first(tmp_path, start, frame):
+    """As probed on 2.1.330 (p19 at the `started`, p20 at the `init`, of the R57 probe; b02 `term_started_2nd`, b05 of
+    the R31 build): a SIGTERM at the `started` or the `init` of a line after a good result lets that turn's init and
+    status out, then exits 143 with no result."""
+    fake = make_fake_claude(tmp_path, [[DONE, {"kill_at": frame, "signal": 15}, {"wait_user": True}, DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    proc.next("result")
+    wait_until(lambda: (U1, "completed") in lifecycle(proc))
+    proc.say("y", U2)
+    assert proc.p.wait(10) == 143
+    proc.reader.join(10)
+    assert marks(proc)[-3:] == [(U2, "started"), "init", ("status", U2)] and len(proc.of("result")) == 1
+
+
+@pytest.mark.parametrize("frame,sig,rc,sent", [
+    ("started", signal.SIGKILL, -signal.SIGKILL, []), ("started", signal.SIGTERM, 143, []),
+    ("init", signal.SIGKILL, -signal.SIGKILL, ["init"])], ids=["kill-started", "term-started", "kill-init"])
+def test_a_first_line_stopped_before_its_model_call_leaves_no_session(tmp_path, start, frame, sig, rc, sent):
+    """As probed on 2.1.330 (p16, p17, p25 of the R57 probe; r02 to r05 of the R31 probe): a first line killed at its
+    `started` or its `init`, or SIGTERMed at its `started`, dies there with nothing more sent, and leaves no session: a
+    --resume finds no conversation."""
+    fake = make_fake_claude(tmp_path, [[{"kill_at": frame, "signal": sig}, DONE], [DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    assert proc.p.wait(10) == rc
+    proc.reader.join(10)
+    assert [e.get("subtype") or e.get("state") for e in proc.events] == [
+        "hook_started", "hook_response", "queued", "started", *sent]
+    sessions = tmp_path / "sessions.json"
+    assert not sessions.exists() or json.loads(sessions.read_text()) == {}
+    resumed = start(fake, "--resume", SID)
+    resumed.say("again")
+    assert resumed.finish() == 1
+    assert resumed.of("result")[0]["errors"] == ["No conversation found with session ID: %s" % SID]
+
+
+def test_a_first_line_sigtermed_at_its_init_lets_its_status_out_and_keeps_the_session(tmp_path, start):
+    """As probed on 2.1.330 (p26 of the R57 probe; b04 of the R31 build): a SIGTERM at the first line's `init` lets the
+    status out, exits 143 with no result, and the line is saved: a --resume goes on with the session."""
+    fake = make_fake_claude(tmp_path, [[{"kill_at": "init", "signal": signal.SIGTERM}, DONE], [DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    assert proc.p.wait(10) == 143
+    proc.reader.join(10)
+    assert marks(proc) == [(U1, "queued"), (U1, "started"), "init", ("status", U1)] and not proc.of("result")
+    resumed = start(fake, "--resume", SID)
+    resumed.say("again")
+    assert resumed.next("result")["subtype"] == "success"
+    assert resumed.finish() == 0
 
 
 def test_a_line_written_while_a_prompt_waits_starts_at_the_answers_tool_result(tmp_path, start):
@@ -1464,3 +1677,194 @@ def test_a_second_process_on_a_live_session_is_logged_as_an_overlap(tmp_path, st
     start(fake, "--resume", SID, "--permission-mode", "manual")    # the others are dead: no lock held
     wait_until(lambda: len(fake.spawns()) == 3)
     assert len([e for e in fake._log() if "overlap" in e]) == 1
+
+
+# --- races inside the fake. Each window is a few milliseconds wide from outside, so these run the fake in this process:
+# the state a reader thread leaves is made by `sort`, where the test says, and a hook runs where the thread would.
+
+
+class Exited(Exception):
+    """The in-process fake's exit: args[0] is its code."""
+
+
+def in_process(tmp_path, *flags):
+    """A fake_claude.Fake driven by the test: its frames go to a list, `exit` raises Exited, and the turn it is given is
+    the first line's. Returns (fake, frames)."""
+    fake = fake_claude.Fake(str(tmp_path), [*BASE, "--session-id", SID, "--permission-mode", "manual", *flags])
+    fake.spawn, fake.sid, fake.mode = 0, SID, "default"
+    frames = []
+    fake.emit = frames.append
+
+    def leave(rc):
+        raise Exited(rc)
+    fake.exit = leave
+    return fake, frames
+
+
+def user_line(text, uuid):
+    return {"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None, "session_id": SID,
+            "uuid": uuid}
+
+
+INTERRUPT = {"type": "control_request", "request_id": "int-1", "request": {"subtype": "interrupt"}}
+
+
+def test_finish_ends_a_cut_turn_before_it_runs_a_waiting_line(tmp_path):
+    """The steps ended with the turn open, and the interrupt that cuts it was read just before `finish` looked: `sort`
+    leaves `cut` and `run_queued` set together, the turn still open, a line waiting. The line ran in the open turn at
+    once, a script error (exit 3, "wait_user while a turn is under way"); the turn ends first, then the line runs."""
+    fake, frames = in_process(tmp_path)
+    fake.sort(user_line("one", U1))
+    fake.do_wait_user({})
+    fake.sort(user_line("two", U2))
+    fake.sort(INTERRUPT)
+    fake.eof = True    # stdin's end, read since
+    with pytest.raises(Exited) as left:
+        fake.finish()
+    assert left.value.args == (0,)
+    results = [f for f in frames if f.get("type") == "result"]
+    assert [(r["terminal_reason"], r.get("result")) for r in results] == [
+        ("aborted_streaming", None), ("completed", "ran: two")]
+
+
+def test_a_waiting_line_waits_on_while_a_stuck_turn_stays_open(tmp_path, start):
+    """The steps end with a stuck turn open (`ignore_interrupt`) and a line waiting, after a plain interrupt that set
+    `run_queued` as it does anywhere. Stdin's end gives the stuck turn its result, and `finish`'s `turn_open` guard
+    keeps it from running the waiting line inside that open turn (without the guard the process exits 3, "wait_user
+    while a turn is under way"). After the result the line doesn't start either, and that is the fake's own choice: the
+    real CLI starts a waiting line after a turn's result (p23 of the R57 probe, r21 of R31's). The test pins the fake's
+    non-start until the deferred entry "The test fake doesn't start a line that waits when stdin closes"
+    (`docs/limitations.md`) is done. The race test above pins the same guard in a cut turn."""
+    gate = tmp_path / "go"
+    fake = make_fake_claude(tmp_path / "f", [[{"ignore_interrupt": True}, {"text": "in"}, {"wait_file": str(gate)}]])
+    proc = start(fake)
+    proc.say("x", U1)
+    wait_until(lambda: proc.blocks("text"))
+    proc.say("y", U2)
+    wait_until(lambda: (U2, "queued") in lifecycle(proc))
+    proc.interrupt()
+    proc.next("control_response")
+    gate.write_text("")
+    assert proc.finish() == 0    # stdin's end gives the stuck turn its result
+    assert [r["result"] for r in proc.of("result")] == [""]
+    assert (U2, "started") not in lifecycle(proc)
+
+
+def test_an_interrupt_in_an_absent_tools_result_frames_is_answered(tmp_path):
+    """A tool `--tools` left out has no step to cut: it isn't busy, so an interrupt read between its tool_use and its
+    result is answered at once and ends the turn at the next check, as at any other moment. It was busy with nothing to
+    answer it: the interrupt sat in `interrupted`, never answered."""
+    fake, frames = in_process(tmp_path, "--tools", "Bash")
+    fake.sort(user_line("one", U1))
+    fake.do_wait_user({})
+    emit_tool_use = fake.tool_use
+
+    def tool_use_then_interrupt(*args, **kw):
+        id = emit_tool_use(*args, **kw)
+        fake.sort(INTERRUPT)
+        return id
+    fake.tool_use = tool_use_then_interrupt
+    fake.do_tool({"tool": "Edit", "input": {}})
+    assert [f for f in frames if f.get("type") == "control_response"][0]["response"]["request_id"] == "int-1"
+    with pytest.raises(fake_claude.Aborted):
+        fake.check_cut()
+
+
+def test_a_background_turn_leaves_the_main_threads_burst_alone(tmp_path):
+    """`finish_background` plays its turn in a thread of its own: the flag that makes a SIGTERM wait for the frames of
+    the main thread's burst isn't its to clear. It cleared it, so a SIGTERM in the main thread's fold exited before
+    the fold's status."""
+    fake, frames = in_process(tmp_path)
+    fake.burst = True    # the main thread is sending a fold's frames
+    fake.finish_background({"id": "bg1", "then_result": "done"}, "toolu_1")
+    assert fake.burst
+
+
+def test_a_sigterm_in_a_background_turn_still_cuts_the_running_tool(tmp_path):
+    """The main thread's tool is running and the signal lands in the background turn's frames: the tool is cut, its
+    result and the status come, then exit 143, as with no background turn. The background turn's burst had the signal
+    wait for its end, which exited with the tool's result never sent."""
+    fake, frames = in_process(tmp_path)
+    fake.cur = ("toolu_1", None, None)    # the tool the main thread runs
+    send_init = fake.init
+
+    def init_then_sigterm():
+        send_init()
+        fake.on_signal(signal.SIGTERM, None)
+    fake.init = init_then_sigterm
+    with pytest.raises(Exited) as left:
+        fake.finish_background({"id": "bg1", "then_result": "done"}, "toolu_2")
+    assert left.value.args == (143,)
+    assert [b["content"] for f in frames if f.get("type") == "user" for b in f["message"]["content"]] == ["Exit code 137"]
+
+
+def test_a_linger_comes_before_the_first_line_so_an_early_interrupt_cant_skip_it(tmp_path, start):
+    """`linger` is a mode of the process, not a step of the turn: an interrupt that dooms the first line (read before it
+    is taken) skips the rest of that turn's steps, the linger with them, and the process left 50 ms after stdin's end."""
+    start_gate, release = tmp_path / "start", tmp_path / "release"
+    fake = make_fake_claude(tmp_path / "f", [[{"start_after": str(start_gate)}, {"linger": str(release)}, {"text": "x"}]])
+    proc = start(fake)
+    proc.say("x", U1)
+    proc.interrupt()
+    wait_until(lambda: len(fake.stdin(0)) == 2)    # both read before the line is taken: it is doomed
+    start_gate.write_text("")
+    assert proc.next("result")["terminal_reason"] == "aborted_streaming"
+    proc.close()
+    with pytest.raises(subprocess.TimeoutExpired):    # on its way out until the file exists
+        proc.p.wait(0.5)
+    release.write_text("")
+    assert proc.finish() == 1
+
+
+def test_an_interrupt_with_a_background_task_running_and_no_turn_is_answered_and_the_task_goes_on(tmp_path, start):
+    """As probed on 2.1.330 (p30 of the R57 probe, both runs): between turns, with a background task running, an interrupt
+    gets its answer and nothing else; the task ends on its own later and its turn follows."""
+    go = tmp_path / "task.done"
+    fake = make_fake_claude(tmp_path / "f", [[{"background": {"id": "b1", "until": str(go), "then_result": "task done"}},
+                                              DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    proc.next("result")
+    seen = len(proc.events)
+    proc.interrupt()
+    proc.next("control_response")
+    assert proc.tail(seen) == [("control_response", None)]
+    assert proc.events[seen]["response"]["response"] == {"still_queued": []}
+    go.write_text("")
+    assert proc.next("result", count=2)["result"] == "task done"
+    assert proc.finish() == 0
+    assert proc.of("system", "task_notification")[0]["status"] == "completed"
+
+
+def test_an_interrupt_between_a_tool_use_and_its_prompt_cuts_the_tool_use_and_sends_no_prompt(tmp_path):
+    """As probed on 2.1.330 (p32 and p35 of the R57 probe, two runs each): an interrupt read after the tool_use and before
+    its can_use_tool sends no prompt. The answer comes, then the tool_use's own result with the refusal's words, then
+    `[Request interrupted by user]` (not the one for a tool) and an error result `aborted_streaming`, with no denial: the
+    turn ended outside a prompt. The interrupt is read here after the message's `message_stop`, as p35's was (sent on it),
+    so the result's stop_reason is the tool_use's; p32's, read before the `message_stop`, had null. (Run in this process:
+    the real window, from the `message_stop` to the prompt, was 25 to 32 ms (p09, p29). p35's driver sent the interrupt
+    on the `message_stop`, the window's first moment, in both runs; the later part of the window is not probed, so
+    this test runs in process.)"""
+    fake, frames = in_process(tmp_path)
+    fake.sort(user_line("one", U1))
+    fake.do_wait_user({})
+    emit_tool_use = fake.tool_use
+    sent = []
+
+    def tool_use_then_interrupt(*args, **kw):
+        sent.append(emit_tool_use(*args, **kw))
+        fake.sort(INTERRUPT)    # the reader thread reads it as the tool_use goes out
+        return sent[0]
+    fake.tool_use = tool_use_then_interrupt
+    with pytest.raises(fake_claude.Aborted):
+        fake.do_ask({"ask": {"tool": "Bash", "input": {"command": "touch x"}}})
+    after = frames[[f.get("type") for f in frames].index("control_response"):]
+    assert [f["event"]["type"] for f in frames if f.get("type") == "stream_event"][-1] == "message_stop"    # it had ended
+    assert [f["type"] for f in after] == ["control_response", "user", "user", "result", "command_lifecycle"]
+    cut = after[1]["message"]["content"][0]
+    assert (cut["tool_use_id"], cut["is_error"], cut["content"]) == (sent[0], True, fake_claude.CUT)
+    assert after[2]["message"]["content"] == [{"type": "text", "text": "[Request interrupted by user]"}]
+    assert (after[3]["terminal_reason"], after[3]["stop_reason"], after[3]["permission_denials"]) == (
+        "aborted_streaming", "tool_use", [])
+    assert after[3]["errors"] == [fake_claude.DIAGNOSTIC]
+    assert after[4]["state"] == "cancelled" and not [f for f in frames if f.get("type") == "control_request"]

@@ -748,6 +748,33 @@ def test_missing_session_starts_a_new_one_with_the_evidence_again(runner, fake, 
     assert not any(MISSING in text for text in texts(runner, cid, "agent"))
 
 
+@pytest.mark.parametrize("frame", ["started", "init"])
+def test_a_first_line_killed_before_its_model_call_is_no_session_to_lose(runner, fake, clock, frame):
+    """As probed on 2.1.330 (p16, p17 of the R57 probe): a new session's process killed outright at its first line's
+    `started` or `init` leaves no session in Claude Code. The next word's --resume finds none, and a new session starts
+    with the evidence. Killed at `started`, the first words were never shown taken, so they go along with the next; at
+    `init`, they were, and only the case's timeline in the evidence still has them: the known limitation of a reply
+    lost when Claude Code is killed the moment it starts on it (docs/limitations.md)."""
+    play(fake, [{"kill_at": frame}], [], [{"text": "fresh"}] + GOOD)
+    cid = runner.cases.open_note("the disk is odd", now=clock.t, host="hub")
+    runner.ask(cid, "one", clock.t)
+    wait_until(lambda: no_process(runner))
+    assert row(runner, cid)["agent_last"] == "failed"
+    runner.ask(cid, "two", clock.t)
+    wait_until(lambda: "fresh" in texts(runner, cid, "claude"))
+    settle(runner, clock, cid)
+    spawns = fake.spawns()
+    first = flag(spawns[0]["argv"], "--session-id")
+    assert len(spawns) == 3 and flag(spawns[1]["argv"], "--resume") == first
+    new = flag(spawns[2]["argv"], "--session-id")
+    assert new != first and row(runner, cid)["agent_session"] == new
+    message = said(fake, 2)[0]
+    assert "the disk is odd" in message and "you: one" in message    # the timeline, quoted as data
+    after_quotes = message[message.rindex("ends a quote.") + len("ends a quote."):]
+    assert after_quotes == ("\n\none\n\ntwo" if frame == "started" else "\n\ntwo")    # what the person says
+    assert "the session is gone: starting a new one with the evidence" in texts(runner, cid, "agent")
+    assert row(runner, cid)["agent_last"] == "ok"
+
 def test_a_reply_to_a_missing_session_is_not_lost(runner, fake, clock, monkeypatch):
     """Words that reached a --resume that then failed go on to the new session."""
     play(fake, GOOD, [], GOOD)
@@ -932,8 +959,9 @@ def test_words_typed_to_claude_go_through_the_door(runner, fake, clock):
     play(fake, [{"ask": BASH}] + GOOD)
     cid = runner.ask(None, "first words " + k, clock.t)
     p = asked(runner, cid)
-    # both wait while the prompt does. b03 (an allowed prompt) shows a word written then folded in at the tool result after
-    # the answer; this answer is a denial, which the fake folds the same way (not probed), and no assertion depends on it
+    # both wait while the prompt does, and the denial's tool result takes them in (p09 of the R57 probe wrote one line
+    # while a prompt was held, and the denial folded it in; b03 of the R31 build, an allowed prompt); no assertion
+    # depends on the fold
     runner.ask(cid, "then " + k, clock.t)
     runner.tell(cid, "a verdict about " + k, clock.t)
     runner.answer(prompt_id=p["id"], allow=False, message="not with " + k, who="hk", now=clock.t)
@@ -2279,7 +2307,10 @@ def test_ambient_background_tasks_do_not_hold_stdin_open(runner, fake, clock):
 # -- stop, slots, the 6 h limit, out of limit -------------------------------------------------------------------------
 
 LONG_TOOL = {"tool": "Bash", "input": {"command": "sleep 60"}, "seconds": 60, "output": "never"}
-WONT_GO = [{"ignore_term": True}, {"text": "in"}, {"sleep": 30}]
+# A turn an interrupt doesn't end and a SIGTERM doesn't stop. No probe showed a real CLI do either: an interrupt while
+# Claude wrote ended the turn at once (p01 to p05 of the R57 probe, 2.1.330). It stands in for a stuck one, which the
+# Stop's SIGTERM and SIGKILL are for.
+WONT_GO = [{"ignore_term": True}, {"ignore_interrupt": True}, {"text": "in"}, {"sleep": 30}]
 OUT = {"result": "success", "text": "You've hit your limit", "is_error": True}
 
 
@@ -2352,13 +2383,29 @@ def test_stop_interrupts_closes_and_voids(runner, fake, clock):
 
 def test_stop_holds_stdin_open_until_the_interrupts_result(runner, fake, clock):
     """Interrupt, then the result, then the end: the interrupt followed at once by the end was never probed."""
-    play(fake, WONT_GO)    # answers the interrupt and goes on: no result comes
+    play(fake, WONT_GO)    # a stuck turn: the interrupt is answered and no result comes
     cid = runner.ask(None, "go", clock.t)
     stuck(runner, cid)
     proc = runner._procs[cid]
     runner.stop_turn(cid, "the user", clock.t)
     wait_until(lambda: interrupts(fake))
     assert proc.stdin is not None and not exits(fake)    # no result yet: SIGTERM is the backstop
+
+
+def test_a_stop_while_claude_writes_ends_on_the_interrupts_result(runner, fake, clock):
+    """As probed on 2.1.330 (p01 to p05 of the R57 probe): an interrupt while Claude writes, or waits for the model, ends
+    the turn with an error result, and after a reply and stdin's end the process exits 0 with no SIGTERM. No probe
+    closed stdin on an error result: the daemon does (`_on_result`, by design), so this test is what shows that the
+    close lets the process leave by itself, with no SIGTERM, and that the error result is no failure."""
+    play(fake, [{"text": "in"}, {"sleep": 30}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    stuck(runner, cid)
+    runner.stop_turn(cid, "the user", clock.t)
+    wait_until(lambda: exits(fake))    # it leaves at stdin's end; the daemon ignores a stopped process's code
+    settle(runner, clock, cid)
+    assert len(interrupts(fake)) == 1 and not fake.signals(0)
+    assert texts(runner, cid, "agent") == ["started", "stopped: the user"]
+    assert row(runner, cid)["agent_last"] == "stopped"
 
 
 def test_stop_closes_stdin_when_no_turn_is_running(runner, fake, clock):
@@ -2377,8 +2424,11 @@ def test_stop_with_a_prompt_open_adds_no_second_line(runner, fake, clock):
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
     runner.stop_turn(cid, "the user", clock.t)
+    # It leaves by itself (the daemon ignores a stopped process's code). Wait in real time first: settle's clock would
+    # send the SIGTERM to a process still there, and a 143 would pass too.
+    wait_until(lambda: exits(fake))
     settle(runner, clock, cid)
-    assert exits(fake) == [1]    # the error result's, and no failure
+    assert not fake.signals(0)
     assert texts(runner, cid, "asked") == ["Claude asked to run `touch /srv/data/x`: void, stopped"]
     assert texts(runner, cid, "agent") == ["started", "stopped: the user"]
     assert not tool_lines(runner, cid)    # it never ran
@@ -3546,9 +3596,14 @@ def test_a_process_whose_end_raised_voids_its_open_prompt(runner, fake, clock, m
 # -- a restart: what the daemon's stop leaves, and what the next start does with it ---------------------------------
 
 
-# A text-only turn in the middle of something, until it is killed or its stdin ends: the fake's steps end there. A word
-# written to it stays queued in Claude Code, never started, as the real CLI keeps one until the turn's result (r21).
+# A text-only turn in the middle of something, until it is killed, its stdin ends or an interrupt ends it: the fake's
+# steps end there. A word written to it stays queued in Claude Code, never started, as the real CLI keeps one until the
+# turn's result (r21).
 WORKING = [{"text": "working"}]
+# The same, stopped with its process still on its way out when the daemon stops: the interrupt ends the turn at once, as
+# the real CLI's did (p01 to p05 of the R57 probe), and the process stays until it is killed (or 60 s), where the real one
+# left 0.26 to 0.72 s after stdin's end (the 47 probe runs described at `EOF_EXIT_S` in tests/fake_claude.py).
+LEAVING = [{"linger": True}, *WORKING]
 
 
 class Booted:
@@ -3598,9 +3653,9 @@ def daemon(tmp_path, fake, clock):
     booted.down()
 
 
-def mid_turn(daemon, fake, *more, words="go"):
+def mid_turn(daemon, fake, *more, words="go", first=WORKING):
     """A first start with a typed turn in the middle of something; the case."""
-    play(fake, WORKING, *more)
+    play(fake, first, *more)
     runner = daemon.boot()
     cid = runner.ask(None, words, daemon.clock.t)
     wait_until(lambda: "working" in texts(runner, cid, "claude"))
@@ -3991,7 +4046,7 @@ def test_a_claim_that_loses_the_race_with_the_stop_goes_back_to_the_queue(tmp_pa
 
 
 def test_a_user_stop_just_before_the_daemons_is_not_continued(tmp_path, fake, clock, daemon):
-    cid = mid_turn(daemon, fake)
+    cid = mid_turn(daemon, fake, first=LEAVING)
     runner = daemon.runner
     runner.stop_turn(cid, "", clock.t)
     daemon.stop.set()
@@ -4001,7 +4056,7 @@ def test_a_user_stop_just_before_the_daemons_is_not_continued(tmp_path, fake, cl
 
 
 def test_words_after_a_user_stop_start_as_themselves_after_a_restart(tmp_path, fake, clock, daemon):
-    cid = mid_turn(daemon, fake, GOOD)
+    cid = mid_turn(daemon, fake, GOOD, first=LEAVING)
     runner = daemon.runner
     runner.stop_turn(cid, "", clock.t)
     runner.ask(cid, "new intent", clock.t)
@@ -4999,14 +5054,17 @@ def test_a_stop_after_the_turns_result_names_a_word_the_cli_then_cancels(runner,
 def test_a_stop_after_the_turns_result_to_an_old_cli_says_the_cancel_wasnt_confirmed(runner, fake, clock, tmp_path):
     """The same word, to a Claude Code whose init lists no CANCELS: the plain interrupt cancels nothing, no answer lists
     anything, and `unseen` no longer holds the word, so the line must still say the cancel wasn't confirmed (it reads
-    `stamps`, never `unseen`), and the word does run, as the CLI's plain interrupt leaves a queued word to."""
+    `stamps`, never `unseen`). The word's own turn is the one the interrupt ends: the real CLI starts it at once after
+    the result (r21; p23 of the R57 probe), and a plain interrupt with no turn running ends the turn of the line about
+    to start, before any model call, so it never runs. That last is extrapolated: runs 10 and 12 of the 2.1.325 probe held
+    a first line before its init, and no log has an interrupt right after a result."""
     cid, hold = a_word_queued_at_a_result(runner, fake, clock, tmp_path, capabilities=[])
     runner.stop_turn(cid, "the user", clock.t)
     assert stop_lines(runner, cid) == ["stopped: the user; " + UNCONFIRMED]
     wait_until(lambda: stop_requests(fake) == [{"subtype": "interrupt"}])
     hold.write_text("")
     wait_until(lambda: exited(fake))
-    assert ran(runner, cid) == ["ran: also check X"]
+    assert not ran(runner, cid)
     settle(runner, clock, cid)
     assert row(runner, cid)["agent_last"] == "stopped" and row(runner, cid)["agent_held"] is None
     assert len(fake.spawns()) == 1
@@ -5365,7 +5423,7 @@ def test_a_restart_with_no_usable_command_pushes_for_a_cut_off_turn_only(tmp_pat
 
 
 def test_a_users_stop_the_exit_never_wrote_beats_an_unusable_command(tmp_path, fake, clock, daemon):
-    cid = mid_turn(daemon, fake)
+    cid = mid_turn(daemon, fake, first=LEAVING)
     runner = daemon.runner
     runner.stop_turn(cid, "", clock.t)
     daemon.stop.set()
@@ -5390,7 +5448,11 @@ def use(id, command):
 
 
 def test_a_prompt_crossing_a_stop_is_no_block_and_no_run(runner, fake, clock, gate):
-    """The CLI wrote a can_use_tool just before it read the interrupt, then cancelled it; its error result lists it."""
+    """The CLI wrote a can_use_tool just before it read the interrupt, then cancelled it; its error result lists it. The
+    script plays that answer to the interrupt as raw events, so the fake's own ends nothing (`ignore_interrupt`). The order
+    played is the Stop's answer first, then the request, its cancel, the cut and the result. The request written before
+    the answer, which a crossing means, is not played (no probe has it, and it would take a fake step that holds the
+    answer until the request is out; p29's prompt was seen before its interrupt was sent, so its frames do not cross)."""
     cut = {"event": {"type": "user", "parent_tool_use_id": None, "message": {"content": [
         {"type": "tool_result", "tool_use_id": "t1", "content": "The user doesn't want to proceed.", "is_error": True}]}}}
     denied = {"event": {"type": "result", "subtype": "error_during_execution", "is_error": True,
@@ -5400,7 +5462,8 @@ def test_a_prompt_crossing_a_stop_is_no_block_and_no_run(runner, fake, clock, ga
     request = {"event": {"type": "control_request", "request_id": "r1", "request": {
         "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "touch /srv/x"}, "tool_use_id": "t1"}}}
     cancel = {"event": {"type": "control_cancel_request", "request_id": "r1"}}
-    play(fake, [use("t1", "touch /srv/x"), {"wait_file": str(gate)}, request, cancel, cut, denied])
+    play(fake, [{"ignore_interrupt": True}, use("t1", "touch /srv/x"), {"wait_file": str(gate)}, request, cancel, cut,
+                denied])
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: (runner.view(row(runner, cid))["live"] or {}).get("tool"))
     runner.stop_turn(cid, "the user", clock.t)
@@ -6610,12 +6673,11 @@ def test_an_end_that_raised_cautions_only_what_the_cli_started(runner, fake, clo
 def test_a_stop_that_cuts_a_turn_holding_a_folded_word(runner, fake, clock, tmp_path, monkeypatch):
     """Kill point: an interrupt (the Stop). A word folded into a tool call is the cut turn's own (started, no result yet),
     so the Stop doesn't call it dropped; a word written after it, still queued in Claude Code, is cancelled and named.
-    Nothing is held and nothing goes again. The answer's list is probed for lines still queued (r26 of the R31 probe). With
-    a folded line in the cut turn it is inferred: r26's cut turn's own line is not listed, and the folded one is taken to
-    be the same, and the stop line depends on it: the Stop names the words the answer lists (`_on_answer`,
-    `_stop_process`), so an answer listing the folded word would put it in the line. The fake lists only what waits. What
-    Claude Code sends for the folded line is not probed either: the fake sends `cancelled` for it, which housekeepd
-    doesn't read."""
+    Nothing is held and nothing goes again. The answer lists only what still waits, a folded line in the cut turn not
+    (p13 of the R57 probe; r26 of the R31 probe for lines still queued), and the stop line depends on it: the Stop names
+    the words the answer lists (`_on_answer`, `_stop_process`), so an answer listing the folded word would put it in the
+    line. The folded line's own frame is `cancelled`, just before the error result (p13), which housekeepd doesn't
+    read."""
     play(fake, [tool_until_done(tmp_path), LONG_TOOL])
     waits_for_the_answer(runner, monkeypatch)
     cid = runner.ask(None, "go", clock.t)
