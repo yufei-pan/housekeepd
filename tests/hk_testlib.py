@@ -215,6 +215,12 @@ class FakeClaude:
         """The signal numbers received; a SIGKILL can't be seen."""
         return self._field("signal", n)
 
+    def running(self, n=None):
+        """The tool_use ids of the tool steps that began to run, in order: a SIGTERM cuts one of those with a result,
+        where one after its tool_use and before its run exits with none, so the daemon seeing the tool_use is not
+        enough for a test that stops a running tool."""
+        return self._field("running", n)
+
     def mode(self, n):
         """The mode the n-th spawn's system/init reported."""
         return self._field("mode", n)[0]

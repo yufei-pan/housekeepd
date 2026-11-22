@@ -885,6 +885,7 @@ class Fake:
         began = time.monotonic()
         end = began + ((seconds or 60) if until else seconds)
         self.cur = (id, None, parent)
+        self.log(running=id)    # from here a SIGTERM cuts it with a result (on_signal); before, it exits with none
         frame = step.get("task_started") if step["tool"] == "Bash" else False
         task = self.start_task(id, step, parent) if frame else None
         if frame is None and began + TASK_AFTER_S <= end and not self.run_until(until, began + TASK_AFTER_S):
