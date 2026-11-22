@@ -683,8 +683,8 @@ def test_a_restart_in_a_turn_that_crossed_the_close_carries_it_on(tmp_path, fake
     """The same view (the daemon reads the word's `init` after its close), and housekeepd restarts while the word's own
     turn runs. The close said nothing of the turn before, and the word's `init` cleared `over`, so the process's end at
     the stop writes no `ok` either: the row says `closing` and nothing more, and the restart carries the turn on, as it
-    does any turn it cuts off. (When the close wrote `ok`, the word's turn was cut off with no line and never carried
-    on, the case `ok`.) (The script gives the word's turn its own steps, so it can run while the daemon restarts.)"""
+    does any turn it cuts off. (The script gives the word's turn its own steps, so it can run while the daemon
+    restarts.)"""
     gate = tmp_path / "gate"
     play(fake, [{"text": "working"}, {"wait_queued": True}] + GOOD + [{"wait_eof": True}, {"wait_user": True},
                 {"text": "on it"}, {"wait_file": str(gate)}] + GOOD, GOOD)
@@ -747,9 +747,7 @@ def test_a_stop_after_the_close_stays_stopped_when_the_words_turn_starts_and_a_r
     """A word queued at a result, the grace's close, then a Stop before that word's `init` (it writes `stopped`), and
     then the word's turn starts, which the daemon reads after the close and the Stop (as in the tests above, a reader
     about a second late). The row must keep `stopped`: the user stopped the turn, so a restart in the word's turn reads
-    it as a turn that was over. Nothing on the reader's event path writes the row's word on the turn. (A clear of the
-    close's `ok` at that `init` needed a `stop_at` clause for this, or the restart resumed the turn the user stopped: a
-    "restarted" line and a `--resume`.)"""
+    it as a turn that was over. Nothing on the reader's event path writes the row's word on the turn."""
     gate, turn_gate = tmp_path / "stop.go", tmp_path / "turn.go"
     play(fake, [{"text": "first"}, {"wait_queued": True}] + GOOD + [{"wait_eof": True}, {"wait_file": str(gate)},
                 {"wait_user": True}, {"text": "next"}, {"wait_file": str(turn_gate)}], GOOD)
@@ -780,8 +778,8 @@ def crossed_init(proc, event):
 
 def test_a_crossed_turns_init_drops_the_old_result_so_tick_leaves_the_turn_alone(runner, fake, clock, tmp_path):
     """The word's `init` after the close drops the result of the turn before, so `tick` doesn't take the process for a
-    finished turn's CLI that won't leave: `STOP_TERM_S` after the close it leaves the word's turn alone, whatever its
-    length. (With the old result kept, it SIGTERMed the running turn: "still running ... ended it".)"""
+    finished turn's CLI that won't leave: at the first tick past `STOP_TERM_S` after the close it leaves the word's turn
+    alone. (With the old result kept, it SIGTERMed the running turn: "still running ... ended it".)"""
     gate = tmp_path / "gate"
     play(fake, CROSSING + [{"wait_file": str(gate)}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
@@ -853,10 +851,10 @@ def test_a_hard_kill_before_the_crossed_turns_init_is_read_still_carries_the_tur
 
 def test_a_daemon_stop_with_the_whole_crossed_turn_unread_carries_it_on(tmp_path, fake, clock, daemon, monkeypatch):
     """The reader is behind across the whole of the word's turn, and the daemon stops before that turn's `init` and good
-    result are handled. A stop writes no line, so Claude's answer to the word is not on the case: the turn counts as cut
-    off (its result, read during the stop, sets no `over`), and the next start carries it on: the restart note goes to
-    Claude, and the case gets Claude's reply to it. The `init` read during the stop is what says so: without it, the
-    process's end would take the result of the turn before as its last word."""
+    result are handled. A stop writes no text line, so Claude's answer to the word is not on the case: the turn counts
+    as cut off (its result, read during the stop, sets no `over`), and the next start carries it on: the restart note
+    goes to Claude, and the case gets Claude's reply to it. The `init` read during the stop is what says so: without it,
+    the process's end would take the result of the turn before as its last word."""
     play(fake, CROSSING + GOOD, [{"text": "carried on"}] + GOOD)
     runner = daemon.boot()
     real, procs = runner._on_event, []
@@ -4172,8 +4170,7 @@ def test_a_finished_turn_in_closing_is_not_told_it_was_cut_off(tmp_path, fake, c
 
 def test_a_restart_in_a_good_turns_grace_is_not_told_it_was_cut_off(tmp_path, fake, clock, daemon, gate):
     """The turn's good result is handled and the 1 s grace runs, its row still `running`, when housekeepd restarts: the
-    process's end writes `ok`, so the turn is over, and a result a tap asked for is pushed at the next start. (When only
-    the close wrote `ok`, such a restart carried the finished turn on: a "restarted" line and a `--resume`.)"""
+    process's end writes `ok`, so the turn is over, and a result a tap asked for is pushed at the next start."""
     play(fake, closing_run(gate), GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)

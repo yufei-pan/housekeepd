@@ -989,7 +989,7 @@ def test_a_reply_that_hit_the_limit_carries_on_as_a_general_turn(build, fake, cl
 def test_a_reply_with_its_good_result_closing_at_a_restart_is_not_a_look_closing(build, fake, clock):
     """`_after_restart` closes a scout whose good result the daemon's stop caught before its exit (the process's end
     wrote `closing`/`ok`), unless a person replied to it: then the result is the reply's, and the look it answered stays
-    as it was (failed, open, no summary)."""
+    as it was (open, no summary)."""
     runner = build()
     cid = failed_scout(runner, fake, clock, [{"text": REPLY_SAID}, {"result": "success", "text": REPLY_SAID},
                                              {"ignore_term": True}, {"sleep": 30}])    # outlives the tick that closes it

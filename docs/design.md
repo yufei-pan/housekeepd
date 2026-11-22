@@ -1387,27 +1387,28 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   process's end writes at a daemon's stop. It is never continued and never told it was cut off, and it goes `idle`, or
   `queued` when words came after it; this comes before the no-command check, so a Stop is never reported as a failure.
   Nothing writes `ok` while the process lives, `tick`'s close included: a live CLI can start another turn by itself (a
-  word queued at the result, a background task's own turn), and a row that called its turn over would drop that turn
-  at a restart. The reader keeps its last word on the turn in memory (`proc.over`): set at each `result` (true only for
-  a good one that left no background task running), and cleared at every `init`, ahead of the stop check where the
-  `init`'s words are taken, so an `init` read during the stop counts. At a daemon's stop the process's end, which has
-  read the pipe to its end, writes `closing`/`ok` after the held words when `over` is set and no Stop came (`stop_at`,
-  read under the runner's lock: `stop_turn` sets it where it writes `stopped`, and so does `_open_prompt`, for a prompt
-  that comes after the input closed, with no `stopped`). A `result` read during the stop doesn't count: the lines of its
-  turn read during the stop never reached the case, so that turn is carried on: the carry-on sends the restart note, and
-  the case gets Claude's reply to it. A daemon killed outright (SIGKILL, an OOM kill, a power loss) runs no end: one
-  killed between a good `result` and its process's exit (about 1.3 to 2.7 s: the 1 s grace, which `tick` acts on once a
-  second, so the close comes 1 to 2 s after the `result`, then 0.26 to 0.72 s to the exit after stdin's end in 47 runs
-  of the R57 probe; up to `STOP_TERM_S` + `STOP_KILL_S` for a CLI a hook holds open) leaves a row that says nothing of
-  the turn, and the next start carries the finished turn on once: a "restarted" line and one more `--resume` turn, never
-  a lost one. An end whose write fails does the same, and so does a good `result` that left a background task running,
-  when the task then ends with no turn of its own (Claude Code started one in all ten runs of the R57 probe that ended a
-  task: p11, p24, p30, p31, p34): `over` stays unset, so a daemon's stop before the process's exit leaves a row that
-  says nothing of the turn. A good `result` resets `agent_continued`, and so do typed words; an error `result` doesn't,
-  so a failed `--resume` that starts a new session keeps its count. A `queued` case starts its own text from `tick`, and
-  a `limited` one keeps its `agent_resume_at`. With no usable `command`, `running`, `waiting`, `closing` and `queued`
-  cases go `idle`/`failed` with a line saying why, and keep their words; a turn that was cut off also pushes. A
-  `limited` one finds out at its next try.
+  word queued at the result, a background task's own turn), and a row that called its turn over would drop that turn at
+  a restart. The reader keeps its last word on the turn in memory (`proc.over`): set at each `result` the reader handles
+  (true only for a good one that left no background task running), and cleared at every `init`, ahead of the stop check
+  where the `init`'s words are taken, so an `init` read during the stop counts. At a daemon's stop the process's end,
+  which has read the pipe to its end, writes `closing`/`ok` after the held words when `over` is set and no Stop came
+  (`stop_at`, read under the runner's lock: `stop_turn` sets it where it writes `stopped`, and so does `_open_prompt`,
+  for a prompt that comes after the input closed, with no `stopped`). A `result` read during the stop doesn't count: the
+  text of its turn read during the stop never reached the case (only a tool the stop cut gets its line), so that turn is
+  carried on: the carry-on sends the restart note, and the case gets Claude's reply to it. A daemon killed outright
+  (SIGKILL, an OOM kill, a power loss) runs no end: one killed between a good `result` and its process's exit (about 1.3
+  to 2.7 s: the 1 s grace, which `tick` acts on once a second, so the close comes 1 to 2 s after the `result`, then 0.26
+  to 0.72 s to the exit after stdin's end in 47 runs of the R57 probe; up to `STOP_TERM_S` + `STOP_KILL_S` for a CLI a
+  hook holds open) leaves a row that says nothing of the turn, and the next start carries the finished turn on once: a
+  "restarted" line and one more `--resume` turn, never a lost one. An end whose write fails does the same, and so does a
+  good `result` that left a background task running, when the task then ends with no turn of its own (Claude Code
+  started one in both runs of each of the five R57 probe shapes that ended a task: p11, p24, p30, p31, p34): `over`
+  stays unset, so a daemon's stop before the process's exit leaves a row that says nothing of the turn. A good `result`
+  the reader handles (not one read during a daemon's stop) resets `agent_continued`, and so do typed words; an error
+  `result` doesn't, so a failed `--resume` that starts a new session keeps its count. A `queued` case starts its own
+  text from `tick`, and a `limited` one keeps its `agent_resume_at`. With no usable `command`, `running`, `waiting`,
+  `closing` and `queued` cases go `idle`/`failed` with a line saying why, and keep their words; a turn that was cut off
+  also pushes. A `limited` one finds out at its next try.
 - *A spawn that can't start* (`Popen` fails, or no thread for the reader) is a failure line, `idle`/`failed`, and the
   words it was given and never answered (its own, and what reached its outbox, each with whether someone typed it) wait
   in `agent_held` for the next message; nothing retries. A new session that never began isn't kept. The same ending

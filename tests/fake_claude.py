@@ -996,7 +996,8 @@ class Fake:
         threading.Thread(target=self.finish_background, args=(bg, id), daemon=True).start()
 
     def finish_background(self, bg, id):
-        """It ends after `seconds`, or once the file `until` names exists (60 s at most). Its own thread, and its turn takes
+        """It ends after `seconds`, or, with `until`, once the file it names exists (60 s at most; `seconds` is ignored
+        then). Its own thread, and its turn takes
         no time, so no interrupt lands in it (the real one's ends under one, p31, p34) and it is no `burst` of the main
         thread's."""
         if "until" in bg:
