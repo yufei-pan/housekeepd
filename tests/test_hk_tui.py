@@ -938,6 +938,72 @@ def test_enter_sends_only_a_tap_that_is_drawn_marked_in_the_window():
     assert client.posts == []
 
 
+def _long_command():
+    """A case waiting on a command prompt whose command is 40 lines long, with 60 lines of evidence below its taps."""
+    command = "\n".join("cmd line %d" % i for i in range(40))
+    return _Client(cases={24: case_detail(24, evidence="evidence line\n" * 60,
+                                          agent={"state": "waiting", "prompts": [dict(PROMPT, shown=command)]})})
+
+
+def _drawn(app):
+    return [plain(t) for t in app.frames[-1]]
+
+
+ALLOW = ("/api/prompts/31", {"allow": True})
+MARKED_ALLOW = "> [1] Allow prompt 31"
+
+
+def _sent(reads, size):
+    """What the posts are after `reads` on the long-command case in a pane of `size`, and the last frame."""
+    client = _long_command()
+    app = _drive(client, [tui.CaseView(24)], reads, size)
+    return client.posts, _drawn(app)
+
+
+def test_enter_sends_nothing_when_the_window_shows_no_row_of_the_tap():
+    """`layout` sets `follow` both ways, from the last frame: a window of one row shows only fit's "… N more lines"
+    marker, and a note can take all but one row of a larger one. Enter then brings the tap into view and sends nothing,
+    and the Enter after it sends (a tap drawn marked)."""
+    for reads in ([["1"], ["enter"]], [["1"], ["enter"], ["enter"]]):    # three rows: head, one window row, keys
+        posts, frame = _sent(reads, (100, 3))
+        assert posts == [] and not any("Allow prompt" in t for t in frame), reads    # never drawn, never sent
+    posts, frame = _sent([["1"]], (100, 4))    # four rows: two window rows, the tap and the marker
+    assert frame[1] == MARKED_ALLOW and posts == []
+    assert _sent([["1"], ["enter"]], (100, 4))[0] == [ALLOW]    # drawn marked: Enter sends
+    posts, frame = _sent([["1"], [tui.Paste("x")]], (100, 4))    # a note of one row leaves the marker alone
+    assert tui.PASTE_DROPPED in frame and not any("Allow prompt" in t for t in frame) and posts == []
+    posts, frame = _sent([["1"], [tui.Paste("x")], ["enter"]], (100, 4))    # Enter takes the note away and the tap back
+    assert posts == [] and frame[1] == MARKED_ALLOW
+    assert _sent([["1"], [tui.Paste("x")], ["enter"], ["enter"]], (100, 4))[0] == [ALLOW]
+
+
+def test_enter_sends_a_tap_only_while_its_row_is_above_the_marker():
+    """A 40-line command in a 12-row pane: marking Allow scrolls the window so that its row is the last one above
+    "… N more lines"; one line up puts it under the marker (hidden), and Enter then sends nothing and brings it back;
+    one line down keeps it drawn, and Enter sends it. A number and Enter read together send at once."""
+    size = (100, 12)
+    posts, frame = _sent([["1"]], size)
+    assert frame[-3] == MARKED_ALLOW and re.fullmatch(r"… \d+ more lines", frame[-2]) and posts == []
+    posts, frame = _sent([["1"], ["up"]], size)
+    assert MARKED_ALLOW not in frame and re.fullmatch(r"… \d+ more lines", frame[-2])
+    posts, frame = _sent([["1"], ["up"], ["enter"]], size)
+    assert posts == [] and frame[-3] == MARKED_ALLOW    # sent nothing, and the tap is back in view
+    assert _sent([["1"], ["up"], ["enter"], ["enter"]], size)[0] == [ALLOW]
+    posts, frame = _sent([["1"], ["down"]], size)
+    assert MARKED_ALLOW in frame and posts == []
+    assert _sent([["1"], ["down"], ["enter"]], size)[0] == [ALLOW]
+    assert _sent([["1", "enter"]], size)[0] == [ALLOW]    # typed together: deliberate, at once
+
+
+def test_enter_sends_a_tap_the_window_was_scrolled_back_to_by_hand():
+    """Scrolled away (PgDn), then back up a line a read until the tap is drawn marked: the next Enter sends it."""
+    size, away = (100, 12), [["1"]] + [["pgdn"]] * 3
+    n = next(n for n in range(1, 200) if MARKED_ALLOW in _sent(away + [["up"]] * n, size)[1])
+    assert n > 1 and MARKED_ALLOW not in _sent(away, size)[1]    # the tap was out of the window, and several lines up
+    assert _sent(away + [["up"]] * n + [["enter"]], size)[0] == [ALLOW]
+    assert _sent(away + [["up"]] * (n - 1) + [["enter"]], size)[0] == []    # a line short of it: not drawn, not sent
+
+
 def _expected():
     c = case_detail(23, taps=["resolve", "expected", "dismiss"], expected_words="Mark this as expected on hub?")
     return _Client(cases={23: c}), [tui.CaseView(23)], [["2"], ["enter"]], ("/api/cases/23/expected", {})

@@ -6,10 +6,11 @@ status, a case's detail, the tool list) to (text, style) lines, as term.py's are
 action is a route the page and `hk` already use, with the page's payloads, and a refused one shows the server's words:
 nothing here decides what the server answers (RULES principle 10).
 
-Only Enter sends. A number (1 to 9) or Tab marks a tap, and Enter sends the marked one; a confirm is a typed line that
-goes ahead on `y` and Enter. So no key but Enter posts anything or runs `zellij`, and text typed or pasted with no line
-break in it (zellij's web client on a touch device sends a paste as single characters, with no paste marks) can only
-mark, scroll, open a view or quit. The list's cursor and the mark hold the item's and the tap's identity (`tool|host|key`
+Only Enter sends. A number (1 to 9) or Tab marks a tap, and Enter sends the marked one, only while the last frame drew
+it in the window (a number and Enter typed together send at once); a confirm is a typed line that goes ahead on `y` and
+Enter. So no key but Enter posts anything or runs `zellij`, and text typed or pasted with no line break in it (zellij's
+web client on a touch device sends a paste as single characters, with no paste marks) can only mark, scroll, open a
+view or quit. The list's cursor and the mark hold the item's and the tap's identity (`tool|host|key`
 for a finding, a case's id, as the page keys them; a tap's kind, label and data), never a row number, so a refresh that
 moves things keeps them on what they named or lets go. A key that opens or closes a view ends the keys read with it.
 No frame is drawn over a confirm, a typed line or a run's output: those views don't follow the status. Pasted text is
@@ -684,8 +685,10 @@ class View:
         """The frame: `head` on its rows, then one window of the body from `top`, cut only by fit (its "… N more lines"
         row), with the note over its last rows, then the `keys` row. A pane too short for the head, one window row and
         the keys loses the head's last rows first. `at`: the body row the view names (None: none); while the view
-        follows it, the window moves the least that shows it (and the `lead` rows above it, scrolling up: into_view),
-        and a window that shows it follows it again."""
+        follows it, the window moves the least that shows it (and the `lead` rows above it, scrolling up: into_view).
+        `follow` is then set from what is drawn, both ways: a window that shows the row follows it (scrolled back to it
+        by hand, it takes it back), and one that doesn't lets go of it (a window of one row shows only fit's marker,
+        and a note can cover the row)."""
         head = [(term.clip(t, width), s) for t, s in head[:max(0, min(len(head), height - 2))]]
         window = max(0, height - len(head) - 1)
         notes = note_rows(self.shown_note(app), width, window)
@@ -694,8 +697,8 @@ class View:
             self.top = into_view(at, self.top, room, lead)
         shown, self.top, self.page = fit([], body, [], room, self.top)
         seen = room - (1 if len(body) - self.top > room else 0)    # the rows above fit's marker
-        if at is not None and self.top <= at < self.top + seen:
-            self.follow = True
+        if at is not None:
+            self.follow = self.top <= at < self.top + seen    # what this frame draws: Enter's check (ItemView.key)
         lines = head + shown + notes + [(term.clip(keys, width), "dim")]
         return lines[max(0, len(lines) - height):]
 
@@ -801,8 +804,8 @@ class ItemView(View):
             tap = next((t for t in self.taps if t.id() == self.mark), None)
             if tap is None or self.busy:    # one request at a time: the next would cross its answer
                 return
-            if not self.follow:    # scrolled away from the marked tap: Enter brings it back and sends nothing; a tap
-                self.follow = True    # goes out only while it is drawn marked in the window (layout sets `follow` so)
+            if not self.follow:    # the last frame did not draw the marked tap (scrolled away, a window of one row, a
+                self.follow = True    # note over it): Enter brings it back and sends nothing (layout sets `follow` so)
                 return
             self.mark = None
             self.act(app, tap)

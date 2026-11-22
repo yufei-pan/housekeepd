@@ -2830,9 +2830,10 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   A pane too short for the head, one window row and the keys loses the head's second row first.
 - **Only Enter sends.** A number (1 to 9 only: no `isdigit`) or Tab and Shift-Tab mark a tap, which is drawn as the
   list's marked row (only the first nine taps are numbered, since no key types a tenth: Tab reaches the rest), and
-  Enter sends the marked one and lets go of it; Enter with nothing marked does nothing, and so does an Enter while the
-  window is scrolled away from the marked tap, except that it takes the window back to it, so a tap goes out only
-  while it is drawn marked in the window. A confirm
+  Enter sends the marked one and lets go of it; Enter with nothing marked does nothing. Enter sends only a tap the
+  window shows: `layout` takes the window's `follow` of the marked tap from the frame it draws, so while the last
+  frame did not draw the tap (scrolled away, a note over it, a window of one row, which shows only "… N more lines"),
+  Enter takes the window back to it and sends nothing; a number and Enter typed together send at once. A confirm
   is a typed line under its words: `y` (or `yes`) and Enter goes ahead; Enter on anything else, or Esc, runs nothing and
   goes back. Everything that sends is a tap: a case's Allow and Deny of each command prompt, and Open the conversation.
   So no request that changes anything, and no `zellij action`, goes out on any key but Enter, and text with no line
