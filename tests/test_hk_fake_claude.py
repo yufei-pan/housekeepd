@@ -782,17 +782,15 @@ def test_a_bash_call_cut_sooner_than_three_seconds_has_no_task_started(tmp_path,
 def test_a_tool_runs_its_time_and_reports_at_the_end(tmp_path, start):
     fake = make_fake_claude(tmp_path, [[
         {"tool": "Bash", "input": {"command": "false"}, "output": "Exit code 1", "is_error": True, "seconds": 0.01},
-        {"tool": "Bash", "input": {"command": "slow"}, "seconds": 0.01, "task_started": True},
+        {"tool": "Bash", "input": {"command": "slow"}, "seconds": 0.01},
         {"tool": "Read", "input": {"file_path": "/x"}, "output": [{"type": "text", "text": "body"}],
          "parent": "toolu_p"},
         DONE]])
     proc = start(fake)
     proc.say("x")
     proc.next("result")
-    started = proc.of("system", "task_started")
-    assert len(started) == 1    # a short Bash has none, as seen; one asked for it
-    assert started[0]["tool_use_id"] == proc.blocks("tool_use")[1]["id"]
-    assert proc.next("system", "task_notification")["status"] == "completed"
+    assert not proc.of("system", "task_started")    # a short Bash has none, as seen: nor a task_notification
+    assert not proc.of("system", "task_notification")
     assert proc.tool_results()[0]["is_error"] is True
     assert proc.tool_results()[0]["content"] == "Exit code 1"
     assert proc.tool_results()[2]["content"] == [{"type": "text", "text": "body"}]

@@ -81,10 +81,10 @@ What it plays that no log showed:
   was not tried;
 - the exit code 1 at stdin's end after a text-only abort: R31's r26 (an `aborted_tools` result, then exit 1) is the only
   log, and none closes stdin after a text-only abort with nothing after it;
-- a Bash `task_started` at the tool's start for a step that asks for it (`"task_started": true`), where the real one's
-  came 3 s into the run (`TASK_AFTER_S`), and none for a step that asks for none (false), however long it runs; and a
-  prompted Bash (`ask`) never gets one, though no probe has a prompted call that ran 3 s after its allow (p11's and
-  p24's ran 0.13 to 0.21 s and had none, which fits a timer that starts at the allow);
+- a Bash call with no `task_started` for a step that says `"task_started": false`, however long it runs, where every
+  foreground call of 3 s or more had one (a test that reads frames by index across a long call keeps it out of the
+  way); and a prompted Bash (`ask`) never gets one, though no probe has a prompted call that ran 3 s after its allow
+  (p11's and p24's ran 0.13 to 0.21 s and had none, which fits a timer that starts at the allow);
 - a `task_notification` `stopped` for a call an interrupt or a SIGTERM cuts after its `task_started`: every cut in the
   logs came sooner, with neither frame (p13 to p15; b02 of the R31 build).
 
@@ -869,7 +869,7 @@ class Fake:
         """Optional "id" names the tool_use, for a script whose later steps refer to it; "until" is a file the tool
         waits for, instead of `seconds`. A Bash tool that runs TASK_AFTER_S seconds has a task_started that far into its
         run, as the real one's came, and a task_notification at its end; one an interrupt or a SIGTERM cuts sooner, or
-        that ends sooner, has none. "task_started": true sends it at the tool's start instead, false never."""
+        that ends sooner, has none. "task_started": false sends none, however long it runs."""
         parent, seconds = step.get("parent"), step.get("seconds", 0)
         if self.listed(step["tool"]):
             self.go_busy("tool")    # before tool_use: the host may interrupt on seeing it
@@ -886,9 +886,9 @@ class Fake:
         end = began + ((seconds or 60) if until else seconds)
         self.cur = (id, None, parent)
         self.log(running=id)    # from here a SIGTERM cuts it with a result (on_signal); before, it exits with none
-        frame = step.get("task_started") if step["tool"] == "Bash" else False
-        task = self.start_task(id, step, parent) if frame else None
-        if frame is None and began + TASK_AFTER_S <= end and not self.run_until(until, began + TASK_AFTER_S):
+        task = None
+        if step["tool"] == "Bash" and step.get("task_started") is not False and began + TASK_AFTER_S <= end \
+                and not self.run_until(until, began + TASK_AFTER_S):
             task = self.start_task(id, step, parent)    # still running TASK_AFTER_S in
         self.run_until(until, end)
         with self.cond:

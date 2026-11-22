@@ -296,7 +296,7 @@ def test_claude_tool_is_not_the_tool_kind(runner, fake, clock):
 def test_a_tool_line_and_the_running_line_draw_what_ran_with_escapes(runner, fake, clock, gate):
     """A rule-allowed or auto-mode command is never prompted: its line is the only record of it."""
     bidi = "echo safe \u202e; rm -rf /srv/data \u2069"
-    play(fake, [{"tool": "Bash", "input": {"command": bidi}, "until": str(gate), "task_started": True},
+    play(fake, [{"tool": "Bash", "input": {"command": bidi}, "until": str(gate)},
                 {"tool": "Read", "input": {"file_path": "/srv/\u0430pple"}, "output": "x"}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
     live = wait_until(lambda: (runner.view(row(runner, cid))["live"] or {}).get("tool"))
@@ -359,7 +359,7 @@ TAB_COMMANDS = [    # (command, a piece of the fake secret that must not be stor
 def test_a_bash_command_is_redacted_before_its_escapes_are_drawn(runner, fake, clock, gate, command, piece):
     """A tab or a non-ASCII letter beside a secret must not hide it from the scrubber: the line, `Running:`, the block
     line and the stored row all read `[redacted]`."""
-    play(fake, [{"tool": "Bash", "input": {"command": command}, "until": str(gate), "task_started": True}] + GOOD)
+    play(fake, [{"tool": "Bash", "input": {"command": command}, "until": str(gate)}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
     live = wait_until(lambda: (runner.view(row(runner, cid))["live"] or {}).get("tool"))
     assert "[redacted]" in live["text"] and piece not in live["text"]
@@ -411,7 +411,7 @@ def test_live_names_the_running_tool_and_the_block_being_written(runner, fake, c
     # one written before the call is taken to wait for the same request); "end", written after it, waits for the turn's
     # result and starts its own (r21)
     play(fake, [{"partial": "Hel"}, {"partial": "lo"}, {"wait_queued": True}, {"text": "Hello"},
-                {"tool": "Bash", "input": {"command": "sleep 9"}, "until": str(gate), "task_started": True},
+                {"tool": "Bash", "input": {"command": "sleep 9"}, "until": str(gate)},
                 {"wait_queued": True}] + GOOD + ITS_OWN_TURN)
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: (runner.view(row(runner, cid))["live"] or {}).get("text") == "Hello")
