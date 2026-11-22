@@ -723,10 +723,11 @@ def test_a_bash_call_of_exactly_three_seconds_has_a_task_started(tmp_path, start
     """As probed on 2.1.330 (the R57 probe's `sleep 3` calls, p06 to p08, six runs): a foreground Bash `sleep 3` ran
     3.14 to 3.22 s from its assistant frame to its result, with its task_started 3.05 s after that frame, a few ms
     before its task_notification. None came in a call that ran 1.525 s or less (the `sleep 20` calls cut at 1.5 s,
-    p13 to p15), and the shortest call with one ran 3.136 s, so the threshold lies in (1.525, 3.136] s of run time (a
-    wait at a permission prompt not counted). The fake sends the frame `TASK_AFTER_S`, 3 s, its own choice inside that
-    bound, into the run: a step of exactly that long gets it, just before its end (a strict `>` gave it none). The
-    call runs its 3 s here, with no interrupt: one sent after 3 s on a stalled host would find the call done."""
+    p13 to p15), and the shortest foreground call with one ran 3.136 s, so the threshold lies in (1.525, 3.136] s of
+    run time (a wait at a permission prompt not counted). The fake sends the frame `TASK_AFTER_S`, 3 s, its own choice
+    inside that bound, into the run: a step of exactly that long gets it, just before its end (a strict `>` gave it
+    none). The call runs its 3 s here, with no interrupt: one sent after 3 s on a stalled host would find the call
+    done."""
     fake = make_fake_claude(tmp_path, [[{"tool": "Bash", "input": {"command": "sleep 3"}, "seconds": 3}, DONE]])
     proc = start(fake)
     proc.say("x")
@@ -742,8 +743,8 @@ def test_a_long_bash_calls_task_started_comes_three_seconds_into_its_run(tmp_pat
     assistant frame that carries it, not at its start; its task_notification at its end, then its result. The call began
     after the line was written, so a frame 3 s into it can't be seen sooner than that after the write, however loaded
     the host. The frames from the tool_use go out in p18's order, without the `rate_limit_event` and the second line's
-    `queued` that its log has between the stream events and the task frame: the fake sends the first only from a
-    `rate_limit` step, and the test writes one line."""
+    `queued` that its log has between the stream events and the task frame: the fake sends the rate_limit_event only
+    from a `rate_limit` step, and the test writes one line."""
     fake = make_fake_claude(tmp_path, [[{"tool": "Bash", "input": {"command": "sleep 4"}, "seconds": 4}, DONE]])
     proc = start(fake)
     written = time.monotonic()
@@ -783,7 +784,7 @@ def test_a_bash_call_cut_sooner_than_three_seconds_has_no_task_started(tmp_path,
     assert proc.tool_results()[0]["is_error"] is True
 
 
-def test_a_tool_runs_its_time_and_reports_at_the_end(tmp_path, start):
+def test_a_short_bash_call_has_no_task_frames_and_a_result_carries_its_output_error_and_parent(tmp_path, start):
     fake = make_fake_claude(tmp_path, [[
         {"tool": "Bash", "input": {"command": "false"}, "output": "Exit code 1", "is_error": True, "seconds": 0.01},
         {"tool": "Bash", "input": {"command": "slow"}, "seconds": 0.01},
