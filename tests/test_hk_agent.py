@@ -4318,6 +4318,29 @@ def test_a_restart_before_the_turn_of_a_task_that_ended_mid_turn_carries_it_on(t
     assert "FINISHED" not in texts(runner, cid, "claude")    # the task's own turn never ran
 
 
+def test_a_restart_before_the_turn_of_a_task_from_an_earlier_turn_that_ended_mid_turn_carries_it_on(tmp_path, fake,
+                                                                                                      clock, daemon):
+    """The same with a task the turn didn't start: it ran on from the first turn (whose result kept stdin open), and
+    ends while the model writes the answer to a later word. What counts is the task's end, not its start."""
+    task_done, turn_go = tmp_path / "task.done", tmp_path / "turn.go"
+    task = {"id": "bg1", "description": "wait", "until": str(task_done), "then_result": "FINISHED",
+            "then_after": str(tmp_path / "never")}
+    play(fake, [{"background": task}] + GOOD + [{"wait_user": True}, {"text": "working"}, {"wait_file": str(turn_go)}]
+         + GOOD, [{"stopped_task": "bg1"}, {"text": "carried on"}] + GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    proc = runner._procs[cid]
+    wait_until(lambda: proc.tasks and proc.result is not None)    # the first turn's result, the task still running
+    runner.ask(cid, "and this", clock.t)
+    end_the_task_mid_turn(runner, cid, task_done, turn_go)
+    runner = daemon.boot()
+    assert "restarted: housekeepd restarted" in texts(runner, cid, "agent")
+    wait_until(lambda: "carried on" in texts(runner, cid, "claude"))
+    settle(runner, clock, cid)
+    assert said(fake, 1) == [agentrules.restart_message("")]
+    assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 2
+
+
 def test_a_restart_after_the_own_turn_of_a_task_that_ended_mid_turn_is_not_told_it_was_cut_off(tmp_path, fake,
                                                                                                 clock, daemon):
     """The task's own turn began (its `init` forgets that a task ended) and ended well: that result is the process's
