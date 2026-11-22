@@ -137,6 +137,12 @@ def _good(event):
     return not event.get("is_error", event.get("subtype") != "success")
 
 
+def _ran_a_turn(result):
+    """False for a result that says it ran no model turn (`num_turns` 0), which answers no word of ours (`_on_result`
+    says why); one without the key counts as a turn."""
+    return result.get("num_turns") != 0
+
+
 def _blocks(event):
     """The content blocks of an assistant or user event; a shape the stream doesn't promise has none."""
     message = event.get("message")
@@ -376,9 +382,12 @@ class _Process:
     (text, typed) written to it that the CLI may not have taken in, which a stop that kills it may have cost them: they
     are held again. Once the CLI has said it started one of its lines (a `command_lifecycle` frame, state `started`:
     `began`), only what it started leaves, at the next `init` (a line that begins a turn) or `result` (a line folded
-    into the turn under way), and an `init` it started nothing for (a background task's own turn) takes none. A CLI
-    that never says so: the oldest leaves at each `init`, all of them at a `result`. The first message has its place
-    too, even with no words (empty text), so its `init` takes that and not the next word; an empty one is never held.
+    into the turn under way), and an `init` it started nothing for (a background task's own turn) takes none. Until
+    then, as from a CLI that never says so: the oldest leaves at each `init`, all of them at a `result`. But an `init`
+    takes none once the CLI has said `queued` for one of our lines (`tells_starts`: it says `started` before the `init`
+    of the turn a line of ours begins), and a `result` that ran no model turn (`_ran_a_turn`) takes none: neither
+    began a line of ours, as a `--resume`'s empty lead turn didn't. The first message has its place too, even with no
+    words (empty text), so its `init` takes that and not the next word; an empty one is never held.
     `stamps` names the entry each written line carried by the line's uuid, so a Stop can name what the CLI says it
     cancelled, and a `started` frame the entry it took. `over` is the reader's last word on the turn, which only its end
     acts on (`_finish`, at a daemon's stop): set at each `result` the reader handles (one read while the daemon stops
@@ -418,6 +427,11 @@ class _Process:
         self.dropped = False    # a user's Stop: what it was given and what waits in its outbox are gone for good
         self.stamps = {}    # uuid -> the `unseen` entry its user line carried
         self.began = set()    # id() of each entry whose line the CLI said it started; `stamps` keeps them alive
+        # the CLI said `queued` for one of our lines, so it says `started` before the `init` of the turn a line of ours
+        # begins: until its first `started`, an `init` began none of ours. R31's probe: `queued`, then `started`, both
+        # before the line's `init` (33 of 33 runs); R73's: a `--resume`'s empty lead turn, its `init` and result between
+        # the note's `queued` and its `started` (25 of 25)
+        self.tells_starts = False
         self.cancels = False    # its init said an interrupt can cancel what waits (CANCELS)
         self.interrupt_id = None    # the Stop's interrupt, whose answer lists what it cancelled
         self.answered = threading.Event()    # set when that answer has come
@@ -530,9 +544,11 @@ class AgentRunner:
                 self._withdraw(prompt["push_id"])
 
     def _after_restart(self, case, why, now):
-        """One case the last stop left with no process. Words it holds are never lost: they stay held when it goes
-        idle, and go along when it carries on, in typed mode only if they were typed to a process that was not strict:
-        a reply to a strict process stays strict."""
+        """One case the last stop left with no process. Words it holds are never dropped here: they stay held when it
+        goes idle, and go along when it carries on, in typed mode only if they were typed to a process that was not
+        strict: a reply to a strict process stays strict. Carried on, they hold the note's place in `unseen` until the
+        CLI takes the note's line (`_Process`), so a second stop before then holds them again, and a daemon killed
+        outright leaves them in the row (`_hold_words`)."""
         cid, held = case["id"], _held_of(case)
         if case["agent_state"] == "closing" and case["agent_last"] in ("stopped", "ok"):
             # the turn was over, by a Stop (`stop_turn` wrote its word when it was called) or by a good result (the
@@ -1589,8 +1605,8 @@ class AgentRunner:
         flag, before anything held already: the next start sends them again, and a repeat is better than a loss. This
         runs at the daemon's stop, and before that when the process is launched (the words that start it, before its
         first line is written), each time a word is told to the live process and each time an `init` or a `result`
-        proves some of them taken (`kept`), so a daemon killed outright (SIGKILL or an OOM kill) leaves the row what a
-        stop would. Only the few statements from `_claim` to `_launch` leave a spawn's words in memory alone. That copy is the whole of a `running` or `waiting` row's `agent_held`
+        takes some of them by `_Process`'s rules (`kept`), so a daemon killed outright (SIGKILL or an OOM kill) leaves
+        the row what a stop would. Only the few statements from `_claim` to `_launch` leave a spawn's words in memory alone. That copy is the whole of a `running` or `waiting` row's `agent_held`
         (`_own_row`): such a row holds no words of its own, and a close or a Stop takes the copy away. At the daemon's
         stop, a process that began leaves its state as it is, for the next start to continue, unless its end then writes
         `closing`/`ok` (`_finish`: `over` set and no Stop). One that never did (`began` False) is no turn to
@@ -1698,9 +1714,9 @@ class AgentRunner:
                 text, typed = proc.outbox[0]
                 seen = (text, _typed_to(proc, typed))
                 # before the write, so the `init` or `result` the CLI sends after it finds the entry in `unseen`, where
-                # both rules act (the reader takes no lock over `unseen`). A silent CLI's `result` read between the
-                # append and the write clears it too, as it clears every word in `unseen`, so the word is not held:
-                # that CLI's known limitation
+                # both rules act (the reader takes no lock over `unseen`). A silent CLI's `result` of a turn read
+                # between the append and the write clears it too, as it clears every word in `unseen`, so the word is
+                # not held: that CLI's known limitation
                 # (docs/limitations.md, "A reply can be lost if Claude Code is killed outright...", its last part)
                 proc.unseen.append(seen)
                 stamp = _stamp(proc, seen)    # a `started` finds its line through `stamps`, set before the write
@@ -1790,11 +1806,15 @@ class AgentRunner:
         an `init` clears `over` (once a turn begins, the last result is not the process's last word) and `task_ended`
         (the note of a task's end holds until the next turn begins, whichever turn that is)."""
         kind = event.get("type")
-        if kind == "command_lifecycle":    # only `started` is read: the CLI took that line into a turn (2.1.326, R31)
+        if kind == "command_lifecycle":    # of our lines (2.1.326, R31): `started`, the CLI took that line into a
+            # turn; `queued`, it has that line waiting, so it says when it starts one (`tells_starts`)
             stamp = event.get("command_uuid")
-            entry = proc.stamps.get(stamp) if event.get("state") == "started" and isinstance(stamp, str) else None
-            if entry is not None:
+            entry = proc.stamps.get(stamp) if isinstance(stamp, str) else None
+            state = event.get("state")
+            if entry is not None and state == "started":
                 proc.began.add(id(entry))
+            elif entry is not None and state == "queued":
+                proc.tells_starts = True
             return
         handler = {"system": self._on_system, "stream_event": self._on_stream, "assistant": self._on_assistant,
                    "user": self._on_user, "result": self._on_result, "control_request": self._on_control,
@@ -1809,9 +1829,10 @@ class AgentRunner:
             if proc.began:    # it says what it started: that leaves, and only that (a word queued at a result stays)
                 taken = _take_started(proc)
             elif kind == "result":
-                proc.unseen.clear()
-                taken = True
-            elif proc.unseen:
+                if _ran_a_turn(event):    # one that ran no model turn answered no word of ours
+                    proc.unseen.clear()
+                    taken = True
+            elif proc.unseen and not proc.tells_starts:
                 proc.unseen.popleft()    # the oldest began this turn; a later one is taken only when its result says so
                 taken = True
         if taken and proc.kept:
@@ -1948,9 +1969,9 @@ class AgentRunner:
         and the case gets Claude's reply to it. A result that ran no model turn (`num_turns` 0) ends no turn of ours:
         every good one in the probes' logs (27, R71's and R73's) was the empty turn a `--resume` begins with after a
         stop that left a background task with no end on record, which answers no word of ours; a failed `--resume`'s
-        error result has 0 too. It sets no `over` and resets no `agent_continued`; a result without the key counts as a
-        turn."""
-        turn = event.get("num_turns") != 0
+        error result has 0 too. It sets no `over`, resets no `agent_continued` and proves no word taken (`_Process`); a
+        result without the key counts as a turn."""
+        turn = _ran_a_turn(event)
         with self._lock:    # first: a store that fails on a line below must not lose the result, or stdin never closes
             proc.result = event
             if turn:
