@@ -1800,6 +1800,15 @@ class AgentRunner:
             with self._lock:    # where a close or a Stop takes the copy away
                 if proc.kept and self._procs.get(proc.case_id) is proc:
                     self._hold_words(proc, True)    # the row's copy loses what the CLI took
+        if kind == "system" and event.get("subtype") == "init":
+            with self._lock:    # a turn that crossed the close (p23): the row's `ok` was the close's, for the turn
+                # before, and a restart reads it as nothing to carry on. Before the stop check, like the words: a daemon
+                # that stops before this `init` is handled still has to carry the turn on, whose word Claude Code began
+                if proc.closed_at is not None and proc.stop_at is None:
+                    try:
+                        self.store.update_case(proc.case_id, agent_last="")
+                    except Exception as e:    # only the clear is lost: the handler below must still drop the old
+                        self._log("clearing case %d's ok" % proc.case_id, e)    # result, or `tick` ends the turn for it
         if not self._stopping() or kind == "user":    # a user event: the tool the stop cut shows how it ended
             handler(proc, event)
 
@@ -1827,9 +1836,6 @@ class AgentRunner:
                 if proc.result is not None and not _good(proc.result) and proc.stop_at is None:
                     failed = proc.result    # the failed turn gets its line; a stop's own result is no failure
                 proc.close_at = proc.result = None
-                if proc.closed_at is not None and proc.stop_at is None:    # a turn that crossed the close (p23): the
-                    # row's `ok` was the close's, for the turn before, and a restart reads it as nothing to carry on
-                    self.store.update_case(proc.case_id, agent_last="")
             elif subtype == "task_started":    # not the start of a call's run (a foreground Bash call's comes 3 s into
                 # it): it records the task's description, where a subagent's prompt finds its name
                 if isinstance(event.get("task_id"), str) and isinstance(event.get("description"), str):

@@ -703,11 +703,74 @@ def test_a_restart_in_a_turn_that_crossed_the_close_carries_it_on(tmp_path, fake
     assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 2
 
 
+def test_a_daemon_stop_before_the_crossed_turns_init_is_read_still_carries_the_turn_on(tmp_path, fake, clock, daemon,
+                                                                                     monkeypatch):
+    """The same view, and the daemon stops after the close and before its reader has handled the word's `init`: Claude
+    Code had started the word (its `started` and `init` are in the pipe), the stop skips every handler, and the
+    `init`'s clear of the close's `ok` was one of them. The row then still read `closing` and `ok`, a turn that was
+    over, and the next start dropped the turn whose word Claude Code had begun: no line, and the operator's reply went
+    unanswered. The clear comes before the stop check, where the `init`'s words are taken, so the next start carries
+    the turn on."""
+    gate = tmp_path / "gate"
+    play(fake, [{"text": "working"}, {"wait_queued": True}] + GOOD + [{"wait_eof": True}, {"wait_user": True},
+                {"text": "on it"}, {"wait_file": str(gate)}] + GOOD, GOOD)
+    runner = daemon.boot()
+    real, read = runner._on_event, threading.Event()
+
+    def stopped_before(proc, event):    # the daemon stops as the reader comes to the crossed turn's init
+        crossed = event.get("type") == "system" and event.get("subtype") == "init" and proc.closed_at is not None
+        if crossed:
+            daemon.stop.set()
+        real(proc, event)
+        if crossed:
+            read.set()
+    monkeypatch.setattr(runner, "_on_event", stopped_before)
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    runner.ask(cid, "also check X", clock.t)
+    settle(runner, clock, cid, "closing")
+    wait_until(read.is_set)
+    assert "on it" not in texts(runner, cid, "claude")    # the stop came first: no handler ran for that turn
+    assert (state(runner, cid), row(runner, cid)["agent_last"]) == ("closing", "")
+    runner = daemon.boot()
+    assert "restarted: housekeepd restarted" in texts(runner, cid, "agent")
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1) == [agentrules.restart_message("")]
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 2
+
+
+def test_a_store_failure_at_the_crossed_turns_clear_loses_only_the_clear(tmp_path, fake, clock, daemon, monkeypatch):
+    """The clear of the close's `ok` is written before the stop check, ahead of the `init`'s handler. A write that fails
+    there costs only the clear: the handler still runs, so the failed turn before gets its line, the old result is
+    dropped, and `tick` leaves the running turn alone. (Without the `try`, the raise skipped the handler: the old result
+    stayed, and `tick` ended the crossed turn `STOP_TERM_S` after the close with "still running ... ended it", whatever
+    its length.)"""
+    gate = tmp_path / "gate"
+    play(fake, [{"text": "working"}, {"wait_queued": True}, {"result": "error_during_execution", "text": "boom"},
+                {"wait_eof": True}, {"wait_user": True}, {"text": "on it"}, {"wait_file": str(gate)}] + GOOD, GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    FailOnce(runner, monkeypatch, lambda f: f.get("agent_last") == "")    # the failed turn left `agent_last` empty
+    runner.ask(cid, "also check X", clock.t)
+    settle(runner, clock, cid, "closing")
+    wait_until(lambda: "on it" in texts(runner, cid, "claude"))    # said after the init was handled
+    proc = runner._procs[cid]
+    assert "boom" in texts(runner, cid, "agent") and proc.result is None
+    clock.t += runner.STOP_TERM_S + 1
+    runner.tick(clock.t)
+    assert not proc.termed and not [t for t in texts(runner, cid, "agent") if "ended it" in t]
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 1
+
+
 def test_a_stop_after_the_close_stays_stopped_when_the_words_turn_starts_and_a_restart_follows(tmp_path, fake, clock,
                                                                                                daemon):
-    """The `stop_at` clause of the crossed turn's clear (`_on_system`'s `init`): a word queued at a result, the grace's
-    close, then a Stop before that word's `init` (it writes `stopped`), and then the word's turn starts, which the
-    daemon reads after the close and the Stop (as in the two tests above, a reader about a second late; the old-CLI
+    """The `stop_at` clause of the crossed turn's clear (`_on_event`, at the `init`): a word queued at a result, the
+    grace's close, then a Stop before that word's `init` (it writes `stopped`), and then the word's turn starts, which
+    the daemon reads after the close and the Stop (as in the tests above, a reader about a second late; the old-CLI
     Stop path runs a line after a close too). That `init` must leave `stopped`: the user stopped the turn, so a restart
     in the word's turn reads it as a turn that was over. Without the clause the `init` clears the `stopped` as it clears
     the close's `ok`, and the restart resumes the turn the user stopped: a "restarted" line and a `--resume`."""
