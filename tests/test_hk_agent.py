@@ -4307,6 +4307,28 @@ def a_task_still_runs_at_the_first_restart(daemon, fake, clock, *more):
     return cid
 
 
+def a_word_waits_in_an_open_turn_a_task_outlives(daemon, fake, words, *more):
+    """A word Claude Code has queued and never started, with a background task still running, by two logged pieces
+    joined (no probe logged the whole): a typed turn launches the task (a tool call and its result) and writes text,
+    and while that turn is open (it never ends here: no `result`) `words` are typed to it. A line written in a turn with
+    no tool result after it stays `queued` until the turn's `result` (r21 of the R31 probe, a text-only turn: written
+    at 2.160 s, `queued` at 2.161, `started` at 4.224, after the result at 4.220; and in p03 b of R57's one written
+    after the turn's last tool result stayed `queued` until an interrupt cancelled it); a line written between two turns
+    starts at once (p30 of the R57 probe), so that is no route to a held word. The helper does no restart: the caller's
+    `boot()` is the first restart, whose SIGTERM cuts the turn before its result with the task still running. A stop
+    leaves a queued line never started (p15 of the R57 probe, a SIGTERM; r08 and r09 of R31's, a SIGKILL), a SIGTERM in
+    a turn's text ends it with no result (p33 of R57's), and after a stop mid-turn with a task still running every
+    `--resume` began with the lead (R73 probe, p02, p04, p05 and p07, each cut during a foreground call, p05 by SIGKILL:
+    11 of 11). `more` are the carry-on's spawn and any after it. Returns the case id."""
+    cid = mid_turn(daemon, fake, *more, first=[{"background": {"id": "bg1", "description": "wait"}}] + WORKING)
+    runner = daemon.runner
+    wait_until(lambda: runner._procs[cid].tasks)
+    runner.ask(cid, words, daemon.clock.t)
+    read_by_fake(fake, words)
+    assert [w for w, _ in runner._procs[cid].unseen] == [words]    # written, never proved read
+    return cid
+
+
 def stays_stopped_after_a_second_restart(runner, fake, cid):
     """The guard of `test_second_interruption_goes_idle_with_a_push`: no third spawn, the case `idle`/`failed` with
     `agent_continued` still 1, its line and its push."""
@@ -4354,6 +4376,109 @@ def test_a_second_restart_between_the_resumes_lead_and_the_notes_turn_leaves_the
     runner = daemon.boot()    # the second, before the note's `init`
     stays_stopped_after_a_second_restart(runner, fake, cid)
     assert "carried on" not in texts(runner, cid, "claude")    # the note's turn never began
+
+
+# The second cut of a carry-on: housekeepd restarted, or killed outright (the next start has only what the row held).
+SECOND_CUT = pytest.mark.parametrize("cut", ["restart", "kill"])
+
+
+def cut_again(daemon, cut):
+    return daemon.boot() if cut == "restart" else daemon.crash()
+
+
+@SECOND_CUT
+def test_words_a_carry_on_holds_are_still_held_when_it_is_cut_between_the_resumes_lead_and_the_notes_init(
+        tmp_path, fake, clock, daemon, cut):
+    """A word typed while the first process's turn is open, after its last tool result, which Claude Code queues and
+    starts only after that turn's result (r21 of the R31 probe; in p03 b of R57's one written after the last tool result
+    stayed `queued`), is held when the first restart cuts the turn, and goes with the restart note. The carry-on's
+    `--resume` begins with the lead, as all 25 of the R73 probe's did after a stop with a task still running (11 of them
+    after a stop mid-turn, p02's six among them): the note's `queued`, the lead's `init` and its empty result, and only
+    then the note's `started` and `init`. Neither the lead's `init` nor its result began the note's line, so neither
+    takes the word: cut there, the case stays stopped (`agent_continued` 1) with the word held, and the next message
+    carries it. When the lead's `init` took it, it was held nowhere and the next message went without it."""
+    never = tmp_path / "note.go"    # never written: the process stays between the lead's result and the note's take
+    cid = a_word_waits_in_an_open_turn_a_task_outlives(
+        daemon, fake, "typed and never started",
+        [{"stopped_task": "bg1"}, {"start_after": str(never)}, {"text": "carried on"}] + GOOD, GOOD)
+    runner = daemon.boot()    # the first restart: the turn cut, carried on, the word with the note
+    wait_until(lambda: cid in runner._procs and (runner._procs[cid].result or {}).get("num_turns") == 0)    # the lead's
+    assert said(fake, 1) == [agentrules.restart_message("typed and never started")]
+    runner = cut_again(daemon, cut)    # before the note's `init`
+    stays_stopped_after_a_second_restart(runner, fake, cid)
+    assert held_now(runner, cid) == ("typed and never started", True)
+    runner.ask(cid, "and this", clock.t)
+    settle(runner, clock, cid)
+    assert said(fake, 2) == ["typed and never started\n\nand this"]
+    assert row(runner, cid)["agent_last"] == "ok" and held_now(runner, cid) is None
+
+
+@SECOND_CUT
+def test_a_word_told_as_a_carry_on_starts_is_held_until_claude_code_starts_it(tmp_path, fake, clock, daemon, cut):
+    """A word typed while the carry-on's Claude Code starts up waits in the outbox until the process's first `init`,
+    which is the lead's, and is written there. Claude Code queues it behind the note, whose turn begins after the lead's
+    result, and a text-only turn like this one doesn't start it (r21 of the R31 probe; a turn with a tool call takes a
+    queued line in at its next tool result, r07). So the lead's result takes no word (it ran no model turn), the
+    note's `init` takes the note's line alone, and the word stays held through the note's text-only turn, in memory and
+    in the row: cut there, the next carry-on sends it again (the word reset `agent_continued`). When the lead's result
+    took it, the next carry-on told Claude only the restart note."""
+    start, note_go = tmp_path / "start.go", tmp_path / "note.go"
+    cid = a_task_still_runs_at_the_first_restart(
+        daemon, fake, clock,
+        [{"start_after": str(start)}, {"stopped_task": "bg1"}, {"text": "working"}, {"wait_file": str(note_go)}] + GOOD,
+        [{"text": "working again"}] + GOOD)
+    runner = daemon.boot()    # the first restart: carried on, its Claude Code still starting up
+    runner.ask(cid, "typed at start-up", clock.t)    # waits in the outbox for the first `init`
+    start.write_text("")
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))    # the note's own turn, after the lead
+    read_by_fake(fake, "typed at start-up", 1)    # written at the lead's `init`, and queued behind the note
+    assert [w for w, _ in runner._procs[cid].unseen] == ["typed at start-up"]
+    assert held_now(runner, cid) == ("typed at start-up", False)    # told to a strict process: strict
+    runner = cut_again(daemon, cut)    # in the note's turn
+    settle(runner, clock, cid)
+    assert said(fake, 2) == [agentrules.restart_message("typed at start-up")]
+    assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 3 and held_now(runner, cid) is None
+
+
+def test_a_word_told_as_a_carry_on_starts_is_held_when_claude_code_dies_in_the_notes_turn(tmp_path, fake, clock,
+                                                                                         daemon):
+    """The same word, and Claude Code dies in the note's turn before it starts the word: the turn failed, and the word,
+    which Claude Code never started, waits bare for the next message, with the line that says so. When the lead's
+    result took it, the case went `idle`/`failed` holding nothing, and the next message went without it."""
+    start, note_go = tmp_path / "start.go", tmp_path / "note.go"
+    cid = a_task_still_runs_at_the_first_restart(
+        daemon, fake, clock,
+        [{"start_after": str(start)}, {"stopped_task": "bg1"}, {"text": "working"}, {"wait_file": str(note_go)},
+         {"kill_self": 9}], GOOD)
+    runner = daemon.boot()
+    runner.ask(cid, "typed at start-up", clock.t)
+    start.write_text("")
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    read_by_fake(fake, "typed at start-up", 1)
+    note_go.write_text("")    # Claude Code dies
+    settle(runner, clock, cid)
+    assert (row(runner, cid)["agent_last"], held_now(runner, cid)) == ("failed", ("typed at start-up", False))
+    assert agentrules.kept_words_line(False) in texts(runner, cid, "agent")
+    runner.ask(cid, "and this", clock.t)
+    settle(runner, clock, cid)
+    assert said(fake, 2) == ["typed at start-up\n\nand this"] and row(runner, cid)["agent_last"] == "ok"
+
+
+def test_words_a_carry_on_holds_leave_at_the_notes_own_init_after_the_resumes_lead(tmp_path, fake, clock, daemon):
+    """The same carry-on left to run, the word typed while the first process's turn was open: the note's own `started`
+    and `init` take its line, so from there the word is held nowhere (in memory or in the row), and the good end has
+    nothing to send again. A guard: master ends the same (its lead's `init` took the word), and a rule that kept the
+    word past the note's own `init` fails it."""
+    note_go = tmp_path / "note.go"
+    cid = a_word_waits_in_an_open_turn_a_task_outlives(
+        daemon, fake, "typed and never started",
+        [{"stopped_task": "bg1"}, {"text": "carried on"}, {"wait_file": str(note_go)}] + GOOD)
+    runner = daemon.boot()
+    wait_until(lambda: "carried on" in texts(runner, cid, "claude"))    # the note's own turn
+    assert not runner._procs[cid].unseen and held_now(runner, cid) is None
+    note_go.write_text("")
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 2 and held_now(runner, cid) is None
 
 
 def a_task_ends_mid_turn(fake, tmp_path, *more, own_turn=None):
@@ -7421,8 +7546,8 @@ def test_a_background_tasks_init_with_a_word_waiting(runner, fake, clock, tmp_pa
 
 
 def test_lifecycle_frames_that_name_no_line_of_ours_change_nothing(runner):
-    """Only `started` for a uuid in `stamps` counts. Any other state, an unknown uuid, or a shape the frame doesn't
-    promise is ignored, and the process keeps the rules of one that says nothing."""
+    """Only `started` and `queued` (the tests below) for a uuid in `stamps` count. Any other state, an unknown uuid, or
+    a shape the frame doesn't promise is ignored, and the process keeps the rules of one that says nothing."""
     proc = agent_module._Process(1, "s", "default", False, "first", True)
     first = proc.unseen[0]
     agent_module._stamp(proc, first)
@@ -7440,6 +7565,74 @@ def test_lifecycle_frames_that_name_no_line_of_ours_change_nothing(runner):
     assert list(proc.unseen) == [second]    # the oldest left, as a CLI that says nothing has it
     runner._on_event(proc, {"type": "command_lifecycle", "command_uuid": stamp, "state": "started"})
     assert proc.began == {id(second)}
+
+
+EMPTY_RESULT = {"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "result": ""}
+
+
+def test_an_init_and_a_result_before_a_queued_lines_started_take_no_word(runner):
+    """The order a `--resume` began with after a stop that left a background task running (R73 probe, 25 of 25): our
+    line's `queued`, then the `init` and the empty result (`num_turns` 0) of a turn that began no line of ours, and only
+    then the line's `started` and its own `init`. Neither of the first two takes a word: a CLI that says `queued` for
+    our line says `started` before the `init` of the turn that line begins, and a result that ran no model turn answered
+    none. From the `started` on it is the `started` rule: the line leaves at its own `init`, and a word written at the
+    first `init`, queued and never started, stays."""
+    proc = agent_module._Process(1, "s", "default", True, "held words", True)
+    note = proc.unseen[0]
+    stamp = agent_module._stamp(proc, note)
+    runner._on_event(proc, {"type": "command_lifecycle", "command_uuid": stamp, "state": "queued"})
+    runner._on_event(proc, {"type": "system", "subtype": "init"})
+    assert list(proc.unseen) == [note]
+    told = ("told at start-up", True)    # written at that `init`, as `_flush` writes what waited for it
+    proc.unseen.append(told)
+    runner._on_event(proc, {"type": "command_lifecycle", "command_uuid": agent_module._stamp(proc, told),
+                            "state": "queued"})
+    runner._on_event(proc, EMPTY_RESULT)
+    assert list(proc.unseen) == [note, told]
+    runner._on_event(proc, {"type": "command_lifecycle", "command_uuid": stamp, "state": "started"})
+    runner._on_event(proc, {"type": "system", "subtype": "init"})
+    assert list(proc.unseen) == [told]
+
+
+@pytest.mark.parametrize("queued", [False, True], ids=["says-nothing-of-ours", "says-queued"])
+def test_until_a_started_an_init_takes_the_oldest_unless_a_line_is_queued_and_only_a_turns_result_takes_all(runner,
+                                                                                                         queued):
+    """A process that has said `started` for none of our lines. An `init` takes the oldest word, as a CLI that says
+    nothing has it, but none once the CLI said `queued` for one of our lines (a `queued` for a uuid not ours says nothing
+    of ours). A result that ran no model turn takes none; a result of a turn takes them all, the key left out counting as
+    a turn, from a CLI that said `queued` too: one that never says `started` would otherwise keep every word and start
+    the same word again after each good turn."""
+    proc = agent_module._Process(1, "s", "default", False, "first", True)
+    first = proc.unseen[0]
+    stamp = agent_module._stamp(proc, first)
+    second = ("second", True)
+    proc.unseen.append(second)
+    agent_module._stamp(proc, second)
+    runner._on_event(proc, {"type": "command_lifecycle", "state": "queued",
+                            "command_uuid": stamp if queued else "00000000-0000-4000-8000-000000000000"})
+    runner._on_event(proc, {"type": "system", "subtype": "init"})
+    assert list(proc.unseen) == ([first, second] if queued else [second])
+    runner._on_event(proc, EMPTY_RESULT)
+    assert list(proc.unseen) == ([first, second] if queued else [second])
+    runner._on_event(proc, {"type": "result", "subtype": "success", "is_error": False, "result": "done"})
+    assert not proc.unseen and not proc.began
+
+
+def test_a_cli_that_says_queued_and_never_started_runs_a_typed_word_once(runner, fake, clock, monkeypatch):
+    """A Claude Code that says `queued` for our lines and never `started` (no log shows one: a stand-in for a CLI that
+    renamed or dropped that state, made by not reading its `started` frames). Its `init` takes no word, and its good
+    result takes them all, as from a CLI that says nothing: one spawn, the case `ok`. Had the `queued` put the reader on
+    the `started` rule, the word would never leave, and the case would start it again after every good turn."""
+    real = runner._on_event
+
+    def no_started(proc, event):
+        if not (event.get("type") == "command_lifecycle" and event.get("state") == "started"):
+            real(proc, event)
+    monkeypatch.setattr(runner, "_on_event", no_started)
+    play(fake, GOOD, GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 1 and held_now(runner, cid) is None
 
 
 def test_only_the_started_entry_leaves_though_an_equal_word_waits_before_it(runner):
