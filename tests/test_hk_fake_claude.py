@@ -161,10 +161,8 @@ def test_the_flag_may_be_written_with_an_equals_sign(tmp_path, start):
 def test_resume_of_an_unknown_session_prints_the_message_and_a_result(tmp_path, start):
     fake = make_fake_claude(tmp_path, [[]])
     proc = start(fake, "--resume", SID, "--permission-mode", "default")
-    try:
-        proc.say("never read")    # as seen: a queued line is ignored and the process exits by itself
-    except BrokenPipeError:    # it has exited already, at its start-up: the line was never read either
-        pass
+    # no line is written: the process exits by itself at its start-up (as seen, a line queued to it is ignored), and a
+    # line written once it has gone meets a closed pipe
     assert proc.p.wait(10) == 1
     proc.reader.join(10)
     assert proc.stderr() == "No conversation found with session ID: %s\n" % SID
@@ -2065,6 +2063,7 @@ def test_an_interrupt_with_a_background_task_running_and_no_turn_is_answered_and
     proc = start(fake)
     proc.say("x", U1)
     proc.next("result")
+    wait_until(lambda: (U1, "completed") in lifecycle(proc))    # the frame that follows the result: not in the tail
     seen = len(proc.events)
     proc.interrupt()
     proc.next("control_response")
