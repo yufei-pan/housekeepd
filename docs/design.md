@@ -644,17 +644,18 @@ words), with no step named.
 and the same run id as a failed run, whatever the run's result, and prints each note in it as a plain `note` finding
 keyed `update-note:<text>`: no case, no push of its own (the digest lists it among its notes), not counted in the
 verdict's need, listed under Notes, and closed after two runs of the card in a row that no longer print it (the
-engine's debounce: a run that exits 3 can't tell, so it neither counts nor ends the row). A note is one fixed shape, `NOTE`: with `hktool.ANSI` taken out, two spaces, `note`, one or more
-spaces and the text; nothing else in the journal is read for notes. Its text is cleaned as a step name is
-(`clean_step`, never cut), in order of first appearance, each once. The card never matches a note's words: what it
-shows on its own (a pending reboot) the scripts print in another word (`  reboot   ...`), so the writer, not the
-reader, says what kind a line is. The read keeps a run's newest 2000 lines, so a note is read only if it is among them:
-a script that prints its notes in a summary at the end of its run is always read, one that prints a note among its items
-is read while its run stays that short. With no run id the read is the unit's last 400 lines instead, which can hold an
-earlier run's summary too, and its notes then show until its lines leave the 400. A read made only for the notes that
-gives no answer makes the card print what it has read as usual, say so on stderr and exit 3, so no note closes for being
-missing; a read that a failed run's steps (and so its Retry) or a stale run's `--detail` log needs still makes the card
-one line, as above. `--detail` logs a failed or stale run's journal (its last 40 lines) only, as before.
+engine's debounce: a run that exits 3 can't tell, so it neither counts nor ends the row). A note is one fixed shape,
+`NOTE`: with `hktool.ANSI` taken out, two spaces, `note`, one or more spaces and the text; nothing else in the journal
+is read for notes. Its text is cleaned as a step name is (`clean_step`, never cut), in order of first appearance, each
+once. The card never matches a note's words: what it shows on its own (a pending reboot) the scripts print in another
+word (`  reboot   ...`), so the writer, not the reader, says what kind a line is. The read keeps a run's newest 2000 lines,
+so a note is read only if it is among them: a script that prints its notes in a summary at the end of its run is always
+read, one that prints a note among its items is read while its run stays that short. With no run id the read is the
+unit's last 400 lines instead, which can hold an earlier run's summary too, and its notes then show until its lines
+leave the 400. A read made only for the notes that gives no answer makes the card print what it has read as usual, say
+so on stderr and exit 3, so no note closes for being missing; a read that a failed run's steps (and so its Retry) or a
+stale run's `--detail` log needs still makes the card one line, as above. `--detail` logs a failed or stale run's
+journal (its last 40 lines) only, as before.
 
 On a pacman host the pending-reboot check compares `uname -r` with the kernels installed, read from their folders in
 `/usr/lib/modules`; it asks no command. A kernel is a direct child folder there that holds `modules.order`: a file of
