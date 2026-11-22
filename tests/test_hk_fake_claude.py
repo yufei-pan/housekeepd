@@ -1732,9 +1732,9 @@ def test_a_waiting_line_waits_on_while_a_stuck_turn_stays_open(tmp_path, start):
     `run_queued` as it does anywhere. Stdin's end gives the stuck turn its result, and `finish`'s `turn_open` guard
     keeps it from running the waiting line inside that open turn (without the guard the process exits 3, "wait_user
     while a turn is under way"). After the result the line doesn't start either, and that is the fake's own choice: the
-    real CLI starts a waiting line after a turn's result (p22, p23). The test pins the fake's non-start until the
-    deferred entry "The test fake doesn't start a line that waits when stdin closes" (`docs/limitations.md`) is done.
-    The race test above pins the same guard in a cut turn."""
+    real CLI starts a waiting line after a turn's result (p23 of the R57 probe, r21 of R31's). The test pins the fake's
+    non-start until the deferred entry "The test fake doesn't start a line that waits when stdin closes"
+    (`docs/limitations.md`) is done. The race test above pins the same guard in a cut turn."""
     gate = tmp_path / "go"
     fake = make_fake_claude(tmp_path / "f", [[{"ignore_interrupt": True}, {"text": "in"}, {"wait_file": str(gate)}]])
     proc = start(fake)
