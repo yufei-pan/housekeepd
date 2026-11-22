@@ -1969,6 +1969,85 @@ def test_a_background_turn_leaves_the_main_threads_burst_alone(tmp_path):
     assert fake.burst
 
 
+def held_by_this_thread(fake):
+    """Whether `cond` is held by the thread that calls this: another thread, which a tool result of the main thread's is
+    when a background task's thread runs, can't take it (so a step under `cond` can't be split by that thread's)."""
+    free = []
+
+    def probe():
+        free.append(fake.cond.acquire(blocking=False))
+        if free[0]:
+            fake.cond.release()
+    other = threading.Thread(target=probe)
+    other.start()
+    other.join()
+    return not free[0]
+
+
+def frames_under_cond(fake, frames, *kinds):
+    """Makes `fake` record, for each frame it sends whose type or subtype is one of `kinds`, whether `cond` was held as
+    it went out. Returns the list: (the kind, held)."""
+    held = []
+
+    def emit(frame):
+        frames.append(frame)
+        kind = frame.get("subtype") or frame.get("type")
+        if kind in kinds:
+            held.append((kind, held_by_this_thread(fake)))
+    fake.emit = emit
+    return held
+
+
+def test_a_tasks_end_frames_and_the_noting_of_its_end_are_one_step(tmp_path):
+    """The end's frames went out and the end was noted for its own turn (`task_turns`) in two steps, and a tool result of
+    the main thread between them took the frames for older than the result and the note for newer: the end was in the
+    turn before the result, and no fold took it in, so its own turn followed the result (the real CLI folded such an end,
+    p01 of the R71 probe). Run in this process, the frames' step is looked at from another thread: `cond` is held as they
+    go out, and the note is in the same step."""
+    fake, frames = in_process(tmp_path)
+    fake.task_turns = []    # a line's turn is under way
+    held = frames_under_cond(fake, frames, "task_notification", "background_tasks_changed")
+    task = {"id": "bg1", "then_result": "done"}
+    fake.finish_background(task, "toolu_1")
+    assert held == [("task_notification", True), ("background_tasks_changed", True)]
+    assert fake.task_turns == [task]
+
+
+def test_a_tool_results_frame_and_its_fold_of_the_ended_tasks_are_one_step(tmp_path):
+    """The converse of the test above: a result's `user` frame went out and the fold (`task_turns` cleared) came after it,
+    in `next_request`, in two steps, so an end noted between them had its frames after the result and was folded in all
+    the same, and lost its turn. The same for a rule's refusal (`refuse`). A subagent's result, and the result of a tool
+    that was cut, fold nothing."""
+    fake, frames = in_process(tmp_path)
+    task = {"id": "bg1", "then_result": "done"}
+    held = frames_under_cond(fake, frames, "user")
+    for result in (lambda: fake.tool_result("toolu_1", "ok"),
+                   lambda: fake.refuse("Bash", "toolu_2", {}, "no", "rule")):
+        fake.task_turns = [task]
+        result()
+        assert fake.task_turns == []
+    assert held == [("user", True), ("user", True)]
+    for result in (lambda: fake.tool_result("toolu_3", "ok", parent="toolu_9"),
+                   lambda: fake.tool_result("toolu_4", "cut", True, goes_on=False)):
+        fake.task_turns = [task]
+        result()
+        assert fake.task_turns == [task]
+
+
+def test_the_background_list_frame_goes_out_in_the_step_that_changes_the_list(tmp_path):
+    """Two threads that change the list (a task starts, another ends) took the list in one step and sent it in a second:
+    the frames could go out against the order of the lists, and the last one left a stale list, which the daemon reads
+    as the tasks still running and as an end that didn't happen. The frame goes out with `cond` held."""
+    fake, frames = in_process(tmp_path)
+    held = frames_under_cond(fake, frames, "background_tasks_changed")
+    one = {"task_id": "a", "task_type": "local_bash"}
+    fake.background_changed(add=one)
+    fake.background_changed(add={"task_id": "b", "task_type": "local_bash"}, drop="a")
+    assert held == [("background_tasks_changed", True)] * 2
+    assert [[t["task_id"] for t in f["tasks"]] for f in frames if f.get("subtype") == "background_tasks_changed"] == [
+        ["a"], ["b"]]
+
+
 def test_a_sigterm_in_a_background_turn_still_cuts_the_running_tool(tmp_path):
     """The main thread's tool is running and the signal lands in the background turn's frames: the tool is cut, its
     result and the status come, then exit 143, as with no background turn. The background turn's burst had the signal

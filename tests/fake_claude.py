@@ -612,9 +612,22 @@ class Fake:
         if is_error is not None:
             block["is_error"] = is_error
         self.burst = goes_on and not parent
-        self.event("user", message={"role": "user", "content": [block]}, parent_tool_use_id=parent)
         if goes_on and not parent:
+            with self.cond:    # one step with the fold of the tasks that ended: see `fold_ended`
+                self.event("user", message={"role": "user", "content": [block]}, parent_tool_use_id=parent)
+                self.fold_ended()
             self.next_request()
+        else:
+            self.event("user", message={"role": "user", "content": [block]}, parent_tool_use_id=parent)
+
+    def fold_ended(self):
+        """A background task that ended since the turn's last tool result is folded in by this one, with no frame: it
+        gets no turn of its own (p01 of the R71 probe, a Bash result's; the transcript shows the fold, the stream
+        nothing). Called with `cond` held, in the same step as the result's `user` frame, and `finish_background` notes an
+        end in the same step as its frames: so an end whose frames came before the result is folded, and one whose
+        frames came after it is not, whichever thread runs first."""
+        if self.task_turns:
+            self.task_turns.clear()
 
     def next_request(self):
         """After a tool result the turn goes on to its next model request: every message waiting is taken into it, each
@@ -622,15 +635,12 @@ class Fake:
         R31 probe), after an allowed prompt's (b03 of the R31 build), a denied one's and a rule's refusal (p09, p10 of the
         R57 probe), for a message written before the tool call (p06 to p08), and, with nothing waiting, the status alone
         (b02 of the R31 build). Taken to be the same, as the turn goes on to its next request all the same: no such tool,
-        an answered question or plan. A subagent's tool result (`parent`) takes nothing in and sends no status (p12).
-        A background task that ended since the turn's last tool result is folded in here too, with no frame: it gets no
-        turn of its own (p01 of the R71 probe, a Bash result's; the transcript shows the fold, the stream nothing)."""
+        an answered question or plan. A subagent's tool result (`parent`) takes nothing in and sends no status (p12). The
+        tasks that ended since the last tool result were folded in with the result's frame (`fold_ended`)."""
         self.burst = True
         with self.cond:
             taken = list(self.messages)
             self.messages.clear()
-            if self.task_turns:
-                self.task_turns.clear()
         for line in taken:
             stamp = self.stamp_of(line)
             if stamp:
@@ -651,12 +661,15 @@ class Fake:
         carries the decision. The result lists it, whatever refused it."""
         self.system("permission_denied", tool_name=tool, tool_use_id=id, message=message,
                     decision_reason_type=reason_type)
-        self.event("user", message={"role": "user", "content": [{"type": "tool_result", "content": message,
-                                                                 "is_error": True, "tool_use_id": id}]},
-                   parent_tool_use_id=parent, tool_use_result="Error: " + message,
-                   tool_result_meta=[{"id": id, "non_execution_kind": "permission-rule",
-                                      "permission_decision": {"decision": "reject", "source": "config",
-                                                              "reason_type": reason_type}}])
+        with self.cond:    # one step with the fold of the tasks that ended, as in `tool_result`
+            self.event("user", message={"role": "user", "content": [{"type": "tool_result", "content": message,
+                                                                     "is_error": True, "tool_use_id": id}]},
+                       parent_tool_use_id=parent, tool_use_result="Error: " + message,
+                       tool_result_meta=[{"id": id, "non_execution_kind": "permission-rule",
+                                          "permission_decision": {"decision": "reject", "source": "config",
+                                                                  "reason_type": reason_type}}])
+            if not parent:
+                self.fold_ended()
         self.denials.append({"tool_name": tool, "tool_use_id": id, "tool_input": input})
         if not parent:
             self.next_request()
@@ -1023,10 +1036,12 @@ class Fake:
         self.system("task_progress", **fields, last_tool_name="Bash", usage={"total_tokens": 0, "tool_uses": 0})
 
     def background_changed(self, add=None, drop=None):
+        """The list frame goes out in the step that changes the list, so two changes from two threads send their lists in
+        the order the list changed, and the last frame is the list as it stands. (Lock order: `cond`, then `emit_lock`,
+        as `sort` takes them.)"""
         with self.cond:
             self.tasks = [t for t in self.tasks if t["task_id"] != drop] + ([add] if add else [])
-            tasks = list(self.tasks)
-        self.system("background_tasks_changed", tasks=tasks)
+            self.system("background_tasks_changed", tasks=list(self.tasks))
 
     def do_background(self, step):
         bg = step["background"]
@@ -1046,18 +1061,18 @@ class Fake:
         follows. Ended between turns, the turn comes at once, in this thread: its turn takes no time, so no interrupt
         lands in it (the real one's ends under one, p31, p34) and it is no `burst` of the main thread's. Ended while a
         line's turn is under way, it waits for that turn (`after_turn`), unless a tool result of it folds the end in
-        first (`next_request`)."""
+        first (`fold_ended`)."""
         if "until" in bg:
             end = time.monotonic() + 60
             while not os.path.exists(bg["until"]) and time.monotonic() < end:
                 time.sleep(0.01)
         else:
             time.sleep(bg.get("seconds", 0))
-        self.task_end(bg["id"], id, "completed")
-        self.background_changed(drop=bg["id"])
-        if "then_result" not in bg:
-            return
-        with self.cond:
+        with self.cond:    # the end's frames and its noting are one step (`fold_ended`); `cond` is held when frames go out
+            self.task_end(bg["id"], id, "completed")
+            self.background_changed(drop=bg["id"])
+            if "then_result" not in bg:
+                return
             later = self.task_turns is not None
             if later:
                 self.task_turns.append(bg)
