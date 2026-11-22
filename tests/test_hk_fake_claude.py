@@ -738,7 +738,7 @@ def test_a_bash_call_of_exactly_three_seconds_has_a_task_started(tmp_path, start
 
 
 def test_a_long_bash_calls_task_started_comes_three_seconds_into_its_run(tmp_path, start):
-    """As probed on 2.1.330 (p18 of the R57 probe, `sleep 4`, both runs): the call's task_started 3.09 s after the
+    """As probed on 2.1.330 (p18 of the R57 probe, `sleep 4`): the call's task_started 3.09 and 3.05 s after the
     assistant frame that carries it, not at its start; its task_notification at its end, then its result. The call began
     after the line was written, so a frame `TASK_AFTER_S` into it can't be seen sooner than that after the write,
     however loaded the host."""
