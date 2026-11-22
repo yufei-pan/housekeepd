@@ -1039,6 +1039,19 @@ def test_enter_sends_a_tap_the_window_was_scrolled_back_to_by_hand():
     assert _sent(away + [["up"]] * (n - 1) + [["enter"]], size)[0] == []    # a line short of it: not drawn, not sent
 
 
+def test_a_number_after_a_scroll_brings_its_tap_into_view_drawn_marked():
+    size, away = (100, 12), [["1"]] + [["pgdn"]] * 3
+    assert MARKED_ALLOW not in _sent(away, size)[1]    # scrolled away from the tap
+    assert MARKED_ALLOW in _sent(away + [["1"]], size)[1]    # its number brings the row back, drawn marked
+    assert "> [2] Deny prompt 31" in _sent(away + [["2"]], size)[1]    # another number brings its row too
+    assert _sent(away + [["1", "enter"]], size)[0] == [ALLOW]    # a number and Enter typed together send at once
+
+
+def test_tab_after_a_scroll_brings_the_next_tap_into_view():
+    size, away = (100, 12), [["1"]] + [["pgdn"]] * 3
+    assert "> [2] Deny prompt 31" in _sent(away + [["tab"]], size)[1]    # Tab marks the next tap, drawn
+
+
 def _expected():
     c = case_detail(23, taps=["resolve", "expected", "dismiss"], expected_words="Mark this as expected on hub?")
     return _Client(cases={23: c}), [tui.CaseView(23)], [["2"], ["enter"]], ("/api/cases/23/expected", {})
@@ -2030,7 +2043,8 @@ def test_not_a_terminal_help_and_an_agent(api):
     r = hk("tui", "-h")
     assert r.returncode == 0 and "zellij's web client" in r.stdout and "docs/limitations.md" in r.stdout
     assert "Enter sends it" in r.stdout and "type y, Enter" in r.stdout
-    assert "each under its own heading (Needs you, Notes, housekeepd's agent, Other open" in r.stdout    # its groups
+    groups = "each under its own heading (Needs you, Notes, housekeepd's agent, Other open cases)"
+    assert groups in " ".join(r.stdout.split())    # its groups, whatever the wrap
     assert 'a tool marked "page only" runs only from the page.' in r.stdout
     assert max(len(line) for line in r.stdout.splitlines()) <= 120
     assert hk("tui", "x").returncode == 2
