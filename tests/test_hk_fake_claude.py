@@ -457,7 +457,7 @@ def test_interrupt_ends_a_tool_in_the_order_seen(tmp_path, start):
         {"result": "success", "text": "second turn"}]])
     proc = start(fake)
     proc.say("x")
-    started = proc.next("system", "task_started")    # over two seconds, so it has one
+    started = proc.next("system", "task_started")    # over three seconds, so it has one
     use = proc.blocks("tool_use")[0]
     assert started["tool_use_id"] == use["id"]
     assert started["task_type"] == "local_bash"
@@ -674,6 +674,9 @@ def test_before_init_cancel_queued_drops_both_and_no_turn_runs(tmp_path, start):
 
 
 def test_interrupt_ends_a_prompt_in_the_order_seen(tmp_path, start):
+    """As probed on 2.1.330 (p29 of the R57 probe, both runs): the prompt's `control_cancel_request`
+    first, then the interrupt's answer, the cut tool_result (the short words), `[Request interrupted by user for tool
+    use]` and an error result `aborted_tools`, with the open prompt counted as a denial."""
     ask = {"tool": "Bash", "input": {"command": "touch x"}}
     fake = make_fake_claude(tmp_path, [[{"ask": ask}, {"text": "not after an interrupt"}, DONE]])
     proc = start(fake)
@@ -942,10 +945,11 @@ HOLDS = {"sleep": {"sleep": 60}, "wait_file": {"wait_file": "/nonexistent/r57"},
 
 @pytest.mark.parametrize("hold", [*HOLDS, "steps_ended"])
 def test_a_plain_interrupt_outside_a_tool_ends_the_turn_and_what_waits_runs_after(tmp_path, start, hold):
-    """As probed on 2.1.330 (p01, p02, p04 of the R57 probe): an interrupt during model output, or the wait before it,
-    is answered at once (listing the waiting line as still queued), and the turn ends: `[Request interrupted by user]`,
-    an error result `aborted_streaming` with stop_reason null, the line `cancelled`. The waiting line then starts a turn
-    of its own. Every step that holds a turn, and the end of the steps with the turn open, plays model output."""
+    """As probed on 2.1.330 (p01, p02 of the R57 probe): an interrupt while the model writes is answered at once (listing
+    the waiting line as still queued), and the turn ends: `[Request interrupted by user]`, an error result
+    `aborted_streaming` with stop_reason null, the line `cancelled`. The waiting line then starts a turn of its own. The
+    text is out in every case, and each holds the turn another way: every step that holds a turn, and the end of the
+    steps with the turn open, plays model output. (p04, an interrupt on the `init`, before any output, is not a case.)"""
     fake = make_fake_claude(tmp_path, [[{"text": "1\n2\n3"}, *([HOLDS[hold]] if hold in HOLDS else []), DONE]
                                        if hold in HOLDS else [{"text": "1\n2\n3"}]])
     proc = start(fake)
@@ -970,7 +974,8 @@ def test_a_plain_interrupt_outside_a_tool_ends_the_turn_and_what_waits_runs_afte
 
 def test_cancel_queued_outside_a_tool_drops_what_waits_and_ends_the_turn(tmp_path, start):
     """As probed on 2.1.330 (p03 of the R57 probe): the waiting line is cancelled before the answer, which lists it, and
-    the turn ends as a plain interrupt ends it; nothing else runs."""
+    the turn ends as a plain interrupt ends it; nothing else runs. The exit 1 at stdin's end is extrapolated: R31's r26
+    (an `aborted_tools` result, then exit 1) is the only log of one, and none closes stdin after a text-only abort."""
     fake = make_fake_claude(tmp_path, [[{"text": "1"}, {"sleep": 60}, DONE, {"wait_user": True}, DONE]])
     proc = start(fake)
     proc.say("count", U1)
@@ -1060,10 +1065,12 @@ def test_a_sigterm_at_a_folds_started_lets_its_status_out_first(tmp_path, start)
     assert {"spawn": 0, "signal": 15} in fake._log()
 
 
-def test_a_sigterm_at_a_later_lines_started_lets_its_init_and_status_out_first(tmp_path, start):
-    """As probed on 2.1.330 (p19, p20 of the R57 probe; b02 `term_started_2nd`, b05 of the R31 build): a SIGTERM at
-    the `started` of a line after a good result lets that turn's init and status out, then exits 143 with no result."""
-    fake = make_fake_claude(tmp_path, [[DONE, {"kill_at": "started", "signal": 15}, {"wait_user": True}, DONE]])
+@pytest.mark.parametrize("frame", ["started", "init"])
+def test_a_sigterm_at_a_later_lines_started_lets_its_init_and_status_out_first(tmp_path, start, frame):
+    """As probed on 2.1.330 (p19 at the `started`, p20 at the `init`, of the R57 probe; b02 `term_started_2nd`, b05 of
+    the R31 build): a SIGTERM at the `started` or the `init` of a line after a good result lets that turn's init and
+    status out, then exits 143 with no result."""
+    fake = make_fake_claude(tmp_path, [[DONE, {"kill_at": frame, "signal": 15}, {"wait_user": True}, DONE]])
     proc = start(fake)
     proc.say("x", U1)
     proc.next("result")

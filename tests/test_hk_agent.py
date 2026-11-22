@@ -959,8 +959,9 @@ def test_words_typed_to_claude_go_through_the_door(runner, fake, clock):
     play(fake, [{"ask": BASH}] + GOOD)
     cid = runner.ask(None, "first words " + k, clock.t)
     p = asked(runner, cid)
-    # both wait while the prompt does, and the denial's tool result folds them in (p09 of the R57 probe; b03 of the R31
-    # build, for an allowed prompt); no assertion depends on the fold
+    # both wait while the prompt does, and the denial's tool result takes them in (p09 of the R57 probe wrote one line
+    # while a prompt was held, and the denial folded it in; b03 of the R31 build, an allowed prompt); no assertion
+    # depends on the fold
     runner.ask(cid, "then " + k, clock.t)
     runner.tell(cid, "a verdict about " + k, clock.t)
     runner.answer(prompt_id=p["id"], allow=False, message="not with " + k, who="hk", now=clock.t)
@@ -3596,8 +3597,8 @@ def test_a_process_whose_end_raised_voids_its_open_prompt(runner, fake, clock, m
 # turn's result (r21).
 WORKING = [{"text": "working"}]
 # The same, stopped with its process still on its way out when the daemon stops: the interrupt ends the turn at once, as
-# the real CLI's did (p01 to p05 of the R57 probe), and the process stays until it is killed, where the real one left
-# 0.3 to 0.7 s after stdin's end.
+# the real CLI's did (p01 to p05 of the R57 probe), and the process stays until it is killed (or 60 s), where the real one
+# left 0.31 to 0.71 s after stdin's end.
 LEAVING = [{"linger": True}, *WORKING]
 
 
@@ -5051,7 +5052,8 @@ def test_a_stop_after_the_turns_result_to_an_old_cli_says_the_cancel_wasnt_confi
     anything, and `unseen` no longer holds the word, so the line must still say the cancel wasn't confirmed (it reads
     `stamps`, never `unseen`). The word's own turn is the one the interrupt ends: the real CLI starts it at once after
     the result (r21; p23 of the R57 probe), and a plain interrupt with no turn running ends the turn of the line about
-    to start (runs 10 and 12 of the 2.1.325 probe), before any model call, so it never runs."""
+    to start, before any model call, so it never runs. That last is extrapolated: runs 10 and 12 of the 2.1.325 probe held
+    a first line before its init, and no log has an interrupt right after a result."""
     cid, hold = a_word_queued_at_a_result(runner, fake, clock, tmp_path, capabilities=[])
     runner.stop_turn(cid, "the user", clock.t)
     assert stop_lines(runner, cid) == ["stopped: the user; " + UNCONFIRMED]
@@ -5443,7 +5445,10 @@ def use(id, command):
 
 def test_a_prompt_crossing_a_stop_is_no_block_and_no_run(runner, fake, clock, gate):
     """The CLI wrote a can_use_tool just before it read the interrupt, then cancelled it; its error result lists it. The
-    script plays that answer to the interrupt as raw events, so the fake's own ends nothing (`ignore_interrupt`)."""
+    script plays that answer to the interrupt as raw events, so the fake's own ends nothing (`ignore_interrupt`). The order
+    played is the Stop's answer first, then the request, its cancel, the cut and the result. The request written before
+    the answer, which a crossing means, is not played (no probe has it, and it would take a fake step that holds the
+    answer until the request is out)."""
     cut = {"event": {"type": "user", "parent_tool_use_id": None, "message": {"content": [
         {"type": "tool_result", "tool_use_id": "t1", "content": "The user doesn't want to proceed.", "is_error": True}]}}}
     denied = {"event": {"type": "result", "subtype": "error_during_execution", "is_error": True,

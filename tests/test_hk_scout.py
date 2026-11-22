@@ -1205,7 +1205,7 @@ def test_hk_scout_just_after_hk_stop_starts_a_new_look(runner, fake, clock, tmp_
 def test_a_stopped_look_at_the_next_at_costs_no_look(runner, fake, clock, tmp_path):
     cid, gate = stopped_look(runner, fake, clock, tmp_path)
     assert runner.maybe_scout(clock.t) is True
-    assert row(runner, cid)["closed"] is None    # no turn has ended on it yet: the following `at` closes it
+    assert row(runner, cid)["closed"] is None    # its process lingers until the gate, so it isn't closed yet: the following `at` closes it
     gate.write_text("")
     settle(runner, clock, [c["id"] for c in scouts(runner) if c["id"] != cid][0])
     settle(runner, clock, cid)
