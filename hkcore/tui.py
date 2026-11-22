@@ -550,8 +550,9 @@ _PARTIAL = re.compile(r"\x1b(?:\[[0-?]*[ -/]*|O)?\Z")    # a sequence cut before
 
 def parse_keys(text):
     """The keys in `text`: a name for an arrow, Enter and the like ("up", "enter", "esc"), else the character. An Esc
-    that starts no sequence is "esc"; a sequence not listed (a focus or mouse report) and other control characters are
-    nothing."""
+    that starts no sequence is "esc"; a sequence not listed (a focus or mouse report) is nothing; any other whitespace
+    character (a no-break space, U+2028, a form feed: what a web page's text carries) is a space, as paste_text takes
+    it, and any other control character is nothing."""
     keys, i = [], 0
     while i < len(text):
         if text[i] == "\x1b":
@@ -563,7 +564,7 @@ def parse_keys(text):
             keys.append("esc")
         else:
             c = text[i]
-            keys.append(CONTROL_NAMES.get(c, c if c.isprintable() else None))
+            keys.append(CONTROL_NAMES.get(c, c if c.isprintable() else " " if c.isspace() else None))
         i += 1
     return [k for k in keys if k]
 

@@ -512,7 +512,21 @@ def test_keys():
                                                                       "backtab"]
     assert tui.parse_keys("\x1bq") == ["esc", "q"]    # Esc then q: never a sequence
     assert tui.parse_keys("\x1b[I\x1b[<0;3;4M\x01é") == ["é"]    # a focus or mouse report, a control: nothing
+    assert tui.parse_keys("a\tb\r\nc") == ["a", "tab", "b", "enter", "enter", "c"]    # the named keys stay named
     assert tui._PARTIAL.search("\x1b") and tui._PARTIAL.search("x\x1b[1") and not tui._PARTIAL.search("\x1b[A")
+
+
+def test_a_paste_with_no_marks_keeps_its_spaces_as_keys_into_a_field():
+    """zellij's web client on a touch device sends a paste one character at a time: whatever whitespace a web page
+    carries (a no-break space, U+2028, a vertical tab, a form feed, an ideographic space) is a space, as in a marked
+    paste (paste_text), and any other control character is nothing. A space sends nothing in any view
+    (test_only_enter_sends)."""
+    text = "disk\u00a0full a\u2028b\x0bc\x0cd\u3000e\x00f\x07g"
+    assert tui.parse_keys(text) == list("disk full a b c d efg")
+    assert tui.paste_text(text) == "disk full a b c d efg"    # the one rule for both paths
+    view = tui.FormView(CHANGES, ["hub"])    # the unit field
+    _drive(_Client(), [tui.ToolsView(), view], [[k] for k in tui.parse_keys(text)])
+    assert view.values == ["disk full a b c d efg"]
 
 
 def _marked(lines):
@@ -854,7 +868,7 @@ def _acting():
             "form": form}, (st, {24: waiting}, tools)
 
 
-PASTED_AS_KEYS = ["see 2 lines below", "rm -rf /tmp/a", "error 1 of 3", "1y", "pa", "yes"]
+PASTED_AS_KEYS = ["see 2 lines below", "rm -rf /tmp/a", "error 1 of 3", "1y", "pa", "yes", "disk\u00a0full 1\u2028y"]
 ONE_KEYS = [chr(c) for c in range(0x20, 0x7f)] + ["tab", "backtab", "up", "down", "left", "right", "pgup", "pgdn",
                                                   "home", "end", "esc"]
 
