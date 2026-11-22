@@ -1001,8 +1001,8 @@ def test_a_reply_with_its_good_result_closing_at_a_restart_is_not_a_look_closing
     runner.tick(clock.t)
     runner._next_from_the_queue = real
     wait_until(lambda: state(runner, cid) == "closing")
-    assert row(runner, cid)["agent_last"] == "ok" and row(runner, cid)["agent_reply"] == 1
-    again = restarted(runner)
+    assert row(runner, cid)["agent_last"] == "" and row(runner, cid)["agent_reply"] == 1
+    again = restarted(runner)    # the process's end, at the stop, writes `ok`: what the next start reads
     try:
         case = row(again, cid)
         assert case["closed"] is None and case["agent_reply"] == 1 and case["agent_state"] == "idle"
@@ -1229,7 +1229,7 @@ def test_a_good_look_in_closing_is_still_on(runner, fake, clock, tmp_path):
     play(fake, GOOD + [{"wait_file": str(gate)}])
     cid = runner.scout_now(clock.t)
     settle(runner, clock, cid, "closing")
-    assert row(runner, cid)["agent_last"] == "ok"
+    assert row(runner, cid)["agent_last"] == ""
     with pytest.raises(ScoutBusy):
         runner.scout_now(clock.t)
     gate.write_text("")
