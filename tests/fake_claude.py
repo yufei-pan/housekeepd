@@ -160,8 +160,8 @@ What the logs show that it doesn't play:
   signal, in the 8 runs that dropped the turn. A SIGTERM read in the millisecond of `completed` or the next let the
   `init` out (p07 termd_3 a to c, termd_4). Here `completed` goes out right after the result, so a `kill_at` of
   `completed` ends the process there with no `init`, as in those 8 runs: the frames out match, but the fake's signal
-  comes just after the frame, where theirs came just before it (0 or 1 ms after the result); the stop of termd_3
-  and termd_4 is not played;
+  comes just after the frame, where theirs came first, 0 or 1 ms after the result (the frame 5 to 14 ms after it);
+  the stop of termd_3 and termd_4 is not played;
 - a background task's end at a SIGTERM: with one running, the real CLI sent its `task_notification` `stopped`, a
   `task_updated` and the `background_tasks_changed` that drops it 3 to 10 ms after the signal, ahead of a cut call's
   result, and exited 143 0.45 to 0.76 s later (17 of 17 SIGTERM runs of the R73 probe). Here the exit comes with no
@@ -1069,9 +1069,10 @@ class Fake:
         self.background_ends(step["task_end"])
 
     def do_task_turn(self, step):
-        """A background task's own turn, which no line started, whole: an init and a status naming none, a thinking
-        block, its text, and a result with no lifecycle frame (b02 of the R31 build; p02, p03 of the R71 probe). Only
-        between turns: the real CLI began none inside a turn (p02, p03, p08)."""
+        """A background task's own turn, which no line started, whole: an init and a status naming none, its text, and
+        a result with no lifecycle frame (b02 of the R31 build; p02, p03 of the R71 probe). The fake gives it a
+        thinking block too, as `turn` gives every turn; of those real ones, p02 a and p03 a and b had one, b02 and
+        p02 b none. Only between turns: the real CLI began none inside a turn (p02, p03, p08)."""
         if self.turn_open:
             self.bad_script("task_turn while a turn is under way: give that turn its result first")
         self.turn()

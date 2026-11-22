@@ -1633,8 +1633,8 @@ change takes it. Reviewers read this first and don't raise these again.
   later, when that turn ends; if the note's turn is then cut before Claude Code starts on the word (a second restart or
   a hard kill of housekeepd, or Claude Code dying, possibly minutes later), the word is on the case, Claude Code had it
   queued, and housekeepd holds nothing: after housekeepd's second restart or kill the next carry-on tells Claude only
-  the restart note, and after Claude Code dies the case goes `idle`/`failed` and the next message goes without the
-  word. Saying the word again works. B is no window of milliseconds.
+  the restart note, and after Claude Code dies in the note's turn the case goes `idle`/`failed` and the next message
+  goes without the word. Saying the word again works. B is no window of milliseconds.
 - Why: the empty turn is the first logged order where a process's first `init` comes before any `started`, so the reader
   takes it by the rule for a Claude Code that says nothing: an `init` takes the oldest word not yet started, and a
   result clears the rest. Fixing it changes the reader of which words Claude Code started, which has its own probes and

@@ -1433,8 +1433,8 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   in three probes' logs, besides the 33 with 0 above). Read as a turn's end, it would reset the count before the note's
   own turn ran, so a second restart in that turn would carry on again, and a second restart just before the note's
   `init` would read the turn as over and drop the note's turn with no word. As it is, both are a second restart before
-  the carried-on turn finished: the case stays stopped, with the line and the push, unless a word typed since the
-  carry-on began reset the count. A `queued` case starts its own text from `tick`, and a `limited` one keeps its
+  the carried-on turn finished: the case stays stopped, with the line and the push, unless words sent to the case since
+  the carry-on began reset the count. A `queued` case starts its own text from `tick`, and a `limited` one keeps its
   `agent_resume_at`. With no usable `command`, `running`, `waiting`, `closing` and `queued` cases go `idle`/`failed`
   with a line saying why, and keep their words; a turn that was cut off also pushes. A `limited` one finds out at its
   next try.
