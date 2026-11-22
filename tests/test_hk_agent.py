@@ -2400,7 +2400,7 @@ def test_a_stop_while_claude_writes_ends_on_the_interrupts_result(runner, fake, 
     cid = runner.ask(None, "go", clock.t)
     stuck(runner, cid)
     runner.stop_turn(cid, "the user", clock.t)
-    wait_until(lambda: exits(fake) == [1])    # the error result's code, at stdin's end
+    wait_until(lambda: exits(fake))    # it leaves at stdin's end; the daemon ignores a stopped process's code
     settle(runner, clock, cid)
     assert len(interrupts(fake)) == 1 and not fake.signals(0)
     assert texts(runner, cid, "agent") == ["started", "stopped: the user"]
@@ -2424,7 +2424,7 @@ def test_stop_with_a_prompt_open_adds_no_second_line(runner, fake, clock):
     p = asked(runner, cid)
     runner.stop_turn(cid, "the user", clock.t)
     settle(runner, clock, cid)
-    assert exits(fake) == [1]    # the error result's, and no failure
+    wait_until(lambda: exits(fake))    # it leaves by itself; the daemon ignores a stopped process's code
     assert texts(runner, cid, "asked") == ["Claude asked to run `touch /srv/data/x`: void, stopped"]
     assert texts(runner, cid, "agent") == ["started", "stopped: the user"]
     assert not tool_lines(runner, cid)    # it never ran
@@ -3598,7 +3598,7 @@ def test_a_process_whose_end_raised_voids_its_open_prompt(runner, fake, clock, m
 WORKING = [{"text": "working"}]
 # The same, stopped with its process still on its way out when the daemon stops: the interrupt ends the turn at once, as
 # the real CLI's did (p01 to p05 of the R57 probe), and the process stays until it is killed (or 60 s), where the real one
-# left 0.31 to 0.71 s after stdin's end.
+# left 0.26 to 0.72 s after stdin's end (the 47 probe runs listed at `EOF_EXIT_S` in tests/fake_claude.py).
 LEAVING = [{"linger": True}, *WORKING]
 
 
@@ -5448,7 +5448,7 @@ def test_a_prompt_crossing_a_stop_is_no_block_and_no_run(runner, fake, clock, ga
     script plays that answer to the interrupt as raw events, so the fake's own ends nothing (`ignore_interrupt`). The order
     played is the Stop's answer first, then the request, its cancel, the cut and the result. The request written before
     the answer, which a crossing means, is not played (no probe has it, and it would take a fake step that holds the
-    answer until the request is out)."""
+    answer until the request is out; p29's prompt was seen before its interrupt was sent, so its frames do not cross)."""
     cut = {"event": {"type": "user", "parent_tool_use_id": None, "message": {"content": [
         {"type": "tool_result", "tool_use_id": "t1", "content": "The user doesn't want to proceed.", "is_error": True}]}}}
     denied = {"event": {"type": "result", "subtype": "error_during_execution", "is_error": True,

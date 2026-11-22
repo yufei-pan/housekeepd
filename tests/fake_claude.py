@@ -19,7 +19,10 @@ gets a turn of its own after the interrupted turn, as the real CLI runs them at 
 turn under way wherever it lands: a running tool or an open prompt is cut (`aborted_tools`; with the prompt's
 `control_cancel_request` first, p29), and anything else, model output or the wait before it, ends with `[Request
 interrupted by user]` and an error result (`aborted_streaming`, p01 to p05); so does one between a tool_use and its
-prompt, which is then never sent, the tool_use getting a result with the refusal's words and no denial counted (p32).
+prompt, which is then never sent: the tool_use gets a result with the refusal's words, and no denial is counted (p32
+and p35). p32's interrupt was read before the tool_use message's `message_stop` (stop_reason null, the stream's last two
+events after the user text); p35's was sent on that `message_stop`, in the 25 to 32 ms before the prompt would have gone
+out (the stream had ended: stop_reason `tool_use`), which is the order the fake plays. Later in that window is not probed.
 With no turn running, it aborts the turn of the message waiting to start, before any model call: the init and status,
 the user text and the error result (as probed on 2.1.325); with a background task running and no turn, it is answered
 and the task goes on (p30).
@@ -52,7 +55,14 @@ What it plays that no log showed:
 - an `ignore_interrupt` step: an interrupt is answered and ends nothing, a stand-in for a CLI whose turn is stuck, which
   the daemon's SIGTERM backstop is for (no probe showed one);
 - a `linger` step: the exit at stdin's end waits for a file, or for a signal (60 s at most), where a test needs a process
-  still on its way out. The real exit took 0.31 to 0.71 s, the fake's own (`EOF_EXIT_S`) is 0.05 s;
+  still on its way out. The real exit took 0.26 to 0.72 s (`EOF_EXIT_S` has the run set), the fake's own is 0.05 s;
+- an `ignore_term` step: SIGTERM is ignored, a stand-in for a process that won't go (every SIGTERM probe exited 143);
+- a call of a tool `--tools` leaves out: its result is `NO_SUCH_TOOL`'s, with no rule, prompt or denial (M17 checks it on
+  the real CLI; no R57 log has one);
+- an interrupt read between a tool_use and the start of a tool that needs no prompt (a rule allows it, as `sleep` was
+  in the probes): it cuts a running tool (`CUT_RUNNING`, `aborted_tools`). No log has an interrupt there: p32 and p35
+  are a tool that needed a prompt;
+- the words of the turn a plain interrupt's waiting line gets (`ran: <its words>`), which the real model chose;
 - a rejected `rate_limit_event` followed by an exit with no result (the rejected shape is assumed: the probes' `.full`
   logs hold `allowed` and `allowed_warning` events only, and a rejected one can't be provoked on purpose);
 - a plain interrupt with no turn open dooms the line about to start, wherever the script stands. 2.1.325's runs 10 and 12,
@@ -67,22 +77,25 @@ What it plays that no log showed:
 
 What the logs show that it doesn't play:
 - a message waiting when stdin ends, or at a result: the real CLI starts it at once, after the turn's result (p23, r21)
-  and exits 0 after its own. Here it is never started, unless a plain interrupt came: a test that wants it run gives it
-  a `wait_user` (R55's call: playing it rewrites the tests of held words that end there);
-- the background subagent's prompt open at the main turn's result (p24), and sent after one (p11), with `agent_id` on
-  the request and a `parent_tool_use_id` on its tool_use: no step plays either (`control()` holds its step until the
-  answer);
+  and exits 0 after its own. Here it is never started, unless a plain interrupt was read before the steps end: a test
+  that wants it run gives it a `wait_user` (R55's call: playing it rewrites the tests of held words that end there);
+- the background subagent's prompt still open at the main turn's result (p24): `control()` holds its step until the
+  answer, so the main turn's own result can't go out meanwhile. A prompt sent after a result (p11) is playable (a
+  `result` step, then an `ask` with `parent` and `agent_id`); a background agent's own frames are not (`do_task` sends
+  `is_backgrounded` false, and no step ends a local agent with a `task_notification`);
 - an interrupt in a background task's own turn (p31, p34): it ends that turn like any other, with no frame for a line.
   The turn takes no time here, so none lands in it;
 - what an interrupt's abort sends besides its answer, the user text and the error result: the partial text the model
-  had (p01 to p03, p31), which housekeepd shows as a line of Claude's, and the stream's `message_delta` and
-  `message_stop` after the user text, which it ignores;
-- the `stop_reason` `tool_use` of an abort in a turn that ran a tool earlier (p05): always null here, which housekeepd
-  doesn't read;
+  had (p01 to p03, p05, p31), which housekeepd shows as a line of Claude's, and the stream's `message_delta` and
+  `message_stop` after the user text (p01 to p03, p05, p31, p32), which it ignores;
+- the `stop_reason` of an `aborted_streaming` result in a turn that ran a tool earlier (p05): `tool_use` there, null
+  here, which housekeepd doesn't read. (An `aborted_tools` result says `tool_use` here as there, p29, and so does a
+  cut tool_use that never got its prompt, p35.);
 - p04: a turn an interrupt ends at its `init` has no thinking block, which housekeepd doesn't read. Here the block comes,
   unless the interrupt was read before the line was taken;
-- a SIGTERM while the model writes, no tool running (p33): the stream's text deltas went on for 0.43 to 0.55 s (housekeepd
-  adds them to a live text), then exit 143 with no assistant text and no result. Here it exits at once;
+- a SIGTERM while the model writes, no tool running (p33): the stream's text deltas went on for 0.40 to 0.53 s after the
+  signal (housekeepd adds them to a live text), then exit 143 with no assistant text and no result. Here it exits at
+  once;
 - the turn's text in the result stdin's end gives a turn the steps left open (p22): empty here (a good result's words
   are unread);
 - a foreground Bash's `task_started` 3 s into the call (`TASK_AFTER_S`): sent at its start here, where housekeepd takes
@@ -119,17 +132,20 @@ TOOLS = ["Task", "AskUserQuestion", "Bash", "CronCreate", "CronDelete", "CronLis
          "WebFetch", "WebSearch", "Workflow", "Write"]
 # What a call of a tool `--tools` left out gets. Not captured yet (M17 checks it on the real CLI): no rule, no prompt, no denial.
 NO_SUCH_TOOL = "<tool_use_error>Error: No such tool available: %s</tool_use_error>"
-# The fake's beat between stdin's end and its exit; its first commit kept no reason for 0.05. The real CLI took 0.31 to
-# 0.71 s (34 R57 probe runs that closed stdin with nothing left to run). No test needs that window but the ones that ask
-# for it with `linger`, and 665 fakes of one suite run (6230 tests) end at stdin's end: the real wait would add 170 to
-# 440 s of worker time to it.
+# The fake's beat between stdin's end and its exit; its first commit kept no reason for 0.05. The real CLI took 0.264 to
+# 0.715 s after stdin's end in the 47 R57 probe runs (p01 to p35, p30_a's 0.264 s the shortest) that closed it with nothing
+# left to run: every run that closed stdin but p22 and p23 (a turn open at the close) and p28 (2.0 s: its start-up hooks
+# were still running). No test needs that window but the ones that ask for it with `linger`, and 665 fakes of one suite
+# run (6230 tests) end at stdin's end: the real wait would add about 140 to 440 s of worker time to it.
 EOF_EXIT_S = 0.05
 LINGER_MAX_S = 60    # `linger`'s cap, as the other waits': twice wait_until's 30 s, so a test that never releases it fails
 # on its own timeout first, and the process still ends
 BAD_SCRIPT = 3
-# A foreground Bash gets a task_started when it runs longer than this. R57 probe, 2.1.330: 3.04 to 3.14 s after the
-# tool_use in 18 of 18 calls that ran 3 s or more (sleeps of 3, 4 and 6 s, p06 to p08, p12 to p15, p18, p24), none in the
-# calls that ran less than 1.6 s. The real frame comes that long into the call; this fake sends it at the tool's start.
+# A foreground Bash gets a task_started when it runs this long or longer. R57 probe, 2.1.330: 3.04 to 3.14 s after the
+# assistant frame that carries the call, in 18 of 18 calls that ran 3 s or more (sleeps of 3, 4 and 6 s, p06 to p08, p12
+# to p15, p18, p24), none in the calls that ran less than 1.6 s. So the probes bound the real threshold to (1.6, 3.0] s,
+# and a step of exactly 3 s gets the frame, as a real `sleep 3` did. The real frame comes that long into the call; this
+# fake sends it at the tool's start.
 TASK_AFTER_S = 3
 # What a run may begin with, before its first line is taken: how the process starts (`start_after`), what it will do
 # (`kill_at`) and how it will leave (`linger`). A turn's own steps can't carry them: an interrupt that cuts the turn first
@@ -160,8 +176,10 @@ INTERRUPTED = "[Request interrupted by user for tool use]"
 INTERRUPTED_START = "[Request interrupted by user]"    # a turn an interrupt ended outside a tool or a prompt
 DIAGNOSTIC = "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"
 # Such a turn's error result: `stop_reason=null` with no tool before it in the turn, as at the init (p04); after one, the
-# tool_use's (p05). The fake says null: no hkcore code reads stop_reason, and the words of an error result reach a line
-# only when housekeepd didn't stop the turn (a Stop's own result is no failure).
+# tool_use's (p05), and so for a tool_use cut before its prompt once its message had ended (p35, DIAGNOSTIC; p32's
+# landed before the message's end: null). The fake says null for an `aborted_streaming` result except for that cut tool_use:
+# no hkcore code reads stop_reason, and the words of an error result reach a line only when housekeepd didn't stop the
+# turn (a Stop's own result is no failure).
 STREAM_DIAGNOSTIC = "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null"
 CLOSED_WAITING = "Tool permission request failed: AbortError: Tool permission stream closed before response received"
 CLOSED = "Tool permission request failed: AbortError: Stream closed"
@@ -424,10 +442,9 @@ class Fake:
                         self.lifecycle(stamp, "cancelled")
                     self.answers_of[line.get("request_id")] = {"still_queued": [], "cancelled": stamped}
                 else:
-                    if not self.ignore_interrupt:    # a stuck turn ends nothing and starts nothing
-                        self.run_queued = True
-                        if not (self.busy or self.turn_open) and self.messages:
-                            self.doomed = self.messages[0]    # the turn it was about to start
+                    self.run_queued = True
+                    if not (self.busy or self.turn_open or self.ignore_interrupt) and self.messages:
+                        self.doomed = self.messages[0]    # the turn it was about to start
                     self.answers_of[line.get("request_id")] = {
                         "still_queued": stamped if CANCELS in self.capabilities else []}
                 if self.busy and not self.ignore_interrupt:    # the step in progress answers it, in the order seen
@@ -646,8 +663,9 @@ class Fake:
         `[Request interrupted by user]`, an error result `aborted_streaming`, the lines `cancelled`. The real one also
         sent the partial text it had and the stream's last two events (`message_delta`, `message_stop`), which a step
         here never has. A plain interrupt's waiting lines run after it. `tool` is (id, parent) of a tool_use that went out
-        with no result: its result, with the refusal's words, comes first, as for an interrupt between a tool_use and its
-        prompt, which was then never sent (p32)."""
+        with no result, its message ended: its result, with the refusal's words, comes first, and the result's stop_reason
+        is the tool_use's, as for an interrupt between a tool_use and its prompt, which was then never sent (p35; p32's
+        came before the message's end, with stop_reason null)."""
         with self.cond:
             cut, self.cut = self.cut, False
         if not cut:
@@ -656,7 +674,8 @@ class Fake:
             self.tool_result(tool[0], CUT, True, tool[1], goes_on=False)
         self.event("user", message={"role": "user", "content": [{"type": "text", "text": INTERRUPTED_START}]},
                    parent_tool_use_id=None)
-        self.result("error_during_execution", STREAM_DIAGNOSTIC, None, None, "aborted_streaming", None)
+        self.result("error_during_execution", DIAGNOSTIC if tool else STREAM_DIAGNOSTIC, None, None, "aborted_streaming",
+                    "tool_use" if tool else None)    # the tool_use's message had ended (p35); a text's hadn't
         raise Aborted
 
     def go_busy(self, kind):
@@ -827,7 +846,7 @@ class Fake:
 
     def do_tool(self, step):
         """Optional "id" names the tool_use, for a script whose later steps refer to it; "until" is a file the tool
-        waits for, instead of `seconds`. A Bash tool that runs over TASK_AFTER_S seconds has a task_started (sent when it
+        waits for, instead of `seconds`. A Bash tool that runs TASK_AFTER_S seconds or more has a task_started (sent when it
         starts, where the real one's came TASK_AFTER_S seconds in) and a task_notification; "task_started": true/false
         forces it."""
         parent, seconds = step.get("parent"), step.get("seconds", 0)
@@ -842,7 +861,7 @@ class Fake:
             self.system("permission_check_status", tool_use_id=id, status="checking")
             self.system("permission_check_status", tool_use_id=id, status="done")
         task = None
-        if step["tool"] == "Bash" and step.get("task_started", seconds > TASK_AFTER_S):
+        if step["tool"] == "Bash" and step.get("task_started", seconds >= TASK_AFTER_S):
             task = self.new_id("task")
             self.system("task_started", task_id=task, run_id="run_" + task, tool_use_id=id, task_type="local_bash",
                         is_backgrounded=False, description=step.get("input", {}).get("description", ""))
@@ -987,10 +1006,10 @@ class Fake:
         self.wait(lambda: os.path.exists(step["wait_file"]), 60, 0.01)
 
     def do_start_after(self, step):
-        """Only as a run's first steps (alone, or with a `kill_at`): the CLI's start-up lasts until the file exists (60 s at
-        most), so what is written meanwhile (messages, an interrupt) reaches it before its first init. The real one's
-        first `queued` came 0.41 to 0.81 s after the spawn when the line was written at once (52 new sessions of the R57
-        probe)."""
+        """Only as one of a run's lead steps (`LEAD_STEPS`, with a `kill_at` or a `linger` beside it): the CLI's start-up
+        lasts until the file exists (60 s at most), so what is written meanwhile (messages, an interrupt) reaches it before
+        its first init. The real one's first `queued` came 0.44 to 0.92 s after the spawn when the line was written at
+        once (the 52 new sessions of p01 to p26 of the R57 probe)."""
         self.do_wait_file({"wait_file": step["start_after"]})
 
     def run_the_queued(self):
@@ -1030,9 +1049,9 @@ class Fake:
 
     def do_linger(self, step):
         """From here the exit at stdin's end waits until the file exists (true: no file, so until a signal ends it; 60 s
-        at most). The real CLI left 0.31 to 0.71 s after stdin's end (34 R57 probe runs; 2 s in p28, with its hooks still
-        starting), where EOF_EXIT_S is 0.05 s: a test that needs a process still on its way out, a stopped turn's when the
-        daemon stops or the next look starts, stretches that."""
+        at most). The real CLI left 0.26 to 0.72 s after stdin's end (47 R57 probe runs, listed at EOF_EXIT_S; 2 s in p28,
+        with its hooks still starting), where EOF_EXIT_S is 0.05 s: a test that needs a process still on its way out, a
+        stopped turn's when the daemon stops or the next look starts, stretches that."""
         self.linger = step["linger"]
 
     def do_ignore_interrupt(self, step):

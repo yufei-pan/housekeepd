@@ -717,6 +717,19 @@ def test_closing_stdin_during_a_prompt_denies_it_and_the_turn_goes_on(tmp_path, 
     assert not proc.of("control_cancel_request")
 
 
+def test_a_bash_call_of_exactly_three_seconds_has_a_task_started(tmp_path, start):
+    """As probed on 2.1.330 (the R57 probe's `sleep 3` calls, p06 to p08): a foreground Bash call that ran 3 s had its
+    task_started, 3.04 s in, and none came in the calls under 1.6 s, so the threshold lies in (1.6, 3.0] s. A step of
+    exactly `TASK_AFTER_S` seconds gets it: a strict `>` gave it none."""
+    fake = make_fake_claude(tmp_path, [[{"tool": "Bash", "input": {"command": "sleep 3"}, "seconds": 3}, DONE]])
+    proc = start(fake)
+    proc.say("x")
+    assert proc.next("system", "task_started")["tool_use_id"] == proc.blocks("tool_use")[0]["id"]
+    proc.interrupt()    # the call needn't run its 3 s
+    assert proc.next("result")["terminal_reason"] == "aborted_tools"
+    proc.finish()
+
+
 def test_a_tool_runs_its_time_and_reports_at_the_end(tmp_path, start):
     fake = make_fake_claude(tmp_path, [[
         {"tool": "Bash", "input": {"command": "false"}, "output": "Exit code 1", "is_error": True, "seconds": 0.01},
@@ -1709,9 +1722,12 @@ def test_finish_ends_a_cut_turn_before_it_runs_a_waiting_line(tmp_path):
         ("aborted_streaming", None), ("completed", "ran: two")]
 
 
-def test_ignore_interrupt_schedules_no_waiting_line(tmp_path, start):
-    """A plain interrupt under `ignore_interrupt` ends nothing and runs nothing: at the steps' end the stuck turn is open,
-    and the line that waited still waits. It ran that line in the open turn: exit 3, a script error."""
+def test_a_waiting_line_waits_on_while_a_stuck_turn_stays_open(tmp_path, start):
+    """The steps end with a stuck turn open (`ignore_interrupt`) and a line waiting, after a plain interrupt that set
+    `run_queued` as it does anywhere: stdin's end gives the stuck turn its result and the line still waits, as the real CLI
+    keeps one until its turn ends. `finish` ran it in the open turn: exit 3, "wait_user while a turn is under way". (The
+    guard that kept the interrupt from setting `run_queued` under `ignore_interrupt` is gone: the race above covers this
+    one, and the real CLI starts a waiting line after a result anyway, p23.)"""
     gate = tmp_path / "go"
     fake = make_fake_claude(tmp_path / "f", [[{"ignore_interrupt": True}, {"text": "in"}, {"wait_file": str(gate)}]])
     proc = start(fake)
@@ -1814,11 +1830,12 @@ def test_an_interrupt_with_a_background_task_running_and_no_turn_is_answered_and
 
 
 def test_an_interrupt_between_a_tool_use_and_its_prompt_cuts_the_tool_use_and_sends_no_prompt(tmp_path):
-    """As probed on 2.1.330 (p32 of the R57 probe, both runs): an interrupt read after the tool_use and before its
-    can_use_tool sends no prompt. The answer comes, then the tool_use's own result with the refusal's words, then `[Request
-    interrupted by user]` (not the one for a tool) and an error result `aborted_streaming`, with no denial: the turn
-    ended outside a prompt. (Run in this process: the real window was about 40 ms, which no read from outside reaches
-    twice in a row.)"""
+    """As probed on 2.1.330 (p32 and p35 of the R57 probe, two runs each): an interrupt read after the tool_use and before
+    its can_use_tool sends no prompt. The answer comes, then the tool_use's own result with the refusal's words, then
+    `[Request interrupted by user]` (not the one for a tool) and an error result `aborted_streaming`, with no denial: the
+    turn ended outside a prompt. The interrupt is read here after the message's `message_stop`, as p35's was (sent on it),
+    so the result's stop_reason is the tool_use's; p32's, read before the `message_stop`, had null. (Run in this process:
+    the real window was 25 to 32 ms after the `message_stop`, which no read from outside reaches twice in a row.)"""
     fake, frames = in_process(tmp_path)
     fake.sort(user_line("one", U1))
     fake.do_wait_user({})
@@ -1833,10 +1850,12 @@ def test_an_interrupt_between_a_tool_use_and_its_prompt_cuts_the_tool_use_and_se
     with pytest.raises(fake_claude.Aborted):
         fake.do_ask({"ask": {"tool": "Bash", "input": {"command": "touch x"}}})
     after = frames[[f.get("type") for f in frames].index("control_response"):]
+    assert [f["event"]["type"] for f in frames if f.get("type") == "stream_event"][-1] == "message_stop"    # it had ended
     assert [f["type"] for f in after] == ["control_response", "user", "user", "result", "command_lifecycle"]
     cut = after[1]["message"]["content"][0]
     assert (cut["tool_use_id"], cut["is_error"], cut["content"]) == (sent[0], True, fake_claude.CUT)
     assert after[2]["message"]["content"] == [{"type": "text", "text": "[Request interrupted by user]"}]
     assert (after[3]["terminal_reason"], after[3]["stop_reason"], after[3]["permission_denials"]) == (
-        "aborted_streaming", None, [])
+        "aborted_streaming", "tool_use", [])
+    assert after[3]["errors"] == [fake_claude.DIAGNOSTIC]
     assert after[4]["state"] == "cancelled" and not [f for f in frames if f.get("type") == "control_request"]
