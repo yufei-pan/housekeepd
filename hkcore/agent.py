@@ -626,8 +626,11 @@ class AgentRunner:
 
     def _stopping(self):
         """The daemon's stop event is set, or `close()` was called. From here nothing spawns and no line is written; a
-        process's end leaves its row as it is, for the next start. The words are the one thing still written, when a
-        spawn or a message they were meant for can't happen now."""
+        process's end leaves its row as it is, for the next start. Three things are still done, because the next start
+        reads them: the words are written, when a spawn or a message they were meant for can't happen now (and an `init`
+        or a `result` still takes the ones it shows taken); a turn that crossed the close clears the row's `ok` at its
+        `init`, in `_on_event` ahead of this check; and a tool the stop cut gets its line (`_say`'s `cut`, from
+        `_on_user`). Skipping any of them while stopping loses what the next start needs."""
         return self._closed.is_set() or (self._stop is not None and self._stop.is_set())
 
     def close(self, timeout=2.0):

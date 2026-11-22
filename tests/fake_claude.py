@@ -1065,8 +1065,9 @@ class Fake:
 
     def run_the_queued(self):
         """Each message still waiting once the steps are done gets a turn of its own: after a plain interrupt, as the
-        real CLI runs them (probed on 2.1.325; p02, p14 of the R57 probe), and at stdin's end (p23, which had one line
-        waiting; with several, one turn each is the fake's own order): a good result saying `ran: <its words>`."""
+        real CLI runs them (probed on 2.1.325; p02 and p14 of the R57 probe, on 2.1.330), and at stdin's end (p23, which
+        had one line waiting; with several, one turn each is the fake's own order): a good result saying `ran: <its
+        words>`."""
         while True:
             with self.cond:
                 if not self.messages:
