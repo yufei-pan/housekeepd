@@ -1541,3 +1541,23 @@ entries go last, in the same commit as the change:
   speaks only package versions, the host only a release), translate once: in one function, only for the packagers the
   other side covers (the tracker files groups only for the distribution's own kernels, built from one package recipe),
   naming whatever it can't place as not asked, and erring toward showing a finding rather than hiding one.
+
+## 2026-11-22 A success can carry a decision, so the update run's notes are read on every run
+- Changed: the Updates card reads `update.service`'s last run on every run, not only a failed one (by the same run id
+  and `read_journal`), and shows each line of one fixed shape as a plain `note` finding keyed `update-note:<text>`: with
+  the colour codes out, two spaces, `note`, one or more spaces, the text. The shape is a new contract with the site's
+  update scripts (README "The update run's notes"). A script prints what the card shows on its own, a pending reboot,
+  in another word (`  reboot   ...`), so the card holds no rule about a note's words. A journal with no answer now makes
+  a good run's card the one line with exit 3 too, as it did a failed run's.
+- Why we had to change: the scripts' own rules held things back and said so only in their journal's summary (a new
+  major version of a tool not installed, firmware only reported, config files left to merge), and the card read a
+  run's journal only when the run failed, so a person was never told what the rules decided not to install.
+- Original design was wrong because: it took a run's journal as evidence for a failure only, as if a run that worked
+  had nothing to say; a job that decides by rule not to do something ends in success and still leaves the person
+  something to know. Its summary already marked such lines with a word (`note`), but nothing read the word.
+- Lesson: when a job decides by rule not to do part of its work, it says so in a fixed shape that its watcher reads on
+  every run, success or not, and the watcher shows it where it informs without pushing or asking. The kind of each line
+  is a word of the shape, set by the writer (`note`, `reboot`, `FAILED`); the reader never tells kinds apart by matching
+  the words a person reads, so what the watcher already shows by itself (a pending reboot) gets its own word at the
+  writer rather than a filter at the reader. This is 2026-11-03 "fields, set once at the source", for a line a script
+  prints.

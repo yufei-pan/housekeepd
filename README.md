@@ -83,7 +83,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | Tool | What it does |
 |---|---|
 | `host` | one card per host: CPU, memory, disks (space and inodes), NVMe and SSD health, network, top processes, failed units, core services |
-| `updates` | each host's daily update: when it last ran, whether it worked, which step failed, a pending reboot (its note has a Reboot button) |
+| `updates` | each host's daily update: when it last ran, whether it worked, which step failed, a pending reboot (its note has a Reboot button), and the notes its last run printed (see The update run's notes) |
 | `security` | listening sockets reachable beyond loopback and the tailnet, or published by a tunnel, checked against each host's expected list |
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
 | `guests` | Proxmox VMs and containers on a host |
@@ -950,6 +950,33 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
   - `note <unit> is still running after 85 min`, which is not a confirmation: the Updates card judges the run;
   - `note <unit> is running now, so nothing was started; the Updates card will judge it`: no start, no hand-off file,
     and no pause at once of an approved auto-fix (the finding decides at the check deadline).
+
+## The update run's notes
+
+A site's update script (the one `update.service` runs) can tell you what its own rules decided or found, such as a
+new major version it did not install, firmware it only reports, or config files it left for you to merge. Each such
+line is a **note**. The Updates card reads `update.service`'s last run on every run, whether the run worked or not,
+and shows each of its notes as a `note` finding: under Notes on the page and in `hk`, and among the notes in the
+digest. A note is never under Needs you and never pushed. It closes when a later run no longer prints it.
+
+The shape is a contract between the card and the scripts:
+
+- A note is a line of the run's journal that, with its terminal colour codes taken out, is two spaces, the word
+  `note` in lower case, one or more spaces, then the note's text, such as
+  `  note    opencode: Major 3 is available, not installed: opencode upgrade --major`. The spaces after `note` are
+  the script's own column.
+- No other line is a note, whatever it says: `note:` from a tool, `Note`, a `note` with more or less than two spaces
+  before it, or with nothing after it. Such a line is journal text, which `--detail` shows for a failed or stale run.
+- Print a note's text on one line. The card turns what can't print into a space and runs of spaces into one, and cuts
+  nothing. The same note printed twice in one run is one note.
+- Don't print as a note what the card shows on its own: a pending reboot (the card's reboot note) or a failed step.
+  Give those their own word, such as `  reboot   running kernel ..., reboot to switch` or `  FAILED  <step>`.
+- Each note is its own finding, keyed `update-note:<text>`. A note whose text changes (a newer version in it) is a new
+  finding, and the old one closes.
+- The card reads the run the way it reads a failed one: by the run's id, or the unit's last 400 lines when systemd
+  gives none. When journalctl gives no answer, the card is its one line with exit 3, so no note closes for that.
+- Only `update.service` is read for notes. `apt-daily-upgrade.service` and `dnf-automatic.service` belong to the
+  distribution and print none.
 
 ## The watchdog
 

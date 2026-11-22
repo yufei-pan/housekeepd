@@ -635,6 +635,17 @@ that answers nothing greys the card rather than leaving it at one line. After it
 with no answer (`systemctl show`, the new run's journal) one answer: the reading ends and the start's own exit decides
 (124 still running, 0 a note, anything else a fail with systemctl's words), with no step named.
 
+**The run's notes** (README "The update run's notes"). On every run the card also reads `update.service`'s last run
+(`NOTES_UNIT`: the site's own script; the distribution's units print none), by the same `read_journal` and the same run
+id as a failed run, whatever the run's result, and prints each note in it as a plain `note` finding keyed
+`update-note:<text>`: no case, no push, not counted in the verdict's need, listed under Notes and among the digest's
+notes, closed when a later run no longer prints it. A note is one fixed shape, `NOTE`: with `hktool.ANSI` taken out,
+two spaces, `note`, one or more spaces and the text; nothing else in the journal is read for notes. Its text is cleaned
+as a step name is (`clean_step`, never cut), in order of first appearance, each once. The card never matches a note's
+words: what it shows on its own (a pending reboot) the scripts print in another word (`  reboot   ...`), so the writer,
+not the reader, says what kind a line is. A journal with no answer is the card's one line and exit 3, as for a failed
+run, so no note closes for being missing. `--detail` logs the journal of a failed or stale run only, as before.
+
 On a pacman host the pending-reboot check compares `uname -r` with the kernels installed, read from their folders in
 `/usr/lib/modules`; it asks no command. A kernel is a direct child folder there that holds `modules.order`: a file of
 every kernel package (the mark pacman's own depmod hook tests to tell an installed kernel's folder from one being

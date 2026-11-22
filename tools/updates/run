@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """The Updates card (housekeepd tool `updates`; Python 3.9, so it runs on older hosts too): when the host's daily
-update last ran, whether it worked, which step failed, and whether a reboot is pending.
+update last ran, whether it worked, which step failed, whether a reboot is pending, and what the run noted.
 
 The readers and judges take their inputs as values (Row, journal text), so the tests feed them fixtures; main()
 wires the real commands. Journal lines are untrusted: the failed-step names go into the one-line warn text
-through clean_step(), and --detail shows the journal in a log block. A failed run gets a Retry button
+through clean_step(), each note of update.service's last run (NOTE, README "The update run's notes") is a `note`
+finding through clean_step() uncut, and --detail shows a failed or stale run's journal in a log block. A failed run
+gets a Retry button
 (update-retry) carrying the raw step names exactly (hktool.steps_arg), or no button when they can't be carried
 exactly or hktool.retry_refusal says no. A pending reboot's note gets a Reboot button (the `reboot` tool, on this host,
 with if_pending=true: it reboots only if a reboot is still pending), which only a person's tap runs. A read that
@@ -44,9 +46,27 @@ UNIT_FAILURE_RESULT = "d9b373ed55a64feb8242e02dbe79a49c"
 MICROSECONDS = re.compile(r"^[0-9]{16}$")    # journald's __REALTIME_TIMESTAMP (16 digits from 2001 to 2286)
 INVOCATION_ID = re.compile(r"^[0-9a-f]{32}$")
 MAX_STEPS = 5
+# The note-line contract (README "The update run's notes"): the one unit whose runs print notes is the site's own update
+# script's (apt's and dnf's own units are the distribution's), and a note is a line of its journal that, with the colour
+# codes taken out (hktool.ANSI), is two spaces, the word `note`, one or more spaces and the text. No other line is a
+# note, whatever its words: a tool's `note:`, a script's `  reboot` line (the card's own reboot note covers a reboot).
+NOTES_UNIT = "update.service"
+NOTE = re.compile(r"^  note +(\S.*)$")
 
 
 # -- readers ---------------------------------------------------------------------------------------------
+
+def notes(journal):
+    """The notes a run's journal holds, in order of first appearance, each once: the text of each line of the one shape
+    (NOTE), as one printable line, never cut (clean_step with no limit). A note that cleans to nothing is none."""
+    found = []
+    for raw in ANSI.sub("", journal or "").replace("\r", "").split("\n"):
+        m = NOTE.match(raw)
+        text = clean_step(m.group(1), None) if m else ""
+        if text and text not in found:
+            found.append(text)
+    return found
+
 
 def failed_steps(journal):
     """The failed steps named in a unit's journal, in order of first appearance, each once. The update scripts
@@ -181,7 +201,9 @@ def boot_time_text(now, uptime):
 # -- judges ----------------------------------------------------------------------------------------------
 
 def judge_updates(rows, journals=None):
-    """Findings for the rows. journals: {unit: journal text} for the units whose last run to read."""
+    """Findings for the rows. journals: {unit: journal text} for the units whose last run to read. Each note in
+    NOTES_UNIT's journal is a plain `note` finding, its key `update-note:<text>`, whatever the run's result: a note
+    opens no case, never pushes and is not under Needs you, and it closes when a later run no longer prints it."""
     journals = journals or {}
     findings = []
     for r in rows:
@@ -195,6 +217,8 @@ def judge_updates(rows, journals=None):
                 r.unit, " (is its timer enabled?)" if r.timer else "")))
         elif r.age is not None and r.age > STALE:
             findings.append(Finding("warn", "update-stale:" + r.unit, "%s has not run since %s" % (r.unit, when_text(r.when))))
+        if r.unit == NOTES_UNIT:
+            findings += [Finding("note", "update-note:" + text, text) for text in notes(journals.get(r.unit, ""))]
         if r.reboot:
             findings.append(Finding("note", "reboot", "reboot pending (%s)" % r.reboot))
     return findings
@@ -308,14 +332,17 @@ def card(argv, run, has, now, release, out, retry_file, paths):
         report.emit(out)
         return 0
     report.md("\n".join(card_lines(rows)))
-    journals = {}
+    journals, logged = {}, []
     for r in rows:
         failed = r.result != "success"
         stale = r.when and r.age is not None and r.age > STALE
-        if failed or (stale and hktool.detail(argv)):
-            # a run the journal gave (after a reboot systemd has no id) is the one whose steps failed
+        shown = failed or (stale and hktool.detail(argv))    # the rows whose journal --detail shows
+        if shown or (r.unit == NOTES_UNIT and r.when):    # and update.service's last run on every run, for its notes
+            # a run the journal gave (after a reboot systemd has no id) is the last run: its failed steps, its notes
             invocation = r.invocation or show(run, r.unit, "InvocationID").get("InvocationID", "")
             journals[r.unit] = read_journal(run, r.unit, invocation)
+            if shown:
+                logged.append(r.unit)
     for f in judge_updates(rows, journals):
         report.status(f.level, f.text, f.key)
     if any(r.reboot for r in rows):    # the reboot note's button: only a person starts it (tools/reboot, person_only);
@@ -323,8 +350,8 @@ def card(argv, run, has, now, release, out, retry_file, paths):
         report.action("Reboot", "reboot", {"if_pending": "true"}, "reboot")
     retry_buttons(report, rows, journals, paths.get("reboot_updater", REBOOT_UPDATER), retry_file)
     if hktool.detail(argv):
-        for u, text in journals.items():
-            lines = ANSI.sub("", text).replace("\r", "").rstrip("\n").split("\n")[-40:]
+        for u in logged:
+            lines = ANSI.sub("", journals[u]).replace("\r", "").rstrip("\n").split("\n")[-40:]
             report.log(lines, "%s, last 40 journal lines" % u)
     report.emit(out)
     return 0
