@@ -627,13 +627,35 @@ logged, and the last 400 lines would be an older run's). When journalctl gives n
 `hktool.read_journal` raises `hktool.NoAnswer`: the card's `main` catches it once, prints one line naming the read and
 exits 3, with no finding and no button, so the open finding, a case on it and the case's Retry code stay as they were
 ("Closing" below: a case's buttons follow what a run printed, so a finding printed without its button would void the
-code). The card's other reads raise it the same way: `show()` (the timer, the apps unit's `LoadState`, the failed run's
-id), `journal_last_run` (systemd's closing line, which answers rc 0 with no output when nothing matches) and a
-pending-reboot check that gives None. The one exception is the unit's own `Result`: with none (no answer, or none in it)
-nothing more is read and the run exits 1, greying the card, and it is the first thing systemd is asked, so a systemd
-that answers nothing greys the card rather than leaving it at one line. After its start, `update-retry` gives a read
-with no answer (`systemctl show`, the new run's journal) one answer: the reading ends and the start's own exit decides
-(124 still running, 0 a note, anything else a fail with systemctl's words), with no step named.
+code). The card's other reads raise it the same way: `show()` (the timer, the apps unit's `LoadState`, the failed
+run's id), `journal_last_run` (systemd's closing line, which answers rc 0 with no output when nothing matches) and a
+pending-reboot check that gives None. There are two exceptions. The unit's own `Result`: with none (no answer, or none
+in it) nothing more is read and the run exits 1, greying the card. It is the first thing systemd is asked, so a systemd
+that answers nothing greys the card rather than leaving it at one line, unless the pending-reboot check (which asks no
+systemd, and runs before it) gave no answer first: then the card is that check's one line. And the reads made only for a
+run's notes (below): no button follows them, so `card()` catches their `NoAnswer` itself, prints what it has read and
+exits 3.
+After its start, `update-retry` gives a read with no answer (`systemctl show`, the new run's journal) one answer: the
+reading ends and the start's own exit decides (124 still running, 0 a note, anything else a fail with systemctl's
+words), with no step named.
+
+**The run's notes** (README "The update run's notes"). On every run the card also reads `update.service`'s last run
+(`NOTES_UNIT`: the site's own script; the distribution's own units are not read for notes), by the same `read_journal`
+and the same run id as a failed run, whatever the run's result, and prints each note in it as a plain `note` finding
+keyed `update-note:<text>`: no case, no push of its own (the digest lists it among its notes), not counted in the
+verdict's need, listed under Notes, and closed after two runs of the card in a row that no longer print it (the
+engine's debounce: a run that exits 3 can't tell, so it neither counts nor ends the row). A note is one fixed shape,
+`NOTE`: with `hktool.ANSI` taken out, two spaces, `note`, one or more spaces and the text; nothing else in the journal
+is read for notes. Its text is cleaned as a step name is (`clean_step`, never cut), in order of first appearance, each
+once. The card never matches a note's words: what it shows on its own (a pending reboot) the scripts print in another
+word (`  reboot   ...`), so the writer, not the reader, says what kind a line is. The read keeps a run's newest 2000 lines,
+so a note is read only if it is among them: a script that prints its notes in a summary at the end of its run is always
+read, one that prints a note among its items is read while fewer than 2000 of its run's lines come after the note. With
+no run id the read is the unit's last 400 lines instead, which can hold an earlier run's summary too, and its notes then
+show until its lines leave the 400. A read made only for the notes that gives no answer makes the card print what it has
+read as usual, say so on stderr and exit 3, so no note closes for being missing; a read that a failed run's steps (and
+so its Retry) or a stale run's `--detail` log needs still makes the card one line, as above. `--detail` logs a failed or
+stale run's journal (its last 40 lines) only, as before.
 
 On a pacman host the pending-reboot check compares `uname -r` with the kernels installed, read from their folders in
 `/usr/lib/modules`; it asks no command. A kernel is a direct child folder there that holds `modules.order`: a file of

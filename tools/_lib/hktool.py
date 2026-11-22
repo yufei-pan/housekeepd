@@ -21,11 +21,11 @@ its rows go to housekeepd's table and never show on the card, but only for the t
 tool's block is dropped, rows and all, with no error. A tool that can't read one of its sources exits 3, so
 what that source would have listed doesn't go gone.
 
-Exit codes: 0 when the run is whole. INCOMPLETE (3) when one of the tool's sources did not answer (a command
-timed out, a status file could not be read): print everything else as usual and exit 3, unless the card's readers
-raise NoAnswer, which prints one line instead (see `NoAnswer`). housekeepd then applies
-the findings the run printed (new and changed ones count) but closes none for being missing, so a silent source
-never "resolves" a problem it would have shown; the housekeepd card names a tool that is often incomplete. Any
+Exit codes: 0 when the run is whole. INCOMPLETE (3) when one of the tool's sources did not answer (a command timed
+out, a status file could not be read): print everything else as usual and exit 3, unless the card's readers raise
+NoAnswer, which prints one line instead, except for a read made only for a run's notes (see `NoAnswer`). housekeepd then
+applies the findings the run printed (new and changed ones count) but closes none for being missing, so a silent
+source never "resolves" a problem it would have shown; the housekeepd card names a tool that is often incomplete. Any
 other exit fails the run: the card goes grey and keeps its last good output and findings. Exit 2 means a refused
 argument (`hk run --help`): it fails a scheduled run like any other, but a run someone asked for by hand isn't counted
 as a failure, since it was answered where it was typed.
@@ -58,7 +58,8 @@ class NoAnswer(Exception):
     """A read gave no answer (its command failed or timed out); str() names the read. A reader raises it rather than
     return an empty answer, so no caller can take the silence for "nothing there". The card's `main` catches it once,
     prints one line naming the read and exits INCOMPLETE, with no finding: a finding printed without its button would
-    void an open case's fix code (the Updates card)."""
+    void an open case's fix code (the Updates card). A read made only for a run's notes (the Updates card's; no button
+    follows it) is caught by the card itself, which prints the rest and exits INCOMPLETE."""
 
 
 _LEVELS = {"ok": "ok", "good": "ok", "note": "note", "info": "note", "warn": "warn", "warning": "warn",
@@ -810,10 +811,11 @@ RUNNING = ("active", "activating", "reloading", "deactivating")
 
 
 def clean_step(text, limit=60):
-    """A failed step's name as one short printable line (it came from a journal)."""
+    """A failed step's name as one short printable line (it came from a journal): what can't print becomes a space, a
+    run of spaces one, and a line over `limit` characters is cut with an ellipsis (None: never cut)."""
     s = "".join(c if c.isprintable() else " " for c in str(text))
     s = " ".join(s.split())
-    return s if len(s) <= limit else s[:limit - 1] + "…"
+    return s if limit is None or len(s) <= limit else s[:limit - 1] + "…"
 
 
 def version_key(name):

@@ -1,5 +1,5 @@
 title = "Updates"
-description = "Each server's daily update: when it last ran, whether it worked, which step failed, and whether a reboot is pending."
+description = "Each server's daily update: when it last ran, whether it worked, which step failed, whether a reboot is pending, and what the run noted."
 card = true
 order = 30
 every = "10m"    # a daily job's result shows within 10 min

@@ -11,6 +11,7 @@ import pytest
 
 from hk_testlib import HK, load_run, modules_folder, py39
 from hkcore.blocks import strip_spans
+from hkcore.notify import digest_text
 
 mod = load_run("updates")
 FIX = HK / "tests" / "fixtures" / "journal"
@@ -79,6 +80,282 @@ def test_journal_text_cannot_break_out_of_the_warn():
     f = mod.judge_updates([row(result="exit-code")], {"update.service": "!! y\x00z failed\n" + journal})
     assert len(f) == 1 and f[0].key == "update:update.service"
     assert "\n" not in f[0].text and "\x00" not in f[0].text
+
+
+# -- the run's notes ---------------------------------------------------------------------------------------------------
+
+# The end of a run of each of the four multi-step update scripts, as `journalctl -o cat` prints it (the shapes read from
+# real runs on 2026-11-22; names, versions and paths made up). The hub's summary is in colour, `note` padded to its own
+# column, and its pending reboot has its own word, since the card's reboot note covers that; the pacman hosts' summary
+# is plain; an item-by-item script prints its note among its items.
+BLE = "ble.sh updated - shells that are already open keep the old one until ble-reload"
+FIRMWARE = "firmware available: System Firmware 0.1.2 - review and apply with: fwupdmgr update"
+OPENCODE = "opencode: Major 3 is available, not installed: opencode upgrade --major"
+PACNEW = "unmerged config files: /etc/pacman.conf.pacnew /etc/locale.gen.pacnew"
+LIBRESPEED = ("librespeed v2.0.0 is out, a new major version: not installing it unattended (installed: v1.1.5); "
+              "to take it, raise LS_MAJOR in the update script")
+HUB_RUN = ("\x1b[1;34m==> firmware check\x1b[0m\n"
+           "\x1b[1m==== summary ====\x1b[0m\n"
+           "\x1b[32m  updated  node 26.13.1\x1b[0m\n"
+           "\x1b[33m  note     %s\x1b[0m\n"
+           "\x1b[33m  note     %s\x1b[0m\n"
+           "\x1b[33m  reboot   running kernel 6.14.8-1-pve, newest installed is 6.14.11-2-pve - reboot to switch\x1b[0m\n"
+           "\x1b[33m  reboot   /run/reboot-required is set\x1b[0m\n"
+           "\x1b[32m  all steps succeeded\x1b[0m\n"
+           "update.service: Deactivated successfully.\n") % (BLE, FIRMWARE)
+GPU1_RUN = ("==> opencode (ops)\n"
+            "▲  OpenCode upgrade skipped: 2.3.2 is already installed\n"
+            "\n==== summary ====\n"
+            "  note    %s\n"
+            "  note    %s\n"
+            "  all steps succeeded\n") % (OPENCODE, PACNEW)
+VPS_RUN = ("== librespeed: starting\n"
+           "  note    %s\n"
+           "== librespeed: ok\n"
+           "== pihole: starting\n"
+           "  [i] Pi-hole Core:\tup to date\n"
+           "== pihole: ok\n"
+           "== all ok\n") % LIBRESPEED
+NOTES_ID = "00112233445566778899aabbccddeeff"
+GOOD = {"update.service": {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN, "InvocationID": NOTES_ID}}
+
+
+@pytest.mark.parametrize("journal, want", [
+    (HUB_RUN, [BLE, FIRMWARE]),
+    (GPU1_RUN, [OPENCODE, PACNEW]),
+    (VPS_RUN, [LIBRESPEED]),
+    (GPU1_JOURNAL, []),    # a run with none: a failed step, a summary
+    (VPS_JOURNAL, []),    # three good runs of an item script
+    ("", []),
+], ids=["hub", "pacman", "items", "none-failed", "none-items", "empty"])
+def test_each_update_scripts_notes_are_read_in_its_own_shape(journal, want):
+    assert mod.notes(journal) == want
+
+
+@pytest.mark.parametrize("line", [
+    "note: %s" % BLE, "  Note     x", "  NOTE     x", "   note    x", " note    x", "note    x", "\tnote\tx",
+    "  note", "  note    ", "  notes   x", "  note:   x", "  note\tx", "== note: x", "x  note    y", "  FAILED  note x",
+    "  reboot   running kernel 6.14.8-1-pve, newest installed is 6.14.11-2-pve - reboot to switch",
+    "  reboot   /run/reboot-required is set",
+    "v2.0.0 is out, a new major version: not installing it unattended (installed: v1.1.5)",
+    "  note    \x01\x02\x7f",    # a note that cleans to nothing
+])
+def test_a_line_in_no_known_shape_is_no_note(line):
+    """The card's own strict rule: a note is two spaces, `note` in lower case, one or more spaces and some text, once
+    the colour codes are out; every other line is journal text (--detail shows a failed or stale run's last 40)."""
+    assert mod.notes(line + "\n") == []
+    assert mod.judge_updates([row()], {"update.service": line + "\n"}) == []
+
+
+def test_notes_come_once_each_in_their_order_and_one_line_each():
+    journal = "  note  b\n  note    a\n\x1b[33m  note     b\x1b[0m\n  note  a  \t c\r\n  note  a\n"
+    assert mod.notes(journal) == ["b", "a", "a c"]
+
+
+def test_a_hostile_note_prints_cleaned_and_whole(monkeypatch):
+    """Control characters, a colour span, a fence, a status line, a planted button and 300 characters: one note finding
+    each, one line, nothing cut and nothing added to what the run parses to."""
+    from hkcore import blocks as hkblocks
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    long = "x" * 300
+    journal = ("  note    a\x00b\x1b]0;title\x07c d\n"
+               "  note    {{fail:pwned}} ``` [k] ]\n"
+               "  note    ok fail [evil] pwned\n"
+               '  note    ```action\n{"label": "Run", "tool": "reboot", "args": {}}\n```\n'
+               "  note    %s\n" % long)
+    rc, text = go([], Systemd(GOOD, {NOTES_ID: journal}))
+    parsed = hkblocks.parse(text)
+    assert rc == 0 and parsed.actions == [] and parsed.bad_lines == []
+    texts = [f.text for f in parsed.findings]
+    assert texts == ["a b ]0;title c d", "pwned ``` [k] ]", "ok fail [evil] pwned", "```action", long]
+    assert {f.level for f in parsed.findings} == {"note"} and len(texts[-1]) == 300
+    assert [f.key for f in parsed.findings][1] == "update-note:{{fail:pwned}} ``` [k) )"    # a key holds no `]`
+
+
+def test_a_good_runs_notes_are_notes_on_the_card_and_its_reboot_lines_are_not(monkeypatch, tmp_path):
+    """The hub's last run: its two notes are note findings beside the card's own reboot note; the script's reboot lines
+    are no notes. The run is read once, by its id."""
+    monkeypatch.setenv("HK_HOST", "hub")
+    boot = tmp_path / "boot"
+    boot.mkdir()
+    for name in ("vmlinuz-6.14.8-1-pve", "vmlinuz-6.14.11-2-pve"):
+        (boot / name).write_text("")
+    sd = Systemd(GOOD, {NOTES_ID: HUB_RUN})
+    rc, text = go([], sd, has=has_only("apt-get"), release="6.14.8-1-pve", tmp=tmp_path, boot_dir=str(boot))
+    assert rc == 0 and strip_spans(text).splitlines()[0] == "update ok · Sun 04:01 PST"
+    assert blocks(text)["status"] == ["\n".join(["note [update-note:%s] %s" % (BLE, BLE),
+                                                 "note [update-note:%s] %s" % (FIRMWARE, FIRMWARE),
+                                                 "note [reboot] reboot pending (kernel 6.14.8-1-pve -> 6.14.11-2-pve)"])]
+    assert [c for c in sd.calls if c[0] == "journalctl"] == [run_read(NOTES_ID)]
+    rc, text = go(["--detail"], sd, has=has_only("apt-get"), release="6.14.8-1-pve", tmp=tmp_path, boot_dir=str(boot))
+    assert "```log" not in text and "note [update-note:%s]" % BLE in text    # --detail logs a failed or stale run only
+
+
+@pytest.mark.parametrize("unit, programs", [("apt-daily-upgrade.service", ("apt-get", "unattended-upgrade")),
+                                            ("dnf-automatic.service", ("dnf",))], ids=["apt", "dnf"])
+def test_only_update_service_is_read_for_notes(monkeypatch, tmp_path, unit, programs):
+    """An apt or dnf host: its apps line's update.service is read for notes, and the distribution's own unit is not read
+    for notes (while it works, its journal is not read at all). The notes read is the same on both: the row is chosen by
+    its unit, and only the pending-reboot check differs between apt and dnf."""
+    monkeypatch.setenv("HK_HOST", "vps")
+    units = {unit: {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN, "InvocationID": GPU1_ID},
+             "update.service": dict(GOOD["update.service"], LoadState="loaded")}
+    sd = Systemd(units, {GPU1_ID: "  note    not ours\n", NOTES_ID: VPS_RUN})
+
+    def run(argv, timeout=10):
+        return (0, "", "") if argv[0] == "dnf" else sd(argv, timeout)    # dnf's own check: nothing pending
+
+    rc, text = go([], run, has=has_only(*programs), tmp=tmp_path)
+    assert rc == 0 and blocks(text)["status"] == ["note [update-note:%s] %s" % (LIBRESPEED, LIBRESPEED)]
+    assert [c for c in sd.calls if c[0] == "journalctl"] == [run_read(NOTES_ID)]
+
+
+@pytest.mark.parametrize("unit", ["apt-daily-upgrade.service", "dnf-automatic.service"])
+def test_a_failed_distribution_units_journal_gives_no_note(unit):
+    """A failed run's journal is read for its failed steps, any unit's; only update.service's lines of the note shape
+    are notes. In the distribution's own unit's journal one is journal text, and update.service's own note shows."""
+    mine = "  note    not a note\n  FAILED  step one\n"
+    f = mod.judge_updates([row(unit, "exit-code"), row("update.service", label="apps")],
+                          {unit: mine, "update.service": "  note    a note\n"})
+    assert tuples(f) == [("warn", "update:" + unit, "daily update failed at step one (%s ended 'exit-code', "
+                                                    "Sun 2026-11-01 04:01 PST)" % unit),
+                         ("note", "update-note:a note", "a note")]
+    assert [x.key for x in mod.judge_updates([row(unit, "exit-code")], {unit: mine})] == ["update:" + unit]
+
+
+def test_a_note_the_run_stops_printing_is_gone_from_the_card_and_closes_after_two_runs(tmp_path, monkeypatch):
+    """The card reads the last run, by its id, on each run: the run that no longer prints a note gives a card without
+    it, though the unit's last 400 lines still hold the run before. The engine then closes the note after two such runs
+    in a row, never one, with no push (its own tests of that close: test_hk_engine.py's
+    test_findings_open_and_close_after_two_missing_runs)."""
+    from test_hk_engine import feed, make_engine
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    later = GPU1_RUN.replace("  note    %s\n" % OPENCODE, "")
+
+    def card(last):
+        return go([], Systemd(GOOD, {NOTES_ID: last, "update.service": GPU1_RUN + last}))
+
+    engine = make_engine(tmp_path)
+
+    def open_notes():
+        return sorted(f["key"] for f in engine.store.open_findings() if f["tool"] == "updates")
+
+    try:
+        for _ in range(3):
+            rc, text = card(GPU1_RUN)
+            feed(engine, "updates", "gpu1", [], extra=text, exit=rc, step=600)
+        assert open_notes() == sorted(["update-note:" + OPENCODE, "update-note:" + PACNEW])
+        rc, text = card(later)
+        assert rc == 0 and OPENCODE not in text and "update-note:" + PACNEW in text
+        feed(engine, "updates", "gpu1", [], extra=text, exit=rc, step=600)
+        assert open_notes() == sorted(["update-note:" + OPENCODE, "update-note:" + PACNEW])    # one run without it
+        feed(engine, "updates", "gpu1", [], extra=text, exit=rc, step=600)
+        assert open_notes() == ["update-note:" + PACNEW]    # the second closes it
+        assert engine.notifier.calls == []
+    finally:
+        engine.close()
+        engine.store.close()
+
+
+def test_after_a_reboot_the_notes_are_the_last_runs_by_the_id_in_systemds_closing_line(monkeypatch):
+    """A reboot erases the unit's own time and run id: the id comes from systemd's closing line in the journal, and the
+    notes are read from that run, not from the unit's last 400 lines (which hold an older run's note)."""
+    monkeypatch.setenv("HK_HOST", "vm1")
+    sd = Systemd(NO_TIMER, {INVOCATION: GPU1_RUN, "update.service": "  note    an older run's\n"},
+                 entries=around(EXIT)[:2] + [deactivated(EXIT)] + around(EXIT)[2:])
+    rc, text = go([], sd)
+    assert rc == 0 and strip_spans(text).startswith("update ok · Sun 04:01 %s\n" % ZONE)
+    assert blocks(text)["status"] == ["\n".join("note [update-note:%s] %s" % (n, n) for n in (OPENCODE, PACNEW))]
+    assert [c for c in sd.calls if c[0] == "journalctl"] == [RESULT_CALL, run_read(INVOCATION)]
+    assert ["systemctl", "show", "update.service", "-p", "InvocationID"] not in sd.calls    # the id is the journal's
+
+
+def test_a_stale_runs_notes_show_beside_its_stale_warn_and_its_journal_is_read_once(monkeypatch):
+    """A run over 36 h old is the unit's last run: its notes are the card's notes, with the warn that it is stale.
+    --detail adds the journal's last 40 lines from that one read."""
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    units = {"update.service": dict(GOOD["update.service"])}
+    sd = Systemd(units, {NOTES_ID: GPU1_RUN})
+    rc, text = go([], sd, now=GPU1_NOW + 3 * 86400)
+    assert rc == 0 and strip_spans(text).startswith("update stale · Sun 04:01 PST\n")
+    assert blocks(text)["status"] == ["\n".join([
+        "warn [update-stale:update.service] update.service has not run since Sun 2026-11-01 04:01 PST",
+        "note [update-note:%s] %s" % (OPENCODE, OPENCODE), "note [update-note:%s] %s" % (PACNEW, PACNEW)])]
+    assert "```log" not in text and actions_of(text) == []
+    assert [c for c in sd.calls if c[0] == "journalctl"] == [run_read(NOTES_ID)]
+    sd = Systemd(units, {NOTES_ID: GPU1_RUN})
+    rc, text = go(["--detail"], sd, now=GPU1_NOW + 3 * 86400)
+    assert "update.service, last 40 journal lines" in text and "update-note:%s" % PACNEW in text
+    assert [c for c in sd.calls if c[0] == "journalctl"] == [run_read(NOTES_ID)]
+
+
+@pytest.mark.parametrize("rc", [1, 124])    # journalctl failing, or run_cmd's timeout
+def test_a_stale_runs_notes_with_no_answer_keep_its_stale_warn_but_its_detail_read_is_one_line(monkeypatch, capsys, rc):
+    """A stale row has no button, so its journal read is only for the notes unless --detail asks for its log block: with
+    no answer the card prints the rest, its stale warn included, and exits 3 (the notes read's own rule). Under
+    --detail the same read feeds the log block, so it is the one line."""
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    units = {"update.service": dict(GOOD["update.service"])}
+    later = GPU1_NOW + 3 * 86400
+    sd = Systemd(units, {NOTES_ID: GPU1_RUN}, silent=JOURNALCTL, silent_rc=rc)
+    rc_, text = go([], sd, now=later)
+    assert rc_ == 3 and strip_spans(text).startswith("update stale · Sun 04:01 PST\n")
+    assert blocks(text)["status"] == ["warn [update-stale:update.service] update.service has not run since "
+                                      "Sun 2026-11-01 04:01 PST"]
+    assert ("notes of update.service not read: journalctl for update.service's log gave no answer"
+            in capsys.readouterr().err)
+    assert go(["--detail"], Systemd(units, {NOTES_ID: GPU1_RUN}, silent=JOURNALCTL, silent_rc=rc), now=later) == (
+        3, "update status not read: journalctl for update.service's log gave no answer\n")
+
+
+def test_a_unit_that_never_ran_is_not_read_for_notes(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "hub")
+    sd = Systemd({"update.service": {"Result": "success", "ExecMainExitTimestamp": ""},
+                  "update.timer": {"LoadState": "loaded", "LastTriggerUSec": "n/a"}})
+    rc, text = go([], sd)
+    assert rc == 0 and "update-never:update.service" in text and "update-note" not in text
+    assert [c for c in sd.calls if c[0] == "journalctl"] == [RESULT_CALL]    # the closing line's look, no run's journal
+
+
+def test_a_failed_run_keeps_its_warn_and_retry_and_shows_its_notes(monkeypatch):
+    """Today's warn, text and Retry, exactly; the run's notes beside them, from the one read of its journal."""
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    journal = GPU1_JOURNAL.replace("==== summary ====\n", "==== summary ====\n  note    %s\n" % PACNEW)
+    sd = Systemd(GPU1_UNITS, {GPU1_ID: journal})
+    rc, text = go([], sd)
+    assert rc == 0
+    assert blocks(text)["status"] == ["\n".join([
+        "warn [update:update.service] daily update failed at agent-cli (ops) (update.service ended 'exit-code', "
+        "Sun 2026-11-01 04:01 PST)", "note [update-note:%s] %s" % (PACNEW, PACNEW)])]
+    assert [(a.tool, a.args, a.for_key) for a in actions_of(text)] == [
+        ("update-retry", {"unit": "update.service", "steps": '["agent-cli (ops)"]'}, "update:update.service")]
+    assert [c for c in sd.calls if c[0] == "journalctl"] == [run_read(GPU1_ID)]
+
+
+def test_notes_push_nothing_and_never_reach_needs_you(tmp_path, monkeypatch):
+    """The engine with the card's real output, past the debounce: each note is a plain `note` finding with no case and
+    no push, counted as a note and not in the verdict's need, listed under Notes, and in the digest as a note."""
+    from hkcore import tui
+    from test_hk_engine import PAGE, feed, make_engine
+    engine = make_engine(tmp_path)
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    try:
+        rc, text = go([], Systemd(GOOD, {NOTES_ID: GPU1_RUN}))
+        for _ in range(3):
+            feed(engine, "updates", "gpu1", [], extra=text, exit=rc, step=600)
+        engine.cases.tick(engine.clock.t + 3600)
+        found = [f for f in engine.store.open_findings() if f["tool"] == "updates"]
+        assert sorted((f["ident"], f["level"], f["kind"] or "", f["case_id"]) for f in found) == sorted(
+            [("update-note:" + OPENCODE, "note", "", None), ("update-note:" + PACNEW, "note", "", None)])
+        assert engine.notifier.calls == [] and engine.store.cases(limit=10) == []
+        status = engine.status(engine.clock.t)
+        assert status["verdict"]["need_you"] == 0 and status["verdict"]["notes"] == 2
+        assert {r.group for r in tui.rows_of(status) if r.kind == "finding"} == {tui.NOTES}
+        body = digest_text(status, {}, 0, PAGE)[1]
+        assert "note gpu1: %s" % OPENCODE in body and "needs you" not in body
+    finally:
+        engine.close()
+        engine.store.close()
 
 
 # -- reboot --------------------------------------------------------------------------------------------
@@ -499,14 +776,16 @@ def test_detail_shows_the_last_40_journal_lines_in_a_log_block(monkeypatch):
     assert len(log) == 1 and log[0].body.count("\n") + 1 == 40 and log[0].body.endswith("fail [x] y")
 
 
-def test_a_healthy_host_prints_one_line_and_no_findings(monkeypatch, tmp_path):
+def test_a_healthy_host_prints_one_line_and_no_finding_but_its_reboot_note(monkeypatch, tmp_path):
     monkeypatch.setenv("HK_HOST", "vm1")
     units = {"update.service": {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN}}
     sd = Systemd(units)
     rc, text = go([], sd, modules_dir=modules_folder(tmp_path, PENDING))
     assert strip_spans(text).splitlines()[0] == "update ok · Sun 04:01 PST"
     assert blocks(text)["status"] == ["note [reboot] reboot pending (kernel 7.2.11-arch1-1 -> 7.2.12-arch1-1)"]
-    assert not [c for c in sd.calls if c[0] == "journalctl"]    # a good run reads no journal
+    # a good run reads its journal for notes only: systemd gave no run id here, so the unit's last 400 lines
+    assert [c for c in sd.calls if c[0] == "journalctl"] == [
+        ["journalctl", "-u", "update.service", "-n", "400", "-o", "cat", "--no-pager"]]
 
 
 HEALTHY = {"update.service": {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN}}
@@ -648,7 +927,8 @@ def test_the_units_own_time_comes_first_then_the_journal_then_the_timer(monkeypa
     own = {"update.service": {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN}}
     sd = Systemd(own, entries=[failed_with(EXIT + 3600)])
     rc, text = go([], sd)
-    assert strip_spans(text).startswith("update ok · Sun 04:01 PST") and not [c for c in sd.calls if "json" in c]    # no read
+    assert strip_spans(text).startswith("update ok · Sun 04:01 PST") and not [c for c in sd.calls if "json" in c]
+    # the unit's own time is enough: the journal is not asked for its closing line
     rc, text = go([], Systemd(TIMER, entries=[deactivated(EXIT)]))
     assert strip_spans(text).startswith("update ok · Sun 04:01 %s\n" % ZONE)    # the journal's, not the timer's
     sd = Systemd(TIMER, entries=around(EXIT) + skipped(EXIT + 60))    # no result line: the timer's time and the unit's Result
@@ -800,7 +1080,7 @@ def test_whole_tool_on_python_39(tmp_path):
     if py is None:
         pytest.skip("no Python 3.9 (uv python find 3.9)")
     journal = tmp_path / "journal.txt"
-    journal.write_text(GPU1_JOURNAL)
+    journal.write_text(GPU1_JOURNAL + "\x1b[33m  note     %s\x1b[0m\n" % PACNEW)
     shim = textwrap.dedent('''
         import sys
         sys.path.insert(0, %(lib)r)
@@ -824,6 +1104,7 @@ def test_whole_tool_on_python_39(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "warn [update:update.service] daily update failed at agent-cli (ops)" in r.stdout
     assert "note [reboot] reboot pending (kernel 7.2.11-arch1-1 -> 7.2.12-arch1-1)" in r.stdout
+    assert "note [update-note:%s] %s" % (PACNEW, PACNEW) in r.stdout
     assert "```log" in r.stdout
 
 
@@ -917,14 +1198,64 @@ JOURNALCTL = lambda argv: argv[0] == "journalctl"    # noqa: E731
 
 
 @pytest.mark.parametrize("rc", [1, 124])    # journalctl failing, or run_cmd's timeout
-@pytest.mark.parametrize("units", [GPU1_UNITS, {"update.service": dict(GPU1_UNITS["update.service"], InvocationID="")}])
-def test_a_journal_with_no_answer_makes_the_card_one_line_and_exit_3(monkeypatch, units, rc):
-    """The run's own journal or, with no run id, the unit's last 400 lines: no status line, finding or button."""
+@pytest.mark.parametrize("units", [GPU1_UNITS, {"update.service": dict(GPU1_UNITS["update.service"], InvocationID="")}],
+                         ids=["failed", "failed-no-id"])
+def test_a_failed_runs_journal_with_no_answer_makes_the_card_one_line_and_exit_3(monkeypatch, units, rc):
+    """The failed run's own journal or, with no run id, the unit's last 400 lines: no status line, finding or button
+    (a case's Retry follows what the run prints)."""
     monkeypatch.setenv("HK_HOST", "gpu1")
     sd = Systemd(units, {GPU1_ID: GPU1_JOURNAL, "update.service": GPU1_JOURNAL}, silent=JOURNALCTL, silent_rc=rc)
     line = "update status not read: journalctl for update.service's log gave no answer\n"
     assert go([], sd) == (3, line)
     assert go(["--detail"], sd) == (3, line)
+
+
+@pytest.mark.parametrize("rc", [1, 124])    # a read failing, or run_cmd's timeout
+@pytest.mark.parametrize("units, silent, read", [
+    (GOOD, JOURNALCTL, "journalctl for update.service's log"),    # the run's own journal, by its id
+    (HEALTHY, JOURNALCTL, "journalctl for update.service's log"),    # no id: the unit's last 400 lines
+    (HEALTHY, lambda argv: argv[0] == "systemctl" and "InvocationID" in argv, "systemctl show update.service"),
+], ids=["good", "good-no-id", "good-id-read"])
+def test_a_good_runs_notes_with_no_answer_leave_the_rest_of_the_card_and_exit_3(monkeypatch, tmp_path, capsys, units,
+                                                                                silent, read, rc):
+    """The notes' read of a run that worked: the card prints what it has read (its line, the reboot note and button)
+    and no note, and exits 3, so no note closes for being missing. A failed run's read, or a stale run's under --detail
+    (its log block is that read), still makes the card one line, as the card's other reads do but the unit's own
+    Result (exit 1)."""
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    sd = Systemd(units, {NOTES_ID: GPU1_RUN, "update.service": GPU1_RUN}, silent=silent, silent_rc=rc)
+    for argv in ([], ["--detail"]):
+        rc_, text = go(argv, sd, modules_dir=modules_folder(tmp_path, PENDING))
+        assert rc_ == 3 and strip_spans(text).splitlines()[0] == "update ok · Sun 04:01 PST"
+        assert blocks(text)["status"] == ["note [reboot] reboot pending (kernel 7.2.11-arch1-1 -> 7.2.12-arch1-1)"]
+        assert [(a.tool, a.for_key) for a in actions_of(text)] == [("reboot", "reboot")] and "```log" not in text
+        assert "notes of update.service not read: %s gave no answer" % read in capsys.readouterr().err
+
+
+def test_a_good_runs_notes_with_no_answer_close_nothing_and_the_rest_of_the_card_is_applied(tmp_path, monkeypatch):
+    """The engine with the card's real output: runs whose notes read gives no answer leave the open notes open, however
+    many there are, and still apply the rest of what they print (the card's own reboot note)."""
+    from test_hk_engine import feed, make_engine
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    engine = make_engine(tmp_path)
+
+    def open_keys():
+        return sorted(f["key"] for f in engine.store.open_findings() if f["tool"] == "updates")
+
+    try:
+        for _ in range(3):
+            rc, text = go([], Systemd(GOOD, {NOTES_ID: GPU1_RUN}))
+            feed(engine, "updates", "gpu1", [], extra=text, exit=rc, step=600)
+        notes = sorted("update-note:" + n for n in (OPENCODE, PACNEW))
+        assert rc == 0 and open_keys() == notes
+        for _ in range(4):
+            sd = Systemd(GOOD, {NOTES_ID: GPU1_RUN}, silent=JOURNALCTL)
+            rc, text = go([], sd, modules_dir=modules_folder(tmp_path, PENDING))
+            feed(engine, "updates", "gpu1", [], extra=text, exit=rc, step=600)
+        assert rc == 3 and open_keys() == sorted(notes + ["reboot"]) and engine.notifier.calls == []
+    finally:
+        engine.close()
+        engine.store.close()
 
 
 APT_UNITS = {"apt-daily-upgrade.service": {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN},
