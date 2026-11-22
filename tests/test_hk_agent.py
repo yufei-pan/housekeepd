@@ -4253,10 +4253,10 @@ def test_a_restart_between_a_background_tasks_end_and_its_turn_carries_on(tmp_pa
     p11, p24, p30, p31, p34). The script starts no such turn: what is played is the stop in the moment after the task's
     end, which a file orders after the result. That result was not the process's last word: the next start carries
     on. Its `--resume` begins as p05 of the R71 probe's did, with a task's end that was queued and never taken: the
-    task's `stopped` notification and an empty turn, then the restart note's own turn."""
+    task's `stopped` notification and an empty turn, then the restart note's own turn, whose reply reaches the case."""
     done = tmp_path / "task.done"
     play(fake, [{"background": {"id": "bg1", "description": "wait", "until": str(done)}}] + GOOD + [{"sleep": 60}],
-         [{"stopped_task": "bg1"}] + GOOD)
+         [{"stopped_task": "bg1"}, {"text": "carried on"}] + GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: runner._procs[cid].tasks and runner._procs[cid].result is not None)    # the result came first
@@ -4268,6 +4268,7 @@ def test_a_restart_between_a_background_tasks_end_and_its_turn_carries_on(tmp_pa
     assert said(fake, 1) == [agentrules.restart_message("")]
     settle(runner, clock, cid)
     assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 2
+    assert "carried on" in texts(runner, cid, "claude")    # the note's own turn: its reply reaches the case
 
 
 def a_task_ends_mid_turn(fake, tmp_path, *more, task=None, then=()):

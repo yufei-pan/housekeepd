@@ -665,11 +665,15 @@ def end_the_task_and_the_turn(proc, go, said):
 def test_a_sigterm_while_a_gate_holds_the_tasks_own_turn_ends_the_process_with_no_init(tmp_path, start):
     """As probed on 2.1.330 (p05, p07 of the R71 probe: 8 of 8 SIGTERMs in the first ~1 ms after the result): the
     process exits 143 and the task's own turn never begins. No test can aim a signal at that millisecond, so
-    `then_after` holds the turn in it until a file exists, and the signal lands in the hold."""
+    `then_after` holds the turn in it until a file exists, and the signal lands in the hold. The test first checks that
+    the hold holds: five gaps after the result (the real inits came 8 to 21 ms after it; the gap is 9 ms here) no `init`
+    has come and the process lives, so the signal does land in the hold."""
     go, said, never = tmp_path / "task.done", tmp_path / "said", tmp_path / "never"
     fake = make_fake_claude(tmp_path / "f", [own_turn_script(go, said, then_after=str(never))])
     proc = start(fake)
     end_the_task_and_the_turn(proc, go, said)
+    time.sleep(5 * fake_claude.TASK_TURN_AFTER_S)    # a fake that ignored the gate would have begun the turn by now
+    assert len(proc.of("system", "init")) == 1 and proc.p.poll() is None
     proc.p.send_signal(signal.SIGTERM)
     assert proc.finish() == 143
     assert len(proc.of("system", "init")) == 1 and len(proc.of("result")) == 1
