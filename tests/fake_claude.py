@@ -884,6 +884,7 @@ class Fake:
             self.system("task_started", task_id=task, run_id="run_" + task, tool_use_id=id, task_type="local_bash",
                         is_backgrounded=False, description=step.get("input", {}).get("description", ""))
         self.cur = (id, task, parent)
+        self.log(running=id)    # from here a SIGTERM cuts it with a result (on_signal); before, it exits with none
         until = step.get("until")    # a file: the tool runs until it exists (or `seconds`, 60 s when 0)
         with self.cond:
             if until:

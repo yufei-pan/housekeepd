@@ -894,7 +894,7 @@ def test_a_sigterm_cuts_the_tool_and_starts_nothing_that_waits(tmp_path, start):
     fake = make_fake_claude(tmp_path, [[LONG, DONE]])
     proc = start(fake)
     proc.say("x", U1)
-    wait_until(lambda: proc.blocks("tool_use"))
+    wait_until(lambda: proc.blocks("tool_use") and fake.running(0))    # cut once it runs (FakeClaude.running, R63)
     proc.say("queued", U2)
     wait_until(lambda: (U2, "queued") in lifecycle(proc))
     proc.p.send_signal(signal.SIGTERM)
@@ -1211,6 +1211,7 @@ def test_it_logs_argv_env_and_signals(tmp_path, start):
     proc = start(fake, "--session-id", SID, "--permission-mode", "manual", cwd=cwd, env=env)
     proc.say("x")
     started = proc.next("system", "task_started")
+    wait_until(lambda: fake.running(0))    # the frame comes before the tool runs, which the SIGTERM below cuts (R63)
     spawn = fake.spawns()[0]
     assert set(spawn) == {"argv", "env", "cwd"}
     assert spawn["argv"] == [*BASE, "--session-id", SID, "--permission-mode", "manual"]

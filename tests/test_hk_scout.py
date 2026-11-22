@@ -252,7 +252,8 @@ def test_it_takes_a_slot_at_at(build, fake, clock, tmp_path):
     assert state(runner, cid) == "queued" and len(fake.spawns()) == 1
     gate.write_text("")
     settle(runner, clock, busy)
-    wait_until(lambda: len(fake.spawns()) == 2)
+    # the freed slot is taken at a tick, and settle's last one may have run before busy's end freed it (R64)
+    wait_until(lambda: runner.tick(clock.t) or len(fake.spawns()) == 2)
     assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
     wait_until(lambda: said(fake, 1))
     assert "Do today's look." in said(fake, 1)[0]
@@ -992,7 +993,9 @@ def test_a_reply_with_its_good_result_closing_at_a_restart_is_not_a_look_closing
     cid = failed_scout(runner, fake, clock, [{"text": REPLY_SAID}, {"result": "success", "text": REPLY_SAID},
                                              {"ignore_term": True}, {"sleep": 30}])    # outlives the tick that closes it
     runner.ask(cid, "restart the unit", clock.t)
-    wait_until(lambda: runner._procs[cid].result is not None)
+    # the close armed, not the result alone: `_on_result` sets the result first and arms the close after the result's
+    # lines, and a tick between the two closes nothing; the close armed after it is due past the one tick below (R67)
+    wait_until(lambda: runner._procs[cid].close_at is not None)
     clock.t += runner.CLOSE_GRACE_S + 0.5
     runner._next_from_the_queue, real = (lambda: None), runner._next_from_the_queue
     runner.tick(clock.t)
@@ -1115,7 +1118,7 @@ def test_a_broken_agent_notes_file_with_a_note_queued_is_the_outage(build, fake,
     (tmp_path / "agent.md").unlink()    # every turn reads it
     gate.write_text("")
     settle(runner, clock, busy)
-    wait_until(lambda: state(runner, waiting) == "idle")
+    wait_until(lambda: runner.tick(clock.t) or state(runner, waiting) == "idle")    # its start is a tick's: R64's wait
     assert row(runner, waiting)["agent_last"] == "failed" and "agent.md" in " ".join(texts(runner, waiting, "agent"))
     assert runner.store.meta_get(FAILING_KEY) and len(pushes(runner, "Claude Code is failing")) == 1
 
