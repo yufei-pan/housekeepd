@@ -123,18 +123,21 @@ def texts(runner, cid, kind):
 
 def settle(runner, clock, cid, want="idle"):
     """Run the clock and the tick until the case reaches `want`: past each grace, as the daemon's tick would. The clock
-    moves only while what comes next waits on it (no process: a queued or limited case; a grace running; a stop under
-    way). While the CLI is mid-turn or leaving after its stdin closed, it waits in real time: a clock run ahead of a
-    loaded host's CLI took a typed turn past TYPED_PUSH_S, and a CLI still exiting past STOP_TERM_S (N40). And it ends
-    only once each process it saw end has finished ending: the row's state is written before the push that goes with
-    it (an out-of-limit push came after `limited` was visible), so it waits for the process's reader, which runs it."""
+    moves only while what comes next waits on it (no process: a queued or limited case; a grace running). While the
+    CLI is mid-turn, ending a stopped turn or leaving after its stdin closed, it waits in real time: a clock run ahead
+    of a loaded host's CLI took a typed turn past TYPED_PUSH_S, a CLI still exiting past STOP_TERM_S (N40), and a
+    stopped CLI that hadn't answered its interrupt yet past STOP_TERM_S, whose SIGTERM then cut the tool instead (R68:
+    the clock moved 1.5 s a poll while a stop was under way). A CLI a Stop doesn't end is its test's to escalate, with
+    ticks past STOP_TERM_S. And it ends only once each process it saw end has finished ending: the row's state is
+    written before the push that goes with it (an out-of-limit push came after `limited` was visible), so it waits for
+    the process's reader, which runs it."""
     seen = []
 
     def done():
         proc = runner._procs.get(cid)
         if proc is not None and proc not in seen:
             seen.append(proc)
-        if proc is None or proc.close_at is not None or proc.stop_at is not None:
+        if proc is None or proc.close_at is not None:
             clock.t += runner.CLOSE_GRACE_S + 0.5
         runner.tick(clock.t)
         if state(runner, cid) != want:
@@ -1065,9 +1068,10 @@ def test_view_says_whether_the_agent_is_on_and_why(runner, fake, clock, tmp_path
     assert (runner.status_part()["enabled"], runner.status_part()["why"]) == (False, off["why"])
 
 
-def test_runner_lock_is_a_leaf(runner, fake, clock, monkeypatch):
+def test_runner_lock_is_a_leaf(runner, fake, clock, monkeypatch, gate):
+    # the gate holds `closing` for the held word: a 0.3 s sleep let a loaded host's settle miss it (R69)
     play(fake, [{"text": "one"}, {"tool": "Bash", "input": {"command": "ls"}, "output": "x"},
-                {"wait_queued": True}] + GOOD + ITS_OWN_TURN + [{"sleep": 0.3}], GOOD)
+                {"wait_queued": True}] + GOOD + ITS_OWN_TURN + [{"wait_file": str(gate)}], GOOD)
     calls = []
 
     def free_of_lock(owner, name):
@@ -1100,6 +1104,8 @@ def test_runner_lock_is_a_leaf(runner, fake, clock, monkeypatch):
     runner.ask(cid, "more", clock.t)
     settle(runner, clock, cid, "closing")
     runner.ask(cid, "held", clock.t)
+    assert row(runner, cid)["agent_held"]    # so the --resume at the exit spawns from the reader
+    gate.write_text("")
     settle(runner, clock, cid)
     assert {name for name, _ in calls} == {"Popen", "_write", "stdin.write", "add_agent_line", "open_ask", "evidence_for"}
     assert not any(owned for _, owned in calls), [c for c in calls if c[1]]
@@ -2067,12 +2073,17 @@ def test_prompt_in_closing_goes_down_the_stop_path(runner, fake, clock):
     assert row(runner, cid)["agent_last"] == "stopped"
 
 
-def test_prompt_in_closing_keeps_words_that_were_held(runner, fake, clock):
-    play(fake, GOOD + [{"wait_eof": True}, {"event": closing_request()}], GOOD)
+def test_prompt_in_closing_keeps_words_that_were_held(runner, fake, clock, gate):
+    # the gate holds `closing` until the words are held, and the prompt comes after them: the CLI's own exit, 0.05 s
+    # after stdin's end, let a loaded host's settle miss `closing` (R69)
+    play(fake, GOOD + [{"wait_eof": True}, {"wait_file": str(gate)}, {"event": closing_request()}], GOOD)
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid, "closing")
     runner.ask(cid, "and another thing", clock.t)
+    assert row(runner, cid)["agent_held"]
+    gate.write_text("")
     settle(runner, clock, cid)
+    assert [t for t in texts(runner, cid, "agent") if "after its input closed: stopping it" in t]
     assert len(fake.spawns()) == 2
     assert user_lines(fake, 1)[0]["message"]["content"] == "and another thing"
     assert row(runner, cid)["agent_last"] == "ok"
