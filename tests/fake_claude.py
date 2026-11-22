@@ -148,10 +148,11 @@ What the logs show that it doesn't play:
   three of the 11 runs (termd_2 c, termd_3 a, termd_8 a) began the model call (`message_start`) first. Here it exits
   right after the `status`;
 - the line's `completed` before a task's own turn: it came 2 to 8 ms after the result in the 20 runs that let the `init`
-  out (p02, p03, p06 to p08), at or after the end of the gap's first part, and 5 to 14 ms after it in the 8 runs that
-  dropped the turn, after the signal. A SIGTERM read in the millisecond of `completed` or the next let the `init` out
-  (p07 termd_3 b and c, termd_4). Here it goes out right after the result, before the gap opens, so a `kill_at` of
-  `completed` ends the process before the gap, where the real `completed` came at or after the end of its first part;
+  out (p02 a and b, p03 a and b, p06 a and b, p07's eleven, p08 33, 35 and 37), at or after the end of the gap's first
+  part, and 5 to 14 ms after it in the 8 runs that dropped the turn, after the signal. A SIGTERM read in the millisecond
+  of `completed` or the next let the `init` out (p07 termd_3 a to c, termd_4). Here it goes out right after the result,
+  before the gap opens, so a `kill_at` of `completed` ends the process before the gap, where the real `completed` came
+  at or after the end of its first part;
 - a SIGTERM while the model writes, no tool running (p33): the stream's text deltas went on for 0.40 to 0.53 s after the
   signal (housekeepd adds them to a live text), then exit 143 with no assistant text and no result. Here it exits at
   once;

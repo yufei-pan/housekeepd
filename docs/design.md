@@ -1394,10 +1394,11 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   A turn in which a background task ended doesn't have the last word either: the end comes mid-turn (a
   `background_tasks_changed` list without the task, the frame that empties `proc.tasks`; a foreground call's task, whose
   `task_notification` comes too, never entered that list in the probes), and unless a tool result of the turn takes it
-  in, Claude Code tells the model in a turn of its own 8 to 21 ms after the turn's `result` (20 runs of the R71 probe,
-  2.1.330). A SIGTERM in the first ~1 ms of that gap ended Claude Code with no `init`, and the task's turn never ran,
-  not at a `--resume` either: that resume tells Claude the task "didn't finish before the previous session ended" (the
-  CLI's own `stopped` notice, ahead of the restart note a carry-on sends), and the task's completion is never delivered
+  in (a Bash call's, the only fold logged), Claude Code tells the model in a turn of its own 8 to 21 ms after the turn's
+  `result` (20 runs of the R71 probe, 2.1.330). A SIGTERM in the first ~1 ms of that gap ended Claude Code with no
+  `init`, and the task's turn never ran, not at a `--resume` either: that resume tells Claude the task "didn't finish
+  before the previous session ended" (the CLI's own `stopped` notice, ahead of the restart note a carry-on sends), and
+  the task's completion is never delivered
   (the session's launching call names the task's output file). So the reader notes the end (`task_ended`, cleared at
   the next `init`, whichever turn that begins: it is one turn's worth, not a count), and such a turn's `result` doesn't
   set `over`. At a daemon's stop the process's end,
@@ -1416,11 +1417,12 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   p31, p34): `over` stays unset, so a daemon's stop before the process's exit leaves a row that says nothing of the
   turn. So does a turn in which a task ended during a foreground call: Claude Code folds that end into the turn at the
   call's result and starts no turn of its own for it (both runs of p01 of the R71 probe), but its end came mid-turn all
-  the same. The logs do tell such an end from one with a turn still to come (one read before the turn's last tool
-  result was folded in, 2 of 2; one read after it got a turn of its own, in all 20 runs that let it begin), but the
-  fold was logged only at a Bash call's result, and a wrong guess there loses a turn where this repeats one, so the
-  reader doesn't try. A good `result` the reader handles (not one read during a daemon's stop) resets
-  `agent_continued`, and so do typed words; an error `result` doesn't, so a failed `--resume` that starts a new session
+  the same. The logs do tell such an end from one with a turn still to come (an end read before the turn's last tool
+  result was folded in, 2 of 2; one read after that tool result got a turn of its own in all 31 runs where such a turn
+  began: 21 of the R71 probe, 10 of R57's), but the fold was logged only at a Bash call's result, and a wrong guess
+  there loses a turn, where the rule as written repeats one, so the reader doesn't try. A good `result` the reader
+  handles (not one read during a daemon's stop) resets `agent_continued`, and so do typed words; an error `result`
+  doesn't, so a failed `--resume` that starts a new session
   keeps its count. A `queued` case starts its own
   text from `tick`, and a `limited` one keeps its `agent_resume_at`. With no usable `command`, `running`, `waiting`,
   `closing` and `queued` cases go `idle`/`failed` with a line saying why, and keep their words; a turn that was cut off

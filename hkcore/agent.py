@@ -1858,7 +1858,8 @@ class AgentRunner:
                     if isinstance(tasks, list) else []
                 # a list without a task it had: that task ended, and Claude Code tells the model in a turn of its own
                 # after this turn's result, unless a tool result of this turn comes after the end and takes it in
-                # (R71 probe). The reader doesn't look for that tool result: an end it took in is noted all the same
+                # (R71 probe: a Bash call's result, the only fold logged). The reader doesn't look for that tool
+                # result: an end it took in is noted all the same
                 proc.task_ended = proc.task_ended or any(t not in tasks for t in proc.tasks)
                 proc.tasks = tasks
                 self._arm_close(proc)
