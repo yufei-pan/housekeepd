@@ -647,7 +647,7 @@ def test_a_task_that_ends_during_a_foreground_call_is_folded_in_with_no_turn_of_
 def own_turn_script(go, said, **task):
     """A turn that starts a background task, streams a few words, and ends with a result once `said` exists; the task
     ends (`go`) meanwhile, so its own turn waits for that result."""
-    return [{"background": {"id": "b1", "until": str(go), "then_result": "never", **task}}, {"partial": "1 2"},
+    return [{"background": {"id": "b1", "until": str(go), "then_result": "its own turn", **task}}, {"partial": "1 2"},
             {"wait_file": str(said)}, {"text": "1 2 3"}, DONE]
 
 
@@ -687,15 +687,18 @@ def test_the_gate_of_a_tasks_own_turn_opens_it(tmp_path, start):
     proc = start(fake)
     end_the_task_and_the_turn(proc, go, said)
     open_gate.write_text("")
-    assert proc.next("result", count=2)["result"] == "never"
+    assert proc.next("result", count=2)["result"] == "its own turn"
     assert proc.finish() == 0
     assert len(proc.of("system", "init")) == 2
 
 
 def test_a_sigterm_right_after_the_result_ends_the_process_before_the_tasks_own_turn(tmp_path, start):
-    """As probed on 2.1.330 (p07 termd_0 and termd_1, p05: 8 of 8): a SIGTERM in the first ~1 ms after the result, the
-    line's `completed` still out, ends the process with no `init`. The fake signals itself at that `completed`, with no
-    gate: the gap's first TASK_TURN_DROP_S drop it."""
+    """As probed on 2.1.330 (p07 termd_0 and termd_1, p05: 8 of 8): a SIGTERM read 0 or 1 ms after the result ends the
+    process with no `init`; in those runs the line's `completed` came 5 to 14 ms after the result, after the signal. The
+    fake sends its `completed` right after the result and signals itself at it (`kill_at` of `completed`, no gate), so
+    the process ends there, before the gap opens, with `completed` its last frame. That stands for the first ms only:
+    the real `completed` of the 20 runs that let the `init` out came 2 to 8 ms after the result, at or after the end of
+    that part, and a SIGTERM read at it let the `init` out."""
     go, said = tmp_path / "task.done", tmp_path / "said"
     fake = make_fake_claude(tmp_path / "f", [[{"kill_at": "completed", "signal": 15}, *own_turn_script(go, said)]])
     proc = start(fake)
@@ -707,8 +710,9 @@ def test_a_sigterm_right_after_the_result_ends_the_process_before_the_tasks_own_
 
 def test_a_sigterm_after_the_first_ms_lets_the_tasks_own_turns_init_and_status_out_first(tmp_path, start):
     """As probed on 2.1.330 (p07 termd_2 to termd_24: 11 of 11, the SIGTERM read 2 to 24 ms after the result, in 8 of
-    them before the `init`): the CLI has taken the task's end off its queue, so the turn's `init` and `status` (naming
-    no line) come out before the exit 143, with no result. The fake signals itself at `taken`."""
+    them before the `init`): the turn's `init` and `status` (naming no line) come out, and the exit 143 follows, with no
+    result. The fake signals itself at `taken`, TASK_TURN_DROP_S after the result: the probes' boundary, which the model
+    calls the CLI taking the task's end off its queue (no frame shows it)."""
     go, said = tmp_path / "task.done", tmp_path / "said"
     fake = make_fake_claude(tmp_path / "f", [[{"kill_at": "taken", "signal": 15}, *own_turn_script(go, said)]])
     proc = start(fake)
@@ -763,7 +767,8 @@ def test_a_resumes_stopped_notice_comes_before_the_first_lines_queued(tmp_path, 
 
 
 def test_a_stopped_task_after_the_first_lines_steps_is_a_script_error(tmp_path, start):
-    """A resume's notice and empty turn come before the first line is taken: after a line they would run in its turn."""
+    """A resume's notice and empty turn come before the first line is taken, so a script that puts `stopped_task` after
+    other steps is refused before any frame goes out: the test writes no line."""
     fake = make_fake_claude(tmp_path / "f", [[DONE, {"stopped_task": "b1"}]], sessions=[SID])
     fake.script_errors_expected = True
     proc = start(fake, "--resume", SID)
@@ -783,8 +788,6 @@ def test_a_stopped_task_whose_line_never_comes_is_a_script_error(tmp_path):
     assert [e["script_error"] for e in map(json.loads, (tmp_path / "claude.log").read_text().splitlines())
             if "script_error" in e] == ["stopped_task: no line was written within 60 s"]
     assert not frames
-
-
 
 
 def test_cancel_queued_drops_what_waits_and_lists_the_stamped(tmp_path, start):
@@ -2072,18 +2075,8 @@ def test_a_background_turn_leaves_the_main_threads_burst_alone(tmp_path):
 
 
 def held_by_this_thread(fake):
-    """Whether `cond` is held by the thread that calls this: another thread, which a tool result of the main thread's is
-    when a background task's thread runs, can't take it (so a step under `cond` can't be split by that thread's)."""
-    free = []
-
-    def probe():
-        free.append(fake.cond.acquire(blocking=False))
-        if free[0]:
-            fake.cond.release()
-    other = threading.Thread(target=probe)
-    other.start()
-    other.join()
-    return not free[0]
+    """Whether this thread holds `cond`: a step under it can't be split by another thread's (a background task's)."""
+    return fake.cond._is_owned()
 
 
 def frames_under_cond(fake, frames, *kinds):
@@ -2104,8 +2097,9 @@ def test_a_tasks_end_frames_and_the_noting_of_its_end_are_one_step(tmp_path):
     """The end's frames went out and the end was noted for its own turn (`task_turns`) in two steps, and a tool result of
     the main thread between them took the frames for older than the result and the note for newer: the end was in the
     turn before the result, and no fold took it in, so its own turn followed the result (the real CLI folded such an end,
-    p01 of the R71 probe). Run in this process, the frames' step is looked at from another thread: `cond` is held as they
-    go out, and the note is in the same step."""
+    p01 of the R71 probe). Run in this process, each frame is looked at as it goes out: `cond` is held, and the end is
+    noted. That no other thread can take `cond` between the frames and the note is the code's one block, which this test
+    doesn't see: the race itself was shown on a copy with a stall in the task's thread."""
     fake, frames = in_process(tmp_path)
     fake.task_turns = []    # a line's turn is under way
     held = frames_under_cond(fake, frames, "task_notification", "background_tasks_changed")
@@ -2119,7 +2113,7 @@ def test_a_tool_results_frame_and_its_fold_of_the_ended_tasks_are_one_step(tmp_p
     """The converse of the test above: a result's `user` frame went out and the fold (`task_turns` cleared) came after it,
     in `next_request`, in two steps, so an end noted between them had its frames after the result and was folded in all
     the same, and lost its turn. The same for a rule's refusal (`refuse`). A subagent's result, and the result of a tool
-    that was cut, fold nothing."""
+    that was cut, fold nothing. As above, what is looked at is `cond` held as the frame goes out, and the fold made."""
     fake, frames = in_process(tmp_path)
     task = {"id": "bg1", "then_result": "done"}
     held = frames_under_cond(fake, frames, "user")
