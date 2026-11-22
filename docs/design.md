@@ -1380,7 +1380,8 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   that was not strict. If it is 1, the case goes `idle`/`failed` with a line and a push, and any held words stay for the
   next message. A `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a user's Stop
   that the exit never got to write (`stop_turn` writes that word early for this), or a good `result` (`tick` writes `ok`
-  when it closes stdin). It is never continued and never told it was cut off, and it goes `idle`, or `queued` when words
+  when it closes stdin; a turn that crosses the close clears that `ok` at its `init`, so a restart carries it on as any
+  turn it cuts off). It is never continued and never told it was cut off, and it goes `idle`, or `queued` when words
   came after it; this comes before the no-command check, so a Stop is never reported as a failure. A good `result`
   resets `agent_continued`, and so do typed words; an error `result` doesn't, so a failed `--resume` that starts a new
   session keeps its count. A `queued` case starts its own text from `tick`, and a `limited` one keeps its

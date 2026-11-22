@@ -1827,6 +1827,9 @@ class AgentRunner:
                 if proc.result is not None and not _good(proc.result) and proc.stop_at is None:
                     failed = proc.result    # the failed turn gets its line; a stop's own result is no failure
                 proc.close_at = proc.result = None
+                if proc.closed_at is not None and proc.stop_at is None:    # a turn that crossed the close (p23): the
+                    # row's `ok` was the close's, for the turn before, and a restart reads it as nothing to carry on
+                    self.store.update_case(proc.case_id, agent_last="")
             elif subtype == "task_started":    # not the start of a call's run (a foreground Bash call's comes 3 s into
                 # it): it records the task's description, where a subagent's prompt finds its name
                 if isinstance(event.get("task_id"), str) and isinstance(event.get("description"), str):

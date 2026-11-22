@@ -676,6 +676,29 @@ def test_a_word_queued_at_a_result_runs_after_the_close_and_its_result_reaches_t
         ("Claude finished", "ran: also check X")]
 
 
+def test_a_restart_in_a_turn_that_crossed_the_close_carries_it_on(tmp_path, fake, clock, daemon):
+    """The same crossing, and housekeepd restarts while the word's own turn runs after the close. The row said `closing`
+    and `ok`, the close's word for the turn before, which a restart reads as a turn that was over: the word's turn was
+    cut off with no line and never carried on, the case `ok`. That turn's `init` clears the `ok`, so a restart carries it
+    on, as it does any turn it cuts off. (The script gives the word's turn its own steps, so it can run while the daemon
+    restarts.)"""
+    gate = tmp_path / "gate"
+    play(fake, [{"text": "working"}, {"wait_queued": True}] + GOOD + [{"wait_eof": True}, {"wait_user": True},
+                {"text": "on it"}, {"wait_file": str(gate)}] + GOOD, GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    runner.ask(cid, "also check X", clock.t)
+    settle(runner, clock, cid, "closing")
+    wait_until(lambda: "on it" in texts(runner, cid, "claude"))    # the word's turn, after the close
+    assert state(runner, cid) == "closing"
+    runner = daemon.boot()
+    assert "restarted: housekeepd restarted" in texts(runner, cid, "agent")
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1) == [agentrules.restart_message("")]
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 2
+
 
 def test_a_word_answered_before_its_write_returns_is_not_sent_again(runner, fake, clock, tmp_path, monkeypatch):
     """The CLI can answer a word before the writing thread is back from the write: written during a tool, the word is
