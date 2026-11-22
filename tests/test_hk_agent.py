@@ -703,6 +703,31 @@ def test_a_restart_in_a_turn_that_crossed_the_close_carries_it_on(tmp_path, fake
     assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 2
 
 
+def test_a_stop_after_the_close_stays_stopped_when_the_words_turn_starts_and_a_restart_follows(tmp_path, fake, clock,
+                                                                                               daemon):
+    """The `stop_at` clause of the crossed turn's clear (`_on_system`'s `init`): a word queued at a result, the grace's
+    close, then a Stop before that word's `init` (it writes `stopped`), and then the word's turn starts, which the
+    daemon reads after the close and the Stop (as in the two tests above, a reader about a second late; the old-CLI
+    Stop path runs a line after a close too). That `init` must leave `stopped`: the user stopped the turn, so a restart
+    in the word's turn reads it as a turn that was over. Without the clause the `init` clears the `stopped` as it clears
+    the close's `ok`, and the restart resumes the turn the user stopped: a "restarted" line and a `--resume`."""
+    gate, turn_gate = tmp_path / "stop.go", tmp_path / "turn.go"
+    play(fake, [{"text": "first"}, {"wait_queued": True}] + GOOD + [{"wait_eof": True}, {"wait_file": str(gate)},
+                {"wait_user": True}, {"text": "next"}, {"wait_file": str(turn_gate)}], GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "first" in texts(runner, cid, "claude"))
+    runner.ask(cid, "also check X", clock.t)
+    settle(runner, clock, cid, "closing")
+    runner.stop_turn(cid, "the user", clock.t)
+    gate.write_text("")    # the word's turn starts now: its init is read with the Stop in the row
+    wait_until(lambda: "next" in texts(runner, cid, "claude"))    # said after the init was handled
+    assert (state(runner, cid), row(runner, cid)["agent_last"]) == ("closing", "stopped")
+    runner = daemon.boot()
+    assert "restarted: housekeepd restarted" not in texts(runner, cid, "agent")
+    assert state(runner, cid) == "idle" and len(fake.spawns()) == 1
+
+
 def test_a_word_answered_before_its_write_returns_is_not_sent_again(runner, fake, clock, tmp_path, monkeypatch):
     """The CLI can answer a word before the writing thread is back from the write: written during a tool, the word is
     folded in at its result (r07), and the turn's `result` follows with no `init` (an `init`'s flush would wait for the
