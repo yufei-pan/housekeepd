@@ -4296,7 +4296,8 @@ def test_a_restart_before_the_turn_of_a_task_that_ended_mid_turn_carries_it_on(t
     result, and Claude Code starts a turn of its own for it after that result: its `init` came 8 to 21 ms later in 20
     runs of the R71 probe (p02, p03, p06 to p08). The daemon's SIGTERM in the first ~1 ms of that gap ended the CLI with
     no `init` (8 of 8), and that turn never ran, not at a `--resume` either. So that result is not the process's last
-    word: the next start carries the turn on. Its `--resume` begins as the real one did (p05): the task's `stopped`
+    word: the next start carries on, with the restart note behind the CLI's own `stopped` notice for the task; the
+    task's completion is never delivered. Its `--resume` begins as the real one did (p05): the task's `stopped`
     notification and an empty turn, then the restart note's own turn, whose reply reaches the case; the empty result's
     grace ends nothing. (`then_after` holds the task's own turn, so the stop lands in the gap.)"""
     note_go = tmp_path / "note.go"
@@ -4361,8 +4362,10 @@ def test_a_restart_after_the_own_turn_of_a_task_that_ended_mid_turn_is_not_told_
 def test_a_restart_after_a_turn_that_folded_in_a_tasks_end_carries_it_on_once(tmp_path, fake, clock, daemon):
     """The cost of the rule above. A background task that ends during a foreground call of the same turn is folded into
     that turn at the call's result, and no turn of its own follows (p01 of the R71 probe, two runs). Its end frames come
-    mid-turn all the same, so the reader can't tell it from a task whose own turn is still to come: a daemon stop
-    before the process's exit carries the finished turn on once. A repeat, never a loss."""
+    mid-turn all the same. The logs tell it from a task whose own turn is still to come (an end read before the turn's
+    last tool result was folded in; one read after it got a turn of its own), but the fold was logged only at a Bash
+    call's result and a wrong guess loses a turn, so the reader doesn't try: a daemon stop before the process's exit
+    carries the finished turn on once. A repeat, never a loss."""
     call_done = tmp_path / "call.done"
     gates = a_task_ends_mid_turn(fake, tmp_path, GOOD, task={"then_result": "never told"},
                                  then=[{"tool": "Bash", "input": {"command": "sleep 6"}, "until": str(call_done)}])

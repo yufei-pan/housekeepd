@@ -403,7 +403,8 @@ class _Process:
         self.closed_at = None    # when `tick` closed it after a turn: the CLI has STOP_TERM_S to exit, then it is ended
         self.saw_init = False
         self.result = None    # the last result, until a new turn starts
-        self.over = False    # a good result left no task running and no turn began since: the reader's word
+        # the reader's word: a good result left no task running, none ended in its turn, and no turn began since
+        self.over = False
         self.task_ended = False    # a background task ended since the last `init`
         self.tasks = []    # background tasks, from the last background_tasks_changed
         self.tools = {}    # tool_use id -> {"text", "started"[, "output" kept back]}: no line yet, in order
@@ -1787,7 +1788,7 @@ class AgentRunner:
         the conversation: its parent's Agent tool line and result are. A stop skips every handler but a `user` event's,
         so what the process's end needs is done ahead of that check: the words a frame proves taken leave `unseen`, and
         an `init` clears `over` (once a turn begins, the last result is not the process's last word) and `task_ended`
-        (a task's end before it is that turn's to answer)."""
+        (the note of a task's end holds until the next turn begins, whichever turn that is)."""
         kind = event.get("type")
         if kind == "command_lifecycle":    # only `started` is read: the CLI took that line into a turn (2.1.326, R31)
             stamp = event.get("command_uuid")
@@ -1856,7 +1857,8 @@ class AgentRunner:
                 tasks = [t for t in tasks if not (isinstance(t, dict) and t.get("ambient"))] \
                     if isinstance(tasks, list) else []
                 # a list without a task it had: that task ended, and Claude Code tells the model in a turn of its own
-                # after this turn's result, unless a tool result of this turn takes it in first (R71 probe)
+                # after this turn's result, unless a tool result of this turn comes after the end and takes it in
+                # (R71 probe). The reader doesn't look for that tool result: an end it took in is noted all the same
                 proc.task_ended = proc.task_ended or any(t not in tasks for t in proc.tasks)
                 proc.tasks = tasks
                 self._arm_close(proc)
