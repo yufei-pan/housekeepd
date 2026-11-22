@@ -4417,6 +4417,30 @@ def test_a_word_told_as_a_carry_on_starts_is_held_until_claude_code_starts_it(tm
     assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 3 and held_now(runner, cid) is None
 
 
+def test_a_word_told_as_a_carry_on_starts_is_held_when_claude_code_dies_in_the_notes_turn(tmp_path, fake, clock,
+                                                                                         daemon):
+    """The same word, and Claude Code dies in the note's turn before it starts the word: the turn failed, and the word,
+    which Claude Code never started, waits bare for the next message, with the line that says so. When the lead's
+    result took it, the case went `idle`/`failed` holding nothing, and the next message went without it."""
+    start, note_go = tmp_path / "start.go", tmp_path / "note.go"
+    cid = a_task_still_runs_at_the_first_restart(
+        daemon, fake, clock,
+        [{"start_after": str(start)}, {"stopped_task": "bg1"}, {"text": "working"}, {"wait_file": str(note_go)},
+         {"kill_self": 9}], GOOD)
+    runner = daemon.boot()
+    runner.ask(cid, "typed at start-up", clock.t)
+    start.write_text("")
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    read_by_fake(fake, "typed at start-up", 1)
+    note_go.write_text("")    # Claude Code dies
+    settle(runner, clock, cid)
+    assert (row(runner, cid)["agent_last"], held_now(runner, cid)) == ("failed", ("typed at start-up", False))
+    assert agentrules.kept_words_line(False) in texts(runner, cid, "agent")
+    runner.ask(cid, "and this", clock.t)
+    settle(runner, clock, cid)
+    assert said(fake, 2) == ["typed at start-up\n\nand this"] and row(runner, cid)["agent_last"] == "ok"
+
+
 def test_words_a_carry_on_holds_leave_at_the_notes_own_init_after_the_resumes_lead(tmp_path, fake, clock, daemon):
     """The same carry-on left to run: the note's own `started` and `init` take its line, so from there the word is held
     nowhere (in memory or in the row), and the good end has nothing to send again."""
