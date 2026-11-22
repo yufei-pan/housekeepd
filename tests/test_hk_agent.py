@@ -4255,9 +4255,9 @@ def test_a_restart_with_a_background_task_still_running_after_a_good_result_carr
                                                                                        daemon):
     """A good result is not the end while a background task of the turn still runs: when the task ends, Claude Code
     starts a turn of its own for it (p30 of the R57 probe), which a restart now would cut off. The task still runs here,
-    so no `over` is set, and the next start carries on. Its `--resume` begins as every resume after a stop with a task
-    still running did (R73 probe, 25 of 25): the task's `stopped` notification and an empty turn, then the restart
-    note's own turn, whose reply reaches the case."""
+    so no `over` is set, and the next start carries on. Its `--resume` begins as the first resume after a stop with a
+    task still running did (R73 probe, 25 of 25 first-run and resume pairs): the task's `stopped` notification and an
+    empty turn, then the restart note's own turn, whose reply reaches the case."""
     play(fake, [{"background": {"id": "bg1", "description": "wait"}}] + GOOD,
          [{"stopped_task": "bg1"}, {"text": "carried on"}] + GOOD)
     runner = daemon.boot()
@@ -4297,8 +4297,9 @@ def test_a_restart_between_a_background_tasks_end_and_its_turn_carries_on(tmp_pa
 
 
 def a_task_still_runs_at_the_first_restart(daemon, fake, clock, *more):
-    """A typed turn that leaves a background task running at its good result, then a daemon restart: no `over`, so the
-    next start carries on (`agent_continued` 1). `more` are the carry-on's spawn and any after it. The case."""
+    """A typed turn that leaves a background task running at its good result: no `over`, so a daemon restart after it
+    carries on (`agent_continued` 1). The helper does no restart: the caller's `boot()` is the first. `more` are the
+    carry-on's spawn and any after it. Returns the case id."""
     play(fake, [{"background": {"id": "bg1", "description": "wait"}}] + GOOD, *more)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
@@ -4319,12 +4320,13 @@ def stays_stopped_after_a_second_restart(runner, fake, cid):
 
 def test_a_second_restart_in_the_notes_turn_after_the_resumes_lead_leaves_the_case_stopped(tmp_path, fake, clock,
                                                                                           daemon):
-    """The carry-on's `--resume` begins with the lead, as every resume after a stop with a task still running did (R73
-    probe, 25 of 25): the task's `stopped` notice, an `init` and an empty good result that ran no model turn
-    (`num_turns` 0), then the restart note's own turn. That result answers no word of ours, so it resets no
-    `agent_continued`: a second restart during the note's own turn is a second restart before the carried-on turn
-    finished, and the case stays stopped. When it reset the count, that restart carried on again (R73's third replay
-    test). The third spawn's script is what the real CLI would play there: no lead, which comes once (R73's p08)."""
+    """The carry-on's `--resume` begins with the lead, as the first resume after a stop with a task still running did
+    (R73 probe, 25 of 25 first-run and resume pairs): the task's `stopped` notice, an `init` and an empty good result
+    that ran no model turn (`num_turns` 0), then the restart note's own turn. That result answers no word of ours, so
+    it resets no `agent_continued`: a second restart during the note's own turn is a second restart before the
+    carried-on turn finished, and the case stays stopped. When it reset the count, that restart carried on again (R73's
+    third replay test). The third spawn's script is what the real CLI would play there: no lead, which comes once
+    (R73's p08)."""
     note_go = tmp_path / "note.go"
     cid = a_task_still_runs_at_the_first_restart(
         daemon, fake, clock, [{"stopped_task": "bg1"}, {"text": "working"}, {"wait_file": str(note_go)}] + GOOD,
@@ -4447,11 +4449,11 @@ def test_a_restart_after_a_turn_that_folded_in_a_tasks_end_carries_it_on_once(tm
     that turn at the call's result, and no turn of its own follows (p01 of the R71 probe, two runs). Its end frames come
     mid-turn all the same. The logs tell it from a task whose own turn is still to come (an end read before the turn's
     last tool result was folded in, 2 of 2; one read after that tool result got a turn of its own in every run that let
-    such a turn begin, 31: 21 of the R71 probe, with the end mid-turn, and 10 of R57's, with the end between turns; in
-    the other 8 of the R71 probe a SIGTERM ended the CLI first), but the fold was logged only at a Bash call's result
-    and a wrong guess loses a turn, so the reader doesn't try: a daemon stop before the process's exit carries the
-    finished turn on once. A repeat, never a loss. The script ends the task right after the call's tool_use, as p01's
-    did, and gives it no turn of its own."""
+    such a turn begin, 31: 20 of the R71 probe, with the end mid-turn, and 11 with the end between turns (p08 39 of the
+    R71 probe and 10 of R57's); in the other 8 of the R71 probe a SIGTERM ended the CLI first), but the fold was logged
+    only at a Bash call's result and a wrong guess loses a turn, so the reader doesn't try: a daemon stop before the
+    process's exit carries the finished turn on once. A repeat, never a loss. The script ends the task right after the
+    call's tool_use, as p01's did, and gives it no turn of its own."""
     call_done, turn_go = tmp_path / "call.done", tmp_path / "turn.go"
     play(fake, [{"background": {"id": "bg1", "description": "wait"}},
                 {"tool": "Bash", "input": {"command": "sleep 6"}, "until": str(call_done), "task_end": "bg1"},
@@ -7394,9 +7396,11 @@ def test_a_limits_end_with_a_word_the_cli_never_started(runner, fake, clock, gat
 
 @either("takes-nothing", "takes-the-oldest")
 def test_a_background_tasks_init_with_a_word_waiting(runner, fake, clock, tmp_path, gate, caps):
-    """A background task's own turn (b02 of the R31 build: an init and a result, no `started`) doesn't take the word
-    waiting in Claude Code's queue; the word's own turn does. A CLI that says nothing: the task's init takes the oldest
-    word, as before."""
+    """A background task's own turn (b02 of the R31 build had no word waiting; its frames: an init and a result, no
+    `started`) doesn't take the word waiting in Claude Code's queue, by the rule for a CLI that says `started`; the
+    word's own turn does. A CLI that says nothing: the task's init takes the oldest word, as before. The script plays
+    the task's turn ahead of the waiting word, which no probe showed: the real CLI started a line written between turns
+    at once (p30 of the R57 probe) and one waiting at a result 4 ms after it (r21 of the R31 probe, p23)."""
     task_done = tmp_path / "task.done"
     play(fake, [{"background": {"id": "b1"}}] + GOOD
          + [{"wait_file": str(task_done)}, {"task_end": "b1"}, {"task_turn": "task done"}, {"wait_file": str(gate)},
