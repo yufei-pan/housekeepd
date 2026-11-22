@@ -288,6 +288,52 @@ def test_wrap_breaks_only_at_plain_spaces():
     assert wrap("a  b", 10) == ["a b"]
 
 
+def _clusters_as_it_was(text):
+    """term._clusters before it became a generator: the whole text's list at once. Kept to pin the same output."""
+    out = []
+    for c in text:
+        if out and (c == term._VS16 or "﷐" <= c <= "﷯"):
+            piece, w, base = out[-1]
+            if c == term._VS16 and base is not None and term._VS16 not in piece and term._cw(base) == 1:
+                w += 1
+            out[-1] = (piece + c, w, base)
+        else:
+            mark = "﷐" <= c <= "﷯"
+            out.append((c, term._cw(c), None if mark or c == term._VS16 else c))
+    return [(piece, w) for piece, w, _ in out]
+
+
+@pytest.mark.parametrize("text", ["", "a", "⚠️" * 3 + "ab", "a️b", "﷒⚠﷢️", "️a",
+                                  "﷒a﷢", "日本é", "x️️", "⚠﷒️﷢ ​z",
+                                  "ab日⚠️﷒c﷢ \t" * 50])
+def test_the_clusters_are_cut_as_they_were(text):
+    assert list(term._clusters(text)) == _clusters_as_it_was(text)
+
+
+def test_cutting_a_long_line_measures_each_character_once(monkeypatch):
+    """A long line (a paste into a field) cut into pieces of the width measures each character about once, so the work
+    grows with the line, not with its square: building the whole rest of the line for every piece took 0.8 s a frame
+    at 20 KB and 20 s at 100 KB. Counted, not timed, so a loaded host can't make it pass or fail."""
+    measured = []
+    cw = term._cw
+    monkeypatch.setattr(term, "_cw", lambda ch: measured.append(ch) or cw(ch))
+    for n in (2_000, 20_000):
+        text = ("ab日⚠️﷒c﷢ " * n)[:n]
+        for cut in (lambda t: term.wrap(t.replace(" ", "x"), 80), lambda t: _pieces(t, 80)):
+            measured.clear()
+            lines = cut(text)
+            assert len(lines) > n // 200 and len(measured) <= 2 * n, (n, len(measured))
+    assert "".join(_pieces(text, 7)) == text
+
+
+def _pieces(text, width):
+    out = []
+    while text:
+        piece, text = term._split_word(text, width)
+        out.append(piece)
+    return out
+
+
 def test_an_emoji_and_its_vs16_are_never_parted_and_nothing_is_lost():
     from hkcore.term import clip, wrap, vwidth as columns
     pair = "\u26a0\ufe0f"

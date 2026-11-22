@@ -15,7 +15,7 @@ of the home page. The same program: `hwstat` is `hk dashboard` with hwstat's own
     hk ask [--case N] [--no-wait] [--json] TEXT... | -    hk ask --case N [--look]    hk ask --finding N    hk stop <case>
     hk prompts [--json]    hk prompt <id> allow|deny [reason...]    hk prompt <id> answer [<label>...] [--other TEXT]...
     hk inventory [HOST] [WORDS...] [--host H] [--kind K] [--changes 7d] [--limit N] [--json]
-    hk scout [--json]
+    hk scout [--json]    hk tui
 
 Every request opens its own connection (housekeepd closes the connection after any error answer). Exit codes:
 0 ok, 1 something needs you (`status`) or housekeepd answered with an error, 2 a wrong command line (the
@@ -128,6 +128,8 @@ Commands:
                 hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] [--json] BODY... | -
   scout       start the scout's look now, beside its daily one; one runs at a time:
                 hk scout [--json]
+  tui         a full-screen view for a terminal: what needs you as a list, the dashboard, an item's taps, prompts and
+              the tools, kept up to date; made for zellij's web client (hk tui -h says it all)
   expected    Expected by item (a known listener, a Security review's entry), or its Undo (also: expect):
                 hk expected HOST TOOL KEY [--undo] [--json]
   tell        leave a note for housekeepd's agent, now or for the daily look (hk tell -h says it all):
@@ -736,6 +738,9 @@ def parse_run(argv, usage=RUN_USAGE, host_word=False):
     return tool, host, args, detail, raw, fresh
 
 
+RUN_CUT = "housekeepd closed the connection before the run finished"    # a run's stream ended with no `done`
+
+
 def cmd_run(client, argv):
     parsed = parse_run(argv)
     if parsed is None:
@@ -834,12 +839,13 @@ def _stream_tool(client, payload, host, raw):
         if live:
             say(live.finish())    # also when the stream was cut: what arrived is drawn
     if done is None:
-        raise Fail(3, "housekeepd closed the connection before the run finished")
+        raise Fail(3, RUN_CUT)
     return _run_exit(done)
 
 
-def _run_exit(done):
-    """The exit code of a finished run; a failure says why on stderr (the reason: `exit 1: <last stderr line>`)."""
+def run_end(done):
+    """(exit code, why) of a finished run: why is the reason (`exit 1: <last stderr line>`) or the plain cause, as safe
+    text, for a failure (a nonzero code); `hk tui` says it too."""
     code = done.get("exit")
     if done.get("timed_out"):
         code, why = 124, "timed out"
@@ -849,8 +855,14 @@ def _run_exit(done):
         code, why = 1, "no exit status"
     else:
         code, why = (code if 0 <= code <= 255 else 128 - code if code < 0 else 1), "exit %d" % code
+    return code, term.safe(done.get("reason") or why)
+
+
+def _run_exit(done):
+    """The exit code of a finished run; a failure says why on stderr."""
+    code, why = run_end(done)
     if code:
-        say("hk: %s\n" % term.safe(done.get("reason") or why), sys.stderr)
+        say("hk: %s\n" % why, sys.stderr)
     return code
 
 
@@ -1354,29 +1366,36 @@ def _tap_case(client, positional, as_json):
     answer = client.post_json("/api/cases/%d/%s" % (cid, verb), {"reason": reason} if reason else {})
     if reason and verb != "dismiss":
         say("hk: a reason is kept only with resolve and dismiss: this one wasn't\n", sys.stderr)
-    if as_json:
-        say(json.dumps(answer) + "\n")
-    elif answer.get("already") and verb == "dismiss":
-        kept = ": the reason wasn't kept" if reason else ""
-        say(term.safe("case %d: closed already (%s)%s" % (cid, answer.get("closed") or "how isn't known", kept)) + "\n")
-    elif answer.get("already"):
-        say("case %d: accepted already\n" % cid)
-    elif answer.get("note"):
-        say(term.safe("case %d: added to the host's notes: %s" % (cid, answer["note"])) + "\n")
-    else:
-        say("case %d: %s\n" % (cid, TAP_DONE[verb]))
+    say(json.dumps(answer) + "\n" if as_json else tap_text(verb, answer, cid, reason) + "\n")
     return 0
+
+
+def tap_text(verb, answer, cid, reason=""):
+    """The line `hk case <id> <verb>` says for the server's answer (hk resolve's own line for a Resolve; `hk tui` says
+    these too): safe text, no newline. `reason` is what was sent with it."""
+    if answer.get("already") and verb == "dismiss":
+        kept = ": the reason wasn't kept" if reason else ""
+        return term.safe("case %d: closed already (%s)%s" % (cid, answer.get("closed") or "how isn't known", kept))
+    if answer.get("already"):
+        return "case %d: accepted already" % cid
+    if answer.get("note"):
+        return term.safe("case %d: added to the host's notes: %s" % (cid, answer["note"]))
+    return "case %d: %s" % (cid, TAP_DONE.get(verb, "done"))
 
 
 def _dismiss_list(client, ids, reason, as_json):
     """hk case 12-13,15-21 dismiss: one Dismiss of a fold of notes (the server takes a list only when it is one fold:
     one source, host and title), said with the fold's host and title."""
-    if len(ids) == 1:
-        return _tap_case(client, [str(ids[0]), "dismiss"] + ([reason] if reason else []), as_json)
     answer = client.post_json("/api/cases/%s/dismiss" % ",".join(map(str, ids)), {"reason": reason} if reason else {})
-    if as_json:
-        say(json.dumps(answer) + "\n")
-        return 0
+    say(json.dumps(answer) + "\n" if as_json else dismiss_text(answer, ids, reason) + "\n")
+    return 0
+
+
+def dismiss_text(answer, ids, reason=""):
+    """The line for the server's answer to a Dismiss of `ids`: a fold of notes (said with the fold's host and title), or
+    one case (tap_text's). `hk tui` says it too. Safe text, no newline."""
+    if len(ids) == 1:
+        return tap_text("dismiss", answer, ids[0], reason)
     done, before = answer.get("dismissed") or [], answer.get("closed_already") or []
     what = "%s: %s" % (answer["host"], answer["title"]) if answer.get("host") else "cases " + term.case_ranges(ids)
     if done:
@@ -1384,8 +1403,7 @@ def _dismiss_list(client, ids, reason, as_json):
         line += "; closed already: case%s %s" % ("" if len(before) == 1 else "s", term.case_ranges(before)) if before else ""
     else:
         line = "closed already: %s (case%s %s)" % (what, "" if len(before) == 1 else "s", term.case_ranges(before))
-    say(term.safe(line) + "\n")
-    return 0
+    return term.safe(line)
 
 
 def _resolve(client, cid, reason, as_json):
@@ -1393,19 +1411,22 @@ def _resolve(client, cid, reason, as_json):
     found the finding still there or could not tell. A check runs the finding's tool, so the wait is the tool's: the
     server ends it at the tool's timeout, and hk waits for that answer as hk run does."""
     answer = client.post_json("/api/cases/%d/resolve" % cid, {"reason": reason} if reason else {}, timeout=None)
+    say(json.dumps(answer) + "\n" if as_json else resolve_text(answer, cid, reason) + "\n")
+    return 0 if answer.get("already") or answer.get("check") in (None, "fixed") else 1
+
+
+def resolve_text(answer, cid, reason=""):
+    """The line for the server's answer to a Resolve (`hk tui` says it too): closed already, resolved, or what its
+    check found. Safe text, no newline."""
     check = answer.get("check")
-    if as_json:
-        say(json.dumps(answer) + "\n")
-    elif answer.get("already"):
+    if answer.get("already"):
         kept = ": the reason wasn't kept" if reason else ""
-        say(term.safe("case %d: closed already (%s)%s" % (cid, answer.get("closed") or "how isn't known", kept)) + "\n")
-    elif check is None:
-        say(term.safe("case %d: %s" % (cid, answer.get("closed") or "resolved")) + "\n")
-    else:
-        head = {"fixed": "fixed", "still": "still there", "unknown": "not known"}.get(check, str(check))
-        closed = " (closed: %s)" % answer["closed"] if answer.get("closed") else ""
-        say(term.safe("case %d: %s: %s%s" % (cid, head, answer.get("words") or "", closed)) + "\n")
-    return 0 if answer.get("already") or check in (None, "fixed") else 1
+        return term.safe("case %d: closed already (%s)%s" % (cid, answer.get("closed") or "how isn't known", kept))
+    if check is None:
+        return term.safe("case %d: %s" % (cid, answer.get("closed") or "resolved"))
+    head = {"fixed": "fixed", "still": "still there", "unknown": "not known"}.get(check, str(check))
+    closed = " (closed: %s)" % answer["closed"] if answer.get("closed") else ""
+    return term.safe("case %d: %s: %s%s" % (cid, head, answer.get("words") or "", closed))
 
 
 def cmd_resolve(client, argv):
@@ -1462,6 +1483,18 @@ def _show_case(client, cid, as_json, detail):
     if as_json:
         say(json.dumps(c) + "\n")
         return 0
+    out = case_text(c, detail)
+    taps = [t for t in c.get("taps") or [] if isinstance(t, str)]
+    if taps:
+        out += "\n" + term.safe("Taps: hk case %s %s" % (c.get("id"), " | ".join(taps))) + "\n"
+    say(out)
+    return 0
+
+
+def case_text(c, detail=False, unfold="--detail"):
+    """One case's detail (GET /api/cases/<id>) as `hk show <id>` prints it, less its taps: the header, title, evidence,
+    why, the fix on offer and the timeline, tool outputs folded unless `detail` (a fold names `unfold`, what unfolds
+    it). Safe text, every line ending "\\n"; `hk tui` shows the same."""
     head = "case %s · %s · %s · %s · opened %s (%s)" % (c.get("id"), c.get("host"), c.get("kind"), _case_state(c),
                                                         _stamp(c.get("opened")), _age_of(c.get("opened")))
     out = [term.safe(head) + "\n", term.safe(c.get("title") or "") + "\n"]
@@ -1500,13 +1533,9 @@ def _show_case(client, cid, as_json, detail):
                 out.append(_indented(ln["detail"], " " * 15))
             else:
                 n = len(str(ln["detail"]).splitlines())
-                out.append(" " * 15 + "▸ %d line%s of output folded (--detail shows them)\n"
-                           % (n, "" if n == 1 else "s"))
-    taps = [t for t in c.get("taps") or [] if isinstance(t, str)]
-    if taps:
-        out.append("\n" + term.safe("Taps: hk case %s %s" % (c.get("id"), " | ".join(taps))) + "\n")
-    say("".join(out))
-    return 0
+                out.append(" " * 15 + "▸ %d line%s of output folded (%s shows them)\n"
+                           % (n, "" if n == 1 else "s", unfold))
+    return "".join(out)
 
 
 def _proposal_lines(p):
@@ -2332,10 +2361,11 @@ COMMANDS = {"dashboard": "dashboard", "status": "status", "list": "list", "ls": 
             "safe": "safe", "safe-list": "safe", "safe_list": "safe", "safelist": "safe",
             "show": "show", "read": "read", "settle": "settle", "ask": "ask", "stop": "stop", "prompt": "prompt",
             "prompts": "prompt", "tool": "tool", "inventory": "inventory", "inv": "inventory", "suggest": "suggest",
-            "scout": "scout", **{word: "resolve" for word in RESOLVE_WORDS}}
+            "scout": "scout", "tui": "tui", **{word: "resolve" for word in RESOLVE_WORDS}}
 AGENT_REFUSED = {"ask": "an agent doesn't type as the user: hk ask is the user's",
                  "prompt": "an agent answers no prompt, its own or another's: that is the user's",
-                 "prompts": "an agent answers no prompt, so it has no use for their list: that is the user's"}
+                 "prompts": "an agent answers no prompt, so it has no use for their list: that is the user's",
+                 "tui": "an agent doesn't act as the user: hk tui taps, runs and answers prompts as the user"}
 
 
 def agent_refusal(argv, env):
@@ -2389,6 +2419,9 @@ def main(argv, prog="hk"):
             return cmd_dashboard(client, parse_dashboard(argv[1:], prog, "hk dashboard"), "hk dashboard")
         if command is None:    # no command: the dashboard, with whatever options and host were typed
             return cmd_dashboard(client, parse_dashboard(argv, prog, "hk"), "hk")
+        if command == "tui":
+            from hkcore import tui    # here: tui is built on this module
+            return tui.main(client, argv[1:])
         return {"status": cmd_status, "list": cmd_list, "run": cmd_run, "history": cmd_history, "cases": cmd_cases,
                 "tell": cmd_tell, "notes": cmd_notes, "expected": cmd_expected,
                 "safe": cmd_safe, "show": cmd_show, "read": cmd_read, "settle": cmd_settle, "ask": cmd_ask,

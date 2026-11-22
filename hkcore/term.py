@@ -16,7 +16,7 @@ from hkcore.blocks import SPAN, SPAN_LEVELS, Settler, parse, segments, span_leve
 from hkcore.config import find_host
 
 SPARKS = "▁▂▃▄▅▆▇█"
-CODES = {"bold": "1", "dim": "2", "red": "31", "green": "32", "yellow": "33", "blue": "34", "grey": "90"}
+CODES = {"bold": "1", "dim": "2", "reverse": "7", "red": "31", "green": "32", "yellow": "33", "blue": "34", "grey": "90"}
 LEVEL_STYLE = {"ok": "green", "note": "blue", "warn": "yellow", "fail": "red"}
 SPAN_STYLE = [{"dim": "dim"}.get(lv) or LEVEL_STYLE[lv] for lv in SPAN_LEVELS]
 CARD_STYLE = {"green": "green", "blue": "blue", "amber": "yellow", "red": "red", "grey": "grey"}
@@ -131,20 +131,24 @@ def _cw(ch):
 
 
 def _clusters(text):
-    """(piece, columns) of `text`, cut where a terminal may cut: VS16 and colour marks stay with the character
-    before them. VS16 turns a one-column base such as ⚠ into a two-column emoji, as terminals draw it; a colour
-    mark between the base and its VS16 changes nothing."""
-    out = []
+    """(piece, columns) of `text`, one at a time, cut where a terminal may cut: VS16 and colour marks stay with the
+    character before them. VS16 turns a one-column base such as ⚠ into a two-column emoji, as terminals draw it; a
+    colour mark between the base and its VS16 changes nothing. A generator: a caller that stops early (clip,
+    _split_word) reads no further, so cutting a long line into pieces reads each character once, not the whole rest
+    of the line for every piece."""
+    piece, w, base = None, 0, None
     for c in text:
-        if out and (c == _VS16 or "\ufdd0" <= c <= "\ufdef"):
-            piece, w, base = out[-1]
+        if piece is not None and (c == _VS16 or "\ufdd0" <= c <= "\ufdef"):
             if c == _VS16 and base is not None and _VS16 not in piece and _cw(base) == 1:
                 w += 1
-            out[-1] = (piece + c, w, base)
+            piece += c
         else:
+            if piece is not None:
+                yield piece, w
             mark = "\ufdd0" <= c <= "\ufdef"
-            out.append((c, _cw(c), None if mark or c == _VS16 else c))
-    return [(piece, w) for piece, w, _ in out]
+            piece, w, base = c, _cw(c), None if mark or c == _VS16 else c
+    if piece is not None:
+        yield piece, w
 
 
 def vwidth(text):
@@ -173,6 +177,17 @@ def clip(text, width):
     return out + "…" + _close_open(out)[0]
 
 
+def _fits(text, room):
+    """Whether `text` takes at most `room` columns, read only as far as it takes to tell: a long word is measured once
+    per line it fills, not whole for every line."""
+    n = 0
+    for _, w in _clusters(text):
+        n += w
+        if n > room:
+            return False
+    return True
+
+
 def _split_word(word, room):
     """The head of `word` that fits `room` columns (at least one piece: an emoji and its VS16 are never parted,
     and no character is lost), and the rest."""
@@ -196,7 +211,7 @@ def wrap(text, width, indent=""):
     for word in (w for w in text.split(" ") if w):
         while word:
             room = width - vwidth(prefix) - vwidth(cur) - (1 if cur else 0)
-            if vwidth(word) <= room:
+            if _fits(word, room):
                 cur += (" " if cur else "") + word
                 break
             if cur:
@@ -446,10 +461,11 @@ def _table_tail(text):
 class LiveStream:
     """render_stream for output that arrives in pieces: `feed(piece)` returns what can be drawn now (whole lines
     outside a fence, and not a table that may still grow), `finish()` the rest. The pieces together draw exactly
-    what render_stream draws for the whole."""
+    what render_stream draws for the whole. `render` (text to what is drawn, empty for "") takes render_stream's place:
+    `hk tui` keeps the (text, style) lines of stream_lines, to fit them to its screen."""
 
-    def __init__(self, width, color, history=None):
-        self._args = (width, color, history)
+    def __init__(self, width, color, history=None, render=None):
+        self._render = render or (lambda text: render_stream(text, width, color, history))
         self._settler = Settler()
         self._held = ""    # trailing table rows, drawn with the rest of their table
 
@@ -457,11 +473,11 @@ class LiveStream:
         done = self._held + self._settler.feed(piece)
         cut = _table_tail(done)
         done, self._held = done[:cut], done[cut:]
-        return render_stream(done, *self._args[:2], history=self._args[2]) if done else ""
+        return self._render(done)
 
     def finish(self):
         rest, self._held = self._held + self._settler.rest(), ""
-        return render_stream(rest, *self._args[:2], history=self._args[2]) if rest else ""
+        return self._render(rest)
 
 
 # -- the dashboard ----------------------------------------------------------------------------------

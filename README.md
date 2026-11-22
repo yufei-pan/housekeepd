@@ -751,6 +751,11 @@ marked seeded and not reviewed.
     hk prompts               what Claude Code waits on
     hk prompt <id> allow|deny [reason...]   answer one (a reason goes with deny)
     hk prompt <id> answer [<label>...] [--other TEXT]...   answer a question, by its labels or in free text
+    hk tui                   a full-screen view for a terminal: what needs you as a list kept up to date, the
+                             dashboard, an item with its taps (a number marks one, Enter sends it; a fix asks once:
+                             y, Enter), a command prompt's Allow and Deny, the tools, and a case's conversation
+                             opened in a new zellij tab. Made for zellij's web client, and checked only there:
+                             another terminal works if it happens to (docs/limitations.md)
     hk -h                    the rest
 
 `hwstat` is the same program as `hk`. Run under that name, it is the dashboard with its own options. The dashboard is
@@ -771,7 +776,7 @@ allow it there: `hk ask --case N` shows it whole. A command whose redacted form 
 deny, with the server's reason; ask Claude to read the secret from its file in the command instead. Options go before the words (`hk ask why does rsync -a fail`). While a command
 runs, one `running:` line names it. `hk status` and the dashboard list what waits under the verdict.
 
-Claude Code's own `hk` has `HK_AGENT` set, and there `hk` refuses `ask`, `prompt`, `prompts`, `tool approve` and
+Claude Code's own `hk` has `HK_AGENT` set, and there `hk` refuses `ask`, `prompt`, `prompts`, `tui`, `tool approve` and
 `tool reject` (either word anywhere after `tool`, a reason included, except after `tool propose`), a verb not in lower case
 and an option before the verb: exit 2, with the reason. On a note it works on,
 `hk settle <answer>` (with `HK_CASE`; `-` reads stdin, `--` goes before an answer that starts with a dash) closes the
