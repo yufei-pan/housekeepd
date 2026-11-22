@@ -1621,22 +1621,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-17, chief's decision C98 (not the user's words; the user may reverse it): Q32's option A, a known
   limitation with a README line.
 
-### A running Bash call's age on the page restarts three seconds in
-- Kind: deferred.
-- What the operator sees: on the page, the "Running: …" age of a foreground Bash call that runs longer than 3 s counts
-  up to 3 s, drops to 0 and counts on from there, so it reads 3 s short from then on. Cosmetic; every long foreground
-  command shows it.
-- Why: Claude Code sends a `task_started` for a foreground Bash call about 3 s into it (3.04 to 3.14 s after the
-  assistant frame that carries the call, in 18 of 18 calls that ran 3 s or more, none for calls that ran 1.525 s or less:
-  the R57 probe, Claude Code 2.1.330; run time is counted after the allow, so a wait at a permission prompt is not part
-  of it), and `hkcore/agent.py` takes that frame as the call's start (`tool["started"] = self.clock()`). The move may
-  have been meant for a prompted call, whose `tool_use` comes long before its run: not moving the start would count the
-  wait for the answer, so the better fix starts the age when housekeepd writes the allow. That choice is its own change.
-  The test fake sends `task_started` at the tool's start, so no test sees the move.
-- Revisit when: row R65, the next change after R57 merges: drop the reset at `task_started`, or start the age when
-  housekeepd writes the allow. The fake then sends the frame 3 s into the call (`TASK_AFTER_S`), or at once only where
-  a test forces it.
-
 ### The test fake doesn't start a line that waits when stdin closes
 - Kind: deferred.
 - What the operator sees: nothing: it is `tests/fake_claude.py`. The real Claude Code starts a line that waits when

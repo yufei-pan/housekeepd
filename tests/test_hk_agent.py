@@ -299,7 +299,7 @@ def test_claude_tool_is_not_the_tool_kind(runner, fake, clock):
 def test_a_tool_line_and_the_running_line_draw_what_ran_with_escapes(runner, fake, clock, gate):
     """A rule-allowed or auto-mode command is never prompted: its line is the only record of it."""
     bidi = "echo safe \u202e; rm -rf /srv/data \u2069"
-    play(fake, [{"tool": "Bash", "input": {"command": bidi}, "until": str(gate), "task_started": True},
+    play(fake, [{"tool": "Bash", "input": {"command": bidi}, "until": str(gate)},
                 {"tool": "Read", "input": {"file_path": "/srv/\u0430pple"}, "output": "x"}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
     live = wait_until(lambda: (runner.view(row(runner, cid))["live"] or {}).get("tool"))
@@ -362,7 +362,7 @@ TAB_COMMANDS = [    # (command, a piece of the fake secret that must not be stor
 def test_a_bash_command_is_redacted_before_its_escapes_are_drawn(runner, fake, clock, gate, command, piece):
     """A tab or a non-ASCII letter beside a secret must not hide it from the scrubber: the line, `Running:`, the block
     line and the stored row all read `[redacted]`."""
-    play(fake, [{"tool": "Bash", "input": {"command": command}, "until": str(gate), "task_started": True}] + GOOD)
+    play(fake, [{"tool": "Bash", "input": {"command": command}, "until": str(gate)}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
     live = wait_until(lambda: (runner.view(row(runner, cid))["live"] or {}).get("tool"))
     assert "[redacted]" in live["text"] and piece not in live["text"]
@@ -414,7 +414,7 @@ def test_live_names_the_running_tool_and_the_block_being_written(runner, fake, c
     # one written before the call is taken to wait for the same request); "end", written after it, waits for the turn's
     # result and starts its own (r21)
     play(fake, [{"partial": "Hel"}, {"partial": "lo"}, {"wait_queued": True}, {"text": "Hello"},
-                {"tool": "Bash", "input": {"command": "sleep 9"}, "until": str(gate), "task_started": True},
+                {"tool": "Bash", "input": {"command": "sleep 9"}, "until": str(gate)},
                 {"wait_queued": True}] + GOOD + ITS_OWN_TURN)
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: (runner.view(row(runner, cid))["live"] or {}).get("text") == "Hello")
@@ -481,6 +481,59 @@ def test_a_subagents_prompt_leaves_its_parents_tool_running(runner, fake, clock)
     cid = runner.ask(None, "go", clock.t)
     asked(runner, cid)
     assert runner.view(row(runner, cid))["live"]["tool"]["text"] == "Agent"
+
+
+def test_a_long_calls_age_doesnt_drop_when_claude_code_says_its_task_started(runner, fake, clock, tmp_path,
+                                                                             monkeypatch):
+    """Claude Code sends a foreground Bash call's task_started 3 s into its run (R57 probe: 3.04 to 3.14 s after the
+    call's frame, in 18 of 18 calls of 3 s or more), and so does the fake. The age counts from the call, so on the page
+    it goes on past 3 s and never drops to 0. The clock moves where the frame is read (`moved`), not when this thread
+    gets to it: a thread that stalls 3 s has the frame read first, and a start reset there would read the same clock as
+    the call's own. The frame has been read once its task is recorded (`subagents`, where a subagent's prompt finds its
+    name)."""
+    go = tmp_path / "tool.done"
+    play(fake, [{"tool": "Bash", "input": {"command": "sleep 60", "description": "Wait a minute"}, "until": str(go),
+                 "seconds": 30}] + GOOD)
+    real = runner._on_event
+
+    def moved(proc, event):
+        if event.get("type") == "system" and event.get("subtype") == "task_started":
+            clock.t += 3.05    # where the frame comes, as p06's did
+        real(proc, event)
+
+    monkeypatch.setattr(runner, "_on_event", moved)
+    began = clock.t    # the call's tool_use is read before its frame, so at this time
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: cid in runner._procs and runner._procs[cid].subagents)
+    assert clock.t == began + 3.05
+    live = runner.view(row(runner, cid))["live"]["tool"]
+    assert live["text"] == "Bash: sleep 60" and live["started"] == began
+    go.write_text("")
+    settle(runner, clock, cid)
+    assert [ln["text"] for ln in lines(runner, cid, "claude-tool")] == ["Bash: sleep 60"]
+
+
+@pytest.mark.parametrize("ends", ["allowed", "withdrawn"])
+def test_a_prompted_calls_age_starts_when_its_prompt_ends(runner, fake, clock, tmp_path, ends):
+    """The call runs from the answer, not from its tool_use: the wait at the prompt is no run (nor was it for the real
+    CLI's own 3 s to task_started, p11 and p24 of the R57 probe). The same when Claude Code withdraws the prompt (a
+    `control_cancel_request`): the test plays only the withdrawal, so the call is still in `proc.tools` and its start
+    moves to it, with no run. The one withdrawal in the logs (p29, under an interrupt) ended its call with the cancel's
+    own result; none shows a withdrawn call that then runs."""
+    go = tmp_path / "withdraw.go"
+    withdraw = [{"wait_file": str(go)}, {"event": {"type": "control_cancel_request", "request_id": "r1"}}]
+    play(fake, [tool_use_event("t1", "Bash", "sleep 60"), prompt_event("r1", "t1", "sleep 60"),
+                *(withdraw if ends == "withdrawn" else [])])
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    clock.t += 120    # the answer comes two minutes later
+    if ends == "allowed":
+        runner.answer(prompt_id=p["id"], allow=True, who="page", now=clock.t)
+    else:
+        go.write_text("")
+        wait_until(lambda: runner.store.prompt(p["id"])["state"] == "void")
+    tool = wait_until(lambda: (runner.view(row(runner, cid))["live"] or {}).get("tool"))
+    assert tool["text"] == "Bash: sleep 60" and tool["started"] == clock.t
 
 
 def test_live_is_scrubbed_when_built(runner, fake, clock):

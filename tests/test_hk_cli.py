@@ -2370,15 +2370,19 @@ def test_a_tool_that_starts_running_is_named_once(no_sleep, capsys):
     assert capsys.readouterr().out == "running: Bash: sleep 60\nrunning: Bash: df -h\n"
 
 
-def test_a_tool_whose_start_time_moves_is_still_named_once(no_sleep, capsys):
-    def running(started):
+def test_a_call_whose_start_moves_is_named_once_and_again_after_a_poll_that_finds_none(no_sleep, capsys):
+    def running(started):    # the call carries its id, as `_live` gives it
         answer = poll("running")
-        answer["agent"]["live"] = {"text": "", "tool": {"text": "Bash: sleep 60", "started": started}}
+        answer["agent"]["live"] = {"text": "", "tool": {"text": "Bash: sleep 60", "started": started, "id": "t1"}}
         return answer
-    quiet = poll("running")    # a poll that finds no tool running: the next one is named again
-    client = ScriptedClient(running(5), running(7.5), running(9), quiet, running(20), poll("idle", "ok"),
-                            poll("idle", "ok"))
-    assert cli._follow(client, 3, 0, True, False, True) == 0    # task_started moves `started` once the tool runs long
+    # a poll in the 31 to 44 ms between the call's tool_use and its prompt (p09, p29), the answer before the next poll:
+    # `started` moves to the answer, and the call is named once
+    client = ScriptedClient(running(5), running(9), poll("idle", "ok"), poll("idle", "ok"))
+    assert cli._follow(client, 3, 0, True, False, True) == 0
+    assert capsys.readouterr().out == "running: Bash: sleep 60\n"
+    # the next poll found the prompt open, which hides the call (`_live`): named again after the answer
+    client = ScriptedClient(running(5), poll("running"), running(9), poll("idle", "ok"), poll("idle", "ok"))
+    assert cli._follow(client, 3, 0, True, False, True) == 0
     assert capsys.readouterr().out == "running: Bash: sleep 60\nrunning: Bash: sleep 60\n"
 
 

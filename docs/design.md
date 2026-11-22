@@ -1398,10 +1398,13 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   isn't JSON or isn't an object is skipped, and events are read by `.get`; an error in a handler, or in a store write
   for one line, is logged and the next line is read. `close()` also ends a process whose spawn was in flight, and its
   reader never starts. An event with `parent_tool_use_id` is a subagent's: not
-  stored and not in `live`. `live` is the text block being written and the last tool with no result, begun at its
-  `tool_use` block (a short foreground command gets no `task_started`), scrubbed when `view` builds it. While a prompt
-  waits for one of the main turn's tools, no tool is shown as running: the turn is blocked on the answer. A tool with no
-  result by the turn's end gets its line, with `(no output: the turn ended)`.
+  stored and not in `live`. `live` is the text block being written and the last tool with no result, scrubbed when
+  `view` builds it. While a prompt waits for one of the main turn's tools, no tool is shown as running: the turn is
+  blocked on the answer. A tool's `started`, from which the page counts its age, is when it began to run: its
+  `tool_use` block, or the end of the prompt that held it (the answer, or Claude Code withdrawing it). A `task_started`
+  doesn't move it, as Claude Code sends a foreground Bash call's 3 s into its run (R57 probe, 2026-11-21); it only
+  records the task's description, where a subagent's prompt finds its name. A tool with no result by the turn's end
+  gets its line, with `(no output: the turn ended)`.
 - *A turn's end.* A `result` with no background task and no open prompt starts a 1 s grace, timed by the clock and acted
   on by `tick`. A `system/init`, an `assistant` event or a message written in it cancels the close; this covers a message
   crossing `result`, which the CLI starts on at once. When the background list empties after a `result`, the grace starts

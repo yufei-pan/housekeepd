@@ -6,6 +6,7 @@ import os
 import signal
 import subprocess
 import threading
+import time
 
 import pytest
 
@@ -457,7 +458,7 @@ def test_interrupt_ends_a_tool_in_the_order_seen(tmp_path, start):
         {"result": "success", "text": "second turn"}]])
     proc = start(fake)
     proc.say("x")
-    started = proc.next("system", "task_started")    # over three seconds, so it has one
+    started = proc.next("system", "task_started")    # 3 s into the run: the cut comes after it
     use = proc.blocks("tool_use")[0]
     assert started["tool_use_id"] == use["id"]
     assert started["task_type"] == "local_bash"
@@ -586,8 +587,9 @@ def test_a_background_tasks_own_turn_starts_no_line(tmp_path, start):
 def test_cancel_queued_drops_what_waits_and_lists_the_stamped(tmp_path, start):
     """As probed (2.1.325, run 7): the waiting message is cancelled before the answer, which lists it, and no turn runs
     on it, not even a turn the script would give the next message. An unstamped one goes too, unlisted: not probed, and
-    housekeepd stamps every line, so it never sends one."""
-    fake = make_fake_claude(tmp_path, [[LONG, DONE, {"wait_user": True}, DONE]])
+    housekeepd stamps every line, so it never sends one. The tool has no task_started, which on a host slow enough to
+    take 3 s to the interrupt would come between `seen` and it."""
+    fake = make_fake_claude(tmp_path, [[{**LONG, "task_started": False}, DONE, {"wait_user": True}, DONE]])
     proc = start(fake)
     proc.say("x", U1)
     wait_until(lambda: proc.blocks("tool_use"))
@@ -718,13 +720,14 @@ def test_closing_stdin_during_a_prompt_denies_it_and_the_turn_goes_on(tmp_path, 
 
 
 def test_a_bash_call_of_exactly_three_seconds_has_a_task_started(tmp_path, start):
-    """As probed on 2.1.330 (the R57 probe's `sleep 3` calls, p06 to p08, six runs): a foreground Bash call that ran 3 s
-    had its task_started 3.05 s after the assistant frame that carries it, a few ms before its task_notification. None
-    came in a call that ran 1.525 s or less (the `sleep 20` calls cut at 1.5 s, p13 to p15), and the shortest call with
-    one ran 3.136 s, so the threshold lies in (1.525, 3.136] s of run time (a wait at a permission prompt not counted).
-    The fake keys the frame on the step's declared `seconds`: a step of exactly `TASK_AFTER_S` seconds gets it (a strict
-    `>` gave it none). The call runs its 3 s here, with no interrupt: one sent after 3 s on a stalled host would find
-    the call done."""
+    """As probed on 2.1.330 (the R57 probe's `sleep 3` calls, p06 to p08, six runs): a foreground Bash `sleep 3` ran
+    3.14 to 3.22 s from its assistant frame to its result, with its task_started 3.05 s after that frame, a few ms
+    before its task_notification. None came in a call that ran 1.525 s or less (the `sleep 20` calls cut at 1.5 s,
+    p13 to p15), and the shortest foreground call with one ran 3.136 s, so the threshold lies in (1.525, 3.136] s of
+    run time (a wait at a permission prompt not counted). The fake sends the frame `TASK_AFTER_S`, 3 s, its own choice
+    inside that bound, into the run: a step of exactly that long gets it, just before its end (a strict `>` gave it
+    none). The call runs its 3 s here, with no interrupt: one sent after 3 s on a stalled host would find the call
+    done."""
     fake = make_fake_claude(tmp_path, [[{"tool": "Bash", "input": {"command": "sleep 3"}, "seconds": 3}, DONE]])
     proc = start(fake)
     proc.say("x")
@@ -735,20 +738,64 @@ def test_a_bash_call_of_exactly_three_seconds_has_a_task_started(tmp_path, start
     assert proc.finish() == 0
 
 
-def test_a_tool_runs_its_time_and_reports_at_the_end(tmp_path, start):
+def test_a_long_bash_calls_task_started_comes_three_seconds_into_its_run(tmp_path, start):
+    """As probed on 2.1.330 (p18 of the R57 probe, `sleep 4`): the call's task_started 3.09 and 3.05 s after the
+    assistant frame that carries it, not at its start; its task_notification at its end, then its result. The call began
+    after the line was written, so a frame 3 s into it can't be seen sooner than that after the write, however loaded
+    the host. The frames from the tool_use go out in p18's order, without the `rate_limit_event` and the second line's
+    `queued` that its log has between the stream events and the task frame: this script has no step that sends a
+    rate_limit_event, and the test writes one line."""
+    fake = make_fake_claude(tmp_path, [[{"tool": "Bash", "input": {"command": "sleep 4"}, "seconds": 4}, DONE]])
+    proc = start(fake)
+    written = time.monotonic()
+    proc.say("x")
+    started = proc.next("system", "task_started")
+    # 3, not `TASK_AFTER_S`, which a change of it would move with: the real frames came 3.04 to 3.14 s in and the probes
+    # bound the threshold to (1.525, 3.136] s, where the fake's 3 s is its own choice (it was 2 once)
+    assert time.monotonic() - written >= 3
+    proc.next("result")
+    assert proc.finish() == 0
+    use = next(n for n, e in enumerate(proc.events) if e["type"] == "assistant" and proc.blocks("tool_use")[0] in
+               e["message"]["content"])
+    assert proc.tail(use)[:7] == [("assistant", None), ("stream_event", None), ("stream_event", None),
+                                  ("stream_event", None), ("system", "task_started"), ("system", "task_notification"),
+                                  ("user", None)]
+    assert started["tool_use_id"] == proc.tool_results()[0]["tool_use_id"] == proc.blocks("tool_use")[0]["id"]
+    assert proc.of("system", "task_notification")[0]["status"] == "completed"
+
+
+def test_a_bash_call_cut_sooner_than_three_seconds_has_no_task_started(tmp_path, start):
+    """As probed on 2.1.330 (the `sleep 20` calls of p13 and p14 of the R57 probe, cut by an interrupt 1.5 s in, both
+    runs): neither a task_started nor a task_notification, only the cut result. The call began after the line was
+    written and was cut before the interrupt's answer went out, so an answer seen sooner than `TASK_AFTER_S` after the
+    write was a cut sooner than that into the run. On a host slow enough to take longer, both frames may come."""
+    fake = make_fake_claude(tmp_path, [[LONG, DONE]])
+    proc = start(fake)
+    written = time.monotonic()
+    proc.say("x")
+    wait_until(lambda: proc.blocks("tool_use"))
+    proc.interrupt()
+    proc.next("control_response")
+    soon = time.monotonic() - written < fake_claude.TASK_AFTER_S
+    assert proc.next("result")["terminal_reason"] == "aborted_tools"
+    assert proc.finish() == 1
+    task = [e["subtype"] for e in proc.of("system") if e["subtype"] in ("task_started", "task_notification")]
+    assert task == [] if soon else task in ([], ["task_started", "task_notification"])
+    assert proc.tool_results()[0]["is_error"] is True
+
+
+def test_a_short_bash_call_has_no_task_frames_and_a_result_carries_its_output_error_and_parent(tmp_path, start):
     fake = make_fake_claude(tmp_path, [[
         {"tool": "Bash", "input": {"command": "false"}, "output": "Exit code 1", "is_error": True, "seconds": 0.01},
-        {"tool": "Bash", "input": {"command": "slow"}, "seconds": 0.01, "task_started": True},
+        {"tool": "Bash", "input": {"command": "slow"}, "seconds": 0.01},
         {"tool": "Read", "input": {"file_path": "/x"}, "output": [{"type": "text", "text": "body"}],
          "parent": "toolu_p"},
         DONE]])
     proc = start(fake)
     proc.say("x")
     proc.next("result")
-    started = proc.of("system", "task_started")
-    assert len(started) == 1    # a short Bash has none, as seen; one asked for it
-    assert started[0]["tool_use_id"] == proc.blocks("tool_use")[1]["id"]
-    assert proc.next("system", "task_notification")["status"] == "completed"
+    assert not proc.of("system", "task_started")    # a short Bash has none, as seen: nor a task_notification
+    assert not proc.of("system", "task_notification")
     assert proc.tool_results()[0]["is_error"] is True
     assert proc.tool_results()[0]["content"] == "Exit code 1"
     assert proc.tool_results()[2]["content"] == [{"type": "text", "text": "body"}]
@@ -1211,7 +1258,7 @@ def test_it_logs_argv_env_and_signals(tmp_path, start):
     proc = start(fake, "--session-id", SID, "--permission-mode", "manual", cwd=cwd, env=env)
     proc.say("x")
     started = proc.next("system", "task_started")
-    wait_until(lambda: fake.running(0))    # the frame comes before the tool runs, which the SIGTERM below cuts (R63)
+    wait_until(lambda: fake.running(0))    # the SIGTERM below cuts a running tool (R63); the frame came 3 s into it
     spawn = fake.spawns()[0]
     assert set(spawn) == {"argv", "env", "cwd"}
     assert spawn["argv"] == [*BASE, "--session-id", SID, "--permission-mode", "manual"]
@@ -1227,7 +1274,8 @@ def test_it_logs_argv_env_and_signals(tmp_path, start):
     assert fake.signals(1) == []
     assert {"spawn": 0, "exit": 143} in fake._log()
     proc.reader.join(10)
-    # as probed: the running tool is cut, then a status (b02 of the R31 build), and no result
+    # as probed: the running tool is cut, then a status (b02 of the R31 build, 0.8 s in: no task frame), and no result.
+    # Cut after its task_started, the task ends `stopped` too, which no log shows
     assert proc.of("system", "task_notification")[0]["task_id"] == started["task_id"]
     assert proc.of("system", "task_notification")[0]["status"] == "stopped"
     assert proc.tool_results() == [{"type": "tool_result", "tool_use_id": started["tool_use_id"],
