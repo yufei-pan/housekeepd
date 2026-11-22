@@ -4307,6 +4307,25 @@ def a_task_still_runs_at_the_first_restart(daemon, fake, clock, *more):
     return cid
 
 
+def a_word_waits_in_an_open_turn_a_task_outlives(daemon, fake, words, *more):
+    """The logged route to a word Claude Code has queued and never started, with a background task still running: a
+    typed turn launches the task and writes text, and while that text-only turn is open (it never ends here: no
+    `result`) `words` are typed to it. A line written in a text-only turn stays `queued` until the turn's `result`
+    (r21 of the R31 probe: written at 2.160 s, `queued` at 2.161, `started` at 4.224, after the result at 4.220), and a
+    kill leaves it unstarted (r08, r09); a line written between two turns starts at once (p30 of the R57 probe), so that
+    is no route to a held word. The helper does no restart: the caller's `boot()` is the first, and its SIGTERM cuts the
+    turn before its result with the task still running, as the stops mid-turn of the R73 probe did (p02, p04, p05 and
+    p07: the 11 `--resume`s after them all began with the lead). `more` are the carry-on's spawn and any after it.
+    Returns the case id."""
+    cid = mid_turn(daemon, fake, *more, first=[{"background": {"id": "bg1", "description": "wait"}}] + WORKING)
+    runner = daemon.runner
+    wait_until(lambda: runner._procs[cid].tasks)
+    runner.ask(cid, words, daemon.clock.t)
+    read_by_fake(fake, words)
+    assert [w for w, _ in runner._procs[cid].unseen] == [words]    # "go" began its turn; these never started
+    return cid
+
+
 def stays_stopped_after_a_second_restart(runner, fake, cid):
     """The guard of `test_second_interruption_goes_idle_with_a_push`: no third spawn, the case `idle`/`failed` with
     `agent_continued` still 1, its line and its push."""
@@ -4367,19 +4386,19 @@ def cut_again(daemon, cut):
 @SECOND_CUT
 def test_words_a_carry_on_holds_are_still_held_when_it_is_cut_between_the_resumes_lead_and_the_notes_init(
         tmp_path, fake, clock, daemon, cut):
-    """A word written to the first process and never started is held at the first restart and goes with the restart
-    note, whose `--resume` begins with the lead: the note's `queued`, the lead's `init` and its empty result, and only
-    then the note's `started` and `init` (R73 probe, 25 of 25). Neither the lead's `init` nor its result began the
-    note's line, so neither takes the word: cut there, the case stays stopped (`agent_continued` 1) with the word held,
-    and the next message carries it. When the lead's `init` took it, it was held nowhere and the next message went
-    without it."""
+    """A word typed while the first process's turn is open, which Claude Code queues and starts only after that turn's
+    result (r21 of the R31 probe), is held when the first restart cuts the turn, and goes with the restart note. The
+    carry-on's `--resume` begins with the lead, as all 25 of the R73 probe's did after a stop with a task still running
+    (11 of them after a stop mid-turn, p02's six among them): the note's `queued`, the lead's `init` and its empty
+    result, and only then the note's `started` and `init`. Neither the lead's `init` nor its result began the note's
+    line, so neither takes the word: cut there, the case stays stopped (`agent_continued` 1) with the word held, and
+    the next message carries it. When the lead's `init` took it, it was held nowhere and the next message went without
+    it."""
     never = tmp_path / "note.go"    # never written: the process stays between the lead's result and the note's take
-    cid = a_task_still_runs_at_the_first_restart(
-        daemon, fake, clock, [{"stopped_task": "bg1"}, {"start_after": str(never)}, {"text": "carried on"}] + GOOD,
-        GOOD)
-    daemon.runner.ask(cid, "typed and never started", clock.t)
-    read_by_fake(fake, "typed and never started")
-    runner = daemon.boot()    # the first restart: carried on, the word with the note
+    cid = a_word_waits_in_an_open_turn_a_task_outlives(
+        daemon, fake, "typed and never started",
+        [{"stopped_task": "bg1"}, {"start_after": str(never)}, {"text": "carried on"}] + GOOD, GOOD)
+    runner = daemon.boot()    # the first restart: the turn cut, carried on, the word with the note
     wait_until(lambda: cid in runner._procs and (runner._procs[cid].result or {}).get("num_turns") == 0)    # the lead's
     assert said(fake, 1) == [agentrules.restart_message("typed and never started")]
     runner = cut_again(daemon, cut)    # before the note's `init`
@@ -4442,13 +4461,13 @@ def test_a_word_told_as_a_carry_on_starts_is_held_when_claude_code_dies_in_the_n
 
 
 def test_words_a_carry_on_holds_leave_at_the_notes_own_init_after_the_resumes_lead(tmp_path, fake, clock, daemon):
-    """The same carry-on left to run: the note's own `started` and `init` take its line, so from there the word is held
-    nowhere (in memory or in the row), and the good end has nothing to send again."""
+    """The same carry-on left to run, the word typed while the first process's turn was open: the note's own `started`
+    and `init` take its line, so from there the word is held nowhere (in memory or in the row), and the good end has
+    nothing to send again."""
     note_go = tmp_path / "note.go"
-    cid = a_task_still_runs_at_the_first_restart(
-        daemon, fake, clock, [{"stopped_task": "bg1"}, {"text": "carried on"}, {"wait_file": str(note_go)}] + GOOD)
-    daemon.runner.ask(cid, "typed and never started", clock.t)
-    read_by_fake(fake, "typed and never started")
+    cid = a_word_waits_in_an_open_turn_a_task_outlives(
+        daemon, fake, "typed and never started",
+        [{"stopped_task": "bg1"}, {"text": "carried on"}, {"wait_file": str(note_go)}] + GOOD)
     runner = daemon.boot()
     wait_until(lambda: "carried on" in texts(runner, cid, "claude"))    # the note's own turn
     assert not runner._procs[cid].unseen and held_now(runner, cid) is None
