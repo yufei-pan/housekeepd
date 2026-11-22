@@ -161,7 +161,10 @@ def test_the_flag_may_be_written_with_an_equals_sign(tmp_path, start):
 def test_resume_of_an_unknown_session_prints_the_message_and_a_result(tmp_path, start):
     fake = make_fake_claude(tmp_path, [[]])
     proc = start(fake, "--resume", SID, "--permission-mode", "default")
-    proc.say("never read")    # as seen: a queued line is ignored and the process exits by itself
+    try:
+        proc.say("never read")    # as seen: a queued line is ignored and the process exits by itself
+    except BrokenPipeError:    # it has exited already, at its start-up: the line was never read either
+        pass
     assert proc.p.wait(10) == 1
     proc.reader.join(10)
     assert proc.stderr() == "No conversation found with session ID: %s\n" % SID
@@ -1368,7 +1371,8 @@ def test_a_sigterm_at_a_later_lines_started_lets_its_init_and_status_out_first(t
 def test_a_first_line_stopped_before_its_model_call_leaves_no_session(tmp_path, start, frame, sig, rc, sent):
     """As probed on 2.1.330 (p16, p17, p25 of the R57 probe; r02 to r05 of the R31 probe): a first line killed at its
     `started` or its `init`, or SIGTERMed at its `started`, dies there with nothing more sent, and leaves no session: a
-    --resume finds no conversation."""
+    --resume finds no conversation. That resume fails at its start-up, before it reads a line, so the test writes it
+    none: a line written to it met a closed pipe when the test's thread came late (once in 600 loaded runs)."""
     fake = make_fake_claude(tmp_path, [[{"kill_at": frame, "signal": sig}, DONE], [DONE]])
     proc = start(fake)
     proc.say("x", U1)
@@ -1379,7 +1383,6 @@ def test_a_first_line_stopped_before_its_model_call_leaves_no_session(tmp_path, 
     sessions = tmp_path / "sessions.json"
     assert not sessions.exists() or json.loads(sessions.read_text()) == {}
     resumed = start(fake, "--resume", SID)
-    resumed.say("again")
     assert resumed.finish() == 1
     assert resumed.of("result")[0]["errors"] == ["No conversation found with session ID: %s" % SID]
 
