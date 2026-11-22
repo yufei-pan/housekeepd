@@ -646,12 +646,15 @@ def test_a_new_turn_within_the_grace_cancels_the_close(runner, fake, clock, monk
 
 def test_a_word_queued_at_a_result_runs_after_the_close_and_its_result_reaches_the_case_once(runner, fake, clock,
                                                                                              monkeypatch):
-    """p23 of the R57 probe through housekeepd: a word written during a text-only turn waits in Claude Code's queue
-    through the turn's result (r21), the grace runs out and stdin closes with the word still queued, and Claude Code
-    starts it at once after the close, as a turn of its own whose result comes after the close (here the fake starts it
-    at stdin's end; the real CLI starts it right after the result, so this is the close crossing that start). Its
-    result reaches the same case once: one line of its words, one push of the result asked for, the case `ok`. And the
-    word is sent once: its init took it, so the exit holds nothing and no `--resume` carries it again."""
+    """The daemon's view when its reader is behind, which is not p23's order. In p23 of the R57 probe stdin closed in
+    the middle of the turn (2.119 s, the result at 2.375 s), and the real CLI started the queued word 4 ms after the
+    result (its init 9 to 11 ms after). housekeepd closes stdin only after a result, so it never makes p23's order
+    itself; it reads this one only when its reader is about a second late at a result: a word written during a
+    text-only turn waits in Claude Code's queue through the turn's result (r21), the grace runs out and stdin closes
+    with the word still queued, and the daemon then reads the word's start and `init` after the close. The fake plays
+    that view (it starts the word at stdin's end). The word's turn ends with a result after the close, and that result
+    reaches the same case once: one line of its words, one push of the result asked for, the case `ok`. And the word
+    is sent once: its init took it, so the exit holds nothing and no `--resume` carries it again."""
     play(fake, [{"text": "working"}, {"wait_queued": True}] + GOOD)
     results = []    # each result as it is handled, and whether stdin had closed by then
     real = runner._on_event
@@ -677,11 +680,11 @@ def test_a_word_queued_at_a_result_runs_after_the_close_and_its_result_reaches_t
 
 
 def test_a_restart_in_a_turn_that_crossed_the_close_carries_it_on(tmp_path, fake, clock, daemon):
-    """The same crossing, and housekeepd restarts while the word's own turn runs after the close. The row said `closing`
-    and `ok`, the close's word for the turn before, which a restart reads as a turn that was over: the word's turn was
-    cut off with no line and never carried on, the case `ok`. That turn's `init` clears the `ok`, so a restart carries it
-    on, as it does any turn it cuts off. (The script gives the word's turn its own steps, so it can run while the daemon
-    restarts.)"""
+    """The same view (the daemon reads the word's `init` after its close), and housekeepd restarts while the word's own
+    turn runs. The row said `closing` and `ok`, the close's word for the turn before, which a restart reads as a turn
+    that was over: the word's turn was cut off with no line and never carried on, the case `ok`. That turn's `init`
+    clears the `ok`, so a restart carries it on, as it does any turn it cuts off. (The script gives the word's turn its
+    own steps, so it can run while the daemon restarts.)"""
     gate = tmp_path / "gate"
     play(fake, [{"text": "working"}, {"wait_queued": True}] + GOOD + [{"wait_eof": True}, {"wait_user": True},
                 {"text": "on it"}, {"wait_file": str(gate)}] + GOOD, GOOD)

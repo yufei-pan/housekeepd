@@ -1130,9 +1130,10 @@ def test_a_line_queued_in_a_turn_open_at_stdins_end_runs_after_its_result(tmp_pa
 
 
 def test_lines_still_waiting_after_the_last_result_each_run_at_stdins_end(tmp_path, start):
-    """The steps end on a result with two lines waiting, and no `wait_user` for them: the real CLI would have started the
-    first at once (r21, p23), and the fake starts them at stdin's end, one turn each, in the order written, and exits
-    after the last one's result."""
+    """The steps end on a result with two lines waiting, and no `wait_user` for them. No log shows this: p23 and r21 had
+    one line waiting, and Claude Code may join lines queued together into one turn (not probed). So this is the fake's
+    own order, listed in its docstring as played with no log behind it: at stdin's end each line gets a turn, in the
+    order written, and the exit follows the last one's result."""
     fake = make_fake_claude(tmp_path, [[{"wait_queued": 2}, DONE]])
     proc = start(fake)
     proc.say("x", U1)
