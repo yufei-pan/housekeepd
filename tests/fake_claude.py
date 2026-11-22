@@ -86,7 +86,10 @@ What it plays that no log showed:
   way); and a prompted Bash (`ask`) never gets one, though no probe has a prompted call that ran 3 s after its allow
   (p11's and p24's ran 0.13 to 0.21 s and had none, which fits a timer that starts at the allow);
 - a `task_notification` `stopped` for a call an interrupt or a SIGTERM cuts after its `task_started`: every cut in the
-  logs came sooner, with neither frame (p13 to p15; b02 of the R31 build).
+  logs came sooner, with neither frame (p13 to p15; b02 of the R31 build);
+- a withdrawn `ask` (`"withdraw": true`) whose call then runs, as if the CLI allowed it by itself in the meantime: the
+  prompt, its `control_cancel_request`, then the call's own result. The only logged withdrawal (p29 a and b, under an
+  interrupt) cut its call: the rejection's result came 3 ms after the cancel.
 
 What the logs show that it doesn't play:
 - a message waiting when stdin ends, or at a result: the real CLI starts it at once, after the turn's result (p23, r21)
@@ -166,10 +169,10 @@ BAD_SCRIPT = 3
 # (sleeps of 3, 4 and 6 s, p06 to p08, p12 to p15, p18, p24; p12's in a subagent), and in none that ran 1.525 s or less
 # (the `sleep 20` calls cut at 1.5 s by an interrupt, p13 and p14, or a SIGTERM, p15). The measured bound on the real
 # threshold is (1.525, 3.136] s of run time after the allow: for a call a rule allows, after the assistant frame that
-# carries it, where 3.136 s is the shortest run with a frame (p06 b). A wait at a permission prompt is no run: p11's and
-# p24's prompted calls had 3.2 to 10.4 s from the assistant frame to the result, ran 0.13 to 0.21 s after the allow, and
-# got none. A background call's came at once (0.04 to 0.05 s after its assistant frame, p30, p31, p34), as `background`
-# sends it.
+# carries it, where 3.136 s is the shortest foreground run with a frame (p06 b). A wait at a permission prompt is no run:
+# p11's and p24's prompted calls had 3.2 to 10.4 s from the assistant frame to the result, ran 0.13 to 0.21 s after the
+# allow, and got none. A background call's came at once (0.04 to 0.05 s after its assistant frame, p30, p31, p34), as
+# `background` sends it.
 TASK_AFTER_S = 3
 # What a run may begin with, before its first line is taken: how the process starts (`start_after`), what it will do
 # (`kill_at`) and how it will leave (`linger`). A turn's own steps can't carry them: an interrupt that cuts the turn first
