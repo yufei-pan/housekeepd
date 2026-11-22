@@ -1068,9 +1068,10 @@ def test_view_says_whether_the_agent_is_on_and_why(runner, fake, clock, tmp_path
     assert (runner.status_part()["enabled"], runner.status_part()["why"]) == (False, off["why"])
 
 
-def test_runner_lock_is_a_leaf(runner, fake, clock, monkeypatch):
+def test_runner_lock_is_a_leaf(runner, fake, clock, monkeypatch, gate):
+    # the gate holds `closing` for the held word: a 0.3 s sleep let a loaded host's settle miss it (R69)
     play(fake, [{"text": "one"}, {"tool": "Bash", "input": {"command": "ls"}, "output": "x"},
-                {"wait_queued": True}] + GOOD + ITS_OWN_TURN + [{"sleep": 0.3}], GOOD)
+                {"wait_queued": True}] + GOOD + ITS_OWN_TURN + [{"wait_file": str(gate)}], GOOD)
     calls = []
 
     def free_of_lock(owner, name):
@@ -1103,6 +1104,8 @@ def test_runner_lock_is_a_leaf(runner, fake, clock, monkeypatch):
     runner.ask(cid, "more", clock.t)
     settle(runner, clock, cid, "closing")
     runner.ask(cid, "held", clock.t)
+    assert row(runner, cid)["agent_held"]    # so the --resume at the exit spawns from the reader
+    gate.write_text("")
     settle(runner, clock, cid)
     assert {name for name, _ in calls} == {"Popen", "_write", "stdin.write", "add_agent_line", "open_ask", "evidence_for"}
     assert not any(owned for _, owned in calls), [c for c in calls if c[1]]
@@ -2070,12 +2073,17 @@ def test_prompt_in_closing_goes_down_the_stop_path(runner, fake, clock):
     assert row(runner, cid)["agent_last"] == "stopped"
 
 
-def test_prompt_in_closing_keeps_words_that_were_held(runner, fake, clock):
-    play(fake, GOOD + [{"wait_eof": True}, {"event": closing_request()}], GOOD)
+def test_prompt_in_closing_keeps_words_that_were_held(runner, fake, clock, gate):
+    # the gate holds `closing` until the words are held, and the prompt comes after them: the CLI's own exit, 0.05 s
+    # after stdin's end, let a loaded host's settle miss `closing` (R69)
+    play(fake, GOOD + [{"wait_eof": True}, {"wait_file": str(gate)}, {"event": closing_request()}], GOOD)
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid, "closing")
     runner.ask(cid, "and another thing", clock.t)
+    assert row(runner, cid)["agent_held"]
+    gate.write_text("")
     settle(runner, clock, cid)
+    assert [t for t in texts(runner, cid, "agent") if "after its input closed: stopping it" in t]
     assert len(fake.spawns()) == 2
     assert user_lines(fake, 1)[0]["message"]["content"] == "and another thing"
     assert row(runner, cid)["agent_last"] == "ok"
