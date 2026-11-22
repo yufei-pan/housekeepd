@@ -942,14 +942,17 @@ def test_two_replies_during_the_spawn_both_reach_claude(runner, fake, clock, mon
     assert got[0].endswith("one") and got[1:] == ["two", "three"]
 
 
-def test_background_task_keeps_stdin_open_until_its_result(runner, fake, clock):
-    play(fake, [{"background": {"id": "bg1", "description": "wait", "seconds": 0.5, "then_result": "FINISHED"}}] + GOOD)
+def test_background_task_keeps_stdin_open_until_its_result(runner, fake, clock, tmp_path):
+    done = tmp_path / "task.done"
+    play(fake, [{"background": {"id": "bg1", "description": "wait"}}] + GOOD
+         + [{"wait_file": str(done)}, {"task_end": "bg1"}, {"task_turn": "FINISHED"}])
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: runner._procs[cid].tasks)
     wait_until(lambda: runner._procs[cid].result is not None)
     clock.t += runner.CLOSE_GRACE_S + 1
     runner.tick(clock.t)
     assert state(runner, cid) == "running"
+    done.write_text("")
     wait_until(lambda: "FINISHED" in texts(runner, cid, "claude"))
     settle(runner, clock, cid)
     assert row(runner, cid)["agent_last"] == "ok"
@@ -957,7 +960,10 @@ def test_background_task_keeps_stdin_open_until_its_result(runner, fake, clock):
 
 
 def test_a_background_task_with_no_turn_after_it_still_closes(runner, fake, clock):
-    play(fake, [{"background": {"id": "bg1", "description": "wait", "seconds": 0.2}}] + GOOD)
+    """A task's end between turns with no turn of its own after it, which no probe showed (every R57 shape that ended a
+    task started one: p11, p24, p30, p31, p34): the grace starts when the list empties after the result, and the turn
+    closes all the same."""
+    play(fake, [{"background": {"id": "bg1", "description": "wait"}}] + GOOD + [{"task_end": "bg1"}])
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: runner._procs[cid].result is not None and not runner._procs[cid].tasks)
     settle(runner, clock, cid)
@@ -4233,9 +4239,11 @@ def test_a_restart_with_a_background_task_still_running_after_a_good_result_carr
                                                                                        daemon):
     """A good result is not the end while a background task of the turn still runs: when the task ends, Claude Code
     starts a turn of its own for it (p30 of the R57 probe), which a restart now would cut off. The task still runs here,
-    so no `over` is set, and the next start carries on."""
-    play(fake, [{"background": {"id": "bg1", "description": "wait", "seconds": 60, "then_result": "FINISHED"}}] + GOOD,
-         GOOD)
+    so no `over` is set, and the next start carries on. Its `--resume` begins as every resume after a stop with a task
+    still running did (R73 probe, 25 of 25): the task's `stopped` notification and an empty turn, then the restart
+    note's own turn, whose reply reaches the case."""
+    play(fake, [{"background": {"id": "bg1", "description": "wait"}}] + GOOD,
+         [{"stopped_task": "bg1"}, {"text": "carried on"}] + GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: runner._procs[cid].tasks and runner._procs[cid].result is not None)
@@ -4245,6 +4253,7 @@ def test_a_restart_with_a_background_task_still_running_after_a_good_result_carr
     assert said(fake, 1) == [agentrules.restart_message("")]
     settle(runner, clock, cid)
     assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 2
+    assert "carried on" in texts(runner, cid, "claude")    # the note's own turn: its reply reaches the case
 
 
 def test_a_restart_between_a_background_tasks_end_and_its_turn_carries_on(tmp_path, fake, clock, daemon):
@@ -4255,8 +4264,8 @@ def test_a_restart_between_a_background_tasks_end_and_its_turn_carries_on(tmp_pa
     on. Its `--resume` begins as p05 of the R71 probe's did, with a task's end that was queued and never taken: the
     task's `stopped` notification and an empty turn, then the restart note's own turn, whose reply reaches the case."""
     done = tmp_path / "task.done"
-    play(fake, [{"background": {"id": "bg1", "description": "wait", "until": str(done)}}] + GOOD + [{"sleep": 60}],
-         [{"stopped_task": "bg1"}, {"text": "carried on"}] + GOOD)
+    play(fake, [{"background": {"id": "bg1", "description": "wait"}}] + GOOD
+         + [{"wait_file": str(done)}, {"task_end": "bg1"}], [{"stopped_task": "bg1"}, {"text": "carried on"}] + GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: runner._procs[cid].tasks and runner._procs[cid].result is not None)    # the result came first
@@ -4271,13 +4280,14 @@ def test_a_restart_between_a_background_tasks_end_and_its_turn_carries_on(tmp_pa
     assert "carried on" in texts(runner, cid, "claude")    # the note's own turn: its reply reaches the case
 
 
-def a_task_ends_mid_turn(fake, tmp_path, *more, task=None, then=()):
+def a_task_ends_mid_turn(fake, tmp_path, *more, own_turn=None):
     """A typed turn that starts a background task, writes text, and holds until `turn.go`: the task ends (`task.done`)
-    while the turn is under way, then the turn's good result. `task` adds to the background step, `then` to the turn's
-    own steps; `more` are the later spawns. Returns the gates."""
+    while the turn is under way, then the turn's good result, and after it the task's own turn when `own_turn` gives
+    its words. `more` are the later spawns. Returns the gates."""
     task_done, turn_go = tmp_path / "task.done", tmp_path / "turn.go"
-    play(fake, [{"background": {"id": "bg1", "description": "wait", "until": str(task_done), **(task or {})}},
-                *then, {"text": "working"}, {"wait_file": str(turn_go)}] + GOOD, *more)
+    play(fake, [{"background": {"id": "bg1", "description": "wait"}}, {"text": "working"},
+                {"wait_file": str(task_done)}, {"task_end": "bg1"}, {"wait_file": str(turn_go)}] + GOOD
+         + ([{"task_turn": own_turn}] if own_turn else []), *more)
     return task_done, turn_go
 
 
@@ -4300,12 +4310,11 @@ def test_a_restart_before_the_turn_of_a_task_that_ended_mid_turn_carries_it_on(t
     So that result is not the process's last word: the next start carries on, with the restart note behind the CLI's own
     `stopped` notice for the task; the task's completion is never delivered. Its `--resume` begins as the real one did
     (p05): the task's `stopped` notification and an empty turn, then the restart note's own turn, whose reply reaches
-    the case; the empty result's grace ends nothing. (`then_after` holds the task's own turn, so the stop lands in the
-    gap.)"""
+    the case; the empty result's grace ends nothing. (The script gives the task no turn of its own: the stop lands
+    before it, as p05's did.)"""
     note_go = tmp_path / "note.go"
     gates = a_task_ends_mid_turn(fake, tmp_path,
-                                 [{"stopped_task": "bg1"}, {"text": "carried on"}, {"wait_file": str(note_go)}] + GOOD,
-                                 task={"then_result": "FINISHED", "then_after": str(tmp_path / "never")})
+                                 [{"stopped_task": "bg1"}, {"text": "carried on"}, {"wait_file": str(note_go)}] + GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
     end_the_task_mid_turn(runner, cid, *gates)
@@ -4319,7 +4328,6 @@ def test_a_restart_before_the_turn_of_a_task_that_ended_mid_turn_carries_it_on(t
     settle(runner, clock, cid)
     assert said(fake, 1) == [agentrules.restart_message("")]
     assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 2
-    assert "FINISHED" not in texts(runner, cid, "claude")    # the task's own turn never ran
 
 
 def test_a_restart_before_the_turn_of_a_task_from_an_earlier_turn_that_ended_mid_turn_carries_it_on(tmp_path, fake,
@@ -4327,10 +4335,9 @@ def test_a_restart_before_the_turn_of_a_task_from_an_earlier_turn_that_ended_mid
     """The same with a task the turn didn't start: it ran on from the first turn (whose result kept stdin open), and
     ends while the model writes the answer to a later word. What counts is the task's end, not its start."""
     task_done, turn_go = tmp_path / "task.done", tmp_path / "turn.go"
-    task = {"id": "bg1", "description": "wait", "until": str(task_done), "then_result": "FINISHED",
-            "then_after": str(tmp_path / "never")}
-    play(fake, [{"background": task}] + GOOD + [{"wait_user": True}, {"text": "working"}, {"wait_file": str(turn_go)}]
-         + GOOD, [{"stopped_task": "bg1"}, {"text": "carried on"}] + GOOD)
+    play(fake, [{"background": {"id": "bg1", "description": "wait"}}] + GOOD
+         + [{"wait_user": True}, {"text": "working"}, {"wait_file": str(task_done)}, {"task_end": "bg1"},
+            {"wait_file": str(turn_go)}] + GOOD, [{"stopped_task": "bg1"}, {"text": "carried on"}] + GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
     proc = runner._procs[cid]
@@ -4349,7 +4356,7 @@ def test_a_restart_after_the_own_turn_of_a_task_that_ended_mid_turn_is_not_told_
                                                                                                 clock, daemon):
     """The task's own turn began (its `init` forgets that a task ended) and ended well: that result is the process's
     last word, so the daemon's stop reads the turn as over, as after any good turn."""
-    gates = a_task_ends_mid_turn(fake, tmp_path, task={"then_result": "FINISHED"})
+    gates = a_task_ends_mid_turn(fake, tmp_path, own_turn="FINISHED")
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
     proc = end_the_task_mid_turn(runner, cid, *gates)
@@ -4365,26 +4372,27 @@ def test_a_restart_after_a_turn_that_folded_in_a_tasks_end_carries_it_on_once(tm
     """The cost of the rule above. A background task that ends during a foreground call of the same turn is folded into
     that turn at the call's result, and no turn of its own follows (p01 of the R71 probe, two runs). Its end frames come
     mid-turn all the same. The logs tell it from a task whose own turn is still to come (an end read before the turn's
-    last tool result was folded in, 2 of 2; one read after that tool result got a turn of its own in all 31 runs where
-    such a turn began: 21 of the R71 probe, 10 of R57's), but the fold was logged only at a Bash call's result and a
-    wrong guess loses a turn, so the reader doesn't try: a daemon stop before the process's exit carries the finished
-    turn on once. A repeat, never a loss."""
-    call_done = tmp_path / "call.done"
-    gates = a_task_ends_mid_turn(fake, tmp_path, GOOD, task={"then_result": "never told"},
-                                 then=[{"tool": "Bash", "input": {"command": "sleep 6"}, "until": str(call_done)}])
+    last tool result was folded in, 2 of 2; one read after that tool result got a turn of its own in every run that let
+    such a turn begin, 31: 21 of the R71 probe, with the end mid-turn, and 10 of R57's, with the end between turns; in
+    the other 8 of the R71 probe a SIGTERM ended the CLI first), but the fold was logged only at a Bash call's result
+    and a wrong guess loses a turn, so the reader doesn't try: a daemon stop before the process's exit carries the
+    finished turn on once. A repeat, never a loss. The script ends the task right after the call's tool_use, as p01's
+    did, and gives it no turn of its own."""
+    call_done, turn_go = tmp_path / "call.done", tmp_path / "turn.go"
+    play(fake, [{"background": {"id": "bg1", "description": "wait"}},
+                {"tool": "Bash", "input": {"command": "sleep 6"}, "until": str(call_done), "task_end": "bg1"},
+                {"text": "working"}, {"wait_file": str(turn_go)}] + GOOD, GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
     proc = runner._procs[cid]
 
-    def calling():
+    def ended_in_the_call():
         with runner._lock:
-            return proc.tasks and "Bash: sleep 6" in [tool["text"] for tool in proc.tools.values()]
-    wait_until(calling)
-    gates[0].write_text("")
-    wait_until(lambda: not proc.tasks)    # the task's end, read while the foreground call runs
+            return proc.task_ended and "Bash: sleep 6" in [tool["text"] for tool in proc.tools.values()]
+    wait_until(ended_in_the_call)    # the task's end, read while the foreground call runs
     call_done.write_text("")
     wait_until(lambda: "working" in texts(runner, cid, "claude"))
-    gates[1].write_text("")
+    turn_go.write_text("")
     wait_until(lambda: proc.result is not None)
     runner = daemon.boot()
     assert "restarted: housekeepd restarted" in texts(runner, cid, "agent")
@@ -4392,7 +4400,6 @@ def test_a_restart_after_a_turn_that_folded_in_a_tasks_end_carries_it_on_once(tm
     assert said(fake, 1) == [agentrules.restart_message("")]
     settle(runner, clock, cid)
     assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 2
-    assert "never told" not in texts(runner, cid, "claude")    # folded in: no turn of its own
 
 
 def test_limited_survives_a_restart(tmp_path, fake, clock, daemon):
@@ -7317,8 +7324,9 @@ def test_a_background_tasks_init_with_a_word_waiting(runner, fake, clock, tmp_pa
     waiting in Claude Code's queue; the word's own turn does. A CLI that says nothing: the task's init takes the oldest
     word, as before."""
     task_done = tmp_path / "task.done"
-    play(fake, [{"background": {"id": "b1", "until": str(task_done), "then_result": "task done"}}] + GOOD
-         + [{"wait_file": str(gate)}, {"wait_user": True}, {"text": "ran"}] + GOOD, capabilities=caps)
+    play(fake, [{"background": {"id": "b1"}}] + GOOD
+         + [{"wait_file": str(task_done)}, {"task_end": "b1"}, {"task_turn": "task done"}, {"wait_file": str(gate)},
+            {"wait_user": True}, {"text": "ran"}] + GOOD, capabilities=caps)
     cid = runner.ask(None, "go", clock.t)
     proc = runner._procs[cid]
     wait_until(lambda: proc.result is not None)

@@ -1398,33 +1398,32 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   `result` (20 runs of the R71 probe, 2.1.330). A SIGTERM in the first ~1 ms of that gap ended Claude Code with no
   `init`, and the task's turn never ran, not at a `--resume` either: that resume tells Claude the task "didn't finish
   before the previous session ended" (the CLI's own `stopped` notice, ahead of the restart note a carry-on sends), and
-  the task's completion is never delivered
-  (the session's launching call names the task's output file). So the reader notes the end (`task_ended`, cleared at
-  the next `init`, whichever turn that begins: it is one turn's worth, not a count), and such a turn's `result` doesn't
-  set `over`. At a daemon's stop the process's end,
-  which has read the pipe to its end, writes `closing`/`ok` after the held words when `over` is set and no Stop came
-  (`stop_at`, read under the runner's lock: `stop_turn` sets it where it writes `stopped`, and so does `_open_prompt`,
-  for a prompt that comes after the input closed, with no `stopped`). A `result` read during the stop doesn't count: the
-  text of its turn read during the stop never reached the case (only a tool the stop cut gets its line), so that turn is
-  carried on: the carry-on sends the restart note, and the case gets Claude's reply to it. A daemon killed outright
-  (SIGKILL, an OOM kill, a power loss) runs no end: one killed between a good `result` and its process's exit (about 1.3
-  to 2.7 s: the 1 s grace, which `tick` acts on once a second, so the close comes 1 to 2 s after the `result`, then 0.26
-  to 0.72 s to the exit after stdin's end in 47 runs of the R57 probe; up to `STOP_TERM_S` + `STOP_KILL_S` for a CLI a
-  hook holds open) leaves a row that says nothing of the turn, and the next start carries the finished turn on once: a
-  "restarted" line and one more `--resume` turn, never a lost one. An end whose write fails does the same, and so does a
-  good `result` that left a background task running, when the task then ends with no turn of its own (no probe showed
-  that: Claude Code started one in both runs of each of the five R57 probe shapes that ended a task: p11, p24, p30,
-  p31, p34): `over` stays unset, so a daemon's stop before the process's exit leaves a row that says nothing of the
-  turn. So does a turn in which a task ended during a foreground call: Claude Code folds that end into the turn at the
-  call's result and starts no turn of its own for it (both runs of p01 of the R71 probe), but its end came mid-turn all
-  the same. The logs do tell such an end from one with a turn still to come (an end read before the turn's last tool
-  result was folded in, 2 of 2; one read after that tool result got a turn of its own in all 31 runs where such a turn
-  began: 21 of the R71 probe, 10 of R57's), but the fold was logged only at a Bash call's result, and a wrong guess
-  there loses a turn, where the rule as written repeats one, so the reader doesn't try. A good `result` the reader
-  handles (not one read during a daemon's stop) resets `agent_continued`, and so do typed words; an error `result`
-  doesn't, so a failed `--resume` that starts a new session
-  keeps its count. A `queued` case starts its own
-  text from `tick`, and a `limited` one keeps its `agent_resume_at`. With no usable `command`, `running`, `waiting`,
+  the task's completion is never delivered (the session's launching call names the task's output file). So the reader
+  notes the end (`task_ended`, cleared at the next `init`, whichever turn that begins: it is one turn's worth, not a
+  count), and such a turn's `result` doesn't set `over`. At a daemon's stop the process's end, which has read the pipe
+  to its end, writes `closing`/`ok` after the held words when `over` is set and no Stop came (`stop_at`, read under the
+  runner's lock: `stop_turn` sets it where it writes `stopped`, and so does `_open_prompt`, for a prompt that comes
+  after the input closed, with no `stopped`). A `result` read during the stop doesn't count: the text of its turn read
+  during the stop never reached the case (only a tool the stop cut gets its line), so that turn is carried on: the
+  carry-on sends the restart note, and the case gets Claude's reply to it. A daemon killed outright (SIGKILL, an OOM
+  kill, a power loss) runs no end: one killed between a good `result` and its process's exit (about 1.3 to 2.7 s: the
+  1 s grace, which `tick` acts on once a second, so the close comes 1 to 2 s after the `result`, then 0.26 to 0.72 s to
+  the exit after stdin's end in 47 runs of the R57 probe; up to `STOP_TERM_S` + `STOP_KILL_S` for a CLI a hook holds
+  open) leaves a row that says nothing of the turn, and the next start carries the finished turn on once: a "restarted"
+  line and one more `--resume` turn, never a lost one. An end whose write fails does the same, and so does a good
+  `result` that left a background task running, when the task then ends with no turn of its own (no probe showed that:
+  Claude Code started one in both runs of each of the five R57 probe shapes that ended a task: p11, p24, p30, p31, p34):
+  `over` stays unset, so a daemon's stop before the process's exit leaves a row that says nothing of the turn. So does a
+  turn in which a task ended during a foreground call: Claude Code folds that end into the turn at the call's result and
+  starts no turn of its own for it (both runs of p01 of the R71 probe), but its end came mid-turn all the same. The logs
+  do tell such an end from one with a turn still to come (an end read before the turn's last tool result was folded in,
+  2 of 2; one read after that tool result got a turn of its own in every run that let such a turn begin, 31: 21 of the
+  R71 probe, with the end mid-turn, and 10 of R57's, with the end between turns; in the other 8 of the R71 probe, p05
+  and p07's termd_0 and termd_1, a SIGTERM ended Claude Code first), but the fold was logged only at a Bash call's
+  result, and a wrong guess there loses a turn, where the rule as written repeats one, so the reader doesn't try. A good
+  `result` the reader handles (not one read during a daemon's stop) resets `agent_continued`, and so do typed words; an
+  error `result` doesn't, so a failed `--resume` that starts a new session keeps its count. A `queued` case starts its
+  own text from `tick`, and a `limited` one keeps its `agent_resume_at`. With no usable `command`, `running`, `waiting`,
   `closing` and `queued` cases go `idle`/`failed` with a line saying why, and keep their words; a turn that was cut off
   also pushes. A `limited` one finds out at its next try.
 - *A spawn that can't start* (`Popen` fails, or no thread for the reader) is a failure line, `idle`/`failed`, and the
