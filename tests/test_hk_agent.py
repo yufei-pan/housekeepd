@@ -5334,7 +5334,8 @@ def test_the_tool_a_stop_cut_gets_its_line_when_its_result_arrives(tmp_path, fak
     play(fake, [{"tool": "Bash", "input": {"command": "reboot"}, "seconds": 60}], GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
-    wait_until(lambda: runner._procs[cid].tools)
+    # the daemon has the tool_use and the tool runs: a stop after the one and before the other gets no result (R63)
+    wait_until(lambda: runner._procs[cid].tools and fake.running(0))
     runner = daemon.boot()
     got = tool_lines(runner, cid)
     assert [ln["text"] for ln in got] == ["Bash: reboot"] and "137" in got[0]["detail"]
@@ -5349,7 +5350,7 @@ def test_a_store_already_closed_takes_no_line_for_the_cut_tool_and_logs_nothing_
     play(fake, [{"tool": "Bash", "input": {"command": "reboot"}, "seconds": 60}])
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
-    wait_until(lambda: runner._procs[cid].tools)
+    wait_until(lambda: runner._procs[cid].tools and fake.running(0))    # a result comes: the test above's wait
     daemon.stop.set()
     runner.store.close()
     runner.close()
