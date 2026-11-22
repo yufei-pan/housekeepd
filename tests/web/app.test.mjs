@@ -150,7 +150,7 @@ globalThis.document = {
   querySelectorAll: (sel) => [...byId.values()].flatMap((e) => e.querySelectorAll(sel)),
 };
 globalThis.setInterval = (fn, ms) => intervals.push({ fn, ms });
-const pollTimers = [];    // the case poll's timers, fired by hand; any other timer is a real one
+const pollTimers = [];    // the case poll's timers, fired by hand; any other timer but a fix's below is a real one
 const inertTimers = [];    // a prompt's 600 ms of taking no tap, ended by hand (`calm`)
 const realSetTimeout = globalThis.setTimeout;
 globalThis.setTimeout = (fn, ms, ...rest) => {
@@ -160,6 +160,10 @@ globalThis.setTimeout = (fn, ms, ...rest) => {
     inertTimers.push(handle);
     return handle;
   }
+  // A case fix's redraw 3 s after its Started never runs: no test waits for it, and a real one redrew the page of
+  // the same case id that a test about 3 s later showed (R72: the fix tapped on case 87 blanked a later test's
+  // Stopping. on case 87, when load had put that test 3 s after it).
+  if (ms === 3000) return 0;
   return realSetTimeout(fn, ms, ...rest);
 };
 const realClearTimeout = globalThis.clearTimeout;
