@@ -57,26 +57,29 @@ below. A SIGTERM lets the frames under way out first, as the real CLI's did: a t
 turn's `init` and `status` (p18 to p20, p26), and then exits 143 with no result.
 
 A foreground Bash call's `task_started` comes 3 s into its run (`TASK_AFTER_S`), and only when it runs that long: one
-cut sooner by an interrupt or a SIGTERM has none (p13 to p15), nor its `task_notification`. A background call's comes
-at once (p30, p31, p34).
+cut sooner by an interrupt or a SIGTERM has none (p13 to p15; b02 of the R31 build), nor its `task_notification`. A
+background call's comes at once (p30, p31, p34). A foreground call a SIGTERM cuts after its `task_started` has its
+`task_notification`, `stopped`, ahead of the call's result, as `on_signal` plays it (p04 of the R73 probe, two runs).
 
 A background task does nothing by itself: the script launches it, ends it and gives it its turn, each as a step, and
 every frame of it goes out in the one thread that runs the steps, in the script's order. `background` launches it.
 `task_end` ends it: its `task_notification`, then the `background_tasks_changed` that drops it, as seen mid-turn and
 between turns (p01 to p03 of the R71 probe; p30 of R57's). `task_turn` plays the turn of its own that the real CLI
-starts for a task's end: an init no line started, its text, a result (b02 of the R31 build). A script follows the
-order of the log it is for: an end during a foreground call (a `tool` step's "task_end") is taken into the turn at
-that call's result, with no frame, and got no turn of its own (p01, two runs), so no `task_turn`; an end after the
-turn's last tool result gets its `task_turn` after the turn's result (p02, p03; p08 33, 35 and 37); an end between
-turns gets it next (R57's p11, p24, p30, p31, p34). A `task_turn` inside a turn is a script error: the real CLI began
-none there. A SIGTERM read 0 or 1 ms after a result that a task's own turn was to follow ended the real CLI with no
-`init`, and the turn never ran (p05; p07 termd_0 and termd_1: 8 runs): a script plays that stop by giving no
-`task_turn`. One read 2 ms or later let the `init` and `status` out first (p07 termd_2 to termd_24, 11 runs): a
-`kill_at` of `init` with signal 15, given before the `task_turn`. The first `--resume` after the first kind begins
-with the task's `stopped` notification and an empty turn (`stopped_task`: p05's two resumes), and so does the first
-one after a stop that left a task running (R73 probe, 25 of 25: a SIGTERM or a SIGKILL, after the turn's result or in
-the turn); the one resume looked at after the second kind (p07 termd_8) had neither, nor had a second resume of a
-session whose first had played it (R73's p08, two runs).
+starts for a task's end: an init no line started, its text, a result (b02 of the R31 build). A script follows the order
+of the log it is for: an end during a foreground call (a `tool` step's "task_end") has its frames mid-call (p01, two
+runs: 1.9 s in, before the call's result; here right after its tool_use), and the call's result takes the end into the
+turn with no frame of its own, so it got no turn of its own and a script gives it no `task_turn`; an end after the
+turn's last tool result gets its `task_turn` after the turn's result (p02, p03; p08 33, 35 and 37); an end between turns
+gets it next (R57's p11, p24, p30, p31, p34). A `task_turn` inside a turn is a script error: the real CLI began none
+there. A SIGTERM read 0 or 1 ms after a result that a task's own turn was to follow ended the real CLI with no `init`,
+and the turn never ran (p05; p07 termd_0 and termd_1: 8 runs): a script plays that stop with a `kill_at` of `completed`
+and signal 15, given before the result, which exits 143 at the line's `completed`, with no `init`. With no `task_turn`
+and no signal the turn just doesn't run, and the fake exits 0 at stdin's end. One read 2 ms or later let the `init` and
+`status` out first (p07 termd_2 to termd_24, 11 runs): a `kill_at` of `init` with signal 15, given before the
+`task_turn`. The first `--resume` after the first kind begins with the task's `stopped` notification and an empty turn
+(`stopped_task`: p05's two resumes), and so does the first one after a stop that left a task running (R73 probe, 25 of
+25: a SIGTERM or a SIGKILL, after the turn's result or in the turn); the one resume looked at after the second kind (p07
+termd_8) had neither, nor had a second resume of a session whose first had played it (R73's p08, two runs).
 
 What it plays that no log showed:
 - an `ignore_interrupt` step: an interrupt is answered and ends nothing, a stand-in for a CLI whose turn is stuck, which
@@ -113,17 +116,19 @@ What it plays that no log showed:
   way); and a prompted Bash (`ask`) never gets one, though no probe has a prompted call that ran 3 s after its allow
   (p11's and p24's ran 0.13 to 0.21 s and had none, which fits a timer that starts at the allow);
 - a `task_notification` `stopped` for a call an interrupt cuts after its `task_started`: no interrupt in the logs cut
-  there (p13's and p14's came sooner, with neither frame). A SIGTERM's cut there has it, ahead of the call's result,
-  as `on_signal` plays it (p04 of the R73 probe, two runs); the SIGTERMs of p15 and of b02 of the R31 build came
-  sooner, with neither;
+  there (p13's and p14's came sooner, with neither frame);
 - a withdrawn `ask` (`"withdraw": true`) whose call then runs, as if the CLI allowed it by itself in the meantime: the
   prompt, its `control_cancel_request`, then the call's own result. The only logged withdrawal (p29 a and b, under an
   interrupt) cut its call: the rejection's result came 3 ms after the cancel;
 - a `task_end` and a `task_turn` wherever the script puts them: of the real CLI's rules for them the fake keeps one
-  (no `task_turn` inside a turn). A script can give a turn of its own to an end that a tool result came after, where
-  the real CLI began none (p01), or none to an end the real CLI answered; a test that scripts either says why. A
-  `task_end` after stdin's end is played like any step after a result, as a `sleep` or a `wait_file` there is: no probe
-  closed stdin with a task still running;
+  (no `task_turn` inside a turn). A script can give a turn of its own to an end that a later tool result takes in,
+  where the real CLI began none (p01), or none to an end the real CLI answered, or play a task's own turn ahead of a
+  line waiting at the same result (no probe had both: the real CLI started a waiting line 4 ms after a result, r21 of
+  the R31 probe and p23, and a line written between turns at once, p30); a test that scripts one of these says why.
+  Steps after a turn an interrupt cut are skipped up to the next `wait_user`, a `task_end` and a `task_turn` among them,
+  and so is a `task_end` key on a `tool` step whose tool `--tools` leaves out. A `task_end` after stdin's end is played
+  like any step after a result, as a `sleep` or a `wait_file` there is: no probe closed stdin with a task still
+  running;
 
 What the logs show that it doesn't play:
 - a message waiting at a result while stdin is still open: the real CLI starts it at once (r21, p23). Here a script's
@@ -150,6 +155,12 @@ What the logs show that it doesn't play:
   signal before the `init` in the 8 of 2 to 8 ms): the real CLI exited 143 0.37 to 0.62 s after the signal, and in
   three of the 11 runs (termd_2 c, termd_3 a, termd_8 a) began the model call (`message_start`) first. Here (a
   `kill_at` of `init`, signal 15) it exits right after the `status`;
+- the line's `completed` before a task's own turn: it came 2 to 8 ms after the result in the 20 runs that let the `init`
+  out (p02 a and b, p03 a and b, p06 a and b, p07's eleven, p08 33, 35 and 37), and 5 to 14 ms after it, after the
+  signal, in the 8 runs that dropped the turn. A SIGTERM read in the millisecond of `completed` or the next let the
+  `init` out (p07 termd_3 a to c, termd_4). Here `completed` goes out right after the result, so a `kill_at` of
+  `completed` ends the process there with no `init`, as in those 8 runs, with the signal at the frame where theirs came
+  before it; the stop of termd_3 and termd_4 is not played;
 - a background task's end at a SIGTERM: with one running, the real CLI sent its `task_notification` `stopped`, a
   `task_updated` and the `background_tasks_changed` that drops it 3 to 10 ms after the signal, ahead of a cut call's
   result, and exited 143 0.45 to 0.76 s later (17 of 17 SIGTERM runs of the R73 probe). Here the exit comes with no

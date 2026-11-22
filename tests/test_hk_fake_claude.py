@@ -656,6 +656,23 @@ def end_the_task_and_the_turn(proc, go, said):
     return proc.next("result")
 
 
+def test_a_sigterm_right_after_the_result_ends_the_process_before_the_tasks_own_turn(tmp_path, start):
+    """As probed on 2.1.330 (p05; p07 termd_0 and termd_1: 8 of 8): a SIGTERM read 0 or 1 ms after a result that a
+    task's own turn was to follow ended the process with no `init`, exit 143; the line's `completed` came after the
+    signal, 5 to 14 ms after the result, and was the last frame. The fake sends its `completed` right after the result
+    and signals itself at it (`kill_at` of `completed`), so it exits 143 there with `completed` its last frame and the
+    turn never begins. The signal falls at the frame here, where the real one's fell before it: one read at the real
+    `completed` (p07 termd_3 a to c and termd_4, 3 or 4 ms after the result) let the `init` out, which this doesn't
+    play."""
+    go, said = tmp_path / "task.done", tmp_path / "said"
+    fake = make_fake_claude(tmp_path / "f", [text_turn_script(go, said, {"kill_at": "completed", "signal": 15})])
+    proc = start(fake)
+    end_the_task_and_the_turn(proc, go, said)
+    assert proc.finish() == 143
+    assert len(proc.of("system", "init")) == 1 and len(proc.of("result")) == 1
+    assert proc.events[-1] == proc.of("command_lifecycle")[-1] and proc.events[-1]["state"] == "completed"
+
+
 def test_a_sigterm_at_a_tasks_own_turns_init_lets_its_status_out_first(tmp_path, start):
     """As probed on 2.1.330 (p07 termd_2 to termd_24: 11 of 11, the SIGTERM read 2 to 24 ms after the result, in 8 of
     them before the `init`): the turn's `init` and `status` (naming no line) come out, and the exit 143 follows, with no
