@@ -21,11 +21,11 @@ its rows go to housekeepd's table and never show on the card, but only for the t
 tool's block is dropped, rows and all, with no error. A tool that can't read one of its sources exits 3, so
 what that source would have listed doesn't go gone.
 
-Exit codes: 0 when the run is whole. INCOMPLETE (3) when one of the tool's sources did not answer (a command
-timed out, a status file could not be read): print everything else as usual and exit 3, unless the card's readers
-raise NoAnswer, which prints one line instead (see `NoAnswer`). housekeepd then applies
-the findings the run printed (new and changed ones count) but closes none for being missing, so a silent source
-never "resolves" a problem it would have shown; the housekeepd card names a tool that is often incomplete. Any
+Exit codes: 0 when the run is whole. INCOMPLETE (3) when one of the tool's sources did not answer (a command timed
+out, a status file could not be read): print everything else as usual and exit 3, unless the card's readers raise
+NoAnswer, which prints one line instead, except for a read that no button follows (see `NoAnswer`). housekeepd then
+applies the findings the run printed (new and changed ones count) but closes none for being missing, so a silent
+source never "resolves" a problem it would have shown; the housekeepd card names a tool that is often incomplete. Any
 other exit fails the run: the card goes grey and keeps its last good output and findings. Exit 2 means a refused
 argument (`hk run --help`): it fails a scheduled run like any other, but a run someone asked for by hand isn't counted
 as a failure, since it was answered where it was typed.

@@ -960,7 +960,7 @@ new major version it did not install, firmware it only reports, or config files 
 line is a **note**. The Updates card reads `update.service`'s last run on every run, whether the run worked or not,
 and shows each of its notes as a `note` finding: under Notes on the page and in `hk`, and among the notes in the
 digest. A note is never under Needs you and makes no push of its own; the daily digest lists it. It closes after two
-runs of the card in a row that no longer print it.
+runs of the card in a row that no longer print it (a run that exits 3 can't tell: it neither counts nor ends the row).
 
 The shape is a contract between the card and the scripts:
 
@@ -973,8 +973,9 @@ The shape is a contract between the card and the scripts:
   stale run's last 40 journal lines.
 - Print a note's text on one line. The card turns what can't print into a space and runs of spaces into one, and cuts
   nothing. The same note printed twice in one run is one note.
-- Print the notes together, in the run's summary at its end. The card reads a run's newest 2000 lines, so a note printed
-  early in a longer run is not read.
+- A note is read only among the run's newest 2000 lines (the unit's last 400 with no run id, below). A script that
+  prints its notes in a summary at the end of its run is always read; one that prints a note among its items is read
+  while its run stays that short.
 - Don't print as a note what the card shows on its own: a pending reboot (the card's reboot note) or a failed step.
   Give those their own word, such as `  reboot   running kernel ..., reboot to switch` or `  FAILED  <step>`.
 - Each note is its own finding, keyed `update-note:<text>`. A note whose text changes (a newer version in it) is a new
@@ -983,8 +984,8 @@ The shape is a contract between the card and the scripts:
   gives none. Those lines can hold an earlier run's summary too, so its notes show with the last run's, and close
   only once its lines are no longer among the 400.
 - When a read made only for the notes gives no answer (systemctl for the run's id, or journalctl), the card prints
-  what it has read and exits 3, so no note closes for that. A failed run's read still makes the card one line, as
-  above, so that an open case keeps its Retry.
+  what it has read and exits 3, so no note closes for that. A read that a failed run's steps (and so its Retry) or a
+  stale run's `--detail` log needs still makes the card one line, as above: an open case keeps the Retry it had.
 - Only `update.service` is read for notes. The distribution's own units are not, whatever their journals hold.
 
 ## The watchdog

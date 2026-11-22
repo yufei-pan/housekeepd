@@ -1548,7 +1548,8 @@ entries go last, in the same commit as the change:
   the colour codes out, two spaces, `note`, one or more spaces, the text. The shape is a new contract with the site's
   update scripts (README "The update run's notes"). A script prints what the card shows on its own, a pending reboot,
   in another word (`  reboot   ...`), so the card holds no rule about a note's words. A notes read that gives no answer
-  makes the card print the rest as usual and exit 3; a failed run's read still makes it one line, as before.
+  makes the card print the rest as usual and exit 3; a read that a failed run's steps or a stale run's `--detail` log
+  needs still makes it one line, as before.
 - Why we had to change: the scripts' own rules held things back and said so only in their journal's summary (a new
   major version of a tool not installed, firmware only reported, config files left to merge), and the card read a
   run's journal only when the run failed, so a person was never told what the rules decided not to install.
@@ -1560,4 +1561,5 @@ entries go last, in the same commit as the change:
   is a word of the shape, set by the writer (`note`, `reboot`, `FAILED`); the reader never tells kinds apart by matching
   the words a person reads, so what the watcher already shows by itself (a pending reboot) gets its own word at the
   writer rather than a filter at the reader. This is 2026-11-03 "fields, set once at the source", for a line a script
-  prints.
+  prints. It narrows 2026-11-16 "A reader that can't answer raises, and a card prints no finding it can't back with its
+  buttons" in one place: a read made only for the notes, which no button follows, leaves the rest of the card printed.
