@@ -2375,10 +2375,12 @@ def test_a_tool_whose_start_time_moves_is_still_named_once(no_sleep, capsys):
         answer = poll("running")
         answer["agent"]["live"] = {"text": "", "tool": {"text": "Bash: sleep 60", "started": started}}
         return answer
-    quiet = poll("running")    # a poll that finds no tool running: the next one is named again
-    client = ScriptedClient(running(5), running(7.5), running(9), quiet, running(20), poll("idle", "ok"),
+    quiet = poll("running")    # a poll that finds no tool running (during a prompt `live` hides the call): the next
+    #                            one is named again
+    client = ScriptedClient(running(5), running(5), running(9), quiet, running(20), poll("idle", "ok"),
                             poll("idle", "ok"))
-    assert cli._follow(client, 3, 0, True, False, True) == 0    # a prompted call's `started` moves to its answer
+    # `started` moves once, to a prompt's answer: here a prompt opened and was answered between two polls (5 to 9)
+    assert cli._follow(client, 3, 0, True, False, True) == 0
     assert capsys.readouterr().out == "running: Bash: sleep 60\nrunning: Bash: sleep 60\n"
 
 
