@@ -975,7 +975,7 @@ The shape is a contract between the card and the scripts:
   nothing. The same note printed twice in one run is one note.
 - A note is read only among the run's newest 2000 lines (the unit's last 400 with no run id, below). A script that
   prints its notes in a summary at the end of its run is always read; one that prints a note among its items is read
-  while its run stays that short.
+  while fewer than 2000 of its run's lines come after the note.
 - Don't print as a note what the card shows on its own: a pending reboot (the card's reboot note) or a failed step.
   Give those their own word, such as `  reboot   running kernel ..., reboot to switch` or `  FAILED  <step>`.
 - Each note is its own finding, keyed `update-note:<text>`. A note whose text changes (a newer version in it) is a new

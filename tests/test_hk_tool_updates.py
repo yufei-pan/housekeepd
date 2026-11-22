@@ -290,7 +290,7 @@ def test_a_stale_runs_notes_show_beside_its_stale_warn_and_its_journal_is_read_o
 
 
 @pytest.mark.parametrize("rc", [1, 124])    # journalctl failing, or run_cmd's timeout
-def test_a_stale_runs_notes_with_no_answer_keep_its_stale_warn_and_exit_3(monkeypatch, capsys, rc):
+def test_a_stale_runs_notes_with_no_answer_keep_its_stale_warn_but_its_detail_read_is_one_line(monkeypatch, capsys, rc):
     """A stale row has no button, so its journal read is only for the notes unless --detail asks for its log block: with
     no answer the card prints the rest, its stale warn included, and exits 3 (the notes read's own rule). Under
     --detail the same read feeds the log block, so it is the one line."""
@@ -1220,7 +1220,8 @@ def test_a_good_runs_notes_with_no_answer_leave_the_rest_of_the_card_and_exit_3(
                                                                                 silent, read, rc):
     """The notes' read of a run that worked: the card prints what it has read (its line, the reboot note and button)
     and no note, and exits 3, so no note closes for being missing. A failed run's read, or a stale run's under --detail
-    (its log block is that read), still makes the card one line, as the card's other reads do."""
+    (its log block is that read), still makes the card one line, as the card's other reads do but the unit's own
+    Result (exit 1)."""
     monkeypatch.setenv("HK_HOST", "gpu1")
     sd = Systemd(units, {NOTES_ID: GPU1_RUN, "update.service": GPU1_RUN}, silent=silent, silent_rc=rc)
     for argv in ([], ["--detail"]):

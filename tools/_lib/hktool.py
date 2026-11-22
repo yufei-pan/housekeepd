@@ -23,7 +23,7 @@ what that source would have listed doesn't go gone.
 
 Exit codes: 0 when the run is whole. INCOMPLETE (3) when one of the tool's sources did not answer (a command timed
 out, a status file could not be read): print everything else as usual and exit 3, unless the card's readers raise
-NoAnswer, which prints one line instead, except for a read that no button follows (see `NoAnswer`). housekeepd then
+NoAnswer, which prints one line instead, except for a read made only for a run's notes (see `NoAnswer`). housekeepd then
 applies the findings the run printed (new and changed ones count) but closes none for being missing, so a silent
 source never "resolves" a problem it would have shown; the housekeepd card names a tool that is often incomplete. Any
 other exit fails the run: the card goes grey and keeps its last good output and findings. Exit 2 means a refused
@@ -58,8 +58,8 @@ class NoAnswer(Exception):
     """A read gave no answer (its command failed or timed out); str() names the read. A reader raises it rather than
     return an empty answer, so no caller can take the silence for "nothing there". The card's `main` catches it once,
     prints one line naming the read and exits INCOMPLETE, with no finding: a finding printed without its button would
-    void an open case's fix code (the Updates card). A read that no button follows (the Updates card's, for a run's
-    notes) is caught by the card itself, which prints the rest and exits INCOMPLETE."""
+    void an open case's fix code (the Updates card). A read made only for a run's notes (the Updates card's; no button
+    follows it) is caught by the card itself, which prints the rest and exits INCOMPLETE."""
 
 
 _LEVELS = {"ok": "ok", "good": "ok", "note": "note", "info": "note", "warn": "warn", "warning": "warn",

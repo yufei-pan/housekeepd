@@ -254,8 +254,8 @@ def collect(run, has, now, release, reboot_updater=REBOOT_UPDATER, uptime="/proc
             flag_dir="/var/run", modules_dir="/usr/lib/modules"):
     """The rows for this host: the package update, then update.service beside apt or dnf. The package unit's Result
     is the first thing systemd is asked, so a systemd that answers nothing makes main exit 1 (the card greys), not 3,
-    unless the pending-reboot check, which asks no systemd and runs first, gave no answer: it raises hktool.NoAnswer,
-    naming the command it asked (dnf's; apt and pacman read files and ask none)."""
+    unless the pending-reboot check, which asks no systemd and runs first, gave no answer: collect() then raises
+    hktool.NoAnswer, naming the command it asked (dnf's; apt and pacman read files and ask none)."""
     unit = pick_unit(has)
     if unit is None:
         return []
