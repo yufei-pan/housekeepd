@@ -748,8 +748,8 @@ def test_a_store_failure_at_the_crossed_turns_clear_loses_only_the_clear(tmp_pat
     line) and `tick` leaves the running turn alone. (Without the `try`, the raise skipped the handler: the old result
     stayed, and `tick` ended the crossed turn `STOP_TERM_S` after the close with "still running ... ended it", whatever
     its length.) After a good turn the close wrote `ok`, and the failed clear leaves it there for the crossed turn
-    (nothing retries; a restart in that turn would read it as over); after a failed turn the close wrote nothing, so the
-    clear is "" over "", which the injection still meets: the test checks that it fired."""
+    (nothing retries; a restart in that turn would read it as over); after a failed turn the close wrote no
+    `agent_last`, so the clear is "" over "", which the injection still meets: the test checks that it fired."""
     gate = tmp_path / "gate"
     ended = GOOD[0] if first == "good" else {"result": "error_during_execution", "text": "boom"}
     play(fake, [{"text": "working"}, {"wait_queued": True}, ended, {"wait_eof": True}, {"wait_user": True},
@@ -757,12 +757,12 @@ def test_a_store_failure_at_the_crossed_turns_clear_loses_only_the_clear(tmp_pat
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: "working" in texts(runner, cid, "claude"))
-    fail = FailOnce(runner, monkeypatch, lambda f: f == {"agent_last": ""})    # only the clear writes just this
+    fail = FailOnce(runner, monkeypatch, lambda f: f.get("agent_last") == "")    # only the clear, in this window
     runner.ask(cid, "also check X", clock.t)
     settle(runner, clock, cid, "closing")
     wait_until(lambda: "on it" in texts(runner, cid, "claude"))    # said after the init was handled
     proc = runner._procs[cid]
-    assert fail.left == 0    # the clear was tried and failed, or the rest proves nothing about it
+    assert fail.left == 0, "the clear's write changed, or the clear was not reached"    # or the rest proves nothing
     assert proc.result is None    # the handler ran: it dropped the old result
     assert ("boom" in texts(runner, cid, "agent")) == (first == "failed")
     assert row(runner, cid)["agent_last"] == ("ok" if first == "good" else "")
