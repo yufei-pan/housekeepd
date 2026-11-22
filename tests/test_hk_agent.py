@@ -480,22 +480,31 @@ def test_a_subagents_prompt_leaves_its_parents_tool_running(runner, fake, clock)
     assert runner.view(row(runner, cid))["live"]["tool"]["text"] == "Agent"
 
 
-def test_a_long_calls_age_doesnt_drop_when_claude_code_says_its_task_started(runner, fake, clock, tmp_path):
+def test_a_long_calls_age_doesnt_drop_when_claude_code_says_its_task_started(runner, fake, clock, tmp_path,
+                                                                             monkeypatch):
     """Claude Code sends a foreground Bash call's task_started 3 s into its run (R57 probe: 3.04 to 3.14 s after the
     call's frame, in 18 of 18 calls of 3 s or more), and so does the fake. The age counts from the call, so on the page
-    it goes on past 3 s and never drops to 0. The frame has been read once its task is recorded (`subagents`, where a
-    subagent's prompt finds its name)."""
+    it goes on past 3 s and never drops to 0. The clock moves where the frame is read (`moved`), not when this thread
+    gets to it: a thread that stalls 3 s has the frame read first, and a start reset there would read the same clock as
+    the call's own. The frame has been read once its task is recorded (`subagents`, where a subagent's prompt finds its
+    name)."""
     go = tmp_path / "tool.done"
     play(fake, [{"tool": "Bash", "input": {"command": "sleep 60", "description": "Wait a minute"}, "until": str(go),
                  "seconds": 30}] + GOOD)
+    real = runner._on_event
+
+    def moved(proc, event):
+        if event.get("type") == "system" and event.get("subtype") == "task_started":
+            clock.t += 3.05    # where the frame comes, as p06's did
+        real(proc, event)
+
+    monkeypatch.setattr(runner, "_on_event", moved)
+    began = clock.t    # the call's tool_use is read before its frame, so at this time
     cid = runner.ask(None, "go", clock.t)
-    live = wait_until(lambda: (runner.view(row(runner, cid))["live"] or {}).get("tool"))
-    began = clock.t
-    assert live["started"] == began
-    clock.t += 3.05    # where the frame comes, as p06's did
-    proc = runner._procs[cid]
-    wait_until(lambda: proc.subagents)
-    assert runner.view(row(runner, cid))["live"]["tool"]["started"] == began
+    wait_until(lambda: cid in runner._procs and runner._procs[cid].subagents)
+    assert clock.t == began + 3.05
+    live = runner.view(row(runner, cid))["live"]["tool"]
+    assert live["text"] == "Bash: sleep 60" and live["started"] == began
     go.write_text("")
     settle(runner, clock, cid)
     assert [ln["text"] for ln in lines(runner, cid, "claude-tool")] == ["Bash: sleep 60"]
