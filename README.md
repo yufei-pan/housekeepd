@@ -524,12 +524,14 @@ counts the notes labelled `for Claude Code`, not those Claude looked at.
 Restarting housekeepd doesn't lose a turn. A turn it cut off carries on once by itself, in the strict mode, with a
 message telling Claude to check what finished before repeating a step, and with any words that were still waiting,
 or that Claude Code had taken into a running tool call (so a reply can reach it twice; with a Claude Code that says
-which words it started, it can be lost only if Claude Code is killed outright in the fraction of a second between
-starting on that reply and saving it, because it says which words it started, not when it saved them). Open
-prompts are void, and Claude asks again. If a restart cuts the same turn off a second time, the case goes idle with a
-line and a push, and waits for you; a turn that finishes, or anything you type, starts the count again. A queued case
-starts its own text, and an out-of-limit case keeps its time. So a restart or a reboot of the hub can be one of Claude's
-own steps.
+which words it started, it can be lost if Claude Code is killed outright in the fraction of a second between starting on
+that reply and saving it, because it says which words it started, not when it saved them). Until the next change to how
+housekeepd reads which words Claude Code took, a reply held or typed as a carry-on starts, after a restart that left a
+background task running, can also be lost if housekeepd is restarted or killed again, or Claude Code dies, before Claude
+starts on it (docs/limitations.md). Open prompts are void, and Claude asks again. If a restart cuts the same turn off a
+second time, the case goes idle with a line and a push, and waits for you; a turn that finishes, or anything you type,
+starts the count again. A queued case starts its own text, and an out-of-limit case keeps its time. So a restart or a
+reboot of the hub can be one of Claude's own steps.
 
 Everything here goes through the API. `POST /api/ask` takes `{text, case?}`, `{case, look: true}`, the no-words start, or
 `{finding}`, a finding's `id` from the status: its case, opened now if it has none, and the no-words start. It answers 202
