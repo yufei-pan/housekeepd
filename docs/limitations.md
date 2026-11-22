@@ -1615,12 +1615,12 @@ change takes it. Reviewers read this first and don't raise these again.
 - What the operator sees: on the page, the "Running: …" age of a Bash call that runs longer than 3 s counts up to 3 s,
   drops to 0 and counts on from there, so it reads 3 s short from then on. Cosmetic; every long command shows it.
 - Why: Claude Code sends a `task_started` for a foreground Bash call about 3 s into it (3.04 to 3.14 s after the
-  assistant frame that carries the call, in 18 of 18 calls of 3 s or more, none for calls under 1.6 s: the R57 probe,
-  Claude Code 2.1.330), and
-  `hkcore/agent.py` takes that frame as the call's start (`tool["started"] = self.clock()`). The move may have been meant
-  for a prompted call, whose `tool_use` comes long before its run: not moving the start would count the wait for the
-  answer, so the better fix starts the age when housekeepd writes the allow. That choice is its own change. The test
-  fake sends `task_started` at the tool's start, so no test sees the move.
+  assistant frame that carries the call, in 18 of 18 calls that ran 3 s or more, none for calls that ran 1.525 s or less:
+  the R57 probe, Claude Code 2.1.330; run time is counted after the allow, so a wait at a permission prompt is not part
+  of it), and `hkcore/agent.py` takes that frame as the call's start (`tool["started"] = self.clock()`). The move may
+  have been meant for a prompted call, whose `tool_use` comes long before its run: not moving the start would count the
+  wait for the answer, so the better fix starts the age when housekeepd writes the allow. That choice is its own change.
+  The test fake sends `task_started` at the tool's start, so no test sees the move.
 - Revisit when: row R65, the next change after R57 merges: drop the reset at `task_started`, or start the age when
   housekeepd writes the allow. The fake then sends the frame 3 s into the call (`TASK_AFTER_S`), or at once only where
   a test forces it.
@@ -1631,10 +1631,12 @@ change takes it. Reviewers read this first and don't raise these again.
   stdin closes (or was queued during a text-only turn) at once after the turn's result, and exits 0 after that line's
   own result (p23 of the R57 probe, r21 of the R31 probe). The fake never starts it unless a plain interrupt was read
   before the steps end, so no test plays the p23 order (a line queued at a result, started at once and run after
-  housekeepd closed stdin). Only the reply to a plain Stop is tested after the close
-  (`test_a_stop_after_a_reply_to_an_old_cli_says_the_cancel_wasnt_confirmed_and_names_no_word`): a regression in how a
-  second result reaches the same case after a good one (a second answer, a held word sent again) would pass the suite.
+  housekeepd closed stdin). What is tested after the close is the reply to a plain Stop
+  (`test_a_stop_after_a_reply_to_an_old_cli_says_the_cancel_wasnt_confirmed_and_names_no_word`) and a second, good result
+  after a good one (`test_a_denial_after_stdin_closed_is_not_called_a_block`, which checks only its denial lines): a
+  regression in how a second result reaches the same case after a good one (a second answer, a held word sent again)
+  would pass the suite.
 - Why: playing it reverses R55's call (a test that wants the line run gives it a `wait_user`) and rewrites the tests of
   held words that end their story with a line still waiting at stdin's end.
-- Revisit when: the next change to the close path (`_arm_close`, `_on_result`) in `hkcore/agent.py`, or a test of a
-  held word that needs the real order.
+- Revisit when: row R66, the next change after R57 merges; sooner with a change to the close path (`_arm_close`,
+  `_on_result`) in `hkcore/agent.py`, or a test of a held word that needs the real order.
