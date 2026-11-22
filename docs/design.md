@@ -1452,10 +1452,10 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   above, the note's own `init` takes the note's line, and a cut before Claude Code starts a word holds it for the next
   start or message. A process that sends no frame keeps its guess at each `init`: the empty turn's `init` takes the
   note's entry, and the note's own takes a word told at start-up, so a cut after either holds those words nowhere, and
-  the next message goes without them. A `queued` case starts its own text from `tick`, and a `limited` one keeps its
-  `agent_resume_at`. With no usable `command`, `running`, `waiting`, `closing` and `queued` cases go `idle`/`failed`
-  with a line saying why, and keep their words; a turn that was cut off also pushes. A `limited` one finds out at its
-  next try.
+  the next carry-on or message goes without them. A `queued` case starts its own text from `tick`, and a `limited` one
+  keeps its `agent_resume_at`. With no usable `command`, `running`, `waiting`, `closing` and `queued` cases go
+  `idle`/`failed` with a line saying why, and keep their words; a turn that was cut off also pushes. A `limited` one
+  finds out at its next try.
 - *A spawn that can't start* (`Popen` fails, or no thread for the reader) is a failure line, `idle`/`failed`, and the
   words it was given and never answered (its own, and what reached its outbox, each with whether someone typed it) wait
   in `agent_held` for the next message; nothing retries. A new session that never began isn't kept. The same ending

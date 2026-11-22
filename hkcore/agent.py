@@ -1831,7 +1831,7 @@ class AgentRunner:
             if proc.began:    # it says what it started: that leaves, and only that (a word queued at a result stays)
                 taken = _take_started(proc)
             elif kind == "result":
-                if _ran_a_turn(event):    # only a turn's result takes them: not the empty turn a `--resume` begins with
+                if _ran_a_turn(event):    # a turn's result takes them all; a `--resume`'s empty turn ran none
                     proc.unseen.clear()
                     taken = True
             elif proc.unseen and not proc.tells_starts:
