@@ -1588,7 +1588,7 @@ class AgentRunner:
         proves some of them taken (`kept`), so a daemon killed outright (SIGKILL or an OOM kill) leaves the row what a
         stop would. Only the few statements from `_claim` to `_launch` leave a spawn's words in memory alone. That copy is the whole of a `running` or `waiting` row's `agent_held`
         (`_own_row`): such a row holds no words of its own, and a close or a Stop takes the copy away. At the daemon's
-        stop, a process that began leaves its row as it is, for the next start to continue, unless its end then writes
+        stop, a process that began leaves its state as it is, for the next start to continue, unless its end then writes
         `closing`/`ok` (`_finish`: `over` set and no Stop). One that never did (`began` False) is no turn to
         continue: it leaves the table and its row goes back to `queued`, a new session that never began unkept, so the
         words start as themselves. A user's Stop in the same moment has dropped them. A store that fails costs the

@@ -1382,8 +1382,8 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   then goes one of three ways. If `agent_continued` is 0, it is set to 1 before the spawn, and a strict `--resume` goes
   through the slots with `restart_message(held)`, in typed mode only when the words it carries were typed to a process
   that was not strict. If it is 1, the case goes `idle`/`failed` with a line and a push, and any held words stay for the
-  next message. A `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a user's Stop
-  that the exit never got to write (`stop_turn` writes that word early for this), or a good `result`, which the
+  next message. A `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a Stop that
+  the exit never got to write (`stop_turn` writes that word early for this), or a good `result`, which the
   process's end writes at a daemon's stop. It is never continued and never told it was cut off, and it goes `idle`, or
   `queued` when words came after it; this comes before the no-command check, so a Stop is never reported as a failure.
   Nothing writes `ok` while the process lives, `tick`'s close included: a live CLI can start another turn by itself (a
