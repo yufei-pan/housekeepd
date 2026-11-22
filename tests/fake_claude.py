@@ -740,7 +740,7 @@ class Fake:
                 return "gone", id, None
             if not cut:
                 self.busy, self.interrupted = "prompt", None
-        # an interrupt that cut the turn before the prompt went out ends it here, the tool_use cut with it (p32)
+        # an interrupt that cut the turn before the prompt went out ends it here, the tool_use cut with it (p32, p35)
         self.check_cut((request["tool_use_id"], parent) if "tool_use_id" in request else None)
         self.emit({"type": "control_request", "request_id": id, "request": request})
         if withdraw:
