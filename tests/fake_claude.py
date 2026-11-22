@@ -54,6 +54,10 @@ conversation (p16, p17, p25); one SIGTERMed at its `init` is kept (p26); a SIGKI
 lets the frames under way out first, as the real CLI's did: a tool result's or a fold's `status`, a turn's `init` and
 `status` (p18 to p20, p26), and then exits 143 with no result.
 
+A foreground Bash call's `task_started` comes 3 s into its run (`TASK_AFTER_S`), and only when it runs that long: one
+cut sooner by an interrupt or a SIGTERM has none (p13 to p15), nor its `task_notification`. A background call's comes
+at once (p30, p31, p34).
+
 What it plays that no log showed:
 - an `ignore_interrupt` step: an interrupt is answered and ends nothing, a stand-in for a CLI whose turn is stuck, which
   the daemon's SIGTERM backstop is for (no probe showed one);
@@ -77,11 +81,12 @@ What it plays that no log showed:
   was not tried;
 - the exit code 1 at stdin's end after a text-only abort: R31's r26 (an `aborted_tools` result, then exit 1) is the only
   log, and none closes stdin after a text-only abort with nothing after it;
-- a Bash `task_started` keyed on the step's declared `seconds`, not on the run (`TASK_AFTER_S`): a step declared 3 s or
-  more that an interrupt cuts early still gets the frame (the `sleep 20` calls p13 to p15 cut at 1.5 s had none); an
-  `until` step with no `seconds` gets none however long it runs, where the real CLI sends one 3 s in; and a prompted Bash
-  (`ask`) never gets one, though no probe has a prompted call that ran 3 s after its allow (p11's and p24's ran 0.13 to
-  0.21 s and had none, which fits a timer that starts at the allow).
+- a Bash `task_started` at the tool's start for a step that asks for it (`"task_started": true`), where the real one's
+  came 3 s into the run (`TASK_AFTER_S`), and none for a step that asks for none (false), however long it runs; and a
+  prompted Bash (`ask`) never gets one, though no probe has a prompted call that ran 3 s after its allow (p11's and
+  p24's ran 0.13 to 0.21 s and had none, which fits a timer that starts at the allow);
+- a `task_notification` `stopped` for a call an interrupt or a SIGTERM cuts after its `task_started`: every cut in the
+  logs came sooner, with neither frame (p13 to p15; b02 of the R31 build).
 
 What the logs show that it doesn't play:
 - a message waiting when stdin ends, or at a result: the real CLI starts it at once, after the turn's result (p23, r21)
@@ -108,10 +113,7 @@ What the logs show that it doesn't play:
   signal (housekeepd adds them to a live text), then exit 143 with no assistant text and no result. Here it exits at
   once;
 - the turn's text in the result stdin's end gives a turn the steps left open (p22): empty here (a good result's words
-  are unread);
-- a foreground Bash's `task_started` 3 s into the call (`TASK_AFTER_S`): sent at its start here, where housekeepd takes
-  the call's start from it (the page's running age drops by 3 s: a deferred entry in `docs/limitations.md`). The frame
-  at the real time, 3 s in, waits for row R65, which changes that.
+  are unread).
 A test may still script, as raw `event` steps, a `can_use_tool` with no tool_use before it, which no probe showed: every
 one had its tool_use first (b03; p09, p11, p24)."""
 from collections import deque
@@ -155,15 +157,16 @@ EOF_EXIT_S = 0.05
 LINGER_MAX_S = 60    # `linger`'s cap, as the other waits': twice wait_until's 30 s, so a test that never releases it fails
 # on its own timeout first, and the process still ends
 BAD_SCRIPT = 3
-# A foreground Bash step gets a task_started when its declared `seconds` is this or more, a step of exactly 3 s too, as a
-# real `sleep 3` did. R57 probe, 2.1.330: the real frame came 3.04 to 3.14 s after the assistant frame that carries the
-# call, in 18 of 18 foreground calls that ran 3 s or more (sleeps of 3, 4 and 6 s, p06 to p08, p12 to p15, p18, p24), and
-# in none that ran 1.525 s or less (the `sleep 20` calls cut at 1.5 s, p13 to p15). The measured bound on the real
+# A foreground Bash step gets its task_started this far into its run, when it runs that long: a step of exactly 3 s too,
+# as a real `sleep 3` did, the frame a few ms before its task_notification. R57 probe, 2.1.330: the real frame came
+# 3.04 to 3.14 s after the assistant frame that carries the call, in 18 of 18 foreground calls that ran 3 s or more
+# (sleeps of 3, 4 and 6 s, p06 to p08, p12 to p15, p18, p24; p12's in a subagent), and in none that ran 1.525 s or less
+# (the `sleep 20` calls cut at 1.5 s by an interrupt, p13 and p14, or a SIGTERM, p15). The measured bound on the real
 # threshold is (1.525, 3.136] s of run time after the allow: for a call a rule allows, after the assistant frame that
 # carries it, where 3.136 s is the shortest run with a frame (p06 b). A wait at a permission prompt is no run: p11's and
 # p24's prompted calls had 3.2 to 10.4 s from the assistant frame to the result, ran 0.13 to 0.21 s after the allow, and
-# got none. The real frame comes that long into the call; this fake sends it at the tool's start, and on the step's
-# declared length (see the list of what it plays with no log).
+# got none. A background call's came at once (0.04 to 0.05 s after its assistant frame, p30, p31, p34), as `background`
+# sends it.
 TASK_AFTER_S = 3
 # What a run may begin with, before its first line is taken: how the process starts (`start_after`), what it will do
 # (`kill_at`) and how it will leave (`linger`). A turn's own steps can't carry them: an interrupt that cuts the turn first
@@ -864,9 +867,9 @@ class Fake:
 
     def do_tool(self, step):
         """Optional "id" names the tool_use, for a script whose later steps refer to it; "until" is a file the tool
-        waits for, instead of `seconds`. A Bash tool whose declared `seconds` is TASK_AFTER_S or more has a task_started
-        (sent when it starts, where the real one's came TASK_AFTER_S seconds in) and a task_notification, whether or not
-        an interrupt cuts it short; an `until` step with no `seconds` has none; "task_started": true/false forces it."""
+        waits for, instead of `seconds`. A Bash tool that runs TASK_AFTER_S seconds has a task_started that far into its
+        run, as the real one's came, and a task_notification at its end; one an interrupt or a SIGTERM cuts sooner, or
+        that ends sooner, has none. "task_started": true sends it at the tool's start instead, false never."""
         parent, seconds = step.get("parent"), step.get("seconds", 0)
         if self.listed(step["tool"]):
             self.go_busy("tool")    # before tool_use: the host may interrupt on seeing it
@@ -878,20 +881,16 @@ class Fake:
         if self.mode == "auto":
             self.system("permission_check_status", tool_use_id=id, status="checking")
             self.system("permission_check_status", tool_use_id=id, status="done")
-        task = None
-        if step["tool"] == "Bash" and step.get("task_started", seconds >= TASK_AFTER_S):
-            task = self.new_id("task")
-            self.system("task_started", task_id=task, run_id="run_" + task, tool_use_id=id, task_type="local_bash",
-                        is_backgrounded=False, description=step.get("input", {}).get("description", ""))
-        self.cur = (id, task, parent)
         until = step.get("until")    # a file: the tool runs until it exists (or `seconds`, 60 s when 0)
+        began = time.monotonic()
+        end = began + ((seconds or 60) if until else seconds)
+        self.cur = (id, None, parent)
+        frame = step.get("task_started") if step["tool"] == "Bash" else False
+        task = self.start_task(id, step, parent) if frame else None
+        if frame is None and began + TASK_AFTER_S <= end and not self.run_until(until, began + TASK_AFTER_S):
+            task = self.start_task(id, step, parent)    # still running TASK_AFTER_S in
+        self.run_until(until, end)
         with self.cond:
-            if until:
-                end = time.monotonic() + (seconds or 60)
-                while not self.interrupted and not os.path.exists(until) and time.monotonic() < end:
-                    self.cond.wait(0.01)
-            else:
-                self.cond.wait_for(lambda: self.interrupted, seconds)
             interrupt = self.interrupted
             self.busy, self.interrupted = None, None
         self.cur = None
@@ -901,6 +900,23 @@ class Fake:
             self.task_end(task, id, "completed")
         is_error = step.get("is_error", False if step["tool"] == "Bash" else None)
         self.tool_result(id, step.get("output", ""), is_error, parent)
+
+    def run_until(self, until, end):
+        """The running tool's wait: until the monotonic `end`, the file `until` exists, or an interrupt comes. True when
+        it ended sooner than `end`."""
+        with self.cond:
+            while not self.interrupted and not (until and os.path.exists(until)) and time.monotonic() < end:
+                self.cond.wait(0.01 if until else max(0, end - time.monotonic()))
+            return bool(self.interrupted or until and os.path.exists(until))
+
+    def start_task(self, id, step, parent):
+        """A foreground Bash call's task_started. `cur` names the task first, so a SIGTERM that comes once the frame is
+        out ends the task too."""
+        task = self.new_id("task")
+        self.cur = (id, task, parent)
+        self.system("task_started", task_id=task, run_id="run_" + task, tool_use_id=id, task_type="local_bash",
+                    is_backgrounded=False, description=step.get("input", {}).get("description", ""))
+        return task
 
     def do_ask(self, step):
         """"description" is sent only when given: Bash and Read requests had one, a question or plan none."""
