@@ -1620,3 +1620,25 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a watched pacman host has no kernel-modules-hook.
 - Approved: 2026-11-17, chief's decision C98 (not the user's words; the user may reverse it): Q32's option A, a known
   limitation with a README line.
+
+### A word held or typed across a carry-on's start is lost if the note's turn is cut before Claude starts on it
+- Kind: deferred.
+- What the operator sees: this follows a restart that left a background task with no end on record. The carry-on's
+  Claude Code begins with an empty turn of its own (0.4 to 1.1 s after the restart), then the restart note's turn (10 to
+  40 ms later). Two cases, each a second cut of that process. (A) The case held words (typed to the earlier process and
+  never started) and housekeepd is stopped or killed again in those 10 to 40 ms: the case goes `idle`/`failed` with
+  "housekeepd restarted again before this turn finished" and a push; its words are on the case as lines, Claude never
+  got them, and housekeepd holds them nowhere, so the next message doesn't carry them. (B) A word typed to the case
+  while that Claude Code starts up is written to it at the empty turn's start, and housekeepd stops holding it 1 to 3 ms
+  later, when that turn ends; if the note's turn is then cut before Claude Code starts on the word (a second restart, a
+  hard kill, a crash, possibly minutes later), the word is on the case, Claude Code had it queued, and housekeepd holds
+  nothing: the next carry-on tells Claude only the restart note. Saying the word again works. B is no window of
+  milliseconds.
+- Why: the empty turn is the first logged order where a process's first `init` comes before any `started`, so the reader
+  takes it by the rule for a Claude Code that says nothing: an `init` takes the oldest word not yet started, and a
+  result clears the rest. Fixing it changes the reader of which words Claude Code started, which has its own probes and
+  tests (R31), so it is its own change. The fix is narrow: a `queued` for one of our lines means an `init` before its
+  `started` takes nothing, and a result that ran no model turn takes no word. Letting any lifecycle frame move the
+  reader to the `started` rule would give up the fallback for a Claude Code that stops sending `started`, and would
+  repeat a typed word at every good end of one that sends `queued` and never `started`.
+- Revisit when: the next change, row R77, built as that narrower form, with tests for both cases through the fake.
