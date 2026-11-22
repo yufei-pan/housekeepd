@@ -627,10 +627,11 @@ logged, and the last 400 lines would be an older run's). When journalctl gives n
 `hktool.read_journal` raises `hktool.NoAnswer`: the card's `main` catches it once, prints one line naming the read and
 exits 3, with no finding and no button, so the open finding, a case on it and the case's Retry code stay as they were
 ("Closing" below: a case's buttons follow what a run printed, so a finding printed without its button would void the
-code). The card's other reads raise it the same way: `show()` (the timer, the apps unit's `LoadState`, the failed run's
-id), `journal_last_run` (systemd's closing line, which answers rc 0 with no output when nothing matches) and a
-pending-reboot check that gives None. The one exception is the unit's own `Result`: with none (no answer, or none in it)
-nothing more is read and the run exits 1, greying the card, and it is the first thing systemd is asked, so a systemd
+code). The card's other reads raise it the same way: `show()` (the timer, the apps unit's `LoadState`, the last run's
+id, a failed one's or, for its notes, `update.service`'s), `journal_last_run` (systemd's closing line, which
+answers rc 0 with no output when nothing matches) and a pending-reboot check that gives None. The one exception is
+the unit's own `Result`: with none (no answer, or none in it) nothing more is read and the run exits 1, greying the
+card, and it is the first thing systemd is asked, so a systemd
 that answers nothing greys the card rather than leaving it at one line. After its start, `update-retry` gives a read
 with no answer (`systemctl show`, the new run's journal) one answer: the reading ends and the start's own exit decides
 (124 still running, 0 a note, anything else a fail with systemctl's words), with no step named.

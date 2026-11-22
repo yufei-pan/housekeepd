@@ -880,7 +880,7 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
   run id (a run's journal with no lines names no step). When journalctl gives no answer, the card is one line, `update status not read:
   journalctl for <unit>'s log gave no answer`, with exit 3 and no finding or button: a journal not read is no list of
   steps, and an open case keeps the Retry it had. The card's other reads work the same way (systemctl for the unit's
-  timer, for `update.service` beside apt or dnf, and for the failed run's id; journalctl for how the last run ended,
+  timer, for `update.service` beside apt or dnf, and for the last run's id; journalctl for how the last run ended,
   after a reboot; the pending-reboot check, whose line names the command that gave none, such as
   `dnf -q needs-restarting -r` on a dnf host without that command, and none on an apt or pacman host, where it reads
   files): no answer is never "never ran", no apps line or nothing pending. On a dnf host, install dnf-plugins-core (the
