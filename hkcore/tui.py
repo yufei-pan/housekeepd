@@ -687,12 +687,12 @@ class View:
 
     def layout(self, app, head, body, at, keys, width, height, lead=0):
         """The frame: `head` on its rows, then one window of the body from `top`, cut only by fit (its "… N more lines"
-        row), with the note over its last rows, then the `keys` row. A pane too short for the head, one window row and
+        row), with the note in its last rows, then the `keys` row. A pane too short for the head, one window row and
         the keys loses the head's last rows first. `at`: the body row the view names (None: none); while the view
         follows it, the window moves the least that shows it (and the `lead` rows above it, scrolling up: into_view).
         `follow` is then set from what is drawn, both ways: a window that shows the row follows it (scrolled back to it
         by hand, it takes it back), and one that doesn't lets go of it (a window of one row shows only fit's marker,
-        and a note can cover the row)."""
+        and a note can take the row's place)."""
         head = [(term.clip(t, width), s) for t, s in head[:max(0, min(len(head), height - 2))]]
         window = max(0, height - len(head) - 1)
         notes = note_rows(self.shown_note(app), width, window)
@@ -808,8 +808,8 @@ class ItemView(View):
             tap = next((t for t in self.taps if t.id() == self.mark), None)
             if tap is None or self.busy:    # one request at a time: the next would cross its answer
                 return
-            if not self.follow:    # the last frame did not draw the marked tap (scrolled away, a window of one row, a
-                self.follow = True    # note over it): Enter brings it back and sends nothing (layout sets `follow` so)
+            if not self.follow:    # the last frame did not draw the marked tap (scrolled away, a one-row window, a
+                self.follow = True    # note in its place): Enter brings it back, sends nothing (layout sets `follow`)
                 return
             self.mark = None
             self.act(app, tap)
