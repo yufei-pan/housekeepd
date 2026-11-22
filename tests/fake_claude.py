@@ -62,7 +62,8 @@ at once (p30, p31, p34).
 
 A background task's end, its `task_notification` and the `background_tasks_changed` that drops it, goes out when it
 ends, mid-turn too, and its turn of its own (`then_result`: an init no line started, its text, a result) follows.
-Between turns that turn comes at once (b02 of the R31 build). A task that ends while a line's turn is under way waits
+Between turns that turn comes at once (b02 of the R31 build), in a thread of its own, with no order against what the
+main thread sends meanwhile. A task that ends while a line's turn is under way waits
 for that turn: a tool result of the turn folds its end in, and it gets no turn of its own (p01 of the R71 probe);
 otherwise its turn comes TASK_TURN_AFTER_S after that turn's result (p02, p03). A SIGTERM in the first TASK_TURN_DROP_S
 of that gap exits with no init, and one later lets the init and status out first (p05, p07); `then_after` holds the
@@ -111,7 +112,13 @@ What it plays that no log showed:
 - a background task's end folded in at any tool result of the turn, as a waiting message is: the one logged fold was at
   a Bash call's result (p01 of the R71 probe);
 - a task's own turn after an interrupt's error result, for a task that ended in the interrupted turn; and several tasks
-  that end in one turn, each with a turn of its own after it, in the order they ended: no probe had either.
+  that end in one turn, each with a turn of its own after it, in the order they ended: no probe had either;
+- a task's own turn before a line waiting at the same result (`after_turn` runs before the script's next `wait_user`).
+  No probe had both; the real order is probably the reverse, since a waiting line started at once (r21, p23) and a
+  task's own turn 8 to 21 ms after the result (p02, p03);
+- no order between the frames of a task's turn that comes between turns (a thread of its own) and the main thread's:
+  a line taken as that turn plays may have its frames interleave with it. No test plays both at once; the real CLI
+  sent one turn's frames at a time;
 
 What the logs show that it doesn't play:
 - a message waiting at a result while stdin is still open: the real CLI starts it at once (r21, p23). Here a script's
@@ -146,9 +153,10 @@ What the logs show that it doesn't play:
   result), and here the result goes out at the answer. No time runs, so no interrupt or SIGTERM can cut an allowed
   prompted call, and no frame comes;
 - a background task's `task_updated` frame just before its `task_notification`, that notification's `summary` and
-  `output_file` (empty here), and the `origin` on its own turn's `result` (p01 to p03 of the R71 probe), none of which
-  housekeepd reads; and the 9 to 96 ms from a task's end between turns to its turn's `init` (R57's p11, p24, p30, p31,
-  p34), where the fake starts the turn at once.
+  `output_file` (empty here), the `origin` on its own turn's `result` and the `queued_turn_count` (0) on every real
+  `result` (p01 to p03 of the R71 probe), and the real `tool_use_id` of a `stopped` notice (its task's launching call:
+  here made up from the task's id; p05's resume), none of which housekeepd reads; and the 9 to 96 ms from a task's
+  end between turns to its turn's `init` (R57's p11, p24, p30, p31, p34), where the fake starts the turn at once.
 A test may still script, as raw `event` steps, a `can_use_tool` with no tool_use before it, which no probe showed: every
 one had its tool_use first (b03; p09, p11, p24)."""
 from collections import deque
@@ -1072,7 +1080,9 @@ class Fake:
         then): its `task_notification` and the `background_tasks_changed` that drops it, at once, wherever the main
         thread stands (as seen, mid-turn too: p01 to p03 of the R71 probe). With `then_result`, a turn of its own
         follows. Ended between turns, the turn comes at once, in this thread: its turn takes no time, so no interrupt
-        lands in it (the real one's ends under one, p31, p34) and it is no `burst` of the main thread's. Ended while a
+        lands in it (the real one's ends under one, p31, p34) and it is no `burst` of the main thread's; its frames
+        and the main thread's are not ordered (a line taken meanwhile, a `kill_at` of `init` meant for that line's turn
+        may fall to this one). Ended while a
         line's turn is under way, it waits for that turn (`after_turn`), unless a tool result of it folds the end in
         first (`fold_ended`)."""
         if "until" in bg:
@@ -1171,23 +1181,32 @@ class Fake:
         once (the 52 new sessions of p01 to p26 of the R57 probe)."""
         self.do_wait_file({"wait_file": step["start_after"]})
 
-    def do_stopped_task(self, step):
-        """Only as one of a `--resume` run's lead steps (`LEAD_STEPS`): the session's last process was SIGTERMed after a
-        turn's result and before the turn a background task's end was to get (the task named here), and the resumed CLI
-        begins as p05 of the R71 probe did (two runs): the task's `task_notification`, status `stopped`, then, once the
-        first line is queued, a turn with no model call and no frame for the line: an init and an empty good result
-        (`num_turns` 0, no status, no text). The line's own turn follows, its `started` and init after that result."""
+    def stopped_notice(self, step):
+        """The first of a `--resume` run's lead steps `stopped_task` (`LEAD_STEPS`): the session's last process was
+        SIGTERMed after a turn's result and before the turn a background task's end was to get (the task named here),
+        and the resumed CLI begins as p05 of the R71 probe did (two runs): the task's `task_notification`, status
+        `stopped`, before any line is read, so before the first line's `queued` (the notice 0.452 and 0.451 s after the
+        spawn, the `queued` 0.476 and 0.483 s), as a new session's hooks come (`hooks`). The turn follows:
+        `do_stopped_task`."""
         if not flag(self.argv, "--resume"):
             self.bad_script("stopped_task needs a --resume: a new session has no task")
         task = step["stopped_task"]
         self.system("task_notification", task_id=task, tool_use_id="toolu_" + task, status="stopped", output_file="",
                     summary="Background shell command didn't finish before the previous session ended")
+
+    def do_stopped_task(self, step):
+        """Once the first line is queued (60 s at most, as the other waits': a test that never writes one is a script
+        error), a turn with no model call and no frame for the line, as the resumed CLI of p05 had: an init and an empty
+        good result (`num_turns` 0, no `terminal_reason` key, no status, no text). The line's own turn follows, its
+        `started` and init after that result."""
         with self.cond:
-            self.cond.wait_for(lambda: self.messages or self.eof, 60)
+            came = self.cond.wait_for(lambda: self.messages or self.eof, 60)
+        if not came:
+            self.bad_script("stopped_task: no line was written within 60 s")
         self.init()
         self.last_error = False
         self.event("result", subtype="success", is_error=False, duration_ms=0, duration_api_ms=0, num_turns=0,
-                   stop_reason=None, total_cost_usd=0, terminal_reason=None, permission_denials=[], result="",
+                   stop_reason=None, total_cost_usd=0, permission_denials=[], result="",
                    origin={"kind": "task-notification"})
 
     def run_the_queued(self):
@@ -1252,10 +1271,16 @@ class Fake:
         steps = runs[self.spawn]
         lead = next((i for i, step in enumerate(steps) if not any(k in step for k in LEAD_STEPS)), len(steps))
         lead, steps = steps[:lead], steps[lead:]    # before the first line is taken
+        if any("stopped_task" in step for step in steps):
+            self.bad_script("stopped_task is a lead step: put it first in the run, before the steps of the first "
+                            "line's turn")
         if not (steps and steps[0].get("wait_user")):
             steps = [{"wait_user": True}] + steps
         steps = lead + steps
         self.hooks()
+        for step in lead:    # before any line is read, so before the first `queued`
+            if "stopped_task" in step:
+                self.stopped_notice(step)
         threading.Thread(target=self.read_stdin, daemon=True).start()
         skipping = False
         for step in steps:

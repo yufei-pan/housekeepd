@@ -728,6 +728,7 @@ def test_a_resume_after_a_dropped_tasks_turn_begins_with_its_stopped_notice_and_
     assert proc.events.index(notice[0]) < proc.events.index(proc.of("system", "init")[0])
     empty = proc.of("result")[0]
     assert (empty["subtype"], empty["is_error"], empty["result"], empty["num_turns"]) == ("success", False, "", 0)
+    assert "terminal_reason" not in empty    # the real one had no such key (p05's resume `.log.full`)
     assert marks(proc) == [(U1, "queued"), "init", "result", (U1, "started"), "init", ("status", U1), "result",
                            (U1, "completed")]
 
@@ -738,6 +739,48 @@ def test_a_stopped_task_on_a_new_session_is_a_script_error(tmp_path, start):
     proc = start(fake)
     assert proc.finish() == 3
     assert fake.script_errors() == ["stopped_task needs a --resume: a new session has no task"]
+
+
+def test_a_resumes_stopped_notice_comes_before_the_first_lines_queued(tmp_path, start):
+    """As probed on 2.1.330 (the --resume after p05 of the R71 probe, two runs): the notice came 0.451 and 0.452 s after
+    the spawn, the first line's `queued` 24 and 32 ms later. The line is written, and read, while the start-up is held
+    (`start_after`); the notice is out before the reader starts, as a new session's hooks are. The reader's `queued`
+    came first when the notice was a step run after it."""
+    go = tmp_path / "start.go"
+    fake = make_fake_claude(tmp_path / "f", [[{"start_after": str(go)}, {"stopped_task": "b1"}, DONE]], sessions=[SID])
+    proc = start(fake, "--resume", SID)
+    proc.say("x", U1)
+    wait_until(lambda: (U1, "queued") in lifecycle(proc))
+    go.write_text("")
+    proc.next("result", count=2)
+    assert proc.finish() == 0
+    notice, queued = proc.of("system", "task_notification")[0], proc.of("command_lifecycle")[0]
+    assert queued["state"] == "queued" and proc.events.index(notice) < proc.events.index(queued)
+
+
+def test_a_stopped_task_after_the_first_lines_steps_is_a_script_error(tmp_path, start):
+    """A resume's notice and empty turn come before the first line is taken: after a line they would run in its turn."""
+    fake = make_fake_claude(tmp_path / "f", [[DONE, {"stopped_task": "b1"}]], sessions=[SID])
+    fake.script_errors_expected = True
+    proc = start(fake, "--resume", SID)
+    assert proc.finish() == 3
+    assert [e.split(":")[0] for e in fake.script_errors()] == ["stopped_task is a lead step"]
+    assert not proc.of("system")
+
+
+def test_a_stopped_task_whose_line_never_comes_is_a_script_error(tmp_path):
+    """The empty turn waits for the first line, 60 s at most, as the other waits do; a test that never writes it gets a
+    script error and not a turn that began on nothing. Run in this process, with the 60 s over at once."""
+    fake, frames = in_process(tmp_path, "--resume", SID)
+    fake.cond.wait_for = lambda predicate, timeout=None: predicate()    # the wait ran out
+    with pytest.raises(Exited) as left:
+        fake.do_stopped_task({"stopped_task": "b1"})
+    assert left.value.args == (3,)
+    assert [e["script_error"] for e in map(json.loads, (tmp_path / "claude.log").read_text().splitlines())
+            if "script_error" in e] == ["stopped_task: no line was written within 60 s"]
+    assert not frames
+
+
 
 
 def test_cancel_queued_drops_what_waits_and_lists_the_stamped(tmp_path, start):

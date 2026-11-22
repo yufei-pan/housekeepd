@@ -4252,10 +4252,11 @@ def test_a_restart_between_a_background_tasks_end_and_its_turn_carries_on(tmp_pa
     Code starts for the task has begun (its `init` came 9 to 96 ms after the task's end in ten runs of the R57 probe:
     p11, p24, p30, p31, p34). The script starts no such turn: what is played is the stop in the moment after the task's
     end, which a file orders after the result. That result was not the process's last word: the next start carries
-    on."""
+    on. Its `--resume` begins as p05 of the R71 probe's did, with a task's end that was queued and never taken: the
+    task's `stopped` notification and an empty turn, then the restart note's own turn."""
     done = tmp_path / "task.done"
     play(fake, [{"background": {"id": "bg1", "description": "wait", "until": str(done)}}] + GOOD + [{"sleep": 60}],
-         GOOD)
+         [{"stopped_task": "bg1"}] + GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: runner._procs[cid].tasks and runner._procs[cid].result is not None)    # the result came first
