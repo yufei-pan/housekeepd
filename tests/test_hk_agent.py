@@ -694,7 +694,7 @@ def test_a_restart_in_a_turn_that_crossed_the_close_carries_it_on(tmp_path, fake
     runner.ask(cid, "also check X", clock.t)
     settle(runner, clock, cid, "closing")
     wait_until(lambda: "on it" in texts(runner, cid, "claude"))    # the word's turn, after the close
-    assert state(runner, cid) == "closing"
+    assert (state(runner, cid), row(runner, cid)["agent_last"]) == ("closing", "")
     runner = daemon.boot()
     assert "restarted: housekeepd restarted" in texts(runner, cid, "agent")
     wait_until(lambda: said(fake, 1))
@@ -727,10 +727,12 @@ def test_a_daemon_stop_before_the_crossed_turns_init_is_read_still_carries_the_t
     monkeypatch.setattr(runner, "_on_event", stopped_before)
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    proc = runner._procs[cid]
     runner.ask(cid, "also check X", clock.t)
     settle(runner, clock, cid, "closing")
     wait_until(read.is_set)
-    assert "on it" not in texts(runner, cid, "claude")    # the stop came first: no handler ran for that turn
+    # the stop came first: `_say` is silent, and the init's handler, which drops the old result, was skipped
+    assert "on it" not in texts(runner, cid, "claude") and proc.result is not None
     assert (state(runner, cid), row(runner, cid)["agent_last"]) == ("closing", "")
     runner = daemon.boot()
     assert "restarted: housekeepd restarted" in texts(runner, cid, "agent")
@@ -745,9 +747,9 @@ def test_a_stop_after_the_close_stays_stopped_when_the_words_turn_starts_and_a_r
     """A word queued at a result, the grace's close, then a Stop before that word's `init` (it writes `stopped`), and
     then the word's turn starts, which the daemon reads after the close and the Stop (as in the tests above, a reader
     about a second late). The row must keep `stopped`: the user stopped the turn, so a restart in the word's turn reads
-    it as a turn that was over. Nothing on the reader's event path writes the row's word on the turn, and the process's
-    end writes `ok` only with no Stop (`stop_at`). (A clear of the close's `ok` at that `init` needed a `stop_at` clause
-    for this, or the restart resumed the turn the user stopped: a "restarted" line and a `--resume`.)"""
+    it as a turn that was over. Nothing on the reader's event path writes the row's word on the turn. (A clear of the
+    close's `ok` at that `init` needed a `stop_at` clause for this, or the restart resumed the turn the user stopped: a
+    "restarted" line and a `--resume`.)"""
     gate, turn_gate = tmp_path / "stop.go", tmp_path / "turn.go"
     play(fake, [{"text": "first"}, {"wait_queued": True}] + GOOD + [{"wait_eof": True}, {"wait_file": str(gate)},
                 {"wait_user": True}, {"text": "next"}, {"wait_file": str(turn_gate)}], GOOD)
@@ -776,8 +778,29 @@ def crossed_init(proc, event):
     return event.get("type") == "system" and event.get("subtype") == "init" and proc.closed_at is not None
 
 
+def test_a_crossed_turns_init_drops_the_old_result_so_tick_leaves_the_turn_alone(runner, fake, clock, tmp_path):
+    """The word's `init` after the close drops the result of the turn before, so `tick` doesn't take the process for a
+    finished turn's CLI that won't leave: `STOP_TERM_S` after the close it leaves the word's turn alone, whatever its
+    length. (With the old result kept, it SIGTERMed the running turn: "still running ... ended it".)"""
+    gate = tmp_path / "gate"
+    play(fake, CROSSING + [{"wait_file": str(gate)}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    runner.ask(cid, "also check X", clock.t)
+    settle(runner, clock, cid, "closing")
+    proc = runner._procs[cid]
+    wait_until(lambda: "on it" in texts(runner, cid, "claude"))    # said after the init was handled
+    assert proc.result is None
+    clock.t += runner.STOP_TERM_S + 1
+    runner.tick(clock.t)
+    assert not proc.termed and not [t for t in texts(runner, cid, "agent") if "ended it" in t]
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 1
+
+
 def test_a_restart_after_the_crossed_turns_good_result_is_not_told_it_was_cut_off(tmp_path, fake, clock, daemon):
-    """The word's turn ended well, its process is still on its way out, and housekeepd restarts: the reader saw that
+    """The word's turn ended well, its process has not exited yet, and housekeepd restarts: the reader saw that
     result last, so the process's end writes `ok`, and the next start reads a turn that was over. (When the word's
     `init` cleared the close's `ok` and nothing wrote it again, the finished turn was carried on: a "restarted" line
     and a `--resume`.)"""
@@ -829,11 +852,12 @@ def test_a_hard_kill_before_the_crossed_turns_init_is_read_still_carries_the_tur
 
 
 def test_a_daemon_stop_with_the_whole_crossed_turn_unread_carries_it_on(tmp_path, fake, clock, daemon, monkeypatch):
-    """The reader is behind across the whole of the word's turn, and the daemon stops with that turn's `init` and good
-    result both unread. A stop writes no line, so Claude's answer is not on the case: the turn counts as cut off (its
-    result, read during the stop, sets no `over`), and the carry-on answers on the case. The `init` read during the
-    stop is what says so: without it, the process's end would take the result of the turn before as its last word."""
-    play(fake, CROSSING + GOOD, GOOD)
+    """The reader is behind across the whole of the word's turn, and the daemon stops before that turn's `init` and good
+    result are handled. A stop writes no line, so Claude's answer to the word is not on the case: the turn counts as cut
+    off (its result, read during the stop, sets no `over`), and the next start carries it on: the restart note goes to
+    Claude, and the case gets Claude's reply to it. The `init` read during the stop is what says so: without it, the
+    process's end would take the result of the turn before as its last word."""
+    play(fake, CROSSING + GOOD, [{"text": "carried on"}] + GOOD)
     runner = daemon.boot()
     real, procs = runner._on_event, []
 
@@ -857,6 +881,7 @@ def test_a_daemon_stop_with_the_whole_crossed_turn_unread_carries_it_on(tmp_path
     assert said(fake, 1) == [agentrules.restart_message("")]
     settle(runner, clock, cid)
     assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 2
+    assert "carried on" in texts(runner, cid, "claude") and "on it" not in texts(runner, cid, "claude")
 
 
 def test_a_word_answered_before_its_write_returns_is_not_sent_again(runner, fake, clock, tmp_path, monkeypatch):
@@ -4142,6 +4167,7 @@ def test_a_finished_turn_in_closing_is_not_told_it_was_cut_off(tmp_path, fake, c
     assert case["agent_state"] == "idle" and case["agent_last"] == "ok" and case["agent_continued"] == 0
     runner.tick(clock.t)
     assert len(fake.spawns()) == 1 and "restarted: housekeepd restarted" not in texts(runner, cid, "agent")
+    assert pushes(runner) == []    # no tap asked for this turn's result
 
 
 def test_a_restart_in_a_good_turns_grace_is_not_told_it_was_cut_off(tmp_path, fake, clock, daemon, gate):
@@ -4162,6 +4188,21 @@ def test_a_restart_in_a_good_turns_grace_is_not_told_it_was_cut_off(tmp_path, fa
     assert [title.split(": ", 1)[1] for _, title, _, _ in pushes(runner)] == ["Claude finished"]
 
 
+def test_a_restart_after_a_failed_result_carries_on(tmp_path, fake, clock, daemon, gate):
+    """Only a good result says a turn ended well: after a failed one, with its process still on its way out, a restart
+    carries the turn on, as it does any turn it cuts off. (With `over` set by any result, the process's end wrote `ok`
+    and the next start read the failed turn as over: nothing carried it on.)"""
+    play(fake, [{"text": "x"}, {"result": "error_during_execution", "text": "the turn broke"},
+                {"wait_file": str(gate)}], GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: runner._procs[cid].close_at is not None)    # the failed result handled, the grace runs
+    runner = daemon.boot()
+    assert "restarted: housekeepd restarted" in texts(runner, cid, "agent")
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 2
+
+
 def test_a_hard_kill_in_a_good_turns_grace_carries_the_finished_turn_on_once(tmp_path, fake, clock, daemon, gate):
     """The window that is left, and its direction: a daemon killed outright (no end runs) between a good result and its
     process's exit leaves a row that says nothing of the turn, so the next start carries the finished turn on once."""
@@ -4177,8 +4218,8 @@ def test_a_hard_kill_in_a_good_turns_grace_carries_the_finished_turn_on_once(tmp
 
 def test_a_store_failure_at_the_ends_ok_carries_the_finished_turn_on_once(tmp_path, fake, clock, daemon, gate,
                                                                           monkeypatch):
-    """The end's write is the one thing that says a turn was over at a daemon's stop. When it fails, `_read` logs it and
-    the row says nothing, so the next start carries the finished turn on once: a repeat, never a lost turn."""
+    """The end's write is the one thing that says a turn was over at a daemon's stop. When it fails, the row says
+    nothing, so the next start carries the finished turn on once: a repeat, never a lost turn."""
     play(fake, closing_run(gate), GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
@@ -4193,8 +4234,9 @@ def test_a_store_failure_at_the_ends_ok_carries_the_finished_turn_on_once(tmp_pa
 
 def test_a_restart_with_a_background_task_still_running_after_a_good_result_carries_on(tmp_path, fake, clock,
                                                                                        daemon):
-    """A good result is not the end while a background task of the turn still runs: its end starts a turn of its own
-    (p30 of the R57 probe), which the restart cut off."""
+    """A good result is not the end while a background task of the turn still runs: when the task ends, Claude Code
+    starts a turn of its own for it (p30 of the R57 probe), which a restart now would cut off. The task still runs here,
+    so no `over` is set, and the next start carries on."""
     play(fake, [{"background": {"id": "bg1", "description": "wait", "seconds": 60, "then_result": "FINISHED"}}] + GOOD,
          GOOD)
     runner = daemon.boot()
@@ -4209,14 +4251,19 @@ def test_a_restart_with_a_background_task_still_running_after_a_good_result_carr
 
 
 def test_a_restart_between_a_background_tasks_end_and_its_turn_carries_on(tmp_path, fake, clock, daemon):
-    """A background task of the turn ended after the turn's good result, and the turn Claude Code starts for it (9 to
-    96 ms after the task's end in ten runs of the R57 probe: p11, p24, p30, p31, p34) has not begun when the daemon
-    stops. That result was not the process's last word: the next start carries on."""
-    play(fake, [{"background": {"id": "bg1", "description": "wait", "seconds": 0.2}}] + GOOD + [{"sleep": 60}], GOOD)
+    """A background task of the turn ended after the turn's good result, and the daemon stops before the turn Claude
+    Code starts for the task has begun (its `init` came 9 to 96 ms after the task's end in ten runs of the R57 probe:
+    p11, p24, p30, p31, p34). The script starts no such turn: what is played is the stop in the moment after the task's
+    end, which a file orders after the result. That result was not the process's last word: the next start carries
+    on."""
+    done = tmp_path / "task.done"
+    play(fake, [{"background": {"id": "bg1", "description": "wait", "until": str(done)}}] + GOOD + [{"sleep": 60}],
+         GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
-    wait_until(lambda: runner._procs[cid].result is not None and not runner._procs[cid].tasks
-               and runner._procs[cid].close_at is not None)    # the task's end handled: the grace runs
+    wait_until(lambda: runner._procs[cid].tasks and runner._procs[cid].result is not None)    # the result came first
+    done.write_text("")
+    wait_until(lambda: not runner._procs[cid].tasks and runner._procs[cid].close_at is not None)    # the grace runs
     runner = daemon.boot()
     assert "restarted: housekeepd restarted" in texts(runner, cid, "agent")
     wait_until(lambda: said(fake, 1))
