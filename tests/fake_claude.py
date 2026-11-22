@@ -368,7 +368,7 @@ class Fake:
         while time.monotonic() < end and not (isinstance(self.linger, str) and os.path.exists(self.linger)):
             time.sleep(0.01)
         time.sleep(EOF_EXIT_S)
-        self.exit(1 if self.last_error else 0)    # background tasks die with the process
+        self.exit(1 if self.last_error else 0)    # a task the script never ended gets no end frame
 
     def on_signal(self, signum, frame):
         self.log(signal=signum)
@@ -699,9 +699,10 @@ class Fake:
 
     def turn(self, doomed=False, stamps=()):
         """What opens a turn. A resumed plan session's first one has a status naming plan; every turn has the init, a
-        status with no mode (naming the uuids of the turn's lines, as seen), and a thinking block, but one an interrupt
-        ended before any model call (`doomed`). The session exists from here: the real CLI saved the line once past its
-        init (p26), and a first line killed before then left none (p16, p17, p25)."""
+        status with no mode (naming the uuids of the turn's lines, as seen; a background task's own turn names none),
+        and a thinking block, but one an interrupt ended before any model call (`doomed`). The session exists from here:
+        the real CLI saved the line once past its init (p26), and a first line killed before then left none (p16, p17,
+        p25)."""
         self.burst = True
         if self.first_turn:
             self.first_turn = False
@@ -909,7 +910,7 @@ class Fake:
         count = 1 if step["wait_queued"] is True else step["wait_queued"]
         came = self.wait(lambda: len(self.messages) >= count or self.eof, 60)
         if not came:
-            self.bad_script("wait_queued: %d message(s) did not wait within 60 s" % count)
+            self.bad_script("wait_queued: %d of %d message(s) queued within 60 s" % (len(self.messages), count))
 
     def do_kill_at(self, step):
         """The process kills itself (SIGKILL) right after its next frame of that kind, a `command_lifecycle` state or
@@ -938,8 +939,9 @@ class Fake:
         waits for, instead of `seconds`. A Bash tool that runs TASK_AFTER_S seconds has a task_started that far into its
         run, as the real one's came, and a task_notification at its end; one an interrupt or a SIGTERM cuts sooner, or
         that ends sooner, has none. "task_started": false sends none, however long it runs. "task_end" names a
-        background task that ends during the call: its end's frames right after the tool_use, so before the call's
-        result, which takes the end into the turn with no frame (p01 of the R71 probe)."""
+        background task that ends during the call: its end's frames at once, so in the call and before its result (p01
+        of the R71 probe: 1.9 s into the call), and the call's result takes the end into the turn with no frame of its
+        own."""
         parent, seconds = step.get("parent"), step.get("seconds", 0)
         if self.listed(step["tool"]):
             self.go_busy("tool")    # before tool_use: the host may interrupt on seeing it
@@ -1040,7 +1042,8 @@ class Fake:
 
     def do_background(self, step):
         """A background Bash call's launch: it runs until a `task_end` names it. One the script never ends has no end
-        frame: it dies with the process."""
+        frame: the fake exits at stdin's end without one. What the real CLI does at stdin's end with a task still
+        running is not probed (R73: a SIGTERM ends a task, a SIGKILL leaves it running)."""
         bg = step["background"]
         description = bg.get("description", "")
         id = self.tool_use("Bash", {"command": description, "description": description, "run_in_background": True})
@@ -1118,10 +1121,11 @@ class Fake:
         self.wait(lambda: os.path.exists(step["wait_file"]), 60, 0.01)
 
     def do_start_after(self, step):
-        """Only as one of a run's lead steps (`LEAD_STEPS`, with a `kill_at` or a `linger` beside it): the CLI's start-up
-        lasts until the file exists (60 s at most), so what is written meanwhile (messages, an interrupt) reaches it before
-        its first init. The real one's first `queued` came 0.44 to 0.92 s after the spawn when the line was written at
-        once (the 52 new sessions of p01 to p26 of the R57 probe). Behind a `stopped_task` it holds the resumed process
+        """Meant as one of a run's lead steps (`LEAD_STEPS`, with a `kill_at` or a `linger` beside it): the CLI's
+        start-up lasts until the file exists (60 s at most), so what is written meanwhile (messages, an interrupt)
+        reaches it before its first init. Anywhere else in a script it is a `wait_file` where it stands, and nothing
+        refuses it. The real one's first `queued` came 0.44 to 0.92 s after the spawn when the line was written at once
+        (the 52 new sessions of p01 to p26 of the R57 probe). Behind a `stopped_task` it holds the resumed process
         between the empty turn's result and the first line's `started` and init, for a test that stops it there (the
         real init came 9 to 38 ms after that result: R73 probe, 25 runs)."""
         self.do_wait_file({"wait_file": step["start_after"]})

@@ -606,7 +606,8 @@ def frame_names(proc):
 
 def text_turn_script(go, said, *before_result):
     """A turn that starts a background task and streams a few words; the task ends meanwhile (once `go` exists), and the
-    turn's text and result follow once `said` exists, then the task's own turn: the script of p02 and p03."""
+    turn's text and result follow once `said` exists, then the task's own turn: the script of p02 and p03.
+    `before_result` steps go between the text and the result."""
     return [{"background": {"id": "b1"}}, {"partial": "1 2"}, {"wait_file": str(go)}, {"task_end": "b1"},
             {"wait_file": str(said)}, {"text": "1 2 3"}, *before_result, DONE, {"task_turn": "task done"}]
 
@@ -641,6 +642,9 @@ def test_a_task_that_ends_during_a_foreground_call_has_its_end_before_the_calls_
     call_done.write_text("")
     proc.next("result")
     assert proc.finish() == 0    # stdin's end, after the turn: the exit comes, with no other turn before it
+    # the launch is the fake's own, a call with a `status` after its result: in p01 both calls were one model message
+    # and the launch's result had none. What p01 shows is the end's place, before the call's result, and no turn after
+    # the turn's result.
     launch = ["init", "status", "assistant", "tasks=1", "task_started", "user", "status"]
     assert frame_names(proc) == [*launch, "assistant", "end completed", "tasks=0", "user", "status", "result"]
 
@@ -687,8 +691,8 @@ def test_a_sigterm_at_a_tasks_own_turns_init_lets_its_status_out_first(tmp_path,
 
 
 def test_a_task_turn_inside_a_turn_is_a_script_error(tmp_path, start):
-    """The real CLI began no task's own turn inside a turn: the end waited for the turn's result (p02, p03, p08 of the
-    R71 probe)."""
+    """The real CLI began no task's own turn inside a turn: the task's own turn waited for the turn's result, its `init`
+    8 to 21 ms after it, while the end's frames came mid-turn (p02, p03 and p08 33, 35, 37 of the R71 probe)."""
     fake = make_fake_claude(tmp_path / "f", [[{"background": {"id": "b1"}}, {"task_end": "b1"}, {"task_turn": "soon"},
                                               DONE]])
     fake.script_errors_expected = True
@@ -775,7 +779,7 @@ def test_a_stopped_task_whose_line_never_comes_is_a_script_error(tmp_path):
         fake.do_stopped_task({"stopped_task": "b1"})
     assert left.value.args == (3,)
     assert [e["script_error"] for e in map(json.loads, (tmp_path / "claude.log").read_text().splitlines())
-            if "script_error" in e] == ["wait_queued: 1 message(s) did not wait within 60 s"]
+            if "script_error" in e] == ["wait_queued: 0 of 1 message(s) queued within 60 s"]
     assert not frames
 
 
@@ -1452,8 +1456,10 @@ def test_two_messages_during_the_spawn_are_both_taken(tmp_path, start):
     assert len(proc.of("result")) == 2
 
 
-def test_closing_stdin_kills_a_background_task(tmp_path, start):
-    """A task the script never ends has no end frame: it dies with the process, which leaves at stdin's end."""
+def test_closing_stdin_with_a_background_task_running_ends_the_process_with_no_end_frame(tmp_path, start):
+    """The script never ends the task, so no end frame comes, and the fake exits at stdin's end without one. The real
+    CLI's order for a stdin end with a task still running is not probed (R73: a SIGTERM ends a task, a SIGKILL leaves it
+    running)."""
     fake = make_fake_claude(tmp_path, [[{"background": {"id": "bg1", "description": "long"}}, DONE]])
     proc = start(fake)
     proc.say("x")
