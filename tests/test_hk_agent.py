@@ -762,7 +762,8 @@ def test_a_store_failure_at_the_crossed_turns_clear_loses_only_the_clear(tmp_pat
     settle(runner, clock, cid, "closing")
     wait_until(lambda: "on it" in texts(runner, cid, "claude"))    # said after the init was handled
     proc = runner._procs[cid]
-    assert fail.left == 0, "the clear's write changed, or the clear was not reached"    # or the rest proves nothing
+    # the injection fired, or the rest proves nothing about the clear
+    assert fail.left == 0, "the clear's write changed, or the clear was not reached"
     assert proc.result is None    # the handler ran: it dropped the old result
     assert ("boom" in texts(runner, cid, "agent")) == (first == "failed")
     assert row(runner, cid)["agent_last"] == ("ok" if first == "good" else "")

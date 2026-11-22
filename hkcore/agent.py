@@ -626,13 +626,12 @@ class AgentRunner:
 
     def _stopping(self):
         """The daemon's stop event is set, or `close()` was called. From here nothing spawns, and a process's end leaves
-        its row as it is, for the next start. What the next start reads is still done: the words are written, when a
-        spawn or a message they were meant for can't happen now (an `init` takes the ones it shows taken, a `result`
-        those folded in once its turn's `init` was handled, and `command_lifecycle` frames still say what began); a turn
-        that crossed the close clears the row's `ok` at its `init`, in `_on_event` ahead of this check; a tool the stop
-        cut gets its line (`_say`'s `cut`, from `_on_user`); and a message whose `ask` was under way when the stop came
-        keeps its own line, its words held for the next start. No other line is written and no other event handled.
-        Skipping any of these while stopping loses what the next start needs."""
+        its row as it is, for the next start. What the next start reads is still done: the words are written when a
+        spawn or a message they were meant for can't happen now, and the frames that say which of them a process took
+        are still read; a turn that crossed the close clears the row's `ok` at its `init`, in `_on_event` ahead of this
+        check; and a tool the stop cut gets its line (`_say`'s `cut`, from `_on_user`). A call from outside that lands
+        in a stop (an `ask`, a Stop) writes its own lines as at any time, and an `ask`'s words are held for the next
+        start. Skipping any of these while stopping loses what the next start needs."""
         return self._closed.is_set() or (self._stop is not None and self._stop.is_set())
 
     def close(self, timeout=2.0):
