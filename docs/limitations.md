@@ -1636,3 +1636,28 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a watched pacman host has no kernel-modules-hook.
 - Approved: 2026-11-17, chief's decision C98 (not the user's words; the user may reverse it): Q32's option A, a known
   limitation with a README line.
+
+### A note from the update run can't be dismissed
+- Kind: known limitation.
+- What the operator sees: a note the update run printed (a decision a site's update script made by its own rules,
+  such as `.pacnew` files left to merge or a new major version it did not install) has no Dismiss. It keeps the
+  Updates card blue rather than green and shows among the notes of every daily digest until the script stops printing
+  it, even when the operator leaves it so on purpose.
+- Why: a Dismiss would need state kept per note for a line that never pushes and is never under Needs you; the note
+  closes by itself two card runs after the script stops printing it.
+- Revisit when: a note the operator keeps on purpose is seen for days.
+- Approved: 2026-11-22, chief's decision C195 (not the user's words; the user may reverse it, "build a Dismiss for
+  notes"): Q48's option A, a known limitation with a README line.
+
+### After a Retry, the notes of the steps it didn't rerun are gone until the next whole run
+- Kind: known limitation.
+- What the operator sees: the Updates card reads `update.service`'s last run, and a Retry reruns only the failed
+  steps, so the notes the night's run printed for its other steps (firmware available, a new major version left alone)
+  close two card runs after the Retry's run and come back with the next nightly run.
+- Why: the card reads one run, the last; keeping a whole run's notes across a later partial run would be state kept
+  between runs. The scripts could print their read-only checks (firmware, a version check) outside the step gate so
+  they show after every run, but notes from steps that upgrade would still be gated. Retries are rare: 5 causes of a
+  failed run in about 190 runs on the fleet this was built for, 2026-11-01 to 11-22.
+- Revisit when: a Retry hides a note the operator needed.
+- Approved: 2026-11-22, chief's decision C196 (not the user's words; the user may reverse it, "keep the notes after a
+  Retry"): Q49's option A, a known limitation with a README line.
