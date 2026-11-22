@@ -740,24 +740,32 @@ def test_a_daemon_stop_before_the_crossed_turns_init_is_read_still_carries_the_t
     assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 2
 
 
-def test_a_store_failure_at_the_crossed_turns_clear_loses_only_the_clear(tmp_path, fake, clock, daemon, monkeypatch):
+@pytest.mark.parametrize("first", ["good", "failed"])
+def test_a_store_failure_at_the_crossed_turns_clear_loses_only_the_clear(tmp_path, fake, clock, daemon, monkeypatch,
+                                                                         first):
     """The clear of the close's `ok` is written before the stop check, ahead of the `init`'s handler. A write that fails
-    there costs only the clear: the handler still runs, so the failed turn before gets its line, the old result is
-    dropped, and `tick` leaves the running turn alone. (Without the `try`, the raise skipped the handler: the old result
+    there costs only the clear: the handler still runs, so the old result is dropped (and a failed turn before gets its
+    line) and `tick` leaves the running turn alone. (Without the `try`, the raise skipped the handler: the old result
     stayed, and `tick` ended the crossed turn `STOP_TERM_S` after the close with "still running ... ended it", whatever
-    its length.)"""
+    its length.) After a good turn the close wrote `ok`, and the failed clear leaves it there for the crossed turn
+    (nothing retries; a restart in that turn would read it as over); after a failed turn the close wrote nothing, so the
+    clear is "" over "", which the injection still meets: the test checks that it fired."""
     gate = tmp_path / "gate"
-    play(fake, [{"text": "working"}, {"wait_queued": True}, {"result": "error_during_execution", "text": "boom"},
-                {"wait_eof": True}, {"wait_user": True}, {"text": "on it"}, {"wait_file": str(gate)}] + GOOD, GOOD)
+    ended = GOOD[0] if first == "good" else {"result": "error_during_execution", "text": "boom"}
+    play(fake, [{"text": "working"}, {"wait_queued": True}, ended, {"wait_eof": True}, {"wait_user": True},
+                {"text": "on it"}, {"wait_file": str(gate)}] + GOOD, GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: "working" in texts(runner, cid, "claude"))
-    FailOnce(runner, monkeypatch, lambda f: f.get("agent_last") == "")    # the failed turn left `agent_last` empty
+    fail = FailOnce(runner, monkeypatch, lambda f: f == {"agent_last": ""})    # only the clear writes just this
     runner.ask(cid, "also check X", clock.t)
     settle(runner, clock, cid, "closing")
     wait_until(lambda: "on it" in texts(runner, cid, "claude"))    # said after the init was handled
     proc = runner._procs[cid]
-    assert "boom" in texts(runner, cid, "agent") and proc.result is None
+    assert fail.left == 0    # the clear was tried and failed, or the rest proves nothing about it
+    assert proc.result is None    # the handler ran: it dropped the old result
+    assert ("boom" in texts(runner, cid, "agent")) == (first == "failed")
+    assert row(runner, cid)["agent_last"] == ("ok" if first == "good" else "")
     clock.t += runner.STOP_TERM_S + 1
     runner.tick(clock.t)
     assert not proc.termed and not [t for t in texts(runner, cid, "agent") if "ended it" in t]
@@ -770,10 +778,10 @@ def test_a_stop_after_the_close_stays_stopped_when_the_words_turn_starts_and_a_r
                                                                                                daemon):
     """The `stop_at` clause of the crossed turn's clear (`_on_event`, at the `init`): a word queued at a result, the
     grace's close, then a Stop before that word's `init` (it writes `stopped`), and then the word's turn starts, which
-    the daemon reads after the close and the Stop (as in the tests above, a reader about a second late; the old-CLI
-    Stop path runs a line after a close too). That `init` must leave `stopped`: the user stopped the turn, so a restart
-    in the word's turn reads it as a turn that was over. Without the clause the `init` clears the `stopped` as it clears
-    the close's `ok`, and the restart resumes the turn the user stopped: a "restarted" line and a `--resume`."""
+    the daemon reads after the close and the Stop (as in the tests above, a reader about a second late). That `init`
+    must leave `stopped`: the user stopped the turn, so a restart in the word's turn reads it as a turn that was over.
+    Without the clause the `init` clears the `stopped` as it clears the close's `ok`, and the restart resumes the turn
+    the user stopped: a "restarted" line and a `--resume`."""
     gate, turn_gate = tmp_path / "stop.go", tmp_path / "turn.go"
     play(fake, [{"text": "first"}, {"wait_queued": True}] + GOOD + [{"wait_eof": True}, {"wait_file": str(gate)},
                 {"wait_user": True}, {"text": "next"}, {"wait_file": str(turn_gate)}], GOOD)
