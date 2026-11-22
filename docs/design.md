@@ -1418,22 +1418,25 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   result and starts no turn of its own for it (both runs of p01 of the R71 probe), but its end came mid-turn all the
   same. The logs do tell such an end from one with a turn still to come (an end read before the turn's last tool result
   was folded in, 2 of 2; one read after that tool result got a turn of its own in every run that let such a turn begin,
-  31: 21 of the R71 probe, with the end mid-turn, and 10 of R57's, with the end between turns; in the other 8 of the R71
-  probe, p05 and p07's termd_0 and termd_1, a SIGTERM ended Claude Code first), but the fold was logged only at a Bash
-  call's result, and a wrong guess there loses a turn, where the rule as written repeats one, so the reader doesn't try.
-  A good `result` the reader handles (not one read during a daemon's stop) resets `agent_continued`, and so do typed
-  words; an error `result` doesn't, so a failed `--resume` that starts a new session keeps its count. A `result` that
-  ran no model turn (`num_turns` 0) does neither: Claude Code's own empty turn answers no word of ours, so it ends no
-  turn, and it sets no `over` and resets no `agent_continued` (a result without the key counts as a turn). Every
+  31: 20 of the R71 probe, with the end mid-turn, and 11 with the end between turns (p08 39 of the R71 probe and 10 of
+  R57's); in the other 8 of the R71 probe, p05 and p07's termd_0 and termd_1, a SIGTERM ended Claude Code first), but
+  the fold was logged only at a Bash call's result, and a wrong guess there loses a turn, where the rule as written
+  repeats one, so the reader doesn't try. A good `result` the reader handles (not one read during a daemon's stop)
+  resets `agent_continued`, and so do typed words; an error `result` doesn't, so a failed `--resume` that starts a new
+  session keeps its count. A `result` that ran no model turn (`num_turns` 0) does neither: every good one in the probes'
+  logs (27: R73's 25 and two of R71's) was the empty turn Claude Code runs for the `stopped` notice below, which answers
+  no word of ours, so it ends no turn, and it sets no `over` and resets no `agent_continued` (a result without the key
+  counts as a turn; the six error results with 0 were failed `--resume`s, which change nothing either way). Every
   `--resume` after a stop that left a background task with no end on record begins with such a turn: the CLI's `stopped`
-  notice for the task, an `init` and that empty good result, then the restart note's own `started` and `init` 9 to 38 ms
-  later (R73 probe, 25 of 25); no result of a turn that ran had 0 (245 results in three probes' logs). Read as a turn's
-  end, it would reset the count before the note's own turn ran, so a second restart in that turn would carry on again,
-  and a second restart just before the note's `init` would read the turn as over and drop the note's turn with no word.
-  As it is, both are a second restart before the carried-on turn finished: the case stays stopped, with the line and the
-  push. A `queued` case starts its own text from `tick`, and a `limited` one keeps its `agent_resume_at`. With no usable
-  `command`, `running`, `waiting`, `closing` and `queued` cases go `idle`/`failed` with a line saying why, and keep
-  their words; a turn that was cut off also pushes. A `limited` one finds out at its next try.
+  notice for the task, an `init` and that empty good result, then the restart note's own `started` 0 to 3 ms after that
+  result and its `init` 9 to 38 ms after it (R73 probe, 25 of 25); no result of a turn that ran had 0 (218 results in
+  three probes' logs). Read as a turn's end, it would reset the count before the note's own turn ran, so a second
+  restart in that turn would carry on again, and a second restart just before the note's `init` would read the turn as
+  over and drop the note's turn with no word. As it is, both are a second restart before the carried-on turn finished:
+  the case stays stopped, with the line and the push. A `queued` case starts its own text from `tick`, and a `limited`
+  one keeps its `agent_resume_at`. With no usable `command`, `running`, `waiting`, `closing` and `queued` cases go
+  `idle`/`failed` with a line saying why, and keep their words; a turn that was cut off also pushes. A `limited` one
+  finds out at its next try.
 - *A spawn that can't start* (`Popen` fails, or no thread for the reader) is a failure line, `idle`/`failed`, and the
   words it was given and never answered (its own, and what reached its outbox, each with whether someone typed it) wait
   in `agent_held` for the next message; nothing retries. A new session that never began isn't kept. The same ending

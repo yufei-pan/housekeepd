@@ -1946,9 +1946,10 @@ class AgentRunner:
         read while the daemon stops doesn't count, since the text of its turn read during the stop never reached the
         case (`_say` writes only a cut tool's line then). The next start carries it on, once: it sends the restart note,
         and the case gets Claude's reply to it. A result that ran no model turn (`num_turns` 0) ends no turn of ours:
-        it is Claude Code's own empty turn, which answers no word, such as the one a `--resume` begins with after a
-        stop that left a background task with no end on record. It sets no `over` and resets no `agent_continued`; a
-        result without the key counts as a turn."""
+        every good one in the probes' logs (27, R71's and R73's) was the empty turn a `--resume` begins with after a
+        stop that left a background task with no end on record, which answers no word of ours; a failed `--resume`'s
+        error result has 0 too. It sets no `over` and resets no `agent_continued`; a result without the key counts as a
+        turn."""
         turn = event.get("num_turns") != 0
         with self._lock:    # first: a store that fails on a line below must not lose the result, or stdin never closes
             proc.result = event
