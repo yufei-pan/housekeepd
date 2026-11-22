@@ -584,6 +584,106 @@ def test_a_background_tasks_own_turn_starts_no_line(tmp_path, start):
                            (U1, "completed"), "init", "result"]
 
 
+def frame_names(proc):
+    """Each event as its type, or `<subtype>` for a system one, a task's end as `end <status>` and the background list
+    as `tasks=<n>`; stream events and thinking left out."""
+    out = []
+    for e in proc.events:
+        if e.get("type") == "system" and e.get("subtype") == "task_notification":
+            out.append("end %s" % e["status"])
+        elif e.get("type") == "system" and e.get("subtype") == "background_tasks_changed":
+            out.append("tasks=%d" % len(e["tasks"]))
+        elif e.get("type") == "system" and e.get("subtype") in ("init", "status", "task_started"):
+            out.append(e["subtype"])
+        elif e.get("type") in ("result", "user") or e.get("type") == "assistant" and e["message"]["content"][0]["type"] \
+                in ("text", "tool_use"):
+            out.append(e["type"])
+    return out
+
+
+def test_a_task_that_ends_while_the_model_writes_gets_its_turn_after_the_turns_result(tmp_path, start):
+    """As probed on 2.1.330 (p02, p03 of the R71 probe, two runs each): the task's end comes mid-turn, the turn's text
+    and result follow, and the task's own turn begins only after that result (its init 8 to 21 ms later), never inside
+    the turn."""
+    go, said = tmp_path / "task.done", tmp_path / "said"
+    fake = make_fake_claude(tmp_path / "f", [[{"background": {"id": "b1", "until": str(go), "then_result": "task done"}},
+                                              {"text": "1 2 3"}, {"wait_file": str(said)}, DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    proc.next("assistant", count=3)    # the thinking, the background call, the text
+    go.write_text("")
+    proc.next("system", "background_tasks_changed", 2)
+    said.write_text("")
+    assert proc.next("result", count=2)["result"] == "task done"
+    assert proc.finish() == 0
+    assert frame_names(proc) == ["init", "status", "assistant", "tasks=1", "task_started", "user", "status", "assistant",
+                                 "end completed", "tasks=0", "result", "init", "status", "assistant", "result"]
+
+
+def test_a_task_that_ends_during_a_foreground_call_is_folded_in_with_no_turn_of_its_own(tmp_path, start):
+    """As probed on 2.1.330 (p01 of the R71 probe, two runs): the task's end comes mid-call, and the call's result takes
+    it into the turn under way. No turn of its own follows the turn's result."""
+    go, call_done = tmp_path / "task.done", tmp_path / "call.done"
+    fake = make_fake_claude(tmp_path / "f", [[{"background": {"id": "b1", "until": str(go), "then_result": "never"}},
+                                              {"tool": "Bash", "input": {"command": "sleep 6"}, "until": str(call_done),
+                                               "task_started": False}, DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    wait_until(lambda: len(proc.blocks("tool_use")) == 2)
+    go.write_text("")
+    proc.next("system", "background_tasks_changed", 2)
+    call_done.write_text("")
+    proc.next("result")
+    assert proc.finish() == 0    # stdin's end, after the turn: the exit comes, with no other turn before it
+    assert frame_names(proc) == ["init", "status", "assistant", "tasks=1", "task_started", "user", "status", "assistant",
+                                 "end completed", "tasks=0", "user", "status", "result"]
+
+
+def test_a_sigterm_before_the_tasks_own_turn_ends_it_with_no_init(tmp_path, start):
+    """As probed on 2.1.330 (p05, p07 of the R71 probe: 8 of 8 SIGTERMs in the first ~1 ms after the result): the
+    process exits 143 and the task's own turn never begins. `then_after` holds the turn, so the signal lands there."""
+    go, said, never = tmp_path / "task.done", tmp_path / "said", tmp_path / "never"
+    fake = make_fake_claude(tmp_path / "f", [[{"background": {"id": "b1", "until": str(go), "then_result": "never",
+                                                              "then_after": str(never)}}, {"text": "1 2 3"},
+                                              {"wait_file": str(said)}, DONE]])
+    proc = start(fake)
+    proc.say("x", U1)
+    proc.next("assistant", count=3)
+    go.write_text("")
+    proc.next("system", "background_tasks_changed", 2)    # the end, mid-turn
+    said.write_text("")
+    proc.next("result")
+    proc.p.send_signal(signal.SIGTERM)
+    assert proc.finish() == 143
+    assert len(proc.of("system", "init")) == 1 and len(proc.of("result")) == 1
+
+
+def test_a_resume_after_a_dropped_tasks_turn_begins_with_its_stopped_notice_and_an_empty_turn(tmp_path, start):
+    """As probed on 2.1.330 (the --resume after p05 of the R71 probe, two runs): the task's notification says
+    `stopped`, then a turn with no model call (an init and an empty good result, `num_turns` 0, no status) before the
+    line's own `started`, init and turn."""
+    fake = make_fake_claude(tmp_path / "f", [[{"stopped_task": "b1"}, DONE]], sessions=[SID])
+    proc = start(fake, "--resume", SID)
+    proc.say("x", U1)
+    proc.next("result", count=2)
+    assert proc.finish() == 0
+    notice = proc.of("system", "task_notification")
+    assert [(n["task_id"], n["status"], n["output_file"]) for n in notice] == [("b1", "stopped", "")]
+    assert proc.events.index(notice[0]) < proc.events.index(proc.of("system", "init")[0])
+    empty = proc.of("result")[0]
+    assert (empty["subtype"], empty["is_error"], empty["result"], empty["num_turns"]) == ("success", False, "", 0)
+    assert marks(proc) == [(U1, "queued"), "init", "result", (U1, "started"), "init", ("status", U1), "result",
+                           (U1, "completed")]
+
+
+def test_a_stopped_task_on_a_new_session_is_a_script_error(tmp_path, start):
+    fake = make_fake_claude(tmp_path / "f", [[{"stopped_task": "b1"}, DONE]])
+    fake.script_errors_expected = True
+    proc = start(fake)
+    assert proc.finish() == 3
+    assert fake.script_errors() == ["stopped_task needs a --resume: a new session has no task"]
+
+
 def test_cancel_queued_drops_what_waits_and_lists_the_stamped(tmp_path, start):
     """As probed (2.1.325, run 7): the waiting message is cancelled before the answer, which lists it, and no turn runs
     on it, not even a turn the script would give the next message. An unstamped one goes too, unlisted: not probed, and

@@ -5,8 +5,8 @@ hk_testlib.make_fake_claude; stdlib only, run with `python3 -I`.
 `--dir` holds script.json (runs[n] is the n-th spawn's list of steps), sessions.json, cli.json (the capabilities init
 lists: null for the probed ones, [] for an old CLI) and claude.log. A spawn that fails at startup (bad flags, an unknown
 or used session) still takes its number: give it `[]`. A reader thread sorts stdin; the main thread runs the steps. Step
-vocabulary: the handlers below, named do_<step>. The first step of a run is an implied wait_user, after the `start_after`,
-`kill_at` and `linger` steps a run may begin with. After the last step it waits for stdin's end; a turn still open goes
+vocabulary: the handlers below, named do_<step>. The first step of a run is an implied wait_user, after the lead steps a
+run may begin with (`LEAD_STEPS`). After the last step it waits for stdin's end; a turn still open goes
 on meanwhile, as the model would, and stdin's end lets it finish with a result (p22; b02 `close_queued` of the R31 build)
 or an interrupt ends it. A line still waiting then starts at once, as a turn of its own, and the exit follows its
 result (p23); with several waiting, each gets a turn in the order written, which no log shows (listed below). Anything a
@@ -60,6 +60,14 @@ A foreground Bash call's `task_started` comes 3 s into its run (`TASK_AFTER_S`),
 cut sooner by an interrupt or a SIGTERM has none (p13 to p15), nor its `task_notification`. A background call's comes
 at once (p30, p31, p34).
 
+A background task's end, its `task_notification` and the `background_tasks_changed` that drops it, goes out when it
+ends, mid-turn too, and its turn of its own (`then_result`: an init no line started, its text, a result) follows. Between
+turns that turn comes at once (b02 of the R31 build). A task that ends while a line's turn is under way waits for that
+turn: a tool result of the turn folds its end in, and it gets no turn of its own (p01 of the R71 probe); otherwise its
+turn comes TASK_TURN_AFTER_S after that turn's result (p02, p03), and a SIGTERM in between exits with no init (p05, p07);
+`then_after` holds that turn until a file exists, for a test that stops there. The `--resume` after such a SIGTERM
+begins with the task's `stopped` notification and an empty turn (`stopped_task`, p05).
+
 What it plays that no log showed:
 - an `ignore_interrupt` step: an interrupt is answered and ends nothing, a stand-in for a CLI whose turn is stuck, which
   the daemon's SIGTERM backstop is for (no probe showed one);
@@ -98,7 +106,11 @@ What it plays that no log showed:
   logs came sooner, with neither frame (p13 to p15; b02 of the R31 build);
 - a withdrawn `ask` (`"withdraw": true`) whose call then runs, as if the CLI allowed it by itself in the meantime: the
   prompt, its `control_cancel_request`, then the call's own result. The only logged withdrawal (p29 a and b, under an
-  interrupt) cut its call: the rejection's result came 3 ms after the cancel.
+  interrupt) cut its call: the rejection's result came 3 ms after the cancel;
+- a background task's end folded in at any tool result of the turn, as a waiting message is: the one logged fold was at
+  a Bash call's result (p01 of the R71 probe);
+- a task's own turn after an interrupt's error result, for a task that ended in the interrupted turn; and several tasks
+  that end in one turn, each with a turn of its own after it, in the order they ended: no probe had either.
 
 What the logs show that it doesn't play:
 - a message waiting at a result while stdin is still open: the real CLI starts it at once (r21, p23). Here a script's
@@ -128,7 +140,11 @@ What the logs show that it doesn't play:
   are unread);
 - an allowed `ask`'s run: the real CLI runs the call after the allow (p11, p24: 0.13 to 0.21 s from the allow to the
   result), and here the result goes out at the answer. No time runs, so no interrupt or SIGTERM can cut an allowed
-  prompted call, and no frame comes.
+  prompted call, and no frame comes;
+- a background task's `task_updated` frame just before its `task_notification`, that notification's `summary` and
+  `output_file` (empty here), and the `origin` on its own turn's `result` (p01 to p03 of the R71 probe), none of which
+  housekeepd reads; and the 9 to 96 ms from a task's end between turns to its turn's `init` (R57's p11, p24, p30, p31,
+  p34), where the fake starts the turn at once.
 A test may still script, as raw `event` steps, a `can_use_tool` with no tool_use before it, which no probe showed: every
 one had its tool_use first (b03; p09, p11, p24)."""
 from collections import deque
@@ -183,16 +199,21 @@ BAD_SCRIPT = 3
 # allow, and got none. A background call's came at once (0.04 to 0.05 s after its assistant frame, p30, p31, p34), as
 # `background` sends it.
 TASK_AFTER_S = 3
-# What a run may begin with, before its first line is taken: how the process starts (`start_after`), what it will do
-# (`kill_at`) and how it will leave (`linger`). A turn's own steps can't carry them: an interrupt that cuts the turn first
-# skips them.
-LEAD_STEPS = ("start_after", "kill_at", "linger")
+# A background task that ends while a line's turn is under way, and that no tool result of that turn folds in, gets its
+# own turn this long after that turn's result. R71 probe, 2.1.330: the `init` came 8 to 21 ms after the result (median
+# 9 ms) in the 20 runs where the task ended after the turn's last tool result (p02, p03, p05 to p08); one that ended
+# during a foreground call was folded in at the call's result, with no turn of its own (p01, two runs).
+TASK_TURN_AFTER_S = 0.009
+# What a run may begin with, before its first line is taken: how the process starts (`start_after`), what it finds in
+# the session (`stopped_task`), what it will do (`kill_at`) and how it will leave (`linger`). A turn's own steps can't
+# carry them: an interrupt that cuts the turn first skips them.
+LEAD_STEPS = ("start_after", "stopped_task", "kill_at", "linger")
 SESSION_ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 # A step's name is the first of these it holds: {"result":…,"text":…} is a result.
 STEPS = ("wait_user", "wait_queued", "result", "tool", "ask", "question", "plan", "control", "denied", "task",
          "background", "rate_limit", "partial", "text", "noise", "raw_hex", "huge", "event", "stderr", "sleep", "exit",
          "kill_self", "kill_at", "ignore_term", "ignore_interrupt", "linger", "wait_file", "wait_eof", "answer_words",
-         "start_after")
+         "start_after", "stopped_task")
 # Words as the real CLI printed them.
 CUT = ("The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the "
        "new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to "
@@ -284,6 +305,9 @@ class Fake:
         self.folded = []    # the uuids taken into the turn under way since, `completed` just before its result
         self.kill_at = None    # (lifecycle state, signal): the process signals itself right after its next frame of it
         self.turn_open = False    # a line was taken and its turn's result hasn't come (guarded by `cond` too)
+        # from a line's take to its turn's result being out, the background tasks that ended meanwhile and wait for that
+        # result to get their own turns (`after_turn`); None outside such a turn (guarded by `cond` too)
+        self.task_turns = None
         self.burst = False    # frames the real CLI sends in one go are going out: a SIGTERM waits for their end
         self.term_pending = False
         self.capabilities = CAPABILITIES
@@ -502,6 +526,7 @@ class Fake:
             if self.messages:
                 line = self.messages.popleft()
                 self.turn_open = True    # with the take: an interrupt from here ends this turn
+                self.task_turns = []
             else:
                 line = None
         if line is None:
@@ -596,11 +621,15 @@ class Fake:
         R31 probe), after an allowed prompt's (b03 of the R31 build), a denied one's and a rule's refusal (p09, p10 of the
         R57 probe), for a message written before the tool call (p06 to p08), and, with nothing waiting, the status alone
         (b02 of the R31 build). Taken to be the same, as the turn goes on to its next request all the same: no such tool,
-        an answered question or plan. A subagent's tool result (`parent`) takes nothing in and sends no status (p12)."""
+        an answered question or plan. A subagent's tool result (`parent`) takes nothing in and sends no status (p12).
+        A background task that ended since the turn's last tool result is folded in here too, with no frame: it gets no
+        turn of its own (p01 of the R71 probe, a Bash result's; the transcript shows the fold, the stream nothing)."""
         self.burst = True
         with self.cond:
             taken = list(self.messages)
             self.messages.clear()
+            if self.task_turns:
+                self.task_turns.clear()
         for line in taken:
             stamp = self.stamp_of(line)
             if stamp:
@@ -648,8 +677,9 @@ class Fake:
         """What opens a turn. A resumed plan session's first one has a status naming plan; every turn has the init, a
         status with no mode (naming the uuids of the turn's lines, as seen), and a thinking block, but one an interrupt
         ended before any model call (`doomed`). The session exists from here: the real CLI saved the line once past its
-        init (p26), and a first line killed before then left none (p16, p17, p25). A background task's turn runs in a
-        thread of its own and is no `burst`: that flag is the main thread's, which a SIGTERM waits for."""
+        init (p26), and a first line killed before then left none (p16, p17, p25). A background task's turn that comes
+        between turns runs in a thread of its own and is no `burst`: that flag is the main thread's, which a SIGTERM
+        waits for. One that waited for a line's turn runs in the main thread (`after_turn`), and is."""
         if burst:
             self.burst = True
         if self.first_turn:
@@ -685,6 +715,19 @@ class Fake:
                    permission_denials=self.denials if denials is None else denials, **words)
         if own:
             self.lifecycle(own, state)
+        if lines:
+            self.after_turn()
+
+    def after_turn(self):
+        """A line's turn has its result out: each background task that ended in it, and that no tool result folded in,
+        gets a turn of its own now, TASK_TURN_AFTER_S after that result, in this thread, before anything else the script
+        does (p02, p03 of the R71 probe). A SIGTERM before its `init` exits with none, and the turn never runs (p05, p07:
+        the real CLI's first ~1 ms); one later lets the `init` and `status` out first (`turn`'s burst), and stdin's end
+        changes nothing (p06). An interrupt's error result is followed by them too (not probed)."""
+        with self.cond:
+            ended, self.task_turns = self.task_turns or [], None
+        for bg in ended:
+            self.task_turn(bg, TASK_TURN_AFTER_S, burst=True)
 
     def close_turn(self):
         """The turn's result is going out: an interrupt from here finds no turn, and one that came too late to cut it
@@ -997,9 +1040,12 @@ class Fake:
 
     def finish_background(self, bg, id):
         """It ends after `seconds`, or, with `until`, once the file it names exists (60 s at most; `seconds` is ignored
-        then). Its own thread, and its turn takes
-        no time, so no interrupt lands in it (the real one's ends under one, p31, p34) and it is no `burst` of the main
-        thread's."""
+        then): its `task_notification` and the `background_tasks_changed` that drops it, at once, wherever the main
+        thread stands (as seen, mid-turn too: p01 to p03 of the R71 probe). With `then_result`, a turn of its own
+        follows. Ended between turns, the turn comes at once, in this thread: its turn takes no time, so no interrupt
+        lands in it (the real one's ends under one, p31, p34) and it is no `burst` of the main thread's. Ended while a
+        line's turn is under way, it waits for that turn (`after_turn`), unless a tool result of it folds the end in
+        first (`next_request`)."""
         if "until" in bg:
             end = time.monotonic() + 60
             while not os.path.exists(bg["until"]) and time.monotonic() < end:
@@ -1008,10 +1054,30 @@ class Fake:
             time.sleep(bg.get("seconds", 0))
         self.task_end(bg["id"], id, "completed")
         self.background_changed(drop=bg["id"])
-        if "then_result" in bg:    # as seen: a new turn of its own, an init that no line started (b02 of the R31 build)
-            self.turn(burst=False)
-            self.assistant({"type": "text", "text": bg["then_result"]})
-            self.result("success", bg["then_result"], False, [], lines=False)
+        if "then_result" not in bg:
+            return
+        with self.cond:
+            later = self.task_turns is not None
+            if later:
+                self.task_turns.append(bg)
+        if not later:    # as seen: a new turn of its own, right after the end (b02 of the R31 build)
+            self.task_turn(bg, 0, burst=False)
+
+    def task_turn(self, bg, after, burst):
+        """A background task's own turn, which no line started: an init and a status naming none, its text, and a result
+        with no lifecycle frame (b02 of the R31 build; p02, p03 of the R71 probe). It begins `after` seconds from now, or
+        with `then_after` once that file exists (60 s at most): a test that needs a stop before the turn stretches the
+        gap."""
+        gate = bg.get("then_after")
+        if gate is None:
+            time.sleep(after)
+        else:
+            end = time.monotonic() + 60
+            while not os.path.exists(gate) and time.monotonic() < end:
+                time.sleep(0.01)
+        self.turn(burst=burst)
+        self.assistant({"type": "text", "text": bg["then_result"]})
+        self.result("success", bg["then_result"], False, [], lines=False)
 
     def do_result(self, step):
         self.result(step["result"], step.get("text", ""), step.get("is_error"), step.get("denials"))
@@ -1039,10 +1105,13 @@ class Fake:
     def do_event(self, step):
         """A raw event, as the test wrote it. A `result` closes the turn as a result step does, and sends no lifecycle
         frame."""
-        if step["event"].get("type") == "result":
+        result = step["event"].get("type") == "result"
+        if result:
             with self.cond:
                 self.turn_open, self.cut = False, False
         self.emit({"uuid": str(uuid.uuid4()), "session_id": self.sid, **step["event"]})
+        if result:
+            self.after_turn()
 
     def do_stderr(self, step):
         text = step["stderr"]
@@ -1063,6 +1132,25 @@ class Fake:
         its first init. The real one's first `queued` came 0.44 to 0.92 s after the spawn when the line was written at
         once (the 52 new sessions of p01 to p26 of the R57 probe)."""
         self.do_wait_file({"wait_file": step["start_after"]})
+
+    def do_stopped_task(self, step):
+        """Only as one of a `--resume` run's lead steps (`LEAD_STEPS`): the session's last process was SIGTERMed after a
+        turn's result and before the turn a background task's end was to get (the task named here), and the resumed CLI
+        begins as p05 of the R71 probe did (two runs): the task's `task_notification`, status `stopped`, then, once the
+        first line is queued, a turn with no model call and no frame for the line: an init and an empty good result
+        (`num_turns` 0, no status, no text). The line's own turn follows, its `started` and init after that result."""
+        if not flag(self.argv, "--resume"):
+            self.bad_script("stopped_task needs a --resume: a new session has no task")
+        task = step["stopped_task"]
+        self.system("task_notification", task_id=task, tool_use_id="toolu_" + task, status="stopped", output_file="",
+                    summary="Background shell command didn't finish before the previous session ended")
+        with self.cond:
+            self.cond.wait_for(lambda: self.messages or self.eof, 60)
+        self.init()
+        self.last_error = False
+        self.event("result", subtype="success", is_error=False, duration_ms=0, duration_api_ms=0, num_turns=0,
+                   stop_reason=None, total_cost_usd=0, terminal_reason=None, permission_denials=[], result="",
+                   origin={"kind": "task-notification"})
 
     def run_the_queued(self):
         """Each message still waiting once the steps are done gets a turn of its own: after a plain interrupt, as the
