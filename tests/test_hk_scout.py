@@ -252,7 +252,8 @@ def test_it_takes_a_slot_at_at(build, fake, clock, tmp_path):
     assert state(runner, cid) == "queued" and len(fake.spawns()) == 1
     gate.write_text("")
     settle(runner, clock, busy)
-    wait_until(lambda: len(fake.spawns()) == 2)
+    # the freed slot is taken at a tick, and settle's last one may have run before busy's end freed it (R64)
+    wait_until(lambda: runner.tick(clock.t) or len(fake.spawns()) == 2)
     assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
     wait_until(lambda: said(fake, 1))
     assert "Do today's look." in said(fake, 1)[0]
@@ -1115,7 +1116,7 @@ def test_a_broken_agent_notes_file_with_a_note_queued_is_the_outage(build, fake,
     (tmp_path / "agent.md").unlink()    # every turn reads it
     gate.write_text("")
     settle(runner, clock, busy)
-    wait_until(lambda: state(runner, waiting) == "idle")
+    wait_until(lambda: runner.tick(clock.t) or state(runner, waiting) == "idle")    # its start is a tick's: R64's wait
     assert row(runner, waiting)["agent_last"] == "failed" and "agent.md" in " ".join(texts(runner, waiting, "agent"))
     assert runner.store.meta_get(FAILING_KEY) and len(pushes(runner, "Claude Code is failing")) == 1
 
