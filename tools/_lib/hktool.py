@@ -810,10 +810,11 @@ RUNNING = ("active", "activating", "reloading", "deactivating")
 
 
 def clean_step(text, limit=60):
-    """A failed step's name as one short printable line (it came from a journal)."""
+    """A failed step's name as one short printable line (it came from a journal): what can't print becomes a space, a
+    run of spaces one, and a line over `limit` characters is cut with an ellipsis (None: never cut)."""
     s = "".join(c if c.isprintable() else " " for c in str(text))
     s = " ".join(s.split())
-    return s if len(s) <= limit else s[:limit - 1] + "…"
+    return s if limit is None or len(s) <= limit else s[:limit - 1] + "…"
 
 
 def version_key(name):
