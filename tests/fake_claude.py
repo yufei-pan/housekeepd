@@ -1090,8 +1090,7 @@ class Fake:
         """A raw event, as the test wrote it. A `result` closes the turn as a result step does, and sends no lifecycle
         frame."""
         if step["event"].get("type") == "result":
-            with self.cond:
-                self.turn_open, self.cut = False, False
+            self.close_turn()
         self.emit({"uuid": str(uuid.uuid4()), "session_id": self.sid, **step["event"]})
 
     def do_stderr(self, step):
