@@ -1162,7 +1162,7 @@ def _frames():
     verdict = clipped("2 things need you · 1 note")
     reason = "Deny prompt 31: a reason, if you like"
     form_keys = "↑↓ field · type to edit · Enter run · Esc back"
-    tools_keys = tui.TOOLS_KEYS
+    tools_keys = "↑↓ move · Enter open its form · Esc back · q quit"    # its words, not the constant: this pins them
     return [
         ("list", lambda: lst(st, 0), st, 1, verdict, tui.LIST_KEYS, "> 1 "),
         ("list long", lambda: lst(many, 40), many, 2, verdict, tui.LIST_KEYS, "> 41 "),
@@ -1305,11 +1305,15 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True})
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson")
-        if srv.run_reset:
-            self.send_header("Transfer-Encoding", "chunked")
+        if srv.run_cut:
+            self.send_header("Transfer-Encoding", "chunked")    # as the real server streams a run (web.py)
         self.end_headers()
-        if srv.run_reset:
-            self.wfile.write(b'40\r\n{"out": "smbd is ')    # a chunk of 64 bytes, 15 of them sent: then the connection ends
+        if srv.run_cut == "between":    # one whole chunk, then the connection ends: no result, no closing chunk
+            line = (json.dumps({"out": "smbd is active\n"}) + "\n").encode()
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(line), line))
+            return
+        if srv.run_cut == "inside":    # a chunk that says 64 bytes (0x40), of which the first 17 are written
+            self.wfile.write(b'40\r\n{"out": "smbd is ')
             return
         for line in srv.run_lines:
             self.wfile.write((json.dumps({"out": line}) + "\n").encode())
@@ -1329,7 +1333,7 @@ class FakeAPI(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.cases = {cid: case_detail(cid) for cid in (21, 22, 23, 24, 25, 26)}
         self.run_lines = ["## Restarted\n", "smbd is active\n"]
         self.run_done = {"exit": 0, "wall_s": 0.4, "run_id": 5}
-        self.run_reset = False    # the stream breaks in the middle of a chunk: what a reset or a cut body gives the client
+        self.run_cut = ""    # "between": the connection ends between two chunks; "inside": in the middle of a chunk
 
     def posts(self, path=None):
         with self.lock:
@@ -2046,8 +2050,11 @@ def test_hk_show_prints_what_it_did(api):
 
 
 def test_the_guards_route_k_replaced_are_gone():
-    """Only Enter sends, so no tap waits out a time after a refresh (INERT_S), nothing typed while a view loads is
-    dropped (Keys.drop), and a note is bounded by the window, not by a count of rows (NOTE_ROWS)."""
+    """Only Enter sends, so no tap waits out a time after a refresh (`INERT_S`, `settle(`, the "The taps are new" note),
+    nothing typed while a view loads is dropped (`Keys.drop`, `_ignore`, `draw(forget=...)`), and a note is bounded by
+    the window, not by a count of rows (`NOTE_ROWS`). A command prompt's Allow and Deny are taps of its case, so the
+    prompt's own view and the key that answered it are gone (`PromptView`, `prompt_of`), and the conversation tap runs
+    the user's own shell, with no `sh -c` layer in the command."""
     for path in (HK / "hkcore" / "tui.py", HK / "docs" / "design.md"):
         text = path.read_text()
         for name in ("INERT_S", "drop(", "NOTE_ROWS", "settle(", "The taps are new", "PromptView", "prompt_of", "_ignore",
@@ -2056,7 +2063,7 @@ def test_the_guards_route_k_replaced_are_gone():
     assert "def " + "settle" not in Path(__file__).read_text()
 
 
-# -- pasted text is text, never keys ------------------------------------------------------------------------
+# -- a marked paste is text, never keys ------------------------------------------------------------------------
 
 MARKED = "ab" + tui.PASTE_START + "see 2\r\ny\x1b[2J\x1b[A1q" + tui.PASTE_END + "c"
 MARKED_KEYS = ["a", "b", tui.Paste("see 2\r\ny\x1b[2J\x1b[A1q"), "c"]
@@ -2221,11 +2228,17 @@ def test_a_3_kb_paste_into_a_reason_shows_the_cursor_and_the_keys_and_up_reaches
 
 # -- smaller rules ---------------------------------------------------------------------------------------------
 
-def test_a_run_whose_stream_ends_with_no_result_says_so(api, screen):
-    """The server ends the stream before its last line, the one with the result (the fake sends none when `run_done` is
-    None): hk run exits 3 with these words."""
+def _end_of(how, api):
+    """Set the fake's run to end with no result: "clean" (the connection closes with no result line) or "between" (it
+    closes after a whole chunk, with no closing chunk: a server killed while the run is quiet)."""
+    if how == "clean":
+        api.run_done = None
+    else:
+        api.run_cut = how
+
+
+def _run_in_the_tui(api, screen):
     api.tools = [{"name": "unit-restart", "description": "Restarts a unit."}]
-    api.run_done = None
     t = screen()
     t.until("2 things need you")
     t.press("down", "enter")
@@ -2233,38 +2246,46 @@ def test_a_run_whose_stream_ends_with_no_result_says_so(api, screen):
     t.tap(1)
     t.until("Restart smbd on hub?")
     t.press("y", "enter")
+    return t
+
+
+def _hk_run(api):
+    return subprocess.run([sys.executable, str(HK / "bin" / "hk"), "--socket", api.sock, "--token-file", api.token_file,
+                           "run", "unit-restart", "--host", "hub"], capture_output=True, text=True, timeout=60,
+                          stdin=subprocess.DEVNULL)
+
+
+@pytest.mark.parametrize("how", ["clean", "between"])
+def test_a_run_whose_stream_ends_with_no_result_says_so(api, screen, how):
+    """The stream ends with no result line, either closed with none ("clean": the fake sends none when `run_done` is
+    None) or closed between two chunks ("between": http.client reads a close at a chunk's end as the stream's end, so a
+    server killed while a run is quiet reads like this): the words are the ones for no result, and hk run's. A close
+    inside a chunk is the other cut (test_a_run_cut_inside_a_chunk_says_housekeepd_stopped_answering)."""
+    _end_of(how, api)
+    t = _run_in_the_tui(api, screen)
     t.until("housekeepd closed the connection before the run finished")    # hk run's words
-    assert "Done." not in t.frame() and "smbd is active" in t.frame()    # what arrived is shown
+    assert "Done." not in t.frame() and "smbd is active" in t.frame() and "stopped answering" not in t.frame()
 
 
-def test_hk_run_whose_stream_ends_with_no_result_exits_3_with_the_same_words(api):
-    api.run_done = None
-    r = subprocess.run([sys.executable, str(HK / "bin" / "hk"), "--socket", api.sock, "--token-file", api.token_file,
-                        "run", "unit-restart", "--host", "hub"], capture_output=True, text=True, timeout=60,
-                       stdin=subprocess.DEVNULL)
+@pytest.mark.parametrize("how", ["clean", "between"])
+def test_hk_run_whose_stream_ends_with_no_result_exits_3_with_the_same_words(api, how):
+    _end_of(how, api)
+    r = _hk_run(api)
     assert r.returncode == 3 and "smbd is active" in r.stdout
     assert r.stderr == "hk: housekeepd closed the connection before the run finished\n"
 
 
-def test_a_run_whose_connection_breaks_mid_stream_says_housekeepd_stopped_answering(api, screen):
-    """A cut body (what a reset gives the client) is not the server's closing the stream: the words are another."""
-    api.tools = [{"name": "unit-restart", "description": "Restarts a unit."}]
-    api.run_reset = True
-    t = screen()
-    t.until("2 things need you")
-    t.press("down", "enter")
-    t.until("[1] Restart smbd")
-    t.tap(1)
-    t.until("Restart smbd on hub?")
-    t.press("y", "enter")
+def test_a_run_cut_inside_a_chunk_says_housekeepd_stopped_answering(api, screen):
+    """A connection that ends inside a chunk (what a killed server leaves while it writes one) raises in http.client:
+    the words are the ones for a broken connection, not the no-result ones above (a close between two chunks)."""
+    api.run_cut = "inside"
+    t = _run_in_the_tui(api, screen)
     t.until("housekeepd stopped answering on %s before the run finished" % api.sock)
     assert "Done." not in t.frame() and "closed the connection" not in t.frame()
 
 
-def test_hk_run_whose_connection_breaks_mid_stream_exits_3_with_the_same_words(api):
-    api.run_reset = True
-    r = subprocess.run([sys.executable, str(HK / "bin" / "hk"), "--socket", api.sock, "--token-file", api.token_file,
-                        "run", "unit-restart", "--host", "hub"], capture_output=True, text=True, timeout=60,
-                       stdin=subprocess.DEVNULL)
+def test_hk_run_cut_inside_a_chunk_exits_3_with_the_same_words(api):
+    api.run_cut = "inside"
+    r = _hk_run(api)
     assert r.returncode == 3
     assert r.stderr == "hk: housekeepd stopped answering on %s before the run finished\n" % api.sock
