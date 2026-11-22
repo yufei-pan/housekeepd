@@ -64,9 +64,10 @@ A background task's end, its `task_notification` and the `background_tasks_chang
 ends, mid-turn too, and its turn of its own (`then_result`: an init no line started, its text, a result) follows.
 Between turns that turn comes at once (b02 of the R31 build). A task that ends while a line's turn is under way waits
 for that turn: a tool result of the turn folds its end in, and it gets no turn of its own (p01 of the R71 probe);
-otherwise its turn comes TASK_TURN_AFTER_S after that turn's result (p02, p03), and a SIGTERM in between exits with no
-init (p05, p07); `then_after` holds that turn until a file exists, for a test that stops there. The `--resume` after
-such a SIGTERM begins with the task's `stopped` notification and an empty turn (`stopped_task`, p05).
+otherwise its turn comes TASK_TURN_AFTER_S after that turn's result (p02, p03). A SIGTERM in the first TASK_TURN_DROP_S
+of that gap exits with no init, and one later lets the init and status out first (p05, p07); `then_after` holds the
+first part until a file exists, for a test that stops there, and `kill_at` of `taken` signals at the second. The
+`--resume` after such a SIGTERM begins with the task's `stopped` notification and an empty turn (`stopped_task`, p05).
 
 What it plays that no log showed:
 - an `ignore_interrupt` step: an interrupt is answered and ends nothing, a stand-in for a CLI whose turn is stuck, which
@@ -133,6 +134,9 @@ What the logs show that it doesn't play:
   `tool_use` here (p35's), which housekeepd doesn't read;
 - p04: a turn an interrupt ends at its `init` has no thinking block, which housekeepd doesn't read. Here the block comes,
   unless the interrupt was read before the line was taken;
+- a SIGTERM that lets a task's own turn begin (p07, termd_2 to termd_24): the real CLI exited 143 0.37 to 0.62 s after
+  the signal, and in three of the 11 runs (termd_2 c, termd_3 a, termd_8 a) began the model call (`message_start`)
+  first. Here it exits right after the `status`;
 - a SIGTERM while the model writes, no tool running (p33): the stream's text deltas went on for 0.40 to 0.53 s after the
   signal (housekeepd adds them to a live text), then exit 143 with no assistant text and no result. Here it exits at
   once;
@@ -205,6 +209,11 @@ TASK_AFTER_S = 3
 # p08; a SIGTERM in the first ~1 ms let none out, p05, p07); an end during a foreground call was folded in at the
 # call's result, with no turn of its own (p01, two runs).
 TASK_TURN_AFTER_S = 0.009
+# The first part of that gap, in which a SIGTERM ends the process with no `init`: the CLI had not yet taken the end off
+# its queue. R71 probe: a SIGTERM read 0 or 1 ms after the result (the driver's own clock, about +-1 ms) dropped the
+# turn in 8 of 8 runs (p05; p07 termd_0, termd_1), and one 2 ms or later let the `init` and `status` out first, then
+# exited 143 in 11 of 11 (p07 termd_2 to termd_24): the boundary lies between 1 and 2 ms, so 2.
+TASK_TURN_DROP_S = 0.002
 # What a run may begin with, before its first line is taken: how the process starts (`start_after`), what it finds in
 # the session (`stopped_task`), what it will do (`kill_at`) and how it will leave (`linger`). A turn's own steps can't
 # carry them: an interrupt that cuts the turn first skips them.
@@ -560,7 +569,7 @@ class Fake:
         self.killed_at(state)
 
     def killed_at(self, frame):
-        """A `kill_at` of this frame (a lifecycle state, or `init`) signals the process now."""
+        """A `kill_at` of this frame (a lifecycle state, `init`, or `taken`) signals the process now."""
         if self.kill_at and frame == self.kill_at[0]:
             signum, self.kill_at = self.kill_at[1], None
             self.log(kill_at=frame)
@@ -735,9 +744,10 @@ class Fake:
     def after_turn(self):
         """A line's turn has its result out: each background task that ended in it, and that no tool result folded in,
         gets a turn of its own now, TASK_TURN_AFTER_S after that result, in this thread, before anything else the script
-        does (p02, p03 of the R71 probe). A SIGTERM before its `init` exits with none, and the turn never runs (p05,
-        p07: the real CLI's first ~1 ms); one later lets the `init` and `status` out first (`turn`'s burst), and stdin's
-        end changes nothing (p06). An interrupt's error result is followed by them too (not probed)."""
+        does (p02, p03 of the R71 probe). A SIGTERM in the first TASK_TURN_DROP_S of the gap exits with no `init`, and
+        the turn never runs (p05, p07: the real CLI's first ~1 ms); one later lets the `init` and `status` out first
+        (`task_turn`'s burst), and stdin's end changes nothing (p06). An interrupt's error result is followed by them
+        too (not probed)."""
         with self.cond:
             ended, self.task_turns = self.task_turns or [], None
         for bg in ended:
@@ -925,7 +935,10 @@ class Fake:
         good result (r0 "kill_started_2nd" of the R31 probe), at a tool result's fold (r10), or, as a run's first step,
         the first line at its `started` or its `init`: a SIGKILL there leaves no session (r02 to r05; p16, p17 of the R57
         probe). With `"signal": 15` it is a SIGTERM instead, where the R57 probe sent its own (p18 to p20, p25, p26): at
-        the first line's `started` it leaves no session either (p25), at its `init` the session is kept (p26)."""
+        the first line's `started` it leaves no session either (p25), at its `init` the session is kept (p26). `taken`
+        is the moment the CLI takes a background task's end off its queue to answer it, TASK_TURN_DROP_S after the
+        result of the turn the task ended in (no frame shows it): a SIGTERM there lets the task's `init` and `status`
+        out first (p07's termd_2 to termd_24)."""
         self.kill_at = (step["kill_at"], step.get("signal", signal.SIGKILL))
 
     def do_partial(self, step):
@@ -1081,16 +1094,25 @@ class Fake:
 
     def task_turn(self, bg, after, burst):
         """A background task's own turn, which no line started: an init and a status naming none, its text, and a result
-        with no lifecycle frame (b02 of the R31 build; p02, p03 of the R71 probe). It begins `after` seconds from now,
-        or with `then_after` once that file exists (60 s at most): a test that needs a stop before the turn stretches
-        the gap."""
+        with no lifecycle frame (b02 of the R31 build; p02, p03 of the R71 probe). It begins `after` seconds from now.
+        With `burst` (the turn that waited for a line's turn, `after_turn`) the gap has two parts, as the real CLI's did
+        (p05, p07): in the first TASK_TURN_DROP_S a SIGTERM exits 143 at once, with no `init`; then the CLI has taken
+        the end off its queue (`kill_at` of `taken` signals there), and a SIGTERM waits for the turn's `init` and
+        `status` and exits after them. `then_after` holds the first part until that file exists (60 s at most): a test
+        that needs a stop before the turn stretches the gap, and a gate drops any stop before its file."""
         gate = bg.get("then_after")
+        first = min(after, TASK_TURN_DROP_S) if burst else after
         if gate is None:
-            time.sleep(after)
+            time.sleep(first)
         else:
             end = time.monotonic() + 60
             while not os.path.exists(gate) and time.monotonic() < end:
                 time.sleep(0.01)
+        if burst:
+            self.burst = True
+            self.killed_at("taken")
+            if gate is None:
+                time.sleep(after - first)
         self.turn(burst=burst)
         self.assistant({"type": "text", "text": bg["then_result"]})
         self.result("success", bg["then_result"], False, [], lines=False)
