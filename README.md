@@ -528,7 +528,9 @@ which words it started, it can be lost if Claude Code is killed outright in the 
 that reply and saving it, because it says which words it started, not when it saved them). Open prompts are void, and
 Claude asks again. If a restart cuts the same turn off a second time, the case goes idle with a line and a push, and
 waits for you; a turn that finishes, or anything you type, starts the count again. A queued case starts its own text,
-and an out-of-limit case keeps its time. So a restart or a reboot of the hub can be one of Claude's own steps.
+and an out-of-limit case keeps its time. Killed outright (SIGKILL, an out-of-memory kill, a power loss) in the second or
+two after a turn ends well, housekeepd carries that finished turn on once more: a `restarted` line and one more Claude
+turn, never a lost one (docs/limitations.md). So a restart or a reboot of the hub can be one of Claude's own steps.
 
 Everything here goes through the API. `POST /api/ask` takes `{text, case?}`, `{case, look: true}`, the no-words start, or
 `{finding}`, a finding's `id` from the status: its case, opened now if it has none, and the no-words start. It answers 202

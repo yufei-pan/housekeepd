@@ -877,6 +877,22 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-06, "Keep and resend, write it down (Recommended)". Narrowed 2026-11-17 (R31), chief's decision C82
   (not the user's words; the user may reverse it): Q24's option A, "replace the entry with the narrower one".
 
+### A crash of housekeepd just after a turn ends carries the turn on once more
+- Kind: known limitation.
+- What the operator sees: after housekeepd is killed outright (SIGKILL, an out-of-memory kill, a power loss) in the
+  second or two between a turn's good end and Claude Code's exit (about 1.3 to 2.7 s: the 1 s grace, up to a second
+  more until `tick`'s next run closes Claude Code's input, and Claude Code's 0.26 to 0.72 s exit), the case gets
+  `restarted: housekeepd restarted` and one more Claude turn with nothing to carry on; a result push asked for comes
+  after it. A normal restart does the same only where housekeepd can't tell at the stop that the turn had ended;
+  design.md's *Restart* names these cases, such as a stop that begins in the milliseconds before the good result is
+  read, a store write that fails at the process's end, or a background task that ends after the turn's good result
+  with no turn of its own (no probe has shown one) followed by a restart before the exit.
+- Why: nothing runs at a hard kill, so the row can only say what was written while the process lived, and a row that
+  calls a live process's turn over drops the turn whenever the process starts another; a repeat is better than a loss.
+- Revisit when: it is seen in practice.
+- Approved: 2026-11-22, chief's decision C181 (not the user's words; the user may reverse it): Q42's option A,
+  "approve it as written".
+
 ### A Stop that gets no answer to its cancel names none of the words it sent
 - Kind: known limitation.
 - What the operator sees: Stop asks Claude Code to cancel the words waiting in its own queue, and the line names the

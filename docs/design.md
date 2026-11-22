@@ -1455,10 +1455,12 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   note's entry, so a cut after it holds none of the note's words, and the words told at start-up, written at that
   `init`, leave one per `init` from the note's own on, so a cut holds only those still waiting; what was taken goes
   with neither the next carry-on nor the next message. No such process is logged: the empty turn was seen only on
-  2.1.330 (R71's and R73's probes), which sends the frames. A `queued` case starts its own text from `tick`, and a
-  `limited` one keeps its `agent_resume_at`. With no usable `command`, `running`, `waiting`, `closing` and `queued`
-  cases go `idle`/`failed` with a line saying why, and keep their words; a turn that was cut off also pushes. A
-  `limited` one finds out at its next try.
+  2.1.330 (R71's and R73's probes), which sends the frames. Several orders above cost something only when a daemon's
+  stop lands within a few milliseconds after one frame (a SIGTERM in the first ~1 ms after a result that a task's own
+  turn follows is one): only a deploy or a restart landing in that window brings one, and each costs what the text above
+  says for it. A `queued` case starts its own text from `tick`, and a `limited` one keeps its `agent_resume_at`. With no
+  usable `command`, `running`, `waiting`, `closing` and `queued` cases go `idle`/`failed` with a line saying why, and
+  keep their words; a turn that was cut off also pushes. A `limited` one finds out at its next try.
 - *A spawn that can't start* (`Popen` fails, or no thread for the reader) is a failure line, `idle`/`failed`, and the
   words it was given and never answered (its own, and what reached its outbox, each with whether someone typed it) wait
   in `agent_held` for the next message; nothing retries. A new session that never began isn't kept. The same ending
