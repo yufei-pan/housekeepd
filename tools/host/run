@@ -974,7 +974,7 @@ def with_unknown(text, unknown):
 
 
 def disk_summary(usage, inodes, stopped=None):
-    """"ok (12)" or the worst ones, red or amber as their findings: those the kernel stopped first, then those short
+    """"ok (12)" or the worst ones, red or amber as their findings: those stopped (`stop_of`) first, then those short
     of space or of inodes."""
     rows = [(u / t * 100.0, cell(m, 30)) for m, (u, t) in usage.items()]
     rows += [(u / t * 100.0, cell(m, 30) + " inodes") for m, (u, t) in inodes.items()]
