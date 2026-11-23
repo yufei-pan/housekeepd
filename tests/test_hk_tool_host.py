@@ -355,6 +355,47 @@ def test_a_filesystem_forced_read_only_without_an_error_is_skipped_as_before():
     assert host.stopped_filesystems(mounts, GLOBS) == {} and host.disk_targets(mounts, GLOBS) == []
 
 
+# Healthy filesystems whose options hold the letters `ro` without being the word: `errors=remount-ro` (the probe's line
+# from before its trigger_fs_error, verbatim), and, in the same shape, a vfat's `errors=remount-ro` (the options
+# fat_show_options prints, fs/fat/inode.c, from the source: no run) and a btrfs subvolume named root (the probe's
+# healthy btrfs line with its subvolume changed). Every `errors=` option holds the letters `ro` (in "errors"), so
+# matching the words as substrings made a false fail of every filesystem that prints one.
+HEALTHY_WITH_RO_LETTERS = (
+    "2364 3178 7:9 / /srv/ext4 rw,relatime - ext4 /dev/loop9 rw,errors=remount-ro\n"
+    "2472 3178 8:1 / /srv/vfat rw,relatime - vfat /dev/sda1 rw,fmask=0022,dmask=0022,codepage=437,iocharset=ascii,"
+    "shortname=mixed,errors=remount-ro\n"
+    "2473 3178 0:137 /root /srv/btrfs-root rw,relatime - btrfs /dev/mapper/r80-btrfs "
+    "rw,ssd,discard=async,space_cache=v2,subvolid=256,subvol=/root\n")
+
+
+def test_the_words_are_whole_words_a_healthy_errors_option_is_no_stop():
+    mounts = host.read_mounts(HEALTHY_WITH_RO_LETTERS)
+    assert host.stopped_filesystems(mounts, GLOBS) == {} and keys(host.judge_stopped({})) == []
+    assert host.disk_targets(mounts, GLOBS) == ["/srv/btrfs-root", "/srv/ext4", "/srv/vfat"]    # and all three measured
+
+
+def test_a_filesystem_at_an_off_limits_and_an_ordinary_path_is_named_by_the_ordinary_one():
+    """One filesystem at a pooled (off-limits) path and an ordinary one, the probe's lines with their mount points changed.
+    The pooled path is the shorter, so a pick that ignored off-limits would name it and drop the filesystem from the card."""
+    healthy = host.read_mounts("2364 3178 7:9 / /srv/pool rw,relatime - ext4 /dev/loop9 rw,errors=remount-ro\n"
+                               "2365 3178 7:9 / /srv/ext4-bind rw,relatime - ext4 /dev/loop9 rw,errors=remount-ro\n")
+    assert host.disk_targets(healthy, GLOBS) == ["/srv/ext4-bind"] and host.stopped_filesystems(healthy, GLOBS) == {}
+    stopped = host.read_mounts("2364 3178 7:9 / /srv/pool rw,relatime - ext4 /dev/loop9 rw,errors=remount-ro,emergency_ro\n"
+                               "2365 3178 7:9 / /srv/ext4-bind rw,relatime - ext4 /dev/loop9 rw,errors=remount-ro,emergency_ro\n")
+    assert host.disk_targets(stopped, GLOBS) == ["/srv/ext4-bind"]
+    assert keys(host.judge_stopped(host.stopped_filesystems(stopped, GLOBS))) == [("fail", "readonly:/srv/ext4-bind")]
+
+
+def test_an_off_limits_filesystem_the_kernel_stopped_gets_its_finding_and_is_never_statted():
+    """The finding reads only the mount table, so it needs no stat of a pooled mount (which wakes every disk behind it)."""
+    mounts = host.read_mounts("2460 3178 7:12 / /srv/pool rw,relatime - ext4 /dev/loop12 rw,shutdown\n")
+    stopped = host.stopped_filesystems(mounts, GLOBS)
+    assert keys(host.judge_stopped(stopped)) == [("fail", "readonly:/srv/pool")]
+    statted = []
+    assert host.collect_disks(mounts, lambda p: statted.append(p) or (50, 50), GLOBS) == {} and statted == []
+    assert host.disk_targets(mounts, GLOBS) == []    # off-limits: no fill finding, no samples
+
+
 def test_a_stopped_filesystem_shows_on_the_card_and_in_the_run(tmp_path, monkeypatch):
     """A btrfs that forced itself read-only left the card without a word, and its fill finding resolved."""
     root = build_root(tmp_path)
