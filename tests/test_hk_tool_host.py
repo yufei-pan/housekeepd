@@ -311,20 +311,20 @@ XFS_SHUT_DOWN = "2468 3178 252:4 / /srv/xfs-io rw,relatime - xfs /dev/mapper/r80
 # (erofs_fc_fill_super) and adds its options (erofs_show_options).
 FORCED_READ_ONLY = (
     "2470 3178 7:30 / /srv/erofs rw,relatime - erofs /dev/loop30 ro,user_xattr,acl,cache_strategy=readaround\n")
-# A vfat and an msdos mounted with `nfs=nostale_ro` are forced read-only at mount, the stopped shape with no error behind
-# it: fat_fill_super sets SB_RDONLY (fs/fat/inode.c:1587-1588, v7.0) and fat_show_options prints the option (:1028-1029,
-# the one function serves both types). Built from that source, from no run.
+# A vfat and an msdos mounted with `nfs=nostale_ro` are forced read-only at mount, the stopped shape with no error
+# behind it: fat_fill_super sets SB_RDONLY (fs/fat/inode.c:1587-1588, v7.0) and fat_show_options prints the option
+# (:1028-1029, the one function serves both types). Built from that source, from no run.
 FAT_NFS_NOSTALE_RO = (
     "2474 3178 8:2 / /srv/vfat-nfs rw,relatime - vfat /dev/sda2 ro,fmask=0022,dmask=0022,codepage=437,iocharset=ascii,"
     "shortname=mixed,errors=remount-ro,nfs=nostale_ro\n"
     "2475 3178 8:3 / /srv/msdos-nfs rw,relatime - msdos /dev/sda3 ro,fmask=0022,dmask=0022,codepage=437,"
     "errors=remount-ro,nfs=nostale_ro\n")
-# An ext4 with errors=remount-ro after an error on a kernel before d3476f3dad4a (in 6.12-rc1, and the stable updates that
-# took it): v6.11's ext4_handle_error sets `ro` on the filesystem, its mounts keep `rw`. Built from the v6.11 source, from no
-# run, to model v6.11's printer, which has neither `emergency_ro` nor `shutdown` (they came in 6.14.2 and 6.15): the probe's
-# ext4 line from before its error (`rw,errors=remount-ro`, the one in HEALTHY_WITH_RO_LETTERS) with the filesystem's `rw`
-# turned to `ro`. An ext4 with the read-only feature, mounted without `ro`, has the same shape (the filesystem's `ro`, the
-# mount's `rw`), and need not carry errors=remount-ro.
+# An ext4 with errors=remount-ro after an error on a kernel before d3476f3dad4a (in 6.12-rc1, and the stable updates
+# that took it): v6.11's ext4_handle_error sets `ro` on the filesystem, its mounts keep `rw`. Built from the v6.11
+# source, from no run, to model v6.11's printer, which has neither `emergency_ro` (from 6.14.2 and 6.15) nor `shutdown`
+# (from 6.15): the probe's ext4 line from before its error (`rw,errors=remount-ro`, the one in HEALTHY_WITH_RO_LETTERS)
+# with the filesystem's `rw` turned to `ro`. An ext4 with the read-only feature, mounted without `ro`, has the same
+# shape (the filesystem's `ro`, the mount's `rw`), and need not carry errors=remount-ro.
 EXT4_STOPPED_OLD_KERNEL = "2471 3178 7:31 / /srv/ext4-old rw,relatime - ext4 /dev/loop31 ro,errors=remount-ro\n"
 
 
@@ -345,9 +345,9 @@ def test_a_filesystem_the_kernel_stopped_is_one_fail_finding_and_stays_measured(
     # one finding per filesystem, named as the disks are: a bind or a second subvolume is not a second one
     assert keys(j) == [("fail", "readonly:/srv/btrfs"), ("fail", "readonly:/srv/ext4"), ("fail", "readonly:/srv/ext4-sd")]
     text = {f.key: f.text for f in j.findings}
-    # true of every shape the rule takes (a mount-time one too): the filesystem's state, the mount's, and the log for why
+    # true of every shape the rule takes (a mount-time one too): the filesystem's state, the mount's, and where to look
     assert text["readonly:/srv/btrfs"] == ("/srv/btrfs (btrfs on /dev/mapper/r80-btrfs) is read-only though mounted "
-                                           "read-write, so its writes fail. The kernel log says why (journalctl -k)")
+                                           "read-write, so its writes fail. See the kernel log (journalctl -k)")
     assert text["readonly:/srv/ext4"].startswith("/srv/ext4 (ext4 on /dev/loop9) is read-only though mounted read-write")
     assert text["readonly:/srv/ext4-sd"].startswith("/srv/ext4-sd (ext4 on /dev/loop12) is shut down though mounted read-write")
     # still measured: its fill finding and its samples go on while it is stopped
@@ -371,7 +371,7 @@ def test_a_filesystem_forced_read_only_without_an_error_is_skipped_as_before():
 
 def test_an_ext4_on_a_kernel_that_still_sets_ro_after_an_error_is_a_stop():
     """On a kernel before d3476f3dad4a (in 6.12-rc1, and the stable updates that took it) ext4 says its stop with the
-    filesystem's `ro`, which master read as read-only on purpose."""
+    filesystem's `ro`, which the rule before this change read as read-only on purpose."""
     mounts = host.read_mounts(EXT4_STOPPED_OLD_KERNEL)
     j = host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))
     assert keys(j) == [("fail", "readonly:/srv/ext4-old")]
@@ -386,8 +386,8 @@ def test_a_fat_forced_read_only_by_nfs_nostale_ro_is_skipped_as_before():
 
 
 # A vfat mounted `nfs=stale_rw` is not forced read-only: fat_show_options prints that option for any nfs= setting but
-# nostale_ro (fs/fat/inode.c:1028-1031, v7.0), and only nostale_ro sets SB_RDONLY at mount (:1587-1588). One that then stopped
-# has the stopped shape with the option beside it. Built from that source, from no run.
+# nostale_ro (fs/fat/inode.c:1028-1031, v7.0), and only nostale_ro sets SB_RDONLY at mount (:1587-1588). One that then
+# stopped has the stopped shape with the option beside it. Built from that source, from no run.
 FAT_NFS_STALE_RW_STOPPED = (
     "2476 3178 8:4 / /srv/vfat-srw rw,relatime - vfat /dev/sda4 ro,fmask=0022,dmask=0022,codepage=437,iocharset=ascii,"
     "shortname=mixed,errors=remount-ro,nfs=stale_rw\n")
@@ -400,14 +400,15 @@ def test_a_stopped_vfat_with_nfs_stale_rw_is_a_stop():
     assert host.disk_targets(mounts, GLOBS) == ["/srv/vfat-srw"]
 
 
-# An ext4 stopped on a kernel before d3476f3dad4a whose options hold a plain `ro` and no errors= word: v6.11's
-# ext4_show_options prints errors=remount-ro only when it differs from the superblock's own default (fs/ext4/super.c:2971-2973),
-# so a stopped ext4 can show `ro` alone. Built from that source, from no run.
+# An ext4 stopped on a kernel before d3476f3dad4a whose options hold a plain `ro` and no errors= word:
+# _ext4_show_options prints errors=remount-ro only when it differs from the superblock's own default (v6.11
+# fs/ext4/super.c:2971-2973; v7.0 :3004-3006, the same rule), so a stopped ext4 can show `ro` alone. Built from that
+# source, from no run.
 EXT4_STOPPED_PLAIN_RO = "2602 3178 7:62 / /srv/ext4-ro rw,relatime - ext4 /dev/loop62 ro\n"
 
 
 def test_an_ext4_line_with_a_plain_ro_and_no_errors_word_is_a_stop():
-    """The ext4 `ro` counts without an `errors=remount-ro` beside it: the old printer leaves that word out when it is the
+    """The ext4 `ro` counts without an `errors=remount-ro` beside it: the printer leaves that word out when it is the
     superblock's default."""
     mounts = host.read_mounts(EXT4_STOPPED_PLAIN_RO)
     assert keys(host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))) == [("fail", "readonly:/srv/ext4-ro")]
@@ -416,12 +417,13 @@ def test_an_ext4_line_with_a_plain_ro_and_no_errors_word_is_a_stop():
 
 # One stopped line per type `RO_ON_ERROR` lists, written out here and not read from it, so that dropping a type from the
 # list fails its own line. Each is the stopped shape: the filesystem's own options say `ro`, its mount's say `rw`
-# (fs/proc_namespace.c show_mountinfo prints the two apart). The btrfs line is the probe's (a 7.0 kernel, 2026-11-23); the
-# f2fs line is a real 7.0 host's, shortened, with its `rw` turned `ro` and its errors option set to what a kernel that sets
-# `ro` on an error prints (v6.11: errors=remount-ro); the rest are built from each driver's show_options in the v7.0 source,
-# from no run (ext3 and ext4: the probe's ext4 line from before its error, as in HEALTHY_WITH_RO_LETTERS, with `rw` turned
-# `ro`, which is v6.11's printer for a stopped ext4: it has neither `emergency_ro` nor `shutdown`; one driver serves both;
-# ext2, nilfs2 and jfs print no errors option at their default).
+# (fs/proc_namespace.c show_mountinfo prints the two apart). The btrfs line is the probe's (a 7.0 kernel, 2026-11-23).
+# The f2fs line is a real f2fs mountinfo line read on a 7.0 host, shortened, with its `rw` turned `ro` and its errors
+# option set to what a kernel that sets `ro` on an error prints (v6.11: errors=remount-ro). The vfat, msdos and exfat
+# lines are built from their show_options in the v7.0 source, from no run. The ext3 and ext4 lines model v6.11's printer
+# for a stopped ext4 (one driver serves both; it has neither `emergency_ro` nor `shutdown`): the probe's ext4 line from
+# before its error, as in HEALTHY_WITH_RO_LETTERS, with `rw` turned `ro`. ext2, nilfs2 and jfs print no errors option at
+# their default (fs/ext2/super.c:290-301, fs/nilfs2/super.c:691-694, fs/jfs/super.c:672-675).
 STOPPED_PER_TYPE = [
     ("btrfs", "ro,ssd,discard=async,space_cache=v2,subvolid=5,subvol=/"),
     ("ext2", "ro"),
