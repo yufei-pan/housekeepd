@@ -550,17 +550,20 @@ Mount = namedtuple("Mount", "source target fstype opts dev root super_opts")
 #                continue); since 930c6ab93492 (6.12-rc1, and the stable updates that took it) it sets no `ro`, and it forces
 #                none at mount
 #   ext2, ext3, ext4  the ext2 driver: fs/ext2/super.c:80, ext2_error, with errors=remount-ro. The ext4 driver serves ext3,
-#                and on many kernels ext2 too (CONFIG_EXT4_USE_FOR_EXT2): its ext4_handle_error set `ro` on an error before
-#                d3476f3dad4a (6.12-rc1, and the stable updates that took it; v6.11 super.c:742); after it a stop says
-#                `emergency_ro` (from 6.14.2), `shutdown` (from 6.15) or nothing.
+#                and ext2 where the ext2 driver is not built (CONFIG_EXT4_USE_FOR_EXT2, which needs CONFIG_EXT2_FS=n). Before
+#                d3476f3dad4a (6.12-rc1, and the stable updates that took it) its ext4_handle_error set `ro` on an error
+#                under errors=remount-ro (v6.11 super.c:742), and on an abort under any errors= (ext4_abort passes force_ro,
+#                v6.11 ext4.h:3160); after it a stop says `emergency_ro` (from 6.14.2), `shutdown` (from 6.15) or nothing.
 # Other shapes the rule takes: an emergency remount (sysrq u, fs/super.c do_emergency_remount_callback) sets every
 # filesystem's `ro` and no mount's. Three forced at mount with no failure behind them read as stops: an ext4 with the
 # read-only feature (ext4_feature_set_ok, fs/ext4/super.c:3633-3636) or of a revision above what its driver knows
 # (ext4_setup_super, :3102-3106, applied at :5611-5612), and an ext2 of too high a revision (fs/ext2/super.c:656). vfat and
 # msdos with `nfs=nostale_ro` are forced `ro` at mount (fs/fat/inode.c:1587-1588), and print the option (:1028-1029): they
 # are no stop. Any other type whose own options say `ro` is skipped, as before. Where a stop leaves no sign there, the tool
-# does not see it: a shut-down XFS (probed), an f2fs from 6.12, an ext4 on a kernel that prints neither word (kernel
-# source; docs/limitations.md).
+# does not see it (deferred, docs/limitations.md): a shut-down XFS (probed on a 7.0 kernel); and, from kernel source only,
+# an ext4 on a kernel that prints neither word, or shut down before 6.15 (by hand, or by the kernel when its disk goes
+# away); an f2fs after a shutdown, on any kernel, or after a critical error except under errors=remount-ro before
+# 930c6ab93492; an exFAT shut down; a btrfs shut down from 6.19 (CONFIG_BTRFS_EXPERIMENTAL).
 RO_ON_ERROR = {"btrfs", "ext2", "ext3", "ext4", "vfat", "msdos", "exfat", "f2fs", "nilfs2", "jfs"}
 
 
