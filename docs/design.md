@@ -711,7 +711,10 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
 - `status`: one finding per line, `<level> [<key>] <text>`. Levels are ok, note, warn and fail (and tolerant
   synonyms). The info string may add a kind (`security`, `hog`, `detector`), `hold=`, `known=`, `again=` and the bare word
   `group`, for `security` only: the block's first line is then its head, `<level> [<group key>] <words>`, and the rest
-  are its members.
+  are its members. A line `unknown [<key>] <why>` (`Report.unknown`; the word in any case, the words optional) is no
+  finding: the tool says it could not look at that key. `parse()` puts it in `Parsed.unknown`, never in the findings or
+  the bad lines, and nothing draws it (`md.js` reads it the same way); see "Closing" for what the engine does with it.
+  Without a key it is a bad line.
 - `metrics`: `<name> <number>` lines, stored as history.
 - `chart`: JSON, either a history chart (metrics from the store) or data the tool computed.
 - `log`: lines shown as they are, in a box.
@@ -953,10 +956,15 @@ markdown goes through `blocks.parse()`, and its findings are matched against the
   printed and moves no miss streak. `_could_not_tell` is the one answer every place that acts on an absence asks:
   `_apply_ok` asks it once for the four places of a scheduled run (the close of a missing finding, the `seen` members a
   group drops, the CVE watch's old-form items, and the inventory's rows), and a Resolve check asks it for its own run
-  (see "A check" below). A group's level and a case's fix buttons are not among them: they follow what a run printed,
-  even a run that can't tell, because no shipped tool prints a fail-level member in a group, or a partial set of buttons
-  on a run that can't tell; a tool that did would need that settled first. A closing `fail` gets "Resolved" only if its
-  push reached the phone; a push still waiting is withdrawn instead.
+  (see "A check" below). The two of them that act on one finding's absence, the close and the check, ask it through
+  `_could_not_tell_about`, which adds the run's `unknown [<key>]` lines: a key the tool says it could not look at (a
+  mount the host card could not read) holds its open finding as an incomplete run would, for that finding alone (no
+  miss, no close, a check answers `unknown` with the tool's words), and the rest of the run counts as whole. A finding
+  the run prints under that key is that finding; a key with no open row opens nothing. A group's level and a case's
+  fix buttons are not among them: they follow what a run printed, even a run that can't tell, because no shipped tool
+  prints a fail-level member in a group, or a partial set of buttons on a run that can't tell; a tool that did would
+  need that settled first. A closing `fail` gets "Resolved" only if its push reached the phone; a push still waiting is
+  withdrawn instead.
 - **Unreachable hosts.** A host that has not answered for 3 minutes gets one host finding (a `fail`, or a `warn`
   when `may_be_off`), and its cards' grey warnings go. A tool that fails while its host answers greys its card and
   keeps the last good output; after 10 minutes it warns.
@@ -1101,7 +1109,9 @@ than the run last applied for that tool and host (`latest.run_id`), so `apply` o
 the host never undoes a newer one, whether a check's or the next scheduled run's. Under the lock it then reads what the run printed (`_printed`, folded as `_apply_ok` folds groups): a run that
 failed, timed out or didn't reach the host, or one that was incomplete (exit 3) or cut off at the output cap and didn't print
 the finding, is `unknown` and changes nothing (while housekeepd stops, every check is `unknown`, "housekeepd is
-stopping": `apply` applied nothing); a finding
+stopping": `apply` applied nothing), and so is one that says it could not look at the finding's key and doesn't print
+it (`unknown [<key>] <why>`: "<tool> on <host> could not tell: <why>"; a superseded check reads the line from the newer
+run's stored output); a finding
 the run printed, for which an open finding exists for (tool, host, ident), is `still` with that row's level and text now,
 whatever became of its case or of the case's own row (a flap can close it and open another) (a `finding` case
 closes `a rule case follows` when the check is the fail's second sighting, a rule case `no longer fail` when it drops to

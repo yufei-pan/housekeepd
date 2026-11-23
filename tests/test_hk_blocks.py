@@ -499,3 +499,14 @@ def test_the_walkers_end_asks_the_blocks_in_the_order_given_each_on_a_line_of_it
     assert w.end() == "z\nthree\ntwo\n"    # a line end goes in before the first block that gives text
     w = blocks.Walker({"a": _Owes("")})
     assert w.feed("z") == "" and w.end() == "z"    # and none before a block that gives ""
+
+
+def test_an_unknown_line_names_a_key_the_tool_could_not_look_at():
+    p = parse("```status\nfail [disk:/] / at 96%\nunknown [disk:/srv/a] /srv/a did not answer\nUNKNOWN: [inodes:/srv/a]\n"
+              "Unknown [k]   spaced  words  \nunknown\nunknown no key here\nunknown [ ] blank key\n```\n"
+              "```status security\nunknown [listen:tcp/1] could not read\n```\n")
+    assert p.unknown == {"disk:/srv/a": "/srv/a did not answer", "inodes:/srv/a": "", "k": "spaced  words",
+                         "listen:tcp/1": "could not read"}
+    assert [f.key for f in p.findings] == ["disk:/"]    # never a finding
+    assert p.bad_lines == ["unknown", "unknown no key here", "unknown [ ] blank key"]    # no key: a bad line, as before
+    assert parse("```status\nfail [x] y\n```").unknown == {}

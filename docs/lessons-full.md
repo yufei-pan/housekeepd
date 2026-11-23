@@ -1627,3 +1627,34 @@ entries go last, in the same commit as the change:
   stop. A state that reads like a finding's but breaks what that finding's readers rely on (`readonly:` promises that
   a measured filesystem stays measured; a disconnected mount can't be measured, as its reads fail too) gets a key of its
   own: reusing the key would make it say what isn't so.
+
+## 2026-11-23 A key a tool could not look at is said for that key, and holds only its own finding
+- Changed: the tools' status block has a new line, `unknown [<key>] <why>` (`hktool`'s `Report.unknown`): "I could not
+  look at this key". `blocks.parse` reads it into `Parsed.unknown` (`{key: words}`), never a finding and never a bad
+  line, and `web/md.js`'s `parseStatus` reads it the same way (the parity test holds them alike) and draws nothing for it;
+  the terminal draws from `parse()`, so it shows nothing either. A line with no key is a bad line, as before. The engine
+  asks it at the two places that act on one finding's absence, through one function beside `_could_not_tell`,
+  `_could_not_tell_about`: `_apply_ok`'s close of a missing finding skips that one row (no miss counted, its streak not
+  moved, no close), and a Resolve check on it answers `unknown`, "<tool> on <host> could not tell: <why>", and leaves the
+  case open; when a scheduled run superseded the check, the line is read from the stored output that path already
+  parses. A finding printed under the same key is that finding, and the line is ignored for it; a key with no open row
+  opens nothing; the run-wide readers of "could not tell" (a group's members, the CVE watch's old-form items, the
+  inventory's rows) stay run-wide; every other finding of the run counts as on any whole run. The host card is the
+  first to print it: a mount it could not read gets `unknown` for its `disk:` and `inodes:` keys, and an XFS one for its
+  `readonly:` key (the next entry).
+- Why we had to change: a mount the host card could not read was left out of the run, so an open "disk at 96%" finding
+  on it counted two misses and closed, with a "Resolved" where it had pushed, though nothing was read (the core's
+  deferred entry "A mount the host tool can't read", 2026-11-23). The only "I could not look" a tool had was exit 3, for
+  the whole run; a FUSE daemon that hangs or dies stays so until someone acts, and exit 3 for that long would keep every
+  other finding of the card from closing and answer every Resolve on it "could not tell" (the 2026-11-11 lesson
+  "Reachable means beyond loopback or published by a tunnel": a lasting "could not look" is no exit 3).
+- Original design was wrong because: "I could not look" had one size, the run (exit 3, `_could_not_tell`), while a
+  card's reads fail one at a time. A read that failed had to hold the whole card or say nothing, and to an engine that
+  closes on absence, saying nothing reads as "gone".
+- Lesson: where a record closes on its absence, a source that reads several things says "I could not look" for each
+  thing it could not read, keyed as that thing's records are, beside the run's own answer, and every reader of an
+  absence asks the two through one function (the 2026-11-14 lesson "One answer says whether a run can vouch for an
+  absence"): the thing that could not be read holds its own records alone, and the rest of the run counts as whole. It
+  is 2026-11-06 "A check fails the part it guards" per key, and it narrows 2026-11-01's exit 3, which stays for a
+  source that fails for a run or two. The line is a new word of the status block, so the tool library, the parser, the
+  page's copy of the parser and the engine learned it in one change (2026-11-06 "Status fence words are an API").

@@ -5497,3 +5497,71 @@ def test_the_daily_look_reads_how_a_case_closed(engine):
     evidence = engine.cases.evidence_for(engine.store.case(look), engine.clock.t)
     assert "- note, closed (resolved by the user: new fan): the fan is loud" in evidence
     assert "- ask, closed (dismissed): x" in evidence
+
+
+# -- "I could not look at this key": an `unknown [<key>]` line (R83) ---------------------------------------------------
+
+DISK_FAIL = "fail [disk:/srv/fuse] /srv/fuse at 96% (1 GiB free)"
+UNREAD = "unknown [disk:/srv/fuse] /srv/fuse did not answer"
+
+
+def test_a_finding_whose_key_the_run_could_not_look_at_stays_open_and_the_rest_counts(engine):
+    """Criteria 12 and 13: two whole runs that say they could not look at an open, pushed finding's key leave it as it
+    is (no miss, no close, no Resolved), while another finding the same runs leave out closes as usual."""
+    fail_twice(engine, "vps", DISK_FAIL)
+    feed(engine, "host", "vps", [DISK_FAIL, WARN_UNIT])
+    assert kinds(engine) == ["fail"] and open_idents(engine) == {"disk:/srv/fuse", "unit:smbd"}
+    row = lambda: row_of(engine, "host", "vps", "disk:/srv/fuse")
+    for _ in range(2):
+        feed(engine, "host", "vps", [UNREAD, "unknown [inodes:/srv/fuse] /srv/fuse did not answer"])
+        assert row()["missing_streak"] == 0 and row()["closed"] is None
+    assert open_idents(engine) == {"disk:/srv/fuse"}    # smbd closed: nothing else is held
+    assert row()["text"] == "/srv/fuse at 96% (1 GiB free)" and row()["pushed"] == 1    # its last words stay
+    assert "resolved" not in kinds(engine)
+    feed(engine, "host", "vps", [])    # the mount answers again and is below the line: now gone is gone
+    assert row()["missing_streak"] == 1
+    feed(engine, "host", "vps", [])
+    assert open_idents(engine) == set() and kinds(engine).count("resolved") == 1
+
+
+def test_an_unknown_line_opens_nothing_and_a_printed_finding_wins_over_it(engine):
+    """Criterion 14: a key with no open row opens nothing; a run that prints both the finding and `unknown` for its
+    key counts the finding."""
+    feed(engine, "host", "vps", [UNREAD])
+    feed(engine, "host", "vps", [UNREAD])
+    assert open_idents(engine) == set() and engine.store.cases(limit=10) == []
+    feed(engine, "host", "vps", [DISK_FAIL, UNREAD])
+    feed(engine, "host", "vps", [DISK_FAIL, UNREAD])
+    assert open_idents(engine) == {"disk:/srv/fuse"} and row_of(engine, "host", "vps", "disk:/srv/fuse")["seen_streak"] == 2
+    wait(engine)
+    assert kinds(engine) == ["fail"]
+
+
+def test_resolve_when_the_check_could_not_look_at_the_key_says_so_in_the_tools_words(engine):
+    """Criterion 15: the check's run says it could not look at the case's key: `unknown` with the tool's words, and the
+    case stays open."""
+    fail_twice(engine, "vps", DISK_FAIL)
+    [case] = engine.store.cases(limit=10)
+    engine.runner.script[("host", "vps")] = status_block([UNREAD])
+    answer = engine.resolve_case(case["id"], engine.clock.t)
+    assert (answer["check"], answer["words"], answer["closed"]) == (
+        "unknown", "host on vps could not tell: /srv/fuse did not answer", None)
+    assert engine.store.case(case["id"])["closed"] is None and row_of(engine, "host", "vps", "disk:/srv/fuse")
+    assert "resolved" not in kinds(engine)
+    engine.runner.script[("host", "vps")] = status_block(["unknown [disk:/srv/fuse]", "unknown [inodes:/srv/fuse] x"])
+    answer = engine.resolve_case(case["id"], engine.clock.t)    # no words: the server's own
+    assert answer["words"] == "host on vps could not tell: it could not look at disk:/srv/fuse"
+    engine.runner.script[("host", "vps")] = status_block([UNREAD, DISK_FAIL])    # printed too: still there
+    assert engine.resolve_case(case["id"], engine.clock.t)["check"] == "still"
+
+
+def test_resolve_after_a_newer_run_that_could_not_look_at_the_key_says_so(engine):
+    """Criterion 15, superseded: a scheduled run applied while the check ran is what is read, its unknown line too."""
+    fail_twice(engine, "vps", DISK_FAIL)
+    [case] = engine.store.cases(limit=10)
+    engine.runner = _During(engine, _newer_run(engine, [UNREAD]), status_block([]))
+    answer = engine.resolve_case(case["id"], engine.clock.t)
+    assert answer["check"] == "unknown"
+    assert answer["words"] == ("a run of host on vps that read the host after the check could not tell: "
+                               "/srv/fuse did not answer")
+    assert open_idents(engine) == {"disk:/srv/fuse"} and "resolved" not in kinds(engine)

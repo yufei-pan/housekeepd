@@ -286,6 +286,7 @@ class Parsed:
     charts: list = field(default_factory=list)
     actions: list = field(default_factory=list)
     bad_lines: list = field(default_factory=list)
+    unknown: dict = field(default_factory=dict)    # key -> the tool's words ("" for none): keys it could not look at
 
 
 _STATUS = re.compile(r"^(\S+?):?(?:\s+\[([^\]]+)\])?(?:\s+(\S.*))?$")
@@ -298,6 +299,9 @@ _METRIC_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
 # tool's attribute never breaks an older engine. With two kinds the first wins.
 # `group` is for a security block alone: its first line, the head, gives the group's key and words, and the other lines
 # are its members. A block without a good head reads as a plain one, with `status group` in bad_lines.
+# A line `unknown [<key>] <why>` in any status block (the word in any case, the words optional) is no finding: the tool
+# says it could not look at that key (hktool's Report.unknown), and it goes to Parsed.unknown, never to the findings or
+# bad_lines. The engine leaves that key's open finding as it is (`_could_not_tell_about`). Without a key it is a bad line.
 FINDING_KINDS = ("security", "hog", "detector")
 _KIND_SYNONYMS = {"sec": "security"}
 _HIDE = ("hide", "none", "off")
@@ -366,6 +370,15 @@ def _status_line(line, attrs):
     return Finding(level, key or None, text, *attrs)
 
 
+def _unknown_line(line):
+    """(key, why) of an `unknown [<key>] <why>` line ("" for no words), or None for any other line, one without a key
+    included."""
+    m = _STATUS.match(line.strip())
+    if not m or m.group(1).lower() != "unknown" or not m.group(2) or not m.group(2).strip():
+        return None
+    return m.group(2).strip(), m.group(3).strip() if m.group(3) else ""
+
+
 def _group_of(lines, attrs):
     """(key, text) of the head of a block of `lines` with these attrs, or None: the block isn't a group, or its first
     line is no good head (a status line under a key of GROUP_KEY's, with words of its own; its level isn't read)."""
@@ -390,6 +403,10 @@ def _parse_status(body, p, attrs=("", None, "hide", "hide", False)):
             continue
         if head:
             head = False
+            continue
+        unknown = _unknown_line(line)
+        if unknown is not None:
+            p.unknown[unknown[0]] = unknown[1]
             continue
         f = _status_line(line, shown)
         if f is None:
