@@ -926,36 +926,45 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a message is seen to mislead a session.
 - Approved: 2026-11-06, "I want to explicitly allow this".
 
-### A filesystem the kernel stops without a word in the mount table, or whose statvfs fails, gets no finding
+### Some stops the host tool has no sign for, a statvfs failing otherwise than "not connected", and a disconnected mount's fill get no finding
 - Kind: deferred.
-- What the operator sees: the host card raises `readonly:<mount>` (fail) for a stopped filesystem only where the mount
-  table says so in the filesystem's own options. Where it says nothing, the filesystem stays on the card as a healthy
-  disk, with its fill, and no finding says it stopped:
-  - an XFS that shut down (after a failed log write, or by hand with `xfs_io -x -c shutdown`): its writes and
-    directory reads fail with EIO (probed on a 7.0 kernel);
-  - by the kernel source, not tested on a kernel, some stops of other types, depending on the kernel and on how they
-    stopped: an ext4 on a kernel that no longer sets `ro` after an error and prints neither `emergency_ro` nor
-    `shutdown`, an ext4 or an f2fs shut down, an f2fs after a critical error (unless mounted with `errors=remount-ro` on
-    a kernel before 930c6ab93492), an exFAT shut down, and a btrfs shut
-    down. The comment above `RO_ON_ERROR` in `tools/host/run` gives the kernels and the sources for each.
+- What the operator sees: the host card raises `readonly:<mount>` (fail) for a stopped filesystem where its own options
+  in the mount table say so, where an f2fs's checkpoint error flag is set, and where a stat() of an XFS's mount point
+  answers EIO; and `disconnected:<mount>` (fail) for a mount whose statvfs answers ENOTCONN ("Transport endpoint is not
+  connected"). What none of these reads stays on the card as a healthy disk, with its fill, or leaves it without a word:
+  - an ext4 stopped on a kernel that prints neither `emergency_ro` (6.15, backported in 6.14.2) nor `shutdown` (6.15),
+    or shut down there by hand or by the kernel when its disk goes away (read in the sources of Ubuntu's 6.8, CentOS
+    Stream 9's 5.14 and stable 6.12). Its error count, `/sys/fs/ext4/<dev>/errors_count`, says "has recorded
+    errors", not "stopped": probed on a 7.0 kernel, an error under `errors=continue` raises it while the filesystem
+    stays writable, it stays across mounts until a full fsck, and a shutdown doesn't raise it;
+  - a shut-down exFAT or btrfs: by the source, neither sets `ro`, and neither its getattr nor its options say it;
+  - an f2fs on a kernel without `stat/cp_status` (it is in 6.1's source, not in 5.15's);
+  - a shut-down XFS at a path in off-limits.txt, which is never stat()ed;
+  - a mount whose statvfs fails with an error other than ENOTCONN (a FUSE daemon that is alive and answers EIO, say; not
+    probed): it is left off the card without a word, as before;
+  - beside a `disconnected:<mount>` finding, that mount's open `disk:` or `inodes:` finding closes (a "Resolved" where it
+    had pushed), as its fill can't be read; `disk-trend` makes its run incomplete, and nothing closes for it, for a
+    filesystem whose last sample was at 80% or more, until its samples leave the 6 h window.
+- Why: the host tool reads only signs the kernel itself tests before it refuses a write, read without writing or
+  touching the disk, and these stops leave none (the comment above `RO_ON_ERROR` in `tools/host/run` gives the kernels
+  and the sources); no tool stat()s an off-limits path; only ENOTCONN is the kernel's lasting word for "the program
+  behind this mount is gone" (a FUSE daemon passes its own errors through, so a healthy one can answer ENOSYS for good);
+  and a disconnected mount's fill can't be read, while keeping its finding open would need state kept between runs.
+- Plan for the next version: each item above is put to the maintainer as a proposed known limitation, and ext4's
+  recorded error count as a finding of its own is a question for the maintainer.
+- Revisit when: the maintainer has ruled on each item.
 
-  A mount whose statvfs fails (a FUSE filesystem whose daemon died: "Transport endpoint is not connected") is left out
-  of the card, so its fill finding resolves; `disk-trend` makes its run incomplete, and nothing closes for it, for a
-  filesystem whose last sample was at 80% or more, until its samples leave the 6 h window.
-- Why: the host tool reads a stop only from the filesystem's own options in the mount table (the rule is in the comment
-  above `RO_ON_ERROR`), and on the kernels that comment names these stops leave nothing there. A probe on a 7.0 kernel
-  (2026-11-23, loop devices) showed a shut-down XFS's mountinfo line unchanged, its statvfs answering and its writes
-  failing with EIO. The other cases come from the kernel source, cited in that comment.
-- Plan for the next version: one sign per filesystem, each probed on a real stopped one before it is built, none of them
-  kept between runs. XFS: a `stat()` of the mount point, which answers EIO after a shutdown (xfs_vn_getattr, v7.0
-  source); it reads no directory, so no sleeping disk is expected to wake (reasoning, to be probed). f2fs: the
-  checkpoint error flag (0x8, CP_ERROR_FLAG) in `/sys/fs/f2fs/<dev>/stat/cp_status` (v7.0 source). A failed statvfs gets
-  a finding of its own. For ext4, exFAT and btrfs no sign is known yet: the probe looks for one first, and a case with
-  none is proposed as a known limitation. One lead for ext4, not verified: its error count,
-  `/sys/fs/ext4/<dev>/errors_count` (v7.0 source), says "has had errors", not "stopped". A `getdents` of every mount's
-  root is not the route: by reasoning, it reads a root folder that is no longer cached from its disk, which can wake a
-  sleeping one, and in the probe a shut-down ext4 still answered it, so it shows nothing there.
-- Revisit when: the next change to the host tool.
+### A statvfs that hangs stops the whole host card
+- Kind: deferred.
+- What the operator sees: a mount whose statvfs never answers (a FUSE daemon that stopped answering: probed on a 7.0
+  kernel with SIGSTOP, statvfs and stat() both hang) makes the host card's run time out at the tool's 30 s, every
+  minute: nothing on the card updates, its open cases stay open (the run "timed out"), and no finding names the mount.
+- Why: not this change. `collect_disks` runs in a pool thread that `main` waits on, and a thread blocked in a system
+  call can't be ended: the fix needs a wait with a time limit, a number with a reason, and an exit that doesn't wait
+  for the stuck thread.
+- Plan for the next version: a time limit on each statvfs, with a measured reason, and a finding naming a mount that
+  doesn't answer.
+- Revisit when: the next version, which starts right after this one.
 
 ### A secret marked only by its section or parent, or not key-shaped under a plain name, is known only as its line
 - Kind: known limitation.
