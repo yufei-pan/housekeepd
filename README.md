@@ -84,7 +84,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 
 | Tool | What it does |
 |---|---|
-| `host` | one card per host: CPU, memory, disks (space, inodes, and a filesystem the kernel stopped: read-only, or shut down), NVMe and SSD health, network, top processes, failed units, core services |
+| `host` | one card per host: CPU, memory, disks (space, inodes, and a filesystem that is stopped or read-only though mounted read-write), NVMe and SSD health, network, top processes, failed units, core services |
 | `updates` | each host's daily update: when it last ran, whether it worked, which step failed, a pending reboot (its note has a Reboot button), and the notes its last run printed (see The update run's notes) |
 | `security` | listening sockets reachable beyond loopback and the tailnet, or published by a tunnel, checked against each host's expected list |
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
@@ -1206,14 +1206,17 @@ Each is explained in `docs/limitations.md`.
   too; a module path can name a private code host.
 - A finding on a kept container closes when its package database is removed or too big to read (the card says `Not asked: no package list`), or when the feed goes silent on that container's release; it comes back amber if the
   release does.
-- A filesystem the kernel stopped shows on the host card (a `readonly:<mount>` fail) only where the mount table says so:
-  its own options say `shutdown` or `emergency_ro` (ext4 from 6.14.2 and 6.15), or `ro` on a btrfs, ext2, vfat, msdos,
-  exfat, or an ext3 or ext4 on a kernel that still sets it after an error (before 6.12, and before the 5.15, 6.1, 6.6
-  and 6.11 updates that took the same change), unless one of its mounts is also read-only on its own, which reads as
-  read-only on purpose. A shut-down XFS, an f2fs after a critical error, and an ext4 on a kernel that prints neither
-  word (6.12 to 6.14.1, those updates, and a distribution's kernel that took the change) look healthy there. A mount
-  whose statvfs fails (a FUSE filesystem whose daemon died) leaves the card without a word, so its fill finding
-  resolves (deferred).
+- A filesystem that is stopped, or read-only though its mounts say read-write, shows on the host card (a
+  `readonly:<mount>` fail) only where the mount table says so, in the filesystem's own options: `emergency_ro` (ext4
+  from 6.14.2), `shutdown` (ext4 from 6.15), or a plain `ro` for btrfs, vfat, msdos, exfat, nilfs2, jfs, f2fs, and for
+  an ext2, ext3 or ext4 whose driver sets it. ext4's did on an error before d3476f3dad4a (6.12, and the stable updates
+  that took it), and f2fs's under `errors=remount-ro` before 930c6ab93492 (also 6.12 and the stable updates that took
+  it). The finding says what the table says; the kernel log says why. A filesystem one of whose mounts is also
+  read-only on its own (a read-only bind) is not reported: that reads as read-only on purpose. These look healthy
+  there: a shut-down XFS; an ext4 stopped on 6.12 to 6.14.1, on the stable updates that took d3476f3dad4a, or on a
+  distribution's kernel that took it; and an f2fs after a critical error, except under `errors=remount-ro` on a kernel
+  before 930c6ab93492 (f2fs from the kernel source only, not tested on a kernel). A mount whose statvfs fails (a FUSE
+  filesystem whose daemon died) leaves the card without a word, so its fill finding resolves (deferred).
 - In `hwstat -n`, when cards are cut to fit the rows, the frame can end a few rows short of the terminal's height; each cut
   box still says how many lines it hides (deferred).
 - The scout can't watch a video: it reads a video's title and description and what people wrote about it, never

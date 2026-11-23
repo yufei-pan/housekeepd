@@ -1566,26 +1566,31 @@ entries go last, in the same commit as the change:
 
 ## 2026-11-23 A disk has a third limit, said only in its filesystem's options
 - Changed: `host` reads a mount's own options and its filesystem's apart (`Mount.opts`, `Mount.super_opts`). A
-  filesystem the kernel stopped is a `fail` finding `readonly:<mount>`, one per filesystem, named as the disks are, and
-  the card's disks entry names it first ("/data read-only", "/data shut down"); it stays measured, so its fill finding
-  and samples go on. It is told by the filesystem's own options; the mounts' options only tell a `remount,ro` from a
-  stop: `shutdown` or `emergency_ro` for any type that prints them (ext4 from 6.14.2 and 6.15), or `ro` while none of
-  its mounts says `ro`, for the types whose own error handling sets it (btrfs "forced readonly", ext2, vfat, msdos,
-  exfat: read in the v7.0 kernel sources; ext3 and ext4 before 6.12). Any other type that says `ro` (erofs forces it
-  at mount, with no error) is skipped as before. A filesystem one of whose mounts says `ro` with it is read as
-  read-only on purpose and stays out, as before.
+  filesystem that is stopped or read-only though mounted read-write is a `fail` finding `readonly:<mount>`, one per
+  filesystem, named as the disks are, and the card's disks entry names it first ("/data read-only", "/data shut
+  down"); it stays measured, so its fill finding and samples go on. The finding says what the mount table says, and
+  the kernel log says why. It is told by the filesystem's own options; the mounts' options only tell a `remount,ro`
+  from a stop: `emergency_ro` (ext4 from 6.14.2) or `shutdown` (ext4 from 6.15) for any type that prints them, or a
+  plain `ro` while none of its mounts says `ro`, for the types whose own error handling sets it (btrfs "forced
+  readonly", vfat, msdos, exfat, nilfs2, jfs, f2fs under `errors=remount-ro` before 930c6ab93492, and ext2, ext3 and
+  ext4: the ext2 driver sets it on an error, and the ext4 driver, which serves ext3 and on many kernels ext2, did before
+  d3476f3dad4a; read in the kernel sources, v7.0 and for the old behaviour v6.11). Any other type that
+  says `ro` (erofs forces it at mount, with no error), and a vfat or msdos with `nfs=nostale_ro` (forced `ro` at
+  mount), is skipped as before. A filesystem one of whose mounts says `ro` with it reads as read-only on purpose, and
+  the card does not report it, as before.
 - Why we had to change: a writable mount that turned read-only left the card without a word, and its own fill finding
   resolved (a deferred entry since 2026-11-07, due at the next change to the host tool).
 - Original design was wrong because: `read_mounts` joined the two option sets into one field, and the tool skipped any
-  mount whose joined options held `ro`. Only the filesystem's own set says that the kernel stopped it; a mount's own
-  set says how that mount was mounted. Joined, a stopped btrfs read as one mounted read-only on purpose. An earlier
+  mount whose joined options held `ro`. Only the filesystem's own set shows a stop; a mount's own set says how that
+  mount was mounted. Joined, a stopped btrfs read as one mounted read-only on purpose. An earlier
   guess, made before any probe, said "the superblock says `ro`": a probe on a 7.0 kernel showed that holds for btrfs,
   that ext4 now keeps `rw` there and adds a word of its own, and that a shut-down XFS shows nothing at all, which stays
   deferred. The first fix then counted a plain `ro` for every type, and a filesystem that is read-only with no error
-  behind it (erofs forces `ro` at mount) read as stopped: the final review caught it, and the list of types now comes
-  from each driver's own error handling.
-- Lesson: a check of whether a disk takes writes watches every way the kernel refuses them: space, inodes, and a
-  filesystem it stopped (so too "A disk has two limits", 2026-11-07). Keep a source's answers in their own fields
-  ("one field, one meaning"): only the filesystem's option set says that the kernel stopped it, and a join hid it. A
-  sign that several things set stands for one cause only for the sources whose code you read. Probe the real kernel
+  behind it (erofs forces `ro` at mount) read as stopped: a review caught it, and the list of types now comes from each
+  driver's own error handling.
+- Lesson: a check of whether a disk takes writes watches every way the kernel refuses them: space, inodes (the first
+  two, in "A disk has two limits", 2026-11-07) and a filesystem that is stopped or read-only though mounted
+  read-write. Keep a source's answers in their own fields ("one field, one meaning"): only the filesystem's option set
+  says that, and a join hid it. A sign that several things set stands for one cause only for the sources whose code you
+  read: here, each type's own code read at the kernel source, with the line beside the list. Probe the real kernel
   before settling the rule: the words differ by filesystem and by kernel release, stable updates included.
