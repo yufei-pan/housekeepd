@@ -114,8 +114,9 @@ through `hktool.run_cmd` with `DISK_READ_S`, 20 s), never in the tool's own proc
 prints `ok <frsize> <blocks> <bfree> <bavail> <files> <ffree>` or `errno <n>`, read by a strict rule; no answer in time
 is "no answer", and anything else (no child started, other text) is a source that failed for the run: exit 3, and no
 finding names the mount. A mount that did not answer, answered ENOTCONN or answered another error is one finding,
-`unread:<mount>` (a fail, a fail, a warn), with `unknown` lines for its `disk:` and `inodes:` keys, and for an XFS its
-`readonly:` key, whose `stat()` it then skips: a stat of such a mount could hang the tool. Why a child: a statvfs on a
+`unread:<mount>` (a fail, a fail, a warn), with `unknown` lines for its `disk:` and `inodes:` keys, and for an XFS that
+got no answer its `readonly:` key too, whose `stat()` it then skips: a stat of a mount that hangs would hang the tool
+(an XFS whose read answered an error at once is stat()ed as any other). Why a child: a statvfs on a
 FUSE mount whose daemon has taken the request and never answers can't be ended. The caller stays in the kernel, past
 SIGKILL, until the daemon answers or dies (probed on a 7.0 kernel, 2026-11-23); in a thread of the tool it kept the tool
 from exiting, so every run timed out and left one unkillable process. A child stuck that way is left behind by

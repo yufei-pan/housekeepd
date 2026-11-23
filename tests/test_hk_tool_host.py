@@ -792,17 +792,17 @@ def test_only_eio_from_stat_is_a_shut_down_xfs(code):
 
 
 def test_a_sign_in_the_mount_table_wins_and_nothing_else_is_read(tmp_path, monkeypatch):
-    """A filesystem `stop_of` reads keeps its word, and no sysfs link, flag file or stat() is read for it."""
+    """A filesystem `stop_of` reads keeps its word, and no sysfs link or flag file is read for it (an f2fs whose line says
+    read-only, its flag set too); an XFS, whose line shows nothing, is read by its stat() alone."""
     f2fs_sys(tmp_path, "7:40", "loop40", "4c")
     f2fs = [o for t, o in STOPPED_PER_TYPE if t == "f2fs"][0]
-    mounts = host.read_mounts("2500 3178 7:40 / /srv/f2fs-ro rw,relatime - f2fs /dev/loop40 %s\n" % f2fs
-                              + XFS_HEALTHY.replace("noquota", "noquota,shutdown"))
+    mounts = host.read_mounts("2500 3178 7:40 / /srv/f2fs-ro rw,relatime - f2fs /dev/loop40 %s\n" % f2fs + XFS_HEALTHY)
     read, calls = [], []
     readlink = os.readlink
     monkeypatch.setattr(host.os, "readlink", lambda p: read.append(p) or readlink(p))
     got = stops(mounts, root=tmp_path, stat=fails_for({"/srv/xfs": errno.EIO}, calls=calls))
     assert {t: how for t, (_, how) in got.items()} == {"/srv/f2fs-ro": "read-only", "/srv/xfs": "shut down"}
-    assert read == [] and calls == []
+    assert read == [] and calls == ["/srv/xfs"]
 
 
 NOT_CONNECTED = ("/srv/fuse (fuse on /srv/fuse-src) is not connected: the program that serves it has stopped, so "
@@ -900,12 +900,46 @@ def test_the_card_names_stopped_and_unread_mounts_first():
     assert host.disk_summary(usage, {}, stopped, {"/z": fail("not connected")}) == (
         "{{fail:/x stopped}}, {{fail:/y shut down}}, {{fail:/z not connected}}")    # three at most, the fill one cut
     assert host.disk_summary(usage, {}, {"/y": (m, "shut down")}, {"/z": fail("no answer")}) == (
-        "{{fail:/y shut down}}, {{fail:/z no answer}}, {{fail:/full 99%}}")
+        "{{fail:/y shut down}}, {{fail:/z no answer}}, {{fail:/full 99%}}")    # red: the stopped and unread ones first
     warn = host.Unread(m, "warn", host.Words("not read", "x", "y"), ())
     assert host.disk_summary(usage, {}, {}, {"/a": warn, "/b": fail("no answer")}) == (
-        "{{fail:/b no answer}}, {{warn:/a not read}}, {{fail:/full 99%}}")    # red before amber
+        "{{fail:/b no answer}}, {{fail:/full 99%}}, {{warn:/a not read}}")    # red before amber, a fill one too
     assert host.disk_summary(usage, {}, {}, {}) == host.disk_summary(usage, {}) == "{{fail:/full 99%}}"
     assert strip_spans(host.disk_summary({"/ok": (10, 100)}, {}, {}, {})) == "ok (1)"
+
+
+def test_three_amber_unread_mounts_do_not_hide_a_red_one_from_the_card(tmp_path):
+    """The disks line shows three entries: a mount at 99% (a fail finding) is on it however many amber ones come first,
+    and an amber fill (91%) stays behind the amber unread ones, as before."""
+    m = host.read_mounts(XFS_HEALTHY)[0]
+    warn = lambda card: host.Unread(m, "warn", host.Words(card, "x", "y"), ())
+    amber = {"/a": warn("not read"), "/b": warn("not read"), "/c": warn("not read")}
+    assert host.disk_summary({"/full": (99, 100)}, {}, {}, amber) == (
+        "{{fail:/full 99%}}, {{warn:/a not read}}, {{warn:/b not read}}")
+    assert host.disk_summary({"/warm": (91, 100)}, {}, {}, amber) == (
+        "{{warn:/a not read}}, {{warn:/b not read}}, {{warn:/c not read}}")
+    assert host.disk_summary({"/warm": (91, 100)}, {"/inodes": (99, 100)}, {}, {"/a": warn("not read")}) == (
+        "{{fail:/inodes inodes 99%}}, {{warn:/a not read}}, {{warn:/warm 91%}}")
+
+
+def test_a_mount_that_is_both_stopped_and_unread_is_stopped_on_the_card(tmp_path, monkeypatch):
+    """An ext4 the kernel forced read-only (its options say `emergency_ro`) whose statvfs also fails: its `readonly:`
+    finding is a fail, so the disks line says "read-only" in red, as for any stopped mount, not an amber "not read"."""
+    m = host.read_mounts(XFS_HEALTHY)[0]
+    warn = host.Unread(m, "warn", host.Words("not read", "x", "y"), ())
+    assert host.disk_summary({}, {}, {"/srv/x": (m, "read-only")}, {"/srv/x": warn}) == "{{fail:/srv/x read-only}}"
+    root = build_root(tmp_path)
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")])
+          + "2364 3178 7:9 / /srv/ext4 rw,relatime - ext4 /dev/loop9 rw,errors=remount-ro,emergency_ro\n")
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    assert host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out,
+                     statvfs=fails_for({"/srv/ext4": errno.EIO}, (10, 990, 1000))) == 0
+    text = out.getvalue()
+    assert "disks {{fail:/srv/ext4 read-only}}" in text and "/srv/ext4 not read" not in text
+    status = parse_output(text)["status"][0].splitlines()
+    assert any(l.startswith("fail [readonly:/srv/ext4] ") for l in status)
+    assert any(l.startswith("warn [unread:/srv/ext4] ") for l in status)
 
 
 def test_an_unread_mount_alone_keeps_the_disks_entry_on_a_host_with_an_nvme_and_an_ssd(tmp_path, monkeypatch):
@@ -1110,37 +1144,43 @@ def test_the_scan_of_the_process_table_survives_odd_and_missing_entries(tmp_path
 
 
 def test_an_xfs_whose_fill_read_got_no_answer_is_never_statted_and_its_stop_is_unknown(tmp_path, monkeypatch):
-    """Criterion 7: a stat() of it could hang the tool's own process, so it is not asked, and `readonly:` joins the keys
-    the mount leaves unknown. An XFS whose fill read answered an error is not stat()ed either; a healthy one is; one
-    whose mount table line says it is shut down keeps its finding."""
+    """A stat() of a mount that hangs would hang the tool's own process, so an XFS whose fill read got no answer is not
+    stat()ed, and `readonly:` joins the keys the mount leaves unknown. One whose fill read answered an error at once
+    can't hang: it is stat()ed, and a shut-down one (stat() answers EIO) keeps R81's finding; a healthy one is stat()ed
+    too. An ext4 the kernel forced read-only (its options say so) that got no answer keeps its finding."""
     xfs = (XFS_HEALTHY + XFS_HEALTHY.replace("7:9", "7:10").replace("/srv/xfs ", "/srv/xfs-eio ")
            + XFS_HEALTHY.replace("7:9", "7:11").replace("/srv/xfs ", "/srv/xfs-ok ")
-           + XFS_HEALTHY.replace("7:9", "7:12").replace("/srv/xfs ", "/srv/xfs-down ").replace("noquota", "noquota,shutdown"))
+           + XFS_HEALTHY.replace("7:9", "7:12").replace("/srv/xfs ", "/srv/xfs-eio-down "))
+    ext4 = "2364 3178 7:13 / /srv/ext4-ro rw,relatime - ext4 /dev/loop13 rw,errors=remount-ro,emergency_ro\n"
 
     def statvfs(path):
-        if path in ("/srv/xfs", "/srv/xfs-down"):
+        if path in ("/srv/xfs", "/srv/ext4-ro"):
             raise host.NoReply(path)
-        if path == "/srv/xfs-eio":
+        if path in ("/srv/xfs-eio", "/srv/xfs-eio-down"):
             raise OSError(errno.EIO, os.strerror(errno.EIO))
         return (10, 90, 100)
     root = build_root(tmp_path)
-    write(root / "proc/self/mountinfo", xfs)
+    write(root / "proc/self/mountinfo", xfs + ext4)
     statted = []
     monkeypatch.setenv("HK_HOST", "hub")
     out = io.StringIO()
     assert host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out, statvfs=statvfs,
-                     stat=statted.append) == 0
-    assert statted == ["/srv/xfs-ok"]
+                     stat=fails_for({"/srv/xfs-eio-down": errno.EIO}, calls=statted)) == 0
+    assert sorted(statted) == ["/srv/xfs-eio", "/srv/xfs-eio-down", "/srv/xfs-ok"]
     status = parse_output(out.getvalue())["status"][0].splitlines()
     unknown = [l for l in status if l.startswith("unknown")]
-    assert unknown == ["unknown [disk:/srv/xfs] /srv/xfs did not answer", "unknown [inodes:/srv/xfs] /srv/xfs did not answer",
+    assert unknown == ["unknown [disk:/srv/ext4-ro] /srv/ext4-ro did not answer",
+                       "unknown [inodes:/srv/ext4-ro] /srv/ext4-ro did not answer",
+                       "unknown [disk:/srv/xfs] /srv/xfs did not answer", "unknown [inodes:/srv/xfs] /srv/xfs did not answer",
                        "unknown [readonly:/srv/xfs] /srv/xfs did not answer",
-                       "unknown [disk:/srv/xfs-down] /srv/xfs-down did not answer",
-                       "unknown [inodes:/srv/xfs-down] /srv/xfs-down did not answer",
                        "unknown [disk:/srv/xfs-eio] /srv/xfs-eio answers Input/output error",
                        "unknown [inodes:/srv/xfs-eio] /srv/xfs-eio answers Input/output error",
-                       "unknown [readonly:/srv/xfs-eio] /srv/xfs-eio answers Input/output error"]
-    assert any(l.startswith("fail [readonly:/srv/xfs-down] ") for l in status)
+                       "unknown [disk:/srv/xfs-eio-down] /srv/xfs-eio-down answers Input/output error",
+                       "unknown [inodes:/srv/xfs-eio-down] /srv/xfs-eio-down answers Input/output error"]
+    assert any(l.startswith("fail [readonly:/srv/ext4-ro] ") for l in status)
+    assert any(l.startswith("fail [readonly:/srv/xfs-eio-down] ") and "is shut down" in l for l in status)
+    assert not any("[readonly:/srv/xfs]" in l or "[readonly:/srv/xfs-eio]" in l or "[readonly:/srv/xfs-ok]" in l
+                   for l in status if not l.startswith("unknown"))
     assert any(l.startswith("warn [unread:/srv/xfs-eio] ") for l in status)
 
 
