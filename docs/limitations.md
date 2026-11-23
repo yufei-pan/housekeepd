@@ -926,18 +926,23 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a message is seen to mislead a session.
 - Approved: 2026-11-06, "I want to explicitly allow this".
 
-### A mount that turns read-only vanishes from the host card without a word
+### A filesystem the kernel stops without a word in the mount table, or whose statvfs fails, gets no finding
 - Kind: deferred.
-- What the operator sees: a writable mount that turns read-only (a full btrfs forcing itself read-only, ext4 with
-  `errors=remount-ro`) or whose statvfs fails is left out of the host card, so the card's own fill finding for it
-  resolves too, and nothing says "a writable mount went read-only". `disk-trend` keeps its own finding open: a
+- What the operator sees: an XFS that shut itself down (a log write that failed, or `xfs_io -x -c shutdown`), and an
+  ext4 with `errors=remount-ro` after an error on kernels 6.12 to 6.14 and on the 5.15.168, 6.1.113, 6.6.57 and 6.11.4
+  updates and later of those lines, stay on the host card as healthy disks, with their fill, while every write to them
+  fails; no finding says so. A mount whose statvfs fails (a FUSE filesystem whose daemon died: "Transport endpoint is not
+  connected") is left out of the card, so its fill finding resolves; `disk-trend` keeps its own finding open: a
   filesystem that went silent at 80% or more makes its run incomplete until its samples leave the 6 h window.
-- Why: reporting it needs remembered state in the host tool (which mounts it saw writable last run), and the tool keeps none.
-  A lead, not verified on a real failing filesystem: one that forced itself read-only should keep its per-mount `rw` in
-  mountinfo while its superblock options say `ro`, and a deliberate `mount -o ro` sets both; `read_mounts` joins the
-  two sets into one, which is why such a mount is skipped today. Reading the two apart could tell "went read-only"
-  with no stored state; it would not cover a failed statvfs.
-- Revisit when: the next change to the host tool.
+- Why: the host tool tells a stopped filesystem by the filesystem's own options in the mount table (`ro` while none of
+  its mounts says `ro`; ext4's `emergency_ro` and `shutdown`, from 6.15), and these say nothing there. A probe on a 7.0
+  kernel (2026-11-23, loop devices) showed a shut-down XFS's mountinfo line unchanged, its statvfs answering and its
+  writes failing with EIO; for ext4 it is the kernel source: the fix for CVE-2024-50191 (6.12-rc1, and those updates)
+  stopped setting `ro`, and the two words came in 6.15. Neither needs stored state: a `getdents` of the mount's root
+  answered EIO on the shut-down XFS (and on a forced btrfs; a shut-down ext4 answered), and a failed statvfs is its own
+  answer. The planned route is one finding for "a mount that can't be read", once the cost of reading each mount's root
+  every run is settled: a root folder that left the cache is read from its disk, which can wake a sleeping one.
+- Revisit when: the next change to the host tool after the read-only finding (2026-11-23).
 
 ### A secret marked only by its section or parent, or not key-shaped under a plain name, is known only as its line
 - Kind: known limitation.
