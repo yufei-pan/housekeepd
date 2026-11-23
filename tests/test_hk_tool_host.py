@@ -563,8 +563,8 @@ F2FS_OPTS = ("lazytime,background_gc=on,nogc_merge,%s,user_xattr,inline_xattr,ac
              "memory=normal,errors=%s,lookup_mode=perf")
 F2FS_HEALTHY = ("3844 4314 7:11 / /srv/f2fs rw,relatime - f2fs /dev/loop11 rw,%s\n"    # healthy, cp_status 145
                 % F2FS_OPTS % ("discard,discard_unit=block", "continue"))
-# shut down with flag 1 (METASYNC), cp_status 4c (the kernel's own, when a disk goes away, is flag 2 and leaves 14d); a
-# shutdown that stops the filesystem turns discard off, a side effect and not a sign
+# shut down with flag 1 (METASYNC), cp_status 4c (the kernel's own, when a disk goes away, is flag 2 and leaves 14d); on
+# a writable filesystem a shutdown that stops it turns discard off, a side effect and not a sign
 F2FS_SHUT_DOWN = ("3844 4314 7:12 / /srv/f2fs-b rw,relatime - f2fs /dev/loop12 rw,%s\n"
                   % F2FS_OPTS % ("nodiscard", "continue"))
 F2FS_DM = ("3798 4314 252:2 / /srv/f2fs-io rw,relatime - f2fs /dev/mapper/r81-f2fs rw,%s\n"    # write errors: 44, then 4c
@@ -600,10 +600,10 @@ def fails_for(errnos, answer=None, calls=None):
 
 
 def test_an_f2fs_whose_checkpoint_error_flag_is_set_is_stopped_and_stays_measured(tmp_path, monkeypatch):
-    """An f2fs that a shutdown stopped (any mode but F2FS_GOING_DOWN_NEED_FSCK, which stops nothing) refuses every write
-    while its mount table line shows no stop (that shutdown also turns discard off, which is no sign), and its stat(),
-    statvfs and readdir stay a healthy one's (probed); its checkpoint error flag says it. Named by the same mount as its
-    fill finding, and still measured."""
+    """An f2fs that a shutdown stopped (on a writable filesystem any mode but F2FS_GOING_DOWN_NEED_FSCK, which stops
+    nothing) refuses every write while its mount table line shows no stop (that shutdown also turns discard off, which
+    is no sign), and its stat(), statvfs and readdir stay a healthy one's (probed); its checkpoint error flag says it.
+    Named by the same mount as its fill finding, and still measured."""
     root = build_root(tmp_path)
     bind = F2FS_SHUT_DOWN.replace("3844 4314 7:12 / /srv/f2fs-b", "3845 4314 7:12 /d /srv/f2fs-b-bind")
     write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + bind + F2FS_SHUT_DOWN)

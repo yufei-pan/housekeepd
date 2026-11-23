@@ -940,8 +940,8 @@ change takes it. Reviewers read this first and don't raise these again.
   - a mount left off the card that way, and a `disconnected:` one, lose their open `disk:` or `inodes:` finding: it
     closes (a "Resolved" where it had pushed) though nothing was read, as a finding absent from a whole run counts a
     miss, and two misses close it. For a filesystem whose last sample was at 80% or more, `disk-trend` makes its run
-    incomplete, so that filesystem's open `disk-trend` finding does not close (no absent finding of the host's does),
-    until its samples leave the 6 h window.
+    incomplete, so that filesystem's open `disk-trend` finding does not close (no other `disk-trend` finding of that
+    host closes either), until its samples leave the 6 h window.
 - Why: a thread blocked in a system call can't be ended, so a hang needs a wait with a time limit, a number with a reason
   from a measurement, and an exit that doesn't wait for the stuck thread; and a mount that could not be read needs a way
   to say so on the card and to keep its fill findings open for that run, which is a design of its own.

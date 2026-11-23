@@ -1603,9 +1603,10 @@ entries go last, in the same commit as the change:
   read-only on its own and an off-limits path are never asked) is a new `fail` finding, `disconnected:<mount>` ("is not
   connected: the program that serves it has stopped, so nothing on it can be read or written"), named first on the card's
   disks entry with the stopped ones; a statvfs failing with any other error leaves the mount out without a word, as
-  before. Probed on a 7.0 kernel (loop devices and a FUSE mount in a container, 2026-11-23): on fresh, healthy mounts
-  neither read touched the disk (the block device's counters did not move), and on a stopped one the kernel source says
-  the same; the f2fs read by the source's name is from the kernel source only (a removal needs a module load).
+  before. Probed on a 7.0 kernel (loop and device-mapper devices and a FUSE mount in a container, 2026-11-23): on
+  fresh, healthy mounts neither read touched the disk (the block device's counters did not move), and on a stopped one
+  the kernel source says the same; the f2fs read by the source's name is from the kernel source only (a removal needs a
+  module load).
 - Why we had to change: after a write error or a shutdown that stops it an f2fs refuses every write while its mount table
   line shows no stop (that shutdown also turns discard off, which is no sign) and its stat(), statvfs and readdir stay a
   healthy one's, so the card said "disks ok" for good; a shut-down XFS's line and statvfs stay healthy too; and a FUSE
