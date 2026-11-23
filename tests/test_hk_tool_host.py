@@ -707,6 +707,8 @@ def test_cpu_line_and_detail_carry_what_hwstat_showed(tmp_path, monkeypatch):
                                  "physical id\t: 0\ncore id\t\t: 0\ncpu MHz\t\t: 3100.0\n\nprocessor\t: 2\nphysical id\t: 0\ncore id\t\t: 1\n")
     write(root / "sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", "powersave\n")
     write(root / "proc/loadavg", "2.87 3.17 3.95 1/100 1234\n")
+    write(root / "proc/pressure/cpu", "some avg10=71.20 avg60=64.08 avg300=40.11 total=982731\n"    # a real file's shape
+                                      "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
     write(root / "proc/meminfo", "MemTotal: 4194304 kB\nMemAvailable: 1048576 kB\nCached: 524288 kB\nBuffers: 65536 kB\n"
                                  "SReclaimable: 131072 kB\nSwapTotal: 2097152 kB\nSwapFree: 1048576 kB\n")
     sensors = dict(SENSORS)
@@ -717,7 +719,7 @@ def test_cpu_line_and_detail_carry_what_hwstat_showed(tmp_path, monkeypatch):
     host.main(["--detail"], root=root, run=fake_run(table), interval=0, out=out)
     text = out.getvalue()
     assert re.search(r"^CPU .* · load 2\.87 3\.17 3\.95$", strip_spans(text), re.M)
-    assert "load {{warn:2.87 3.17 3.95}}" in text    # 2.87 on 3 threads is 96% a thread
+    assert "load {{warn:2.87 3.17 3.95}}" in text    # a task waited for a CPU through 64% of the last minute
     section = text.split("### CPU and memory")[1].split("###")[0]
     for row in ("| CPU | Ryzen 5 7600 (2 cores, 3 threads) |", "| Frequency governor | powersave |",
                 "| Load average 1/5/15 min | 2.87 3.17 3.95 |", "| CCD temperatures | 50 °C / 61 °C |",
@@ -1055,19 +1057,22 @@ def test_the_card_colours_values_past_hwstat_limits():
         return out.getvalue()
     calm = card()
     assert calm.count("{{") == 1 and "disks {{ok:ok}} (1)" in calm    # normal numbers stay plain; ok is green
-    hot = card(cpu_pct=99.0, cpu_temp=95.0, load=[8.0, 1, 1], mem_pct=99.0, mem_pressure=12.5, swap_used=2 ** 30,
-               dimm_temp=70.0, usage={"/": (91, 100), "/x": (96, 100)})
+    hot = card(cpu_pct=99.0, cpu_temp=95.0, load=[8.0, 1, 1], cpu_pressure=62.5, mem_pct=99.0, mem_pressure=12.5,
+               swap_used=2 ** 30, dimm_temp=70.0, usage={"/": (91, 100), "/x": (96, 100)})
     for span in ("{{warn:99%}}", "{{warn:95 °C}}", "load {{warn:8.00 1.00 1.00}}", "MEM {{warn:99%}}", "swap {{warn:1.0 GiB}}",
                  "DIMM {{warn:70 °C}}", "{{fail:/x 96%}}", "{{warn:/ 91%}}"):
         assert span in hot, span
     assert hot.count("{{fail:") == 1    # vitals have no finding: amber at most; red is the disk's fail finding
-    edge = card(cpu_pct=85.0, cpu_temp=75.0, load=[3.6, 1, 1], mem_pct=85.0, mem_pressure=5.0, swap_used=2 ** 29,
-                dimm_temp=50.0)
+    edge = card(cpu_pct=85.0, cpu_temp=75.0, load=[3.6, 1, 1], cpu_pressure=50.0, mem_pct=85.0, mem_pressure=5.0,
+                swap_used=2 ** 29, dimm_temp=50.0)
     assert edge.count("{{warn:") == 5 and "MEM 85%" in edge    # at the lines; pressure must pass 5, not reach it
     full = card(mem_pct=98.0, mem_pressure=0.0)    # a host that holds memory resident, with no stall: plain
     assert "MEM 98%" in full and "{{warn" not in full
     assert "MEM {{warn:40%}}" in card(mem_pct=40.0, mem_pressure=30.0)    # stalls on memory however full it is
-    assert "load 1.00" in card(cpu_facts={})    # at the limits; no thread count: plain
+    # the load's colour is CPU pressure's, whatever the load: work waiting, not a share of the threads
+    assert "load {{warn:0.50 1.00 1.00}}" in card(load=[0.5, 1, 1], cpu_pressure=80.0)
+    assert "load 40.00 1.00 1.00" in card(load=[40.0, 1, 1], cpu_pressure=49.99)    # 10x the 4 threads, under the line
+    assert "load 40.00 1.00 1.00" in card(load=[40.0, 1, 1])    # no pressure file: plain, as the memory
 
 
 # -- processes with command lines, and hogs -----------------------------------------------------------
