@@ -319,15 +319,16 @@ FAT_NFS_NOSTALE_RO = (
     "shortname=mixed,errors=remount-ro,nfs=nostale_ro\n"
     "2475 3178 8:3 / /srv/msdos-nfs rw,relatime - msdos /dev/sda3 ro,fmask=0022,dmask=0022,codepage=437,"
     "errors=remount-ro,nfs=nostale_ro\n")
-# An ext4 with errors=remount-ro after an error on a kernel before d3476f3dad4a (6.12; v6.11's ext4_handle_error sets
-# `ro` on the filesystem, its mounts keep `rw`). Built from the source, from no run: the probe's ext4 line with the
-# filesystem's `rw` turned to `ro`. An ext4 with the read-only feature mounted without `ro` prints the same line.
+# An ext4 with errors=remount-ro after an error on a kernel before d3476f3dad4a (6.12, and the stable updates that took
+# it; v6.11's ext4_handle_error sets `ro` on the filesystem, its mounts keep `rw`). Built from the source, from no run: the
+# probe's ext4 line with the filesystem's `rw` turned to `ro`. An ext4 with the read-only feature, mounted without `ro`, has
+# the same shape (the filesystem's `ro`, the mount's `rw`), and need not carry errors=remount-ro.
 EXT4_STOPPED_OLD_KERNEL = "2471 3178 7:31 / /srv/ext4-old rw,relatime - ext4 /dev/loop31 ro,errors=remount-ro\n"
 
 
 def test_read_mounts_keeps_a_mounts_own_options_apart_from_its_filesystems():
-    """The kernel says it stopped a filesystem only in the filesystem's options; joined with the mount's, a stopped
-    btrfs read as one mounted read-only on purpose, and left the card."""
+    """A stopped filesystem says so only in the filesystem's own options; joined with the mount's, a stopped btrfs
+    read as one mounted read-only on purpose, and left the card."""
     assert host.read_mounts(KERNEL_STOPPED)[:2] == [
         host.Mount("/dev/mapper/r80-btrfs", "/srv/btrfs", "btrfs", "rw,relatime", "0:136", "/",
                    "ro,ssd,discard=async,space_cache=v2,subvolid=5,subvol=/"),
@@ -342,10 +343,11 @@ def test_a_filesystem_the_kernel_stopped_is_one_fail_finding_and_stays_measured(
     # one finding per filesystem, named as the disks are: a bind or a second subvolume is not a second one
     assert keys(j) == [("fail", "readonly:/srv/btrfs"), ("fail", "readonly:/srv/ext4"), ("fail", "readonly:/srv/ext4-sd")]
     text = {f.key: f.text for f in j.findings}
-    assert text["readonly:/srv/btrfs"] == ("/srv/btrfs (btrfs on /dev/mapper/r80-btrfs) is read-only: the kernel stopped "
-                                           "its writes. The kernel log says why (journalctl -k)")
-    assert text["readonly:/srv/ext4"].startswith("/srv/ext4 (ext4 on /dev/loop9) is read-only: ")
-    assert text["readonly:/srv/ext4-sd"].startswith("/srv/ext4-sd (ext4 on /dev/loop12) is shut down: ")
+    # true of every shape the rule takes (a mount-time one too): the filesystem's state, the mount's, and the log for why
+    assert text["readonly:/srv/btrfs"] == ("/srv/btrfs (btrfs on /dev/mapper/r80-btrfs) is read-only though mounted "
+                                           "read-write, so its writes fail. The kernel log says why (journalctl -k)")
+    assert text["readonly:/srv/ext4"].startswith("/srv/ext4 (ext4 on /dev/loop9) is read-only though mounted read-write")
+    assert text["readonly:/srv/ext4-sd"].startswith("/srv/ext4-sd (ext4 on /dev/loop12) is shut down though mounted read-write")
     # still measured: its fill finding and its samples go on while it is stopped
     assert host.disk_targets(mounts, GLOBS) == ["/srv/btrfs", "/srv/ext4", "/srv/ext4-sd"]
 
@@ -366,11 +368,12 @@ def test_a_filesystem_forced_read_only_without_an_error_is_skipped_as_before():
 
 
 def test_an_ext4_on_a_kernel_that_still_sets_ro_after_an_error_is_a_stop():
-    """Before 6.12 ext4 said its stop with the filesystem's `ro`, which master read as read-only on purpose."""
+    """On a kernel before d3476f3dad4a (6.12, and the stable updates that took it) ext4 says its stop with the filesystem's
+    `ro`, which master read as read-only on purpose."""
     mounts = host.read_mounts(EXT4_STOPPED_OLD_KERNEL)
     j = host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))
     assert keys(j) == [("fail", "readonly:/srv/ext4-old")]
-    assert j.findings[0].text.startswith("/srv/ext4-old (ext4 on /dev/loop31) is read-only: ")
+    assert j.findings[0].text.startswith("/srv/ext4-old (ext4 on /dev/loop31) is read-only though mounted read-write")
     assert host.disk_targets(mounts, GLOBS) == ["/srv/ext4-old"]
 
 
@@ -408,7 +411,7 @@ def test_each_type_whose_own_error_handling_sets_ro_is_a_stop_on_its_own_line(fs
     mounts = host.read_mounts("2500 3178 7:40 / /srv/stopped rw,relatime - %s /dev/loop40 %s\n" % (fstype, options))
     j = host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))
     assert keys(j) == [("fail", "readonly:/srv/stopped")]
-    assert j.findings[0].text.startswith("/srv/stopped (%s on /dev/loop40) is read-only" % fstype)
+    assert j.findings[0].text.startswith("/srv/stopped (%s on /dev/loop40) is read-only though mounted read-write" % fstype)
     assert host.disk_targets(mounts, GLOBS) == ["/srv/stopped"]    # and it stays measured
 
 
@@ -443,7 +446,7 @@ HEALTHY_WITH_RO_LETTERS = (
 
 def test_the_words_are_whole_words_a_healthy_errors_option_is_no_stop():
     mounts = host.read_mounts(HEALTHY_WITH_RO_LETTERS)
-    assert host.stopped_filesystems(mounts, GLOBS) == {} and keys(host.judge_stopped({})) == []
+    assert host.stopped_filesystems(mounts, GLOBS) == {}
     assert host.disk_targets(mounts, GLOBS) == ["/srv/btrfs-root", "/srv/ext4", "/srv/vfat"]    # and all three measured
 
 
