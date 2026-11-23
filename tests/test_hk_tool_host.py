@@ -1,4 +1,5 @@
 """The host card tool (housekeepd/tools/host/run): readers on fixtures, judges directly, one whole run."""
+import errno
 import io
 import json
 import os
@@ -278,6 +279,19 @@ def test_slug():
     assert host.slug("/media/with space/x-y") == "media_with_space_x_y"
 
 
+NO_SYS = host.Path(os.devnull)    # a root under which nothing can exist (every path below a file fails): no sysfs
+
+
+def answers(path):
+    """A stat() that answers, as a healthy filesystem's does."""
+    return None
+
+
+def stops(mounts, root=NO_SYS, stat=answers, globs=GLOBS):
+    """stopped_filesystems with no sysfs and a stat() that answers, unless a test gives its own."""
+    return host.stopped_filesystems(mounts, globs, root, stat)
+
+
 # Real mountinfo lines (kernel 7.0, 2026-11-23): filesystems on loop and device-mapper devices in a throwaway
 # container, each line as the kernel printed it after the step beside it.
 KERNEL_STOPPED = (
@@ -303,8 +317,8 @@ READ_ONLY_BIND = (    # the same ext4 before that remount: a read-only bind of a
     "2462 3178 7:14 / /srv/rw rw,relatime - ext4 /dev/loop14 rw\n"
     "2463 3178 7:14 / /srv/rw-bind rw,relatime - ext4 /dev/loop14 rw\n"
     "2464 3178 7:14 / /srv/rw-robind ro,relatime - ext4 /dev/loop14 rw\n")
-# An XFS that shut itself down after a log write error: its line is a healthy one's (docs/limitations.md)
-XFS_SHUT_DOWN = "2468 3178 252:4 / /srv/xfs-io rw,relatime - xfs /dev/mapper/r80-xfs rw,inode64,logbufs=8,logbsize=32k,noquota\n"
+# An XFS that shut itself down after a log write error: its line is a healthy one's; only a stat() of it says so
+XFS_SHUT_DOWN ="2468 3178 252:4 / /srv/xfs-io rw,relatime - xfs /dev/mapper/r80-xfs rw,inode64,logbufs=8,logbsize=32k,noquota\n"
 # A filesystem the kernel forces read-only with no error behind it, so its own options say `ro` and its mount says
 # `rw`, the stopped shape. Built from the kernel's v7.0 source (2026-11-23), from no run: fs/proc_namespace.c
 # show_mountinfo prints the mount's own `rw` and the filesystem's `ro` apart; erofs sets `ro` on its filesystem at mount
@@ -340,7 +354,7 @@ def test_read_mounts_keeps_a_mounts_own_options_apart_from_its_filesystems():
 
 def test_a_filesystem_the_kernel_stopped_is_one_fail_finding_and_stays_measured():
     mounts = host.read_mounts(KERNEL_STOPPED)
-    stopped = host.stopped_filesystems(mounts, GLOBS)
+    stopped = stops(mounts)
     j = host.judge_stopped(stopped)
     # one finding per filesystem, named as the disks are: a bind or a second subvolume is not a second one
     assert keys(j) == [("fail", "readonly:/srv/btrfs"), ("fail", "readonly:/srv/ext4"), ("fail", "readonly:/srv/ext4-sd")]
@@ -357,23 +371,23 @@ def test_a_filesystem_the_kernel_stopped_is_one_fail_finding_and_stays_measured(
 def test_a_filesystem_read_only_on_purpose_stays_out_as_before():
     """mount -o ro and mount -o remount,ro set ro on the mount too; a read-only bind leaves its filesystem writable."""
     mounts = host.read_mounts(ON_PURPOSE)
-    assert host.stopped_filesystems(mounts, GLOBS) == {} and host.disk_targets(mounts, GLOBS) == []
+    assert stops(mounts) == {} and host.disk_targets(mounts, GLOBS) == []
     mounts = host.read_mounts(READ_ONLY_BIND)
-    assert host.stopped_filesystems(mounts, GLOBS) == {} and host.disk_targets(mounts, GLOBS) == ["/srv/rw"]
+    assert stops(mounts) == {} and host.disk_targets(mounts, GLOBS) == ["/srv/rw"]
 
 
 def test_a_filesystem_forced_read_only_without_an_error_is_skipped_as_before():
     """erofs has the stopped shape and no stop behind it, so it is skipped (not measured, no finding): a plain `ro`
     counts only for the types `RO_ON_ERROR` lists."""
     mounts = host.read_mounts(FORCED_READ_ONLY)
-    assert host.stopped_filesystems(mounts, GLOBS) == {} and host.disk_targets(mounts, GLOBS) == []
+    assert stops(mounts) == {} and host.disk_targets(mounts, GLOBS) == []
 
 
 def test_an_ext4_on_a_kernel_that_still_sets_ro_after_an_error_is_a_stop():
     """On a kernel before d3476f3dad4a (in 6.12-rc1, and the stable updates that took it) ext4 says its stop with the
     filesystem's `ro`, which a rule that skipped every plain `ro` read as read-only on purpose."""
     mounts = host.read_mounts(EXT4_STOPPED_OLD_KERNEL)
-    j = host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))
+    j = host.judge_stopped(stops(mounts))
     assert keys(j) == [("fail", "readonly:/srv/ext4-old")]
     assert j.findings[0].text.startswith("/srv/ext4-old (ext4 on /dev/loop31) is read-only though mounted read-write")
     assert host.disk_targets(mounts, GLOBS) == ["/srv/ext4-old"]
@@ -382,7 +396,7 @@ def test_an_ext4_on_a_kernel_that_still_sets_ro_after_an_error_is_a_stop():
 def test_a_fat_forced_read_only_by_nfs_nostale_ro_is_skipped_as_before():
     """vfat and msdos are listed, but with `nfs=nostale_ro` their `ro` is the mount's own doing, not a stop."""
     mounts = host.read_mounts(FAT_NFS_NOSTALE_RO)
-    assert host.stopped_filesystems(mounts, GLOBS) == {} and host.disk_targets(mounts, GLOBS) == []
+    assert stops(mounts) == {} and host.disk_targets(mounts, GLOBS) == []
 
 
 # A vfat mounted `nfs=stale_rw` is not forced read-only: fat_show_options prints that option for any nfs= setting but
@@ -396,7 +410,7 @@ FAT_NFS_STALE_RW_STOPPED = (
 def test_a_stopped_vfat_with_nfs_stale_rw_is_a_stop():
     """Only the one option word `nfs=nostale_ro` is skipped; another nfs= setting is no reason to skip a stopped vfat."""
     mounts = host.read_mounts(FAT_NFS_STALE_RW_STOPPED)
-    assert keys(host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))) == [("fail", "readonly:/srv/vfat-srw")]
+    assert keys(host.judge_stopped(stops(mounts))) == [("fail", "readonly:/srv/vfat-srw")]
     assert host.disk_targets(mounts, GLOBS) == ["/srv/vfat-srw"]
 
 
@@ -411,7 +425,7 @@ def test_an_ext4_line_with_a_plain_ro_and_no_errors_word_is_a_stop():
     """The ext4 `ro` counts without an `errors=remount-ro` beside it: the printer leaves that word out when it is the
     superblock's default."""
     mounts = host.read_mounts(EXT4_STOPPED_PLAIN_RO)
-    assert keys(host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))) == [("fail", "readonly:/srv/ext4-ro")]
+    assert keys(host.judge_stopped(stops(mounts))) == [("fail", "readonly:/srv/ext4-ro")]
     assert host.disk_targets(mounts, GLOBS) == ["/srv/ext4-ro"]
 
 
@@ -444,7 +458,7 @@ STOPPED_PER_TYPE = [
 @pytest.mark.parametrize("fstype, options", STOPPED_PER_TYPE, ids=[t for t, _ in STOPPED_PER_TYPE])
 def test_each_listed_type_with_a_plain_ro_in_its_own_options_is_a_stop_and_stays_measured(fstype, options):
     mounts = host.read_mounts("2500 3178 7:40 / /srv/stopped rw,relatime - %s /dev/loop40 %s\n" % (fstype, options))
-    j = host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))
+    j = host.judge_stopped(stops(mounts))
     assert keys(j) == [("fail", "readonly:/srv/stopped")]
     assert j.findings[0].text.startswith("/srv/stopped (%s on /dev/loop40) is read-only though mounted read-write" % fstype)
     assert host.disk_targets(mounts, GLOBS) == ["/srv/stopped"]    # and it stays measured
@@ -461,7 +475,7 @@ def test_the_shutdown_and_emergency_ro_words_count_for_any_type(word, how):
     """Only a filesystem's own options can say these, and they count for any type that prints them. ext4 does and is
     listed; an invented type's line pins the rule apart from the type list."""
     mounts = host.read_mounts("2501 3178 7:41 / /srv/odd rw,relatime - madeupfs /dev/loop41 rw,%s\n" % word)
-    j = host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))
+    j = host.judge_stopped(stops(mounts))
     assert keys(j) == [("fail", "readonly:/srv/odd")]
     assert j.findings[0].text.startswith("/srv/odd (madeupfs on /dev/loop41) is %s" % how)
     assert host.disk_targets(mounts, GLOBS) == ["/srv/odd"]
@@ -482,7 +496,7 @@ HEALTHY_WITH_RO_LETTERS = (
 
 def test_the_words_are_whole_words_a_healthy_errors_option_is_no_stop():
     mounts = host.read_mounts(HEALTHY_WITH_RO_LETTERS)
-    assert host.stopped_filesystems(mounts, GLOBS) == {}
+    assert stops(mounts) == {}
     assert host.disk_targets(mounts, GLOBS) == ["/srv/btrfs-root", "/srv/ext4", "/srv/vfat"]    # and all three measured
 
 
@@ -491,17 +505,17 @@ def test_a_filesystem_at_an_off_limits_and_an_ordinary_path_is_named_by_the_ordi
     The pooled path is the shorter, so a pick that ignored off-limits would name it and drop the filesystem from the card."""
     healthy = host.read_mounts("2364 3178 7:9 / /srv/pool rw,relatime - ext4 /dev/loop9 rw,errors=remount-ro\n"
                                "2365 3178 7:9 / /srv/ext4-bind rw,relatime - ext4 /dev/loop9 rw,errors=remount-ro\n")
-    assert host.disk_targets(healthy, GLOBS) == ["/srv/ext4-bind"] and host.stopped_filesystems(healthy, GLOBS) == {}
+    assert host.disk_targets(healthy, GLOBS) == ["/srv/ext4-bind"] and stops(healthy) == {}
     stopped = host.read_mounts("2364 3178 7:9 / /srv/pool rw,relatime - ext4 /dev/loop9 rw,errors=remount-ro,emergency_ro\n"
                                "2365 3178 7:9 / /srv/ext4-bind rw,relatime - ext4 /dev/loop9 rw,errors=remount-ro,emergency_ro\n")
     assert host.disk_targets(stopped, GLOBS) == ["/srv/ext4-bind"]
-    assert keys(host.judge_stopped(host.stopped_filesystems(stopped, GLOBS))) == [("fail", "readonly:/srv/ext4-bind")]
+    assert keys(host.judge_stopped(stops(stopped))) == [("fail", "readonly:/srv/ext4-bind")]
 
 
 def test_an_off_limits_filesystem_the_kernel_stopped_gets_its_finding_and_is_never_statted():
     """The finding reads only the mount table, so it needs no stat of a pooled mount (which wakes every disk behind it)."""
     mounts = host.read_mounts("2460 3178 7:12 / /srv/pool rw,relatime - ext4 /dev/loop12 rw,shutdown\n")
-    stopped = host.stopped_filesystems(mounts, GLOBS)
+    stopped = stops(mounts)
     assert keys(host.judge_stopped(stopped)) == [("fail", "readonly:/srv/pool")]
     statted = []
     assert host.collect_disks(mounts, lambda p: statted.append(p) or (50, 50), GLOBS) == {} and statted == []
@@ -509,27 +523,241 @@ def test_an_off_limits_filesystem_the_kernel_stopped_gets_its_finding_and_is_nev
 
 
 def test_a_stopped_filesystem_shows_on_the_card_and_in_the_run(tmp_path, monkeypatch):
-    """A btrfs that forced itself read-only left the card without a word, and its fill finding resolved."""
+    """A btrfs that forced itself read-only left the card without a word, and its fill finding resolved; so did a stopped
+    f2fs, a shut-down XFS and a FUSE filesystem whose daemon died, whose mount table lines stay a healthy one's."""
     root = build_root(tmp_path)
     write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")])
-          + KERNEL_STOPPED + ON_PURPOSE + XFS_SHUT_DOWN + FORCED_READ_ONLY + FAT_NFS_NOSTALE_RO)
+          + KERNEL_STOPPED + ON_PURPOSE + XFS_SHUT_DOWN + FORCED_READ_ONLY + FAT_NFS_NOSTALE_RO + F2FS_HEALTHY + FUSE)
+    f2fs_sys(root, "7:11", "loop11", "4c")    # its flag set: after write errors its line stays a healthy one's (probed)
     monkeypatch.setenv("HK_HOST", "hub")
     out = io.StringIO()
-    rc = host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out, statvfs=lambda p: (960, 40, 1000))
+    rc = host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out,
+                   statvfs=fails_for({"/srv/fuse": errno.ENOTCONN}, (960, 40, 1000)),
+                   stat=fails_for({"/srv/xfs-io": errno.EIO}))
     text = out.getvalue()
     assert rc == 0
     assert ("disks {{fail:/srv/btrfs read-only}}, {{fail:/srv/ext4 read-only}}, {{fail:/srv/ext4-sd shut down}}"
-            in text.split("```")[0])    # stopped ones first; the fill ones are in their findings
+            in text.split("```")[0])    # stopped ones first, three at most; the fill ones are in their findings
     status = parse_output(text)["status"][0].splitlines()
-    assert [l.split("]")[0] for l in status if "[readonly:" in l] == [
-        "fail [readonly:/srv/btrfs", "fail [readonly:/srv/ext4", "fail [readonly:/srv/ext4-sd"]
+    assert [l.split("]")[0] for l in status if "[readonly:" in l or "[disconnected:" in l] == [
+        "fail [readonly:/srv/btrfs", "fail [readonly:/srv/ext4", "fail [readonly:/srv/ext4-sd", "fail [readonly:/srv/f2fs",
+        "fail [readonly:/srv/xfs-io", "fail [disconnected:/srv/fuse"]
     assert "fail [disk:/srv/btrfs] /srv/btrfs at 96% (40 B free)" in status    # its fill finding stays open
+    assert "fail [disk:/srv/f2fs] /srv/f2fs at 96% (40 B free)" in status and "fail [disk:/srv/xfs-io] /srv/xfs-io at 96% (40 B free)" in status
     metrics = dict(l.split() for l in parse_output(text)["metrics"][0].splitlines())
     assert sorted(m for m in metrics if m.startswith("disk_pct.")) == [
-        "disk_pct.root", "disk_pct.srv_btrfs", "disk_pct.srv_ext4", "disk_pct.srv_ext4_sd", "disk_pct.srv_xfs_io"]
-    for gone in ("readonly:/srv/ro", "readonly:/srv/rw", "readonly:/srv/bt]", "readonly:/srv/bt-sub", "readonly:/srv/xfs-io",
-                 "/srv/erofs", "/srv/vfat-nfs", "/srv/msdos-nfs"):
-        assert gone not in text, gone    # read-only on purpose or by nature: out, as before; an XFS's stop doesn't show
+        "disk_pct.root", "disk_pct.srv_btrfs", "disk_pct.srv_ext4", "disk_pct.srv_ext4_sd", "disk_pct.srv_f2fs",
+        "disk_pct.srv_xfs_io"]    # a mount that is not connected has none
+    for gone in ("readonly:/srv/ro", "readonly:/srv/rw", "readonly:/srv/bt]", "readonly:/srv/bt-sub",
+                 "/srv/erofs", "/srv/vfat-nfs", "/srv/msdos-nfs", "disk:/srv/fuse"):
+        assert gone not in text, gone    # read-only on purpose or by nature: out, as before
+
+
+# Real lines from the R81 probe (a 7.0 kernel, 2026-11-23, loop and device-mapper devices in a throwaway container),
+# each as the kernel printed it after the step beside it, and each the same before and after its stop but where said.
+F2FS_OPTS = ("lazytime,background_gc=on,nogc_merge,%s,user_xattr,inline_xattr,acl,inline_data,inline_dentry,flush_merge,"
+             "barrier,extent_cache,mode=adaptive,active_logs=6,alloc_mode=reuse,checkpoint_merge,fsync_mode=posix,"
+             "memory=normal,errors=%s,lookup_mode=perf")
+F2FS_HEALTHY = ("3844 4314 7:11 / /srv/f2fs rw,relatime - f2fs /dev/loop11 rw,%s\n"    # healthy, cp_status 145
+                % F2FS_OPTS % ("discard,discard_unit=block", "continue"))
+F2FS_SHUT_DOWN = ("3844 4314 7:12 / /srv/f2fs-b rw,relatime - f2fs /dev/loop12 rw,%s\n"    # shut down: cp_status 4c
+                  % F2FS_OPTS % ("nodiscard", "continue"))    # a shutdown turns discard off: a side effect, not a sign
+F2FS_DM = ("3798 4314 252:2 / /srv/f2fs-io rw,relatime - f2fs /dev/mapper/r81-f2fs rw,%s\n"    # write errors: 44, then 4c
+           % F2FS_OPTS % ("discard,discard_unit=block", "continue"))
+XFS_HEALTHY = "3798 4314 7:9 / /srv/xfs rw,relatime - xfs /dev/loop9 rw,inode64,logbufs=8,logbsize=32k,noquota\n"
+XFS_DM = (    # a log write error shut it down: stat() of both mounts then answered EIO
+    "3799 4314 252:2 / /srv/xfs-io rw,relatime - xfs /dev/mapper/r81-xfs rw,inode64,logbufs=8,logbsize=32k,noquota\n"
+    "3800 4314 252:2 /sub /srv/xfs-io-bind rw,relatime - xfs /dev/mapper/r81-xfs rw,inode64,logbufs=8,logbsize=32k,noquota\n")
+FUSE = ("3849 4314 0:253 / /srv/fuse rw,nosuid,nodev,relatime - fuse /srv/fuse-src "    # bindfs: alive, then killed
+        "rw,user_id=0,group_id=0,default_permissions,allow_other\n")
+
+
+def f2fs_sys(root, dev, name, cp_status, link=None):
+    """What sysfs holds for an f2fs: the link sys/dev/block/<dev> (the probe's shape for a loop or dm device unless
+    given) and sys/fs/f2fs/<name>/stat/cp_status (none when cp_status is None)."""
+    path = root / "sys/dev/block" / dev
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(link or "../../devices/virtual/block/" + name)
+    if cp_status is not None:
+        write(root / "sys/fs/f2fs" / name / "stat/cp_status", cp_status + "\n")
+
+
+def fails_for(errnos, answer=None, calls=None):
+    """A stat() or statvfs() stand-in: raises OSError(errno) for a path `errnos` names, else returns `answer`; each path
+    asked goes into `calls`."""
+    def call(path):
+        if calls is not None:
+            calls.append(path)
+        if path in errnos:
+            raise OSError(errnos[path], os.strerror(errnos[path]))
+        return answer
+    return call
+
+
+def test_an_f2fs_whose_checkpoint_error_flag_is_set_is_stopped_and_stays_measured(tmp_path, monkeypatch):
+    """A shut-down f2fs refuses every write while its mount table line, stat(), statvfs and readdir stay a healthy
+    one's (probed); its checkpoint error flag says it. Named by the same mount as its fill finding, and still measured."""
+    root = build_root(tmp_path)
+    bind = F2FS_SHUT_DOWN.replace("3844 4314 7:12 / /srv/f2fs-b", "3845 4314 7:12 /d /srv/f2fs-b-bind")
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + bind + F2FS_SHUT_DOWN)
+    f2fs_sys(root, "7:12", "loop12", "4c")
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    rc = host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out,
+                   statvfs=lambda p: (960, 40, 1000, 9999, 10000) if p == "/srv/f2fs-b" else (10, 990, 1000))
+    text = out.getvalue()
+    assert rc == 0
+    status = parse_output(text)["status"][0].splitlines()
+    assert [l for l in status if "f2fs-b" in l] == [    # one finding for the filesystem, and its fill ones, all one mount
+        "fail [readonly:/srv/f2fs-b] /srv/f2fs-b (f2fs on /dev/loop12) is stopped though mounted read-write, so its writes "
+        "fail. See the kernel log (journalctl -k)",
+        "fail [disk:/srv/f2fs-b] /srv/f2fs-b at 96% (40 B free)", "fail [inodes:/srv/f2fs-b] /srv/f2fs-b inodes at 99% (1 free)"]
+    assert "disks {{fail:/srv/f2fs-b stopped}}, {{fail:/srv/f2fs-b inodes 99%}}, {{fail:/srv/f2fs-b 96%}}" in text
+    metrics = dict(l.split() for l in parse_output(text)["metrics"][0].splitlines())
+    assert float(metrics["disk_pct.srv_f2fs_b"]) == 96.0 and float(metrics["inode_pct.srv_f2fs_b"]) == 99.99
+
+
+@pytest.mark.parametrize("text, stopped", [
+    ("145", False), ("40", False), ("42", False), ("44", False), ("46", False),    # the probe's and the fleet's healthy
+    ("14d", True), ("4c", True),    # after a shutdown (both flags) and after write errors, probed
+])
+def test_only_the_checkpoint_error_bit_is_a_stop(tmp_path, text, stopped):
+    f2fs_sys(tmp_path, "7:11", "loop11", text)
+    mounts = host.read_mounts(F2FS_HEALTHY)
+    assert host.f2fs_stopped(tmp_path, "7:11") is stopped
+    assert keys(host.judge_stopped(stops(mounts, root=tmp_path))) == ([("fail", "readonly:/srv/f2fs")] if stopped else [])
+
+
+@pytest.mark.parametrize("line, dev, name, link", [
+    (F2FS_DM, "252:2", "dm-2", None),    # a dm device: its kernel name is not the one the mount table gives
+    (F2FS_HEALTHY.replace("7:11", "259:0").replace("/dev/loop11", "/dev/nvme0n1"), "259:0", "nvme0n1",
+     "../../devices/pci0000:00/0000:00:02.5/0000:c3:00.0/nvme/nvme0/nvme0n1"),    # a whole disk (a fleet link)
+    (F2FS_HEALTHY.replace("7:11", "8:2").replace("/dev/loop11", "/dev/sda2"), "8:2", "sda2",
+     "../../devices/pci0000:00/0000:00:12.0/ata1/host0/target0:0:0/0:0:0:0/block/sda/sda2"),    # a partition
+])
+def test_the_f2fs_flag_is_found_through_the_device_link(tmp_path, line, dev, name, link):
+    f2fs_sys(tmp_path, dev, name, "4c", link)
+    mounts = host.read_mounts(line)
+    assert [(t, how) for t, (_, how) in stops(mounts, root=tmp_path).items()] == [(mounts[0].target, "stopped")]
+
+
+@pytest.mark.parametrize("case", ["no link", "no file", "empty", "not hex", "a folder"])
+def test_an_f2fs_with_no_readable_flag_is_no_sign_and_the_run_goes_on(tmp_path, monkeypatch, case):
+    root = build_root(tmp_path)
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + F2FS_HEALTHY)
+    if case != "no link":
+        f2fs_sys(root, "7:11", "loop11", {"no file": None, "empty": "", "not hex": "4cz", "a folder": None}[case])
+    if case == "a folder":
+        (root / "sys/fs/f2fs/loop11/stat/cp_status").mkdir(parents=True)
+    assert host.f2fs_stopped(root, "7:11") is False
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    assert host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out, statvfs=lambda p: (10, 990, 1000)) == 0
+    assert "readonly:" not in out.getvalue() and "disk_pct.srv_f2fs" in out.getvalue()
+
+
+def test_an_off_limits_f2fs_with_the_flag_gets_its_finding_and_is_never_statted(tmp_path, monkeypatch):
+    """The flag is a sysfs file, not the mount, so an off-limits f2fs (a pooled disk) is read too; its mount point never
+    is, by stat() or by statvfs."""
+    root = build_root(tmp_path)
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")])
+          + F2FS_SHUT_DOWN.replace("/srv/f2fs-b", "/srv/pool"))
+    f2fs_sys(root, "7:12", "loop12", "4c")
+    monkeypatch.setenv("HK_HOST", "hub")
+    out, statted = io.StringIO(), []
+    assert host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out,
+                     statvfs=fails_for({}, (10, 990, 1000), statted), stat=fails_for({}, None, statted)) == 0
+    assert statted == ["/"]    # the ext4's statvfs; neither call on the pooled mount
+    assert ("fail [readonly:/srv/pool] /srv/pool (f2fs on /dev/loop12) is stopped though mounted read-write"
+            in out.getvalue())
+    assert "disk_pct.srv_pool" not in out.getvalue()    # off-limits: not measured
+
+
+def test_an_xfs_whose_stat_answers_eio_is_shut_down_and_stays_measured():
+    """A shut-down XFS's mount table line and statvfs stay a healthy one's; stat() of its mount point answers EIO
+    (probed, for its bind too). stat() is asked once per filesystem, of the mount that names it, and only of an XFS."""
+    ext4 = mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + KERNEL_STOPPED.splitlines(True)[-1]    # and ext4-sd
+    mounts = host.read_mounts(XFS_DM + XFS_HEALTHY + F2FS_HEALTHY + ext4)
+    calls = []
+    j = host.judge_stopped(stops(mounts, stat=fails_for({"/srv/xfs-io": errno.EIO, "/srv/xfs-io-bind": errno.EIO},
+                                                         calls=calls)))
+    assert sorted(calls) == ["/srv/xfs", "/srv/xfs-io"]    # not the bind, the f2fs or the ext4s
+    assert keys(j) == [("fail", "readonly:/srv/ext4-sd"), ("fail", "readonly:/srv/xfs-io")]
+    assert j.findings[1].text == ("/srv/xfs-io (xfs on /dev/mapper/r81-xfs) is shut down though mounted read-write, so its "
+                                  "writes fail. See the kernel log (journalctl -k)")
+    assert "/srv/xfs-io" in host.disk_targets(mounts, GLOBS)    # still measured: statvfs answers
+
+
+def test_an_off_limits_xfs_is_never_statted():
+    """The off-limits rule is the user's: never stat()ed, so a shut-down XFS there is not seen (docs/limitations.md)."""
+    calls = []
+    mounts = host.read_mounts(XFS_HEALTHY.replace("/srv/xfs", "/srv/parity"))
+    assert stops(mounts, stat=fails_for({"/srv/parity": errno.EIO}, calls=calls)) == {} and calls == []
+
+
+@pytest.mark.parametrize("code", [errno.ENOENT, errno.EACCES, errno.ENOTCONN, errno.ENOTDIR])
+def test_only_eio_from_stat_is_a_shut_down_xfs(code):
+    mounts = host.read_mounts(XFS_HEALTHY)
+    assert stops(mounts, stat=fails_for({"/srv/xfs": code})) == {}
+    assert list(stops(mounts, stat=fails_for({"/srv/xfs": errno.EIO}))) == ["/srv/xfs"]
+
+
+def test_a_sign_in_the_mount_table_wins_and_nothing_else_is_read(tmp_path, monkeypatch):
+    """A filesystem `stop_of` reads keeps its word, and no sysfs link, flag file or stat() is read for it."""
+    f2fs_sys(tmp_path, "7:40", "loop40", "4c")
+    f2fs = [o for t, o in STOPPED_PER_TYPE if t == "f2fs"][0]
+    mounts = host.read_mounts("2500 3178 7:40 / /srv/f2fs-ro rw,relatime - f2fs /dev/loop40 %s\n" % f2fs
+                              + XFS_HEALTHY.replace("noquota", "noquota,shutdown"))
+    read, calls = [], []
+    readlink = os.readlink
+    monkeypatch.setattr(host.os, "readlink", lambda p: read.append(p) or readlink(p))
+    got = stops(mounts, root=tmp_path, stat=fails_for({"/srv/xfs": errno.EIO}, calls=calls))
+    assert {t: how for t, (_, how) in got.items()} == {"/srv/f2fs-ro": "read-only", "/srv/xfs": "shut down"}
+    assert read == [] and calls == []
+
+
+def test_a_mount_whose_statvfs_answers_enotconn_is_not_connected(tmp_path, monkeypatch):
+    """A FUSE filesystem whose daemon was killed answers ENOTCONN to statvfs and stat(), its mount table line unchanged
+    (probed): it left the card without a word, and its fill finding closed. It is now a finding of its own."""
+    mounts = host.read_mounts(FUSE)
+    disconnected, sizes, inodes = {}, {}, {}
+    assert host.collect_disks(mounts, fails_for({"/srv/fuse": errno.ENOTCONN}), GLOBS, sizes, inodes, disconnected) == {}
+    assert disconnected == {"/srv/fuse": mounts[0]} and sizes == {} and inodes == {}
+    j = host.judge_disconnected(disconnected)
+    assert [(f.level, f.key, f.text) for f in j.findings] == [(
+        "fail", "disconnected:/srv/fuse", "/srv/fuse (fuse on /srv/fuse-src) is not connected: the program that serves it "
+        "has stopped, so nothing on it can be read or written (Transport endpoint is not connected)")]
+    root = build_root(tmp_path)
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + FUSE)
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    assert host.main(["--detail"], root=root, run=fake_run(RUN_TABLE), interval=0, out=out,
+                     statvfs=fails_for({"/srv/fuse": errno.ENOTCONN}, (10, 990, 1000, 5, 100))) == 0
+    text = out.getvalue()
+    assert "fail [disconnected:/srv/fuse] /srv/fuse (fuse on /srv/fuse-src) is not connected" in text
+    assert "disks {{fail:/srv/fuse not connected}}" in text
+    assert "srv_fuse" not in text and "| /srv/fuse |" not in text    # no metric, no row in the detail table
+
+
+@pytest.mark.parametrize("code", [errno.EIO, errno.ENOSYS, errno.ENOENT, errno.EACCES, errno.ECONNABORTED])
+def test_any_other_statvfs_error_leaves_the_mount_out_silently(code):
+    """Only ENOTCONN is the kernel's lasting word for "the program behind this mount is gone": a FUSE daemon passes its own
+    error through, so one that doesn't implement statfs answers ENOSYS for good."""
+    disconnected = {}
+    assert host.collect_disks(host.read_mounts(FUSE), fails_for({"/srv/fuse": code}), GLOBS,
+                              disconnected=disconnected) == {} and disconnected == {}
+
+
+def test_the_card_names_stopped_and_not_connected_mounts_first():
+    m = host.read_mounts(XFS_HEALTHY)[0]
+    stopped = {"/x": (m, "stopped"), "/y": (m, "shut down")}
+    usage = {"/full": (99, 100), "/ok": (10, 100)}
+    assert host.disk_summary(usage, {}, stopped, {"/z": m}) == (
+        "{{fail:/x stopped}}, {{fail:/y shut down}}, {{fail:/z not connected}}")    # three at most, the fill one cut
+    assert host.disk_summary(usage, {}, {"/y": (m, "shut down")}, {"/z": m}) == (
+        "{{fail:/y shut down}}, {{fail:/z not connected}}, {{fail:/full 99%}}")
+    assert host.disk_summary(usage, {}, {}, {}) == host.disk_summary(usage, {}) == "{{fail:/full 99%}}"
+    assert strip_spans(host.disk_summary({"/ok": (10, 100)}, {}, {}, {})) == "ok (1)"
 
 
 # -- nvme and ssd ----------------------------------------------------------------------------------

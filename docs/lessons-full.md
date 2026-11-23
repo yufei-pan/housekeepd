@@ -1591,3 +1591,27 @@ entries go last, in the same commit as the change:
   whether a disk takes writes should look at every way the kernel refuses them (space and inodes, "A disk has two
   limits", 2026-11-07, and a stopped filesystem), and say which ones it can't see yet and which it sees but doesn't
   count.
+
+## 2026-11-23 A caught error can be the answer, and a state that breaks a key's promise gets its own key
+- Changed: `host` reads two stops the mount table doesn't show, and only where `stop_of` reads none there: an f2fs whose
+  checkpoint error flag is set (0x8 of `/sys/fs/f2fs/<dev>/stat/cp_status`, `<dev>` the device the link
+  `/sys/dev/block/<major:minor>` names) is "stopped", for an off-limits mount too, and an XFS whose mount point answers
+  stat() with EIO is "shut down", never asked of an off-limits path. Both raise the existing `readonly:<mount>` and stay
+  measured. A mount whose statvfs answers ENOTCONN is a new `fail` finding, `disconnected:<mount>` ("is not connected:
+  the program that serves it has stopped, so nothing on it can be read or written"), named first on the card's disks
+  entry with the stopped ones; a statvfs failing with any other error leaves the mount out without a word, as before.
+  Probed on a 7.0 kernel (loop devices and a FUSE mount in a container, 2026-11-23): neither read touches the disk.
+- Why we had to change: after a write error or a shutdown an f2fs refuses every write while its mount table line,
+  stat(), statvfs and readdir stay a healthy one's, so the card said "disks ok" for good; a shut-down XFS's line and
+  statvfs stay healthy too; and a FUSE filesystem whose daemon died left the card without a word, its fill finding
+  resolving (the deferred entry in docs/limitations.md, written with the change before).
+- Original design was wrong because: `collect_disks` caught every error from statvfs and read it as "nothing to
+  measure", though ENOTCONN is the kernel's own lasting answer that the program behind the mount is gone; and the
+  change before read a stop only from the mount table, where these stops leave nothing.
+- Lesson: before a reader drops an error it catches, ask whether that error is the lasting answer about the thing it
+  read; if it is, it is a finding of its own, and only that error counts: a FUSE daemon passes its own errors through,
+  so a healthy one can answer ENOSYS for good. Where the shown state says nothing of a stop, read the flag the kernel
+  itself tests before it refuses a write, after listing every path that sets it (the lesson before this one), and
+  never infer a stop from what fails. A state that reads like a finding's but breaks what that finding's readers rely
+  on (`readonly:` promises the filesystem stays measured; a disconnected mount can't be measured, as its reads fail
+  too) gets a key of its own: reusing the key would make it say what isn't so.
