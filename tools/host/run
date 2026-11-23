@@ -26,7 +26,8 @@ NET_SKIP = re.compile(r"^(lo|veth|tap|fw|docker\d+$|br-[0-9a-f]{12}$)")
 # The filesystem types whose fill is never measured: the kernel's and memory's own (their fill is no disk's), network and
 # remote ones (another host's disk, and a read that can wait on the network), read-only images, and the FUSE types that
 # serve no disk of this host. nfsd is the NFS server's control filesystem (/proc/fs/nfsd): it answers statvfs with
-# zeros, so it was never measured, and each run asked it through a child for nothing (found on a fleet host 2026-11-23).
+# zeros (read on a real host, 2026-11-23: f_blocks, f_bfree, f_bavail, f_files and f_ffree all 0), so it was never
+# measured, and each run asked it through a child for nothing.
 SKIP_FS = {"proc", "sysfs", "tmpfs", "devtmpfs", "overlay", "squashfs", "nfs", "nfs4", "cifs", "smb3", "fuse.sshfs",
            "autofs", "cgroup", "cgroup2", "devpts", "mqueue", "securityfs", "pstore", "bpf", "tracefs", "debugfs",
            "configfs", "fusectl", "hugetlbfs", "binfmt_misc", "efivarfs", "rpc_pipefs", "nsfs", "ramfs", "fuse.lxcfs",
@@ -751,8 +752,9 @@ def unread_entry(m, e):
             "known and what uses it may hang" % (where, DISK_READ_S), "%s did not answer" % mount)
     elif e.errno == errno.ENOTCONN:
         level, words = "fail", Words(
-            "not connected", "%s is not connected: the program that serves it has stopped, so nothing on it can be "
-            "read or written (Transport endpoint is not connected)" % where, "%s is not connected" % mount)
+            "not connected", "%s is not connected: the program that serves it has stopped, or the kernel cut it off, so "
+            "nothing on it can be read or written (Transport endpoint is not connected)" % where,
+            "%s is not connected" % mount)
     else:
         said = cell(e.strerror or (os.strerror(e.errno) if e.errno else str(e)), 80)
         level, words = "warn", Words(
@@ -769,8 +771,9 @@ def collect_disks(mounts, statvfs, globs, sizes=None, inodes=None, unread=None, 
     column). When `inodes` is a dict it receives each mount's (used, total) inodes, as df -i counts them; a filesystem
     with no inode table (btrfs, vfat) says 0 and gets no entry. When `unread` is a dict it receives an Unread
     (`unread_entry`) for each mount whose statvfs raised NoReply (no answer: a FUSE daemon that stopped answering) or an
-    OSError (the filesystem answered an error: ENOTCONN is a FUSE mount whose daemon is gone, any other errno one that
-    could not be read). When `unasked` is a list it receives each mount the tool could not ask (CannotAsk)."""
+    OSError (the filesystem answered an error: ENOTCONN is a FUSE mount whose connection is gone, its daemon stopped or
+    cut off by the kernel; any other errno one that could not be read). When `unasked` is a list it receives each mount
+    the tool could not ask (CannotAsk)."""
     usage = {}
     named = {m.target: m for m in filesystems(mounts, globs).values()}
     targets = [t for t in disk_targets(mounts, globs) if not never_stat(t, globs)]
@@ -1104,13 +1107,14 @@ def judge_stopped(stopped):
 
 
 def judge_unread(unread):
-    """One finding `unread:<mount>` per mount whose fill the tool could not read (`collect_disks`), at its entry's
-    level and in its words: a fail when it gave no answer in DISK_READ_S (the worst healthy read measured took 11 ms, and
-    it counts at its second sighting, so it is a mount that programs hang on) or answered ENOTCONN (the program that
-    serves it, a FUSE daemon, is gone, so every read and write on it fails); a warn when it answered any other error (a
-    FUSE daemon passes its own errors through, so the filesystem is known only not to answer its fill). One key for the
-    three, so a hung daemon that is killed is one case whose words change. It lasts while the mount answers so, and
-    closes once it is read again or unmounted; while it is open, the keys its entry leaves unknown hold their findings."""
+    """One finding `unread:<mount>` per mount whose fill the tool could not read (`collect_disks`), at its entry's level
+    and in its words: a fail when it gave no answer in DISK_READ_S (the worst healthy read measured took 11 ms, so 20 s
+    with no answer is a mount that programs hang on; as every card fail, it opens its case at its second sighting) or
+    answered ENOTCONN (the connection to the program that serves it, a FUSE daemon, is gone: the daemon stopped, or the
+    kernel cut it off, so every read and write on it fails); a warn when it answered any other error (a FUSE daemon
+    passes its own errors through, so the filesystem is known only not to answer its fill). One key for the three, so a
+    hung daemon that is killed is one case whose words change. It lasts while the mount answers so, and closes once it
+    is read again or unmounted; while it is open, the keys its entry leaves unknown hold their findings."""
     j = Judged()
     for mount, u in sorted(unread.items()):
         j.add(u.level, "unread:" + mount, u.words.finding)
@@ -1518,8 +1522,9 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     }
     # a source that did not answer: the findings it would give are unknown, not gone (exit 3); a SMART read that
     # timed out counts (a dying disk is the one most likely to), a missing tool or a disk without SMART does not; so
-    # does a mount the tool could not ask (no child started), but not one that did not answer: that lasts until someone
-    # acts, so it is a finding of its own and holds only its own keys (the `unknown` lines below)
+    # does a mount the tool could not ask (no child started, or an answer it could not read), but not one that did not
+    # answer: that lasts until someone acts, so it is a finding of its own and holds only its own keys (the `unknown`
+    # lines below)
     silent = (failed is None or states is None or bool(d["docker_silent"]) or bool(unasked)
               or any(dev.get("timed_out") for dev in nvme_devs) or "timeout" in ssd.values())
 

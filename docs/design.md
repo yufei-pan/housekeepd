@@ -987,15 +987,18 @@ markdown goes through `blocks.parse()`, and its findings are matched against the
   printed and moves no miss streak. `_could_not_tell` is the one answer every place that acts on an absence asks:
   `_apply_ok` asks it once for the four places of a scheduled run (the close of a missing finding, the `seen` members a
   group drops, the CVE watch's old-form items, and the inventory's rows), and a Resolve check asks it for its own run
-  (see "A check" below). The two of them that act on one finding's absence, the close and the check, ask it through
-  `_could_not_tell_about`, which adds the run's `unknown [<key>]` lines: a key the tool says it could not look at (a
-  mount the host card could not read) holds its open finding as an incomplete run would, for that finding alone (no
-  miss, no close, a check answers `unknown` with the tool's words), and the rest of the run counts as whole. A finding
-  the run prints under that key is that finding; a key with no open row opens nothing. A group's level and a case's
-  fix buttons are not among them: they follow what a run printed, even a run that can't tell, because no shipped tool
-  prints a fail-level member in a group, or a partial set of buttons on a run that can't tell; a tool that did would
-  need that settled first. A closing `fail` gets "Resolved" only if its push reached the phone; a push still waiting is
-  withdrawn instead.
+  (see "A check" below). Two of the five act on one finding's absence, `_apply_ok`'s close of a missing finding and the
+  Resolve check, and they ask it through `_could_not_tell_about`, which adds the run's `unknown [<key>]` lines (the
+  three run-wide readers, the group's drop, the CVE watch and the inventory, ask the run's answer alone): a key the tool
+  says it could not look at (a mount the host card could not read) holds its open finding as an incomplete run would,
+  for that finding alone (no miss, no close, a check answers `unknown` with the tool's words, or "it could not look at
+  <key>" when the line has none), and the rest of the run counts as whole. The key is a finding's own, a group's key
+  included (it holds the group's row and its members); the key of one member of a group holds nothing, as no shipped
+  tool prints `unknown` for one. A finding the run prints under that key is that finding; a key with no open row opens
+  nothing. A group's level and a case's fix buttons don't ask it: they follow what a run printed, even a run that can't
+  tell, because no shipped tool prints a fail-level member in a group, or a partial set of buttons on a run that can't
+  tell; a tool that did would need that settled first. A closing `fail` gets "Resolved" only if its push reached the
+  phone; a push still waiting is withdrawn instead.
 - **Unreachable hosts.** A host that has not answered for 3 minutes gets one host finding (a `fail`, or a `warn`
   when `may_be_off`), and its cards' grey warnings go. A tool that fails while its host answers greys its card and
   keeps the last good output; after 10 minutes it warns.

@@ -806,8 +806,8 @@ def test_a_sign_in_the_mount_table_wins_and_nothing_else_is_read(tmp_path, monke
     assert read == [] and calls == ["/srv/xfs"]
 
 
-NOT_CONNECTED = ("/srv/fuse (fuse on /srv/fuse-src) is not connected: the program that serves it has stopped, so "
-                 "nothing on it can be read or written (Transport endpoint is not connected)")
+NOT_CONNECTED = ("/srv/fuse (fuse on /srv/fuse-src) is not connected: the program that serves it has stopped, or the "
+                 "kernel cut it off, so nothing on it can be read or written (Transport endpoint is not connected)")
 NO_ANSWER = ("/srv/fuse (fuse on /srv/fuse-src) does not answer: a read of its fill (statvfs) got no answer in 20 s, so "
              "its fill is not known and what uses it may hang")
 

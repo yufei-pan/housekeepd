@@ -85,7 +85,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 
 | Tool | What it does |
 |---|---|
-| `host` | one card per host: CPU, memory, disks (space, inodes, a filesystem the kernel stopped though it is mounted read-write, read from its mount options, an f2fs's checkpoint error flag or an XFS's `stat()` answering EIO, and a mount the card measures but could not read, `unread:` (a FUSE mount whose daemon has gone or stopped answering, or one that answers an error; its fill findings stay as they were), never asked of the network and virtual types it skips, a read-only mount or an off-limits path), NVMe and SSD health, network, top processes, failed units, core services |
+| `host` | one card per host: CPU, memory, disks (space, inodes, a filesystem the kernel stopped though it is mounted read-write, read from its mount options, an f2fs's checkpoint error flag or an XFS's `stat()` answering EIO, and `unread:`, a mount the card measures but could not read (a FUSE mount whose connection is gone or whose daemon stopped answering, or any one that answers an error; its fill findings stay as they were); the card never asks the network and virtual types it skips, a read-only mount or an off-limits path), NVMe and SSD health, network, top processes, failed units, core services |
 | `updates` | each host's daily update: when it last ran, whether it worked, which step failed, a pending reboot (its note has a Reboot button), and the notes its last run printed (see The update run's notes) |
 | `security` | listening sockets reachable beyond loopback and the tailnet, or published by a tunnel, checked against each host's expected list |
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
@@ -859,8 +859,11 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   as a failure, since it was answered where it was typed. Any other exit greys the card and keeps its last good output.
 - `r.unknown(key, text)` says the run could not look at one key, `unknown [<key>] <text>` in the status block, where one
   read failed and the rest stand: that key's open finding stays as it is (no miss, no close; a Resolve on it answers
-  "could not tell: <text>"), nothing opens for it, and the rest of the run counts as whole. Use it for a state that lasts
-  until someone acts (the host card's mount that does not answer), where exit 3 would hold the whole card that long.
+  `unknown`, "<tool> on <host> could not tell: <text>"), nothing opens for it, and the rest of the run counts as whole.
+  The key is a finding's own: a `group=` key holds the group's row and its members, but the key of one member of a group
+  holds nothing, as the group still drops a member the run did not print. Use it for a state that lasts until it is
+  fixed or ends by itself (the host card's mount that does not answer: until it answers or is restarted), where exit 3
+  would hold the whole card that long.
 - `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first.
 - A finding can be marked `kind="security"`, `"hog"` or `"detector"`, with `hold=` for a hog and `known=` for an
   item in the first baseline, and `again=` for an item seen before that is back with no open security finding (default
@@ -1212,7 +1215,8 @@ Each is explained in `docs/limitations.md`.
 - A finding on a kept container closes when its package database is removed or too big to read (the card says `Not asked: no package list`), or when the feed goes silent on that container's release; it comes back amber if the
   release does.
 - A mount the host card can't read keeps its open `disk-trend` finding ("fills in about N h") only while that mount's
-  samples are in `disk-trend`'s 6 h window; after that it closes as resolved though nothing was read (deferred).
+  samples are in `disk-trend`'s 6 h window, and only for a mount last sampled at 80% or more, once its last sample is
+  over 15 minutes old; after that it closes as resolved though nothing was read (deferred).
 - In `hwstat -n`, when cards are cut to fit the rows, the frame can end a few rows short of the terminal's height; each cut
   box still says how many lines it hides (deferred).
 - The scout can't watch a video: it reads a video's title and description and what people wrote about it, never

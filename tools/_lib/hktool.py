@@ -13,9 +13,11 @@ the head, gives the key and words. Command lines go through mask_cmdline().
 
 "I could not look at this key": unknown(key, text) prints `unknown [<key>] <text>` in the plain status block, for a key
 whose read failed while the rest of the run stands (a mount that did not answer). It is no finding: housekeepd leaves
-that key's open finding as it is (no miss counted, nothing closed, and a Resolve check on it answers "could not tell:
-<text>"), opens nothing for it, and counts every other finding of the run as on any whole run. A finding the run prints
-under the same key is that finding, and the line is ignored for it.
+that key's open finding as it is (no miss counted, nothing closed, and a Resolve check on it answers the state
+`unknown`, "<tool> on <host> could not tell: <text>"), opens nothing for it, and counts every other finding of the run
+as on any whole run. A finding the run prints under the same key is that finding, and the line is ignored for it. The
+key is a finding's own: a security group's key holds the group's row and its members, but the key of one member holds
+nothing (the group still drops a member the run did not print); no shipped tool prints `unknown` for a member.
 
 A `detail` block (detail(text)) is markdown only the detail view shows: the card leaves it out, and a whole run, the
 stored detail, hk read and a case's timeline draw it in place. Findings, metrics and card buttons never come from it;
@@ -27,16 +29,18 @@ its rows go to housekeepd's table and never show on the card, but only for the t
 tool's block is dropped, rows and all, with no error. A tool that can't read one of its sources exits 3, so
 what that source would have listed doesn't go gone.
 
-Exit codes: 0 when the run is whole. INCOMPLETE (3) when one of the tool's sources did not answer (a command timed
-out, a status file could not be read) for a run or two: print everything else as usual and exit 3, unless the card's
-readers raise NoAnswer, which prints one line instead, except for a read made only for a run's notes (see `NoAnswer`).
+Exit codes: 0 when every read the run makes answered, or a read that did not is said in an unknown() line (above).
+INCOMPLETE (3) when one of the tool's sources did not answer (a command timed out, a status file could not be read) and
+the run can't say which keys it would have decided: print everything else as usual and exit 3, unless the card's readers
+raise NoAnswer, which prints one line instead, except for a read made only for a run's notes (see `NoAnswer`).
 housekeepd then applies the findings the run printed (new and changed ones count) but closes none for being missing, so
 a silent source never "resolves" a problem it would have shown; the housekeepd card names a tool that is often
 incomplete. Any other exit fails the run: the card goes grey and keeps its last good output and findings. Where one read
-of a run fails and what it would say stays unknown until someone acts (a mount whose filesystem does not answer), exit 0
-and print unknown() for that read's keys instead: exit 3 would hold every other finding of the card for as long. Exit 2
-means a refused argument (`hk run --help`): it fails a scheduled run like any other, but a run someone asked for by hand
-isn't counted as a failure, since it was answered where it was typed.
+of a run fails, the keys it would decide are known, and it stays failed until someone acts (a mount whose filesystem
+does not answer), exit 0 and print unknown() for those keys instead: exit 3 holds every other finding of the card from
+closing for as long, and answers every Resolve on it "could not tell", which suits a source that fails for a run or two,
+not one that stays failed. Exit 2 means a refused argument (`hk run --help`): it fails a scheduled run like any other,
+but a run someone asked for by hand isn't counted as a failure, since it was answered where it was typed.
 
 Colour: color(level, text) marks a span of card text as {{level:text}} (level ok, note, warn, fail or dim). The page
 and the terminal colour it (green, blue, amber, red, muted); pushes and the digest show the bare text. Use it in md()
