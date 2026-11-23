@@ -1571,7 +1571,7 @@ entries go last, in the same commit as the change:
   "/data shut down"), and a measured one stays measured, so its fill finding and samples go on. Which options count is
   the rule in the comment above `RO_ON_ERROR`, each type with its kernel source line; what the mount table can't show was
   the deferred entry in docs/limitations.md, part of which the next entry's change reads (an f2fs's flag, an XFS's
-  stat(), a disconnected FUSE mount). Probed on a 7.0 kernel (loop and device-mapper devices in a container, 2026-11-23):
+  stat(), a FUSE mount whose daemon is gone). Probed on a 7.0 kernel (loop and device-mapper devices in a container, 2026-11-23):
   btrfs's forced `ro`, ext4's `emergency_ro` and `shutdown`, and a shut-down XFS; the rest is read in the kernel sources.
 - Why we had to change: a filesystem the kernel stopped under a writable mount got no word on the card. Where the stop
   showed as a plain `ro` (btrfs, vfat, ext4 before d3476f3dad4a) the tool left that mount out, and its fill finding
@@ -1600,10 +1600,11 @@ entries go last, in the same commit as the change:
   whose mount point answers stat() with EIO is "shut down", never asked of an off-limits path. Both raise the existing
   `readonly:<mount>`, and a measured one stays measured (an off-limits one is never measured, as before). A mount the
   card measures whose statvfs answers ENOTCONN (a FUSE mount whose daemon is gone; the types `SKIP_FS` lists, a mount
-  read-only on its own and an off-limits path are never asked) is a new `fail` finding, `disconnected:<mount>` ("is not
-  connected: the program that serves it has stopped, so nothing on it can be read or written"), named first on the card's
-  disks entry with the stopped ones; a statvfs failing with any other error leaves the mount out without a word, as
-  before. Probed on a 7.0 kernel (loop and device-mapper devices and a FUSE mount in a container, 2026-11-23): on
+  read-only on its own and an off-limits path are never asked) is a new `fail` finding, `unread:<mount>` ("is not
+  connected: the program that serves it has stopped, so nothing on it can be read or written"; the key this day's
+  entry "A call the kernel can hold past a kill is made by a child the caller can leave" gave it), named first on the
+  card's disks entry with the stopped ones; a statvfs failing with any other error left the mount out without a word, as
+  before (that entry made it a `warn` under the same key). Probed on a 7.0 kernel (loop and device-mapper devices and a FUSE mount in a container, 2026-11-23): on
   fresh, healthy mounts neither read touched the disk (the block device's counters did not move), and on a stopped one
   the kernel source says the same; the f2fs read by the source's name is from the kernel source only (a removal needs a
   module load).
@@ -1625,8 +1626,8 @@ entries go last, in the same commit as the change:
   itself tests before it refuses a write, after listing every path that sets it (the lesson before this one), and
   never infer a stop from what fails; find it by a name that outlives the disk, as the disk's removal comes after the
   stop. A state that reads like a finding's but breaks what that finding's readers rely on (`readonly:` promises that
-  a measured filesystem stays measured; a disconnected mount can't be measured, as its reads fail too) gets a key of its
-  own: reusing the key would make it say what isn't so.
+  a measured filesystem stays measured; a mount whose daemon is gone can't be measured, as its reads fail too) gets a
+  key of its own (`unread:`): reusing the key would make it say what isn't so.
 
 ## 2026-11-23 A key a tool could not look at is said for that key, and holds only its own finding
 - Changed: the tools' status block has a new line, `unknown [<key>] <why>` (`hktool`'s `Report.unknown`): "I could not
@@ -1658,3 +1659,40 @@ entries go last, in the same commit as the change:
   is 2026-11-06 "A check fails the part it guards" per key, and it narrows 2026-11-01's exit 3, which stays for a
   source that fails for a run or two. The line is a new word of the status block, so the tool library, the parser, the
   page's copy of the parser and the engine learned it in one change (2026-11-06 "Status fence words are an API").
+
+## 2026-11-23 A call the kernel can hold past a kill is made by a child the caller can leave
+- Changed: `host` reads each measured mount's fill through a child process of its own (`ask_fill`: `python3 -I -S -c
+  <ASK> <mount point> <major:minor>`, through `hktool.run_cmd` with `DISK_READ_S`), all mounts side by side, never in its
+  own process. A child that gets no answer in time is left behind, and each run first reads the process table
+  (`waiting_asks`): a process of the tool's uid, named as the interpreter, begun at least `DISK_READ_S` before the run,
+  whose arguments are exactly an ask's, is an ask still waiting on that path and major:minor, so that mount is not asked
+  again and reads "no answer" at once. A mount that did not answer, answered ENOTCONN, or answered another error is one
+  finding, `unread:<mount>` (a `fail`, a `fail`, a `warn`), and its `disk:` and `inodes:` keys (an XFS's `readonly:`
+  too, whose `stat()` the tool then skips) are printed `unknown` (the entry before), so their open findings hold. This
+  day's `disconnected:<mount>` ("A caught error can be the answer…") was renamed `unread:<mount>` before it shipped
+  (merged, never pushed or deployed, so no stored state had it): under two keys, a hung daemon that is killed would go
+  from a "no answer" case with a "Resolved" push to a new "not connected" fail; under one it is one case whose words
+  change. Only a mount the tool could not ask at all (no child started, or text that isn't the child's) makes the run
+  exit 3. `SKIP_FS` gained `nfsd`, the NFS server's control filesystem, which answers zeros and would have cost a child
+  every run.
+- Why we had to change: a FUSE daemon that stopped answering froze the whole host card, and a mount the card could not
+  read closed its open fill findings as "Resolved" (the deferred entry "A mount the host tool can't read", 2026-11-23).
+  Probed on a 7.0 kernel in a throwaway container (2026-11-23): a statvfs request the daemon has read and never answers
+  keeps its caller in the kernel past SIGKILL (`fs/fuse/dev.c` `request_wait_answer`: a request already taken falls to an
+  uninterruptible wait). In a thread of the tool, the tool's process could not exit (`Z[D]`, not reaped, after SIGKILL
+  too), the runner's wrapper waited on it with no limit (`end_group`'s `proc.wait()`), and every minute left one more
+  unkillable process of about 25 MB. A queued request ends at a kill, so there each run only timed out at 30 s, with
+  nothing on the card updating.
+- Original design was wrong because: the tool made, in its own process, a call the kernel can hold past a kill, and
+  took the runner's timeout for its bound; a timeout bounds only what a kill can end. The plan first written for the
+  fix (a thread per statvfs and an exit that doesn't join it) works only while the request is still queued (probed).
+- Lesson: a call that can block in the kernel past a kill (a request to a FUSE daemon; any call that waits on another
+  program in the kernel) is made by a child process the caller can leave, never by a thread: bound the wait, leave the
+  child, and have the next run read the child left behind from the process table and ask no second time. The kernel
+  keeps that state, so nothing is stored. Match the child on all that names it (its exact arguments, its uid, an age no
+  live ask of a run beside it reaches: "A record is matched on all that names its owner", 2026-11-11), and put in its
+  arguments what names the thing it waits on beyond its path (the major:minor), so a new thing at the same name is asked.
+  Read the table by what can't block (the stat file) and a command line only of a candidate: a command line's read can
+  wait behind a process stuck in its memory map. It is 2026-11-05 "A process that has finished its job still gets a
+  deadline" for a call no deadline can end, and LESSONS.md's mark a process you start carries, read back from the
+  process table. One key for one thing that could not be read, whatever the cause: a cause that changes is one case.

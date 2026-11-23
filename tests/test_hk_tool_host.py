@@ -6,7 +6,10 @@ import os
 import re
 import struct
 import subprocess
+import sys
 import textwrap
+import threading
+import time
 
 import pytest
 
@@ -36,8 +39,14 @@ def keys(judged):
     return [(f.level, f.key) for f in judged.findings]
 
 
+def is_ask(argv):
+    """A mount's fill read: the tool's own child (host.ASK)."""
+    return list(argv[:5]) == [sys.executable, "-I", "-S", "-c", host.ASK]
+
+
 def fake_run(table=None, calls=None):
-    """A run_cmd stand-in: `table` maps a command prefix tuple to (rc, out, err); anything else is 127."""
+    """A run_cmd stand-in: `table` maps a command prefix tuple to (rc, out, err); a mount's fill read (`is_ask`) that it
+    doesn't name runs for real, on the fixture's folders; anything else is 127."""
     table = table or {}
 
     def run(argv, timeout=10):
@@ -47,6 +56,8 @@ def fake_run(table=None, calls=None):
             hit = table.get(tuple(argv[:n]))
             if hit is not None:
                 return hit
+        if is_ask(argv):
+            return host.run_cmd(argv, timeout)
         return 127, "", "%s: not found" % argv[0]
     return run
 
@@ -194,7 +205,12 @@ def test_detail_size_is_the_filesystem_size_not_the_df_total(tmp_path, monkeypat
     assert usage == {"/": (900, 950)} and sizes == {"/": 1000}
 
 
-def test_disk_percent_counts_like_df(monkeypatch):
+def answering(st):
+    """A statvfs stand-in that answers `st`'s numbers through the tool's own arithmetic (`host.fill`)."""
+    return lambda path: host.fill(st.f_frsize, st.f_blocks, st.f_bfree, st.f_bavail, st.f_files, st.f_ffree)
+
+
+def test_disk_percent_counts_like_df():
     class St:    # an ext4 root: 1000 blocks, 100 free, only 50 of them for non-root users
         f_blocks, f_bfree, f_bavail, f_frsize = 1000, 100, 50, 1
         f_files, f_ffree = 0, 0
@@ -202,15 +218,13 @@ def test_disk_percent_counts_like_df(monkeypatch):
     class Over(St):
         f_blocks, f_bfree, f_bavail, f_frsize = 1000, 60, 40, 1
 
-    monkeypatch.setattr(host.os, "statvfs", lambda path: St)
     usage = host.collect_disks(host.read_mounts(mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")])),
-                               host.real_statvfs(host.Path("/")), GLOBS)
+                               answering(St), GLOBS)
     assert usage == {"/": (900, 950)}    # df: 900 / (900 + 50) = 94.7 %
     f = host.judge_disks(usage)
     assert [(x.level, x.text) for x in f.findings] == [("warn", "/ at 94% (50 B free)")]
-    monkeypatch.setattr(host.os, "statvfs", lambda path: Over)
     usage = host.collect_disks(host.read_mounts(mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")])),
-                               host.real_statvfs(host.Path("/")), GLOBS)
+                               answering(Over), GLOBS)
     assert usage == {"/": (940, 980)} and keys(host.judge_disks(usage)) == [("fail", "disk:/")]    # 95.9 %
 
 
@@ -227,7 +241,7 @@ def test_inode_levels_follow_the_disks():
     assert text["inodes:/big"] == "/big inodes at 99% (3,200 free)"
 
 
-def test_inodes_count_like_df(monkeypatch):
+def test_inodes_count_like_df():
     class St:    # room for data and no inodes: df -i says 37404672 inodes, 37401472 used, 3200 free
         f_blocks, f_bfree, f_bavail, f_frsize = 1000, 250, 250, 1
         f_files, f_ffree = 37404672, 3200
@@ -236,13 +250,11 @@ def test_inodes_count_like_df(monkeypatch):
         f_files, f_ffree = 0, 0
 
     mounts = host.read_mounts(mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]))
-    monkeypatch.setattr(host.os, "statvfs", lambda path: St)
     inodes = {}
-    usage = host.collect_disks(mounts, host.real_statvfs(host.Path("/")), GLOBS, inodes=inodes)
+    usage = host.collect_disks(mounts, answering(St), GLOBS, inodes=inodes)
     assert usage == {"/": (750, 1000)} and inodes == {"/": (37401472, 37404672)}
-    monkeypatch.setattr(host.os, "statvfs", lambda path: NoTable)
     inodes = {}
-    assert host.collect_disks(mounts, host.real_statvfs(host.Path("/")), GLOBS, inodes=inodes) == {"/": (750, 1000)}
+    assert host.collect_disks(mounts, answering(NoTable), GLOBS, inodes=inodes) == {"/": (750, 1000)}
     assert inodes == {}
 
 
@@ -526,8 +538,7 @@ def test_a_stopped_filesystem_shows_on_the_card_and_in_the_run(tmp_path, monkeyp
     """A stopped filesystem stays measured, and its fill finding stays open: a btrfs forced read-only is read-only on the
     card; a stopped f2fs or a shut-down XFS is stopped or shut down there (before this change the card said nothing of
     that, their mount table lines being a healthy one's). A FUSE filesystem whose daemon died is not connected (before
-    this change it left the card without a word); its fill finding still closes, as it did, which the deferred entry "A
-    mount the host tool can't read" records."""
+    R81 it left the card without a word), and its fill keys are unknown, so their open findings hold (R83)."""
     root = build_root(tmp_path)
     write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")])
           + KERNEL_STOPPED + ON_PURPOSE + XFS_SHUT_DOWN + FORCED_READ_ONLY + FAT_NFS_NOSTALE_RO + F2FS_HEALTHY + FUSE)
@@ -542,9 +553,11 @@ def test_a_stopped_filesystem_shows_on_the_card_and_in_the_run(tmp_path, monkeyp
     assert ("disks {{fail:/srv/btrfs read-only}}, {{fail:/srv/ext4 read-only}}, {{fail:/srv/ext4-sd shut down}}"
             in text.split("```")[0])    # stopped ones first, three at most; the fill ones are in their findings
     status = parse_output(text)["status"][0].splitlines()
-    assert [l.split("]")[0] for l in status if "[readonly:" in l or "[disconnected:" in l] == [
+    assert [l.split("]")[0] for l in status if "[readonly:" in l or "[unread:" in l] == [
         "fail [readonly:/srv/btrfs", "fail [readonly:/srv/ext4", "fail [readonly:/srv/ext4-sd", "fail [readonly:/srv/f2fs",
-        "fail [readonly:/srv/xfs-io", "fail [disconnected:/srv/fuse"]
+        "fail [readonly:/srv/xfs-io", "fail [unread:/srv/fuse"]
+    assert [l for l in status if l.startswith("unknown ")] == [
+        "unknown [disk:/srv/fuse] /srv/fuse is not connected", "unknown [inodes:/srv/fuse] /srv/fuse is not connected"]
     assert "fail [disk:/srv/btrfs] /srv/btrfs at 96% (40 B free)" in status    # its fill finding stays open
     assert "fail [disk:/srv/f2fs] /srv/f2fs at 96% (40 B free)" in status and "fail [disk:/srv/xfs-io] /srv/xfs-io at 96% (40 B free)" in status
     metrics = dict(l.split() for l in parse_output(text)["metrics"][0].splitlines())
@@ -552,7 +565,7 @@ def test_a_stopped_filesystem_shows_on_the_card_and_in_the_run(tmp_path, monkeyp
         "disk_pct.root", "disk_pct.srv_btrfs", "disk_pct.srv_ext4", "disk_pct.srv_ext4_sd", "disk_pct.srv_f2fs",
         "disk_pct.srv_xfs_io"]    # a mount that is not connected has none
     for gone in ("readonly:/srv/ro", "readonly:/srv/rw", "readonly:/srv/bt]", "readonly:/srv/bt-sub",
-                 "/srv/erofs", "/srv/vfat-nfs", "/srv/msdos-nfs", "disk:/srv/fuse"):
+                 "/srv/erofs", "/srv/vfat-nfs", "/srv/msdos-nfs", "fail [disk:/srv/fuse]", "warn [disk:/srv/fuse]"):
         assert gone not in text, gone    # read-only on purpose or by nature: out, as before
 
 
@@ -792,17 +805,29 @@ def test_a_sign_in_the_mount_table_wins_and_nothing_else_is_read(tmp_path, monke
     assert read == [] and calls == []
 
 
+NOT_CONNECTED = ("/srv/fuse (fuse on /srv/fuse-src) is not connected: the program that serves it has stopped, so "
+                 "nothing on it can be read or written (Transport endpoint is not connected)")
+NO_ANSWER = ("/srv/fuse (fuse on /srv/fuse-src) does not answer: a read of its fill (statvfs) got no answer in 20 s, so "
+             "its fill is not known and what uses it may hang")
+
+
+def unread_of(statvfs, mounts_text=FUSE):
+    unread, sizes, inodes = {}, {}, {}
+    mounts = host.read_mounts(mounts_text)
+    usage = host.collect_disks(mounts, statvfs, GLOBS, sizes, inodes, unread)
+    return usage, unread, sizes, inodes, mounts
+
+
 def test_a_mount_whose_statvfs_answers_enotconn_is_not_connected(tmp_path, monkeypatch):
-    """A FUSE filesystem whose daemon was killed answers ENOTCONN to statvfs and stat(), its mount table line unchanged
-    (probed): it left the card without a word, and its fill finding closed. It is now a finding of its own."""
-    mounts = host.read_mounts(FUSE)
-    disconnected, sizes, inodes = {}, {}, {}
-    assert host.collect_disks(mounts, fails_for({"/srv/fuse": errno.ENOTCONN}), GLOBS, sizes, inodes, disconnected) == {}
-    assert disconnected == {"/srv/fuse": mounts[0]} and sizes == {} and inodes == {}
-    j = host.judge_disconnected(disconnected)
-    assert [(f.level, f.key, f.text) for f in j.findings] == [(
-        "fail", "disconnected:/srv/fuse", "/srv/fuse (fuse on /srv/fuse-src) is not connected: the program that serves it "
-        "has stopped, so nothing on it can be read or written (Transport endpoint is not connected)")]
+    """Criterion 3. A FUSE filesystem whose daemon was killed answers ENOTCONN to statvfs and stat(), its mount table line
+    unchanged (probed): it left the card without a word (before R81), and its fill finding closed (before R83). It is
+    `unread:` (R81's sentence), and its fill keys are unknown."""
+    usage, unread, sizes, inodes, mounts = unread_of(fails_for({"/srv/fuse": errno.ENOTCONN}))
+    assert usage == {} and sizes == {} and inodes == {}
+    assert unread == {"/srv/fuse": host.Unread(mounts[0], "fail", host.Words(
+        "not connected", NOT_CONNECTED, "/srv/fuse is not connected"), ("disk:/srv/fuse", "inodes:/srv/fuse"))}
+    assert [(f.level, f.key, f.text) for f in host.judge_unread(unread).findings] == [
+        ("fail", "unread:/srv/fuse", NOT_CONNECTED)]
     root = build_root(tmp_path)
     write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + FUSE)
     monkeypatch.setenv("HK_HOST", "hub")
@@ -810,35 +835,82 @@ def test_a_mount_whose_statvfs_answers_enotconn_is_not_connected(tmp_path, monke
     assert host.main(["--detail"], root=root, run=fake_run(RUN_TABLE), interval=0, out=out,
                      statvfs=fails_for({"/srv/fuse": errno.ENOTCONN}, (10, 990, 1000, 5, 100))) == 0
     text = out.getvalue()
-    assert "fail [disconnected:/srv/fuse] /srv/fuse (fuse on /srv/fuse-src) is not connected" in text
+    status = parse_output(text)["status"][0].splitlines()
+    assert "fail [unread:/srv/fuse] " + NOT_CONNECTED in status
+    assert "unknown [disk:/srv/fuse] /srv/fuse is not connected" in status
+    assert "unknown [inodes:/srv/fuse] /srv/fuse is not connected" in status
     assert "disks {{fail:/srv/fuse not connected}}" in text
     assert "srv_fuse" not in text and "| /srv/fuse |" not in text    # no metric, no row in the detail table
 
 
 @pytest.mark.parametrize("code", [errno.EIO, errno.ENOSYS, errno.ENOENT, errno.EACCES, errno.ECONNABORTED])
-def test_any_other_statvfs_error_leaves_the_mount_out_silently(code):
-    """Only ENOTCONN is the kernel's lasting word for "the program behind this mount is gone": a FUSE daemon passes its own
-    error through, so one that doesn't implement statfs answers ENOSYS for good."""
-    disconnected = {}
-    assert host.collect_disks(host.read_mounts(FUSE), fails_for({"/srv/fuse": code}), GLOBS,
-                              disconnected=disconnected) == {} and disconnected == {}
+def test_any_other_statvfs_error_is_a_mount_that_could_not_be_read(code):
+    """Criterion 2 (master: left out without a word, and its fill finding closed). Only ENOTCONN is the kernel's lasting
+    word for "the program behind this mount is gone", so any other errno is a warn that says only what was seen: a FUSE
+    daemon passes its own errors through, and one that doesn't implement statfs answers ENOSYS for good."""
+    usage, unread, _, _, mounts = unread_of(fails_for({"/srv/fuse": code}))
+    said = os.strerror(code)
+    assert usage == {} and unread == {"/srv/fuse": host.Unread(mounts[0], "warn", host.Words(
+        "not read", "/srv/fuse (fuse on /srv/fuse-src) could not be read: its fill (statvfs) answers %s, so its fill is "
+        "not known" % said, "/srv/fuse answers %s" % said), ("disk:/srv/fuse", "inodes:/srv/fuse"))}
+    assert keys(host.judge_unread(unread)) == [("warn", "unread:/srv/fuse")]
 
 
-def test_the_card_names_stopped_and_not_connected_mounts_first():
+def test_a_mount_that_does_not_answer_keeps_the_card_running_and_names_it(tmp_path, monkeypatch):
+    """Criterion 1: the ask gets no answer (run_cmd's 124). The run exits 0, the mount is a fail with the no-answer
+    sentence and its fill keys are unknown, every other mount is measured and judged, and the disks line names it in
+    red. Master: the run hung until the runner's timeout, and nothing on the card updated."""
+    root = build_root(tmp_path)
+    (root / "srv/fuse").mkdir(parents=True)
+    (root / "data").mkdir()
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
+                                                   ("/dev/sdc1", "/data", "ext4", "rw", "8:33", "/")]) + FUSE)
+    hung = str(root / "srv/fuse")
+    inner, asked = fake_run(RUN_TABLE), []
+
+    def run(argv, timeout=10):
+        if is_ask(argv):
+            asked.append(argv[5])
+            if argv[5] == hung:
+                assert timeout == host.DISK_READ_S
+                return 124, "", ""
+            return 0, "ok 1 1000 20 20 100 50\n", ""    # 98% full: judged
+        return inner(argv, timeout)
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    assert host.main([], root=root, run=run, interval=0, out=out) == 0
+    text = out.getvalue()
+    status = parse_output(text)["status"][0].splitlines()
+    assert "fail [unread:/srv/fuse] " + NO_ANSWER in status
+    assert ["unknown [disk:/srv/fuse] /srv/fuse did not answer",
+            "unknown [inodes:/srv/fuse] /srv/fuse did not answer"] == [l for l in status if l.startswith("unknown")]
+    assert "fail [disk:/] / at 98% (20 B free)" in status and "fail [disk:/data] /data at 98% (20 B free)" in status
+    assert strip_spans(text.split("```")[0]).split("\n")[2].startswith("disks /srv/fuse no answer, /data 98%, / 98%")
+    assert "{{fail:/srv/fuse no answer}}" in text
+    assert sorted(asked) == sorted([str(root), str(root / "data"), hung])    # each asked once
+    metrics = dict(l.split() for l in parse_output(text)["metrics"][0].splitlines())
+    assert "disk_pct.data" in metrics and "disk_pct.srv_fuse" not in metrics and "inode_pct.srv_fuse" not in metrics
+
+
+def test_the_card_names_stopped_and_unread_mounts_first():
     m = host.read_mounts(XFS_HEALTHY)[0]
+    fail = lambda card: host.Unread(m, "fail", host.Words(card, "x", "y"), ())
     stopped = {"/x": (m, "stopped"), "/y": (m, "shut down")}
     usage = {"/full": (99, 100), "/ok": (10, 100)}
-    assert host.disk_summary(usage, {}, stopped, {"/z": m}) == (
+    assert host.disk_summary(usage, {}, stopped, {"/z": fail("not connected")}) == (
         "{{fail:/x stopped}}, {{fail:/y shut down}}, {{fail:/z not connected}}")    # three at most, the fill one cut
-    assert host.disk_summary(usage, {}, {"/y": (m, "shut down")}, {"/z": m}) == (
-        "{{fail:/y shut down}}, {{fail:/z not connected}}, {{fail:/full 99%}}")
+    assert host.disk_summary(usage, {}, {"/y": (m, "shut down")}, {"/z": fail("no answer")}) == (
+        "{{fail:/y shut down}}, {{fail:/z no answer}}, {{fail:/full 99%}}")
+    warn = host.Unread(m, "warn", host.Words("not read", "x", "y"), ())
+    assert host.disk_summary(usage, {}, {}, {"/a": warn, "/b": fail("no answer")}) == (
+        "{{fail:/b no answer}}, {{warn:/a not read}}, {{fail:/full 99%}}")    # red before amber
     assert host.disk_summary(usage, {}, {}, {}) == host.disk_summary(usage, {}) == "{{fail:/full 99%}}"
     assert strip_spans(host.disk_summary({"/ok": (10, 100)}, {}, {}, {})) == "ok (1)"
 
 
-def test_a_disconnected_mount_alone_keeps_the_disks_entry_on_a_host_with_an_nvme_and_an_ssd(tmp_path, monkeypatch):
+def test_an_unread_mount_alone_keeps_the_disks_entry_on_a_host_with_an_nvme_and_an_ssd(tmp_path, monkeypatch):
     """With nothing measured, the card shows its disks entry only where there is no NVMe or SSD entry in its place; a
-    mount that is not connected still has to be on it."""
+    mount that could not be read still has to be on it."""
     root = build_root(tmp_path)    # an NVMe and an SSD
     write(root / "proc/self/mountinfo", FUSE)
     monkeypatch.setenv("HK_HOST", "hub")
@@ -846,6 +918,223 @@ def test_a_disconnected_mount_alone_keeps_the_disks_entry_on_a_host_with_an_nvme
     assert host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out,
                      statvfs=fails_for({"/srv/fuse": errno.ENOTCONN})) == 0
     assert "disks {{fail:/srv/fuse not connected}} · NVMe {{ok:ok}} (1) · SSD" in out.getvalue()
+
+
+def ok_line(frsize=1, blocks=1000, bfree=500, bavail=500, files=100, ffree=50):
+    return "ok %d %d %d %d %d %d\n" % (frsize, blocks, bfree, bavail, files, ffree)
+
+
+def test_the_real_ask_reads_what_statvfs_reads_and_raises_its_errors(tmp_path):
+    """Criterion 4, the real child (no stand-in): on a real folder the numbers os.statvfs gives, on a missing path
+    ENOENT. The folder's filesystem is shared with other tests, so the ask is taken between two reads that agree."""
+    folder = tmp_path / "real"
+    folder.mkdir()
+    numbers = lambda: (lambda st: host.fill(st.f_frsize, st.f_blocks, st.f_bfree, st.f_bavail, st.f_files,
+                                            st.f_ffree))(os.statvfs(str(folder)))
+    for _ in range(50):
+        before, got, after = numbers(), host.ask_fill(host.run_cmd, str(folder), "0:99"), numbers()
+        if before == after:
+            break
+    assert before == after and got == before and got[2] > 0
+    with pytest.raises(OSError) as e:
+        host.ask_fill(host.run_cmd, str(tmp_path / "missing"), "0:99")
+    assert e.value.errno == errno.ENOENT and e.value.strerror == os.strerror(errno.ENOENT)
+
+
+def test_the_ask_runs_through_run_cmd_with_the_disk_read_limit_and_its_answer_is_read_strictly():
+    calls = []
+
+    def run(argv, timeout=10):
+        calls.append((list(argv), timeout))
+        return 0, ok_line(4096, 1000, 400, 300, 50, 20), ""
+    assert host.ask_fill(run, "/srv/a b", "0:7") == ((1000 - 400) * 4096, 300 * 4096, 1000 * 4096, 30, 50)
+    assert calls == [([sys.executable, "-I", "-S", "-c", host.ASK, "/srv/a b", "0:7"], host.DISK_READ_S)]
+    with pytest.raises(OSError) as e:
+        host.ask_fill(lambda argv, timeout: (0, "errno 5\n", ""), "/x", "0:7")
+    assert e.value.errno == errno.EIO
+    with pytest.raises(host.NoReply):
+        host.ask_fill(lambda argv, timeout: (124, "", ""), "/x", "0:7")
+
+
+CANNOT_ASK = [(126, "", "[Errno 12] Cannot allocate memory"), (127, "", "python3: not found"), (1, "", "Traceback ..."),
+              (0, "ok 1 2 3\n", ""), (0, "garbage\n", ""), (0, "", ""), (0, "errno 0\n", ""), (0, "errno 5", ""),
+              (0, ok_line() + "more\n", ""), (0, "ok 1 2 3 4 5 -6\n", ""), (0, "ok 1 2 3 4 5 \u0666\n", ""),
+              (2, ok_line(), "")]
+
+
+@pytest.mark.parametrize("answer", CANNOT_ASK)
+def test_a_mount_the_tool_could_not_ask_makes_the_run_incomplete_and_names_nothing(tmp_path, monkeypatch, answer):
+    """Criterion 4: 126, 127, another exit or other text is no answer of the filesystem's: the run is exit 3 (a source
+    that failed for a run), with no `unread:` finding and no `unknown` line for that mount; the rest is printed."""
+    with pytest.raises(host.CannotAsk):
+        host.ask_fill(lambda argv, timeout: answer, "/x", "0:7")
+    root = build_root(tmp_path)
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    assert host.main([], root=root, run=fake_run({**RUN_TABLE, (sys.executable,): answer}), interval=0, out=out) == 3
+    text = out.getvalue()
+    assert "unread:" not in text and "unknown [" not in text and "fail [unit:frps.service]" in text
+
+
+def test_no_statvfs_is_made_in_the_tools_own_process(tmp_path, monkeypatch):
+    """Criterion 5: with os.statvfs raising in this process, a run with the real wiring still measures its mounts."""
+    def refused(path):
+        raise AssertionError("statvfs in the tool's own process: %s" % path)
+    monkeypatch.setattr(host.os, "statvfs", refused)
+    root = build_root(tmp_path)
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    assert host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out) == 0
+    text = out.getvalue()
+    assert "disks {{ok:ok}} (2)" in text and "disk_pct.root" in text and "disk_pct.boot" in text
+
+
+def proc_stat(pid, comm, start):
+    """A /proc/<pid>/stat line with `start` (clock ticks since boot) in its 22nd field."""
+    return "%s (%s) S %s %d 0 0\n" % (pid, comm, " ".join(["0"] * 18), start)
+
+
+SELF_START = 5_000_000    # this run's start, in clock ticks since boot
+
+
+def waiting_root(tmp_path, dev="0:253", age=host.DISK_READ_S + 1, argv=None, comm=None):
+    """build_root with a FUSE mount and, in its process table, an ask of that mount left behind by an earlier run:
+    pid 4242, begun `age` seconds before this run, its comm and arguments as the tool's own ask has them."""
+    root = build_root(tmp_path)
+    (root / "srv/fuse").mkdir(parents=True)
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + FUSE)
+    write(root / "proc/self/stat", proc_stat(1000, "run", SELF_START))
+    path = host.under(root, "/srv/fuse")
+    argv = argv if argv is not None else [sys.executable, "-I", "-S", "-c", host.ASK, path, dev]
+    write(root / "proc/4242/stat", proc_stat(4242, comm or os.path.basename(sys.executable)[:15],
+                                             SELF_START - int(age * host.CLK_TCK)))
+    (root / "proc/4242/cmdline").write_bytes(b"\0".join(os.fsencode(a) for a in argv) + b"\0")
+    return root, path
+
+
+def run_on(root, monkeypatch):
+    calls = []
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    rc = host.main([], root=root, run=fake_run(RUN_TABLE, calls), interval=0, out=out)
+    return rc, out.getvalue(), [c[5] for c in calls if is_ask(c)]
+
+
+def test_a_mount_an_earlier_ask_still_waits_on_is_not_asked_again(tmp_path, monkeypatch):
+    """Criterion 6: an ask of the tool's own uid, begun over DISK_READ_S before the run, with the mount's path and its
+    major:minor now, still waits (a daemon that took the request and never answered keeps it, past SIGKILL): that mount
+    gets no new child and reads "no answer", the run is whole, and the other mount is asked."""
+    root, path = waiting_root(tmp_path)
+    assert host.waiting_asks(root, os.geteuid()) == {(path, "0:253")}
+    rc, text, asked = run_on(root, monkeypatch)
+    assert rc == 0 and asked == [str(root)]
+    assert "fail [unread:/srv/fuse] " + NO_ANSWER in text and "unknown [disk:/srv/fuse] /srv/fuse did not answer" in text
+
+
+@pytest.mark.parametrize("change", ["another dev", "another uid", "begun less than DISK_READ_S before",
+                                    "a flag short", "an argument more", "another program text", "another comm"])
+def test_an_ask_that_is_not_one_still_waiting_on_this_filesystem_is_no_reason_not_to_ask(tmp_path, monkeypatch, change):
+    """Criterion 6's mutants: each of these alone makes the process no waiting ask of this mount, so it is asked."""
+    path = host.under(tmp_path, "/srv/fuse")
+    ask = [sys.executable, "-I", "-S", "-c", host.ASK, path, "0:253"]
+    kw = {"another dev": dict(dev="0:254"), "begun less than DISK_READ_S before": dict(age=host.DISK_READ_S - 1),
+          "a flag short": dict(argv=ask[:2] + ask[3:]), "an argument more": dict(argv=ask + ["x"]),
+          "another program text": dict(argv=ask[:4] + [host.ASK + " "] + ask[5:]),
+          "another comm": dict(comm="sh")}.get(change, {})
+    root, path = waiting_root(tmp_path, **kw)
+    if change == "another uid":
+        uid = os.geteuid() + 1
+        monkeypatch.setattr(host.os, "geteuid", lambda: uid)
+    rc, text, asked = run_on(root, monkeypatch)
+    assert rc == 0 and sorted(asked) == sorted([str(root), path])
+    assert "unread:" not in text and "disk_pct.srv_fuse" in text
+
+
+def test_the_scan_of_the_process_table_survives_odd_and_missing_entries(tmp_path):
+    root, path = waiting_root(tmp_path)
+    write(root / "proc/77/stat", "garbage\n")
+    write(root / "proc/78/stat", proc_stat(78, os.path.basename(sys.executable)[:15], 1))    # no cmdline file
+    write(root / "proc/79/stat", proc_stat(79, "x) (y", 1))
+    (root / "proc/80").mkdir()
+    assert host.waiting_asks(root, os.geteuid()) == {(path, "0:253")}
+    (root / "proc/self/stat").unlink()    # this run's start unknown: nothing counts, every mount is asked
+    assert host.waiting_asks(root, os.geteuid()) == set()
+    assert host.waiting_asks(tmp_path / "nowhere", os.geteuid()) == set()
+
+
+def test_an_xfs_whose_fill_read_got_no_answer_is_never_statted_and_its_stop_is_unknown(tmp_path, monkeypatch):
+    """Criterion 7: a stat() of it could hang the tool's own process, so it is not asked, and `readonly:` joins the keys
+    the mount leaves unknown. An XFS whose fill read answered an error is not stat()ed either; a healthy one is; one
+    whose mount table line says it is shut down keeps its finding."""
+    xfs = (XFS_HEALTHY + XFS_HEALTHY.replace("7:9", "7:10").replace("/srv/xfs ", "/srv/xfs-eio ")
+           + XFS_HEALTHY.replace("7:9", "7:11").replace("/srv/xfs ", "/srv/xfs-ok ")
+           + XFS_HEALTHY.replace("7:9", "7:12").replace("/srv/xfs ", "/srv/xfs-down ").replace("noquota", "noquota,shutdown"))
+
+    def statvfs(path):
+        if path in ("/srv/xfs", "/srv/xfs-down"):
+            raise host.NoReply(path)
+        if path == "/srv/xfs-eio":
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return (10, 90, 100)
+    root = build_root(tmp_path)
+    write(root / "proc/self/mountinfo", xfs)
+    statted = []
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    assert host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out, statvfs=statvfs,
+                     stat=statted.append) == 0
+    assert statted == ["/srv/xfs-ok"]
+    status = parse_output(out.getvalue())["status"][0].splitlines()
+    unknown = [l for l in status if l.startswith("unknown")]
+    assert unknown == ["unknown [disk:/srv/xfs] /srv/xfs did not answer", "unknown [inodes:/srv/xfs] /srv/xfs did not answer",
+                       "unknown [readonly:/srv/xfs] /srv/xfs did not answer",
+                       "unknown [disk:/srv/xfs-down] /srv/xfs-down did not answer",
+                       "unknown [inodes:/srv/xfs-down] /srv/xfs-down did not answer",
+                       "unknown [disk:/srv/xfs-eio] /srv/xfs-eio answers Input/output error",
+                       "unknown [inodes:/srv/xfs-eio] /srv/xfs-eio answers Input/output error",
+                       "unknown [readonly:/srv/xfs-eio] /srv/xfs-eio answers Input/output error"]
+    assert any(l.startswith("fail [readonly:/srv/xfs-down] ") for l in status)
+    assert any(l.startswith("warn [unread:/srv/xfs-eio] ") for l in status)
+
+
+def test_no_ask_is_started_for_an_off_limits_path(tmp_path):
+    """Criterion 8 (the core's list): the asks are the children, so the test pins what they are started for."""
+    asked = []
+
+    def run(argv, timeout=10):
+        if is_ask(argv):
+            asked.append(argv[5])
+        return 0, ok_line(), ""
+    usage = host.collect_disks(host.read_mounts(MOUNTS), host.real_statvfs(tmp_path, run, host.read_mounts(MOUNTS)),
+                               GLOBS)
+    targets = ["/" + p[len(str(tmp_path)):].lstrip("/") for p in asked]
+    assert sorted(targets) == sorted(DISKS) and set(usage) == set(DISKS)
+    assert not [t for t in targets if host.hktool.is_off_limits(t, GLOBS)]
+
+
+def test_all_mounts_are_asked_side_by_side():
+    """Criterion 9: three mounts whose reads each wait cost one wait, not three: each waits for the other two to have
+    started (a barrier that breaks after its time if they ran one after another)."""
+    mounts = host.read_mounts(mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
+                                         ("/dev/sdb1", "/a", "ext4", "rw", "8:17", "/"),
+                                         ("/dev/sdc1", "/b", "ext4", "rw", "8:33", "/")]))
+    barrier = threading.Barrier(3, timeout=10)
+
+    def statvfs(path):
+        barrier.wait()
+        return (10, 90, 100)
+    t = time.monotonic()
+    assert set(host.collect_disks(mounts, statvfs, GLOBS)) == {"/", "/a", "/b"}
+    assert time.monotonic() - t < 10 and not barrier.broken
+
+
+def test_nfsd_is_never_measured():
+    """Criterion 19: the NFS server's control filesystem answers zeros; asked through a child each run it costs one
+    child for nothing (found on a fleet host)."""
+    assert "nfsd" in host.SKIP_FS
+    mounts = host.read_mounts(mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
+                                         ("nfsd", "/proc/fs/nfsd", "nfsd", "rw,relatime", "0:52", "/")]))
+    assert host.disk_targets(mounts, GLOBS) == ["/"]
 
 
 # -- nvme and ssd ----------------------------------------------------------------------------------
@@ -1594,13 +1883,15 @@ def test_whole_run_on_python_39(tmp_path):
         from pathlib import Path
         from hk_testlib import load_run
         TABLE = %(table)r
+        mod = load_run("host")
         def run(argv, timeout=10):
             for n in range(len(argv), 0, -1):
                 hit = TABLE.get(tuple(argv[:n]))
                 if hit is not None:
                     return hit
+            if argv[:5] == [sys.executable, "-I", "-S", "-c", mod.ASK]:    # a fill read: its child runs on 3.9 too
+                return mod.run_cmd(argv, timeout)
             return 127, "", "not found"
-        mod = load_run("host")
         sys.exit(mod.main([], root=Path(%(root)r), run=run, interval=0, globs=["/srv/pool*"], hosts_path=%(hosts)r))
     ''') % {"lib": str(HK / "tools" / "_lib"), "tests": str(HK / "tests"), "table": RUN_TABLE, "root": str(root),
            "hosts": str(HOSTS_TXT)}

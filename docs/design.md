@@ -105,6 +105,27 @@ timeout, and reports the run's rusage on stderr. Output is capped at 1 MiB.
 
 Exit codes: 0 is a whole run; 3 means one of the tool's sources did not answer (findings it printed count, but
 none closes for being missing); 124 is a timeout; 255 from ssh is an unreachable host. Anything else fails the run.
+A run can also say, per key, that it could not look at one thing (`unknown [<key>] <why>`, "The markdown stream"):
+that key's open finding holds, and the rest of the run counts as whole.
+
+**The host card's disks** (`tools/host/run`, `collect_disks`). Each measured mount's fill is read by a child process
+of its own (`ask_fill`: `python3 -I -S -c <ASK> <mount point> <major:minor>`, through `hktool.run_cmd` with
+`DISK_READ_S`, 20 s), never in the tool's own process, all mounts side by side. The child prints `ok <frsize> <blocks>
+<bfree> <bavail> <files> <ffree>` or `errno <n>`, read by a strict rule; no answer in time is "no answer", and anything
+else (no child started, other text) is a source that failed for the run: exit 3, and no finding names the mount. A
+mount that did not answer, answered ENOTCONN or answered another error is one finding, `unread:<mount>` (a fail, a
+fail, a warn), with `unknown` lines for its `disk:` and `inodes:` keys, and for an XFS its `readonly:` key, whose
+`stat()` it then skips: a stat of such a mount could hang the tool. Why a child: a statvfs on a FUSE mount whose daemon
+has taken the request and never answers can't be ended. The caller stays in the kernel, past SIGKILL, until the daemon
+answers or dies (probed on a 7.0 kernel, 2026-11-23); in a thread of the tool it kept the tool from exiting, so every
+run timed out and left one unkillable process. A child stuck that way is left behind by `run_cmd`: one per such
+filesystem, about 8 MB, uninterruptible (it adds 1 to the load average), and on the hub in housekeepd's control group,
+so a restart of housekeepd while it is stuck waits for systemd's stop timeout. It goes as soon as the daemon answers
+or dies. Each run reads the process table first (`waiting_asks`): a process of the tool's uid, named as the
+interpreter, begun at least `DISK_READ_S` before the run, whose arguments are exactly an ask's, is an ask still waiting
+on that mount's path and major:minor, so that mount is not asked again and reads "no answer" at once. Nothing is
+stored: the kernel keeps the stuck child, and the next run reads it. A remount at the same path is another
+filesystem, with another major:minor, and is asked.
 
 **The inventory** (`tools/inventory`, its readers in `hkinv.py`). Rows of `inventory.KINDS`, read without running anything
 it doesn't know:
