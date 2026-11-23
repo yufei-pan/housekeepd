@@ -28,15 +28,15 @@ tool's block is dropped, rows and all, with no error. A tool that can't read one
 what that source would have listed doesn't go gone.
 
 Exit codes: 0 when the run is whole. INCOMPLETE (3) when one of the tool's sources did not answer (a command timed
-out, a status file could not be read) for a run or two: print everything else as usual and exit 3, unless the card's readers raise
-NoAnswer, which prints one line instead, except for a read made only for a run's notes (see `NoAnswer`). housekeepd then
-applies the findings the run printed (new and changed ones count) but closes none for being missing, so a silent
-source never "resolves" a problem it would have shown; the housekeepd card names a tool that is often incomplete. Any
-other exit fails the run: the card goes grey and keeps its last good output and findings. Where one read of a run fails
-and what it would say stays unknown until someone acts (a mount whose filesystem does not answer), exit 0 and print
-unknown() for that read's keys instead: exit 3 would hold every other finding of the card for as long. Exit 2 means a refused
-argument (`hk run --help`): it fails a scheduled run like any other, but a run someone asked for by hand isn't counted
-as a failure, since it was answered where it was typed.
+out, a status file could not be read) for a run or two: print everything else as usual and exit 3, unless the card's
+readers raise NoAnswer, which prints one line instead, except for a read made only for a run's notes (see `NoAnswer`).
+housekeepd then applies the findings the run printed (new and changed ones count) but closes none for being missing, so
+a silent source never "resolves" a problem it would have shown; the housekeepd card names a tool that is often
+incomplete. Any other exit fails the run: the card goes grey and keeps its last good output and findings. Where one read
+of a run fails and what it would say stays unknown until someone acts (a mount whose filesystem does not answer), exit 0
+and print unknown() for that read's keys instead: exit 3 would hold every other finding of the card for as long. Exit 2
+means a refused argument (`hk run --help`): it fails a scheduled run like any other, but a run someone asked for by hand
+isn't counted as a failure, since it was answered where it was typed.
 
 Colour: color(level, text) marks a span of card text as {{level:text}} (level ok, note, warn, fail or dim). The page
 and the terminal colour it (green, blue, amber, red, muted); pushes and the digest show the bare text. Use it in md()
