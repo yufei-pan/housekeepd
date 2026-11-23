@@ -1211,7 +1211,7 @@ Each is explained in `docs/limitations.md`.
   (ext4 from 6.14.2) and `shutdown` (ext4 from 6.15) count. So does a plain `ro`, while none of the filesystem's mounts
   says `ro`, for btrfs, vfat, msdos, exfat, nilfs2 and jfs, and for ext2, ext3, ext4 and f2fs where the driver sets it on
   an error under `errors=remount-ro`: ext4's did before d3476f3dad4a (in 6.12-rc1, and the stable updates that took it;
-  on an abort it sets it under any `errors=`), and f2fs's before 930c6ab93492 (in 6.12-rc1, and the stable updates that
+  on an abort it set it under any `errors=`), and f2fs's before 930c6ab93492 (in 6.12-rc1, and the stable updates that
   took it). The finding says what the table says; the kernel log says why. Where the table says nothing, the
   filesystem stays on the card as a healthy disk and no finding says it stopped:
   - a shut-down XFS (probed on a 7.0 kernel);
