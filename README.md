@@ -857,9 +857,9 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   notes"). Its readers raise `hktool.NoAnswer`, which `main` catches once. Exit 2 is a refused
   argument (`hk run --help`): it greys the card like any other exit, but a run someone asked for by hand isn't counted
   as a failure, since it was answered where it was typed. Any other exit greys the card and keeps its last good output.
-- `r.unknown(key, why)` says the run could not look at one key, `unknown [<key>] <why>` in the status block, where one
+- `r.unknown(key, text)` says the run could not look at one key, `unknown [<key>] <text>` in the status block, where one
   read failed and the rest stand: that key's open finding stays as it is (no miss, no close; a Resolve on it answers
-  "could not tell: <why>"), nothing opens for it, and the rest of the run counts as whole. Use it for a state that lasts
+  "could not tell: <text>"), nothing opens for it, and the rest of the run counts as whole. Use it for a state that lasts
   until someone acts (the host card's mount that does not answer), where exit 3 would hold the whole card that long.
 - `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first.
 - A finding can be marked `kind="security"`, `"hog"` or `"detector"`, with `hold=` for a hog and `known=` for an

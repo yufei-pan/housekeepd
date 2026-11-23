@@ -11,10 +11,10 @@ is back with no open security finding (a level, or hide, the default); group=(ke
 finding, one case and one push, each keeping its own key: the block carries the bare word `group`, and its first line,
 the head, gives the key and words. Command lines go through mask_cmdline().
 
-"I could not look at this key": unknown(key, why) prints `unknown [<key>] <why>` in the plain status block, for a key
+"I could not look at this key": unknown(key, text) prints `unknown [<key>] <text>` in the plain status block, for a key
 whose read failed while the rest of the run stands (a mount that did not answer). It is no finding: housekeepd leaves
 that key's open finding as it is (no miss counted, nothing closed, and a Resolve check on it answers "could not tell:
-<why>"), opens nothing for it, and counts every other finding of the run as on any whole run. A finding the run prints
+<text>"), opens nothing for it, and counts every other finding of the run as on any whole run. A finding the run prints
 under the same key is that finding, and the line is ignored for it.
 
 A `detail` block (detail(text)) is markdown only the detail view shows: the card leaves it out, and a whole run, the
