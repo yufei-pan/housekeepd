@@ -624,7 +624,7 @@ def test_an_f2fs_whose_checkpoint_error_flag_is_set_is_stopped_and_stays_measure
 def test_only_the_checkpoint_error_bit_is_a_stop(tmp_path, text, stopped):
     f2fs_sys(tmp_path, "7:11", "loop11", text)
     mounts = host.read_mounts(F2FS_HEALTHY)
-    assert host.f2fs_stopped(tmp_path, "7:11") is stopped
+    assert host.f2fs_stopped(tmp_path, "7:11", "/dev/loop11") is stopped
     assert keys(host.judge_stopped(stops(mounts, root=tmp_path))) == ([("fail", "readonly:/srv/f2fs")] if stopped else [])
 
 
@@ -641,6 +641,43 @@ def test_the_f2fs_flag_is_found_through_the_device_link(tmp_path, line, dev, nam
     assert [(t, how) for t, (_, how) in stops(mounts, root=tmp_path).items()] == [(mounts[0].target, "stopped")]
 
 
+F2FS_REMOVED = F2FS_SHUT_DOWN.replace("7:12", "65:1").replace("/dev/loop12", "/dev/sdq1")    # a pool disk the kernel dropped
+
+
+def test_an_f2fs_whose_disk_the_kernel_removed_is_read_by_its_sources_name(tmp_path, monkeypatch):
+    """The kernel shuts a filesystem down first and then removes its disk, and with it the link sys/dev/block/<dev>
+    (__del_gendisk, then device_del; kernel source v7.0.14 and v7.2.14, not probed: a removal needs a module load); the
+    flag file /sys/fs/f2fs/<name>/stat/cp_status stays until the unmount, named by the last part of the mount's source."""
+    root = build_root(tmp_path)
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + F2FS_REMOVED)
+    write(root / "sys/fs/f2fs/sdq1/stat/cp_status", "4c\n")    # no link
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    assert host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out, statvfs=lambda p: (10, 990, 1000)) == 0
+    assert ("fail [readonly:/srv/f2fs-b] /srv/f2fs-b (f2fs on /dev/sdq1) is stopped though mounted read-write, so its "
+            "writes fail. See the kernel log (journalctl -k)" in out.getvalue())
+    assert host.f2fs_stopped(root, "65:1", "/dev/sdq1") is True
+
+
+def test_an_f2fs_with_neither_link_nor_flag_file_is_no_sign_and_no_error(tmp_path):
+    """A name that finds no file reads nothing: a wrong name never makes a finding, as with no link before."""
+    assert host.f2fs_stopped(tmp_path, "65:1", "/dev/sdq1") is False
+    write(tmp_path / "sys/fs/f2fs/sdq2/stat/cp_status", "4c\n")    # another filesystem's: not this source's name
+    assert host.f2fs_stopped(tmp_path, "65:1", "/dev/sdq1") is False
+    assert host.f2fs_stopped(tmp_path, "65:1", "") is False    # no name at all
+
+
+def test_the_link_names_the_f2fs_while_it_is_there_whatever_the_source_says(tmp_path):
+    """While the disk exists the link wins, never the source's name: a dm device's kernel name is dm-2, not its mapper
+    name, and a file under the mapper name is not read."""
+    f2fs_sys(tmp_path, "252:2", "dm-2", "145")    # the link's filesystem is healthy ...
+    write(tmp_path / "sys/fs/f2fs/r81-f2fs/stat/cp_status", "4c\n")    # ... and one named by the source is not
+    assert host.f2fs_stopped(tmp_path, "252:2", "/dev/mapper/r81-f2fs") is False
+    write(tmp_path / "sys/fs/f2fs/dm-2/stat/cp_status", "4c\n")    # now the link's is stopped, the source's healthy
+    write(tmp_path / "sys/fs/f2fs/r81-f2fs/stat/cp_status", "145\n")
+    assert host.f2fs_stopped(tmp_path, "252:2", "/dev/mapper/r81-f2fs") is True
+
+
 @pytest.mark.parametrize("case", ["no link", "no file", "empty", "not hex", "a folder"])
 def test_an_f2fs_with_no_readable_flag_is_no_sign_and_the_run_goes_on(tmp_path, monkeypatch, case):
     root = build_root(tmp_path)
@@ -649,7 +686,7 @@ def test_an_f2fs_with_no_readable_flag_is_no_sign_and_the_run_goes_on(tmp_path, 
         f2fs_sys(root, "7:11", "loop11", {"no file": None, "empty": "", "not hex": "4cz", "a folder": None}[case])
     if case == "a folder":
         (root / "sys/fs/f2fs/loop11/stat/cp_status").mkdir(parents=True)
-    assert host.f2fs_stopped(root, "7:11") is False
+    assert host.f2fs_stopped(root, "7:11", "/dev/loop11") is False
     monkeypatch.setenv("HK_HOST", "hub")
     out = io.StringIO()
     assert host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out, statvfs=lambda p: (10, 990, 1000)) == 0
