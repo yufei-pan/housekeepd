@@ -318,7 +318,7 @@ READ_ONLY_BIND = (    # the same ext4 before that remount: a read-only bind of a
     "2463 3178 7:14 / /srv/rw-bind rw,relatime - ext4 /dev/loop14 rw\n"
     "2464 3178 7:14 / /srv/rw-robind ro,relatime - ext4 /dev/loop14 rw\n")
 # An XFS that shut itself down after a log write error: its line is a healthy one's; only a stat() of it says so
-XFS_SHUT_DOWN ="2468 3178 252:4 / /srv/xfs-io rw,relatime - xfs /dev/mapper/r80-xfs rw,inode64,logbufs=8,logbsize=32k,noquota\n"
+XFS_SHUT_DOWN = "2468 3178 252:4 / /srv/xfs-io rw,relatime - xfs /dev/mapper/r80-xfs rw,inode64,logbufs=8,logbsize=32k,noquota\n"
 # A filesystem the kernel forces read-only with no error behind it, so its own options say `ro` and its mount says
 # `rw`, the stopped shape. Built from the kernel's v7.0 source (2026-11-23), from no run: fs/proc_namespace.c
 # show_mountinfo prints the mount's own `rw` and the filesystem's `ro` apart; erofs sets `ro` on its filesystem at mount
@@ -523,8 +523,10 @@ def test_an_off_limits_filesystem_the_kernel_stopped_gets_its_finding_and_is_nev
 
 
 def test_a_stopped_filesystem_shows_on_the_card_and_in_the_run(tmp_path, monkeypatch):
-    """A btrfs that forced itself read-only left the card without a word, and its fill finding resolved; so did a stopped
-    f2fs, a shut-down XFS and a FUSE filesystem whose daemon died, whose mount table lines stay a healthy one's."""
+    """A stopped filesystem stays measured, and its fill finding stays open: a btrfs forced read-only is read-only on the
+    card; a stopped f2fs or a shut-down XFS is stopped or shut down there (before this change the card said nothing of
+    that, their mount table lines being a healthy one's). A FUSE filesystem whose daemon died is not connected; before
+    this change it left the card without a word and its fill finding closed."""
     root = build_root(tmp_path)
     write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")])
           + KERNEL_STOPPED + ON_PURPOSE + XFS_SHUT_DOWN + FORCED_READ_ONLY + FAT_NFS_NOSTALE_RO + F2FS_HEALTHY + FUSE)
@@ -595,8 +597,9 @@ def fails_for(errnos, answer=None, calls=None):
 
 
 def test_an_f2fs_whose_checkpoint_error_flag_is_set_is_stopped_and_stays_measured(tmp_path, monkeypatch):
-    """A shut-down f2fs refuses every write while its mount table line, stat(), statvfs and readdir stay a healthy
-    one's (probed); its checkpoint error flag says it. Named by the same mount as its fill finding, and still measured."""
+    """A shut-down f2fs refuses every write while its mount table line shows no stop (a shutdown also turns discard off,
+    which is no sign), and its stat(), statvfs and readdir stay a healthy one's (probed); its checkpoint error flag says
+    it. Named by the same mount as its fill finding, and still measured."""
     root = build_root(tmp_path)
     bind = F2FS_SHUT_DOWN.replace("3844 4314 7:12 / /srv/f2fs-b", "3845 4314 7:12 /d /srv/f2fs-b-bind")
     write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + bind + F2FS_SHUT_DOWN)
@@ -733,7 +736,7 @@ def test_an_xfs_whose_stat_answers_eio_is_shut_down_and_stays_measured():
 
 
 def test_an_off_limits_xfs_is_never_statted():
-    """The off-limits rule is the user's: never stat()ed, so a shut-down XFS there is not seen (docs/limitations.md)."""
+    """The off-limits rule is the user's: never stat()ed, so a shut-down XFS there is not seen."""
     calls = []
     mounts = host.read_mounts(XFS_HEALTHY.replace("/srv/xfs", "/srv/parity"))
     assert stops(mounts, stat=fails_for({"/srv/parity": errno.EIO}, calls=calls)) == {} and calls == []
