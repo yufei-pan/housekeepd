@@ -928,56 +928,33 @@ change takes it. Reviewers read this first and don't raise these again.
 
 ### A filesystem the kernel stops without a word in the mount table, or whose statvfs fails, gets no finding
 - Kind: deferred.
-- What the operator sees: the host card raises `readonly:<mount>` (fail) for a filesystem that is stopped or read-only
-  though mounted read-write only where the mount table says so. Where it says nothing, the filesystem stays on the card
-  as a healthy disk, with its fill, and no finding says it stopped:
-  - an XFS that shut down (after a failed log write, or by hand with `xfs_io -x -c shutdown`; its writes and directory
-    reads fail with EIO);
-  - from the kernel source only, not tested on a kernel:
-    - an ext4 stopped on a kernel that no longer sets `ro` and prints neither `emergency_ro` nor `shutdown`: 6.12 to
-      6.14.1, the 5.15, 6.1, 6.6 and 6.11 stable updates from 5.15.168, 6.1.113, 6.6.57 and 6.11.4 on (the newest tags
-      of those lines, checked 2026-11-23: v5.15.226, v6.1.193, v6.6.163, v6.11.11 and v6.12.119, print neither), and
-      the kernels of a distribution that took d3476f3dad4a. On 6.6 to 6.14.1 such a stop fails reads too, not only
-      writes (the commit message of 8f984530c242, in ChangeLog-6.14.2);
-    - an ext4 shut down (by hand, or by the kernel when its disk goes away) on a kernel before 6.15, which prints no
-      word for it;
-    - an f2fs after a critical error, unless it was mounted with `errors=remount-ro` on a kernel before 930c6ab93492,
-      and an f2fs after a shutdown, on any kernel;
-    - an exFAT shut down;
-    - a btrfs shut down, from 6.19 and only when built with `CONFIG_BTRFS_EXPERIMENTAL`.
+- What the operator sees: the host card raises `readonly:<mount>` (fail) for a stopped filesystem only where the mount
+  table says so in the filesystem's own options. Where it says nothing, the filesystem stays on the card as a healthy
+  disk, with its fill, and no finding says it stopped:
+  - an XFS that shut down (after a failed log write, or by hand with `xfs_io -x -c shutdown`): its writes and
+    directory reads fail with EIO (probed on a 7.0 kernel);
+  - by the kernel source, not tested on a kernel, some stops of other types, depending on the kernel and on how they
+    stopped: for example an ext4 on a kernel that no longer sets `ro` after an error and prints neither `emergency_ro`
+    nor `shutdown` (6.12 to 6.14.1, and the stable and distribution kernels that took d3476f3dad4a), an ext4 shut down
+    on a kernel before 6.15, an f2fs after a critical error on most kernels, an exFAT shut down, and a btrfs shut down
+    (from 6.19, when built with `CONFIG_BTRFS_EXPERIMENTAL`). The comment above `RO_ON_ERROR` in `tools/host/run` names
+    each, with its source.
 
   A mount whose statvfs fails (a FUSE filesystem whose daemon died: "Transport endpoint is not connected") is left out
   of the card, so its fill finding resolves; `disk-trend` makes its run incomplete, and nothing closes for it, for a
   filesystem whose last sample was at 80% or more, until its samples leave the 6 h window.
-- Why: the host tool reads a stop from the filesystem's own options in the mount table: `shutdown` or `emergency_ro`
-  for any type that prints them, and a plain `ro`, while none of the filesystem's mounts says `ro`, for the types whose
-  own error handling sets it: btrfs, vfat, msdos, exfat, nilfs2, jfs, f2fs (under `errors=remount-ro`, before
-  930c6ab93492) and ext2, ext3 and ext4 (the ext4 driver, under `errors=remount-ro` or on an abort, before
-  d3476f3dad4a); read in the v7.0 sources, f2fs and the old ext4 behaviour in v6.11. A stop that leaves none of these
-  shows nothing there. A probe on a 7.0 kernel (2026-11-23, loop devices) showed a shut-down XFS's mountinfo line
-  unchanged, its statvfs answering and its writes failing with EIO. The rest is kernel source, not tested on a kernel:
-  - since 930c6ab93492 (6.12-rc1, and the stable updates that took it) f2fs_handle_critical_error sets a checkpoint
-    error flag and never `ro`, and f2fs's options print no word for it (v7.0). A shutdown never sets `ro` in f2fs, even
-    under `errors=remount-ro` (v6.11 and v7.0);
-  - ext4 stopped setting `ro` on an error in d3476f3dad4a (6.12-rc1, and the stable updates named above), and prints
-    `emergency_ro` from 6b76715d5e41 (mainline, first in 6.15; 6.14.2 carries a backport, 141a8fb0031a) and `shutdown`
-    from 5855c3519463 (committed 2025-03-13, in 6.15; v6.14.2 to v6.14.11 don't print it). An ext4 shutdown sets a flag
-    and no `ro` (`ext4_force_shutdown`, v6.11 and v6.14);
-  - an exFAT shutdown sets a flag, and exFAT's options print no word for it (v7.0). btrfs's does the same from 6.19,
-    under `CONFIG_BTRFS_EXPERIMENTAL`: it marks the filesystem in error without making it read-only
-    (`btrfs_force_shutdown`, v6.19 and v7.0; v6.18 has no btrfs shutdown);
-  - the kernel calls a filesystem's shutdown operation when its disk goes away (`fs_bdev_mark_dead`, v6.11). ext4 and
-    f2fs have one in v6.11; XFS and exFAT have one in v7.0.
-- Plan: a sign per filesystem where one is known, each probed on a real stopped one before it is built, none of them
-  stored. XFS: a `stat()` of the mount point, which answers EIO after a shutdown (xfs_vn_getattr, v7.0 source); it
-  reads no directory, so no sleeping disk is expected to wake (reasoning, to be probed). f2fs: the checkpoint error
-  flag (0x8, CP_ERROR_FLAG) in `/sys/fs/f2fs/<dev>/stat/cp_status` (v7.0 source). ext4 (on a kernel that prints neither
-  word, or shut down before 6.15), exFAT and btrfs: no fix is known yet. A probe on a stopped one comes before the
-  change that adds a sign, and if it finds none, that part becomes a known limitation, which needs the user's OK
-  first. One lead for ext4, not verified: its error count, `/sys/fs/ext4/<dev>/errors_count` (v7.0 source), counts the
-  errors the filesystem has had, so it says "has had errors" and not "stopped"; by reasoning, a shutdown does not raise
-  it. A failed statvfs is its own answer. A `getdents` of every mount's root is not the route: by reasoning, to be
-  probed, it reads from a disk a root folder that left the cache, which can wake a sleeping one, and in the probe a
+- Why: the host tool reads a stop only from the filesystem's own options in the mount table (the rule is in the
+  comment above `RO_ON_ERROR`), and these stops leave nothing there. A probe on a 7.0 kernel (2026-11-23, loop
+  devices) showed a shut-down XFS's mountinfo line unchanged, its statvfs answering and its writes failing with EIO.
+  The other cases come from the kernel source, and the commits that changed them are named in that comment.
+- Plan for the next version: one sign per filesystem, each probed on a real stopped one before it is built, none of
+  them stored. XFS: a `stat()` of the mount point, which answers EIO after a shutdown (xfs_vn_getattr, v7.0 source);
+  it reads no directory, so no sleeping disk is expected to wake (reasoning, to be probed). f2fs: the checkpoint error
+  flag (0x8, CP_ERROR_FLAG) in `/sys/fs/f2fs/<dev>/stat/cp_status` (v7.0 source). A failed statvfs is its own answer.
+  For ext4, exFAT and btrfs no sign is known yet: the probe looks for one first, and a case with none is proposed as a
+  known limitation. One lead for ext4, not verified: its error count, `/sys/fs/ext4/<dev>/errors_count` (v7.0
+  source), says "has had errors", not "stopped". A `getdents` of every mount's root is not the route: by reasoning, it
+  reads a root folder that is no longer cached from its disk, which can wake a sleeping one, and in the probe a
   shut-down ext4 answered it.
 - Revisit when: the next change to the host tool.
 

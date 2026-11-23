@@ -1206,22 +1206,12 @@ Each is explained in `docs/limitations.md`.
   too; a module path can name a private code host.
 - A finding on a kept container closes when its package database is removed or too big to read (the card says `Not asked: no package list`), or when the feed goes silent on that container's release; it comes back amber if the
   release does.
-- A filesystem that is stopped, or read-only though its mounts say read-write, shows on the host card (a
-  `readonly:<mount>` fail) only where the mount table says so, in the filesystem's own options. The words `emergency_ro`
-  (ext4 from 6.14.2) and `shutdown` (ext4 from 6.15) count. So does a plain `ro`, while none of the filesystem's mounts
-  says `ro`, for btrfs, vfat, msdos, exfat, nilfs2 and jfs, and for ext2, ext3, ext4 and f2fs where the driver sets it on
-  an error under `errors=remount-ro`: ext4's did before d3476f3dad4a (in 6.12-rc1, and the stable updates that took it;
-  on an abort it set it under any `errors=`), and f2fs's before 930c6ab93492 (in 6.12-rc1, and the stable updates that
-  took it). The finding says what the table says; the kernel log says why. Where the table says nothing, the
-  filesystem stays on the card as a healthy disk and no finding says it stopped:
-  - a shut-down XFS (probed on a 7.0 kernel);
-  - from the kernel source only, not tested on a kernel: an ext4 stopped on 6.12 to 6.14.1, on the stable updates that
-    took d3476f3dad4a, or on a distribution's kernel that took it; an ext4 shut down (by hand, or by the kernel when its
-    disk goes away) on a kernel before 6.15; an f2fs after a shutdown, or after a critical error unless mounted with
-    `errors=remount-ro` on a kernel before 930c6ab93492; an exFAT shut down; and a btrfs shut down, from 6.19 and only
-    when built with `CONFIG_BTRFS_EXPERIMENTAL`.
-
-  A mount whose statvfs fails (a FUSE filesystem whose daemon died) leaves the card without a word, so its fill finding
+- A filesystem the kernel stopped shows on the host card as a `readonly:<mount>` fail only where the mount table says
+  so in the filesystem's own options: the word `emergency_ro` or `shutdown`, or, for some types, a plain `ro` while its
+  mount says read-write. The rule and its kernel sources are in the comment above `RO_ON_ERROR` in `tools/host/run`. A
+  stop that leaves no sign there looks like a healthy disk on the card, with its fill: a shut-down XFS (probed), and,
+  by the kernel source, some stops of ext4, f2fs, exFAT and btrfs, depending on the kernel and on how they stopped. A
+  mount whose statvfs fails (a FUSE filesystem whose daemon died) leaves the card without a word, so its fill finding
   resolves (deferred).
 - In `hwstat -n`, when cards are cut to fit the rows, the frame can end a few rows short of the terminal's height; each cut
   box still says how many lines it hides (deferred).
