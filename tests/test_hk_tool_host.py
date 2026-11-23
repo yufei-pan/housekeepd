@@ -566,7 +566,8 @@ def test_a_stopped_filesystem_shows_on_the_card_and_in_the_run(tmp_path, monkeyp
         "disk_pct.srv_xfs_io"]    # a mount that is not connected has none
     for gone in ("readonly:/srv/ro", "readonly:/srv/rw", "readonly:/srv/bt]", "readonly:/srv/bt-sub",
                  "/srv/erofs", "/srv/vfat-nfs", "/srv/msdos-nfs", "fail [disk:/srv/fuse]", "warn [disk:/srv/fuse]"):
-        assert gone not in text, gone    # read-only on purpose or by nature: out, as before
+        assert gone not in text, gone    # read-only on purpose or by nature: out, as before; the unread mount's fill is
+        # unknown, so it prints no fill finding
 
 
 # Real lines from the R81 probe (a 7.0 kernel, 2026-11-23, loop and device-mapper devices in a throwaway container),
@@ -819,9 +820,9 @@ def unread_of(statvfs, mounts_text=FUSE):
 
 
 def test_a_mount_whose_statvfs_answers_enotconn_is_not_connected(tmp_path, monkeypatch):
-    """Criterion 3. A FUSE filesystem whose daemon was killed answers ENOTCONN to statvfs and stat(), its mount table line
-    unchanged (probed): it left the card without a word (before R81), and its fill finding closed (before R83). It is
-    `unread:` (R81's sentence), and its fill keys are unknown."""
+    """A FUSE filesystem whose daemon was killed answers ENOTCONN to statvfs and stat(), its mount table line unchanged
+    (probed): it left the card without a word (before R81), and its fill finding closed (before R83). It is a fail
+    `unread:` finding that says the connection is gone, and its fill keys are unknown."""
     usage, unread, sizes, inodes, mounts = unread_of(fails_for({"/srv/fuse": errno.ENOTCONN}))
     assert usage == {} and sizes == {} and inodes == {}
     assert unread == {"/srv/fuse": host.Unread(mounts[0], "fail", host.Words(
@@ -845,9 +846,9 @@ def test_a_mount_whose_statvfs_answers_enotconn_is_not_connected(tmp_path, monke
 
 @pytest.mark.parametrize("code", [errno.EIO, errno.ENOSYS, errno.ENOENT, errno.EACCES, errno.ECONNABORTED])
 def test_any_other_statvfs_error_is_a_mount_that_could_not_be_read(code):
-    """Criterion 2 (master: left out without a word, and its fill finding closed). Only ENOTCONN is the kernel's lasting
-    word for "the program behind this mount is gone", so any other errno is a warn that says only what was seen: a FUSE
-    daemon passes its own errors through, and one that doesn't implement statfs answers ENOSYS for good."""
+    """Any other errno from statvfs is a warn that says only what was seen (before R83 the mount was left out without a
+    word and its fill finding closed). Only ENOTCONN is the kernel's lasting word for "the connection to the program
+    behind this mount is gone"; a FUSE daemon passes its own errors through (probed: EIO, ENOSYS, EACCES)."""
     usage, unread, _, _, mounts = unread_of(fails_for({"/srv/fuse": code}))
     said = os.strerror(code)
     assert usage == {} and unread == {"/srv/fuse": host.Unread(mounts[0], "warn", host.Words(
@@ -857,9 +858,10 @@ def test_any_other_statvfs_error_is_a_mount_that_could_not_be_read(code):
 
 
 def test_a_mount_that_does_not_answer_keeps_the_card_running_and_names_it(tmp_path, monkeypatch):
-    """Criterion 1: the ask gets no answer (run_cmd's 124). The run exits 0, the mount is a fail with the no-answer
-    sentence and its fill keys are unknown, every other mount is measured and judged, and the disks line names it in
-    red. Master: the run hung until the runner's timeout, and nothing on the card updated."""
+    """The ask gets no answer (run_cmd's 124, returned at once here). The run exits 0, the mount is a fail with the
+    no-answer sentence and its fill keys are unknown, every other mount is measured and judged, and the disks line names
+    it in red. (Before R83 a daemon that never answered hung the run until the runner's timeout, and nothing on the card
+    updated: probed in the design check, 2026-11-23; this test pins the no-answer path, not the hang.)"""
     root = build_root(tmp_path)
     (root / "srv/fuse").mkdir(parents=True)
     (root / "data").mkdir()
@@ -959,7 +961,7 @@ def ok_line(frsize=1, blocks=1000, bfree=500, bavail=500, files=100, ffree=50):
 
 
 def test_the_real_ask_reads_what_statvfs_reads_and_raises_its_errors(tmp_path):
-    """Criterion 4, the real child (no stand-in): on a real folder the numbers os.statvfs gives, on a missing path
+    """The real child (no stand-in): on a real folder the numbers os.statvfs gives, on a missing path
     ENOENT. A filesystem other tests write to moves between two reads, so the ask is compared where two reads around it
     agree: the test's own folder's, else /dev's or /'s, which the suite doesn't write."""
     folder = tmp_path / "real"
@@ -980,6 +982,18 @@ def test_the_real_ask_reads_what_statvfs_reads_and_raises_its_errors(tmp_path):
     with pytest.raises(OSError) as e:
         host.ask_fill(host.run_cmd, str(tmp_path / "missing"), "0:99")
     assert e.value.errno == errno.ENOENT and e.value.strerror == os.strerror(errno.ENOENT)
+
+
+def test_the_child_prints_the_fill_fields_in_their_order(monkeypatch, capsys):
+    """ASK's one line, from its own text, with six distinct fields: the real-folder test can't tell f_bfree from
+    f_bavail on a tmpfs, where they are equal (the harness's /tmp is one), and a full ext4 with a 5% reserve would read
+    about 95% with the two swapped."""
+    class Fields:
+        f_frsize, f_blocks, f_bfree, f_bavail, f_files, f_ffree = 1, 2, 3, 4, 5, 6
+    monkeypatch.setattr(host.os, "statvfs", lambda path: Fields)
+    monkeypatch.setattr(sys, "argv", ["-c", "/x", "0:7"])
+    exec(host.ASK, {})
+    assert capsys.readouterr().out == "ok 1 2 3 4 5 6\n"
 
 
 def test_the_ask_runs_through_run_cmd_with_the_disk_read_limit_and_its_answer_is_read_strictly():
@@ -1005,7 +1019,7 @@ CANNOT_ASK = [(126, "", "[Errno 12] Cannot allocate memory"), (127, "", "python3
 
 @pytest.mark.parametrize("answer", CANNOT_ASK)
 def test_a_mount_the_tool_could_not_ask_makes_the_run_incomplete_and_names_nothing(tmp_path, monkeypatch, answer):
-    """Criterion 4: 126, 127, another exit or other text is no answer of the filesystem's: the run is exit 3 (a source
+    """126, 127, another exit or other text is no answer of the filesystem's: the run is exit 3 (a source
     that failed for a run), with no `unread:` finding and no `unknown` line for that mount; the rest is printed."""
     with pytest.raises(host.CannotAsk):
         host.ask_fill(lambda argv, timeout: answer, "/x", "0:7")
@@ -1018,7 +1032,7 @@ def test_a_mount_the_tool_could_not_ask_makes_the_run_incomplete_and_names_nothi
 
 
 def test_no_statvfs_is_made_in_the_tools_own_process(tmp_path, monkeypatch):
-    """Criterion 5: with os.statvfs raising in this process, a run with the real wiring still measures its mounts."""
+    """With os.statvfs raising in this process, a run with the real wiring still measures its mounts."""
     def refused(path):
         raise AssertionError("statvfs in the tool's own process: %s" % path)
     monkeypatch.setattr(host.os, "statvfs", refused)
@@ -1185,7 +1199,8 @@ def test_an_xfs_whose_fill_read_got_no_answer_is_never_statted_and_its_stop_is_u
 
 
 def test_no_ask_is_started_for_an_off_limits_path(tmp_path):
-    """Criterion 8 (the core's list): the asks are the children, so the test pins what they are started for."""
+    """No ask is started for an off-limits path (the test's list here): the asks are the children, so the test pins what
+    they are started for."""
     asked = []
 
     def run(argv, timeout=10):
@@ -1200,7 +1215,7 @@ def test_no_ask_is_started_for_an_off_limits_path(tmp_path):
 
 
 def test_all_mounts_are_asked_side_by_side():
-    """Criterion 9: three mounts whose reads each wait cost one wait, not three: each waits for the other two to have
+    """Three mounts whose reads each wait cost one wait, not three: each waits for the other two to have
     started (a barrier that breaks after its time if they ran one after another)."""
     mounts = host.read_mounts(mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
                                          ("/dev/sdb1", "/a", "ext4", "rw", "8:17", "/"),
@@ -1215,9 +1230,24 @@ def test_all_mounts_are_asked_side_by_side():
     assert time.monotonic() - t < 10 and not barrier.broken
 
 
+def test_the_real_asks_are_side_by_side_too(tmp_path):
+    """The same through the real wiring: the children's asks (`real_statvfs`, `ask_fill`, `run`) wait for each other at a
+    barrier, where the test above stands in for them. A lock or one worker around the asks breaks it."""
+    barrier = threading.Barrier(3, timeout=10)
+
+    def run(argv, timeout=10):
+        barrier.wait()
+        return 0, ok_line(), ""
+    mounts = host.read_mounts(mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
+                                         ("/dev/sdb1", "/a", "ext4", "rw", "8:17", "/"),
+                                         ("/dev/sdc1", "/b", "ext4", "rw", "8:33", "/")]))
+    usage = host.collect_disks(mounts, host.real_statvfs(tmp_path, run, mounts), GLOBS)
+    assert set(usage) == {"/", "/a", "/b"} and not barrier.broken
+
+
 def test_nfsd_is_never_measured():
-    """Criterion 19: the NFS server's control filesystem answers zeros; asked through a child each run it costs one
-    child for nothing (found on a fleet host)."""
+    """The NFS server's control filesystem answers zeros (read on a real host, 2026-11-23: f_blocks, f_bfree, f_bavail,
+    f_files and f_ffree all 0); asked through a child each run it costs one child for nothing."""
     assert "nfsd" in host.SKIP_FS
     mounts = host.read_mounts(mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
                                          ("nfsd", "/proc/fs/nfsd", "nfsd", "rw,relatime", "0:52", "/")]))

@@ -53,11 +53,11 @@ def test_render_stream_levels_synonyms_and_bad_lines():
     assert "\x1b[31m● disk full" in out and "\x1b[34m● a note" in out and "what is this" in out
 
 
-
 def test_render_stream_draws_nothing_for_an_unknown_line():
     """`unknown [<key>] <why>` is no finding and no bad line (blocks.Parsed.unknown): the terminal shows nothing of it."""
     out = render_stream("```status\nwarn [k] shown\nunknown [disk:/srv/a] /srv/a did not answer\n```\n", 80, False)
     assert "● shown" in out and "unknown" not in out and "did not answer" not in out
+
 
 def test_render_stream_action_and_chart():
     text = ('```action\n{"label": "Restart smbd", "tool": "unit-restart", "args": {"host": "hub", "unit": "smbd"}}\n```\n'

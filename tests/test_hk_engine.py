@@ -5525,8 +5525,8 @@ def test_a_finding_whose_key_the_run_could_not_look_at_stays_open_and_the_rest_c
 
 
 def test_an_unknown_line_opens_nothing_and_a_printed_finding_wins_over_it(engine):
-    """Criterion 14: a key with no open row opens nothing; a run that prints both the finding and `unknown` for its
-    key counts the finding."""
+    """An `unknown` line for a key with no open row opens nothing; a run that prints both the finding and `unknown` for
+    its key counts the finding."""
     feed(engine, "host", "vps", [UNREAD])
     feed(engine, "host", "vps", [UNREAD])
     assert open_idents(engine) == set() and engine.store.cases(limit=10) == []
@@ -5540,8 +5540,8 @@ def test_an_unknown_line_opens_nothing_and_a_printed_finding_wins_over_it(engine
 
 
 def test_resolve_when_the_check_could_not_look_at_the_key_says_so_in_the_tools_words(engine):
-    """Criterion 15: the check's run says it could not look at the case's key: `unknown` with the tool's words, and the
-    case stays open."""
+    """A Resolve check whose run says it could not look at the case's key answers `unknown` with the tool's words, and
+    the case stays open."""
     fail_twice(engine, "vps", DISK_FAIL)
     [case] = engine.store.cases(limit=10)
     engine.runner.script[("host", "vps")] = status_block([UNREAD])
@@ -5558,7 +5558,7 @@ def test_resolve_when_the_check_could_not_look_at_the_key_says_so_in_the_tools_w
 
 
 def test_resolve_after_a_newer_run_that_could_not_look_at_the_key_says_so(engine):
-    """Criterion 15, superseded: a scheduled run applied while the check ran is what is read, its unknown line too."""
+    """The same check when a scheduled run was applied while it ran: that run is what is read, its `unknown` line too."""
     fail_twice(engine, "vps", DISK_FAIL)
     [case] = engine.store.cases(limit=10)
     engine.runner = _During(engine, _newer_run(engine, [UNREAD]), status_block([]))
