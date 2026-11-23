@@ -319,10 +319,12 @@ FAT_NFS_NOSTALE_RO = (
     "shortname=mixed,errors=remount-ro,nfs=nostale_ro\n"
     "2475 3178 8:3 / /srv/msdos-nfs rw,relatime - msdos /dev/sda3 ro,fmask=0022,dmask=0022,codepage=437,"
     "errors=remount-ro,nfs=nostale_ro\n")
-# An ext4 with errors=remount-ro after an error on a kernel before d3476f3dad4a (6.12, and the stable updates that took
-# it; v6.11's ext4_handle_error sets `ro` on the filesystem, its mounts keep `rw`). Built from the source, from no run: the
-# probe's ext4 line with the filesystem's `rw` turned to `ro`. An ext4 with the read-only feature, mounted without `ro`, has
-# the same shape (the filesystem's `ro`, the mount's `rw`), and need not carry errors=remount-ro.
+# An ext4 with errors=remount-ro after an error on a kernel before d3476f3dad4a (in 6.12-rc1, and the stable updates that
+# took it): v6.11's ext4_handle_error sets `ro` on the filesystem, its mounts keep `rw`. Built from the v6.11 source, from no
+# run, to model v6.11's printer, which has neither `emergency_ro` nor `shutdown` (they came in 6.14.2 and 6.15): the probe's
+# ext4 line from before its error (`rw,errors=remount-ro`, the one in HEALTHY_WITH_RO_LETTERS) with the filesystem's `rw`
+# turned to `ro`. An ext4 with the read-only feature, mounted without `ro`, has the same shape (the filesystem's `ro`, the
+# mount's `rw`), and need not carry errors=remount-ro.
 EXT4_STOPPED_OLD_KERNEL = "2471 3178 7:31 / /srv/ext4-old rw,relatime - ext4 /dev/loop31 ro,errors=remount-ro\n"
 
 
@@ -368,8 +370,8 @@ def test_a_filesystem_forced_read_only_without_an_error_is_skipped_as_before():
 
 
 def test_an_ext4_on_a_kernel_that_still_sets_ro_after_an_error_is_a_stop():
-    """On a kernel before d3476f3dad4a (6.12, and the stable updates that took it) ext4 says its stop with the filesystem's
-    `ro`, which master read as read-only on purpose."""
+    """On a kernel before d3476f3dad4a (in 6.12-rc1, and the stable updates that took it) ext4 says its stop with the
+    filesystem's `ro`, which master read as read-only on purpose."""
     mounts = host.read_mounts(EXT4_STOPPED_OLD_KERNEL)
     j = host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))
     assert keys(j) == [("fail", "readonly:/srv/ext4-old")]
@@ -383,13 +385,43 @@ def test_a_fat_forced_read_only_by_nfs_nostale_ro_is_skipped_as_before():
     assert host.stopped_filesystems(mounts, GLOBS) == {} and host.disk_targets(mounts, GLOBS) == []
 
 
+# A vfat mounted `nfs=stale_rw` is not forced read-only: fat_show_options prints that option for any nfs= setting but
+# nostale_ro (fs/fat/inode.c:1028-1031, v7.0), and only nostale_ro sets SB_RDONLY at mount (:1587-1588). One that then stopped
+# has the stopped shape with the option beside it. Built from that source, from no run.
+FAT_NFS_STALE_RW_STOPPED = (
+    "2476 3178 8:4 / /srv/vfat-srw rw,relatime - vfat /dev/sda4 ro,fmask=0022,dmask=0022,codepage=437,iocharset=ascii,"
+    "shortname=mixed,errors=remount-ro,nfs=stale_rw\n")
+
+
+def test_a_stopped_vfat_with_nfs_stale_rw_is_a_stop():
+    """Only the one option word `nfs=nostale_ro` is skipped; another nfs= setting is no reason to skip a stopped vfat."""
+    mounts = host.read_mounts(FAT_NFS_STALE_RW_STOPPED)
+    assert keys(host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))) == [("fail", "readonly:/srv/vfat-srw")]
+    assert host.disk_targets(mounts, GLOBS) == ["/srv/vfat-srw"]
+
+
+# An ext4 stopped on a kernel before d3476f3dad4a whose options hold a plain `ro` and no errors= word: v6.11's
+# ext4_show_options prints errors=remount-ro only when it differs from the superblock's own default (fs/ext4/super.c:2971-2973),
+# so a stopped ext4 can show `ro` alone. Built from that source, from no run.
+EXT4_STOPPED_PLAIN_RO = "2602 3178 7:62 / /srv/ext4-ro rw,relatime - ext4 /dev/loop62 ro\n"
+
+
+def test_an_ext4_line_with_a_plain_ro_and_no_errors_word_is_a_stop():
+    """The ext4 `ro` counts without an `errors=remount-ro` beside it: the old printer leaves that word out when it is the
+    superblock's default."""
+    mounts = host.read_mounts(EXT4_STOPPED_PLAIN_RO)
+    assert keys(host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))) == [("fail", "readonly:/srv/ext4-ro")]
+    assert host.disk_targets(mounts, GLOBS) == ["/srv/ext4-ro"]
+
+
 # One stopped line per type `RO_ON_ERROR` lists, written out here and not read from it, so that dropping a type from the
 # list fails its own line. Each is the stopped shape: the filesystem's own options say `ro`, its mount's say `rw`
 # (fs/proc_namespace.c show_mountinfo prints the two apart). The btrfs line is the probe's (a 7.0 kernel, 2026-11-23); the
 # f2fs line is a real 7.0 host's, shortened, with its `rw` turned `ro` and its errors option set to what a kernel that sets
-# `ro` on an error prints (v6.11: errors=remount-ro); the rest are built from each driver's show_options in the v7.0 source, from no
-# run (ext3 and ext4: the probe's ext4 line, as one driver serves both; ext2, nilfs2 and jfs print no errors option at
-# their default).
+# `ro` on an error prints (v6.11: errors=remount-ro); the rest are built from each driver's show_options in the v7.0 source,
+# from no run (ext3 and ext4: the probe's ext4 line from before its error, as in HEALTHY_WITH_RO_LETTERS, with `rw` turned
+# `ro`, which is v6.11's printer for a stopped ext4: it has neither `emergency_ro` nor `shutdown`; one driver serves both;
+# ext2, nilfs2 and jfs print no errors option at their default).
 STOPPED_PER_TYPE = [
     ("btrfs", "ro,ssd,discard=async,space_cache=v2,subvolid=5,subvol=/"),
     ("ext2", "ro"),
@@ -407,7 +439,7 @@ STOPPED_PER_TYPE = [
 
 
 @pytest.mark.parametrize("fstype, options", STOPPED_PER_TYPE, ids=[t for t, _ in STOPPED_PER_TYPE])
-def test_each_type_whose_own_error_handling_sets_ro_is_a_stop_on_its_own_line(fstype, options):
+def test_each_listed_type_with_a_plain_ro_in_its_own_options_is_a_stop_and_stays_measured(fstype, options):
     mounts = host.read_mounts("2500 3178 7:40 / /srv/stopped rw,relatime - %s /dev/loop40 %s\n" % (fstype, options))
     j = host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))
     assert keys(j) == [("fail", "readonly:/srv/stopped")]
@@ -416,7 +448,8 @@ def test_each_type_whose_own_error_handling_sets_ro_is_a_stop_on_its_own_line(fs
 
 
 def test_every_listed_type_has_its_stopped_line():
-    """Adding a type to the list adds its line above, with the source line that says its driver sets `ro` on an error."""
+    """The types with a stopped line above are the types `RO_ON_ERROR` lists: dropping a type from the list, or adding
+    one without a line above, fails here."""
     assert {t for t, _ in STOPPED_PER_TYPE} == host.RO_ON_ERROR
 
 
