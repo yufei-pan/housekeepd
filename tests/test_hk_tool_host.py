@@ -383,8 +383,10 @@ def test_a_fat_forced_read_only_by_nfs_nostale_ro_is_skipped_as_before():
 # One stopped line per type `RO_ON_ERROR` lists, written out here and not read from it, so that dropping a type from the
 # list fails its own line. Each is the stopped shape: the filesystem's own options say `ro`, its mount's say `rw`
 # (fs/proc_namespace.c show_mountinfo prints the two apart). The btrfs line is the probe's (a 7.0 kernel, 2026-11-23); the
-# rest are built from each driver's show_options in the v7.0 source, from no run (ext3 and ext4: the probe's ext4 line,
-# as one driver serves both; ext2 prints no errors option at its default).
+# f2fs line is a real 7.0 host's, shortened, with its `rw` turned `ro` and its errors option set to what a kernel that sets
+# `ro` on an error prints (v6.11: errors=remount-ro); the rest are built from each driver's show_options in the v7.0 source, from no
+# run (ext3 and ext4: the probe's ext4 line, as one driver serves both; ext2, nilfs2 and jfs print no errors option at
+# their default).
 STOPPED_PER_TYPE = [
     ("btrfs", "ro,ssd,discard=async,space_cache=v2,subvolid=5,subvol=/"),
     ("ext2", "ro"),
@@ -393,6 +395,11 @@ STOPPED_PER_TYPE = [
     ("vfat", "ro,fmask=0022,dmask=0022,codepage=437,iocharset=ascii,shortname=mixed,errors=remount-ro"),
     ("msdos", "ro,fmask=0022,dmask=0022,codepage=437,errors=remount-ro"),
     ("exfat", "ro,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro"),
+    ("f2fs", "ro,lazytime,background_gc=on,gc_merge,nodiscard,user_xattr,inline_xattr,acl,inline_data,inline_dentry,"
+             "flush_merge,barrier,extent_cache,mode=adaptive,active_logs=6,alloc_mode=default,checkpoint_merge,"
+             "fsync_mode=posix,memory=normal,errors=remount-ro"),
+    ("nilfs2", "ro"),
+    ("jfs", "ro"),
 ]
 
 

@@ -542,14 +542,16 @@ Mount = namedtuple("Mount", "source target fstype opts dev root super_opts")
 # fs/erofs/super.c), so a plain `ro` counts only for the types whose own error handling sets it, read in the kernel's
 # v7.0 sources on 2026-11-23: btrfs (__btrfs_handle_fs_error: "forced readonly"), ext2 (ext2_error, with
 # errors=remount-ro), vfat and msdos (__fat_fs_error) and exfat (__exfat_fs_error), those three with errors=remount-ro;
-# and ext4 and ext3 (its driver) on the kernels before d3476f3dad4a (6.12, and 5.15.168, 6.1.113, 6.6.57 and 6.11.4 in
+# nilfs2 (nilfs_error, fs/nilfs2/super.c:145) and jfs (jfs_handle_error, fs/jfs/super.c:77), both by default; f2fs
+# (f2fs_handle_critical_error, fs/f2fs/super.c:4181 in v6.11, with errors=remount-ro; v6.12 on, since 930c6ab93492, it sets no
+# `ro`, and forces none at mount); and ext4 and ext3 (its driver) on the kernels before d3476f3dad4a (6.12, and 5.15.168, 6.1.113, 6.6.57 and 6.11.4 in
 # the stable lines; v6.11's ext4_handle_error sets it); after it their stops say `emergency_ro` (from 6.14.2 and 6.15),
 # `shutdown` (from 6.15) or nothing. Three rare shapes forced `ro` at mount read as stops too: an ext4 with the
 # read-only feature or of a revision above what its driver knows (ext4_feature_set_ok), an ext2 of too high a revision,
 # and vfat with `nfs=nostale_ro`. Any other type whose own options say `ro` is skipped, as before. A shut-down XFS shows
 # nothing there (probed), nor does f2fs (kernel source), nor ext4 on a kernel that prints neither word
 # (docs/limitations.md).
-RO_ON_ERROR = {"btrfs", "ext2", "ext3", "ext4", "vfat", "msdos", "exfat"}
+RO_ON_ERROR = {"btrfs", "ext2", "ext3", "ext4", "vfat", "msdos", "exfat", "f2fs", "nilfs2", "jfs"}
 
 
 def stop_of(m):
