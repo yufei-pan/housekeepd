@@ -5535,6 +5535,8 @@ def test_an_unknown_line_opens_nothing_and_a_printed_finding_wins_over_it(engine
     assert open_idents(engine) == {"disk:/srv/fuse"} and row_of(engine, "host", "vps", "disk:/srv/fuse")["seen_streak"] == 2
     wait(engine)
     assert kinds(engine) == ["fail"]
+    feed(engine, "host", "vps", [UNREAD])    # then the line alone: the counted finding holds (master: one miss)
+    assert row_of(engine, "host", "vps", "disk:/srv/fuse")["missing_streak"] == 0
 
 
 def test_resolve_when_the_check_could_not_look_at_the_key_says_so_in_the_tools_words(engine):

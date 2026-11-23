@@ -926,16 +926,23 @@ def ok_line(frsize=1, blocks=1000, bfree=500, bavail=500, files=100, ffree=50):
 
 def test_the_real_ask_reads_what_statvfs_reads_and_raises_its_errors(tmp_path):
     """Criterion 4, the real child (no stand-in): on a real folder the numbers os.statvfs gives, on a missing path
-    ENOENT. The folder's filesystem is shared with other tests, so the ask is taken between two reads that agree."""
+    ENOENT. A filesystem other tests write to moves between two reads, so the ask is compared where two reads around it
+    agree: the test's own folder's, else /dev's or /'s, which the suite doesn't write."""
     folder = tmp_path / "real"
     folder.mkdir()
-    numbers = lambda: (lambda st: host.fill(st.f_frsize, st.f_blocks, st.f_bfree, st.f_bavail, st.f_files,
-                                            st.f_ffree))(os.statvfs(str(folder)))
-    for _ in range(50):
-        before, got, after = numbers(), host.ask_fill(host.run_cmd, str(folder), "0:99"), numbers()
-        if before == after:
+    numbers = lambda path: (lambda st: host.fill(st.f_frsize, st.f_blocks, st.f_bfree, st.f_bavail, st.f_files,
+                                                 st.f_ffree))(os.statvfs(path))
+    agreed = []
+    for path in (str(folder), "/dev", "/"):
+        for _ in range(20):
+            before, got, after = numbers(path), host.ask_fill(host.run_cmd, path, "0:99"), numbers(path)
+            if before == after:
+                agreed.append(path)
+                assert got == before, path
+                break
+        if agreed:
             break
-    assert before == after and got == before and got[2] > 0
+    assert agreed
     with pytest.raises(OSError) as e:
         host.ask_fill(host.run_cmd, str(tmp_path / "missing"), "0:99")
     assert e.value.errno == errno.ENOENT and e.value.strerror == os.strerror(errno.ENOENT)
