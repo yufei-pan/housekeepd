@@ -85,7 +85,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 
 | Tool | What it does |
 |---|---|
-| `host` | one card per host: CPU, memory, disks (space and inodes), NVMe and SSD health, network, top processes, failed units, core services |
+| `host` | one card per host: CPU, memory, disks (space, inodes, and a filesystem the mount table shows as stopped: read-only though mounted read-write, or shut down), NVMe and SSD health, network, top processes, failed units, core services |
 | `updates` | each host's daily update: when it last ran, whether it worked, which step failed, a pending reboot (its note has a Reboot button), and the notes its last run printed (see The update run's notes) |
 | `security` | listening sockets reachable beyond loopback and the tailnet, or published by a tunnel, checked against each host's expected list |
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
@@ -1207,8 +1207,13 @@ Each is explained in `docs/limitations.md`.
   too; a module path can name a private code host.
 - A finding on a kept container closes when its package database is removed or too big to read (the card says `Not asked: no package list`), or when the feed goes silent on that container's release; it comes back amber if the
   release does.
-- A writable mount that turns read-only (or whose statvfs fails) leaves the host card without a word, and the card's own
-  fill finding for it resolves (deferred).
+- A filesystem the kernel stopped shows on the host card as a `readonly:<mount>` fail only where the mount table says so
+  in the filesystem's own options: the word `emergency_ro` or `shutdown`, or, for some types, a plain `ro` in those
+  options. The rule and its kernel sources are in the comment above `RO_ON_ERROR` in `tools/host/run`. A stop that
+  leaves no sign there looks like a healthy disk on the card, with its fill: a shut-down XFS (probed on a 7.0 kernel),
+  and, by the kernel source, some stops of ext4, f2fs, exFAT and btrfs, depending on the kernel and on how they stopped.
+  A mount whose statvfs fails (a FUSE filesystem whose daemon died) leaves the card without a word, so its fill finding
+  resolves (deferred).
 - In `hwstat -n`, when cards are cut to fit the rows, the frame can end a few rows short of the terminal's height; each cut
   box still says how many lines it hides (deferred).
 - The scout can't watch a video: it reads a video's title and description and what people wrote about it, never

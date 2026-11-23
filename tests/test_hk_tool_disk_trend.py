@@ -157,8 +157,8 @@ def test_disk_trend_a_reporting_card_with_no_disk_sample_has_nothing_to_trend():
 
 
 def test_disk_trend_a_full_filesystem_that_drops_off_a_reporting_card_is_unknown_not_resolved():
-    """The host tool leaves a mount out of the card when it turns read-only or statvfs fails, so a filesystem that
-    filled can go silent while the card reports: nothing may close for it."""
+    """The host tool leaves a mount out of the card when it is read-only with no stop in the mount table, or when
+    statvfs fails, so a filesystem that filled can go silent while the card reports: nothing may close for it."""
     filling = {"host.disk_pct.root": series(50, 0.1), "host.disk_pct.srv_data": series(78, 3.0)}
     rc, text, p = go(Api(filling))
     assert rc == 0 and [(f.level, f.key) for f in p.findings] == [("fail", "disk-fast:srv_data")]

@@ -278,6 +278,260 @@ def test_slug():
     assert host.slug("/media/with space/x-y") == "media_with_space_x_y"
 
 
+# Real mountinfo lines (kernel 7.0, 2026-11-23): filesystems on loop and device-mapper devices in a throwaway
+# container, each line as the kernel printed it after the step beside it.
+KERNEL_STOPPED = (
+    # btrfs under write errors (a device-mapper error table), "forced readonly": its own options say ro, each mount's rw
+    "2458 3178 0:136 / /srv/btrfs rw,relatime - btrfs /dev/mapper/r80-btrfs ro,ssd,discard=async,space_cache=v2,subvolid=5,subvol=/\n"
+    "2459 3178 0:136 /sub /srv/btrfs-sub rw,relatime - btrfs /dev/mapper/r80-btrfs "
+    "ro,ssd,discard=async,space_cache=v2,subvolid=256,subvol=/sub\n"
+    # ext4 with errors=remount-ro after an error, and a bind of it: still rw, and emergency_ro
+    "2364 3178 7:9 / /srv/ext4 rw,relatime - ext4 /dev/loop9 rw,errors=remount-ro,emergency_ro\n"
+    "2365 3178 7:9 / /srv/ext4-bind rw,relatime - ext4 /dev/loop9 rw,errors=remount-ro,emergency_ro\n"
+    # ext4 shut down (the shutdown ioctl)
+    "2460 3178 7:12 / /srv/ext4-sd rw,relatime - ext4 /dev/loop12 rw,shutdown\n")
+ON_PURPOSE = (
+    "2461 3178 7:13 / /srv/ro ro,relatime - ext4 /dev/loop13 ro\n"    # mount -o ro
+    # mount -o remount,ro /srv/rw: its plain bind keeps its own rw, as a forced btrfs's mounts do
+    "2462 3178 7:14 / /srv/rw ro,relatime - ext4 /dev/loop14 ro\n"
+    "2463 3178 7:14 / /srv/rw-bind rw,relatime - ext4 /dev/loop14 ro\n"
+    "2464 3178 7:14 / /srv/rw-robind ro,relatime - ext4 /dev/loop14 ro\n"
+    # mount -o remount,ro of one btrfs subvolume's mount: the filesystem goes ro, the other mount keeps its own rw
+    "2465 3178 0:223 / /srv/bt rw,relatime - btrfs /dev/loop15 ro,ssd,discard=async,space_cache=v2,subvolid=5,subvol=/\n"
+    "2466 3178 0:223 /sub /srv/bt-sub ro,relatime - btrfs /dev/loop15 ro,ssd,discard=async,space_cache=v2,subvolid=256,subvol=/sub\n")
+READ_ONLY_BIND = (    # the same ext4 before that remount: a read-only bind of a writable filesystem
+    "2462 3178 7:14 / /srv/rw rw,relatime - ext4 /dev/loop14 rw\n"
+    "2463 3178 7:14 / /srv/rw-bind rw,relatime - ext4 /dev/loop14 rw\n"
+    "2464 3178 7:14 / /srv/rw-robind ro,relatime - ext4 /dev/loop14 rw\n")
+# An XFS that shut itself down after a log write error: its line is a healthy one's (docs/limitations.md)
+XFS_SHUT_DOWN = "2468 3178 252:4 / /srv/xfs-io rw,relatime - xfs /dev/mapper/r80-xfs rw,inode64,logbufs=8,logbsize=32k,noquota\n"
+# A filesystem the kernel forces read-only with no error behind it, so its own options say `ro` and its mount says
+# `rw`, the stopped shape. Built from the kernel's v7.0 source (2026-11-23), from no run: fs/proc_namespace.c
+# show_mountinfo prints the mount's own `rw` and the filesystem's `ro` apart; erofs sets `ro` on its filesystem at mount
+# (erofs_fc_fill_super) and adds its options (erofs_show_options).
+FORCED_READ_ONLY = (
+    "2470 3178 7:30 / /srv/erofs rw,relatime - erofs /dev/loop30 ro,user_xattr,acl,cache_strategy=readaround\n")
+# A vfat and an msdos mounted with `nfs=nostale_ro` are forced read-only at mount, the stopped shape with no error
+# behind it: fat_fill_super sets SB_RDONLY (fs/fat/inode.c:1587-1588, v7.0) and fat_show_options prints the option
+# (:1028-1029, the one function serves both types). Built from that source, from no run.
+FAT_NFS_NOSTALE_RO = (
+    "2474 3178 8:2 / /srv/vfat-nfs rw,relatime - vfat /dev/sda2 ro,fmask=0022,dmask=0022,codepage=437,iocharset=ascii,"
+    "shortname=mixed,errors=remount-ro,nfs=nostale_ro\n"
+    "2475 3178 8:3 / /srv/msdos-nfs rw,relatime - msdos /dev/sda3 ro,fmask=0022,dmask=0022,codepage=437,"
+    "errors=remount-ro,nfs=nostale_ro\n")
+# An ext4 with errors=remount-ro after an error on a kernel before d3476f3dad4a (in 6.12-rc1, and the stable updates
+# that took it): v6.11's ext4_handle_error sets `ro` on the filesystem, its mounts keep `rw`. Built from the v6.11
+# source, from no run, to model v6.11's printer, which has neither `emergency_ro` (from 6.14.2 and 6.15) nor `shutdown`
+# (from 6.15): the probe's ext4 line from before its error (`rw,errors=remount-ro`, the one in HEALTHY_WITH_RO_LETTERS)
+# with the filesystem's `rw` turned to `ro`. An ext4 with the read-only feature, mounted without `ro`, has the same
+# shape (the filesystem's `ro`, the mount's `rw`), and need not carry errors=remount-ro.
+EXT4_STOPPED_OLD_KERNEL = "2471 3178 7:31 / /srv/ext4-old rw,relatime - ext4 /dev/loop31 ro,errors=remount-ro\n"
+
+
+def test_read_mounts_keeps_a_mounts_own_options_apart_from_its_filesystems():
+    """A stopped filesystem says so only in the filesystem's own options; joined with the mount's, a stopped btrfs
+    read as one mounted read-only on purpose, and left the card."""
+    assert host.read_mounts(KERNEL_STOPPED)[:2] == [
+        host.Mount("/dev/mapper/r80-btrfs", "/srv/btrfs", "btrfs", "rw,relatime", "0:136", "/",
+                   "ro,ssd,discard=async,space_cache=v2,subvolid=5,subvol=/"),
+        host.Mount("/dev/mapper/r80-btrfs", "/srv/btrfs-sub", "btrfs", "rw,relatime", "0:136", "/sub",    # its subvolume
+                   "ro,ssd,discard=async,space_cache=v2,subvolid=256,subvol=/sub")]
+
+
+def test_a_filesystem_the_kernel_stopped_is_one_fail_finding_and_stays_measured():
+    mounts = host.read_mounts(KERNEL_STOPPED)
+    stopped = host.stopped_filesystems(mounts, GLOBS)
+    j = host.judge_stopped(stopped)
+    # one finding per filesystem, named as the disks are: a bind or a second subvolume is not a second one
+    assert keys(j) == [("fail", "readonly:/srv/btrfs"), ("fail", "readonly:/srv/ext4"), ("fail", "readonly:/srv/ext4-sd")]
+    text = {f.key: f.text for f in j.findings}
+    # true of every shape the rule takes (a mount-time one too): the filesystem's state, the mount's, and where to look
+    assert text["readonly:/srv/btrfs"] == ("/srv/btrfs (btrfs on /dev/mapper/r80-btrfs) is read-only though mounted "
+                                           "read-write, so its writes fail. See the kernel log (journalctl -k)")
+    assert text["readonly:/srv/ext4"].startswith("/srv/ext4 (ext4 on /dev/loop9) is read-only though mounted read-write")
+    assert text["readonly:/srv/ext4-sd"].startswith("/srv/ext4-sd (ext4 on /dev/loop12) is shut down though mounted read-write")
+    # still measured: its fill finding and its samples go on while it is stopped
+    assert host.disk_targets(mounts, GLOBS) == ["/srv/btrfs", "/srv/ext4", "/srv/ext4-sd"]
+
+
+def test_a_filesystem_read_only_on_purpose_stays_out_as_before():
+    """mount -o ro and mount -o remount,ro set ro on the mount too; a read-only bind leaves its filesystem writable."""
+    mounts = host.read_mounts(ON_PURPOSE)
+    assert host.stopped_filesystems(mounts, GLOBS) == {} and host.disk_targets(mounts, GLOBS) == []
+    mounts = host.read_mounts(READ_ONLY_BIND)
+    assert host.stopped_filesystems(mounts, GLOBS) == {} and host.disk_targets(mounts, GLOBS) == ["/srv/rw"]
+
+
+def test_a_filesystem_forced_read_only_without_an_error_is_skipped_as_before():
+    """erofs has the stopped shape and no stop behind it, so it is skipped (not measured, no finding): a plain `ro`
+    counts only for the types `RO_ON_ERROR` lists."""
+    mounts = host.read_mounts(FORCED_READ_ONLY)
+    assert host.stopped_filesystems(mounts, GLOBS) == {} and host.disk_targets(mounts, GLOBS) == []
+
+
+def test_an_ext4_on_a_kernel_that_still_sets_ro_after_an_error_is_a_stop():
+    """On a kernel before d3476f3dad4a (in 6.12-rc1, and the stable updates that took it) ext4 says its stop with the
+    filesystem's `ro`, which a rule that skipped every plain `ro` read as read-only on purpose."""
+    mounts = host.read_mounts(EXT4_STOPPED_OLD_KERNEL)
+    j = host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))
+    assert keys(j) == [("fail", "readonly:/srv/ext4-old")]
+    assert j.findings[0].text.startswith("/srv/ext4-old (ext4 on /dev/loop31) is read-only though mounted read-write")
+    assert host.disk_targets(mounts, GLOBS) == ["/srv/ext4-old"]
+
+
+def test_a_fat_forced_read_only_by_nfs_nostale_ro_is_skipped_as_before():
+    """vfat and msdos are listed, but with `nfs=nostale_ro` their `ro` is the mount's own doing, not a stop."""
+    mounts = host.read_mounts(FAT_NFS_NOSTALE_RO)
+    assert host.stopped_filesystems(mounts, GLOBS) == {} and host.disk_targets(mounts, GLOBS) == []
+
+
+# A vfat mounted `nfs=stale_rw` is not forced read-only: fat_show_options prints that option for any nfs= setting but
+# nostale_ro (fs/fat/inode.c:1028-1031, v7.0), and only nostale_ro sets SB_RDONLY at mount (:1587-1588). One that then
+# stopped has the stopped shape with the option beside it. Built from that source, from no run.
+FAT_NFS_STALE_RW_STOPPED = (
+    "2476 3178 8:4 / /srv/vfat-srw rw,relatime - vfat /dev/sda4 ro,fmask=0022,dmask=0022,codepage=437,iocharset=ascii,"
+    "shortname=mixed,errors=remount-ro,nfs=stale_rw\n")
+
+
+def test_a_stopped_vfat_with_nfs_stale_rw_is_a_stop():
+    """Only the one option word `nfs=nostale_ro` is skipped; another nfs= setting is no reason to skip a stopped vfat."""
+    mounts = host.read_mounts(FAT_NFS_STALE_RW_STOPPED)
+    assert keys(host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))) == [("fail", "readonly:/srv/vfat-srw")]
+    assert host.disk_targets(mounts, GLOBS) == ["/srv/vfat-srw"]
+
+
+# An ext4 stopped on a kernel before d3476f3dad4a whose options hold a plain `ro` and no errors= word:
+# _ext4_show_options prints errors=remount-ro only when it differs from the superblock's own default (v6.11
+# fs/ext4/super.c:2971-2973; v7.0 :3004-3006, the same rule), so a stopped ext4 can show `ro` alone. Built from that
+# source, from no run.
+EXT4_STOPPED_PLAIN_RO = "2602 3178 7:62 / /srv/ext4-ro rw,relatime - ext4 /dev/loop62 ro\n"
+
+
+def test_an_ext4_line_with_a_plain_ro_and_no_errors_word_is_a_stop():
+    """The ext4 `ro` counts without an `errors=remount-ro` beside it: the printer leaves that word out when it is the
+    superblock's default."""
+    mounts = host.read_mounts(EXT4_STOPPED_PLAIN_RO)
+    assert keys(host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))) == [("fail", "readonly:/srv/ext4-ro")]
+    assert host.disk_targets(mounts, GLOBS) == ["/srv/ext4-ro"]
+
+
+# One stopped line per type `RO_ON_ERROR` lists, written out here and not read from it, so that dropping a type from the
+# list fails its own line. Each is the stopped shape: the filesystem's own options say `ro`, its mount's say `rw`
+# (fs/proc_namespace.c show_mountinfo prints the two apart). The btrfs line is the probe's (a 7.0 kernel, 2026-11-23).
+# The f2fs line is a real f2fs mountinfo line read on a 7.0 host, shortened, with `discard` written `nodiscard`, its
+# `rw` turned `ro` and its errors option set to what a kernel that sets `ro` on an error prints (v6.11:
+# errors=remount-ro). The vfat, msdos and exfat lines are built from their show_options in the v7.0 source, from no run.
+# The ext3 and ext4 lines model v6.11's printer for a stopped ext4 (one driver serves both; it has neither
+# `emergency_ro` nor `shutdown`): the probe's ext4 line from before its error, as in HEALTHY_WITH_RO_LETTERS, with `rw`
+# turned `ro`. ext2, nilfs2 and jfs print no errors option at their default (fs/ext2/super.c:290-301,
+# fs/nilfs2/super.c:691-694, fs/jfs/super.c:672-675).
+STOPPED_PER_TYPE = [
+    ("btrfs", "ro,ssd,discard=async,space_cache=v2,subvolid=5,subvol=/"),
+    ("ext2", "ro"),
+    ("ext3", "ro,errors=remount-ro"),
+    ("ext4", "ro,errors=remount-ro"),
+    ("vfat", "ro,fmask=0022,dmask=0022,codepage=437,iocharset=ascii,shortname=mixed,errors=remount-ro"),
+    ("msdos", "ro,fmask=0022,dmask=0022,codepage=437,errors=remount-ro"),
+    ("exfat", "ro,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro"),
+    ("f2fs", "ro,lazytime,background_gc=on,gc_merge,nodiscard,user_xattr,inline_xattr,acl,inline_data,inline_dentry,"
+             "flush_merge,barrier,extent_cache,mode=adaptive,active_logs=6,alloc_mode=default,checkpoint_merge,"
+             "fsync_mode=posix,memory=normal,errors=remount-ro"),
+    ("nilfs2", "ro"),
+    ("jfs", "ro"),
+]
+
+
+@pytest.mark.parametrize("fstype, options", STOPPED_PER_TYPE, ids=[t for t, _ in STOPPED_PER_TYPE])
+def test_each_listed_type_with_a_plain_ro_in_its_own_options_is_a_stop_and_stays_measured(fstype, options):
+    mounts = host.read_mounts("2500 3178 7:40 / /srv/stopped rw,relatime - %s /dev/loop40 %s\n" % (fstype, options))
+    j = host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))
+    assert keys(j) == [("fail", "readonly:/srv/stopped")]
+    assert j.findings[0].text.startswith("/srv/stopped (%s on /dev/loop40) is read-only though mounted read-write" % fstype)
+    assert host.disk_targets(mounts, GLOBS) == ["/srv/stopped"]    # and it stays measured
+
+
+def test_every_listed_type_has_its_stopped_line():
+    """The types with a stopped line above are the types `RO_ON_ERROR` lists: dropping a type from the list, or adding
+    one without a line above, fails here."""
+    assert {t for t, _ in STOPPED_PER_TYPE} == host.RO_ON_ERROR
+
+
+@pytest.mark.parametrize("word, how", [("shutdown", "shut down"), ("emergency_ro", "read-only")])
+def test_the_shutdown_and_emergency_ro_words_count_for_any_type(word, how):
+    """Only a filesystem's own options can say these, and they count for any type that prints them. ext4 does and is
+    listed; an invented type's line pins the rule apart from the type list."""
+    mounts = host.read_mounts("2501 3178 7:41 / /srv/odd rw,relatime - madeupfs /dev/loop41 rw,%s\n" % word)
+    j = host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))
+    assert keys(j) == [("fail", "readonly:/srv/odd")]
+    assert j.findings[0].text.startswith("/srv/odd (madeupfs on /dev/loop41) is %s" % how)
+    assert host.disk_targets(mounts, GLOBS) == ["/srv/odd"]
+
+
+# Healthy filesystems whose options hold the letters `ro` without being the word: `errors=remount-ro` (the probe's line
+# from before its trigger_fs_error, verbatim), and, in the same shape, a vfat's `errors=remount-ro` (the options
+# fat_show_options prints, fs/fat/inode.c, from the source: no run) and a btrfs subvolume named root (the probe's
+# healthy btrfs line with its subvolume changed). Every `errors=` option holds the letters `ro` (in "errors"), so
+# matching the words as substrings made a false fail of every filesystem that prints one.
+HEALTHY_WITH_RO_LETTERS = (
+    "2364 3178 7:9 / /srv/ext4 rw,relatime - ext4 /dev/loop9 rw,errors=remount-ro\n"
+    "2472 3178 8:1 / /srv/vfat rw,relatime - vfat /dev/sda1 rw,fmask=0022,dmask=0022,codepage=437,iocharset=ascii,"
+    "shortname=mixed,errors=remount-ro\n"
+    "2473 3178 0:137 /root /srv/btrfs-root rw,relatime - btrfs /dev/mapper/r80-btrfs "
+    "rw,ssd,discard=async,space_cache=v2,subvolid=256,subvol=/root\n")
+
+
+def test_the_words_are_whole_words_a_healthy_errors_option_is_no_stop():
+    mounts = host.read_mounts(HEALTHY_WITH_RO_LETTERS)
+    assert host.stopped_filesystems(mounts, GLOBS) == {}
+    assert host.disk_targets(mounts, GLOBS) == ["/srv/btrfs-root", "/srv/ext4", "/srv/vfat"]    # and all three measured
+
+
+def test_a_filesystem_at_an_off_limits_and_an_ordinary_path_is_named_by_the_ordinary_one():
+    """One filesystem at a pooled (off-limits) path and an ordinary one, the probe's lines with their mount points changed.
+    The pooled path is the shorter, so a pick that ignored off-limits would name it and drop the filesystem from the card."""
+    healthy = host.read_mounts("2364 3178 7:9 / /srv/pool rw,relatime - ext4 /dev/loop9 rw,errors=remount-ro\n"
+                               "2365 3178 7:9 / /srv/ext4-bind rw,relatime - ext4 /dev/loop9 rw,errors=remount-ro\n")
+    assert host.disk_targets(healthy, GLOBS) == ["/srv/ext4-bind"] and host.stopped_filesystems(healthy, GLOBS) == {}
+    stopped = host.read_mounts("2364 3178 7:9 / /srv/pool rw,relatime - ext4 /dev/loop9 rw,errors=remount-ro,emergency_ro\n"
+                               "2365 3178 7:9 / /srv/ext4-bind rw,relatime - ext4 /dev/loop9 rw,errors=remount-ro,emergency_ro\n")
+    assert host.disk_targets(stopped, GLOBS) == ["/srv/ext4-bind"]
+    assert keys(host.judge_stopped(host.stopped_filesystems(stopped, GLOBS))) == [("fail", "readonly:/srv/ext4-bind")]
+
+
+def test_an_off_limits_filesystem_the_kernel_stopped_gets_its_finding_and_is_never_statted():
+    """The finding reads only the mount table, so it needs no stat of a pooled mount (which wakes every disk behind it)."""
+    mounts = host.read_mounts("2460 3178 7:12 / /srv/pool rw,relatime - ext4 /dev/loop12 rw,shutdown\n")
+    stopped = host.stopped_filesystems(mounts, GLOBS)
+    assert keys(host.judge_stopped(stopped)) == [("fail", "readonly:/srv/pool")]
+    statted = []
+    assert host.collect_disks(mounts, lambda p: statted.append(p) or (50, 50), GLOBS) == {} and statted == []
+    assert host.disk_targets(mounts, GLOBS) == []    # off-limits: no fill finding, no samples
+
+
+def test_a_stopped_filesystem_shows_on_the_card_and_in_the_run(tmp_path, monkeypatch):
+    """A btrfs that forced itself read-only left the card without a word, and its fill finding resolved."""
+    root = build_root(tmp_path)
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")])
+          + KERNEL_STOPPED + ON_PURPOSE + XFS_SHUT_DOWN + FORCED_READ_ONLY + FAT_NFS_NOSTALE_RO)
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    rc = host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out, statvfs=lambda p: (960, 40, 1000))
+    text = out.getvalue()
+    assert rc == 0
+    assert ("disks {{fail:/srv/btrfs read-only}}, {{fail:/srv/ext4 read-only}}, {{fail:/srv/ext4-sd shut down}}"
+            in text.split("```")[0])    # stopped ones first; the fill ones are in their findings
+    status = parse_output(text)["status"][0].splitlines()
+    assert [l.split("]")[0] for l in status if "[readonly:" in l] == [
+        "fail [readonly:/srv/btrfs", "fail [readonly:/srv/ext4", "fail [readonly:/srv/ext4-sd"]
+    assert "fail [disk:/srv/btrfs] /srv/btrfs at 96% (40 B free)" in status    # its fill finding stays open
+    metrics = dict(l.split() for l in parse_output(text)["metrics"][0].splitlines())
+    assert sorted(m for m in metrics if m.startswith("disk_pct.")) == [
+        "disk_pct.root", "disk_pct.srv_btrfs", "disk_pct.srv_ext4", "disk_pct.srv_ext4_sd", "disk_pct.srv_xfs_io"]
+    for gone in ("readonly:/srv/ro", "readonly:/srv/rw", "readonly:/srv/bt]", "readonly:/srv/bt-sub", "readonly:/srv/xfs-io",
+                 "/srv/erofs", "/srv/vfat-nfs", "/srv/msdos-nfs"):
+        assert gone not in text, gone    # read-only on purpose or by nature: out, as before; an XFS's stop doesn't show
+
+
 # -- nvme and ssd ----------------------------------------------------------------------------------
 
 def nvme(ctrl, **smart):

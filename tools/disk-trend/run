@@ -12,11 +12,11 @@ Exit 3 (incomplete), with no findings, when the API does not answer or the host 
 `host.cpu_pct`, which every host has, has no sample in the last 15 min. With the card reporting, a filesystem with no
 sample in the last 15 min is gone (unmounted, or a read-only root sampled once a day) and is skipped, so a host with
 none has nothing to trend and the run is whole; but one whose last sample was at 80% or more may have dropped off the
-card because it filled (turned read-only, statvfs failed), so its trend is unknown: the run is incomplete, and nothing
-closes for it, until its samples leave the 6 h window. A filesystem whose history cannot be read is not judged, the others
-are, and the run is incomplete, so nothing closes for it. A live filesystem at 80% or more with less than 4 h of
-samples cannot be judged yet: the others are judged and the run is incomplete. Below 80% it could not make a finding
-at any slope, so a young mount (a throwaway one) does not make the run incomplete."""
+card because it filled (read-only with no stop in the mount table, statvfs failed), so its trend is unknown: the run is
+incomplete, and nothing closes for it, until its samples leave the 6 h window. A filesystem whose history cannot be read
+is not judged, the others are, and the run is incomplete, so nothing closes for it. A live filesystem at 80% or more
+with less than 4 h of samples cannot be judged yet: the others are judged and the run is incomplete. Below 80% it could
+not make a finding at any slope, so a young mount (a throwaway one) does not make the run incomplete."""
 import sys
 import time
 from urllib.parse import urlencode
@@ -113,7 +113,8 @@ def judge(series, now):
         if now - pts[-1][0] > FRESH_S:
             # Gone while the card reports. Under FULL_PCT it could not have made a finding (a read-only root, a
             # throwaway mount). At FULL_PCT or more it may have dropped off the card because it filled (the host tool
-            # leaves a mount out when it turns read-only or statvfs fails), so its trend is unknown, not clear.
+            # leaves a mount out when it is read-only with no stop in the mount table, or when statvfs fails), so its
+            # trend is unknown, not clear.
             if pts[-1][1] >= FULL_PCT:
                 silent.append((slug, pts[-1][1]))
             continue
