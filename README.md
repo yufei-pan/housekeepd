@@ -961,8 +961,9 @@ line is a **note**. The Updates card reads `update.service`'s last run on every 
 and shows each of its notes as a `note` finding: under Notes on the page and in `hk`, and among the notes in the
 digest. A note is never under Needs you and makes no push of its own; the daily digest lists it. It closes after two
 runs of the card in a row that no longer print it (a run that exits 3 can't tell: it neither counts nor ends the row).
-A note has no Dismiss: it stays while the script prints it. A Retry's run is the last run, so the notes of the steps
-it didn't rerun leave the card until the next whole run (docs/limitations.md).
+An update note has no Dismiss: it stays while the script prints it. A Retry starts a new run and the card reads that
+one, so the notes of the steps it didn't rerun leave the card and come back with the next nightly run
+(docs/limitations.md).
 
 The shape is a contract between the card and the scripts:
 
