@@ -936,17 +936,14 @@ change takes it. Reviewers read this first and don't raise these again.
   6.1.113, 6.6.57 and 6.11.4 on (the newest tags of those lines, checked 2026-11-23: v5.15.226, v6.1.193, v6.6.163,
   v6.11.11 and v6.12.119, print neither), and the kernels of a distribution that took the same change. On 6.6 to
   6.14.1 such a stop fails reads too, not only writes (the commit message of 8f984530c242, in ChangeLog-6.14.2; not
-  run). An ext4 on a kernel that still sets `ro` after an error (before 6.12, and the stable lines before the updates
-  above) says `ro` in its own options, which the host tool skips as it skips any filesystem it can't tell from one
-  that is read-only by nature (erofs forces `ro` at mount): not measured, no finding, so it leaves the card as before.
-  A mount whose statvfs fails (a FUSE filesystem whose daemon died: "Transport endpoint is not connected") is left out
-  of the card, so its fill finding resolves; `disk-trend` makes its run incomplete, and nothing closes for it, for a
-  filesystem whose last sample was at 80% or more, until its samples leave the 6 h window.
+  run). A mount whose statvfs fails (a FUSE filesystem whose daemon died: "Transport endpoint is not connected") is
+  left out of the card, so its fill finding resolves; `disk-trend` makes its run incomplete, and nothing closes for
+  it, for a filesystem whose last sample was at 80% or more, until its samples leave the 6 h window.
 - Why: the host tool tells a stopped filesystem by the filesystem's own options in the mount table (`shutdown` or
   `emergency_ro` for any type; `ro` for btrfs, ext2, vfat, msdos and exfat, whose own error handling sets it, read in
-  the v7.0 sources), and these say nothing there. A probe on a 7.0 kernel (2026-11-23, loop devices) showed a shut-down
-  XFS's mountinfo line unchanged, its statvfs answering and its writes failing with EIO. The rest is kernel source, not
-  run:
+  the v7.0 sources, and for ext3 and ext4 on the kernels before the change below), and these say nothing there. A
+  probe on a 7.0 kernel (2026-11-23, loop devices) showed a shut-down XFS's mountinfo line unchanged, its statvfs
+  answering and its writes failing with EIO. The rest is kernel source, not run:
   f2fs_handle_critical_error sets a checkpoint error flag and never `ro`, and f2fs's options print no word for it
   (v7.0); ext4 stopped setting `ro` after an error in d3476f3dad4a (6.12-rc1, in the stable updates above), and prints
   `emergency_ro` from 6b76715d5e41 (in 6.14.2 and 6.15) and `shutdown` from 5855c3519463 (committed 2025-03-13, in 6.15;

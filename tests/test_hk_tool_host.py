@@ -305,14 +305,16 @@ READ_ONLY_BIND = (    # the same ext4 before that remount: a read-only bind of a
     "2464 3178 7:14 / /srv/rw-robind ro,relatime - ext4 /dev/loop14 rw\n")
 # An XFS that shut itself down after a log write error: its line is a healthy one's (docs/limitations.md)
 XFS_SHUT_DOWN = "2468 3178 252:4 / /srv/xfs-io rw,relatime - xfs /dev/mapper/r80-xfs rw,inode64,logbufs=8,logbsize=32k,noquota\n"
-# Filesystems the kernel forces read-only with no error behind it, so their own options say `ro` and their mount says
+# A filesystem the kernel forces read-only with no error behind it, so its own options say `ro` and its mount says
 # `rw`, the stopped shape. Built from the kernel's v7.0 source (2026-11-23), from no run: fs/proc_namespace.c
 # show_mountinfo prints the mount's own `rw` and the filesystem's `ro` apart; erofs sets `ro` on its filesystem at mount
-# (erofs_fc_fill_super) and adds its options (erofs_show_options); ext4 does the same for a filesystem with the
-# read-only feature (ext4_feature_set_ok), whose line is the probe's `mount -o ro` line with a `rw` mount.
+# (erofs_fc_fill_super) and adds its options (erofs_show_options).
 FORCED_READ_ONLY = (
-    "2470 3178 7:30 / /srv/erofs rw,relatime - erofs /dev/loop30 ro,user_xattr,acl,cache_strategy=readaround\n"
-    "2471 3178 7:31 / /srv/ro-feature rw,relatime - ext4 /dev/loop31 ro\n")
+    "2470 3178 7:30 / /srv/erofs rw,relatime - erofs /dev/loop30 ro,user_xattr,acl,cache_strategy=readaround\n")
+# An ext4 with errors=remount-ro after an error on a kernel before d3476f3dad4a (6.12; v6.11's ext4_handle_error sets
+# `ro` on the filesystem, its mounts keep `rw`). Built from the source, from no run: the probe's ext4 line with the
+# filesystem's `rw` turned to `ro`. An ext4 with the read-only feature mounted without `ro` prints the same line.
+EXT4_STOPPED_OLD_KERNEL = "2471 3178 7:31 / /srv/ext4-old rw,relatime - ext4 /dev/loop31 ro,errors=remount-ro\n"
 
 
 def test_read_mounts_keeps_a_mounts_own_options_apart_from_its_filesystems():
@@ -349,10 +351,19 @@ def test_a_filesystem_read_only_on_purpose_stays_out_as_before():
 
 
 def test_a_filesystem_forced_read_only_without_an_error_is_skipped_as_before():
-    """erofs and an ext4 with the read-only feature have the stopped shape and no stop behind it: master skipped them
-    (not measured, no finding), and a plain `ro` counts only for the types whose error handling sets it."""
+    """erofs has the stopped shape and no stop behind it: master skipped it (not measured, no finding), and a plain
+    `ro` counts only for the types whose error handling sets it."""
     mounts = host.read_mounts(FORCED_READ_ONLY)
     assert host.stopped_filesystems(mounts, GLOBS) == {} and host.disk_targets(mounts, GLOBS) == []
+
+
+def test_an_ext4_on_a_kernel_that_still_sets_ro_after_an_error_is_a_stop():
+    """Before 6.12 ext4 said its stop with the filesystem's `ro`, which master read as read-only on purpose."""
+    mounts = host.read_mounts(EXT4_STOPPED_OLD_KERNEL)
+    j = host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))
+    assert keys(j) == [("fail", "readonly:/srv/ext4-old")]
+    assert j.findings[0].text.startswith("/srv/ext4-old (ext4 on /dev/loop31) is read-only: ")
+    assert host.disk_targets(mounts, GLOBS) == ["/srv/ext4-old"]
 
 
 # Healthy filesystems whose options hold the letters `ro` without being the word: `errors=remount-ro` (the probe's line
@@ -416,7 +427,7 @@ def test_a_stopped_filesystem_shows_on_the_card_and_in_the_run(tmp_path, monkeyp
     assert sorted(m for m in metrics if m.startswith("disk_pct.")) == [
         "disk_pct.root", "disk_pct.srv_btrfs", "disk_pct.srv_ext4", "disk_pct.srv_ext4_sd", "disk_pct.srv_xfs_io"]
     for gone in ("readonly:/srv/ro", "readonly:/srv/rw", "readonly:/srv/bt]", "readonly:/srv/bt-sub", "readonly:/srv/xfs-io",
-                 "/srv/erofs", "/srv/ro-feature"):
+                 "/srv/erofs"):
         assert gone not in text, gone    # read-only on purpose or by nature: out, as before; an XFS's stop doesn't show
 
 

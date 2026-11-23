@@ -1571,9 +1571,9 @@ entries go last, in the same commit as the change:
   and samples go on. It is told by the filesystem's own options; the mounts' options only tell a `remount,ro` from a
   stop: `shutdown` or `emergency_ro` for any type that prints them (ext4 from 6.14.2 and 6.15), or `ro` while none of
   its mounts says `ro`, for the types whose own error handling sets it (btrfs "forced readonly", ext2, vfat, msdos,
-  exfat: read in the v7.0 kernel sources). Any other type that says `ro` (erofs forces it at mount, with no error) is
-  skipped as before. A filesystem one of whose mounts says `ro` with it is read as read-only on purpose and stays out,
-  as before.
+  exfat: read in the v7.0 kernel sources; ext3 and ext4 before 6.12). Any other type that says `ro` (erofs forces it
+  at mount, with no error) is skipped as before. A filesystem one of whose mounts says `ro` with it is read as
+  read-only on purpose and stays out, as before.
 - Why we had to change: a writable mount that turned read-only left the card without a word, and its own fill finding
   resolved (a deferred entry since 2026-11-07, due at the next change to the host tool).
 - Original design was wrong because: `read_mounts` joined the two option sets into one field, and the tool skipped any

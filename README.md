@@ -1207,12 +1207,12 @@ Each is explained in `docs/limitations.md`.
 - A finding on a kept container closes when its package database is removed or too big to read (the card says `Not asked: no package list`), or when the feed goes silent on that container's release; it comes back amber if the
   release does.
 - A filesystem the kernel stopped shows on the host card (a `readonly:<mount>` fail) only where the mount table says so:
-  its own options say `shutdown` or `emergency_ro` (ext4 from 6.14.2 and 6.15), or `ro` on a btrfs, ext2, vfat, msdos or
-  exfat, unless one of its mounts is also read-only on its own, which reads as read-only on purpose. A shut-down XFS, an
-  f2fs after a critical error, and an ext4 on a kernel that prints neither word (6.12 to 6.14.1, the 5.15, 6.1, 6.6 and
-  6.11 updates that took the same change, and a distribution's kernel that took it) look healthy there. An ext4 on a
-  kernel that still sets `ro` after an error (before 6.12, and before those updates) leaves the card, as it did. A
-  mount whose statvfs fails (a FUSE filesystem whose daemon died) leaves the card without a word, so its fill finding
+  its own options say `shutdown` or `emergency_ro` (ext4 from 6.14.2 and 6.15), or `ro` on a btrfs, ext2, vfat, msdos,
+  exfat, or an ext3 or ext4 on a kernel that still sets it after an error (before 6.12, and before the 5.15, 6.1, 6.6
+  and 6.11 updates that took the same change), unless one of its mounts is also read-only on its own, which reads as
+  read-only on purpose. A shut-down XFS, an f2fs after a critical error, and an ext4 on a kernel that prints neither
+  word (6.12 to 6.14.1, those updates, and a distribution's kernel that took the change) look healthy there. A mount
+  whose statvfs fails (a FUSE filesystem whose daemon died) leaves the card without a word, so its fill finding
   resolves (deferred).
 - In `hwstat -n`, when cards are cut to fit the rows, the frame can end a few rows short of the terminal's height; each cut
   box still says how many lines it hides (deferred).
