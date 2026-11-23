@@ -926,36 +926,28 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a message is seen to mislead a session.
 - Approved: 2026-11-06, "I want to explicitly allow this".
 
-### A filesystem the kernel stops without a word in the mount table, or whose statvfs fails, gets no finding
+### A mount the host tool can't read
 - Kind: deferred.
-- What the operator sees: the host card raises `readonly:<mount>` (fail) for a stopped filesystem only where the mount
-  table says so in the filesystem's own options. Where it says nothing, the filesystem stays on the card as a healthy
-  disk, with its fill, and no finding says it stopped:
-  - an XFS that shut down (after a failed log write, or by hand with `xfs_io -x -c shutdown`): its writes and
-    directory reads fail with EIO (probed on a 7.0 kernel);
-  - by the kernel source, not tested on a kernel, some stops of other types, depending on the kernel and on how they
-    stopped: an ext4 on a kernel that no longer sets `ro` after an error and prints neither `emergency_ro` nor
-    `shutdown`, an ext4 or an f2fs shut down, an f2fs after a critical error (unless mounted with `errors=remount-ro` on
-    a kernel before 930c6ab93492), an exFAT shut down, and a btrfs shut
-    down. The comment above `RO_ON_ERROR` in `tools/host/run` gives the kernels and the sources for each.
-
-  A mount whose statvfs fails (a FUSE filesystem whose daemon died: "Transport endpoint is not connected") is left out
-  of the card, so its fill finding resolves; `disk-trend` makes its run incomplete, and nothing closes for it, for a
-  filesystem whose last sample was at 80% or more, until its samples leave the 6 h window.
-- Why: the host tool reads a stop only from the filesystem's own options in the mount table (the rule is in the comment
-  above `RO_ON_ERROR`), and on the kernels that comment names these stops leave nothing there. A probe on a 7.0 kernel
-  (2026-11-23, loop devices) showed a shut-down XFS's mountinfo line unchanged, its statvfs answering and its writes
-  failing with EIO. The other cases come from the kernel source, cited in that comment.
-- Plan for the next version: one sign per filesystem, each probed on a real stopped one before it is built, none of them
-  kept between runs. XFS: a `stat()` of the mount point, which answers EIO after a shutdown (xfs_vn_getattr, v7.0
-  source); it reads no directory, so no sleeping disk is expected to wake (reasoning, to be probed). f2fs: the
-  checkpoint error flag (0x8, CP_ERROR_FLAG) in `/sys/fs/f2fs/<dev>/stat/cp_status` (v7.0 source). A failed statvfs gets
-  a finding of its own. For ext4, exFAT and btrfs no sign is known yet: the probe looks for one first, and a case with
-  none is proposed as a known limitation. One lead for ext4, not verified: its error count,
-  `/sys/fs/ext4/<dev>/errors_count` (v7.0 source), says "has had errors", not "stopped". A `getdents` of every mount's
-  root is not the route: by reasoning, it reads a root folder that is no longer cached from its disk, which can wake a
-  sleeping one, and in the probe a shut-down ext4 still answered it, so it shows nothing there.
-- Revisit when: the next change to the host tool.
+- What the operator sees: the host card reads each measured mount's fill with a statvfs. Where that read fails:
+  - a statvfs that never answers (a FUSE daemon that stopped answering: probed on a 7.0 kernel with SIGSTOP, statvfs and
+    stat() both hang) makes the card's run time out at the tool's 30 s, every minute: nothing on the card updates, its
+    open cases stay open (the run "timed out"), and no finding names the mount. What the operator does see: the card
+    greys and keeps its last readings; after `GREY_WARN_S` (600 s) a warn opens that names the card, not the mount ("no
+    fresh data for N min (timed out after 30 s)"); and once the card has had no sample for 15 min (`disk-trend`'s
+    `FRESH_S`), `disk-trend`'s run for the host is incomplete (exit 3), so none of its open findings closes;
+  - a statvfs that fails with an error other than ENOTCONN ("not connected", which the card names: a `disconnected:`
+    finding) leaves the mount off the card without a word (a FUSE daemon that is alive and answers EIO, say; not probed);
+  - a mount left off the card that way, and a `disconnected:` one, lose their open `disk:` or `inodes:` finding: it
+    closes (a "Resolved" where it had pushed) though nothing was read, as a finding absent from a whole run counts a
+    miss, and two misses close it. For a filesystem whose last sample was at 80% or more, `disk-trend` makes its run
+    incomplete, so that filesystem's open `disk-trend` finding does not close (no other `disk-trend` finding of that
+    host closes either), until its samples leave the 6 h window.
+- Why: a thread blocked in a system call can't be ended, so a hang needs a wait with a time limit, a number with a reason
+  from a measurement, and an exit that doesn't wait for the stuck thread; and a mount that could not be read needs a way
+  to say so on the card and to keep its fill findings open for that run, which is a design of its own.
+- Plan for the next version: a time limit on each statvfs, with a measured reason, and a mount the tool could not read
+  named on the card, its fill findings kept open for that run (how: the design of that version).
+- Revisit when: the next version, which starts right after this one (R83).
 
 ### A secret marked only by its section or parent, or not key-shaped under a plain name, is known only as its line
 - Kind: known limitation.
