@@ -1566,25 +1566,27 @@ entries go last, in the same commit as the change:
 
 ## 2026-11-23 A disk has a third limit, said only in its filesystem's options
 - Changed: `host` keeps a mount's own options apart from its filesystem's (`Mount.opts`, `Mount.super_opts`). A
-  filesystem whose own options show that the kernel stopped it, while its mount says `rw`, is a `fail` finding
-  `readonly:<mount>`, one per filesystem; the card's disks entry names it first ("/data read-only", "/data shut down"),
-  and it stays measured, so its fill finding and samples go on. Which options count is the rule in the comment above
-  `RO_ON_ERROR`, each type with its kernel source line; what the mount table can't show is the deferred entry in
-  docs/limitations.md. Probed on a 7.0 kernel (loop devices, 2026-11-23): btrfs's forced `ro`, ext4's `emergency_ro`
-  and `shutdown`, and a shut-down XFS; the rest is read in the kernel sources.
-- Why we had to change: a filesystem that turned read-only under a writable mount left the card without a word, and its
-  own fill finding resolved (the deferred entry in docs/limitations.md, first written 2026-11-07, due at the next change
-  to the host tool).
+  filesystem whose own options say it is read-only or shut down, in the words the comment above `RO_ON_ERROR` counts, is
+  a `fail` finding `readonly:<mount>`, one per filesystem; the card's disks entry names it first ("/data read-only",
+  "/data shut down"), and it stays measured, so its fill finding and samples go on. Which options count is the rule in
+  the comment above `RO_ON_ERROR`, each type with its kernel source line; what the mount table can't show is the
+  deferred entry in docs/limitations.md. Probed on a 7.0 kernel (loop and device-mapper devices in a container,
+  2026-11-23): btrfs's forced `ro`, ext4's `emergency_ro` and `shutdown`, and a shut-down XFS; the rest is read in the
+  kernel sources.
+- Why we had to change: a filesystem the kernel stopped under a writable mount got no word on the card. Where the stop
+  showed as a plain `ro` (btrfs, vfat, ext4 before 6.12) the tool left that mount out, and its fill finding resolved;
+  an ext4 that showed `emergency_ro` stayed measured and silent (the deferred entry in docs/limitations.md, first
+  written 2026-11-07, due at the next change to the host tool).
 - Original design was wrong because: `read_mounts` joined the two option sets into one field, and the tool skipped any
   mount whose joined options held `ro`. Only the filesystem's own set shows a stop; a mount's own set says how that
-  mount was mounted. Joined, a stopped btrfs read like one mounted read-only on purpose. The entry's lead, written
-  before any probe, held for btrfs only: the probe showed ext4 keeping `rw` there and adding a word of its own, and a
-  shut-down XFS showing nothing. The first version of this change (20fcf82) then counted a plain `ro` for every type,
-  so a filesystem read-only by its nature (erofs sets `ro` at mount) read as stopped.
+  mount was mounted. Joined, a stopped btrfs read like one mounted read-only on purpose. The first version of this
+  change (20fcf82) then counted a plain `ro` for every type, so erofs (read-only at mount, fs/erofs/super.c) read as
+  stopped; the change then counted it only for the types whose own error code sets it.
 - Lesson: before a sign counts as a stop, list every path that sets it (an error, a refusal at mount, a deliberate
   remount, an emergency remount), per type, from that type's source, and say which paths count: one sign can come from
   several of them, and a rule made from the path you had in mind also counts the others. Probe the real kernel before
   settling the rule: the words differ by filesystem and by kernel release, stable updates included. Keep each source's
   answers in its own field ("one field, one meaning"): a join of two sources hides which one said a thing. A check of
-  whether a disk takes writes looks at every way the kernel refuses them (space and inodes, "A disk has two limits",
-  2026-11-07, and a stopped filesystem) and says which ones it can't see yet.
+  whether a disk takes writes should look at every way the kernel refuses them (space and inodes, "A disk has two
+  limits", 2026-11-07, and a stopped filesystem), and say which ones it can't see yet and which it sees but doesn't
+  count.

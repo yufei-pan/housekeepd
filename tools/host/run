@@ -534,11 +534,11 @@ def unescape_mount(s):
 Mount = namedtuple("Mount", "source target fstype opts dev root super_opts")
 # A filesystem that is stopped or read-only though its mounts say `rw` says so in the filesystem's own options, never in a
 # mount's own (mountinfo read on a 7.0 kernel, 2026-11-23): a btrfs "forced readonly" says `ro` there while each of its
-# mounts keeps its own `rw`; ext4 keeps `rw` there and adds `emergency_ro` (errors=remount-ro) or `shutdown`. Those two
+# mounts keeps its own `rw`; ext4 keeps `rw` there and adds `emergency_ro` (an error under errors=remount-ro, or an
+# abort) or `shutdown`. Those two
 # words count for any type that prints them; a plain `ro` counts only for the types listed below. mount -o ro and
 # mount -o remount,ro set `ro` on the mount too, but a remount leaves another mount of that filesystem (a bind, another
-# btrfs subvolume's) with its own `rw`: a filesystem one of whose mounts says `ro` with it is taken as read-only on
-# purpose and not counted.
+# btrfs subvolume's) with its own `rw`: a filesystem one of whose mounts says `ro` with it is not counted.
 # The same shape comes with no failure behind it too: a filesystem forced read-only at mount (erofs does it,
 # fs/erofs/super.c), so a plain `ro` counts only for a type whose own code sets it on an error. Read in the kernel's v7.0
 # sources on 2026-11-23, unless a version says otherwise:
@@ -560,12 +560,18 @@ Mount = namedtuple("Mount", "source target fstype opts dev root super_opts")
 # filesystem's `ro` and no mount's. Three forced at mount with no failure behind them read as stops: an ext4 with the
 # read-only feature (ext4_feature_set_ok, fs/ext4/super.c:3633-3636) or of a revision above what its driver knows
 # (ext4_setup_super, :3102-3106, applied at :5611-5612), and an ext2 of too high a revision (fs/ext2/super.c:656). vfat and
-# msdos with `nfs=nostale_ro` are forced `ro` at mount (fs/fat/inode.c:1587-1588), and print the option (:1028-1029): they
-# are no stop. Any other type whose own options say `ro` is skipped, as before. Where a stop leaves no sign there, the tool
-# does not see it (deferred, docs/limitations.md): a shut-down XFS (probed on a 7.0 kernel); and, from kernel source only,
-# an ext4 on a kernel that prints neither word, or shut down before 6.15 (by hand, or by the kernel when its disk goes
-# away); an f2fs after a shutdown (read on 6.6.163 and 6.11 to 7.0), or after a critical error except under
-# errors=remount-ro before 930c6ab93492; an exFAT shut down; a btrfs shut down from 6.19 (CONFIG_BTRFS_EXPERIMENTAL).
+# msdos with `nfs=nostale_ro` are forced `ro` at mount (fs/fat/inode.c:1587-1588) and print the option (:1028-1029): they
+# are not counted. Any other type whose own options say `ro` is not counted. Where a stop leaves no sign there, the tool
+# does not see it (deferred, docs/limitations.md): a shut-down XFS (probed on a 7.0 kernel); and, from kernel source only:
+#   - an ext4 on a kernel that prints neither word (`emergency_ro` came with 6b76715d5e41, in 6.15, backported in 6.14.2;
+#     `shutdown` with 5855c3519463, in 6.15, v6.15 fs/ext4/super.c:3038), or shut down before 6.15 by hand or by the
+#     kernel when its disk goes away (ext4_force_shutdown sets a flag and no `ro`);
+#   - an f2fs after a shutdown from 6.10 on (read on 6.10, 6.11 and 7.0) and on the 6.6 stable line (read on 6.6.63);
+#     6.5 to 6.9 set `ro` there, which the tool reads. And an f2fs after a critical error, except under
+#     errors=remount-ro before 930c6ab93492;
+#   - an exFAT shut down (exfat_force_shutdown, fs/exfat/super.c:155-175, sets a flag only);
+#   - a btrfs shut down from 6.19 (btrfs_force_shutdown, v6.19 fs/btrfs/fs.h:1149, marks it in error and does not make
+#     it read-only; its callers sit under CONFIG_BTRFS_EXPERIMENTAL).
 RO_ON_ERROR = {"btrfs", "ext2", "ext3", "ext4", "vfat", "msdos", "exfat", "f2fs", "nilfs2", "jfs"}
 
 
@@ -600,8 +606,8 @@ def never_stat(target, globs):
 
 def filesystems(mounts, globs):
     """{major:minor: the Mount that names it} for each real filesystem that is writable, or that `stop_of` reads as
-    stopped; never one read-only by its nature, nor one with a mount that says `ro` where the filesystem does too (taken
-    as read-only on purpose); a mount read-only on its own (a read-only bind) names none.
+    stopped; never one read-only by its nature, nor one with a mount that says `ro` where the filesystem does too (not
+    counted); a mount read-only on its own (a read-only bind) names none.
     A filesystem mounted twice (a bind of a subdirectory, a btrfs subvolume, another mount of the same disk) is named
     by a mount outside off-limits.txt, then the mount of its whole tree (root is /), then the shortest path."""
     on_purpose = {m.dev for m in mounts if "ro" in m.opts.split(",") and "ro" in m.super_opts.split(",")}
@@ -610,7 +616,7 @@ def filesystems(mounts, globs):
         if m.fstype in SKIP_FS or "ro" in m.opts.split(",") or m.dev in on_purpose:
             continue
         if "ro" in m.super_opts.split(",") and not stop_of(m):
-            continue    # read-only by its nature or a property (erofs), not stopped: not measured, as before
+            continue    # read-only by its nature or a property (erofs), not stopped: not measured
         key = m.dev    # btrfs subvolumes and binds share a device; separate fuse filesystems have their own 0:N
         rank = (never_stat(m.target, globs), m.root != "/", len(m.target), m.target)
         if key not in chosen or rank < chosen[key][0]:
@@ -818,10 +824,11 @@ def judge_disks(usage):
 
 def judge_stopped(stopped):
     """A filesystem that is stopped, or read-only though mounted read-write, is a fail: its writes fail, so what runs on it
-    (a database, its logs) stops or loses data, as on a disk past FAIL_PCT. The mount table says it in the filesystem's own
-    options (`stop_of`): after an I/O error or broken metadata, after a shutdown on some filesystems, after an emergency
-    remount, or at mount for a few (a read-only feature, a too-new revision). The finding points to the kernel log for
-    which. It lasts while the mount table says so, and closes once the filesystem is writable again or unmounted."""
+    (a database, its logs) stops or loses data, as on a disk past FAIL_PCT. The filesystem's own options say it
+    (`stop_of`), for the types and kernels the comment above `RO_ON_ERROR` names: after an I/O error or broken metadata,
+    after a shutdown on some of them, after an emergency remount, or at mount for a few (a read-only feature, a too-new
+    revision). The finding points to the kernel log to say which. It lasts while the mount table says so, and closes
+    once the filesystem is writable again or unmounted."""
     j = Judged()
     for mount, (m, how) in sorted(stopped.items()):
         j.add("fail", "readonly:" + mount, "%s (%s on %s) is %s though mounted read-write, so its writes fail. "

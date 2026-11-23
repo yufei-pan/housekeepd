@@ -363,15 +363,15 @@ def test_a_filesystem_read_only_on_purpose_stays_out_as_before():
 
 
 def test_a_filesystem_forced_read_only_without_an_error_is_skipped_as_before():
-    """erofs has the stopped shape and no stop behind it: master skipped it (not measured, no finding), and a plain
-    `ro` counts only for the types whose error handling sets it."""
+    """erofs has the stopped shape and no stop behind it, so it is skipped (not measured, no finding): a plain `ro`
+    counts only for the types whose error handling sets it."""
     mounts = host.read_mounts(FORCED_READ_ONLY)
     assert host.stopped_filesystems(mounts, GLOBS) == {} and host.disk_targets(mounts, GLOBS) == []
 
 
 def test_an_ext4_on_a_kernel_that_still_sets_ro_after_an_error_is_a_stop():
     """On a kernel before d3476f3dad4a (in 6.12-rc1, and the stable updates that took it) ext4 says its stop with the
-    filesystem's `ro`, which the rule before this change read as read-only on purpose."""
+    filesystem's `ro`, which a rule that skipped every plain `ro` read as read-only on purpose."""
     mounts = host.read_mounts(EXT4_STOPPED_OLD_KERNEL)
     j = host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))
     assert keys(j) == [("fail", "readonly:/srv/ext4-old")]
@@ -418,12 +418,13 @@ def test_an_ext4_line_with_a_plain_ro_and_no_errors_word_is_a_stop():
 # One stopped line per type `RO_ON_ERROR` lists, written out here and not read from it, so that dropping a type from the
 # list fails its own line. Each is the stopped shape: the filesystem's own options say `ro`, its mount's say `rw`
 # (fs/proc_namespace.c show_mountinfo prints the two apart). The btrfs line is the probe's (a 7.0 kernel, 2026-11-23).
-# The f2fs line is a real f2fs mountinfo line read on a 7.0 host, shortened, with its `rw` turned `ro` and its errors
-# option set to what a kernel that sets `ro` on an error prints (v6.11: errors=remount-ro). The vfat, msdos and exfat
-# lines are built from their show_options in the v7.0 source, from no run. The ext3 and ext4 lines model v6.11's printer
-# for a stopped ext4 (one driver serves both; it has neither `emergency_ro` nor `shutdown`): the probe's ext4 line from
-# before its error, as in HEALTHY_WITH_RO_LETTERS, with `rw` turned `ro`. ext2, nilfs2 and jfs print no errors option at
-# their default (fs/ext2/super.c:290-301, fs/nilfs2/super.c:691-694, fs/jfs/super.c:672-675).
+# The f2fs line is a real f2fs mountinfo line read on a 7.0 host, shortened, with `discard` written `nodiscard`, its
+# `rw` turned `ro` and its errors option set to what a kernel that sets `ro` on an error prints (v6.11:
+# errors=remount-ro). The vfat, msdos and exfat lines are built from their show_options in the v7.0 source, from no run.
+# The ext3 and ext4 lines model v6.11's printer for a stopped ext4 (one driver serves both; it has neither
+# `emergency_ro` nor `shutdown`): the probe's ext4 line from before its error, as in HEALTHY_WITH_RO_LETTERS, with `rw`
+# turned `ro`. ext2, nilfs2 and jfs print no errors option at their default (fs/ext2/super.c:290-301,
+# fs/nilfs2/super.c:691-694, fs/jfs/super.c:672-675).
 STOPPED_PER_TYPE = [
     ("btrfs", "ro,ssd,discard=async,space_cache=v2,subvolid=5,subvol=/"),
     ("ext2", "ro"),
