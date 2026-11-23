@@ -333,7 +333,7 @@ def test_a_filesystem_the_kernel_stopped_is_one_fail_finding_and_stays_measured(
     assert keys(j) == [("fail", "readonly:/srv/btrfs"), ("fail", "readonly:/srv/ext4"), ("fail", "readonly:/srv/ext4-sd")]
     text = {f.key: f.text for f in j.findings}
     assert text["readonly:/srv/btrfs"] == ("/srv/btrfs (btrfs on /dev/mapper/r80-btrfs) is read-only: the kernel stopped "
-                                           "its writes after an error. The kernel log says why (journalctl -k)")
+                                           "its writes. The kernel log says why (journalctl -k)")
     assert text["readonly:/srv/ext4"].startswith("/srv/ext4 (ext4 on /dev/loop9) is read-only: ")
     assert text["readonly:/srv/ext4-sd"].startswith("/srv/ext4-sd (ext4 on /dev/loop12) is shut down: ")
     # still measured: its fill finding and its samples go on while it is stopped

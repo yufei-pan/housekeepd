@@ -532,21 +532,22 @@ def unescape_mount(s):
 
 
 Mount = namedtuple("Mount", "source target fstype opts dev root super_opts")
-# A filesystem the kernel stopped says so in the filesystem's own options, never in each mount's (mountinfo read on a
-# 7.0 kernel, 2026-11-23): a btrfs "forced readonly" says `ro` there while each of its mounts keeps its own `rw`; ext4
-# stays `rw` there and adds `emergency_ro` (errors=remount-ro) or `shutdown`, for any type that prints them. mount -o ro
-# and mount -o remount,ro set `ro` on the mount too, but a remount leaves another mount of that filesystem (a bind,
-# another btrfs subvolume's) with its own `rw`: a filesystem one of whose mounts says `ro` with it is read as
-# read-only on purpose. A filesystem forced read-only without an error has the stopped shape too (erofs does it at
-# mount, fs/erofs/super.c), so a plain `ro` counts only for the types whose own error handling sets it, read in the
-# kernel's v7.0 sources on 2026-11-23: btrfs (__btrfs_handle_fs_error: "forced readonly"), ext2 (ext2_error, with
+# A filesystem the kernel stopped (after an error, or by a shutdown a person asked for) says so in the filesystem's own
+# options, never in each mount's (mountinfo read on a 7.0 kernel, 2026-11-23): a btrfs "forced readonly" says `ro` there
+# while each of its mounts keeps its own `rw`; ext4 stays `rw` there and adds `emergency_ro` (errors=remount-ro) or
+# `shutdown`, which count for any type that prints them. mount -o ro and mount -o remount,ro set `ro` on the mount too,
+# but a remount leaves another mount of that filesystem (a bind, another btrfs subvolume's) with its own `rw`: a
+# filesystem one of whose mounts says `ro` with it is read as read-only on purpose.
+# A filesystem forced read-only with no stop behind it has the stopped shape too (erofs does it at mount,
+# fs/erofs/super.c), so a plain `ro` counts only for the types whose own error handling sets it, read in the kernel's
+# v7.0 sources on 2026-11-23: btrfs (__btrfs_handle_fs_error: "forced readonly"), ext2 (ext2_error, with
 # errors=remount-ro), vfat and msdos (__fat_fs_error) and exfat (__exfat_fs_error), those three with errors=remount-ro.
-# ext4 and ext3 (its driver) are left out: its error handling stopped setting `ro` in 6.12 (d3476f3dad4a, in 5.15.168,
-# 6.1.113, 6.6.57 and 6.11.4 too), and what it still forces `ro` for at v7.0 (a read-only feature flag, a revision
-# above what it knows) is no stop; its stops say `emergency_ro` (6.14.2 and 6.15) or `shutdown` (6.15). Rare shapes
-# taken as stops: vfat with `nfs=nostale_ro`, ext2 of too high a revision, both forced `ro` at mount. Any other type
-# whose own options say `ro` is skipped, as before. A shut-down XFS and f2fs show nothing, nor does ext4 on kernels
-# that print neither word (docs/limitations.md).
+# ext4 and ext3 (its driver) are left out: its error handling stopped setting `ro` in 6.12 (d3476f3dad4a; in 5.15.168,
+# 6.1.113, 6.6.57 and 6.11.4 too), and what it still forces `ro` for at v7.0 (a read-only feature flag, a revision above
+# what it knows) is no stop; its stops say `emergency_ro` (from 6.14.2 and 6.15) or `shutdown` (from 6.15). Two rare
+# shapes are taken as stops: vfat with `nfs=nostale_ro` and an ext2 of too high a revision, both forced `ro` at mount.
+# Any other type whose own options say `ro` is skipped, as before. A shut-down XFS shows nothing there (probed), nor
+# does f2fs (kernel source), nor ext4 on a kernel that prints neither word (docs/limitations.md).
 RO_ON_ERROR = {"btrfs", "ext2", "vfat", "msdos", "exfat"}
 
 
@@ -798,12 +799,13 @@ def judge_disks(usage):
 
 
 def judge_stopped(stopped):
-    """A filesystem the kernel stopped is a fail: every write to it fails, so what runs on it (a database, its logs)
-    stops or loses data, as on a disk past FAIL_PCT, and the kernel does it only after an I/O error or broken metadata.
-    The finding lasts while the mount table says so, and closes once the filesystem is writable again or unmounted."""
+    """A filesystem the kernel stopped is a fail: its writes fail, so what runs on it (a database, its logs) stops or
+    loses data, as on a disk past FAIL_PCT. The kernel does it after an I/O error or broken metadata, or when a person
+    asks for a shutdown; the kernel log says which. The finding lasts while the mount table says so, and closes once the
+    filesystem is writable again or unmounted."""
     j = Judged()
     for mount, (m, how) in sorted(stopped.items()):
-        j.add("fail", "readonly:" + mount, "%s (%s on %s) is %s: the kernel stopped its writes after an error. "
+        j.add("fail", "readonly:" + mount, "%s (%s on %s) is %s: the kernel stopped its writes. "
               "The kernel log says why (journalctl -k)" % (cell(mount, 80), cell(m.fstype, 20), cell(m.source, 80), how))
     return j
 
