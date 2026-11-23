@@ -311,6 +311,14 @@ XFS_SHUT_DOWN = "2468 3178 252:4 / /srv/xfs-io rw,relatime - xfs /dev/mapper/r80
 # (erofs_fc_fill_super) and adds its options (erofs_show_options).
 FORCED_READ_ONLY = (
     "2470 3178 7:30 / /srv/erofs rw,relatime - erofs /dev/loop30 ro,user_xattr,acl,cache_strategy=readaround\n")
+# A vfat and an msdos mounted with `nfs=nostale_ro` are forced read-only at mount, the stopped shape with no error behind
+# it: fat_fill_super sets SB_RDONLY (fs/fat/inode.c:1587-1588, v7.0) and fat_show_options prints the option (:1028-1029,
+# the one function serves both types). Built from that source, from no run.
+FAT_NFS_NOSTALE_RO = (
+    "2474 3178 8:2 / /srv/vfat-nfs rw,relatime - vfat /dev/sda2 ro,fmask=0022,dmask=0022,codepage=437,iocharset=ascii,"
+    "shortname=mixed,errors=remount-ro,nfs=nostale_ro\n"
+    "2475 3178 8:3 / /srv/msdos-nfs rw,relatime - msdos /dev/sda3 ro,fmask=0022,dmask=0022,codepage=437,"
+    "errors=remount-ro,nfs=nostale_ro\n")
 # An ext4 with errors=remount-ro after an error on a kernel before d3476f3dad4a (6.12; v6.11's ext4_handle_error sets
 # `ro` on the filesystem, its mounts keep `rw`). Built from the source, from no run: the probe's ext4 line with the
 # filesystem's `rw` turned to `ro`. An ext4 with the read-only feature mounted without `ro` prints the same line.
@@ -364,6 +372,12 @@ def test_an_ext4_on_a_kernel_that_still_sets_ro_after_an_error_is_a_stop():
     assert keys(j) == [("fail", "readonly:/srv/ext4-old")]
     assert j.findings[0].text.startswith("/srv/ext4-old (ext4 on /dev/loop31) is read-only: ")
     assert host.disk_targets(mounts, GLOBS) == ["/srv/ext4-old"]
+
+
+def test_a_fat_forced_read_only_by_nfs_nostale_ro_is_skipped_as_before():
+    """vfat and msdos are listed, but with `nfs=nostale_ro` their `ro` is the mount's own doing, not a stop."""
+    mounts = host.read_mounts(FAT_NFS_NOSTALE_RO)
+    assert host.stopped_filesystems(mounts, GLOBS) == {} and host.disk_targets(mounts, GLOBS) == []
 
 
 # One stopped line per type `RO_ON_ERROR` lists, written out here and not read from it, so that dropping a type from the
@@ -452,7 +466,7 @@ def test_a_stopped_filesystem_shows_on_the_card_and_in_the_run(tmp_path, monkeyp
     """A btrfs that forced itself read-only left the card without a word, and its fill finding resolved."""
     root = build_root(tmp_path)
     write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")])
-          + KERNEL_STOPPED + ON_PURPOSE + XFS_SHUT_DOWN + FORCED_READ_ONLY)
+          + KERNEL_STOPPED + ON_PURPOSE + XFS_SHUT_DOWN + FORCED_READ_ONLY + FAT_NFS_NOSTALE_RO)
     monkeypatch.setenv("HK_HOST", "hub")
     out = io.StringIO()
     rc = host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out, statvfs=lambda p: (960, 40, 1000))
@@ -468,7 +482,7 @@ def test_a_stopped_filesystem_shows_on_the_card_and_in_the_run(tmp_path, monkeyp
     assert sorted(m for m in metrics if m.startswith("disk_pct.")) == [
         "disk_pct.root", "disk_pct.srv_btrfs", "disk_pct.srv_ext4", "disk_pct.srv_ext4_sd", "disk_pct.srv_xfs_io"]
     for gone in ("readonly:/srv/ro", "readonly:/srv/rw", "readonly:/srv/bt]", "readonly:/srv/bt-sub", "readonly:/srv/xfs-io",
-                 "/srv/erofs"):
+                 "/srv/erofs", "/srv/vfat-nfs", "/srv/msdos-nfs"):
         assert gone not in text, gone    # read-only on purpose or by nature: out, as before; an XFS's stop doesn't show
 
 

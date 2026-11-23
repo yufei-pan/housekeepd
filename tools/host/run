@@ -557,7 +557,7 @@ def stop_of(m):
     words = m.super_opts.split(",")
     if "shutdown" in words:
         return "shut down"
-    if "emergency_ro" in words or ("ro" in words and m.fstype in RO_ON_ERROR):
+    if "emergency_ro" in words or ("ro" in words and m.fstype in RO_ON_ERROR and "nfs=nostale_ro" not in words):
         return "read-only"
     return None
 
