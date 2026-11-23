@@ -85,7 +85,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 
 | Tool | What it does |
 |---|---|
-| `host` | one card per host: CPU, memory, disks (space, inodes, a filesystem the kernel stopped though it is mounted read-write, and a mount whose FUSE daemon has gone), NVMe and SSD health, network, top processes, failed units, core services |
+| `host` | one card per host: CPU, memory, disks (space, inodes, a filesystem the kernel stopped though it is mounted read-write, read from its mount options, an f2fs's checkpoint error flag or an XFS's `stat()` answering EIO, and a FUSE mount whose daemon has gone: one the card measures, so not a network or virtual filesystem, a read-only mount or an off-limits path), NVMe and SSD health, network, top processes, failed units, core services |
 | `updates` | each host's daily update: when it last ran, whether it worked, which step failed, a pending reboot (its note has a Reboot button), and the notes its last run printed (see The update run's notes) |
 | `security` | listening sockets reachable beyond loopback and the tailnet, or published by a tunnel, checked against each host's expected list |
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
@@ -1207,18 +1207,10 @@ Each is explained in `docs/limitations.md`.
   too; a module path can name a private code host.
 - A finding on a kept container closes when its package database is removed or too big to read (the card says `Not asked: no package list`), or when the feed goes silent on that container's release; it comes back amber if the
   release does.
-- A filesystem the kernel stopped shows on the host card as a `readonly:<mount>` fail where the mount table says so in
-  the filesystem's own options (the word `emergency_ro` or `shutdown`, or, for some types, a plain `ro`), where an
-  f2fs's checkpoint error flag is set (`/sys/fs/f2fs/<dev>/stat/cp_status`), and where a stat() of an XFS's mount point
-  answers EIO. The rules and their kernel sources are in the comment above `RO_ON_ERROR` in `tools/host/run`. A stop
-  none of these shows looks like a healthy disk on the card, with its fill: an ext4 on a kernel that prints neither
-  word, a shut-down exFAT or btrfs, an f2fs on a kernel without that file, and a shut-down XFS at an off-limits path,
-  which is never stat()ed (deferred).
-- A mount whose statvfs answers "Transport endpoint is not connected" (a FUSE filesystem whose daemon died) is a
-  `disconnected:<mount>` fail, and its fill finding closes, as its fill can't be read; a statvfs that fails with any
-  other error leaves the mount off the card without a word (deferred).
-- A statvfs that hangs (a FUSE daemon that stopped answering) makes the whole host card time out every minute: nothing
-  on it updates, its open cases stay open, and no finding names the mount (deferred).
+- A mount the host card can't read: a statvfs that hangs (a FUSE daemon that stopped answering) makes the whole card time
+  out every minute, with nothing on it updating and no finding naming the mount; one that fails with an error other than
+  "not connected" leaves the mount off the card without a word, and its open fill findings, like a disconnected mount's,
+  close as resolved though nothing was read (deferred).
 - In `hwstat -n`, when cards are cut to fit the rows, the frame can end a few rows short of the terminal's height; each cut
   box still says how many lines it hides (deferred).
 - The scout can't watch a video: it reads a video's title and description and what people wrote about it, never

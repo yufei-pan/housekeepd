@@ -926,45 +926,25 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a message is seen to mislead a session.
 - Approved: 2026-11-06, "I want to explicitly allow this".
 
-### Some stops the host tool has no sign for, a statvfs failing otherwise than "not connected", and a disconnected mount's fill get no finding
+### A mount the host tool can't read
 - Kind: deferred.
-- What the operator sees: the host card raises `readonly:<mount>` (fail) for a stopped filesystem where its own options
-  in the mount table say so, where an f2fs's checkpoint error flag is set, and where a stat() of an XFS's mount point
-  answers EIO; and `disconnected:<mount>` (fail) for a mount whose statvfs answers ENOTCONN ("Transport endpoint is not
-  connected"). What none of these reads stays on the card as a healthy disk, with its fill, or leaves it without a word:
-  - an ext4 stopped on a kernel that prints neither `emergency_ro` (6.15, backported in 6.14.2) nor `shutdown` (6.15),
-    or shut down there by hand or by the kernel when its disk goes away (read in the sources of Ubuntu's 6.8, CentOS
-    Stream 9's 5.14 and stable 6.12). Its error count, `/sys/fs/ext4/<dev>/errors_count`, says "has recorded
-    errors", not "stopped": probed on a 7.0 kernel, an error under `errors=continue` raises it while the filesystem
-    stays writable, it stays across mounts until a full fsck, and a shutdown doesn't raise it;
-  - a shut-down exFAT or btrfs: by the source, neither sets `ro`, and neither its getattr nor its options say it;
-  - an f2fs on a kernel without `stat/cp_status` (it is in 6.1's source, not in 5.15's);
-  - a shut-down XFS at a path in off-limits.txt, which is never stat()ed;
-  - a mount whose statvfs fails with an error other than ENOTCONN (a FUSE daemon that is alive and answers EIO, say; not
-    probed): it is left off the card without a word, as before;
-  - beside a `disconnected:<mount>` finding, that mount's open `disk:` or `inodes:` finding closes (a "Resolved" where it
-    had pushed), as its fill can't be read; `disk-trend` makes its run incomplete, and nothing closes for it, for a
-    filesystem whose last sample was at 80% or more, until its samples leave the 6 h window.
-- Why: the host tool reads only signs the kernel itself tests before it refuses a write, read without writing or
-  touching the disk, and these stops leave none (the comment above `RO_ON_ERROR` in `tools/host/run` gives the kernels
-  and the sources); no tool stat()s an off-limits path; only ENOTCONN is the kernel's lasting word for "the program
-  behind this mount is gone" (a FUSE daemon passes its own errors through, so a healthy one can answer ENOSYS for good);
-  and a disconnected mount's fill can't be read, while keeping its finding open would need state kept between runs.
-- Plan for the next version: each item above is put to the maintainer as a proposed known limitation, and ext4's
-  recorded error count as a finding of its own is a question for the maintainer.
-- Revisit when: the maintainer has ruled on each item.
-
-### A statvfs that hangs stops the whole host card
-- Kind: deferred.
-- What the operator sees: a mount whose statvfs never answers (a FUSE daemon that stopped answering: probed on a 7.0
-  kernel with SIGSTOP, statvfs and stat() both hang) makes the host card's run time out at the tool's 30 s, every
-  minute: nothing on the card updates, its open cases stay open (the run "timed out"), and no finding names the mount.
-- Why: not this change. `collect_disks` runs in a pool thread that `main` waits on, and a thread blocked in a system
-  call can't be ended: the fix needs a wait with a time limit, a number with a reason, and an exit that doesn't wait
-  for the stuck thread.
-- Plan for the next version: a time limit on each statvfs, with a measured reason, and a finding naming a mount that
-  doesn't answer.
-- Revisit when: the next version, which starts right after this one.
+- What the operator sees: the host card reads each measured mount's fill with a statvfs, and a mount it can't read gets
+  no finding that says so:
+  - a statvfs that never answers (a FUSE daemon that stopped answering: probed on a 7.0 kernel with SIGSTOP, statvfs and
+    stat() both hang) makes the card's run time out at the tool's 30 s, every minute: nothing on the card updates, its
+    open cases stay open (the run "timed out"), and no finding names the mount;
+  - a statvfs that fails with an error other than ENOTCONN ("not connected", which the card names: a `disconnected:`
+    finding) leaves the mount off the card without a word (a FUSE daemon that is alive and answers EIO, say; not probed);
+  - for that mount, and for a `disconnected:` one, the mount's open `disk:` or `inodes:` finding closes (a "Resolved"
+    where it had pushed) though nothing was read: a finding absent from a whole run counts a miss, and two misses close
+    it. `disk-trend` makes its run incomplete, and nothing closes for it, for a filesystem whose last sample was at 80% or
+    more, until its samples leave the 6 h window.
+- Why: a thread blocked in a system call can't be ended, so a hang needs a wait with a time limit, a number with a reason
+  from a measurement, and an exit that doesn't wait for the stuck thread; and a mount that could not be read needs a way
+  to say so on the card and to keep its fill findings open for that run, which is a design of its own.
+- Plan for the next version: a time limit on each statvfs, with a measured reason, and a mount the tool could not read
+  named on the card, its fill findings kept open for that run (how: the design of that version).
+- Revisit when: the next version, which starts right after this one (R83).
 
 ### A secret marked only by its section or parent, or not key-shaped under a plain name, is known only as its line
 - Kind: known limitation.
