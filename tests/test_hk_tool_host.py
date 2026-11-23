@@ -366,6 +366,47 @@ def test_an_ext4_on_a_kernel_that_still_sets_ro_after_an_error_is_a_stop():
     assert host.disk_targets(mounts, GLOBS) == ["/srv/ext4-old"]
 
 
+# One stopped line per type `RO_ON_ERROR` lists, written out here and not read from it, so that dropping a type from the
+# list fails its own line. Each is the stopped shape: the filesystem's own options say `ro`, its mount's say `rw`
+# (fs/proc_namespace.c show_mountinfo prints the two apart). The btrfs line is the probe's (a 7.0 kernel, 2026-11-23); the
+# rest are built from each driver's show_options in the v7.0 source, from no run (ext3 and ext4: the probe's ext4 line,
+# as one driver serves both; ext2 prints no errors option at its default).
+STOPPED_PER_TYPE = [
+    ("btrfs", "ro,ssd,discard=async,space_cache=v2,subvolid=5,subvol=/"),
+    ("ext2", "ro"),
+    ("ext3", "ro,errors=remount-ro"),
+    ("ext4", "ro,errors=remount-ro"),
+    ("vfat", "ro,fmask=0022,dmask=0022,codepage=437,iocharset=ascii,shortname=mixed,errors=remount-ro"),
+    ("msdos", "ro,fmask=0022,dmask=0022,codepage=437,errors=remount-ro"),
+    ("exfat", "ro,fmask=0022,dmask=0022,iocharset=utf8,errors=remount-ro"),
+]
+
+
+@pytest.mark.parametrize("fstype, options", STOPPED_PER_TYPE, ids=[t for t, _ in STOPPED_PER_TYPE])
+def test_each_type_whose_own_error_handling_sets_ro_is_a_stop_on_its_own_line(fstype, options):
+    mounts = host.read_mounts("2500 3178 7:40 / /srv/stopped rw,relatime - %s /dev/loop40 %s\n" % (fstype, options))
+    j = host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))
+    assert keys(j) == [("fail", "readonly:/srv/stopped")]
+    assert j.findings[0].text.startswith("/srv/stopped (%s on /dev/loop40) is read-only" % fstype)
+    assert host.disk_targets(mounts, GLOBS) == ["/srv/stopped"]    # and it stays measured
+
+
+def test_every_listed_type_has_its_stopped_line():
+    """Adding a type to the list adds its line above, with the source line that says its driver sets `ro` on an error."""
+    assert {t for t, _ in STOPPED_PER_TYPE} == host.RO_ON_ERROR
+
+
+@pytest.mark.parametrize("word, how", [("shutdown", "shut down"), ("emergency_ro", "read-only")])
+def test_the_shutdown_and_emergency_ro_words_count_for_any_type(word, how):
+    """Only a filesystem's own options can say these, and they count for any type that prints them. ext4 does and is
+    listed; an invented type's line pins the rule apart from the type list."""
+    mounts = host.read_mounts("2501 3178 7:41 / /srv/odd rw,relatime - madeupfs /dev/loop41 rw,%s\n" % word)
+    j = host.judge_stopped(host.stopped_filesystems(mounts, GLOBS))
+    assert keys(j) == [("fail", "readonly:/srv/odd")]
+    assert j.findings[0].text.startswith("/srv/odd (madeupfs on /dev/loop41) is %s" % how)
+    assert host.disk_targets(mounts, GLOBS) == ["/srv/odd"]
+
+
 # Healthy filesystems whose options hold the letters `ro` without being the word: `errors=remount-ro` (the probe's line
 # from before its trigger_fs_error, verbatim), and, in the same shape, a vfat's `errors=remount-ro` (the options
 # fat_show_options prints, fs/fat/inode.c, from the source: no run) and a btrfs subvolume named root (the probe's
