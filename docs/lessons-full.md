@@ -1563,3 +1563,22 @@ entries go last, in the same commit as the change:
   writer rather than a filter at the reader. This is 2026-11-03 "fields, set once at the source", for a line a script
   prints. It narrows 2026-11-16 "A reader that can't answer raises, and a card prints no finding it can't back with its
   buttons" in one place: a read made only for the notes, which no button follows, leaves the rest of the card printed.
+
+## 2026-11-23 A disk has a third limit, said only in its filesystem's options
+- Changed: `host` reads a mount's own options and its filesystem's apart (`Mount.opts`, `Mount.super_opts`). A
+  filesystem the kernel stopped after an error is a `fail` finding `readonly:<mount>`, one per filesystem, named as the
+  disks are, and the card's disks entry names it first ("/data read-only", "/data shut down"); it stays measured, so its
+  fill finding and samples go on. It is told by the filesystem's options alone: `ro` while none of its mounts says `ro`
+  (btrfs "forced readonly", and ext4 before 6.12), or `emergency_ro` or `shutdown` (ext4 from 6.15). A filesystem one
+  of whose mounts says `ro` with it was made read-only by a person and stays out, as before.
+- Why we had to change: a writable mount that turned read-only left the card without a word, and its own fill finding
+  resolved (a deferred entry since 2026-11-07, due at the next change to the host tool).
+- Original design was wrong because: `read_mounts` joined the two option sets into one field, and the tool skipped any
+  mount whose joined options held `ro`. Only the filesystem's set says what the kernel did; joined, a stopped btrfs read
+  as one mounted read-only on purpose. The entry's lead said "the superblock says `ro`": a probe on a 7.0 kernel showed
+  that holds for btrfs, that ext4 now keeps `rw` there and adds a word of its own, and that a shut-down XFS shows
+  nothing at all, which stays deferred.
+- Lesson: a check of whether a disk takes writes watches every way the kernel refuses them: space, inodes, and a
+  filesystem it stopped (so too "A disk has two limits", 2026-11-07). Keep a source's answers in their own fields
+  ("one field, one meaning"): of a mount's two option sets only one says what happened, and a join hid it. Probe the
+  real kernel before settling the rule: the words differ by filesystem and by kernel version.

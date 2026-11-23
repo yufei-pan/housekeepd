@@ -278,6 +278,91 @@ def test_slug():
     assert host.slug("/media/with space/x-y") == "media_with_space_x_y"
 
 
+# Real mountinfo lines (kernel 7.0, 2026-11-23): filesystems on loop and device-mapper devices in a throwaway
+# container, each line as the kernel printed it after the step beside it.
+KERNEL_STOPPED = (
+    # btrfs under write errors (a device-mapper error table), "forced readonly": its own options say ro, each mount's rw
+    "2458 3178 0:136 / /srv/btrfs rw,relatime - btrfs /dev/mapper/r80-btrfs ro,ssd,discard=async,space_cache=v2,subvolid=5,subvol=/\n"
+    "2459 3178 0:136 /sub /srv/btrfs-sub rw,relatime - btrfs /dev/mapper/r80-btrfs "
+    "ro,ssd,discard=async,space_cache=v2,subvolid=256,subvol=/sub\n"
+    # ext4 with errors=remount-ro after an error, and a bind of it: still rw, and emergency_ro
+    "2364 3178 7:9 / /srv/ext4 rw,relatime - ext4 /dev/loop9 rw,errors=remount-ro,emergency_ro\n"
+    "2365 3178 7:9 / /srv/ext4-bind rw,relatime - ext4 /dev/loop9 rw,errors=remount-ro,emergency_ro\n"
+    # ext4 shut down (the shutdown ioctl)
+    "2460 3178 7:12 / /srv/ext4-sd rw,relatime - ext4 /dev/loop12 rw,shutdown\n")
+ON_PURPOSE = (
+    "2461 3178 7:13 / /srv/ro ro,relatime - ext4 /dev/loop13 ro\n"    # mount -o ro
+    # mount -o remount,ro /srv/rw: its plain bind keeps its own rw, as a forced btrfs's mounts do
+    "2462 3178 7:14 / /srv/rw ro,relatime - ext4 /dev/loop14 ro\n"
+    "2463 3178 7:14 / /srv/rw-bind rw,relatime - ext4 /dev/loop14 ro\n"
+    "2464 3178 7:14 / /srv/rw-robind ro,relatime - ext4 /dev/loop14 ro\n"
+    # mount -o remount,ro of one btrfs subvolume's mount: the filesystem goes ro, the other mount keeps its own rw
+    "2465 3178 0:223 / /srv/bt rw,relatime - btrfs /dev/loop15 ro,ssd,discard=async,space_cache=v2,subvolid=5,subvol=/\n"
+    "2466 3178 0:223 /sub /srv/bt-sub ro,relatime - btrfs /dev/loop15 ro,ssd,discard=async,space_cache=v2,subvolid=256,subvol=/sub\n")
+READ_ONLY_BIND = (    # the same ext4 before that remount: a read-only bind of a writable filesystem
+    "2462 3178 7:14 / /srv/rw rw,relatime - ext4 /dev/loop14 rw\n"
+    "2463 3178 7:14 / /srv/rw-bind rw,relatime - ext4 /dev/loop14 rw\n"
+    "2464 3178 7:14 / /srv/rw-robind ro,relatime - ext4 /dev/loop14 rw\n")
+# An XFS that shut itself down after a log write error: its line is a healthy one's (docs/limitations.md)
+XFS_SHUT_DOWN = "2468 3178 252:4 / /srv/xfs-io rw,relatime - xfs /dev/mapper/r80-xfs rw,inode64,logbufs=8,logbsize=32k,noquota\n"
+
+
+def test_read_mounts_keeps_a_mounts_own_options_apart_from_its_filesystems():
+    """The kernel says it stopped a filesystem only in the filesystem's options; joined with the mount's, a stopped
+    btrfs read as one mounted read-only on purpose, and left the card."""
+    assert host.read_mounts(KERNEL_STOPPED)[:2] == [
+        host.Mount("/dev/mapper/r80-btrfs", "/srv/btrfs", "btrfs", "rw,relatime", "0:136", "/",
+                   "ro,ssd,discard=async,space_cache=v2,subvolid=5,subvol=/"),
+        host.Mount("/dev/mapper/r80-btrfs", "/srv/btrfs-sub", "btrfs", "rw,relatime", "0:136", "/sub",    # its subvolume
+                   "ro,ssd,discard=async,space_cache=v2,subvolid=256,subvol=/sub")]
+
+
+def test_a_filesystem_the_kernel_stopped_is_one_fail_finding_and_stays_measured():
+    mounts = host.read_mounts(KERNEL_STOPPED)
+    stopped = host.stopped_filesystems(mounts, GLOBS)
+    j = host.judge_stopped(stopped)
+    # one finding per filesystem, named as the disks are: a bind or a second subvolume is not a second one
+    assert keys(j) == [("fail", "readonly:/srv/btrfs"), ("fail", "readonly:/srv/ext4"), ("fail", "readonly:/srv/ext4-sd")]
+    text = {f.key: f.text for f in j.findings}
+    assert text["readonly:/srv/btrfs"] == ("/srv/btrfs (btrfs on /dev/mapper/r80-btrfs) is read-only: the kernel stopped "
+                                           "its writes after an error. The kernel log says why (journalctl -k)")
+    assert text["readonly:/srv/ext4"].startswith("/srv/ext4 (ext4 on /dev/loop9) is read-only: ")
+    assert text["readonly:/srv/ext4-sd"].startswith("/srv/ext4-sd (ext4 on /dev/loop12) is shut down: ")
+    # still measured: its fill finding and its samples go on while it is stopped
+    assert host.disk_targets(mounts, GLOBS) == ["/srv/btrfs", "/srv/ext4", "/srv/ext4-sd"]
+
+
+def test_a_filesystem_read_only_on_purpose_stays_out_as_before():
+    """mount -o ro and mount -o remount,ro set ro on the mount too; a read-only bind leaves its filesystem writable."""
+    mounts = host.read_mounts(ON_PURPOSE)
+    assert host.stopped_filesystems(mounts, GLOBS) == {} and host.disk_targets(mounts, GLOBS) == []
+    mounts = host.read_mounts(READ_ONLY_BIND)
+    assert host.stopped_filesystems(mounts, GLOBS) == {} and host.disk_targets(mounts, GLOBS) == ["/srv/rw"]
+
+
+def test_a_stopped_filesystem_shows_on_the_card_and_in_the_run(tmp_path, monkeypatch):
+    """A btrfs that forced itself read-only left the card without a word, and its fill finding resolved."""
+    root = build_root(tmp_path)
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")])
+          + KERNEL_STOPPED + ON_PURPOSE + XFS_SHUT_DOWN)
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    rc = host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out, statvfs=lambda p: (960, 40, 1000))
+    text = out.getvalue()
+    assert rc == 0
+    assert ("disks {{fail:/srv/btrfs read-only}}, {{fail:/srv/ext4 read-only}}, {{fail:/srv/ext4-sd shut down}}"
+            in text.split("```")[0])    # stopped ones first; the fill ones are in their findings
+    status = parse_output(text)["status"][0].splitlines()
+    assert [l.split("]")[0] for l in status if "[readonly:" in l] == [
+        "fail [readonly:/srv/btrfs", "fail [readonly:/srv/ext4", "fail [readonly:/srv/ext4-sd"]
+    assert "fail [disk:/srv/btrfs] /srv/btrfs at 96% (40 B free)" in status    # its fill finding stays open
+    metrics = dict(l.split() for l in parse_output(text)["metrics"][0].splitlines())
+    assert sorted(m for m in metrics if m.startswith("disk_pct.")) == [
+        "disk_pct.root", "disk_pct.srv_btrfs", "disk_pct.srv_ext4", "disk_pct.srv_ext4_sd", "disk_pct.srv_xfs_io"]
+    for gone in ("readonly:/srv/ro", "readonly:/srv/rw", "readonly:/srv/bt]", "readonly:/srv/bt-sub", "readonly:/srv/xfs-io"):
+        assert gone not in text, gone    # read-only on purpose: out, as before; an XFS's stop doesn't show
+
+
 # -- nvme and ssd ----------------------------------------------------------------------------------
 
 def nvme(ctrl, **smart):

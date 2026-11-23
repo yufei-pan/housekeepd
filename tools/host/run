@@ -531,18 +531,28 @@ def unescape_mount(s):
     return s.replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\")
 
 
-Mount = namedtuple("Mount", "source target fstype opts dev root")
+Mount = namedtuple("Mount", "source target fstype opts dev root super_opts")
+# After an error (a write that failed, broken metadata) the kernel stops a filesystem's writes and says so in the
+# filesystem's own options, never in each mount's (mountinfo read on a 7.0 kernel, 2026-11-23): a btrfs "forced
+# readonly" says `ro` there while every mount of it keeps its own `rw`; ext4 from 6.15 stays `rw` there and adds
+# `emergency_ro` (errors=remount-ro) or `shutdown`, and before 6.12 said `ro` as btrfs does (kernel source). mount -o ro
+# and mount -o remount,ro set `ro` on the mount too, but a remount leaves another mount of that filesystem (a bind,
+# another btrfs subvolume's) with its own `rw`: a filesystem one of whose mounts says `ro` while its own options do was
+# made read-only by a person. A shut-down XFS, and ext4 from 6.12 to 6.14 and on the 5.15, 6.1, 6.6 and 6.11 updates
+# that took the same change, show nothing there (docs/limitations.md).
+STOPPED_WORDS = (("shutdown", "shut down"), ("emergency_ro", "read-only"), ("ro", "read-only"))
 
 
 def read_mounts(text):
-    """[Mount] from proc/self/mountinfo text. opts joins the per-mount and the superblock options; dev is major:minor."""
+    """[Mount] from proc/self/mountinfo text. opts are the mount's own options and super_opts its filesystem's, which
+    all its mounts share; dev is major:minor."""
     out = []
     for line in text.splitlines():
         left, sep, right = line.partition(" - ")
         a, b = left.split(), right.split()
         if not sep or len(a) < 6 or len(b) < 3:
             continue
-        out.append(Mount(unescape_mount(b[1]), unescape_mount(a[4]), b[0], a[5] + "," + b[2], a[2], unescape_mount(a[3])))
+        out.append(Mount(unescape_mount(b[1]), unescape_mount(a[4]), b[0], a[5], a[2], unescape_mount(a[3]), b[2]))
     return out
 
 
@@ -552,19 +562,39 @@ def never_stat(target, globs):
     return hktool.is_off_limits(target, globs)
 
 
-def disk_targets(mounts, globs):
-    """The mount points to look at: real, writable filesystems, one per device (major:minor). A device mounted
-    twice (a bind of a subdirectory, a btrfs subvolume, another mount of the same disk) is named by the mount
-    of its whole tree (root is /), then by the shortest path. Never a path in off-limits.txt, or below one."""
+def filesystems(mounts, globs):
+    """{major:minor: the Mount that names it} for each real filesystem that is writable, or that the kernel stopped
+    (STOPPED_WORDS), never one made read-only on purpose; a mount read-only on its own (a read-only bind) names none.
+    A filesystem mounted twice (a bind of a subdirectory, a btrfs subvolume, another mount of the same disk) is named
+    by a mount outside off-limits.txt, then the mount of its whole tree (root is /), then the shortest path."""
+    on_purpose = {m.dev for m in mounts if "ro" in m.opts.split(",") and "ro" in m.super_opts.split(",")}
     chosen = {}
     for m in mounts:
-        if m.fstype in SKIP_FS or "ro" in m.opts.split(",") or never_stat(m.target, globs):
+        if m.fstype in SKIP_FS or "ro" in m.opts.split(",") or m.dev in on_purpose:
             continue
         key = m.dev    # btrfs subvolumes and binds share a device; separate fuse filesystems have their own 0:N
-        rank = (m.root != "/", len(m.target), m.target)
+        rank = (never_stat(m.target, globs), m.root != "/", len(m.target), m.target)
         if key not in chosen or rank < chosen[key][0]:
-            chosen[key] = (rank, m.target)
-    return sorted(t for _, t in chosen.values())
+            chosen[key] = (rank, m)
+    return {key: m for key, (_, m) in chosen.items()}
+
+
+def disk_targets(mounts, globs):
+    """The mount points to look at, one per filesystem (`filesystems`); a stopped one too, as its fill still counts.
+    Never a path in off-limits.txt, or below one."""
+    return sorted(m.target for m in filesystems(mounts, globs).values() if not never_stat(m.target, globs))
+
+
+def stopped_filesystems(mounts, globs):
+    """{mount point: (Mount, "read-only" or "shut down")} for each filesystem the kernel stopped, named as the disks
+    are. An off-limits one counts too: this reads only the mount table."""
+    out = {}
+    for m in filesystems(mounts, globs).values():
+        words = m.super_opts.split(",")
+        how = next((how for word, how in STOPPED_WORDS if word in words), None)
+        if how:
+            out[m.target] = (m, how)
+    return out
 
 
 def collect_disks(mounts, statvfs, globs, sizes=None, inodes=None):
@@ -748,6 +778,17 @@ def judge_disks(usage):
     return j
 
 
+def judge_stopped(stopped):
+    """A filesystem the kernel stopped is a fail: every write to it fails, so what runs on it (a database, its logs)
+    stops or loses data, as on a disk past FAIL_PCT, and the kernel does it only after an I/O error or broken metadata.
+    The finding lasts while the mount table says so, and closes once the filesystem is writable again or unmounted."""
+    j = Judged()
+    for mount, (m, how) in sorted(stopped.items()):
+        j.add("fail", "readonly:" + mount, "%s (%s on %s) is %s: the kernel stopped its writes after an error. "
+              "The kernel log says why (journalctl -k)" % (cell(mount, 80), cell(m.fstype, 20), cell(m.source, 80), how))
+    return j
+
+
 def judge_inodes(inodes):
     """A disk out of inodes refuses every new file with ENOSPC however much space it has left, so it counts as full."""
     j = Judged()
@@ -897,14 +938,15 @@ def with_unknown(text, unknown):
     return text + (" · %s" % color("dim", "%d unknown" % unknown) if unknown else "")
 
 
-def disk_summary(usage, inodes):
-    """"ok (12)" or the worst ones, short of space or of inodes, amber or red as their findings."""
+def disk_summary(usage, inodes, stopped=None):
+    """"ok (12)" or the worst ones, red or amber as their findings: those the kernel stopped first, then those short
+    of space or of inodes."""
     rows = [(u / t * 100.0, cell(m, 30)) for m, (u, t) in usage.items()]
     rows += [(u / t * 100.0, cell(m, 30) + " inodes") for m, (u, t) in inodes.items()]
-    bad = sorted((r for r in rows if r[0] >= WARN_PCT), reverse=True)
-    if not bad:
-        return ok_count(len(usage))
-    return ", ".join(graded("%s %d%%" % (name, int(p)), p, (WARN_PCT, FAIL_PCT)) for p, name in bad[:3])
+    bad = [color("fail", "%s %s" % (cell(m, 30), how)) for m, (_, how) in sorted((stopped or {}).items())]
+    bad += [graded("%s %d%%" % (name, int(p)), p, (WARN_PCT, FAIL_PCT))
+            for p, name in sorted((r for r in rows if r[0] >= WARN_PCT), reverse=True)]
+    return ", ".join(bad[:3]) if bad else ok_count(len(usage))
 
 
 def nvme_summary(devs):
@@ -959,8 +1001,8 @@ def render(report, d, detail):
             mem.append("DIMM " + amber("%d °C" % round(d["dimm_temp"]), d["dimm_temp"], DIMM_TEMP_C))
         lines.append(" · ".join(mem))
     disks = []
-    if d["usage"] or not (d["nvme"] or d["ssd"]):
-        disks.append("disks " + disk_summary(d["usage"], d["inodes"]))
+    if d["usage"] or d.get("stopped") or not (d["nvme"] or d["ssd"]):
+        disks.append("disks " + disk_summary(d["usage"], d["inodes"], d.get("stopped")))
     if d["nvme"]:
         disks.append("NVMe " + nvme_summary(d["nvme"]))
     if d["ssd"]:
@@ -1130,6 +1172,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "mem_avail": mem_avail, "mem_cache": buff_cache(meminfo), "swap_total": meminfo.get("SwapTotal"),
         "load": read_loadavg(root), "cpu_facts": read_cpu_facts(root),
         "usage": usage, "sizes": sizes, "inodes": inodes, "fstypes": {m.target: m.fstype for m in mounts},
+        "stopped": stopped_filesystems(mounts, globs),
         "nvme": nvme_devs, "nvme_mounts": nvme_mounts(mounts, usage), "ssd": ssd, "hdds": hdds,
         "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
         "net_snap": n2, "links": {n: link_speed(root, n) for n in ifaces}, "top_cpu": top_cpu, "top_mem": top_mem,
@@ -1145,8 +1188,8 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     report = Report()
     render(report, d, detail)
     judged = Judged()
-    for j in (judge_disks(usage), judge_inodes(inodes), judge_nvme(nvme_devs), judge_ssds(ssd),
-              judge_units(name, failed or [], states or {}, core, cont)):
+    for j in (judge_stopped(d["stopped"]), judge_disks(usage), judge_inodes(inodes), judge_nvme(nvme_devs),
+              judge_ssds(ssd), judge_units(name, failed or [], states or {}, core, cont)):
         judged.extend(j)
     apply(report, judged)
     for level, key, text, hold in judge_hogs(by_cpu, by_mem, mem_total, lambda pid: hktool.read_cmdline(pid, root),
