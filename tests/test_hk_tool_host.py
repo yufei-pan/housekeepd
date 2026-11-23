@@ -617,10 +617,17 @@ def test_an_f2fs_whose_checkpoint_error_flag_is_set_is_stopped_and_stays_measure
     assert float(metrics["disk_pct.srv_f2fs_b"]) == 96.0 and float(metrics["inode_pct.srv_f2fs_b"]) == 99.99
 
 
-@pytest.mark.parametrize("text, stopped", [
+CP_STATUS = [
     ("145", False), ("40", False), ("42", False), ("44", False), ("46", False),    # the probe's and the fleet's healthy
-    ("14d", True), ("4c", True),    # after a shutdown (both flags) and after write errors, probed
-])
+    ("14d", True), ("4c", True),    # after a shutdown with flag 2 (14d), and with flag 1 or after write errors (4c), probed
+]
+# A healthy 0x145 with each of the 32 bits set in turn: a stop for bit 3 (0x8) only, so a mask wider than the flag, or on
+# another bit, is caught
+CP_STATUS += [(t, s) for t, s in dict(("%x" % (0x145 | 1 << bit), bit == 3) for bit in range(32)).items()
+              if t not in dict(CP_STATUS)]
+
+
+@pytest.mark.parametrize("text, stopped", CP_STATUS)
 def test_only_the_checkpoint_error_bit_is_a_stop(tmp_path, text, stopped):
     f2fs_sys(tmp_path, "7:11", "loop11", text)
     mounts = host.read_mounts(F2FS_HEALTHY)
@@ -641,7 +648,7 @@ def test_the_f2fs_flag_is_found_through_the_device_link(tmp_path, line, dev, nam
     assert [(t, how) for t, (_, how) in stops(mounts, root=tmp_path).items()] == [(mounts[0].target, "stopped")]
 
 
-F2FS_REMOVED = F2FS_SHUT_DOWN.replace("7:12", "65:1").replace("/dev/loop12", "/dev/sdq1")    # a pool disk the kernel dropped
+F2FS_REMOVED = F2FS_SHUT_DOWN.replace("7:12", "65:1").replace("/dev/loop12", "/dev/sdq1")    # a disk the kernel dropped
 
 
 def test_an_f2fs_whose_disk_the_kernel_removed_is_read_by_its_sources_name(tmp_path, monkeypatch):
@@ -732,6 +739,30 @@ def test_an_off_limits_xfs_is_never_statted():
     assert stops(mounts, stat=fails_for({"/srv/parity": errno.EIO}, calls=calls)) == {} and calls == []
 
 
+def test_main_asks_the_real_stat_of_an_xfs_mount_point_under_the_root(tmp_path, monkeypatch):
+    """With no stat= stand-in, main() asks os.stat for the mount point's path under the fixture root (real_stat): a folder
+    that answers is no finding, and one whose os.stat answers EIO is shut down. The other tests hand in a stand-in."""
+    root = build_root(tmp_path)
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + XFS_HEALTHY)
+    (root / "srv/xfs").mkdir(parents=True)
+    monkeypatch.setenv("HK_HOST", "hub")
+
+    def card():
+        out = io.StringIO()
+        assert host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out, statvfs=lambda p: (10, 990, 1000)) == 0
+        return out.getvalue()
+
+    assert "readonly:" not in card() and "disk_pct.srv_xfs" in card()
+    stat = os.stat
+
+    def eio_for_the_mount_point(path, *args, **kwargs):
+        if str(path) == str(root / "srv/xfs"):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return stat(path, *args, **kwargs)
+    monkeypatch.setattr(host.os, "stat", eio_for_the_mount_point)
+    assert "fail [readonly:/srv/xfs] /srv/xfs (xfs on /dev/loop9) is shut down though mounted read-write" in card()
+
+
 @pytest.mark.parametrize("code", [errno.ENOENT, errno.EACCES, errno.ENOTCONN, errno.ENOTDIR])
 def test_only_eio_from_stat_is_a_shut_down_xfs(code):
     mounts = host.read_mounts(XFS_HEALTHY)
@@ -795,6 +826,18 @@ def test_the_card_names_stopped_and_not_connected_mounts_first():
         "{{fail:/y shut down}}, {{fail:/z not connected}}, {{fail:/full 99%}}")
     assert host.disk_summary(usage, {}, {}, {}) == host.disk_summary(usage, {}) == "{{fail:/full 99%}}"
     assert strip_spans(host.disk_summary({"/ok": (10, 100)}, {}, {}, {})) == "ok (1)"
+
+
+def test_a_disconnected_mount_alone_keeps_the_disks_entry_on_a_host_with_an_nvme_and_an_ssd(tmp_path, monkeypatch):
+    """With nothing measured, the card shows its disks entry only where there is no NVMe or SSD entry in its place; a
+    mount that is not connected still has to be on it."""
+    root = build_root(tmp_path)    # an NVMe and an SSD
+    write(root / "proc/self/mountinfo", FUSE)
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    assert host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out,
+                     statvfs=fails_for({"/srv/fuse": errno.ENOTCONN})) == 0
+    assert "disks {{fail:/srv/fuse not connected}} · NVMe {{ok:ok}} (1) · SSD" in out.getvalue()
 
 
 # -- nvme and ssd ----------------------------------------------------------------------------------
