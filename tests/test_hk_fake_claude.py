@@ -527,6 +527,17 @@ def marks(proc):
     return out
 
 
+def opened(proc, stamp):
+    """Waits for the status that names the turn's first line, the last frame of the turn's opening. A test that asserts
+    that status ahead of a later line's `queued` writes the line after this, not on seeing the `init`: the fake's main
+    thread writes the status a moment after the `init`, a loaded host stretches the moment (a host at load 100 to 166
+    swapped the two once), and its reader thread answers a line at once. No log rules the swapped order out for the real
+    CLI: its `status` came 2 to 50 ms after the `init` (155 first turns in the R31, R57 and R73 probes, 4 ms at the
+    median), and the four runs that wrote a line at the `init` (p06, p10 of the R57 probe) had its `queued` 11 to 18 ms
+    after the write, each after the status."""
+    wait_until(lambda: ("status", stamp) in marks(proc))
+
+
 def test_lifecycle_frames_come_as_probed(tmp_path, start):
     """As probed on 2.1.326 (r07, r16 of 2026-11-16): the first line starts before its init; two lines written during a
     tool start together at its result (the fold) with no init, and one result covers all three, the folded ones'
@@ -1084,7 +1095,7 @@ def test_a_line_written_during_a_text_only_turn_waits_for_its_result_and_begins_
                                         {"wait_user": True}, {"result": "success", "text": "two"}]])
     proc = start(fake)
     proc.say("one", U1)
-    proc.next("system", "init")
+    opened(proc, U1)
     assert not proc.of("result")
     proc.say("two", U2)
     assert proc.next("result", count=2)["result"] == "two"
@@ -1097,12 +1108,13 @@ def test_a_line_written_during_a_text_only_turn_waits_for_its_result_and_begins_
 def test_wait_queued_counts_what_waits_and_goes_on_at_stdins_end(tmp_path, start):
     """`wait_queued: 2` holds until two lines wait; a tool result then folds both in, with r16's frame order. Both are
     written before the tool call, as p06 to p08 of the R57 probe wrote theirs (at the init, at the model's first output,
-    with the first line), which the tool's result folded in all the same. At stdin's end it holds no longer: the turn
-    goes on to its result, as the real CLI finishes a turn whose stdin closed (b02 of the R31 build)."""
+    with the first line), which the tool's result folded in all the same; here the first waits for the first line's
+    status (`opened`: p06's `queued` came after it). At stdin's end it holds no longer: the turn goes on to its result,
+    as the real CLI finishes a turn whose stdin closed (b02 of the R31 build)."""
     fake = make_fake_claude(tmp_path / "two", [[{"wait_queued": 2}, {"tool": "Bash", "input": {"command": "ls"}}, DONE]])
     proc = start(fake)
     proc.say("x", U1)
-    proc.next("system", "init")
+    opened(proc, U1)
     proc.say("a", U2)
     wait_until(lambda: (U2, "queued") in lifecycle(proc))
     assert not proc.blocks("tool_use")    # one line waits: still held
@@ -1336,7 +1348,7 @@ def test_lines_still_waiting_after_the_last_result_each_run_at_stdins_end(tmp_pa
     fake = make_fake_claude(tmp_path, [[{"wait_queued": 2}, DONE]])
     proc = start(fake)
     proc.say("x", U1)
-    proc.next("system", "init")
+    opened(proc, U1)
     proc.say("one", U2)
     proc.say("two", U3)
     proc.next("result")
