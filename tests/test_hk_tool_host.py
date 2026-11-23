@@ -364,7 +364,7 @@ def test_a_filesystem_read_only_on_purpose_stays_out_as_before():
 
 def test_a_filesystem_forced_read_only_without_an_error_is_skipped_as_before():
     """erofs has the stopped shape and no stop behind it, so it is skipped (not measured, no finding): a plain `ro`
-    counts only for the types whose error handling sets it."""
+    counts only for the types `RO_ON_ERROR` lists."""
     mounts = host.read_mounts(FORCED_READ_ONLY)
     assert host.stopped_filesystems(mounts, GLOBS) == {} and host.disk_targets(mounts, GLOBS) == []
 

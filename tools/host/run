@@ -535,13 +535,13 @@ Mount = namedtuple("Mount", "source target fstype opts dev root super_opts")
 # A filesystem that is stopped or read-only though its mounts say `rw` says so in the filesystem's own options, never in a
 # mount's own (mountinfo read on a 7.0 kernel, 2026-11-23): a btrfs "forced readonly" says `ro` there while each of its
 # mounts keeps its own `rw`; ext4 keeps `rw` there and adds `emergency_ro` (an error under errors=remount-ro, or an
-# abort) or `shutdown`. Those two
-# words count for any type that prints them; a plain `ro` counts only for the types listed below. mount -o ro and
+# abort unless errors=panic, which panics first) or `shutdown`. Those two words count for any type that prints them; a
+# plain `ro` counts only for the types listed below. mount -o ro and
 # mount -o remount,ro set `ro` on the mount too, but a remount leaves another mount of that filesystem (a bind, another
 # btrfs subvolume's) with its own `rw`: a filesystem one of whose mounts says `ro` with it is not counted.
 # The same shape comes with no failure behind it too: a filesystem forced read-only at mount (erofs does it,
-# fs/erofs/super.c), so a plain `ro` counts only for a type whose own code sets it on an error. Read in the kernel's v7.0
-# sources on 2026-11-23, unless a version says otherwise:
+# fs/erofs/super.c), so a plain `ro` counts only for the types listed below, each of whose own code sets it on an error
+# (not every such type is listed). Read in the kernel's v7.0 sources on 2026-11-23, unless a version says otherwise:
 #   btrfs        fs/btrfs/messages.c:175, __btrfs_handle_fs_error ("forced readonly")
 #   vfat, msdos  fs/fat/misc.c:38, __fat_fs_error, with errors=remount-ro (the default)
 #   exfat        fs/exfat/misc.c:44, __exfat_fs_error, with errors=remount-ro (the default)
@@ -569,7 +569,8 @@ Mount = namedtuple("Mount", "source target fstype opts dev root super_opts")
 #   - an f2fs after a shutdown from 6.10 on (read on 6.10, 6.11 and 7.0) and on the 6.6 stable line (read on 6.6.63);
 #     6.5 to 6.9 set `ro` there, which the tool reads. And an f2fs after a critical error, except under
 #     errors=remount-ro before 930c6ab93492;
-#   - an exFAT shut down (exfat_force_shutdown, fs/exfat/super.c:155-175, sets a flag only);
+#   - an exFAT shut down (exfat_force_shutdown, fs/exfat/super.c:155-181, sets a flag and turns discard off, and sets no
+#     `ro`);
 #   - a btrfs shut down from 6.19 (btrfs_force_shutdown, v6.19 fs/btrfs/fs.h:1149, marks it in error and does not make
 #     it read-only; its callers sit under CONFIG_BTRFS_EXPERIMENTAL).
 RO_ON_ERROR = {"btrfs", "ext2", "ext3", "ext4", "vfat", "msdos", "exfat", "f2fs", "nilfs2", "jfs"}
@@ -825,7 +826,8 @@ def judge_disks(usage):
 def judge_stopped(stopped):
     """A filesystem that is stopped, or read-only though mounted read-write, is a fail: its writes fail, so what runs on it
     (a database, its logs) stops or loses data, as on a disk past FAIL_PCT. The filesystem's own options say it
-    (`stop_of`), for the types and kernels the comment above `RO_ON_ERROR` names: after an I/O error or broken metadata,
+    (`stop_of`: its words for any type, a plain `ro` for the types the comment above `RO_ON_ERROR` lists): after an I/O
+    error or broken metadata,
     after a shutdown on some of them, after an emergency remount, or at mount for a few (a read-only feature, a too-new
     revision). The finding points to the kernel log to say which. It lasts while the mount table says so, and closes
     once the filesystem is writable again or unmounted."""

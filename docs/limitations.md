@@ -935,7 +935,8 @@ change takes it. Reviewers read this first and don't raise these again.
     directory reads fail with EIO (probed on a 7.0 kernel);
   - by the kernel source, not tested on a kernel, some stops of other types, depending on the kernel and on how they
     stopped: an ext4 on a kernel that no longer sets `ro` after an error and prints neither `emergency_ro` nor
-    `shutdown`, an ext4 or an f2fs shut down, an f2fs after a critical error, an exFAT shut down, and a btrfs shut
+    `shutdown`, an ext4 or an f2fs shut down, an f2fs after a critical error (unless mounted with `errors=remount-ro` on
+    a kernel before 930c6ab93492), an exFAT shut down, and a btrfs shut
     down. The comment above `RO_ON_ERROR` in `tools/host/run` gives the kernels and the sources for each.
 
   A mount whose statvfs fails (a FUSE filesystem whose daemon died: "Transport endpoint is not connected") is left out

@@ -1574,7 +1574,8 @@ entries go last, in the same commit as the change:
   2026-11-23): btrfs's forced `ro`, ext4's `emergency_ro` and `shutdown`, and a shut-down XFS; the rest is read in the
   kernel sources.
 - Why we had to change: a filesystem the kernel stopped under a writable mount got no word on the card. Where the stop
-  showed as a plain `ro` (btrfs, vfat, ext4 before 6.12) the tool left that mount out, and its fill finding resolved;
+  showed as a plain `ro` (btrfs, vfat, ext4 before d3476f3dad4a) the tool left that mount out, and its fill finding
+  resolved;
   an ext4 that showed `emergency_ro` stayed measured and silent (the deferred entry in docs/limitations.md, first
   written 2026-11-07, due at the next change to the host tool).
 - Original design was wrong because: `read_mounts` joined the two option sets into one field, and the tool skipped any
