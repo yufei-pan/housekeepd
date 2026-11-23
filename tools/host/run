@@ -568,14 +568,17 @@ Mount = namedtuple("Mount", "source target fstype opts dev root super_opts")
 # options show no stop (`silent_stop`). Both were probed on a 7.0 kernel (2026-11-23), and neither read touched the disk:
 #   - f2fs, "stopped": the checkpoint error flag CP_ERROR_FLAG (0x8, include/linux/f2fs_fs.h) in
 #     /sys/fs/f2fs/<name>/stat/cp_status, which prints the checkpoint's flags in hex (fs/f2fs/sysfs.c:140, v7.0 and
-#     v7.2.14; the file is in 6.1's source, not in 5.15's). Every critical error and every shutdown sets it, whatever
-#     errors= says (f2fs_handle_critical_error, v7.0 fs/f2fs/super.c:4670, v7.2.14 :4729), and nothing clears it before
-#     an unmount. Some kernels also set `ro` (a shutdown on 6.5 to 6.9, not on the 6.6 stable line read on 6.6.63; an
-#     error under errors=remount-ro before 930c6ab93492), which `stop_of` reads first. <name> is the kernel's name for
-#     the device: the last part of the link /sys/dev/block/<major:minor>'s target, or, where that link is gone, the last
-#     part of the mount's source (/dev/sdq1 -> sdq1). The kernel shuts a filesystem down when its disk goes away and
-#     then removes the disk and its link, and /sys/fs/f2fs/<name>/ stays until the unmount (block/genhd.c
-#     __del_gendisk, drivers/base/core.c device_del, v7.0.14 and v7.2.14: source only, a removal needs a module load);
+#     v7.2.14; the file is in 6.1's source, not in 5.15's). Every critical error sets it, whatever errors= says
+#     (f2fs_handle_critical_error, v7.0 fs/f2fs/super.c:4670, v7.2.14 :4729), and so does every shutdown that stops the
+#     filesystem: the kernel's own when its disk goes away and four of the shutdown ioctl's five modes; the fifth,
+#     F2FS_GOING_DOWN_NEED_FSCK, only marks it for a check and leaves it running (f2fs_do_shutdown, v7.0
+#     fs/f2fs/file.c:2467, v7.2.14 :2560). Nothing clears it before an unmount. Some kernels also set `ro` (a shutdown on
+#     6.5 to 6.9, not on the 6.6 stable line read on 6.6.63; an error under errors=remount-ro before 930c6ab93492), which
+#     `stop_of` reads first. <name> is the kernel's name for the device: the last part of the link
+#     /sys/dev/block/<major:minor>'s target, or, where that link is gone, the last part of the mount's source (/dev/sdq1
+#     -> sdq1). The kernel shuts a filesystem down when its disk goes away and then removes the disk and its link, and
+#     /sys/fs/f2fs/<name>/ stays until the unmount (block/genhd.c __del_gendisk, drivers/base/core.c device_del, v7.0.14
+#     and v7.2.14: source only, a removal needs a module load);
 #   - XFS, "shut down": a stat() of the mount point answers EIO once it is shut down (xfs_vn_getattr, v7.0 and v7.2.14
 #     fs/xfs/xfs_iops.c:697, v6.12.116 :589): after a log or metadata I/O error, corruption, the shutdown ioctl or its
 #     disk going away, and nothing clears it before an unmount. Never asked of a path in off-limits.txt, so a shut-down
@@ -585,7 +588,9 @@ Mount = namedtuple("Mount", "source target fstype opts dev root super_opts")
 #     6b76715d5e41, in 6.15, backported in 6.14.2; `shutdown` with 5855c3519463, in 6.15, v6.15 fs/ext4/super.c:3038), or
 #     shut down before 6.15 by hand or by the kernel when its disk goes away (ext4_force_shutdown sets a flag and no `ro`);
 #   - an f2fs on a kernel without stat/cp_status, and one whose disk the kernel removed when its source's last part is not
-#     its kernel name (a device-mapper device: /dev/mapper/x is dm-N);
+#     its kernel name (/dev/root, a root the kernel mounted itself, or a /dev/disk/by-* link passed as the source; a
+#     device-mapper or loop device can't be removed while it is mounted, so its link stays and the flag is read
+#     through it);
 #   - an exFAT shut down (exfat_force_shutdown, fs/exfat/super.c:155-181, sets a flag and turns discard off, and sets no
 #     `ro`);
 #   - a btrfs shut down from 6.19 (btrfs_force_shutdown, v6.19 fs/btrfs/fs.h:1149, marks it in error and does not make

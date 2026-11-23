@@ -1568,16 +1568,16 @@ entries go last, in the same commit as the change:
 - Changed: `host` keeps a mount's own options apart from its filesystem's (`Mount.opts`, `Mount.super_opts`). A
   filesystem whose own options say it is read-only or shut down, in the words the comment above `RO_ON_ERROR` counts, is
   a `fail` finding `readonly:<mount>`, one per filesystem; the card's disks entry names it first ("/data read-only",
-  "/data shut down"), and it stays measured, so its fill finding and samples go on. Which options count is the rule in
-  the comment above `RO_ON_ERROR`, each type with its kernel source line; what the mount table can't show was the
-  deferred entry in docs/limitations.md, which the change in the next entry built. Probed on a 7.0 kernel (loop and
-  device-mapper devices in a container, 2026-11-23): btrfs's forced `ro`, ext4's `emergency_ro` and `shutdown`, and a
-  shut-down XFS; the rest is read in the kernel sources.
+  "/data shut down"), and a measured one stays measured, so its fill finding and samples go on. Which options count is
+  the rule in the comment above `RO_ON_ERROR`, each type with its kernel source line; what the mount table can't show was
+  the deferred entry in docs/limitations.md, part of which the next entry's change reads (an f2fs's flag, an XFS's
+  stat(), a disconnected FUSE mount). Probed on a 7.0 kernel (loop and device-mapper devices in a container, 2026-11-23):
+  btrfs's forced `ro`, ext4's `emergency_ro` and `shutdown`, and a shut-down XFS; the rest is read in the kernel sources.
 - Why we had to change: a filesystem the kernel stopped under a writable mount got no word on the card. Where the stop
   showed as a plain `ro` (btrfs, vfat, ext4 before d3476f3dad4a) the tool left that mount out, and its fill finding
   resolved;
   an ext4 that showed `emergency_ro` stayed measured and silent (the deferred entry in docs/limitations.md, first
-  written 2026-11-07, due at the next change to the host tool: the one in the next entry).
+  written 2026-11-07, due at the next change to the host tool: this one).
 - Original design was wrong because: `read_mounts` joined the two option sets into one field, and the tool skipped any
   mount whose joined options held `ro`. Only the filesystem's own set shows a stop; a mount's own set says how that
   mount was mounted. Joined, a stopped btrfs read like one mounted read-only on purpose. The first version of this
@@ -1594,27 +1594,30 @@ entries go last, in the same commit as the change:
 
 ## 2026-11-23 A caught error can be the answer, and a state that breaks a key's promise gets its own key
 - Changed: `host` reads two stops the mount table doesn't show, and only where `stop_of` reads none there: an f2fs whose
-  checkpoint error flag is set (0x8 of `/sys/fs/f2fs/<name>/stat/cp_status`, `<name>` the device the link
-  `/sys/dev/block/<major:minor>` names, or, where the kernel has removed the disk and the link with it, the last part of
-  the mount's source) is "stopped", for an off-limits mount too, and an XFS whose mount point answers stat() with EIO is
-  "shut down", never asked of an off-limits path. Both raise the existing `readonly:<mount>`, and a measured one stays
-  measured (an off-limits one is never measured, as before). A mount the card measures whose statvfs answers ENOTCONN (a
-  FUSE mount whose daemon is gone; network and virtual types, which `SKIP_FS` drops, a mount read-only on its own and an
-  off-limits path are never asked) is a new `fail` finding, `disconnected:<mount>` ("is not connected: the program that
-  serves it has stopped, so nothing on it can be read or written"), named first on the card's disks entry with the
-  stopped ones; a statvfs failing with any other error leaves the mount out without a word, as before. Probed on a 7.0
-  kernel (loop devices and a FUSE mount in a container, 2026-11-23): neither read touches the disk; the f2fs read by the
-  source's name is from the kernel source only (a removal needs a module load).
-- Why we had to change: after a write error or a shutdown an f2fs refuses every write while its mount table line shows
-  no stop (a shutdown also turns discard off, which is no sign) and its stat(), statvfs and readdir stay a healthy one's,
-  so the card said "disks ok" for good; a shut-down XFS's line and statvfs stay healthy too; and a FUSE filesystem whose
-  daemon died left the card without a word, its fill finding resolving (the change before wrote that down as deferred;
-  this one builds it).
-- Original design was wrong because: `collect_disks` caught every error from statvfs and read it as "nothing to
-  measure", though ENOTCONN is the kernel's own lasting answer that the program behind the mount is gone; the change
-  before read a stop only from the mount table, where these stops leave nothing; and the f2fs flag was first found only
-  through the link `/sys/dev/block/<major:minor>`, which the kernel removes with the disk, so it was missed in the case
-  the stop is for (found in review: the flag file stays until the unmount, and the mount's source names it).
+  checkpoint error flag is set (0x8 of `/sys/fs/f2fs/<name>/stat/cp_status`, `<name>` the kernel's name for the device:
+  the one the link `/sys/dev/block/<major:minor>` names, or, where the kernel has removed the disk and the link with it,
+  the last part of the mount's source, which is usually that name) is "stopped", for an off-limits mount too, and an XFS
+  whose mount point answers stat() with EIO is "shut down", never asked of an off-limits path. Both raise the existing
+  `readonly:<mount>`, and a measured one stays measured (an off-limits one is never measured, as before). A mount the
+  card measures whose statvfs answers ENOTCONN (a FUSE mount whose daemon is gone; the types `SKIP_FS` lists, a mount
+  read-only on its own and an off-limits path are never asked) is a new `fail` finding, `disconnected:<mount>` ("is not
+  connected: the program that serves it has stopped, so nothing on it can be read or written"), named first on the card's
+  disks entry with the stopped ones; a statvfs failing with any other error leaves the mount out without a word, as
+  before. Probed on a 7.0 kernel (loop devices and a FUSE mount in a container, 2026-11-23): on fresh, healthy mounts
+  neither read touched the disk (the block device's counters did not move), and on a stopped one the kernel source says
+  the same; the f2fs read by the source's name is from the kernel source only (a removal needs a module load).
+- Why we had to change: after a write error or a shutdown that stops it an f2fs refuses every write while its mount table
+  line shows no stop (that shutdown also turns discard off, which is no sign) and its stat(), statvfs and readdir stay a
+  healthy one's, so the card said "disks ok" for good; a shut-down XFS's line and statvfs stay healthy too; and a FUSE
+  filesystem whose daemon died left the card without a word, its fill finding resolving (the change before wrote that
+  down as deferred; this one reads part of it, and a FUSE mount's fill finding still closes: the deferred entry "A mount
+  the host tool can't read").
+- Original design was wrong because: `collect_disks` caught every error from statvfs and read it as "nothing to measure",
+  though ENOTCONN is the kernel's own lasting answer that the program behind the mount is gone; the change before read a
+  stop only from the mount table, where these stops leave nothing; and the f2fs flag was first found only through the
+  link `/sys/dev/block/<major:minor>`, which the kernel removes with the disk, so it was missed in the case the stop is
+  for (found in review: the flag file stays until the unmount, under the kernel's name for the disk, which the last part
+  of the mount's source usually is).
 - Lesson: before a reader drops an error it catches, ask whether that error is the lasting answer about the thing it
   read; if it is, it is a finding of its own, and only that error counts: a FUSE daemon passes its own errors through,
   so a healthy one can answer ENOSYS for good. Where the shown state says nothing of a stop, read the flag the kernel

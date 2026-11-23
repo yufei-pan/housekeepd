@@ -85,7 +85,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 
 | Tool | What it does |
 |---|---|
-| `host` | one card per host: CPU, memory, disks (space, inodes, a filesystem the kernel stopped though it is mounted read-write, read from its mount options, an f2fs's checkpoint error flag or an XFS's `stat()` answering EIO, and a FUSE mount whose daemon has gone: one the card measures, so not a network or virtual filesystem, a read-only mount or an off-limits path), NVMe and SSD health, network, top processes, failed units, core services |
+| `host` | one card per host: CPU, memory, disks (space, inodes, a filesystem the kernel stopped though it is mounted read-write, read from its mount options, an f2fs's checkpoint error flag or an XFS's `stat()` answering EIO, and a FUSE mount the card measures whose daemon has gone (not the network and virtual types it skips, a read-only mount or an off-limits path)), NVMe and SSD health, network, top processes, failed units, core services |
 | `updates` | each host's daily update: when it last ran, whether it worked, which step failed, a pending reboot (its note has a Reboot button), and the notes its last run printed (see The update run's notes) |
 | `security` | listening sockets reachable beyond loopback and the tailnet, or published by a tunnel, checked against each host's expected list |
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
@@ -1209,8 +1209,8 @@ Each is explained in `docs/limitations.md`.
   release does.
 - A mount the host card can't read: a statvfs that hangs (a FUSE daemon that stopped answering) makes the whole card time
   out every minute, with nothing on it updating and no finding naming the mount; one that fails with an error other than
-  "not connected" leaves the mount off the card without a word, and its open fill findings, like a disconnected mount's,
-  close as resolved though nothing was read (deferred).
+  "not connected" leaves the mount off the card without a word; its open fill findings close as resolved though nothing
+  was read, and so do those of a mount that answers "not connected", which the card names in its own finding (deferred).
 - In `hwstat -n`, when cards are cut to fit the rows, the frame can end a few rows short of the terminal's height; each cut
   box still says how many lines it hides (deferred).
 - The scout can't watch a video: it reads a video's title and description and what people wrote about it, never

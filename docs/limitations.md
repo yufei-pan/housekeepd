@@ -931,13 +931,17 @@ change takes it. Reviewers read this first and don't raise these again.
 - What the operator sees: the host card reads each measured mount's fill with a statvfs. Where that read fails:
   - a statvfs that never answers (a FUSE daemon that stopped answering: probed on a 7.0 kernel with SIGSTOP, statvfs and
     stat() both hang) makes the card's run time out at the tool's 30 s, every minute: nothing on the card updates, its
-    open cases stay open (the run "timed out"), and no finding names the mount;
+    open cases stay open (the run "timed out"), and no finding names the mount. What the operator does see: the card
+    greys and keeps its last readings; after `GREY_WARN_S` (600 s) a warn opens that names the card, not the mount ("no
+    fresh data for N min (timed out after 30 s)"); and once the card has had no sample for 15 min (`disk-trend`'s
+    `FRESH_S`), `disk-trend`'s run for the host is incomplete (exit 3), so none of its open findings closes;
   - a statvfs that fails with an error other than ENOTCONN ("not connected", which the card names: a `disconnected:`
     finding) leaves the mount off the card without a word (a FUSE daemon that is alive and answers EIO, say; not probed);
   - a mount left off the card that way, and a `disconnected:` one, lose their open `disk:` or `inodes:` finding: it
     closes (a "Resolved" where it had pushed) though nothing was read, as a finding absent from a whole run counts a
-    miss, and two misses close it. `disk-trend` makes its run incomplete, and nothing closes for it, for a filesystem
-    whose last sample was at 80% or more, until its samples leave the 6 h window.
+    miss, and two misses close it. For a filesystem whose last sample was at 80% or more, `disk-trend` makes its run
+    incomplete, so that filesystem's open `disk-trend` finding does not close (no absent finding of the host's does),
+    until its samples leave the 6 h window.
 - Why: a thread blocked in a system call can't be ended, so a hang needs a wait with a time limit, a number with a reason
   from a measurement, and an exit that doesn't wait for the stuck thread; and a mount that could not be read needs a way
   to say so on the card and to keep its fill findings open for that run, which is a design of its own.

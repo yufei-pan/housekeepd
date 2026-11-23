@@ -525,8 +525,9 @@ def test_an_off_limits_filesystem_the_kernel_stopped_gets_its_finding_and_is_nev
 def test_a_stopped_filesystem_shows_on_the_card_and_in_the_run(tmp_path, monkeypatch):
     """A stopped filesystem stays measured, and its fill finding stays open: a btrfs forced read-only is read-only on the
     card; a stopped f2fs or a shut-down XFS is stopped or shut down there (before this change the card said nothing of
-    that, their mount table lines being a healthy one's). A FUSE filesystem whose daemon died is not connected; before
-    this change it left the card without a word and its fill finding closed."""
+    that, their mount table lines being a healthy one's). A FUSE filesystem whose daemon died is not connected (before
+    this change it left the card without a word); its fill finding still closes, as it did, which the deferred entry "A
+    mount the host tool can't read" records."""
     root = build_root(tmp_path)
     write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")])
           + KERNEL_STOPPED + ON_PURPOSE + XFS_SHUT_DOWN + FORCED_READ_ONLY + FAT_NFS_NOSTALE_RO + F2FS_HEALTHY + FUSE)
@@ -562,8 +563,10 @@ F2FS_OPTS = ("lazytime,background_gc=on,nogc_merge,%s,user_xattr,inline_xattr,ac
              "memory=normal,errors=%s,lookup_mode=perf")
 F2FS_HEALTHY = ("3844 4314 7:11 / /srv/f2fs rw,relatime - f2fs /dev/loop11 rw,%s\n"    # healthy, cp_status 145
                 % F2FS_OPTS % ("discard,discard_unit=block", "continue"))
-F2FS_SHUT_DOWN = ("3844 4314 7:12 / /srv/f2fs-b rw,relatime - f2fs /dev/loop12 rw,%s\n"    # shut down: cp_status 4c
-                  % F2FS_OPTS % ("nodiscard", "continue"))    # a shutdown turns discard off: a side effect, not a sign
+# shut down with flag 1 (METASYNC), cp_status 4c (the kernel's own, when a disk goes away, is flag 2 and leaves 14d); a
+# shutdown that stops the filesystem turns discard off, a side effect and not a sign
+F2FS_SHUT_DOWN = ("3844 4314 7:12 / /srv/f2fs-b rw,relatime - f2fs /dev/loop12 rw,%s\n"
+                  % F2FS_OPTS % ("nodiscard", "continue"))
 F2FS_DM = ("3798 4314 252:2 / /srv/f2fs-io rw,relatime - f2fs /dev/mapper/r81-f2fs rw,%s\n"    # write errors: 44, then 4c
            % F2FS_OPTS % ("discard,discard_unit=block", "continue"))
 XFS_HEALTHY = "3798 4314 7:9 / /srv/xfs rw,relatime - xfs /dev/loop9 rw,inode64,logbufs=8,logbsize=32k,noquota\n"
@@ -597,9 +600,10 @@ def fails_for(errnos, answer=None, calls=None):
 
 
 def test_an_f2fs_whose_checkpoint_error_flag_is_set_is_stopped_and_stays_measured(tmp_path, monkeypatch):
-    """A shut-down f2fs refuses every write while its mount table line shows no stop (a shutdown also turns discard off,
-    which is no sign), and its stat(), statvfs and readdir stay a healthy one's (probed); its checkpoint error flag says
-    it. Named by the same mount as its fill finding, and still measured."""
+    """An f2fs that a shutdown stopped (any mode but F2FS_GOING_DOWN_NEED_FSCK, which stops nothing) refuses every write
+    while its mount table line shows no stop (that shutdown also turns discard off, which is no sign), and its stat(),
+    statvfs and readdir stay a healthy one's (probed); its checkpoint error flag says it. Named by the same mount as its
+    fill finding, and still measured."""
     root = build_root(tmp_path)
     bind = F2FS_SHUT_DOWN.replace("3844 4314 7:12 / /srv/f2fs-b", "3845 4314 7:12 /d /srv/f2fs-b-bind")
     write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + bind + F2FS_SHUT_DOWN)
@@ -670,7 +674,8 @@ def test_an_f2fs_whose_disk_the_kernel_removed_is_read_by_its_sources_name(tmp_p
 
 
 def test_an_f2fs_with_neither_link_nor_flag_file_is_no_sign_and_no_error(tmp_path):
-    """A name that finds no file reads nothing: a wrong name never makes a finding, as with no link before."""
+    """A name that finds no file reads nothing: a source whose last part names no f2fs folder gives no sign, as with no
+    link before."""
     assert host.f2fs_stopped(tmp_path, "65:1", "/dev/sdq1") is False
     write(tmp_path / "sys/fs/f2fs/sdq2/stat/cp_status", "4c\n")    # another filesystem's: not this source's name
     assert host.f2fs_stopped(tmp_path, "65:1", "/dev/sdq1") is False
