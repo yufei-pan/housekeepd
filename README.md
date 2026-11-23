@@ -22,9 +22,10 @@ below Python 3.11; docs/deps.md). There is nothing to `pip install`.
   distribution has it; the history uses `RETURNING`), run as root.
 - **Each watched host:** `python3` 3.9 or later, and ssh from the hub's root with a key (housekeepd uses
   `BatchMode`, so a password prompt counts as unreachable). A tool runs as root unless its `tool.toml` names
-  another `user`. The host card's load and memory turn amber on the kernel's pressure (`/proc/pressure`); a kernel
-  that ships it off (RHEL's and its rebuilds', `CONFIG_PSI_DEFAULT_DISABLED`) gives it with `psi=1` on its command
-  line, and without it both stay plain.
+  another `user`. The host card colours its load from the kernel's CPU pressure and its memory's percentage from
+  memory pressure (`/proc/pressure`). A kernel built with `CONFIG_PSI_DEFAULT_DISABLED`, as Rocky Linux 9's and
+  AlmaLinux 9's are, starts with pressure off: add `psi=1` to its command line and reboot. Until then those two stay
+  plain; swap and DIMM temperature keep their own limits.
 - **Pushes:** an ntfy topic, on ntfy.sh or your own server.
 - **The page:** Tailscale on the hub and on the devices you browse from. The page trusts the identity headers
   that `tailscale serve` adds, and nothing else. Without Tailscale you still have `hk` and pushes.
