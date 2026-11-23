@@ -1002,19 +1002,30 @@ def proc_stat(pid, comm, start):
 
 
 SELF_START = 5_000_000    # this run's start, in clock ticks since boot
+MNT_NS = "mnt:[4026531841]"    # what readlink() of /proc/<pid>/ns/mnt gives: the namespace's name and inode number
 
 
-def waiting_root(tmp_path, dev="0:253", age=host.DISK_READ_S + 1, argv=None, comm=None):
+def link(path, target):
+    """A symlink, as /proc has its `exe` and `ns/*` entries: readlink() gives `target`, which need not exist."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(target)
+
+
+def waiting_root(tmp_path, dev="0:253", age=host.DISK_READ_S + 1, argv=None, comm=None, exe=None, mnt=MNT_NS):
     """build_root with a FUSE mount and, in its process table, an ask of that mount left behind by an earlier run:
-    pid 4242, begun `age` seconds before this run, its comm and arguments as the tool's own ask has them."""
+    pid 4242, begun `age` seconds before this run, as the tool's own ask has its arguments and name (`comm`), running
+    the interpreter's own file unless `exe` says another, in this run's mount namespace unless `mnt` says another."""
     root = build_root(tmp_path)
     (root / "srv/fuse").mkdir(parents=True)
     write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + FUSE)
     write(root / "proc/self/stat", proc_stat(1000, "run", SELF_START))
+    link(root / "proc/self/ns/mnt", MNT_NS)
     path = host.under(root, "/srv/fuse")
     argv = argv if argv is not None else [sys.executable, "-I", "-S", "-c", host.ASK, path, dev]
     write(root / "proc/4242/stat", proc_stat(4242, comm or os.path.basename(sys.executable)[:15],
                                              SELF_START - int(age * host.CLK_TCK)))
+    link(root / "proc/4242/exe", exe or os.path.realpath(sys.executable))
+    link(root / "proc/4242/ns/mnt", mnt)
     (root / "proc/4242/cmdline").write_bytes(b"\0".join(os.fsencode(a) for a in argv) + b"\0")
     return root, path
 
@@ -1028,26 +1039,34 @@ def run_on(root, monkeypatch):
 
 
 def test_a_mount_an_earlier_ask_still_waits_on_is_not_asked_again(tmp_path, monkeypatch):
-    """Criterion 6: an ask of the tool's own uid, begun over DISK_READ_S before the run, with the mount's path and its
-    major:minor now, still waits (a daemon that took the request and never answered keeps it, past SIGKILL): that mount
-    gets no new child and reads "no answer", the run is whole, and the other mount is asked."""
+    """An ask of the tool's own uid, begun at least DISK_READ_S before the run, in its mount namespace, running its
+    interpreter's file, with the mount's path and its major:minor now, still waits (a daemon that took the request and
+    never answered keeps it, past SIGKILL): that mount gets no new child and reads "no answer", the run is whole, and
+    the other mount is asked."""
     root, path = waiting_root(tmp_path)
     assert host.waiting_asks(root, os.geteuid()) == {(path, "0:253")}
     rc, text, asked = run_on(root, monkeypatch)
     assert rc == 0 and asked == [str(root)]
     assert "fail [unread:/srv/fuse] " + NO_ANSWER in text and "unknown [disk:/srv/fuse] /srv/fuse did not answer" in text
+    write(root / "proc/4242/stat", proc_stat(4242, "renamed", SELF_START - 30 * host.CLK_TCK))
+    assert host.waiting_asks(root, os.geteuid()) == {(path, "0:253")}    # its name is text any user can write: no test
 
 
 @pytest.mark.parametrize("change", ["another dev", "another uid", "begun less than DISK_READ_S before",
-                                    "a flag short", "an argument more", "another program text", "another comm"])
+                                    "a flag short", "an argument more", "another program text",
+                                    "another interpreter file", "another mount namespace"])
 def test_an_ask_that_is_not_one_still_waiting_on_this_filesystem_is_no_reason_not_to_ask(tmp_path, monkeypatch, change):
-    """Criterion 6's mutants: each of these alone makes the process no waiting ask of this mount, so it is asked."""
+    """Each of these alone makes the process no waiting ask of this mount, so it is asked. "Another interpreter file" is a
+    setuid-root program a non-root user started through a symlink named like the interpreter, with the ask's exact
+    arguments (its uid, name, age and arguments all those of an ask): only the kernel's `exe` link tells it apart. "Another
+    mount namespace" is a container's root, whose interpreter's path can read as this one's."""
     path = host.under(tmp_path, "/srv/fuse")
     ask = [sys.executable, "-I", "-S", "-c", host.ASK, path, "0:253"]
     kw = {"another dev": dict(dev="0:254"), "begun less than DISK_READ_S before": dict(age=host.DISK_READ_S - 1),
           "a flag short": dict(argv=ask[:2] + ask[3:]), "an argument more": dict(argv=ask + ["x"]),
           "another program text": dict(argv=ask[:4] + [host.ASK + " "] + ask[5:]),
-          "another comm": dict(comm="sh")}.get(change, {})
+          "another interpreter file": dict(exe="/usr/bin/su"),
+          "another mount namespace": dict(mnt="mnt:[4026532000]")}.get(change, {})
     root, path = waiting_root(tmp_path, **kw)
     if change == "another uid":
         uid = os.geteuid() + 1
@@ -1057,14 +1076,35 @@ def test_an_ask_that_is_not_one_still_waiting_on_this_filesystem_is_no_reason_no
     assert "unread:" not in text and "disk_pct.srv_fuse" in text
 
 
+def test_the_scan_reads_the_exe_and_namespace_links_and_never_follows_them(tmp_path, monkeypatch):
+    """A stat() through /proc/<pid>/exe is the target's own getattr (v7.0.14 fs/proc/base.c, `proc_pid_get_link`, then
+    `vfs_getattr`): for a program on the hung mount it would hang the scan, while readlink() calls no filesystem."""
+    root, path = waiting_root(tmp_path)
+    stat = os.stat
+
+    def not_through_a_link(p, *args, **kwargs):
+        assert not str(p).endswith(("/exe", "/mnt")), "followed " + str(p)
+        return stat(p, *args, **kwargs)
+    monkeypatch.setattr(host.os, "stat", not_through_a_link)
+    assert host.waiting_asks(root, os.geteuid()) == {(path, "0:253")}
+
+
 def test_the_scan_of_the_process_table_survives_odd_and_missing_entries(tmp_path):
     root, path = waiting_root(tmp_path)
+    exe = os.path.basename(sys.executable)[:15]
     write(root / "proc/77/stat", "garbage\n")
-    write(root / "proc/78/stat", proc_stat(78, os.path.basename(sys.executable)[:15], 1))    # no cmdline file
-    write(root / "proc/79/stat", proc_stat(79, "x) (y", 1))
+    write(root / "proc/78/stat", proc_stat(78, exe, 1))    # its links, and no cmdline file
+    link(root / "proc/78/exe", os.path.realpath(sys.executable))
+    link(root / "proc/78/ns/mnt", MNT_NS)
+    write(root / "proc/79/stat", proc_stat(79, "x) (y", 1))    # no links
+    write(root / "proc/81/stat", proc_stat(81, exe, 1))    # a namespace link, no exe link
+    link(root / "proc/81/ns/mnt", MNT_NS)
     (root / "proc/80").mkdir()
     assert host.waiting_asks(root, os.geteuid()) == {(path, "0:253")}
-    (root / "proc/self/stat").unlink()    # this run's start unknown: nothing counts, every mount is asked
+    (root / "proc/self/ns/mnt").unlink()    # this run's namespace unknown: nothing counts, every mount is asked
+    assert host.waiting_asks(root, os.geteuid()) == set()
+    link(root / "proc/self/ns/mnt", MNT_NS)
+    (root / "proc/self/stat").unlink()    # this run's start unknown: the same
     assert host.waiting_asks(root, os.geteuid()) == set()
     assert host.waiting_asks(tmp_path / "nowhere", os.geteuid()) == set()
 

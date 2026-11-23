@@ -808,11 +808,13 @@ def under(root, target):
 # answers or dies (probed on a 7.0 kernel, 2026-11-23; fs/fuse/dev.c request_wait_answer). In a thread of this process
 # it would keep the process from exiting, so the run would time out every minute and leave one unkillable process
 # behind each time. In a child, run_cmd ends its wait at DISK_READ_S (4 s later for one that won't die) and the run
-# goes on; a child stuck that way stays behind, one per such filesystem (about 8 MB, uninterruptible, so it adds 1 to the
-# load average), until the daemon answers or dies, and then it is gone at once. While it waits, later runs don't ask that
-# filesystem again (`waiting_asks`). The child prints one line: `ok <frsize> <blocks> <bfree> <bavail> <files> <ffree>`
-# or `errno <n>`, read by a strict rule (`ask_fill`). Its last two arguments are the path and the mount's major:minor,
-# which it doesn't use: they are there to be read back from the process table.
+# goes on; a child stuck that way stays behind (about 8 MB, uninterruptible, so it adds 1 to the load average) until the
+# daemon answers or dies, and then it is gone at once. While it waits, later runs don't ask that filesystem again
+# (`waiting_asks`), so it leaves one child, not one a minute, unless a run begins within DISK_READ_S of the first ask (a
+# manual run, a Resolve check): that one asks again and leaves one more. The child prints one line:
+# `ok <frsize> <blocks> <bfree> <bavail> <files> <ffree>` or `errno <n>`, read by a strict rule (`ask_fill`). It reads
+# the path (its last but one argument); the mount's major:minor after it is not used, it is there to be read back from
+# the process table with the path.
 ASK = ("import os, sys\n"
        "try:\n"
        "    s = os.statvfs(sys.argv[1])\n"
@@ -849,45 +851,60 @@ def ask_fill(run, path, dev):
     raise CannotAsk("exit %d: %s" % (rc, " ".join((out + " " + err).split())[:200]))
 
 
-def _stat_fields(root, pid):
-    """(comm, start in clock ticks since boot) from <root>/proc/<pid>/stat, or None."""
+def _start_ticks(root, pid):
+    """A process's start, in clock ticks since boot, from <root>/proc/<pid>/stat (field 22, counted after the last `)`:
+    the name before it can hold one), or None."""
     line = read_text(root / "proc" / pid / "stat")
     if not line:
         return None
-    lp, rp = line.find("("), line.rfind(")")
     try:
-        return line[lp + 1:rp], int(line[rp + 2:].split()[19])
+        return int(line[line.rfind(")") + 2:].split()[19])
     except (IndexError, ValueError):
         return None
 
 
 def waiting_asks(root, uid):
-    """{(path, major:minor)} that an ask of this tool's (`ASK`) still waits on, from the process table under `root`: a
-    process of `uid`, named as the interpreter is, begun at least DISK_READ_S before this run began (the start ticks of
-    <root>/proc/self/stat; a child of a run beside this one lives milliseconds and never counts), whose arguments after
-    the interpreter's name are exactly the ask's. Only the stat file is read of other processes (as `proc_snapshot`
-    reads them); the command line only of one that passes those three, as a command line's read can wait behind a
-    process stuck in its memory map. Nothing is stored: the kernel keeps the stuck child, and this reads it each run."""
-    me = _stat_fields(root, "self")
-    if me is None:
-        return set()
-    comm, latest = os.path.basename(sys.executable)[:15], me[1] - DISK_READ_S * CLK_TCK
-    want = [a.encode() for a in ASK_FLAGS + (ASK,)]
-    out = set()
+    """{(path, major:minor)} that an ask of this tool's (`ASK`) still waits on, from the process table under `root`. It
+    is a process of `uid` that began at least DISK_READ_S before this run began (the start ticks of
+    <root>/proc/self/stat), in this process's mount namespace, running this process's own interpreter file (`ns/mnt`
+    and `exe`, as the kernel names them), with arguments after the interpreter's name exactly the ask's. A program's name
+    and its arguments are text any user can write: a setuid program started through a symlink named like the
+    interpreter, with the ask's arguments, passes both, so they tell nothing alone. The two links are read, never
+    followed: a stat() through one asks the filesystem it points into, which may be the hung one, and readlink() asks
+    none (v7.0.14 fs/proc/base.c: `proc_pid_get_link` ends in the target's getattr, `proc_pid_readlink` in d_path).
+    The age test keeps a run beside this one from reading its own healthy child (it lives milliseconds) as a stuck
+    ask; so a run begun within DISK_READ_S of a stuck ask (a manual run, a Resolve check) asks again and leaves one more
+    child. After a restart that gives the tool another mount namespace, or an upgrade of the interpreter's file (its
+    link then reads "... (deleted)"), a stuck ask is not recognized once, and one more child is left. Of other
+    processes this reads the owner of <root>/proc/<pid>, the stat file and the two links; the command line only of a
+    process that passes them all, as that read takes the process's memory map and can wait behind one stuck in it.
+    Nothing is stored: the kernel keeps the stuck child, and this reads it each run."""
+    begun = _start_ticks(root, "self")
     try:
+        mnt = os.readlink(str(root / "proc" / "self" / "ns" / "mnt"))
         entries = os.listdir(str(root / "proc"))
     except OSError:
-        return out
+        return set()
+    if begun is None:
+        return set()
+    latest, exe = begun - DISK_READ_S * CLK_TCK, os.path.realpath(sys.executable)
+    want = [a.encode() for a in ASK_FLAGS + (ASK,)]
+    out = set()
     for entry in entries:
         if not entry.isdigit():
             continue
-        fields = _stat_fields(root, entry)
-        if fields is None or fields[0] != comm or fields[1] > latest:
-            continue
+        proc = root / "proc" / entry
         try:
-            if os.stat(str(root / "proc" / entry)).st_uid != uid:
+            if os.stat(str(proc)).st_uid != uid:
                 continue
-            with open(str(root / "proc" / entry / "cmdline"), "rb") as f:
+            started = _start_ticks(root, entry)
+            if started is None or started > latest:
+                continue
+            if os.readlink(str(proc / "ns" / "mnt")) != mnt:
+                continue
+            if os.readlink(str(proc / "exe")) != exe:
+                continue
+            with open(str(proc / "cmdline"), "rb") as f:
                 argv = f.read().split(b"\0")
         except OSError:
             continue
