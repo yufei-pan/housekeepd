@@ -532,15 +532,32 @@ def unescape_mount(s):
 
 
 Mount = namedtuple("Mount", "source target fstype opts dev root super_opts")
-# After an error (a write that failed, broken metadata) the kernel stops a filesystem's writes and says so in the
-# filesystem's own options, never in each mount's (mountinfo read on a 7.0 kernel, 2026-11-23): a btrfs "forced
-# readonly" says `ro` there while every mount of it keeps its own `rw`; ext4 from 6.15 stays `rw` there and adds
-# `emergency_ro` (errors=remount-ro) or `shutdown`, and before 6.12 said `ro` as btrfs does (kernel source). mount -o ro
+# A filesystem the kernel stopped says so in the filesystem's own options, never in each mount's (mountinfo read on a
+# 7.0 kernel, 2026-11-23): a btrfs "forced readonly" says `ro` there while each of its mounts keeps its own `rw`; ext4
+# stays `rw` there and adds `emergency_ro` (errors=remount-ro) or `shutdown`, for any type that prints them. mount -o ro
 # and mount -o remount,ro set `ro` on the mount too, but a remount leaves another mount of that filesystem (a bind,
-# another btrfs subvolume's) with its own `rw`: a filesystem one of whose mounts says `ro` while its own options do was
-# made read-only by a person. A shut-down XFS, and ext4 from 6.12 to 6.14 and on the 5.15, 6.1, 6.6 and 6.11 updates
-# that took the same change, show nothing there (docs/limitations.md).
-STOPPED_WORDS = (("shutdown", "shut down"), ("emergency_ro", "read-only"), ("ro", "read-only"))
+# another btrfs subvolume's) with its own `rw`: a filesystem one of whose mounts says `ro` with it is read as
+# read-only on purpose. A filesystem forced read-only without an error has the stopped shape too (erofs does it at
+# mount, fs/erofs/super.c), so a plain `ro` counts only for the types whose own error handling sets it, read in the
+# kernel's v7.0 sources on 2026-11-23: btrfs (__btrfs_handle_fs_error: "forced readonly"), ext2 (ext2_error, with
+# errors=remount-ro), vfat and msdos (__fat_fs_error) and exfat (__exfat_fs_error), those three with errors=remount-ro.
+# ext4 and ext3 (its driver) are left out: its error handling stopped setting `ro` in 6.12 (d3476f3dad4a, in 5.15.168,
+# 6.1.113, 6.6.57 and 6.11.4 too), and what it still forces `ro` for at v7.0 (a read-only feature flag, a revision
+# above what it knows) is no stop; its stops say `emergency_ro` (6.14.2 and 6.15) or `shutdown` (6.15). Rare shapes
+# taken as stops: vfat with `nfs=nostale_ro`, ext2 of too high a revision, both forced `ro` at mount. Any other type
+# whose own options say `ro` is skipped, as before. A shut-down XFS and f2fs show nothing, nor does ext4 on kernels
+# that print neither word (docs/limitations.md).
+RO_ON_ERROR = {"btrfs", "ext2", "vfat", "msdos", "exfat"}
+
+
+def stop_of(m):
+    """"shut down" or "read-only" for a Mount whose filesystem's own options say the kernel stopped it, else None."""
+    words = m.super_opts.split(",")
+    if "shutdown" in words:
+        return "shut down"
+    if "emergency_ro" in words or ("ro" in words and m.fstype in RO_ON_ERROR):
+        return "read-only"
+    return None
 
 
 def read_mounts(text):
@@ -564,7 +581,8 @@ def never_stat(target, globs):
 
 def filesystems(mounts, globs):
     """{major:minor: the Mount that names it} for each real filesystem that is writable, or that the kernel stopped
-    (STOPPED_WORDS), never one made read-only on purpose; a mount read-only on its own (a read-only bind) names none.
+    (`stop_of`), never one read-only on purpose or by its nature; a mount read-only on its own (a read-only bind) names
+    none.
     A filesystem mounted twice (a bind of a subdirectory, a btrfs subvolume, another mount of the same disk) is named
     by a mount outside off-limits.txt, then the mount of its whole tree (root is /), then the shortest path."""
     on_purpose = {m.dev for m in mounts if "ro" in m.opts.split(",") and "ro" in m.super_opts.split(",")}
@@ -572,6 +590,8 @@ def filesystems(mounts, globs):
     for m in mounts:
         if m.fstype in SKIP_FS or "ro" in m.opts.split(",") or m.dev in on_purpose:
             continue
+        if "ro" in m.super_opts.split(",") and not stop_of(m):
+            continue    # read-only by its nature or a property (erofs), not stopped: not measured, as before
         key = m.dev    # btrfs subvolumes and binds share a device; separate fuse filesystems have their own 0:N
         rank = (never_stat(m.target, globs), m.root != "/", len(m.target), m.target)
         if key not in chosen or rank < chosen[key][0]:
@@ -590,8 +610,7 @@ def stopped_filesystems(mounts, globs):
     are. An off-limits one counts too: this reads only the mount table."""
     out = {}
     for m in filesystems(mounts, globs).values():
-        words = m.super_opts.split(",")
-        how = next((how for word, how in STOPPED_WORDS if word in words), None)
+        how = stop_of(m)
         if how:
             out[m.target] = (m, how)
     return out
