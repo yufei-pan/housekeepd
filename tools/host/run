@@ -39,12 +39,14 @@ CPU_TEMP_C = 75    # 6.6% on the hottest host, under 1% on the others
 # the last minute every task stalled on memory, the line the operator's own rules use for "memory is under pressure".
 MEM_PRESSURE_FULL = 5.0
 # The load is amber on CPU pressure, as the memory is on memory pressure, not on a share of the threads: `some avg60`
-# of /proc/pressure/cpu, the share of the last minute some runnable task waited for a CPU (the system-wide `full` line
-# is always 0), kept as the metric `cpu_pressure`. The load also counts tasks waiting on a disk, and by 90% of its
-# threads a host that runs saturated by design was amber on a third of its samples. At 50 a task waited through half
-# of the minute: in a week of samples (2026-11-16 to 11-23) the busiest host is amber on 5.9% of them (its p95 is 54),
-# each time in a build or test run at several times its threads, and no other host passed 14. A kernel with no
-# pressure file shows the load plain, as it does the memory.
+# of /proc/pressure/cpu, kept as the metric `cpu_pressure`: over the last minute, the share of the time the CPUs had
+# work in which a task sat ready behind the one running (the kernel weighs each CPU by the time it was busy, so one
+# waiting task on a big host reads a few percent, not 100; the system-wide `full` line is always 0). The load also
+# counts tasks waiting on a disk, and by 90% of its threads a host that runs saturated by design was amber on a third
+# of its samples. At 50 about half of the working CPUs had work queued: in a week of samples (2026-11-16 to 11-23) the
+# busiest host is amber on 5.9% of them (its p95 is 54), its load then 3.4 to 7.3 times its threads (p10 to p90), and
+# no other host passed 14. A kernel with no pressure file shows the load plain, as it does the memory (README, "What
+# you need").
 CPU_PRESSURE_SOME = 50.0
 SWAP_PCT = 50    # 50% of swap: no host reached it but one, for 3 h on 2026-11-07; the hub's p99 is 29%, its peak 34%
 # (2026-11-02 to 11-14, swap sizes read 2026-11-14)

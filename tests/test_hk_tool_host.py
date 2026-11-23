@@ -719,7 +719,7 @@ def test_cpu_line_and_detail_carry_what_hwstat_showed(tmp_path, monkeypatch):
     host.main(["--detail"], root=root, run=fake_run(table), interval=0, out=out)
     text = out.getvalue()
     assert re.search(r"^CPU .* · load 2\.87 3\.17 3\.95$", strip_spans(text), re.M)
-    assert "load {{warn:2.87 3.17 3.95}}" in text    # a task waited for a CPU through 64% of the last minute
+    assert "load {{warn:2.87 3.17 3.95}}" in text    # CPU pressure 64, over the line
     section = text.split("### CPU and memory")[1].split("###")[0]
     for row in ("| CPU | Ryzen 5 7600 (2 cores, 3 threads) |", "| Frequency governor | powersave |",
                 "| Load average 1/5/15 min | 2.87 3.17 3.95 |", "| CCD temperatures | 50 °C / 61 °C |",
