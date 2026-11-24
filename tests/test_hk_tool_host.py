@@ -916,6 +916,136 @@ def test_any_other_statvfs_error_is_a_mount_that_could_not_be_read(code):
     assert keys(host.judge_unread(unread)) == [("warn", "unread:/srv/fuse")]
 
 
+NO_SIZE = ("/srv/fuse (fuse on /srv/fuse-src) could not be measured: its fill (statvfs) answers 0 bytes used and 0 "
+           "available, so its fill is not known")
+ZEROS = "/srv/fuse answers 0 bytes used and 0 available"
+ZERO_FILLS = [
+    "ok 0 0 0 0 0 0\n",    # a mergerfs pool none of whose branches answers (probed, 2.42.0: f_frsize 0 too)
+    "ok 4096 0 0 0 0 0\n",    # the same zeros with a block size
+    "ok 4096 15360 15360 0 23704074 23704071\n",    # a size, all free, none available (probed: statfs-ignore=nc, every
+]                                                    # branch tagged NC)
+
+
+@pytest.mark.parametrize("ok", ZERO_FILLS)
+def test_a_mount_whose_fill_answers_0_used_and_0_available_is_a_warn_that_leaves_its_keys_unknown(ok):
+    """R89: a fill read that answers 0 bytes used and 0 available has no fill to measure. Before R89 it was dropped
+    without a word, so the mount's open `disk:` and `inodes:` findings closed as resolved though nothing was read. It is
+    an `unread:` warn in words that say what was read, with its fill keys unknown, and no fill, size or inode count
+    (even where the answer has an inode table). It answered, so it is not a hang (an XFS's stat() is asked as usual)."""
+    usage, unread, sizes, inodes, mounts = unread_of(lambda p: host.fill(*(int(w) for w in ok.split()[1:])))
+    assert usage == {} and sizes == {} and inodes == {}
+    assert unread == {"/srv/fuse": host.Unread(mounts[0], "warn", host.Words("0 used 0 free", NO_SIZE, ZEROS),
+                                               ("disk:/srv/fuse", "inodes:/srv/fuse"))}
+    assert [(f.level, f.key, f.text) for f in host.judge_unread(unread).findings] == [
+        ("warn", "unread:/srv/fuse", NO_SIZE)]
+
+
+@pytest.mark.parametrize("ok", ZERO_FILLS)
+def test_a_mount_whose_fill_answers_0_used_and_0_available_is_named_on_the_card_and_in_its_gap_metric(
+        tmp_path, monkeypatch, ok):
+    """The same through the card's real wiring (`real_statvfs`, `ask_fill`): a whole run (exit 0), the warn and its two
+    `unknown` lines, the disks line naming the mount in amber, its `disk_gap` metric and no fill metric, no detail row;
+    the other mounts measured as before."""
+    root = build_root(tmp_path)
+    (root / "srv/fuse").mkdir(parents=True)
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + FUSE)
+    monkeypatch.setenv("HK_HOST", "hub")
+    paths, inner = {str(root / "srv/fuse"): (0, ok, "")}, fake_run(RUN_TABLE)
+    out = io.StringIO()
+    assert host.main(["--detail"], root=root, run=lambda argv, timeout=10: (
+        paths[argv[5]] if is_ask(argv) and argv[5] in paths else inner(argv, timeout)), interval=0, out=out) == 0
+    text = out.getvalue()
+    status = parse_output(text)["status"][0].splitlines()
+    assert "warn [unread:/srv/fuse] " + NO_SIZE in status
+    assert [l for l in status if l.startswith("unknown")] == ["unknown [disk:/srv/fuse] " + ZEROS,
+                                                              "unknown [inodes:/srv/fuse] " + ZEROS]
+    assert "disks {{warn:/srv/fuse 0 used 0 free}}" in text
+    metrics = dict(l.split() for l in parse_output(text)["metrics"][0].splitlines())
+    assert [m for m in metrics if "srv_fuse" in m] == ["disk_gap.srv_fuse"] and "disk_pct.root" in metrics
+    assert "| /srv/fuse |" not in text and "| / |" in text
+
+
+def test_only_an_answer_with_no_bytes_used_and_none_available_is_not_measured():
+    """An answer with some bytes used or some available is a fill, measured and judged as always: an empty filesystem
+    (nothing used, all of it available) at 0%, a full one (all used, none available) at 100%."""
+    for answer, usage in (((0, 1000, 1000, 1, 100), (0, 1000)), ((1000, 0, 1000, 1, 100), (1000, 1000))):
+        got, unread, sizes, inodes, _ = unread_of(lambda p: answer)
+        assert got == {"/srv/fuse": usage} and unread == {} and sizes == {"/srv/fuse": 1000}
+        assert inodes == {"/srv/fuse": (1, 100)}
+    got, unread, sizes, inodes, _ = unread_of(lambda p: (0, 0, 1000, 1, 100))
+    assert got == sizes == inodes == {} and list(unread) == ["/srv/fuse"]
+
+
+def fuse_line(opts, fstype="fuse.rclone", target="/srv/user-fuse", dev="0:260"):
+    """A FUSE mount's mountinfo line whose filesystem's options are `opts`, as the kernel prints them."""
+    return "3900 4314 %s / %s rw,nosuid,nodev,relatime - %s remote: %s\n" % (dev, target, fstype, opts)
+
+
+@pytest.mark.parametrize("fstype", ["fuse", "fuseblk", "fuse.rclone"])
+@pytest.mark.parametrize("opts", ["rw,user_id=1000,group_id=1000", "rw,user_id=0,group_id=1000",
+                                  "rw,user_id=1000,group_id=0,default_permissions"])
+def test_another_users_fuse_mount_without_allow_other_is_not_measured_and_never_asked(tmp_path, monkeypatch, fstype,
+                                                                                    opts):
+    """R89: the kernel lets into a FUSE mount made without allow_other only a caller whose uids are all its user_id and
+    whose gids are all its group_id (root too, unless the fuse module's allow_sys_admin_access is set), and answers
+    anyone else's statvfs with every count 0, as a success (v7.0.14 fs/fuse/inode.c fuse_statfs, fs/fuse/dir.c
+    fuse_allow_current_process). Such a mount is another user's own, as the FUSE types SKIP_FS names are: it is not
+    measured and no child asks it, so it gets no finding, no line and no metric, as before R89 (then its zeros were
+    dropped)."""
+    monkeypatch.setattr(host, "own_ids", lambda: ({0}, {0}))
+    rows = mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + fuse_line(opts, fstype)
+    assert host.disk_targets(host.read_mounts(rows), GLOBS) == ["/"]
+    root = build_root(tmp_path)
+    (root / "srv/user-fuse").mkdir(parents=True)
+    write(root / "proc/self/mountinfo", rows)
+    monkeypatch.setenv("HK_HOST", "hub")
+    asked, inner = [], fake_run(RUN_TABLE)
+
+    def run(argv, timeout=10):
+        if is_ask(argv):
+            asked.append(argv[5])
+            return 0, "ok 1 1000 500 500 100 50\n", ""
+        return inner(argv, timeout)
+    out = io.StringIO()
+    assert host.main(["--detail"], root=root, run=run, interval=0, out=out) == 0
+    assert asked == [str(root)] and "user-fuse" not in out.getvalue() and "user_fuse" not in out.getvalue()
+
+
+@pytest.mark.parametrize("opts, ids", [
+    ("rw,user_id=1000,group_id=1000,allow_other", ({0}, {0})),    # let in by allow_other
+    ("rw,user_id=1000,group_id=1000,default_permissions,allow_other", ({1000}, {1000})),
+    ("rw,user_id=1000,group_id=1000", ({1000}, {1000})),    # the card's own, real and effective
+    ("rw,user_id=0,group_id=0", ({0}, {0})),    # root's own, read by root
+    ("rw", ({0}, {0})),    # no ids named (the kernel always prints both): read as the card's own
+])
+def test_a_fuse_mount_the_card_is_let_into_that_answers_0_used_and_0_available_is_the_warn(tmp_path, monkeypatch,
+                                                                                        opts, ids):
+    """A FUSE mount with allow_other, or the card's own, is measured as before R89, and its 0/0 answer is the warn."""
+    monkeypatch.setattr(host, "own_ids", lambda: ids)
+    rows = mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + fuse_line(opts)
+    assert host.disk_targets(host.read_mounts(rows), GLOBS) == ["/", "/srv/user-fuse"]
+    _, unread, _, _, _ = unread_of(lambda p: (0, 0, 0, 0, 0) if p == "/srv/user-fuse" else (10, 990, 1000), rows)
+    assert [(m, u.level, u.words.card) for m, u in unread.items()] == [("/srv/user-fuse", "warn", "0 used 0 free")]
+
+
+def test_the_card_is_let_into_a_fuse_mount_only_with_every_id_its_own_as_the_kernel_checks():
+    """The kernel checks the caller's real, effective and saved uids and gids; the child that asks a fill is an exec of
+    the tool's interpreter, whose saved ids are its effective ones. So a tool whose real and effective uid differ is let
+    into no FUSE mount without allow_other, and a virtiofs mount (a type of its own, which the kernel checks as
+    allow_other) is measured whatever the ids."""
+    own = host.read_mounts(fuse_line("rw,user_id=0,group_id=0", "fuse"))[0]
+    assert not host.anothers_fuse(own, ({0}, {0}))
+    assert host.anothers_fuse(own, ({0, 1000}, {0})) and host.anothers_fuse(own, ({0}, {0, 1000}))
+    virtiofs = host.read_mounts("3901 4314 0:261 / /srv/share rw,relatime - virtiofs share rw\n")[0]
+    assert not host.anothers_fuse(virtiofs, ({1000}, {1000}))
+
+
+def test_own_ids_are_the_real_and_effective_ids(monkeypatch):
+    for name, value in (("getuid", 1000), ("geteuid", 0), ("getgid", 1001), ("getegid", 1001)):
+        monkeypatch.setattr(host.os, name, lambda value=value: value)
+    assert host.own_ids() == ({1000, 0}, {1001})
+
+
 def test_a_mount_that_does_not_answer_keeps_the_card_running_and_names_it(tmp_path, monkeypatch):
     """The ask gets no answer (run_cmd's 124, returned at once here). The run exits 0, the mount is a fail with the
     no-answer sentence and its fill keys are unknown, every other mount is measured and judged, and the disks line names
@@ -1041,6 +1171,109 @@ def test_a_long_mounts_three_families_carry_one_name_so_disk_trend_holds_the_ope
     # unread for over 6 h: no fill sample left in disk-trend's window, only the gap
     p = disk_trend({"host." + fill: [[NOW - 7 * 3600, 92, 92, 92]], "host." + hole: gap()})
     assert p.findings == [] and list(p.unknown) == [finding.key] == ["disk-fast:" + host.metric_name(mount)]
+
+
+ZERO = (0, "ok 0 0 0 0 0 0\n", "")    # a fill ask's answer of 0 bytes used and 0 available, as the probed pool gave it
+
+
+def data_root(tmp_path):
+    """build_root with an ext4 at /srv/data beside /: (the root, the path its fill ask reads)."""
+    root = tmp_path / "root"
+    root.mkdir()
+    build_root(root)
+    (root / "srv/data").mkdir(parents=True)
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
+                                                   ("/dev/sdc1", "/srv/data", "ext4", "rw", "8:33", "/")]))
+    return root
+
+
+def test_through_the_engine_an_open_disk_finding_holds_while_its_mount_answers_0_used_and_0_available(tmp_path,
+                                                                                                    monkeypatch):
+    """R89: the card's real output (real_statvfs, ask_fill; the mount's fill ask answered), applied by the engine as
+    housekeepd applies a run: an open, pushed `disk:` fail stays open, no miss counted and no "Resolved", over more than
+    DEBOUNCE_RUNS runs whose fill read answers 0 bytes used and 0 available, and closes as before once the mount answers
+    a fill below the line again. Before R89 those runs printed nothing for the mount, so it closed after DEBOUNCE_RUNS."""
+    from test_hk_engine import DEBOUNCE_RUNS, feed, kinds, make_engine, wait
+    (tmp_path / "engine").mkdir()
+    engine = make_engine(tmp_path / "engine")
+    root = data_root(tmp_path)
+    path, quiet = str(root / "srv/data"), {**RUN_TABLE, ("systemctl", "list-units"): (0, "", "")}
+    monkeypatch.setenv("HK_HOST", "vps")
+    row = lambda: engine.store.open_finding("host", "vps", "disk:/srv/data")
+
+    def run(answer):
+        """One run of the card, applied: its exit."""
+        inner, out, answers = fake_run(quiet), io.StringIO(), {str(root): fill_of(50), path: answer}
+        rc = host.main([], root=root, run=lambda argv, timeout=10: (
+            answers[argv[5]] if is_ask(argv) else inner(argv, timeout)), interval=0, out=out)
+        feed(engine, "host", "vps", [], extra=out.getvalue(), exit=rc)
+        return rc
+
+    try:
+        for _ in range(2):
+            assert run(fill_of(97)) == 0
+        wait(engine)
+        assert row()["level"] == "fail" and kinds(engine) == ["fail"]
+        for _ in range(DEBOUNCE_RUNS + 1):
+            assert run(ZERO) == 0
+            assert row() is not None and row()["missing_streak"] == 0 and row()["closed"] is None
+        assert row()["text"] == "/srv/data at 97% (30 B free)" and kinds(engine) == ["fail"]
+        assert engine.store.open_finding("host", "vps", "unread:/srv/data")["level"] == "warn"
+        for _ in range(DEBOUNCE_RUNS):
+            assert row() is not None
+            assert run(fill_of(50)) == 0
+        assert row() is None and kinds(engine) == ["fail", "resolved"]
+        assert engine.store.open_finding("host", "vps", "unread:/srv/data") is None
+    finally:
+        engine.close()
+        engine.store.close()
+
+
+def test_a_mount_that_answers_0_used_and_0_available_holds_its_open_disk_fast_finding_past_6_h(tmp_path, monkeypatch):
+    """R89 with R84's gap path, end to end: what the card writes for a mount whose fill read answers 0 bytes used and 0
+    available (its `disk_gap`, under its fill's name, and no fill) is what disk-trend reads (`Api`, as housekeepd stores
+    it: host.<name>), applied by the engine: its open `disk-fast:` fail holds over more than DEBOUNCE_RUNS runs after its
+    last fill sample left the 6 h window, and closes as before once the card reads a fill below the line again. Before
+    R89 the card wrote no gap for it, so disk-trend read it as gone and its finding closed."""
+    from hk_testlib import make_tool
+    from test_hk_engine import DEBOUNCE_RUNS, RUN, feed, kinds, make_engine, make_tools, wait
+    from test_hk_tool_disk_trend import NOW, Api, gap, series
+    trend = load_run("disk-trend")
+    root = data_root(tmp_path)
+    monkeypatch.setenv("HK_HOST", "hub")
+    _, read = card_with(root, {"/": fill_of(50), "/srv/data": fill_of(88)})
+    _, zero = card_with(root, {"/": fill_of(50), "/srv/data": ZERO})
+    [fill] = [m for m in read if m.startswith("disk_pct.srv_")]
+    holes = [m for m in zero if m.startswith("disk_gap.")]
+    assert holes == ["disk_gap." + fill.split(".", 1)[1]] and fill not in zero
+    make_tool(tmp_path / "engine" / "tools", "disk-trend", (HK / "tools" / "disk-trend" / "tool.toml").read_text(), RUN)
+    engine = make_engine(tmp_path / "engine", tools=make_tools(tmp_path / "engine" / "tools"))
+    row = lambda: engine.store.open_finding("disk-trend", "hub", "disk-fast:" + fill.split(".", 1)[1])
+
+    def run(metrics):
+        """One run of disk-trend over these stored series, applied: its exit."""
+        out = io.StringIO()
+        rc = trend.main([], get=Api({"host.disk_pct.root": series(50, 0.1), **metrics}), out=out, now=NOW, host="hub")
+        feed(engine, "disk-trend", "hub", [], extra=out.getvalue(), exit=rc, step=600)    # every = "10m"
+        return rc
+
+    try:
+        for _ in range(2):
+            assert run({"host." + fill: series(85, 2.0)}) == 0
+        wait(engine)
+        assert row()["level"] == "fail" and kinds(engine) == ["fail"]
+        stored = {"host." + fill: [[NOW - 7 * 3600, 97, 97, 97]], **{"host." + h: gap() for h in holes}}
+        for _ in range(DEBOUNCE_RUNS + 1):
+            assert run(stored) == 0
+            assert row() is not None and row()["missing_streak"] == 0 and row()["closed"] is None
+        assert kinds(engine) == ["fail"]
+        for _ in range(DEBOUNCE_RUNS):    # read again, below the line: no gap, a quiet series
+            assert row() is not None
+            assert run({"host." + fill: series(40, 0.1)}) == 0
+        assert row() is None and kinds(engine) == ["fail", "resolved"]
+    finally:
+        engine.close()
+        engine.store.close()
 
 
 def fill_of(pct, inodes=(100, 50)):

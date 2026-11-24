@@ -28,7 +28,8 @@ NET_SKIP = re.compile(r"^(lo|veth|tap|fw|docker\d+$|br-[0-9a-f]{12}$)")
 # remote ones (another host's disk, and a read that can wait on the network), read-only images, and the FUSE types that
 # serve no disk of this host. nfsd is the NFS server's control filesystem (/proc/fs/nfsd): it answers statvfs with
 # zeros (read on a real host, 2026-11-23: f_blocks, f_bfree, f_bavail, f_files and f_ffree all 0), so it was never
-# measured, and each run asked it through a child for nothing.
+# measured, and each run asked it through a child for nothing. A type with no fill that is missing here is an `unread:`
+# warn on its host (it answers 0 used and 0 available, or an error: `collect_disks`): the fix is its type here.
 SKIP_FS = {"proc", "sysfs", "tmpfs", "devtmpfs", "overlay", "squashfs", "nfs", "nfs4", "cifs", "smb3", "fuse.sshfs",
            "autofs", "cgroup", "cgroup2", "devpts", "mqueue", "securityfs", "pstore", "bpf", "tracefs", "debugfs",
            "configfs", "fusectl", "hugetlbfs", "binfmt_misc", "efivarfs", "rpc_pipefs", "nsfs", "ramfs", "fuse.lxcfs",
@@ -687,16 +688,47 @@ def never_stat(target, globs):
     return hktool.is_off_limits(target, globs)
 
 
+def own_ids():
+    """({real uid, effective uid}, {real gid, effective gid}) of this process: the ids the kernel checks of the child
+    that asks a mount's fill (`ASK`), an exec of the same interpreter, whose saved ids are its effective ones."""
+    return {os.getuid(), os.geteuid()}, {os.getgid(), os.getegid()}
+
+
+def anothers_fuse(m, ids):
+    """True for a FUSE mount (fuse, fuseblk, fuse.<subtype>) without allow_other whose filesystem's options name a
+    user_id or group_id other than this process's (`ids`, `own_ids`). The kernel lets into such a mount only a caller
+    whose uids are all its user_id and whose gids are all its group_id, root included unless the fuse module's
+    allow_sys_admin_access is set, and to anyone else it answers statvfs as a success with every count 0 (v7.0.14
+    fs/fuse/inode.c:665-668 fuse_statfs, fs/statfs.c:62-68; fs/fuse/dir.c:1660-1698 fuse_allow_current_process). Such a
+    mount is another user's own, as the FUSE types SKIP_FS names are, so it is not measured. The kernel prints both ids
+    on every fuse and fuseblk mount (inode.c:912-930, 2058) and checks virtiofs (a type of its own) as allow_other
+    (fs/fuse/virtio_fs.c:1532); a line that names neither id is read as this process's."""
+    if m.fstype not in ("fuse", "fuseblk") and not m.fstype.startswith("fuse."):
+        return False
+    words = m.super_opts.split(",")
+    if "allow_other" in words:
+        return False
+    uids, gids = ids
+    for word in words:
+        name, _, value = word.partition("=")
+        if (name == "user_id" and {value} != {str(u) for u in uids}
+                or name == "group_id" and {value} != {str(g) for g in gids}):
+            return True
+    return False
+
+
 def filesystems(mounts, globs):
     """{major:minor: the Mount that names it} for each real filesystem that is writable, or that `stop_of` reads as
     stopped; never one read-only by its nature, nor one with a mount that says `ro` where the filesystem does too (not
-    counted); a mount read-only on its own (a read-only bind) names none.
+    counted), nor another user's FUSE mount (`anothers_fuse`); a mount read-only on its own (a read-only bind) names
+    none.
     A filesystem mounted twice (a bind of a subdirectory, a btrfs subvolume, another mount of the same disk) is named
     by a mount outside off-limits.txt, then the mount of its whole tree (root is /), then the shortest path."""
     on_purpose = {m.dev for m in mounts if "ro" in m.opts.split(",") and "ro" in m.super_opts.split(",")}
+    ids = own_ids()
     chosen = {}
     for m in mounts:
-        if m.fstype in SKIP_FS or "ro" in m.opts.split(",") or m.dev in on_purpose:
+        if m.fstype in SKIP_FS or "ro" in m.opts.split(",") or m.dev in on_purpose or anothers_fuse(m, ids):
             continue
         if "ro" in m.super_opts.split(",") and not stop_of(m):
             continue    # read-only by its nature or a property (erofs), not stopped: not measured
@@ -757,10 +789,15 @@ Unread = namedtuple("Unread", "mount level words keys hung", defaults=(False,))
 
 
 def unread_entry(m, e):
-    """The Unread for Mount `m`, whose fill read raised `e`: NoReply, or an OSError (the filesystem's answer)."""
+    """The Unread for Mount `m`, whose fill read raised `e`: NoReply, or an OSError (the filesystem's answer); or, for
+    `e` None, answered 0 bytes used and 0 available, a fill with no size to measure."""
     where = "%s (%s on %s)" % (cell(m.target, 80), cell(m.fstype, 20), cell(m.source, 80))
     mount = cell(m.target, 80)
-    if isinstance(e, NoReply):
+    if e is None:
+        level, words = "warn", Words(
+            "0 used 0 free", "%s could not be measured: its fill (statvfs) answers 0 bytes used and 0 available, so its "
+            "fill is not known" % where, "%s answers 0 bytes used and 0 available" % mount)
+    elif isinstance(e, NoReply):
         level, words = "fail", Words(
             "no answer", "%s does not answer: a read of its fill (statvfs) got no answer in %d s, so its fill is not "
             "known and what uses it may hang" % (where, DISK_READ_S), "%s did not answer" % mount)
@@ -781,15 +818,17 @@ def unread_entry(m, e):
 
 def collect_disks(mounts, statvfs, globs, sizes=None, inodes=None, unread=None, unasked=None):
     """{mount: (used, total)} the way df counts: total = used + what a non-root user can still use (blocks reserved
-    for root are neither). statvfs(path) -> (used, avail[, filesystem size[, inodes used, inodes total]]) or None; it
-    is never called on a path in off-limits.txt (`globs`) or below one, and all mounts are asked side by side, a thread
-    each, so several that hang cost one wait. When `sizes` is a dict it receives each mount's filesystem size (df's Size
-    column). When `inodes` is a dict it receives each mount's (used, total) inodes, as df -i counts them; a filesystem
-    with no inode table (btrfs, vfat) says 0 and gets no entry. When `unread` is a dict it receives an Unread
-    (`unread_entry`) for each mount whose statvfs raised NoReply (no answer: a FUSE daemon that stopped answering) or an
-    OSError (the filesystem answered an error: ENOTCONN, or ECONNABORTED for a read in flight when it went, is a FUSE
-    mount whose connection is gone, what serves it stopped or cut off; any other errno one that could not be read). When
-    `unasked` is a list it receives each mount the tool could not ask (CannotAsk)."""
+    for root are neither). statvfs(path) -> (used, avail[, filesystem size[, inodes used, inodes total]]); it is never
+    called on a path in off-limits.txt (`globs`) or below one, and all mounts are asked side by side, a thread each, so
+    several that hang cost one wait. A mount is measured when its answer has some bytes used or available. When `sizes`
+    is a dict it receives each measured mount's filesystem size (df's Size column). When `inodes` is a dict it receives
+    each measured mount's (used, total) inodes, as df -i counts them; a filesystem with no inode table (btrfs, vfat) says
+    0 and gets no entry. When `unread` is a dict it receives an Unread (`unread_entry`) for each mount whose statvfs
+    raised NoReply (no answer: a FUSE daemon that stopped answering) or an OSError (the filesystem answered an error:
+    ENOTCONN, or ECONNABORTED for a read in flight when it went, is a FUSE mount whose connection is gone, what serves it
+    stopped or cut off; any other errno one that could not be read), or answered 0 bytes used and 0 available (a
+    mergerfs pool none of whose branches answers does, as a success: its fill is not known). When `unasked` is a list it
+    receives each mount the tool could not ask (CannotAsk)."""
     usage = {}
     named = {m.target: m for m in filesystems(mounts, globs).values()}
     targets = [t for t in disk_targets(mounts, globs) if not never_stat(t, globs)]
@@ -808,10 +847,10 @@ def collect_disks(mounts, statvfs, globs, sizes=None, inodes=None, unread=None, 
         if isinstance(e, CannotAsk):
             if unasked is not None:
                 unasked.append(target)
-        elif e is not None:
+        elif e is not None or r[0] + r[1] == 0:    # an error, no answer, or 0 used and 0 available
             if unread is not None:
                 unread[target] = unread_entry(named[target], e)
-        elif r and r[0] + r[1] > 0:
+        else:
             usage[target] = (r[0], r[0] + r[1])
             if sizes is not None:
                 sizes[target] = r[2] if len(r) > 2 else r[0] + r[1]
@@ -1157,9 +1196,12 @@ def judge_unread(unread):
     with no answer is a mount that programs hang on; as every card fail, it opens its case at its second sighting) or
     answered ENOTCONN or ECONNABORTED (the connection to what serves it is gone: it stopped or was cut off, so every
     read and write on it fails); a warn when it answered any other error (a FUSE daemon
-    passes its own errors through, so the filesystem is known only not to answer its fill). One key for the three, so a
-    hung daemon that is killed is one case whose words change. It lasts while the mount answers so, and closes once it
-    is read again or unmounted; while it is open, the keys its entry leaves unknown hold their findings."""
+    passes its own errors through, so the filesystem is known only not to answer its fill) or 0 bytes used and 0
+    available (the card can't tell a mergerfs pool that lost every branch from a filesystem with no size of its own: a
+    pseudo filesystem SKIP_FS doesn't name, whose fix is its type there, or a FUSE one with no statfs of its own, for
+    which libfuse answers every count 0, fuse-3.17.4 lib/fuse_lowlevel.c do_statfs). One key for all four, so a hung
+    daemon that is killed is one case whose words change. It lasts while the mount answers so, and closes once it is
+    read again or unmounted; while it is open, the keys its entry leaves unknown hold their findings."""
     j = Judged()
     for mount, u in sorted(unread.items()):
         j.add(u.level, "unread:" + mount, u.words.finding)
@@ -1598,9 +1640,10 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
             report.metric(metric, round(value, 2))
     for mount, (used, total) in sorted(usage.items()):
         report.metric("disk_pct." + metric_name(mount), round(used / total * 100.0, 2))
-    # a mount measured that the card could not read or could not ask this run (unread: no answer, not connected or an
-    # error; or not asked): 1 each run, which disk-trend reads as "its trend is unknown" so its open "fills in about
-    # N h" holds; under the mount's disk_pct name (metric_name), the key that finding was opened under
+    # a mount measured that the card could not read or could not ask this run (unread: no answer, not connected, an
+    # error, or 0 used and 0 available; or not asked): 1 each run, which disk-trend reads as "its trend is unknown" so
+    # its open "fills in about N h" holds; under the mount's disk_pct name (metric_name), the key that finding was
+    # opened under
     for mount in sorted(set(unread) | set(unasked)):
         report.metric("disk_gap." + metric_name(mount), 1)
     for mount, (used, total) in sorted(inodes.items()):
