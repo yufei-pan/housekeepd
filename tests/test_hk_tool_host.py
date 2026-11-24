@@ -808,8 +808,8 @@ def test_a_sign_in_the_mount_table_wins_and_nothing_else_is_read(tmp_path, monke
     assert read == [] and calls == ["/srv/xfs"]
 
 
-NOT_CONNECTED = ("/srv/fuse (fuse on /srv/fuse-src) is not connected: the program that serves it has stopped, or the "
-                 "kernel cut it off, so nothing on it can be read or written (Transport endpoint is not connected)")
+NOT_CONNECTED = ("/srv/fuse (fuse on /srv/fuse-src) is not connected: what serves it has stopped or was cut off, so "
+                 "nothing on it can be read or written (Transport endpoint is not connected)")
 NO_ANSWER = ("/srv/fuse (fuse on /srv/fuse-src) does not answer: a read of its fill (statvfs) got no answer in 20 s, so "
              "its fill is not known and what uses it may hang")
 
@@ -964,8 +964,9 @@ def ok_line(frsize=1, blocks=1000, bfree=500, bavail=500, files=100, ffree=50):
 
 def test_the_real_ask_reads_what_statvfs_reads_and_raises_its_errors(tmp_path):
     """The real child (no stand-in): on a real folder the numbers os.statvfs gives, on a missing path
-    ENOENT. A filesystem other tests write to moves between two reads, so the ask is compared where two reads around it
-    agree: the test's own folder's, else /dev's or /'s, which the suite doesn't write."""
+    ENOENT. A filesystem other tests write to can move and move back between two reads, so a try counts only where the
+    ask and the two reads around it all agree, up to 20 tries on the test's own folder, else /dev, else /, which the
+    suite doesn't write; a child that reads wrong never agrees."""
     folder = tmp_path / "real"
     folder.mkdir()
     numbers = lambda path: (lambda st: host.fill(st.f_frsize, st.f_blocks, st.f_bfree, st.f_bavail, st.f_files,
@@ -974,9 +975,8 @@ def test_the_real_ask_reads_what_statvfs_reads_and_raises_its_errors(tmp_path):
     for path in (str(folder), "/dev", "/"):
         for _ in range(20):
             before, got, after = numbers(path), host.ask_fill(host.run_cmd, path, "0:99"), numbers(path)
-            if before == after:
+            if before == got == after:
                 agreed.append(path)
-                assert got == before, path
                 break
         if agreed:
             break

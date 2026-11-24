@@ -758,7 +758,7 @@ def unread_entry(m, e):
             "known and what uses it may hang" % (where, DISK_READ_S), "%s did not answer" % mount)
     elif e.errno == errno.ENOTCONN:
         level, words = "fail", Words(
-            "not connected", "%s is not connected: the program that serves it has stopped, or the kernel cut it off, so "
+            "not connected", "%s is not connected: what serves it has stopped or was cut off, so "
             "nothing on it can be read or written (Transport endpoint is not connected)" % where,
             "%s is not connected" % mount)
     else:

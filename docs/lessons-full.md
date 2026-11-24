@@ -1602,8 +1602,8 @@ entries go last, in the same commit as the change:
   `readonly:<mount>`, and a measured one stays measured (an off-limits one is never measured, as before). A mount the
   card measures whose statvfs answers ENOTCONN (a FUSE mount whose connection is gone, its daemon stopped or cut off by
   the kernel; the types `SKIP_FS` lists, a mount read-only on its own and an off-limits path are never asked) is a new
-  `fail` finding, `unread:<mount>` ("is not connected: the program that serves it has stopped, or the kernel cut it off,
-  so nothing on it can be read or written"; the key this day's entry "A call the kernel can hold past a kill is made by
+  `fail` finding, `unread:<mount>` ("is not connected: what serves it has stopped or was cut off, so nothing on it can
+  be read or written"; the key this day's entry "A call the kernel can hold past a kill is made by
   a child the caller can leave" gave it), named first among the red entries of the card's disks line, with the stopped
   ones; a statvfs failing with any other error left the mount out without a word, as before (that entry made it a `warn`
   under the same key). Probed on a 7.0 kernel (loop and device-mapper devices and a FUSE mount in a container,
@@ -1628,8 +1628,8 @@ entries go last, in the same commit as the change:
   read; if it is, it is a finding of its own, and only a lasting answer is a fail of this kind (in this day's later
   entries' levels: no answer, or ENOTCONN; any other errno warns): a FUSE daemon passes its own errors through (probed:
   EIO, ENOSYS, EACCES), so an error from a live daemon says only what was seen. One that passes on an ENOTCONN of its
-  own backend can't be told from a cut connection (not probed whether a real one does), so the finding names the usual
-  cause. Where the shown state says nothing of a stop, read the flag the kernel itself tests before it refuses a write,
+  own backend can't be told from a cut connection (not probed whether a real one does), so the finding says only that
+  what serves the mount has stopped or was cut off. Where the shown state says nothing of a stop, read the flag the kernel itself tests before it refuses a write,
   after listing every path that sets it (the lesson before this one), and never infer a stop from what fails; find it by
   a name that outlives the disk, as the disk's removal comes after the stop. A state that reads like a finding's but
   breaks what that finding's readers rely on (`readonly:` promises that a measured filesystem stays measured; a mount
