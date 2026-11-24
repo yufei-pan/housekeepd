@@ -114,8 +114,26 @@ through `hktool.run_cmd` with `DISK_READ_S`, 20 s), never in the tool's own proc
 prints `ok <frsize> <blocks> <bfree> <bavail> <files> <ffree>` or `errno <n>`, read by a strict rule; no answer in time
 is "no answer", and anything else (no child started, other text) is a source that failed for the run: exit 3, with no
 `unread:` finding and no `unknown` line for the mount (a stop its mount table line shows is a finding, as for any
-mount). A mount that did not answer, answered ENOTCONN or ECONNABORTED (its connection gone) or answered another error
-is one finding, `unread:<mount>` (a fail, a fail, a warn), with `unknown` lines for its `disk:` and `inodes:` keys. An
+mount). A mount that did not answer, answered ENOTCONN or ECONNABORTED (its connection gone), answered another error or
+answered 0 bytes used and 0 available is one finding, `unread:<mount>` (a fail, a fail, a warn, a warn), with `unknown`
+lines for its `disk:` and `inodes:` keys. When none of a mergerfs pool's branches answers, the pool answers 0 and 0 as a
+success (2.42.0, probed: every branch folder gone, every branch a dead FUSE mount, or a mix; its statfs skips a branch
+that fails, and with any left it answers theirs). The card can't tell that from a filesystem that counts nothing as used
+or available: one with no size of its own (a FUSE one with no statfs of its own gets every count 0 from libfuse), or one
+with a size, nothing used and nothing available (an empty pool with `statfs-ignore=nc` and every branch tagged NC:
+probed, 15360 blocks, all free, `bavail` 0). So it is a warn, for every type. A pseudo filesystem that `SKIP_FS` doesn't
+list may answer 0 used and 0 available too (`nfsd` did, before it was listed), or an error (ENOSYS, when it has no
+statfs), and then shows the warn on its host, where earlier versions dropped a 0 used and 0 available one without a
+word. The fix for one is its type in `SKIP_FS`, as `nfsd` got, or its mount's path in the host's `off_limits` list in
+`hosts.toml` (housekeepd sends that list with every tool run, as `off-limits.txt`), which needs no change to the core;
+until then, or until it is unmounted, the warn stays. A FUSE mount (`fuse`, `fuseblk`,
+`fuse.<subtype>`) made without `allow_other` whose filesystem's options name a `user_id` or `group_id` other than the
+card's own (its real and effective ids) is another user's (or group's) own, so it is not measured or asked, as
+`SKIP_FS`'s types are not. With the fuse module's `allow_sys_admin_access` off, its default, the kernel lets no other
+caller into it, root included, and would answer the card's statvfs of it with every count 0 (v7.0.14 `fs/fuse/inode.c`
+`fuse_statfs`, `fs/fuse/dir.c` `fuse_allow_current_process`; the kernel prints both ids on every fuse and fuseblk
+mount); with it set the kernel would let root in, and the card still leaves the mount out, as it does not read the
+parameter. virtiofs, a type of its own that the kernel checks as `allow_other`, is measured. An
 XFS mount point is `stat()`ed (the shut-down check, `readonly:`) only when its own fill read answered, an error
 included: a stat of a mount that hangs would hang the tool. One that got no answer is not, and its `readonly:` key is
 `unknown` too; one the tool could not ask is not either, and needs no line, as its run is exit 3. A hang that begins
@@ -151,8 +169,8 @@ there again keeps its major:minor, so while a child of the old mount still waits
 **The disks' metrics and `disk-trend`.** The host card writes `disk_pct.<name>` for each mount whose fill read answers
 some bytes used or available, `inode_pct.<name>` where that filesystem has an inode table (btrfs and vfat have none),
 and `disk_gap.<name>` (1) for each mount it measures but could not read or could not ask this run: an `unread:` one at
-any level, or one it could not ask (that one makes the run exit 3, an unread one doesn't; an exit-3 run's metrics are
-stored all the same).
+any level (0 bytes used and 0 available included), or one it could not ask (that one makes the run exit 3, an unread
+one doesn't; an exit-3 run's metrics are stored all the same).
 A mount's name (`metric_name`) is one per path, the same on every run, with nothing stored: `root` for `/`; the path's
 slug (each run of characters other than ASCII letters and digits one `_`, the ends trimmed) where the slug is not
 `root`, `/` and the slug with each `_` read as a `/` give the path back, and it has at most 54 characters; else the slug

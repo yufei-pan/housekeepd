@@ -1828,3 +1828,53 @@ entries go last, in the same commit as the change:
   in any one place (a reader's window, the store's years), and write the odds down with what was counted. Test it by
   enumerating a small alphabet's inputs, and long ones around the limit, through the format's own writer and parser. Of
   two kinds of input the old form folded together, rename the smaller kind, counted on the real inputs.
+
+## 2026-11-23 A success that holds no measurement is "could not measure", and a refusal that answers as one is told by the kernel's own rule
+- Changed: the host card's `unread:<mount>` (its definition in the README: a mount the card measures but could not read)
+  gains a fourth shape: a mount whose fill read (statvfs) answers 0 bytes used and 0 available, which the card dropped
+  before (`used + available > 0` was the rule that kept a fill). It is a `warn`, for every type, in words that say only
+  what was read ("could not be measured: its fill (statvfs) answers 0 bytes used and 0 available, so its fill is not
+  known"), with `unknown [disk:<mount>]` and `unknown [inodes:<mount>]` so the mount's open findings hold, and a
+  `disk_gap` sample, so `disk-trend`'s open `disk-fast:` finding holds too. Which mounts the card measures changes in
+  one place: a FUSE mount (`fuse`, `fuseblk`, `fuse.<subtype>`) made without `allow_other` whose `user_id` or
+  `group_id`, in its filesystem's options (mountinfo), is not the card's own (its real and effective ids must all equal
+  it; the kernel also checks the saved ids, which an exec leaves equal to the effective ones, so for the child the card
+  starts the two checks agree) is not measured or asked, as `SKIP_FS`'s types are not. `SKIP_FS` gained the kernel's
+  types that answer every count 0 for good (read at the v7.0.14 source: `resctrl`, `binder`, `xenfs`, `smackfs`,
+  `functionfs`, `gadgetfs`, `ocfs2_dlmfs`, `apparmorfs`) and `fuse.vmware-vmblock` (open-vm-tools), a FUSE daemon with
+  no statfs of its own. The
+  deferred entry "A mount whose fill reads 0 used and 0 available leaves the host card without a word" and its README
+  line are gone: this builds its plan, for every type.
+- Why we had to change: probed on mergerfs 2.42.0 in a throwaway container (2026-11-23): a pool none of whose branches
+  answers (every branch folder gone, every branch a dead FUSE mount, or a mix) answers statvfs as a success with every
+  count 0, so the card gave it nothing: no fill, no `unread:`, no `unknown` line. By the code (not run on a host; the
+  new engine and `disk-trend` tests fail on the old code), its open `disk:` and `inodes:` findings then closed after two
+  runs (a pushed fail as "Resolved"), and `disk-trend` closed its `disk-fast:` finding 6 h after the mount's last
+  sample, though nothing was read. The kernel gives the same zeros for a FUSE mount whose caller it does not let in
+  (`fs/fuse/inode.c` `fuse_statfs` at v7.0.14: a success with only the type set; root is let in only with `allow_other`,
+  with ids equal to the mount's, or with the fuse module's `allow_sys_admin_access`), so a desktop user's own FUSE mount
+  would have been a false amber the moment every 0/0 was named.
+- Original design was wrong because: a count of zero meant the filesystem was not measured: first a size check, then
+  used plus available (df's way of counting), with no reason recorded for zero counts. It also kept pseudo filesystems
+  with no fill off the card (`nfsd`, found later, is one), and it applied to every answer. Three things answer every
+  count 0 and the counts alone cannot tell them apart: a filesystem that lost what serves it (a pool with no branch
+  left), a type that has no fill and never will (a pseudo filesystem, or a FUSE daemon with no statfs of its own, for
+  which libfuse answers every count 0), and a FUSE mount whose caller the kernel refuses. None of the six fields the
+  probe read (`f_frsize`, `f_blocks`, `f_bfree`, `f_bavail`, `f_files`, `f_ffree`) tells a lost pool from a refused
+  read, and a pseudo filesystem's `f_frsize` of 4096 is also that of a healthy pool with `statfs-ignore=nc` and every
+  branch tagged NC, which answers 15360 blocks with nothing used or available, a sized 0/0, so "no size" is false for
+  it; a signal that rests on how each implementation happens to fill a field is no rule to build on. Dropping the answer
+  or showing it as 0 percent of 0 is a wrong result either way. It is a warn, not a fail, because two healthy things
+  answer zeros for good, and a red that never clears is worse than an amber; and not silence, which is the wrong result
+  this fixes.
+- Lesson: a success that holds no measurement is "could not measure", never a measure of nothing and never dropped: say
+  only what was read (no size or cause the card cannot know), hold the keys the measure would have moved (`unknown`
+  lines) and give the trend reader its gap. The one exception is a refusal the mount table shows: where the kernel
+  refuses a caller while answering as a success, by a rule whose inputs mountinfo shows (a FUSE mount's owner and
+  `allow_other`), that rule decides, read as the kernel applies it (every one of the caller's ids, real, effective and
+  saved), and the refused mount is left out before it is asked: the zeros decide nothing. For such a mount the one input
+  mountinfo does not show, the fuse module's `allow_sys_admin_access` (off by default), is not read: with it set the
+  kernel also lets in a caller with CAP_SYS_ADMIN, and the card still leaves the mount out. A refusal mountinfo does not
+  show reaches the warn. Naming a state that was silent turns every type that sits in it into a lasting finding, so list
+  the types known from their source to answer zeros for good in the skip list in the same change, and say that one
+  missing from it shows the warn until it is listed.

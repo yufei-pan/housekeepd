@@ -926,22 +926,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a message is seen to mislead a session.
 - Approved: 2026-11-06, "I want to explicitly allow this".
 
-### A mount whose fill reads 0 used and 0 available leaves the host card without a word
-- Kind: deferred.
-- What the operator sees: when a mount's fill read (statvfs) answers a size of 0 with nothing available, the host
-  card gives it no fill, no finding and no metric, as it does for a pseudo filesystem.
-  - A mergerfs pool answers that way, as a success, when none of its branches answers: every branch folder gone, or
-    every branch a dead FUSE mount (mergerfs 2.42.0, probed; its statfs, in `src/fuse_statfs.cpp`, skips a failing
-    branch).
-  - The pool's open `disk:` and `inodes:` findings then close as resolved after two runs, and `disk-trend`'s after its
-    6 h, though nothing was read.
-- Why: the same rule keeps pseudo filesystems that `SKIP_FS` doesn't list off the card, and a FUSE filesystem with no
-  fill read of its own may answer zeros for good. Telling a mount that can't be read from one that has no fill needs a
-  read of every host's mounts first. That is its own change.
-- Plan: read which measured mounts answer 0/0 today; then count such an answer from a FUSE filesystem as a mount the
-  card could not read (`unread:`), with its keys held as for any other.
-- Revisit when: the next change to the host card's disk reads, which builds that plan.
-
 ### A secret marked only by its section or parent, or not key-shaped under a plain name, is known only as its line
 - Kind: known limitation.
 - What the operator sees: in a file under `secret_paths`, a password whose only secret marker is its section or
