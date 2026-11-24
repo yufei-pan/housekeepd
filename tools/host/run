@@ -29,11 +29,17 @@ NET_SKIP = re.compile(r"^(lo|veth|tap|fw|docker\d+$|br-[0-9a-f]{12}$)")
 # serve no disk of this host. nfsd is the NFS server's control filesystem (/proc/fs/nfsd): it answers statvfs with
 # zeros (read on a real host, 2026-11-23: f_blocks, f_bfree, f_bavail, f_files and f_ffree all 0), so it was never
 # measured, and each run asked it through a child for nothing. A type with no fill that is missing here is an `unread:`
-# warn on its host (it answers 0 used and 0 available, or an error: `collect_disks`): the fix is its type here.
+# warn on its host (it answers 0 used and 0 available, or an error such as ENOSYS: `collect_disks`): the fix is its type
+# here. Read at the source (a kernel at v7.0.14; not seen on a real host), these answer every count 0 for good: their
+# statfs is `simple_statfs` (fs/libfs.c), which sets no count, or kernfs's, which calls it: resctrl (kernfs), binder
+# (binderfs), xenfs, smackfs, functionfs, gadgetfs, ocfs2_dlmfs and apparmorfs. So does fuse.vmware-vmblock
+# (open-vm-tools' vmblock-fuse), a FUSE daemon with no statfs of its own, for which libfuse answers every count 0
+# (lib/fuse.c fuse_fs_statfs).
 SKIP_FS = {"proc", "sysfs", "tmpfs", "devtmpfs", "overlay", "squashfs", "nfs", "nfs4", "cifs", "smb3", "fuse.sshfs",
            "autofs", "cgroup", "cgroup2", "devpts", "mqueue", "securityfs", "pstore", "bpf", "tracefs", "debugfs",
            "configfs", "fusectl", "hugetlbfs", "binfmt_misc", "efivarfs", "rpc_pipefs", "nsfs", "ramfs", "fuse.lxcfs",
-           "fuse.gvfsd-fuse", "fuse.portal", "9p", "selinuxfs", "nfsd"}
+           "fuse.gvfsd-fuse", "fuse.portal", "9p", "selinuxfs", "nfsd", "resctrl", "binder", "xenfs", "smackfs",
+           "functionfs", "gadgetfs", "ocfs2_dlmfs", "apparmorfs", "fuse.vmware-vmblock"}
 UPDATE_UNITS = ("update.service", "apt-daily-upgrade.service", "dnf-automatic.service")
 WARN_PCT, FAIL_PCT = 90, 95    # a disk's fill: in the measured week no real filesystem reached 90%, so it never misfired
 WEAR_WARN = 90    # NVMe wear used: the drive's own figure, 100 being its rated life

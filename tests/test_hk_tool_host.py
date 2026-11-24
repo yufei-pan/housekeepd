@@ -1780,6 +1780,21 @@ def test_nfsd_is_never_measured():
 
 
 # -- nvme and ssd ----------------------------------------------------------------------------------
+@pytest.mark.parametrize("fstype, target", [
+    ("resctrl", "/sys/fs/resctrl"), ("binder", "/dev/binderfs"), ("xenfs", "/proc/xen"),
+    ("smackfs", "/sys/fs/smackfs"), ("functionfs", "/dev/ffs"), ("gadgetfs", "/dev/gadget"),
+    ("ocfs2_dlmfs", "/dlm"), ("apparmorfs", "/sys/kernel/security/apparmor"),
+    ("fuse.vmware-vmblock", "/run/vmblock-fuse"),
+])
+def test_a_type_whose_statfs_answers_every_count_0_for_good_is_never_measured(fstype, target):
+    """R89: with a 0 used and 0 available answer now an `unread:` warn, these stock types (read at the v7.0.14 source:
+    their statfs is simple_statfs, or kernfs's, which calls it; a FUSE daemon with no statfs of its own gets every count
+    0 from libfuse) would show a warn that never ends. Each is named by the type the kernel registers it under."""
+    mounts = host.read_mounts(mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
+                                         (fstype, target, fstype, "rw,relatime", "0:52", "/")]))
+    assert host.disk_targets(mounts, GLOBS) == ["/"]
+
+
 
 def nvme(ctrl, **smart):
     return {"ctrl": ctrl, "smart": smart, "temp": 40.0, "model": "M"}
