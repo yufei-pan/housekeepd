@@ -289,8 +289,9 @@ def test_a_filesystem_with_no_inode_count_says_so(tmp_path, monkeypatch):
 def test_a_mounts_metric_name_is_its_slug_only_where_that_reads_back_as_its_path():
     """`root` is / alone. A path keeps its slug (each run of characters other than ASCII letters and digits one `_`, the
     ends trimmed) where the slug is not `root`, `/` and the slug with each `_` read as `/` give the path back, and it
-    fits NAME_MAX: a plain data mount (ASCII letters, digits and `/`) keeps its name. Any other path gets its slug cut
-    to at most 45 characters, a `-` and 8 hex digits of the SHA-256 of the path's bytes, with no newline. The names are
+    fits NAME_MAX: a data mount of ASCII letters, digits and `/` keeps its name, unless it is /root or its slug is over
+    NAME_MAX. Any other path gets its slug cut to at most 45 characters, a `-` and 8 hex digits of the SHA-256 of the
+    path's UTF-8 (no newline). The names are
     pinned: a stored name is an API, the same on every run, process and host, with nothing stored."""
     import hashlib
     assert host.metric_name("/") == "root" and host.metric_name("/media/store") == "media_store"

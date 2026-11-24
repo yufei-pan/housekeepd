@@ -1784,7 +1784,7 @@ entries go last, in the same commit as the change:
   `/root` (and `/--`: all `root`), or two long paths that agree past the cut. While both were measured the parser kept
   the last value per name, so one mount's fill never reached `disk-trend`, with no word; measured at different times,
   their samples joined one series, and a slope through points of two filesystems most likely opened a false "fills in
-  about 0.1 h" once (never pushed). About a third of one host's 1533 `disk_pct` names were at the cut, throwaway
+  about 0.1 h" once (no push of its own; a daily digest listed it once). About a third of one host's 1533 `disk_pct` names were at the cut, throwaway
   mounts under deep paths. The entry before this one matched `disk_gap`'s family length to `disk_pct`'s so the two met
   at the cut; `inode_pct.` still cut one character sooner, so a long mount's three families did not carry one name.
 - Original design was wrong because: a slug is a display clean-up, and as a key it makes many inputs one, which
@@ -1798,10 +1798,9 @@ entries go last, in the same commit as the change:
   and a hash makes a shared name unlikely, never impossible. Two names meet where a reader puts them together:
   `disk-trend`, over the names with a sample in its 6 h window (a false trend), and the store, which keeps a name's
   series for a year (`hk history` reads any span). Two of n hashed names share a hash with odds about n² / 2³³, so 8
-  hex digits: about 1 in 7,000 at the 1,089 `disk_pct` names of the busiest 6 h that host was seen with (at most: 1,051
-  of throwaway test mounts and the 38 live ones), about 1 in 3,650 over the 1,533 names it ever stored. Those were the
-  old names, which folded some mounts into one, so the counts are lower bounds; and the 45 characters before the hash
-  add no margin where throwaway mounts share them (every cut name sampled shares its first 45).
+  hex digits. Taking every `disk_pct` name of that host's store as hashed, a ceiling: about 1 in 7,000 at the about
+  1,090 names of its busiest 6 h (nearly all throwaway mounts of tests), about 1 in 3,650 over the 1,533 it ever
+  stored.
 - What was keyed by the old names, and its fate (2026-11-05 "Replacing a thing also replaces who owns what was keyed
   to its name"): the stored samples of a renamed mount stay under its old name until the store's keep times end them
   (`hk history` reads them so) and don't join its new series; one exception is below. `disk-trend` reads 6 h, so a
@@ -1810,16 +1809,20 @@ entries go last, in the same commit as the change:
   80% or more, then closes. A `disk-fast:<old name>` key held in the store (a safe-list entry, an Expected item) stops
   matching; the fleet has none. The host card's own findings (`disk:`, `inodes:`, `unread:`, `readonly:`) are keyed by
   the whole path and keep their keys. `disk-trend` is the only code that decides from these names; `hk history` and the
-  raw card show them when asked, the page charts only names a chart block lists, and no tool prints one for these.
-  - The exception is a kept name that another mount shared on master. Master stored the value written last, in path
-    order, so where the other mount's path sorts after the keeper's (`/root` beside `/`, `/srv/a_b` beside
-    `/srv/a/b`), the kept name's series steps from that mount's fill to the keeper's own, and for up to 6 h
-    `disk-trend` can print a false "fills in about N h" for the keeper where it is at 80% or more and fuller than the
-    other (a `fail`, which pushes; reproduced in review with the real card and `disk-trend`). A twin with `-` or a
-    space sorts before `/`, so nothing steps.
+  raw card show them when asked, and so do `disk-trend`'s own lines and the card's metrics block in the page's kept
+  output; the page charts only names a chart block lists, and no tool's chart block lists these.
+  - The exception is a name that two mounts shared on master and one keeps. Its series goes on with the keeper's fill,
+    so the renamed one's open `disk-fast:` finding under it is judged on the keeper's trend and closes once that makes
+    none, though the renamed mount may be as full as before. And master stored the value written last, in path order,
+    so where the other mount's path sorts after the keeper's (`/root` beside `/`, `/srv/a_b` beside `/srv/a/b`), the
+    kept name's series steps from that mount's fill to the keeper's own, and for up to 6 h `disk-trend` can print a
+    false "fills in about N h" for the keeper where it is at 80% or more and fuller than the other (a `fail` under
+    3 h, which pushes; a `warn` from 3 to 24 h; reproduced in review with the real card and `disk-trend`). Where the
+    two paths first differ at a `-` or a space, which sort before `/`, the old name held the keeper's value already and
+    nothing steps.
   - No alias: it would need each mount's old slug, the many-to-one map this change removes, written beside the new name
-    for the 6 h of the one reader's window, to save 4 h of trend on the renamed mounts. The upgrade is deployed with no
-    `disk-fast:` finding open and with no host measuring two mounts that shared a name, instead.
+    for the 6 h of the one reader's window, to save 4 h of trend on the renamed mounts. So deploy the upgrade with no
+    `disk-fast:` finding open and with no host measuring two mounts that share an old name, instead.
 - Lesson: a name built from outside text for a format with its own alphabet and length keeps its readable form only
   where that reads back to its one input and fits whole beside the longest prefix its writer puts before it (the family
   name here); every other input gets a form the readable one never takes (a mark it never holds, then a hash of the
