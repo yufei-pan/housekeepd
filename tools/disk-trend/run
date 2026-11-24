@@ -2,11 +2,11 @@
 """Filesystems filling fast (housekeepd detector `disk-trend`; Python 3.9; read-only; run_on = "local").
 
 It runs on the daemon's host once per watched host (HK_HOST) and reads only the daemon's API: the host card's
-`host.disk_pct.<slug>` metrics with a sample in the last 6 h (/api/metrics) and 6 h of each (/api/history), and its
-`host.disk_gap.<slug>` metrics with a sample in the last 15 min, the filesystems it measures but could not read lately
-(no answer, not connected, an error, or not asked). A least-squares slope over samples spanning at least 4 h projects
-when the filesystem is full; the hours to full are rounded to 0.1 as shown, and the lines below judge that number. At
-80% or more and filling:
+`host.disk_pct.<slug>` metrics with a sample in the last 6 h (/api/metrics) and 6 h of each it judges (/api/history),
+and its `host.disk_gap.<slug>` metrics with a sample in the last 15 min, the filesystems it measures but could not read
+lately (no answer, not connected, an error, or not asked). A least-squares slope over samples spanning at least 4 h
+projects when the filesystem is full; the hours to full are rounded to 0.1 as shown, and the lines below judge that
+number. At 80% or more and filling:
 - under 3 h to full: a rule `fail`;
 - 3 to 24 h: a `warn` in a detector block (housekeepd opens a detector case).
 
@@ -17,12 +17,12 @@ A filesystem whose trend is not known is not judged: it gets an `unknown [disk-f
 - one at 80% or more whose last sample is over 15 min old while the card reports: it went near full, and gone is no
   proof that it stopped filling;
 - a live one at 80% or more with under 4 h of samples: not known yet.
-Below 80% the last two could make no finding at any slope and are skipped quietly, so a young or a gone throwaway mount
-says nothing. While the card reports, a filesystem's `disk_pct` stops when the card could not read it (its `disk_gap`
-then says so), when it was unmounted, when it became read-only in a way the host card does not count as a stop (a
-remount read-only, say: `filesystems()` in the host tool; a stopped one stays measured), when it became off-limits,
-when another of its mounts names it now (a new slug), or when its fill read answers 0 bytes used and 0 free; a
-read-only root may be sampled once a day.
+Below 80% neither of the last two could make a finding at any slope, so neither gets a line: a young or a gone
+throwaway mount says nothing. While the card reports, a filesystem's `disk_pct` stops when the card could not read it
+(its `disk_gap` then says so), when it was unmounted, when it became read-only in a way the host card does not count as
+a stop (a remount read-only, say: `filesystems()` in the host tool; a stopped one stays measured), when it became
+off-limits, when another of its mounts names it now (a new slug), or when its fill read answers no bytes used and none
+available; a read-only root is sampled only while it is mounted read-write (once a day, say).
 
 Exit 3 (incomplete), with no findings, when the API does not answer or the host card is not reporting: its
 `host.cpu_pct`, which every host has, has no sample in the last 15 min. A filesystem whose history cannot be read is not

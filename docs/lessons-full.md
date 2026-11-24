@@ -1739,3 +1739,31 @@ entries go last, in the same commit as the change:
   so at worst a run times out). It is 2026-11-05 "A process that has finished its job still gets a deadline" for a call
   no deadline can end: the deadline bounds only the caller's wait, and the child is left. One key for one thing that
   could not be read, whatever the cause: a cause that changes is one case.
+
+## 2026-11-23 A marker paired with a cut name is cut at the same place, and an unknown trend is said per key
+- Changed: the host card writes a new metric, `disk_gap.<slug>` (1), each run for each mount it measures but has no fill
+  for (an `unread:` one at any level, or one it could not ask), and `disk-trend` reads those names with a sample in the
+  last 15 min (`FRESH_S`). Such a filesystem is not judged, its history is not asked, and the run prints
+  `unknown [disk-fast:<slug>]` for it (2026-11-23 "A key a tool could not look at is said for that key"). Two cases that
+  made `disk-trend`'s whole run exit 3 now print that line too, with exit 0: a filesystem at 80% or more whose samples
+  stopped while the card reports, and a live one at 80% or more with under 4 h of samples. Exit 3 stays for the API not
+  answering, the card not reporting, and a history that can't be read.
+- Why we had to change: `disk-trend` reads the host card's `disk_pct` samples, and an unread mount writes none. For one
+  last at 80% or more `disk-trend` made its own runs on the host exit 3, but only while that last sample was in its 6 h
+  window; then an open "fills in about N h" closed as "Resolved" though nothing was read (the deferred entry "A
+  `disk-trend` finding of a mount at 80% or more that the host card can't read closes after 6 h", built and removed by
+  this change). The two exit-3 cases also held every other `disk-fast:` finding on the host for up to 6 h
+  and 4 h: on 2026-11-16 one throwaway mount that went at 97% made 36 runs in a row exit 3. The name's length came
+  up before the build: `Report.metric` cuts a metric's name at 64 characters, so `disk_pct.` keeps 55 characters of a
+  slug, and the first sketch's `disk_unread.` would keep 52. For a longer slug (530 of one host's 1533 `disk_pct` names
+  are at the cut, throwaway mounts under deep paths) the `unknown` line would name a key 3 characters shorter than the
+  open finding's, and the finding would close after all; a test with short names passes either way.
+- Original design was wrong because: "this filesystem's trend is unknown" was said for the whole run (exit 3) while it
+  is a fact of one key that can last hours, which the 2026-11-23 lesson already says is a line per key; and the only
+  sign that a mount was unread was the absence of its samples, which looks the same as a mount that went away.
+- Lesson: a reader that must tell "not read" from "gone" gets a sign of its own from the writer (a marker per thing, each
+  run), never infers it from a missing sample. Where a format cuts names at a length limit, a marker meant to meet a
+  record on their shared part cuts that part at the same place: give the two families names of the same length (or cut
+  the shared part before the family name goes on), and test with a name past the cut, through both readers. A trend
+  that is not known for one key (too short, gone near full, not read) is an `unknown` line for that key, not a
+  whole-run exit 3: exit 3 is for a source that failed for the run.
