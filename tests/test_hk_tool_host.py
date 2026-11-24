@@ -1629,6 +1629,18 @@ def test_top_processes(tmp_path):
     assert [p[2] for p in mem] == ["a", "b (x)", "c"] and mem[0][0] == 1000 * 5 * 4096
 
 
+def test_the_tool_leaves_out_the_pid_its_own_proc_names_self(tmp_path):
+    """The tool leaves itself out by the pid the table's own `self` link names. A fixture's table has none, so a fixture
+    process numbered like the test's own process is kept: leaving out os.getpid() dropped the busy VM of
+    test_vm_is_no_memory_hog_but_still_a_cpu_hog (pid 100) whenever the pytest worker running it was pid 100. A real
+    /proc still leaves out this process."""
+    from pathlib import Path
+    proc(tmp_path, os.getpid(), "busy", 100, 5)
+    assert os.getpid() in host.proc_snapshot(tmp_path)
+    real = host.proc_snapshot(Path("/"))
+    assert os.getpid() not in real and os.getppid() in real
+
+
 def test_process_names_stay_text():
     assert host.cell("a`b\nfail [x] y") == "a`b fail [x] y"    # one line: it cannot start a block or a finding
     for bad in ("```", "\n```status", "| x |", "<script>", "javascript:", "{\"label\"}"):
@@ -2255,26 +2267,23 @@ def test_disk_health_reads_get_the_measured_timeout():
 
 
 def test_every_disk_read_runs_at_once_so_many_disks_fit_in_the_tool_timeout(tmp_path):
-    """23 SSDs read 0.3 s each: in waves of 8 that is 3 x 0.3 s; with a thread per disk it is one read. At 20 s a read,
-    waves would put a host with many disks past the tool's 30 s."""
-    import threading
-    import time
-    lock, live, peak = threading.Lock(), [0], [0]
+    """23 SSDs whose reads each wait for all the others to have started (a barrier that breaks after its time if they
+    came in waves) cost one read's time: with a thread per disk they all start at once. At 20 s a read, waves of 8 would
+    put a host with many disks past the tool's 30 s. The 12 NVMe reads the same. A wait on the others, not reads that
+    overlap inside a fixed sleep: on a loaded host the threads can start further apart than any such sleep."""
+    def reads(n):
+        # 10 s, as test_all_mounts_are_asked_side_by_side waits: with four suites side by side (a load of up to 150 on
+        # 32 cores) the 23 reads' starts spread at most 0.81 s in 2400 runs, 0.28 s at the 99th percentile (2026-11-23)
+        barrier = threading.Barrier(n, timeout=10)
 
-    def slow_run(argv, timeout=10):
-        with lock:
-            live[0] += 1
-            peak[0] = max(peak[0], live[0])
-        time.sleep(0.3)
-        with lock:
-            live[0] -= 1
-        return 0, '{"smart_status": {"passed": true}}', ""
-    ssds = ["sd%s" % c for c in "abcdefghijklmnopqrstuvw"]
-    health = host.collect_ssd_health(ssds, slow_run)
-    assert peak[0] == 23    # all at once; waves of 8 would peak at 8 and take 0.9 s
-    assert set(health.values()) == {"ok"} and len(health) == 23
-    for i in range(12):    # the NVMe reads too
+        def run(argv, timeout=10):
+            barrier.wait()
+            return 0, '{"smart_status": {"passed": true}}', ""
+        return run, barrier
+    run, barrier = reads(23)
+    health = host.collect_ssd_health(["sd%s" % c for c in "abcdefghijklmnopqrstuvw"], run)
+    assert set(health.values()) == {"ok"} and len(health) == 23 and not barrier.broken
+    for i in range(12):
         (tmp_path / ("sys/class/nvme/nvme%d" % i)).mkdir(parents=True)
-    peak[0] = 0
-    assert len(host.collect_nvme(tmp_path, slow_run)) == 12
-    assert peak[0] == 12
+    run, barrier = reads(12)
+    assert len(host.collect_nvme(tmp_path, run)) == 12 and not barrier.broken

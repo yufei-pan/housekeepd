@@ -190,8 +190,14 @@ def cpu_pct(before, after):
 
 
 def proc_snapshot(root, self_pid=None):
-    """{pid: (cpu ticks, comm, rss pages)}, leaving out this tool."""
-    self_pid = os.getpid() if self_pid is None else self_pid
+    """{pid: (cpu ticks, comm, rss pages)}, leaving out this tool: `self_pid`, or else the pid that <root>/proc/self
+    names (the kernel's link to the reader's own entry, as `waiting_asks` reads it). A table with no such link (a test's
+    fixture) has no entry of this process, so it is read whole: os.getpid() is a pid of another table there."""
+    if self_pid is None:
+        try:
+            self_pid = int(os.readlink(str(root / "proc" / "self")))
+        except (OSError, ValueError):
+            pass
     out = {}
     try:
         entries = os.listdir(str(root / "proc"))
