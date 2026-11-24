@@ -32,7 +32,7 @@ def series(start_pct, per_h, hours=6.0, step_min=10, newest_age=60):
 
 
 def gap(newest_age=60, minutes=30):
-    """The host card's `host.disk_gap.<slug>` points (a 1 a minute) for a mount it could not read for `minutes`, until
+    """The host card's `host.disk_gap.<name>` points (a 1 a minute) for a mount it could not read for `minutes`, until
     newest_age seconds ago."""
     return [[NOW - newest_age - 60 * i, 1, 1, 1] for i in range(minutes)][::-1]
 
@@ -219,7 +219,7 @@ def test_disk_trend_a_full_filesystem_that_drops_off_a_reporting_card_is_unknown
 
 
 def test_disk_trend_a_filesystem_the_host_card_could_not_read_lately_is_unknown_whatever_its_samples():
-    """A slug with a `host.disk_gap.` sample in the last 15 min (FRESH_S) is not judged: it gets an `unknown` line for
+    """A name with a `host.disk_gap.` sample in the last 15 min (FRESH_S) is not judged: it gets an `unknown` line for
     its `disk-fast:` key, whatever its last fill and whether or not its `disk_pct` samples are in the 6 h window, gives
     no row and no finding, and its history is not asked; the others are judged and the run is whole."""
     cases = {
@@ -243,8 +243,8 @@ def test_disk_trend_a_filesystem_the_host_card_could_not_read_lately_is_unknown_
         assert not any("host.disk_pct.srv_fuse" in path for path in api.paths), why
 
 
-def test_disk_trend_a_root_the_host_card_could_not_read_is_unknown_under_its_slug_and_named_by_its_path():
-    """The key of root's open finding is `disk-fast:root` (its slug); only the words say `/`."""
+def test_disk_trend_a_root_the_host_card_could_not_read_is_unknown_under_its_name_and_named_by_its_path():
+    """The key of root's open finding is `disk-fast:root` (its name); only the words say `/`."""
     api = Api({"host.disk_pct.root": series(85, 2.0), "host.disk_gap.root": gap(), "host.disk_pct.srv": series(85, 2.0)})
     rc, text, p = go(api)
     assert rc == 0 and [f.key for f in p.findings] == ["disk-fast:srv"]
@@ -274,10 +274,13 @@ def test_disk_trend_with_no_answer_for_the_gap_list_is_incomplete():
     assert rc == 3 and p.findings == [] and p.unknown == {} and "did not answer" in text
 
 
-def test_disk_trend_names_the_slug_as_the_host_card_stores_it():
-    p = go(Api({"host.disk_pct.srv_store_data_d1": series(85, 2.0), "host.disk_pct.root": series(85, 2.0)}))[2]
-    texts = sorted(f.text for f in p.findings)
-    assert texts[0].startswith("/ fills in about") and texts[1].startswith("srv_store_data_d1 fills in about")
+def test_disk_trend_names_a_mount_as_the_host_card_stores_it():
+    """The host card's name, kept or hashed, taken as it is and never turned back into a path; root's is /."""
+    p = go(Api({"host.disk_pct.srv_store_data_d1": series(85, 2.0), "host.disk_pct.root": series(85, 2.0),
+                "host.disk_pct.srv_store_data-24827813": series(85, 2.0)}))[2]
+    assert sorted((f.key, f.text.split(" fills")[0]) for f in p.findings) == [
+        ("disk-fast:root", "/"), ("disk-fast:srv_store_data-24827813", "srv_store_data-24827813"),
+        ("disk-fast:srv_store_data_d1", "srv_store_data_d1")]
 
 
 def test_disk_trend_one_unreadable_history_still_judges_the_others():

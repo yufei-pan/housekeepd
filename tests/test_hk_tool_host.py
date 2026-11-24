@@ -299,8 +299,9 @@ def test_a_mounts_metric_name_is_its_slug_only_where_that_reads_back_as_its_path
     assert host.metric_name("/media/with space/x-y") == "media_with_space_x_y-29a08463"
     assert host.metric_name("/--") == "-887bbb67"    # no letter or digit: the hash alone
     plain = "/srv/" + "a" * 49    # a slug of 53, then 54, then 55 characters: the last one is cut and hashed
-    assert host.metric_name(plain) == plain[1:].replace("/", "_") and host.metric_name(plain + "b") == "srv_" + "a" * 49 + "b"
-    assert host.metric_name(plain + "bc") == "srv_" + "a" * 41 + "-" + hashlib.sha256((plain + "bc").encode()).hexdigest()[:8]
+    assert host.metric_name(plain) == "srv_" + "a" * 49 and host.metric_name(plain + "b") == "srv_" + "a" * 49 + "b"
+    digest = hashlib.sha256((plain + "bc").encode()).hexdigest()[:8]
+    assert host.metric_name(plain + "bc") == "srv_" + "a" * 41 + "-" + digest
     for path in ("/root", "/srv/a_b", "/media/with space/x-y", "/--", "/srv/é"):
         assert host.metric_name(path).endswith("-" + hashlib.sha256(path.encode("utf-8")).hexdigest()[:8]), path
     assert (host.NAME_MAX, host.HASH_HEX) == (54, 8)
@@ -1140,7 +1141,8 @@ def test_two_mounts_whose_slugs_matched_each_give_their_own_series_and_judgement
     assert trend.main([], get=Api(stored), out=out, now=NOW, host="hub") == 0
     p = blocks.parse(out.getvalue())
     assert sorted((f.level, f.key, f.text.split(" (")[0]) for f in p.findings) == [
-        ("fail", "disk-fast:" + nb, nb + " fills in about 1.5 h"), ("warn", "disk-fast:" + na, na + " fills in about 4.0 h")]
+        ("fail", "disk-fast:" + nb, nb + " fills in about 1.5 h"),
+        ("warn", "disk-fast:" + na, na + " fills in about 4.0 h")]
     assert p.unknown == {}
 
 
