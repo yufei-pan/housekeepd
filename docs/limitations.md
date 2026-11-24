@@ -926,24 +926,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a message is seen to mislead a session.
 - Approved: 2026-11-06, "I want to explicitly allow this".
 
-### Two mounts with the same slug share one metric name
-- Kind: deferred.
-- What the operator sees: the host card names a mount's metrics by a slug of its path (`slug()`: each run of
-  characters other than letters and digits becomes one `_`), and `Report.metric` cuts a metric name at 64 characters,
-  so `disk_pct.<slug>` and `disk_gap.<slug>` keep only a slug's first 55 characters. Two mounts whose slugs are the
-  same that far write one name: `/srv/pool-data` and `/srv/pool/data`, say, or two throwaway mounts in one scratch
-  folder whose paths agree past the cut.
-  - While both are measured, a run keeps one value per name, the last written (the mounts go in path order), so the
-    other mount's fill never reaches `disk-trend` and its trend is never judged, with no word.
-  - Measured at different times, their samples join into one series, and a slope through both can open a false
-    "fills in about N h". One was seen, never pushed, most likely this way, on a host whose agents mount throwaway
-    filesystems in their scratch folders, where about a third of the disk metric names are at the cut.
-  - While one of the two can't be read, the other's trend is `unknown` too.
-  - The host card's own findings (`disk:<mount>`, `inodes:<mount>`) use the whole path and are not affected.
-- Why: the fix makes a mount's metric name from its whole path, so no two mounts share one, which gives those mounts'
-  metrics new names once. How is that change's own design.
-- Revisit when: the next version, which starts right after this one.
-
 ### A mount whose fill reads 0 used and 0 available leaves the host card without a word
 - Kind: deferred.
 - What the operator sees: when a mount's fill read (statvfs) answers a size of 0 with nothing available, the host
@@ -958,7 +940,7 @@ change takes it. Reviewers read this first and don't raise these again.
   read of every host's mounts first. That is its own change.
 - Plan: read which measured mounts answer 0/0 today; then count such an answer from a FUSE filesystem as a mount the
   card could not read (`unread:`), with its keys held as for any other.
-- Revisit when: the version after the long-name fix above.
+- Revisit when: the next change to the host card's disk reads, which builds that plan.
 
 ### A secret marked only by its section or parent, or not key-shaped under a plain name, is known only as its line
 - Kind: known limitation.
