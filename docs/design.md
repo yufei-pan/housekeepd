@@ -148,18 +148,21 @@ finds another python3). Nothing is stored: the kernel keeps the stuck child, and
 the same path of another device is another filesystem, with another major:minor, and is asked; a block device mounted
 there again keeps its major:minor, so while a child of the old mount still waits, the new one reads "no answer" too.
 
-**The disks' metrics and `disk-trend`.** The host card writes `disk_pct.<slug>` and `inode_pct.<slug>` for each mount it
-read, and `disk_gap.<slug>` (1) for each it measures but has no fill for this run: an `unread:` one at any level, or one
-it could not ask (that run is exit 3, and its metrics are stored all the same). `disk-trend` judges each filesystem
-from 6 h of its `disk_pct` samples and reads the `disk_gap` names with a sample in the last 15 min (`FRESH_S`, the window
-in which it takes the card to be reporting): such a filesystem is not judged, whatever its samples, and gets
-`unknown [disk-fast:<slug>]`, so its open "fills in about N h" holds for as long as the card can't read it. So does one
-at 80% or more whose samples stopped while the card reports (unmounted, made read-only, made off-limits: gone is no
-proof that it stopped filling), and a live one at 80% or more with under 4 h of samples (not known yet); below 80% they
-could make no finding and are skipped. `disk-trend` exits 3 only when the API does not answer, the card is not
-reporting, or a history can't be read. `disk_gap` has `disk_pct`'s 8 characters: `Report.metric` cuts a name at 64, so
-both keep the same 55 characters of a long slug (throwaway mounts under deep paths reach the cut), and the `unknown`
-line names the key the finding was opened under.
+**The disks' metrics and `disk-trend`.** The host card writes `disk_pct.<slug>` for each mount whose fill read answers
+some bytes used or available, `inode_pct.<slug>` where that filesystem has an inode table (btrfs and vfat have none),
+and `disk_gap.<slug>` (1) for each mount it measures but could not read or could not ask this run: an `unread:` one at
+any level, or one it could not ask (only a run with such a mount is exit 3; its metrics are stored all the same).
+`disk-trend` judges each filesystem from 6 h of its `disk_pct` samples and reads the `disk_gap` names with a sample in
+the last 15 min (`FRESH_S`, the window in which it takes the card to be reporting): such a filesystem is not judged,
+whatever its samples, and gets `unknown [disk-fast:<slug>]`, so its open "fills in about N h" holds for as long as the
+card can't read it. Once its gap sample is older the spell has ended, and it is judged as any other. A filesystem at 80%
+or more whose samples stopped while the card reports (unmounted, made read-only, made off-limits: gone is no proof that
+it stopped filling) gets the line too, while its last sample is in the 6 h window; after that nothing is printed for it,
+and its finding closes as one the tool stops printing. So does a live one at 80% or more with under 4 h of samples (not
+known yet); below 80% they could make no finding and are skipped. `disk-trend` exits 3 only when the API does not
+answer, the card is not reporting, or a history can't be read. `disk_gap` has `disk_pct`'s 8 characters: `Report.metric`
+cuts a name at 64, so both keep the same 55 characters of a long slug (throwaway mounts under deep paths reach the cut),
+and the `unknown` line names the key the finding was opened under.
 
 **The inventory** (`tools/inventory`, its readers in `hkinv.py`). Rows of `inventory.KINDS`, read without running anything
 it doesn't know:

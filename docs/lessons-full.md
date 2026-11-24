@@ -1741,13 +1741,15 @@ entries go last, in the same commit as the change:
   could not be read, whatever the cause: a cause that changes is one case.
 
 ## 2026-11-23 A marker paired with a cut name is cut at the same place, and an unknown trend is said per key
-- Changed: the host card writes a new metric, `disk_gap.<slug>` (1), each run for each mount it measures but has no fill
-  for (an `unread:` one at any level, or one it could not ask), and `disk-trend` reads those names with a sample in the
-  last 15 min (`FRESH_S`). Such a filesystem is not judged, its history is not asked, and the run prints
-  `unknown [disk-fast:<slug>]` for it (2026-11-23 "A key a tool could not look at is said for that key"). Two cases that
-  made `disk-trend`'s whole run exit 3 now print that line too, with exit 0: a filesystem at 80% or more whose samples
-  stopped while the card reports, and a live one at 80% or more with under 4 h of samples. Exit 3 stays for the API not
-  answering, the card not reporting, and a history that can't be read.
+- Changed: the host card writes a new metric, `disk_gap.<slug>` (1), each run for each mount it measures but could not
+  read or could not ask (an `unread:` one at any level, or one it could not ask), and `disk-trend` reads those names
+  with a sample in the last 15 min (`FRESH_S`). Such a filesystem is not judged, its history is not asked, and the run
+  prints `unknown [disk-fast:<slug>]` for it (2026-11-23 "A key a tool could not look at is said for that key"); once
+  its gap sample is older the spell has ended and it is judged as any other. Two cases that made `disk-trend`'s whole
+  run exit 3 now print that line too, with exit 0: a filesystem at 80% or more whose samples stopped while the card
+  reports (the line lasts while its last sample is in the 6 h window; after that nothing is printed and its finding
+  closes), and a live one at 80% or more with under 4 h of samples. Exit 3 stays for the API not answering, the card
+  not reporting, and a history that can't be read.
 - Why we had to change: `disk-trend` reads the host card's `disk_pct` samples, and an unread mount writes none. For one
   last at 80% or more `disk-trend` made its own runs on the host exit 3, but only while that last sample was in its 6 h
   window; then an open "fills in about N h" closed as "Resolved" though nothing was read (the deferred entry "A
