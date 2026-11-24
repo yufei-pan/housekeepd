@@ -926,6 +926,36 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a message is seen to mislead a session.
 - Approved: 2026-11-06, "I want to explicitly allow this".
 
+### Two mounts whose long paths agree in their first 55 characters share one metric name
+- Kind: deferred.
+- What the operator sees: `disk-trend` reads a mount by its host card metrics `disk_pct.<slug>` and `disk_gap.<slug>`,
+  and `Report.metric` cuts a metric name at 64 characters, so a slug keeps only its first 55. Two mounts whose slugs
+  agree that far (two throwaway mounts in one scratch folder, say) are one series to `disk-trend`.
+  - A slope through both can open a false "fills in about N h": one was seen, never pushed, on a host whose agents
+    mount throwaway filesystems in their scratch folders, where about a third of the disk metric names are at the
+    cut.
+  - While one of the two can't be read, the other's trend is `unknown` too.
+  - The host card's own findings (`disk:<mount>`, `inodes:<mount>`) use the whole path and are not affected.
+- Why: the fix changes how a long name is made. The host card would cut a long slug itself and keep a short hash of
+  the whole slug, so each mount has a name of its own, and those mounts' metrics would get new names once. That is its
+  own change.
+- Revisit when: the next version, which starts right after this one.
+
+### A mount whose fill reads 0 used and 0 available leaves the host card without a word
+- Kind: deferred.
+- What the operator sees: when a mount's fill read (statvfs) answers a size of 0 with nothing available, the host
+  card gives it no fill, no finding and no metric, as it does for a pseudo filesystem.
+  - A mergerfs pool answers that way, as a success, when none of its branches answers: every branch folder gone, or
+    every branch a dead FUSE mount (mergerfs 2.42.0, probed; its `fuse_statfs` skips a failing branch).
+  - The pool's open `disk:` and `inodes:` findings then close as resolved after two runs, and `disk-trend`'s after its
+    6 h, though nothing was read.
+- Why: the same rule keeps pseudo filesystems that `SKIP_FS` doesn't list off the card, and a FUSE filesystem with no
+  fill read of its own may answer zeros for good. Telling a mount that can't be read from one that has no fill needs a
+  read of every host's mounts first. That is its own change.
+- Plan: read which measured mounts answer 0/0 today; then count such an answer from a FUSE filesystem as a mount the
+  card could not read (`unread:`), with its keys held as for any other.
+- Revisit when: the version after the long-name fix above.
+
 ### A secret marked only by its section or parent, or not key-shaped under a plain name, is known only as its line
 - Kind: known limitation.
 - What the operator sees: in a file under `secret_paths`, a password whose only secret marker is its section or

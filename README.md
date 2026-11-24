@@ -1215,6 +1215,10 @@ Each is explained in `docs/limitations.md`.
   too; a module path can name a private code host.
 - A finding on a kept container closes when its package database is removed or too big to read (the card says `Not asked: no package list`), or when the feed goes silent on that container's release; it comes back amber if the
   release does.
+- Two mounts whose paths make the same first 55 characters of a metric name share one `disk-trend` series, which can
+  give a false "fills in about N h" (deferred).
+- A mount whose fill reads 0 used and 0 available (a mergerfs pool none of whose branches answers) leaves the host
+  card without a word, and its open fill findings close (deferred).
 - In `hwstat -n`, when cards are cut to fit the rows, the frame can end a few rows short of the terminal's height; each cut
   box still says how many lines it hides (deferred).
 - The scout can't watch a video: it reads a video's title and description and what people wrote about it, never
