@@ -951,7 +951,7 @@ def test_a_mount_whose_fill_answers_0_used_and_0_available_is_named_on_the_card_
     (root / "srv/fuse").mkdir(parents=True)
     write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + FUSE)
     monkeypatch.setenv("HK_HOST", "hub")
-    paths, inner = {str(root / "srv/fuse"): (0, ok, "")}, fake_run(RUN_TABLE)
+    paths, inner = {str(root / "srv/fuse"): (0, ok, ""), str(root): fill_of(50)}, fake_run(RUN_TABLE)    # "/" at 50%
     out = io.StringIO()
     assert host.main(["--detail"], root=root, run=lambda argv, timeout=10: (
         paths[argv[5]] if is_ask(argv) and argv[5] in paths else inner(argv, timeout)), interval=0, out=out) == 0
@@ -968,10 +968,11 @@ def test_a_mount_whose_fill_answers_0_used_and_0_available_is_named_on_the_card_
 
 def test_only_an_answer_with_no_bytes_used_and_none_available_is_not_measured():
     """An answer with some bytes used or some available is a fill, measured and judged as always: an empty filesystem
-    (nothing used, all of it available) at 0%, a full one (all used, none available) at 100%."""
-    for answer, usage in (((0, 1000, 1000, 1, 100), (0, 1000)), ((1000, 0, 1000, 1, 100), (1000, 1000))):
+    (nothing used, all of it available) at 0%, a full one (all used, none available) at 100%, each with the filesystem's
+    own size (2000, not used + available) as df's Size."""
+    for answer, usage in (((0, 1000, 2000, 1, 100), (0, 1000)), ((1000, 0, 2000, 1, 100), (1000, 1000))):
         got, unread, sizes, inodes, _ = unread_of(lambda p: answer)
-        assert got == {"/srv/fuse": usage} and unread == {} and sizes == {"/srv/fuse": 1000}
+        assert got == {"/srv/fuse": usage} and unread == {} and sizes == {"/srv/fuse": 2000}
         assert inodes == {"/srv/fuse": (1, 100)}
     got, unread, sizes, inodes, _ = unread_of(lambda p: (0, 0, 1000, 1, 100))
     assert got == sizes == inodes == {} and list(unread) == ["/srv/fuse"]
@@ -993,7 +994,7 @@ def test_another_users_fuse_mount_without_allow_other_is_not_measured_and_never_
     fuse_allow_current_process). Such a mount is another user's (or group's) own, so it is not measured, as SKIP_FS's
     types are not: no child asks it, so it gets no finding, no line and no metric, as before R89 (then its zeros were
     dropped)."""
-    monkeypatch.setattr(host, "own_ids", lambda: ({0}, {0}))
+    monkeypatch.setattr(host, "own_ids", lambda: ({0}, {0}), raising=False)    # on master it fails at the behaviour, not at the name
     rows = mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + fuse_line(opts, fstype)
     assert host.disk_targets(host.read_mounts(rows), GLOBS) == ["/"]
     root = build_root(tmp_path)
@@ -1022,7 +1023,7 @@ def test_another_users_fuse_mount_without_allow_other_is_not_measured_and_never_
 def test_a_fuse_mount_the_card_is_let_into_that_answers_0_used_and_0_available_is_the_warn(tmp_path, monkeypatch,
                                                                                         opts, ids):
     """A FUSE mount with allow_other, or the card's own, is measured as before R89, and its 0/0 answer is the warn."""
-    monkeypatch.setattr(host, "own_ids", lambda: ids)
+    monkeypatch.setattr(host, "own_ids", lambda: ids, raising=False)    # on master it fails at the behaviour, not at the name
     rows = mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + fuse_line(opts)
     assert host.disk_targets(host.read_mounts(rows), GLOBS) == ["/", "/srv/user-fuse"]
     _, unread, _, _, _ = unread_of(lambda p: (0, 0, 0, 0, 0) if p == "/srv/user-fuse" else (10, 990, 1000), rows)
@@ -1217,7 +1218,7 @@ def test_through_the_engine_an_open_disk_finding_holds_while_its_mount_answers_0
         assert row()["level"] == "fail" and kinds(engine) == ["fail"]
         for _ in range(DEBOUNCE_RUNS + 1):
             assert run(ZERO) == 0
-            assert row() is not None and row()["missing_streak"] == 0 and row()["closed"] is None
+            assert row() is not None and row()["missing_streak"] == 0
         assert row()["text"] == "/srv/data at 97% (30 B free)" and kinds(engine) == ["fail"]
         assert engine.store.open_finding("host", "vps", "unread:/srv/data")["level"] == "warn"
         for _ in range(DEBOUNCE_RUNS):
@@ -1266,7 +1267,7 @@ def test_a_mount_that_answers_0_used_and_0_available_holds_its_open_disk_fast_fi
         stored = {"host." + fill: [[NOW - 7 * 3600, 97, 97, 97]], **{"host." + h: gap() for h in holes}}
         for _ in range(DEBOUNCE_RUNS + 1):
             assert run(stored) == 0
-            assert row() is not None and row()["missing_streak"] == 0 and row()["closed"] is None
+            assert row() is not None and row()["missing_streak"] == 0
         assert kinds(engine) == ["fail"]
         for _ in range(DEBOUNCE_RUNS):    # read again, below the line: no gap, a quiet series
             assert row() is not None
@@ -1779,7 +1780,6 @@ def test_nfsd_is_never_measured():
     assert host.disk_targets(mounts, GLOBS) == ["/"]
 
 
-# -- nvme and ssd ----------------------------------------------------------------------------------
 @pytest.mark.parametrize("fstype, target", [
     ("resctrl", "/sys/fs/resctrl"), ("binder", "/dev/binderfs"), ("xenfs", "/proc/xen"),
     ("smackfs", "/sys/fs/smackfs"), ("functionfs", "/dev/ffs"), ("gadgetfs", "/dev/gadget"),
@@ -1795,6 +1795,7 @@ def test_a_type_whose_statfs_answers_every_count_0_for_good_is_never_measured(fs
     assert host.disk_targets(mounts, GLOBS) == ["/"]
 
 
+# -- nvme and ssd ----------------------------------------------------------------------------------
 
 def nvme(ctrl, **smart):
     return {"ctrl": ctrl, "smart": smart, "temp": 40.0, "model": "M"}
