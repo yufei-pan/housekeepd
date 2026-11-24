@@ -984,7 +984,7 @@ def metric_name(mount):
     slug = re.sub(r"[^A-Za-z0-9]+", "_", mount).strip("_")
     if slug != "root" and "/" + slug.replace("_", "/") == mount and len(slug) <= NAME_MAX:
         return slug
-    digest = hashlib.sha256(mount.encode("utf-8", "surrogatepass")).hexdigest()[:HASH_HEX]
+    digest = hashlib.sha256(mount.encode("utf-8")).hexdigest()[:HASH_HEX]
     return slug[:NAME_MAX - 1 - HASH_HEX] + "-" + digest
 
 
