@@ -1604,18 +1604,19 @@ entries go last, in the same commit as the change:
   the kernel; the types `SKIP_FS` lists, a mount read-only on its own and an off-limits path are never asked) is a new
   `fail` finding, `unread:<mount>` ("is not connected: the program that serves it has stopped, or the kernel cut it off,
   so nothing on it can be read or written"; the key this day's entry "A call the kernel can hold past a kill is made by
-  a child the caller can leave" gave it), named first on the card's disks entry with the stopped ones; a statvfs failing
-  with any other error left the mount out without a word, as before (that entry made it a `warn` under the same key).
-  Probed on a 7.0 kernel (loop and device-mapper devices and a FUSE mount in a container, 2026-11-23): on fresh, healthy
-  mounts neither read touched the disk (the block device's counters did not move), and on a stopped one the kernel
-  source says the same; the f2fs read by the source's name is from the kernel source only (a removal needs a module
-  load).
-- Why we had to change: after a write error or a shutdown that stops it an f2fs refuses every write while its mount table
-  line shows no stop (that shutdown also turns discard off, which is no sign) and its stat(), statvfs and readdir stay a
-  healthy one's, so the card said "disks ok" for good; a shut-down XFS's line and statvfs stay healthy too; and a FUSE
-  filesystem whose daemon died left the card without a word, its fill finding resolving (the change before wrote that
-  down as deferred; this one reads part of it, and a FUSE mount's fill finding still closes: the deferred entry "A mount
-  the host tool can't read").
+  a child the caller can leave" gave it), named first among the red entries of the card's disks line, with the stopped
+  ones; a statvfs failing with any other error left the mount out without a word, as before (that entry made it a `warn`
+  under the same key). Probed on a 7.0 kernel (loop and device-mapper devices and a FUSE mount in a container,
+  2026-11-23): on fresh, healthy mounts neither read touched the disk (the block device's counters did not move), and on
+  a stopped one the kernel source says the same; the f2fs read by the source's name is from the kernel source only (a
+  removal needs a module load).
+- Why we had to change: after a write error or a shutdown that stops it an f2fs refuses every write while its mount
+  table line shows no stop (that shutdown also turns discard off, which is no sign) and its stat(), statvfs and readdir
+  stay a healthy one's, so the card said "disks ok" for good; a shut-down XFS's line and statvfs stay healthy too; and a
+  FUSE filesystem whose daemon died left the card without a word, its fill finding resolving (the change before wrote
+  that down as deferred, as the entry "A mount the host tool can't read"; this one reads part of it, and a FUSE mount's
+  fill finding still closed after it: this day's entry "A key a tool could not look at is said for that key, and holds
+  only its own finding" holds it).
 - Original design was wrong because: `collect_disks` caught every error from statvfs and read it as "nothing to
   measure", though ENOTCONN is the kernel's own lasting answer that the connection to the program behind the mount is
   gone (the daemon stopped, or the kernel cut the connection off: a request timeout, or an abort under
@@ -1624,69 +1625,73 @@ entries go last, in the same commit as the change:
   the disk, so it was missed in the case the stop is for (found in review: the flag file stays until the unmount, under
   the kernel's name for the disk, which the last part of the mount's source usually is).
 - Lesson: before a reader drops an error it catches, ask whether that error is the lasting answer about the thing it
-  read; if it is, it is a finding of its own, and only that error is a fail of this kind (in this day's later entries'
-  levels: no answer and ENOTCONN fail, any other errno warns): a FUSE daemon passes its own errors through (probed: EIO,
-  ENOSYS, EACCES), so an error from a live daemon says only what was seen. Where the shown state says nothing of a stop,
-  read the flag the kernel itself tests before it refuses a write, after listing every path that sets it (the lesson
-  before this one), and never infer a stop from what fails; find it by a name that outlives the disk, as the disk's
-  removal comes after the stop. A state that reads like a finding's but breaks what that finding's readers rely on
-  (`readonly:` promises that a measured filesystem stays measured; a mount whose connection is gone can't be measured,
-  as its reads fail too) gets a key of its own (`unread:`): reusing the key would make it say what isn't so.
+  read; if it is, it is a finding of its own, and only a lasting answer is a fail of this kind (in this day's later
+  entries' levels: no answer, or ENOTCONN; any other errno warns): a FUSE daemon passes its own errors through (probed:
+  EIO, ENOSYS, EACCES), so an error from a live daemon says only what was seen. One that passes on an ENOTCONN of its
+  own backend can't be told from a cut connection (not probed whether a real one does), so the finding names the usual
+  cause. Where the shown state says nothing of a stop, read the flag the kernel itself tests before it refuses a write,
+  after listing every path that sets it (the lesson before this one), and never infer a stop from what fails; find it by
+  a name that outlives the disk, as the disk's removal comes after the stop. A state that reads like a finding's but
+  breaks what that finding's readers rely on (`readonly:` promises that a measured filesystem stays measured; a mount
+  whose connection is gone can't be measured, as its reads fail too) gets a key of its own (`unread:`): reusing the key
+  would make it say what isn't so.
 
 ## 2026-11-23 A key a tool could not look at is said for that key, and holds only its own finding
 - Changed: the tools' status block has a new line, `unknown [<key>] <why>` (`hktool`'s `Report.unknown`): "I could not
   look at this key". `blocks.parse` reads it into `Parsed.unknown` (`{key: words}`), never a finding and never a bad
   line, and `web/md.js`'s `parseStatus` reads it the same way (the parity test holds them alike) and draws nothing for
   it; the terminal draws from `parse()`, so it shows nothing either. A line with no key is a bad line, as before. The
-  engine asks it at the two places that act on one finding's absence, through one function beside `_could_not_tell`,
-  `_could_not_tell_about`: `_apply_ok`'s close of a missing finding skips that one row (no miss counted, its streak not
+  engine asks it at the two places that act on one finding's absence, through one function, `_could_not_tell_about`,
+  beside `_could_not_tell`: `_apply_ok`'s close of a missing finding skips that one row (no miss counted, its streak not
   moved, no close), and a Resolve check on it answers `unknown`, "<tool> on <host> could not tell: <why>", and leaves
   the case open; when a scheduled run superseded the check, the line is read from the stored output that path already
   parses. A finding printed under the same key is that finding, and the line is ignored for it; a key with no open row
   opens nothing; the run-wide readers of "could not tell" (a group's members, the CVE watch's old-form items, the
   inventory's rows) stay run-wide and ask the run's own answer alone; every other finding of the run counts as on any
-  whole run. The line holds a finding's own key: a group's key holds its row and its members, the key of one member of a
-  group holds nothing (no shipped tool prints one). The host card is the first to print it: a mount it could not read
-  gets `unknown` for its `disk:` and `inodes:` keys, and an XFS one for its `readonly:` key (the next entry).
+  whole run. The line holds a finding's own key: a group's key holds the group's row, and its members with it, when the
+  run prints none of them (a run that prints one makes the group a printed finding, whose unprinted members follow the
+  run-wide answer alone); the key of one member of a group holds nothing (no shipped tool prints one). The host card is
+  the first to print it: a mount it could not read gets `unknown` for its `disk:` and `inodes:` keys, and, for an XFS
+  that got no answer, its `readonly:` key too (the next entry).
 - Why we had to change: a mount the host card could not read was left out of the run, so an open "disk at 96%" finding
   on it counted two misses and closed, with a "Resolved" where it had pushed, though nothing was read (the core's
   deferred entry "A mount the host tool can't read", 2026-11-23, built and removed by this change). The only "I could
   not look" a tool had was exit 3, for the whole run; a FUSE daemon that hangs or dies stays so until someone acts, and
-  exit 3 for that long would keep every other finding of the card from closing and answer every Resolve on it "could not
-  tell" (the 2026-11-11 lesson "Reachable means beyond loopback or published by a tunnel": a lasting "could not look" is
-  no exit 3).
+  exit 3 for that long would keep every other finding of the card from closing and answer every Resolve on a finding it
+  did not print "could not tell" (the 2026-11-11 lesson "Reachable means beyond loopback or published by a tunnel": a
+  lasting "could not look" is no exit 3).
 - Original design was wrong because: "I could not look" had one size, the run (exit 3, `_could_not_tell`), while a
   card's reads fail one at a time. A read that failed had to hold the whole card or say nothing, and to an engine that
   closes on absence, saying nothing reads as "gone".
 - Lesson: where a record closes on its absence, a source that reads several things says "I could not look" for each
-  thing it could not read, keyed as that thing's records are, beside the run's own answer, and every reader of an
-  absence asks the two through one function: the two readers of one finding's absence (the close and the Resolve check)
-  ask the run's answer and the key's line together, and the run-wide readers ask the run's answer alone, refining the
-  2026-11-14 lesson "One answer says whether a run can vouch for an absence". The thing that could not be read holds its
-  own records alone, and the rest of the run counts as whole. It is 2026-11-06 "A check fails the part it guards" per
-  key, and it narrows 2026-11-01's exit 3, and 2026-11-11 "A silent source waits, whichever way its answer would have
-  moved a finding", for a state that lasts (as 2026-11-11 "Reachable means beyond loopback or published by a tunnel"
-  did): exit 3 stays for a source that fails for a run or two. The line is a new word of the status block, so the tool
-  library, the parser, the page's copy of the parser and the engine learned it in one change (2026-11-06 "Status fence
-  words are an API").
+  thing it could not read, keyed as that thing's records are, beside the run's own answer, and every reader of one
+  finding's absence (the close and the Resolve check) asks the two together through one function, while the run-wide
+  readers ask the run's answer alone, refining the 2026-11-14 lesson "One answer says whether a run can vouch for an
+  absence". The thing that could not be read holds its own records alone, and the rest of the run counts as whole. It is
+  2026-11-06 "A check fails the part it guards" per key, and it narrows 2026-11-01's exit 3, and 2026-11-11 "A silent
+  source waits, whichever way its answer would have moved a finding", for a state that lasts (as 2026-11-11 "Reachable
+  means beyond loopback or published by a tunnel" did): exit 3 stays for a source that fails for a run or two. The line
+  is a new word of the status block, so the tool library, the parser, the page's copy of the parser and the engine
+  learned it in one change (2026-11-06 "Status fence words are an API").
 
 ## 2026-11-23 A call the kernel can hold past a kill is made by a child the caller can leave
-- Changed: `host` reads each measured mount's fill through a child process of its own (`ask_fill`: `python3 -I -S -c
-  <ASK> <mount point> <major:minor>`, through `hktool.run_cmd` with `DISK_READ_S`), all mounts side by side, never in
-  its own process. A child that gets no answer in time is left behind, and each run first reads the process table
-  (`waiting_asks`): a process of the tool's uid, begun at least `DISK_READ_S` before the run, in the tool's mount
-  namespace, running the tool's own interpreter file (the kernel's links `ns/mnt` and `exe`, read with readlink and
-  never followed), whose arguments are exactly an ask's, is an ask still waiting on that path and major:minor, so that
-  mount is not asked again and reads "no answer" at once. A mount that did not answer, answered ENOTCONN, or answered
-  another error is one finding, `unread:<mount>` (a `fail`, a `fail`, a `warn`), and its `disk:` and `inodes:` keys (an
-  XFS's `readonly:` too, when it got no answer: its `stat()` the tool then skips, as a stat of a hung mount would hang
-  the tool) are printed `unknown` (the entry before), so their open findings hold. This day's `disconnected:<mount>` ("A
-  caught error can be the answer…") was renamed `unread:<mount>` before it shipped (merged, never pushed or deployed, so
-  no stored state had it): under two keys, a hung daemon that is killed would go from a "no answer" case with a
-  "Resolved" push to a new "not connected" fail; under one it is one case whose words change. Only a mount the tool
-  could not ask at all (no child started, another exit status, or text that isn't the child's) makes the run exit 3.
-  `SKIP_FS` gained `nfsd`, the NFS server's control filesystem, which answers zeros (read on a real host, 2026-11-23:
-  f_blocks, f_bfree, f_bavail, f_files and f_ffree all 0) and would have cost a child every run.
+- Changed: `host` reads each measured mount's fill through a child process of its own (`ask_fill`: the tool's own
+  interpreter, `sys.executable`, `-I -S -c <ASK> <mount point> <major:minor>`, through `hktool.run_cmd` with
+  `DISK_READ_S`), all mounts side by side, never in its own process. A child that gets no answer in time is left behind,
+  and each run first reads the process table (`waiting_asks`): a process of the tool's uid, begun at least `DISK_READ_S`
+  before the run, in the tool's mount namespace, running the tool's own interpreter file (the kernel's links `ns/mnt`
+  and `exe`, read with readlink and never followed), whose arguments are exactly an ask's, is an ask still waiting on
+  that path and major:minor, so that mount is not asked again and reads "no answer" at once. A mount that did not
+  answer, answered ENOTCONN, or answered another error is one finding, `unread:<mount>` (a `fail`, a `fail`, a `warn`),
+  and its `disk:` and `inodes:` keys (an XFS's `readonly:` too, when it got no answer: an XFS mount point is stat()ed
+  only after its own read answered, an error included, as a stat of a hung mount would hang the tool; one the tool could
+  not ask is not stat()ed either) are printed `unknown` (the entry before), so their open findings hold. This day's
+  `disconnected:<mount>` ("A caught error can be the answer…") was renamed `unread:<mount>` before it shipped (merged,
+  never pushed or deployed, so no stored state had it): under two keys, a hung daemon that is killed would go from a "no
+  answer" case with a "Resolved" push to a new "not connected" fail; under one it is one case whose words change. Only a
+  mount the tool could not ask at all (no child started, another exit status, or text that isn't the child's) makes the
+  run exit 3. `SKIP_FS` gained `nfsd`, the NFS server's control filesystem, which answers zeros (read on a real host,
+  2026-11-23: f_blocks, f_bfree, f_bavail, f_files and f_ffree all 0) and would have cost a child every run.
 - Why we had to change: a FUSE daemon that stopped answering froze the whole host card, and a mount the card could not
   read closed its open fill findings as "Resolved" (the deferred entry "A mount the host tool can't read", 2026-11-23,
   built and removed by this change). Probed on a 7.0 kernel in a throwaway container (2026-11-23): a statvfs request the
@@ -1701,21 +1706,34 @@ entries go last, in the same commit as the change:
 - Lesson: a call that can block in the kernel past a kill (a request to a FUSE daemon; any call that waits on another
   program in the kernel) is never made in a thread, whose process then can't exit: it is made by a child process the
   caller can leave. A thread may wait on the child, with a bound (`run_cmd`'s); the child that doesn't end is left
-  behind, and the next run reads it from the process table and asks no second time. The kernel keeps that state, so
-  nothing is stored. Tell the child by what the kernel sets and another user can't write, never by text: its binary and
-  its mount namespace (the links `exe` and `ns/mnt`, read with readlink and never followed: a stat() through one is the
-  target filesystem's own getattr, which may be the hung one, where readlink calls no filesystem; v7.0.14
-  `fs/proc/base.c`), with its uid, its exact arguments (they carry what names the thing it waits on beyond its path, the
-  major:minor, so a new thing at the same name is asked) and an age no live ask of a run beside it reaches ("A record is
-  matched on all that names its owner", 2026-11-11). The first version matched on the process's name and its arguments,
-  text any user can write: a setuid program started through a symlink named like the interpreter, with the ask's
-  arguments, passed both, and made any measured mount read "no answer" (found in review, probed). The age test is the
-  exception to LESSONS.md's "never told apart by when it began" for a process you start: every run's ask of a mount has
-  the same arguments, so nothing in them tells a run's own live child from an earlier run's stuck one, and a live ask
-  lives milliseconds where a stuck one lasts as long as its daemon holds it; its cost is that a run begun within
-  `DISK_READ_S` of a stuck ask asks again and leaves one more child. Read the table by what can't block (the stat file,
-  the owner, the two links) and a command line only of a candidate: a command line's read takes the process's memory map
-  and can wait behind a process stuck in it (from the kernel source, `get_mm_cmdline`, not probed; the wait is killable,
+  behind, until the daemon answers or dies, or the kernel cuts the connection off (`fuse_abort_conn`: from the source),
+  and a later run reads it from the process table and asks no second time (a run begun within `DISK_READ_S` of the ask
+  excepted, below). The kernel keeps that state, so nothing is stored. One read of the mount stays in the tool's own
+  process: an XFS mount point's stat() (the shut-down check), made only after that mount's own child answered, so a hang
+  that begins between the two is not guarded (rare). Tell the child by what the kernel sets, never by its name or its
+  arguments alone: its uid (the owner of `/proc/<pid>`), its binary and its mount namespace (the links `exe` and
+  `ns/mnt`, read with readlink and never followed: a stat() through `exe` is the getattr of the filesystem the binary is
+  on, which may be the hung one, where readlink calls no filesystem; v7.0.14 `fs/proc/base.c`), each stopping one kind
+  of process: another user's has another uid; a setuid program has the uid when it is root's, and runs its own file,
+  which no other user can change for a root process; a container's root has the uid and may run a file of the same path,
+  but has a mount namespace of its own. None is enough alone: an ordinary user can point their own process's `exe` at
+  the interpreter (kernel/sys.c `prctl_set_mm_map`, in a user namespace of their own: from the source, not probed) and
+  shares the host's mount namespace, so for them it is the uid that stops it (a root program that runs our interpreter
+  with a user's arguments is root-equivalent already). Add its exact arguments (they carry what names the thing it waits
+  on beyond its path, the major:minor, so a new thing at the same name is asked) and an age no live ask of a run beside
+  it reaches ("A record is matched on all that names its owner", 2026-11-11). The first version matched on the process's
+  name and its arguments, text any user can write: a setuid program started through a symlink named like the
+  interpreter, with the ask's arguments, passed both, and made any measured mount read "no answer" (found in review,
+  probed). The age test is the exception to LESSONS.md's "never told apart by when it began" for a process you start:
+  every run's ask of a mount has the same arguments, so nothing in them tells a run's own live child from an earlier
+  run's stuck one, and a live ask lives milliseconds where a stuck one lasts as long as its daemon holds it; its cost is
+  that a run begun within `DISK_READ_S` of a stuck ask asks again and leaves one more child, and that the first run
+  after an upgrade of the interpreter's file (its link then reads "... (deleted)") or a restart into another mount
+  namespace (housekeepd's own unit sets none) does not recognize the stuck one and leaves one more, once; a stuck ask of
+  another interpreter file is not recognized either. Read the table by what can't block (the stat file, the owner, the
+  two links) and a command line only of a candidate: a command line's read takes the process's memory map and can wait
+  behind a process stuck in it (`get_mm_cmdline` in `fs/proc/base.c` reads through `access_remote_vm`, which takes the
+  map's lock with `mmap_read_lock_killable`, `mm/memory.c`, v7.0.14: from the source, not probed; the wait is killable,
   so at worst a run times out). It is 2026-11-05 "A process that has finished its job still gets a deadline" for a call
   no deadline can end: the deadline bounds only the caller's wait, and the child is left. One key for one thing that
   could not be read, whatever the cause: a cause that changes is one case.

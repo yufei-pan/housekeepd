@@ -251,8 +251,9 @@ def _could_not_tell_about(ident, unsure, parsed):
     """Why a run can't say whether the finding `ident` is gone, or "" when it can: the run's own answer (`unsure`,
     _could_not_tell's), else the words of the run's `unknown [<ident>]` line (the tool says it could not look at that
     key, `Parsed.unknown`). The two places that act on one finding's absence ask it: `_apply_ok`'s close of a missing
-    finding and a Resolve check. Both look at what the run printed first: a finding it printed is there, whatever this
-    says, so neither asks about it."""
+    finding and a Resolve check. In both a finding the run printed is there, whatever this says: `_apply_ok` looks at
+    what the run printed first and never asks about it; the Resolve check asks for every finding, and counts a printed
+    one as there only when the run was applied (`applied and ident in printed`)."""
     if unsure:
         return unsure
     if ident in parsed.unknown:
@@ -904,9 +905,11 @@ class Engine:
         silent source, or the output past the cut, would have shown is not known to be gone. A group's level and the
         open case's buttons follow what it printed, as for a whole run. A key the run says it could not look at (an
         `unknown [<key>]` line, `_could_not_tell_about`) is the same for that one finding alone: it neither closes nor
-        moves its miss streak, and the rest of the run counts as whole. The key is a finding's own, a group's included
-        (the group's row and its members hold); the key of one member of a group holds nothing, as the group's drop
-        (`set_group`) follows the run-wide answer alone. No shipped tool prints `unknown` for a member."""
+        moves its miss streak, and the rest of the run counts as whole. The key is a finding's own: a group's key holds
+        the group's row, and its members with it, when the run prints none of them (a run that prints one makes the
+        group a printed finding, and the group's drop of the members it did not print (`set_group`) follows the
+        run-wide answer alone); the key of one member of a group holds nothing. No shipped tool prints `unknown` for a
+        member."""
         unsure = _could_not_tell(r)    # an ok or incomplete run: incomplete, cut off, or ""
         parsed = parse(r.output)
         if parsed.metrics:

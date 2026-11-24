@@ -595,7 +595,8 @@ Mount = namedtuple("Mount", "source target fstype opts dev root super_opts")
 #   - XFS, "shut down": a stat() of the mount point answers EIO once it is shut down (xfs_vn_getattr, v7.0 and v7.2.14
 #     fs/xfs/xfs_iops.c:697, v6.12.116 :589): after a log or metadata I/O error, corruption, the shutdown ioctl or its
 #     disk going away, and nothing clears it before an unmount. Never asked of a path in off-limits.txt, so a shut-down
-#     XFS there is not seen.
+#     XFS there is not seen; nor of an XFS whose own fill read got no answer or could not be asked, as a stat() of a
+#     mount that hangs would hang the tool (`stopped_filesystems`).
 # Where neither says anything, the tool does not see the stop, from kernel source only:
 #   - an ext4 on a kernel that no longer sets `ro` after an error and prints neither word (`emergency_ro` came with
 #     6b76715d5e41, in 6.15, backported in 6.14.2; `shutdown` with 5855c3519463, in 6.15, v6.15 fs/ext4/super.c:3038), or
@@ -815,13 +816,16 @@ def under(root, target):
 
 # A mount's fill is read by a child process of its own, never in this one. A statvfs on a FUSE mount whose daemon has
 # taken the request and never answers can't be ended: the caller stays in the kernel, past SIGKILL, until the daemon
-# answers or dies (probed on a 7.0 kernel, 2026-11-23; fs/fuse/dev.c request_wait_answer). In a thread of this process
-# it would keep the process from exiting, so the run would time out every minute and leave one unkillable process
-# behind each time. In a child, run_cmd ends its wait at DISK_READ_S (4 s later for one that won't die) and the run
-# goes on; a child stuck that way stays behind (about 8 MB, uninterruptible, so it adds 1 to the load average) until the
-# daemon answers or dies, and then it is gone at once. While it waits, later runs don't ask that filesystem again
-# (`waiting_asks`), so it leaves one child, not one a minute, unless a run begins within DISK_READ_S of the first ask (a
-# manual run, a Resolve check): that one asks again and leaves one more. The child prints one line:
+# answers or dies, or the kernel cuts the connection off (probed on a 7.0 kernel, 2026-11-23: fs/fuse/dev.c
+# request_wait_answer; the cut-off is `fuse_abort_conn`, from the source). In a thread of this process it would keep the
+# process from exiting, so the run would time out every minute and leave one unkillable process behind each time. In a
+# child, run_cmd ends its wait at DISK_READ_S (4 s later for one that won't die) and the run goes on; a child stuck that
+# way stays behind (about 8 MB, uninterruptible, so it adds 1 to the load average) until the daemon answers or dies, or
+# the kernel cuts the connection off, and then it is gone at once. While it waits, later runs don't ask that filesystem
+# again (`waiting_asks`), so it leaves one child, not one a minute. One more is left by a run that begins within
+# DISK_READ_S of the first ask (a manual run, a Resolve check), and, once, by the first run after an upgrade of the
+# interpreter's file or a restart into another mount namespace, which don't recognize the stuck one. The child prints
+# one line:
 # `ok <frsize> <blocks> <bfree> <bavail> <files> <ffree>` or `errno <n>`, read by a strict rule (`ask_fill`). It reads
 # the path (its last but one argument); the mount's major:minor after it is not used, it is there to be read back from
 # the process table with the path.
@@ -880,15 +884,17 @@ def waiting_asks(root, uid):
     and `exe`, as the kernel names them), with arguments after the interpreter's name exactly the ask's. A program's name
     and its arguments are text any user can write: a setuid program started through a symlink named like the
     interpreter, with the ask's arguments, passes both, so they tell nothing alone. The two links are read, never
-    followed: a stat() through one asks the filesystem it points into, which may be the hung one, and readlink() asks
-    none (v7.0.14 fs/proc/base.c: `proc_pid_get_link` ends in the target's getattr, `proc_pid_readlink` in d_path).
+    followed: a stat() through `exe` asks the filesystem the binary is on, which may be the hung one (`ns/mnt` points
+    into nsfs, and is read the same way), and readlink() asks none (v7.0.14 fs/proc/base.c: `proc_pid_get_link` ends in
+    the target's getattr, `proc_pid_readlink` in d_path).
     The age test keeps a run beside this one from reading its own healthy child (it lives milliseconds) as a stuck
     ask; so a run begun within DISK_READ_S of a stuck ask (a manual run, a Resolve check) asks again and leaves one more
     child. After a restart that gives the tool another mount namespace, or an upgrade of the interpreter's file (its
-    link then reads "... (deleted)"), a stuck ask is not recognized once, and one more child is left. Of other
-    processes this reads the owner of <root>/proc/<pid>, the stat file and the two links; the command line only of a
-    process that passes them all, as that read takes the process's memory map and can wait behind one stuck in it.
-    Nothing is stored: the kernel keeps the stuck child, and this reads it each run."""
+    link then reads "... (deleted)"), a stuck ask is not recognized once, and one more child is left; nor is one of
+    another interpreter file (a run whose PATH finds another python3). Of other processes this reads the owner of
+    <root>/proc/<pid>, the stat file and the two links; the command line only of a process that passes them all, as that
+    read takes the process's memory map and can wait behind one stuck in it. Nothing is stored: the kernel keeps the
+    stuck child, and this reads it each run."""
     begun = _start_ticks(root, "self")
     try:
         mnt = os.readlink(str(root / "proc" / "self" / "ns" / "mnt"))

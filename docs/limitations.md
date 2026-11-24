@@ -926,7 +926,7 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a message is seen to mislead a session.
 - Approved: 2026-11-06, "I want to explicitly allow this".
 
-### A `disk-trend` finding of a mount the host card can't read closes after 6 h
+### A `disk-trend` finding of a mount at 80% or more that the host card can't read closes after 6 h
 - Kind: deferred.
 - What the operator sees: `disk-trend` judges each filesystem from the host card's `disk_pct.<slug>` samples, and the
   host card writes none for a mount it could not read (its `unread:` finding: no answer, not connected, or an error).
