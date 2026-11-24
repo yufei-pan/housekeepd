@@ -1198,6 +1198,28 @@ def test_an_xfs_whose_fill_read_got_no_answer_is_never_statted_and_its_stop_is_u
     assert any(l.startswith("warn [unread:/srv/xfs-eio] ") for l in status)
 
 
+def test_an_xfs_the_tool_could_not_ask_is_never_statted(tmp_path, monkeypatch):
+    """An XFS whose fill read could not start (126: no child) has not answered anything, and a FUSE daemon above it may
+    have taken a request: a stat() of its mount point would then hang the tool's own process, the leak R83 stops. So an
+    XFS mount point is stat()ed only after its own fill read answered, this one is not, and it names nothing: the run
+    is exit 3, with no `unread:` finding and no `unknown` line for it. An XFS whose read answered is stat()ed."""
+    root = build_root(tmp_path)
+    for d in ("srv/xfs", "srv/xfs-ok"):
+        (root / d).mkdir(parents=True)
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + XFS_HEALTHY
+          + XFS_HEALTHY.replace("7:9", "7:11").replace("/srv/xfs ", "/srv/xfs-ok "))
+    no_child = (sys.executable, "-I", "-S", "-c", host.ASK, host.under(root, "/srv/xfs"), "7:9")
+    statted = []
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    run = fake_run({**RUN_TABLE, no_child: (126, "", "[Errno 12] Cannot allocate memory")})
+    assert host.main([], root=root, run=run, interval=0, out=out, stat=fails_for({}, calls=statted)) == 3
+    assert statted == ["/srv/xfs-ok"]
+    text = out.getvalue()
+    assert not re.search(r"/srv/xfs(?![-\w])", text) and "unknown [" not in text    # nothing names it
+    assert "disk_pct.srv_xfs_ok" in text
+
+
 def test_no_ask_is_started_for_an_off_limits_path(tmp_path):
     """No ask is started for an off-limits path (the test's list here): the asks are the children, so the test pins what
     they are started for."""

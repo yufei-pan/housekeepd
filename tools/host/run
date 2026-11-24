@@ -704,22 +704,26 @@ def disk_targets(mounts, globs):
     return sorted(m.target for m in filesystems(mounts, globs).values() if not never_stat(m.target, globs))
 
 
-def stopped_filesystems(mounts, globs, root, stat, unread=None):
+def stopped_filesystems(mounts, globs, root, stat, unread=None, unasked=()):
     """{mount point: (Mount, "read-only", "shut down" or "stopped")} for each filesystem `stop_of` reads as stopped, or,
     where it reads nothing, `silent_stop` does (under `root`, with `stat`), named as the disks are. An off-limits one
-    counts too where the mount table or sysfs says it; its mount point is never stat()ed. Nor is that of an XFS in
-    `unread` (`collect_disks`) whose ask got no answer: a stat() of a mount that hangs would hang this process, so such
-    an XFS is left unread (its `readonly:` key joins the keys its entry leaves unknown). So is an XFS below a hung
-    mount: its own ask walks the path through that mount and gets no answer too. An answer that came at once (an error)
-    can't hang, so that XFS is stat()ed as any other. Its mount table line and an f2fs's flag are read as for any
-    other: they are not the mount."""
+    counts too where the mount table or sysfs says it; its mount point is never stat()ed. An XFS mount point is
+    stat()ed only after its own fill read answered, an error included (`collect_disks`), for a stat() of a mount that
+    hangs would hang this process. So it is not when that read got no answer (`readonly:` then joins the keys its entry
+    in `unread` leaves unknown), nor when the tool could not ask it (`unasked`: no child started; its run is exit 3, so
+    nothing closes and it needs no key): a FUSE daemon above it may have taken a request, and a read that did not
+    answer says nothing about the path. A hang that begins between the read and the stat() is not guarded. Its mount
+    table line and an f2fs's flag are read as for any other: they are not the mount."""
     out, unread = {}, unread if unread is not None else {}
     for m in filesystems(mounts, globs).values():
         how = stop_of(m)
-        if not how and m.fstype == "xfs" and m.target in unread and unread[m.target].hung:
-            u = unread[m.target]
-            unread[m.target] = u._replace(keys=u.keys + ("readonly:" + m.target,))
-            continue
+        if not how and m.fstype == "xfs":
+            if m.target in unasked:
+                continue
+            if m.target in unread and unread[m.target].hung:
+                u = unread[m.target]
+                unread[m.target] = u._replace(keys=u.keys + ("readonly:" + m.target,))
+                continue
         how = how or silent_stop(m, root, stat, globs)
         if how:
             out[m.target] = (m, how)
@@ -1512,7 +1516,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "mem_avail": mem_avail, "mem_cache": buff_cache(meminfo), "swap_total": meminfo.get("SwapTotal"),
         "load": read_loadavg(root), "cpu_facts": read_cpu_facts(root),
         "usage": usage, "sizes": sizes, "inodes": inodes, "fstypes": {m.target: m.fstype for m in mounts},
-        "stopped": stopped_filesystems(mounts, globs, root, stat, unread), "unread": unread,
+        "stopped": stopped_filesystems(mounts, globs, root, stat, unread, unasked), "unread": unread,
         "nvme": nvme_devs, "nvme_mounts": nvme_mounts(mounts, usage), "ssd": ssd, "hdds": hdds,
         "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
         "net_snap": n2, "links": {n: link_speed(root, n) for n in ifaces}, "top_cpu": top_cpu, "top_mem": top_mem,
