@@ -161,9 +161,9 @@ name (64) less the 10 of `inode_pct.`, the longest family, so no family's metric
 name, the key of its `disk-fast:` finding. A slug holds no `-`, so a kept name never meets a hashed one, and two paths
 share a name only through a hash collision. Two names meet where a reader puts them together: `disk-trend`, over the
 names with a sample in its 6 h window (a false trend), and the store, which keeps a name's series for a year (`hk
-history` reads any span). Two of n hashed names share a hash with odds about n² / 2³³. Taking every `disk_pct` name of
-one host's store as hashed, a ceiling: about 1 in 7,000 at the about 1,090 names of its busiest 6 h (nearly all
-throwaway mounts of tests), about 1 in 3,650 over the 1,533 it ever stored. So `/srv/a_b`, `/srv/a-b` and `/root` are
+history` reads any span). Two of n hashed names share a hash with odds about n² / 2³³. For scale, one host's own
+`disk_pct` names in the store (the old names, so a guide, not a bound): about 1,090 in its busiest 6 h (nearly all
+throwaway mounts of tests), about 1 in 7,000 at that n; 1,533 in all, about 1 in 3,650. So `/srv/a_b`, `/srv/a-b` and `/root` are
 hashed, and never `/srv/a/b`'s `srv_a_b` or the root's `root`.
 `disk-trend` judges each filesystem from 6 h of its `disk_pct` samples and reads the `disk_gap` names with a sample in
 the last 15 min (`FRESH_S`, the window in which it takes the card to be reporting): such a filesystem is not judged,
@@ -177,8 +177,8 @@ answer, the card is not reporting, or a history can't be read. It takes a name a
 `root` and the name for any other: none is turned back into a path, as a hashed one can't be and one an older card
 wrote (a slug) may hold an `_` that was not a `/`.
 The names before this one (the slug of each path, cut at 64 with its family) are replaced once, at the upgrade. A
-mount gets new names if its path holds a character other than ASCII letters, digits and `/`, if its slug is over 54
-characters, or if it is `/root`; every other mount keeps its names. A renamed mount's new series starts under its new
+mount gets new names if its path (as mountinfo gives it, with no empty part) holds a character other than ASCII
+letters, digits and `/`, if its slug is over 54 characters, or if it is `/root`; every other mount keeps its names. A renamed mount's new series starts under its new
 name (the store keeps the old one, and `hk history` reads either); `disk-trend` judges it after 4 h of samples, and
 until then prints `unknown [disk-fast:<new name>]` for it where it is at 80% or more. Where no other mount keeps its
 old name, the old series stops, and an open `disk-fast:` finding under that name is held by `unknown` lines while its
@@ -186,12 +186,10 @@ last sample is in the 6 h window (if that was at 80% or more), then closes. Wher
 one keeps it, the kept name's series goes on with the keeper's fill:
 - the renamed one's open `disk-fast:` finding under that name is judged on the keeper's trend from then on, so it
   closes once that trend makes none, though the renamed mount may be as full as before;
-- the keeper can inherit the other's samples: the old names stored the value written last under a shared name, in path
-  order, so where the other's path sorts after the keeper's (`/root` beside `/`, `/srv/a_b` beside `/srv/a/b`), the
-  series steps from the other's fill to the keeper's own, and for up to 6 h `disk-trend` can print a false "fills in
-  about N h" for the keeper where it is at 80% or more and fuller than the other (a `fail` under 3 h, which pushes; a
-  `warn` from 3 to 24 h). Where the two paths first differ at a `-` or a space, which sort before `/`, the old name held
-  the keeper's value already and nothing steps.
+- the keeper's 6 h window holds the name's samples from before the upgrade, which were each run's last value written
+  under the name (in path order, so often the other mount's: `/root` sorts after `/`, `/srv/a_b` after `/srv/a/b`).
+  Where those sit below the keeper's own fill, its series steps up, and for up to 6 h `disk-trend` can print a false
+  "fills in about N h" for the keeper where it is at 80% or more.
 
 **The inventory** (`tools/inventory`, its readers in `hkinv.py`). Rows of `inventory.KINDS`, read without running anything
 it doesn't know:

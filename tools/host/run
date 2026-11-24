@@ -967,9 +967,9 @@ def real_stat(root):
 NAME_MAX = 64 - len("inode_pct.")
 # 8 hex digits (32 bits) of the path's SHA-256. Two names meet where a reader puts them together: disk-trend, over the
 # names with a sample in its 6 h window (a false trend), and the store, which keeps a name's series for a year (`hk
-# history` reads any span). Two of n hashed names share a hash with odds about n² / 2³³. The hub's store (read
-# 2026-11-23), taking every disk_pct name as hashed, a ceiling: about 1,090 names in its busiest 6 h (2026-11-06,
-# nearly all throwaway mounts of tests), about 1 in 7,000; 1,533 in all, about 1 in 3,650.
+# history` reads any span). Two of n hashed names share a hash with odds about n² / 2³³. The scale, from the hub's
+# own names in the store (read 2026-11-23; the old names, so a guide, not a bound): about 1,090 in its busiest 6 h
+# (2026-11-06, nearly all throwaway mounts of tests), about 1 in 7,000 at that n; 1,533 in all, about 1 in 3,650.
 HASH_HEX = 8
 
 
