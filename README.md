@@ -1039,9 +1039,9 @@ Each is explained in `docs/limitations.md`.
 - A fail push already being sent when its problem clears gets no "Resolved"; the digest lists it.
 - A failing SATA SSD that goes to standby loses its fail.
 - A stopped filesystem whose own options say `ro`, with one of its mounts read-only on its own (a read-only bind, a
-  read-only btrfs snapshot), reads as read-only on purpose and gets no finding; some read-only set-ups (an ext4 with the
-  read-only feature mounted without `ro`, `mount -o ro=fs`, an emergency remount) get a `readonly:` fail; and a stop of
-  ocfs2, gfs2, hfs, hfsplus, ufs or affs gets none.
+  read-only btrfs snapshot), reads as read-only on purpose and gets no finding; some read-only set-ups (such as an ext4
+  with the read-only feature mounted without `ro`, `mount -o ro=fs`, an emergency remount) get a `readonly:` fail; and a
+  stop of ocfs2 (by default), gfs2, hfs, hfsplus, ufs or affs gets none.
 - An ext4 stopped on a kernel that prints neither `emergency_ro` nor `shutdown` looks healthy on the host card.
 - A shut-down exFAT or btrfs, an f2fs stop on a kernel without `stat/cp_status`, and an f2fs stop whose disk the kernel
   then removed where it was mounted from `/dev/root` or a `/dev/disk/by-*` link look healthy on the host card.
@@ -1051,7 +1051,8 @@ Each is explained in `docs/limitations.md`.
 - The upgrade that gives each mount a metric name of its own renames, once, the disk metrics of every mount whose path
   holds a character other than ASCII letters, digits and `/`, whose slug is over 54 characters, or that is `/root`:
   its old series stops and a new one starts, and `disk-trend` judges it again after 4 h (at 80% full or more it prints
-  an `unknown` line until then). Deploy with no `disk-fast:` finding open.
+  an `unknown` line until then). Deploy with no `disk-fast:` finding open and no two mounts on a host whose old names
+  match.
 - On a host whose update program reboots it (`hktool.REBOOT_UPDATER`) and whose journal lives in RAM, the Updates card
   reads "update ok" after any reboot: a failed update followed by another reboot shows "update ok" and closes its
   warn, until the next scheduled run.

@@ -1670,7 +1670,7 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: the mount table shows a stop and a deliberate read-only state as the same `ro`. Telling the first case from a
   deliberate `mount -o remount,ro` needs what was writable on the last run, which is state the host tool keeps none of,
   and would still miss a stop during the mount itself. Dropping the plain `ro` sign would end all three cases, but then
-  every stop it shows (a vfat EFI partition's, an older kernel's ext4) would leave the card without a word.
+  every stop it shows (a vfat boot partition's, an older kernel's ext4) would leave the card without a word.
 - Revisit when: one of the three is seen on a real host.
 - Approved: 2026-11-23, chief's decision C222 (not the user's words; the user may reverse it): Q57's option A, the
   three cases as known limitations with a README line.
@@ -1678,14 +1678,15 @@ change takes it. Reviewers read this first and don't raise these again.
 ### An ext4 stopped on a kernel that prints neither `emergency_ro` nor `shutdown` looks healthy
 - Kind: known limitation.
 - What the operator sees: no `readonly:` finding; the filesystem stays on the host card as a healthy disk, with its
-  fill. This is an ext4 stopped by an error on a kernel that no longer sets `ro` after one and prints neither word, or
-  one shut down (by hand, or by the kernel when its disk goes away) on a kernel that doesn't print `shutdown`; the
-  comment above `RO_ON_ERROR` in `tools/host/run` gives the kernels. The kernel log says it (`journalctl -k`).
+  fill. This is an ext4 on a kernel that prints neither word, stopped by an error (where the kernel no longer sets
+  `ro` after one) or shut down (by hand, or by the kernel when its disk goes away); the comment above `RO_ON_ERROR` in
+  `tools/host/run` gives the kernels.
 - Why: on those kernels the stop leaves nothing a reader can ask without writing (kernel source: a shutdown sets a
-  flag and no `ro`). ext4 does keep a count of recorded errors, `/sys/fs/ext4/<dev>/errors_count`, but it says "has
-  recorded errors and wants a check", not "stopped": probed on a 7.0 kernel, it rises under `errors=continue` while the
-  filesystem stays writable, stays until a full fsck, and stays 0 after a shutdown.
-- Revisit when: every watched host's kernel prints the words, or such a stop is seen on a real host.
+  flag and no `ro`). ext4 does keep a count of recorded errors, `/sys/fs/ext4/<dev>/errors_count`, but a count above
+  0 means the filesystem has had errors and wants a fsck, not that it stopped: probed on a 7.0 kernel, it rises under
+  `errors=continue` while the filesystem stays writable, stays until a full fsck, and stays 0 after a shutdown.
+- Revisit when: a watched host with an ext4 moves to a kernel that prints the words (6.15 or later, or a distribution
+  kernel that took them), or such a stop is seen on a real host.
 - Approved: 2026-11-23, chief's decision C219 (not the user's words; the user may reverse it): Q59's limitation, a
   known limitation with a README line. Whether ext4's error count becomes a finding of its own is not decided.
 
@@ -1699,7 +1700,7 @@ change takes it. Reviewers read this first and don't raise these again.
   - a stop of an f2fs whose disk the kernel then removed, where it was mounted from `/dev/root` (a root the kernel
     mounted itself) or from a `/dev/disk/by-*` link.
 - Why: for the first three the kernel gives nothing to read (exFAT's and btrfs's shutdowns set a flag and no `ro`, and
-  neither their getattr nor their options say it; the older f2fs has no such file). For the last, the flag file sits
+  nothing the tool reads shows that flag; the older f2fs has no such file). For the last, the flag file sits
   under the device's kernel name, which the tool finds from the device's link or the mount's source, and neither gives
   it once the disk and its link are gone. The comment above `RO_ON_ERROR` in `tools/host/run` gives the sources.
 - Revisit when: one is mounted on a watched host.
@@ -1714,7 +1715,7 @@ change takes it. Reviewers read this first and don't raise these again.
   off-limits path: the list exists for paths whose reads can wake every sleeping disk behind them. A probe on a 7.0
   kernel showed that a `stat()` of a healthy XFS mount point reads no disk, so the tool could ask off-limits XFS mount
   points too, but that would bend what the list promises.
-- Revisit when: the operator wants these stops seen, or XFS shows a shutdown somewhere outside the mount.
+- Revisit when: the operator wants these stops seen, or a sign of an XFS shutdown appears outside the mount.
 - Approved: 2026-11-23, chief's decision C221 (not the user's words; the user may reverse it): Q61's option A, as
   written, with a README line; off-limits paths stay untouched.
 
@@ -1739,16 +1740,15 @@ change takes it. Reviewers read this first and don't raise these again.
 
 ### The upgrade that gives each mount a metric name of its own renames some mounts' disk metrics once
 - Kind: known limitation.
-- What the operator sees, once, at that upgrade: a mount gets new `disk_pct`, `inode_pct` and `disk_gap` names if its
-  path (as mountinfo gives it, with no empty part) holds a character other than ASCII letters, digits and `/` (an `_`,
-  a `-`, a space), if its slug is over 54 characters, or if it is `/root`. Its old series stops and a new one starts
-  (the store keeps the old one, and `hk history` reads either). `disk-trend` judges it after 4 h of samples, and until
-  then prints `unknown [disk-fast:<new name>]` for it where it is at 80% or more. An open "fills in about N h" under an
-  old name no other mount keeps is held by `unknown` lines while its last sample is in the 6 h window (if that was at
-  80% or more), then closes. Where two mounts shared a name before and one keeps it, the renamed one's open
-  `disk-fast:` finding is judged on the keeper's trend from then on, and for up to 6 h `disk-trend` can print a false
-  "fills in about N h" for the keeper where it is at 80% or more. `docs/design.md`, "The disks' metrics and
-  `disk-trend`", has the whole rule.
+- What the operator sees, once, at that upgrade: a mount's disk metrics (`disk_pct.`, `inode_pct.`, `disk_gap.`) get
+  new names if its path (as mountinfo gives it, with no empty part) holds a character other than ASCII letters, digits
+  and `/` (an `_`, a `-`, a space), if its slug is over 54 characters, or if it is `/root`. Its old series stops and a
+  new one starts (the store keeps the old one, and `hk history` reads either). `disk-trend` judges it after 4 h of
+  samples, and until then prints `unknown [disk-fast:<new name>]` for it where it is at 80% or more. An open "fills in
+  about N h" under an old name no other mount keeps is held by `unknown` lines while its last sample is in the 6 h
+  window (if that was at 80% or more), then closes. Where two mounts shared a name before and one keeps it, for up to
+  6 h `disk-trend` can print a false "fills in about N h" for the keeper where it is at 80% or more. `docs/design.md`,
+  "The disks' metrics and `disk-trend`", has the whole rule.
 - Why: an alias from each old name to its new one would be code and state kept for good, for a few hours once.
   Deployed with no `disk-fast:` finding open and no two mounts on a host whose old names match, the upgrade costs only
   the 4 h.
