@@ -154,6 +154,21 @@ def test_disk_trend_a_young_mount_under_80_percent_says_nothing_and_one_at_80_is
     assert rc == 0 and p.unknown == {} and "history yet" not in text
 
 
+def test_disk_trend_the_edges_are_exactly_80_percent_exactly_4_h_and_exactly_15_min():
+    """Each line is drawn where its word says: "80% or more" (FULL_PCT), a span "of at least 4 h" (MIN_SPAN_S), a last
+    sample "over 15 min old" (FRESH_S)."""
+    # exactly 80.0% with under 4 h of samples is not known yet
+    rc, text, p = go(Api({"host.disk_pct.root": series(80, 0.0, hours=2.0)}))
+    assert rc == 0 and p.findings == []
+    assert p.unknown == {"disk-fast:root": "/ is 80% full with under 4 h of history, so its trend is not known yet"}
+    # a span of exactly 4 h is long enough to judge: 88% now, +2 points/h, 6 h to full
+    rc, text, p = go(Api({"host.disk_pct.root": series(80, 2.0, hours=4.0)}))
+    assert rc == 0 and [(f.level, f.key) for f in p.findings] == [("warn", "disk-fast:root")] and p.unknown == {}
+    # a last sample exactly 15 min old is still live, judged and not gone
+    rc, text, p = go(Api({"host.disk_pct.root": series(80, 2.0, newest_age=15 * 60)}))
+    assert rc == 0 and [(f.level, f.key) for f in p.findings] == [("warn", "disk-fast:root")] and p.unknown == {}
+
+
 def test_disk_trend_a_host_whose_card_stopped_is_unknown_not_clear():
     # the card stopped 7 h ago (say the root disk filled and the host tool could not run): nothing in the 6 h window,
     # which is no proof that no disk is filling, so the run is incomplete and nothing closes
@@ -164,7 +179,7 @@ def test_disk_trend_a_host_whose_card_stopped_is_unknown_not_clear():
 
 
 def test_disk_trend_a_reporting_card_with_no_disk_sample_has_nothing_to_trend():
-    # a read-only root is never sampled, or once a day: with the card reporting there is nothing to trend
+    # a filesystem under 80% whose only sample is hours old: with the card reporting there is nothing to trend
     for age_h in (0.1, 3, 5.9):
         noon = [[NOW - age_h * 3600, 46.7, 46.7, 46.7]]
         rc, text, p = go(Api({"host.disk_pct.root": noon, "host.disk_pct.boot": noon}))
@@ -174,9 +189,10 @@ def test_disk_trend_a_reporting_card_with_no_disk_sample_has_nothing_to_trend():
     assert go(Api({"host.disk_pct.root": series(60, 1.0, newest_age=20 * 60)}))[0] == 0
 
 
-def test_disk_trend_a_full_filesystem_that_drops_off_a_reporting_card_is_unknown_not_resolved():
+def test_disk_trend_a_full_filesystem_that_drops_off_a_reporting_card_is_unknown_until_its_last_sample_leaves_the_window():
     """A filesystem can leave the card while the card reports (unmounted, made read-only, off-limits): one that went at
-    80% or more may still be filling, so its trend is unknown, said for its own key, and the run is whole."""
+    80% or more may still be filling, so its trend is unknown, said for its own key, and the run is whole, while its
+    last sample is in the 6 h window; after that nothing is said for it."""
     filling = {"host.disk_pct.root": series(50, 0.1), "host.disk_pct.srv_data": series(78, 3.0)}
     rc, text, p = go(Api(filling))
     assert rc == 0 and [(f.level, f.key) for f in p.findings] == [("fail", "disk-fast:srv_data")]
@@ -194,11 +210,11 @@ def test_disk_trend_a_full_filesystem_that_drops_off_a_reporting_card_is_unknown
     assert rc == 0 and p.unknown == {"disk-fast:root": "/ stopped reporting at 80% full, so its trend is unknown"}
     rc, text, p = go(Api({"host.disk_pct.root": series(79.9, 0.0, newest_age=20 * 60)}))
     assert rc == 0 and p.unknown == {} and "stopped reporting" not in text
-    # a read-only root sampled once a day at 46% (and a boot partition) stays whole
+    # a root and a boot partition at 46% whose last sample is 3 h old stay whole
     noon = [[NOW - 3 * 3600, 46.7, 46.7, 46.7]]
     assert go(Api({"host.disk_pct.root": noon, "host.disk_pct.boot": noon}))[0] == 0
-    # its samples leave the 6 h window: nothing left to judge, nothing said
-    rc, text, p = go(Api({"host.disk_pct.srv_data": []}))
+    # its last sample, at 96%, leaves the 6 h window: nothing left to judge, nothing said
+    rc, text, p = go(Api({"host.disk_pct.srv_data": [[NOW - 6 * 3600 - 600, 96, 96, 96]]}))
     assert rc == 0 and p.unknown == {}
 
 
@@ -227,8 +243,18 @@ def test_disk_trend_a_filesystem_the_host_card_could_not_read_lately_is_unknown_
         assert not any("host.disk_pct.srv_fuse" in path for path in api.paths), why
 
 
+def test_disk_trend_a_root_the_host_card_could_not_read_is_unknown_under_its_slug_and_named_by_its_path():
+    """The key of root's open finding is `disk-fast:root` (its slug); only the words say `/`."""
+    api = Api({"host.disk_pct.root": series(85, 2.0), "host.disk_gap.root": gap(), "host.disk_pct.srv": series(85, 2.0)})
+    rc, text, p = go(api)
+    assert rc == 0 and [f.key for f in p.findings] == ["disk-fast:srv"]
+    assert p.unknown == {"disk-fast:root": "/ could not be read by the host card, so its trend is unknown"}
+    assert text.startswith("1 filesystems, 1 filling fast; / could not be read by the host card\n")
+
+
 def test_disk_trend_a_gap_over_15_min_old_is_a_spell_that_ended():
-    """The gap list is read over FRESH_S, not the 6 h window: a mount read again for 15 min is judged as any other."""
+    """The gap list is read over FRESH_S, not the 6 h window: a mount whose newest gap sample is over 15 min old (the
+    spell ended) is judged as any other."""
     for age, unknown in ((14 * 60, True), (16 * 60, False), (3 * 3600, False)):
         api = Api({"host.disk_pct.srv_fuse": series(80, 2.0), "host.disk_gap.srv_fuse": gap(newest_age=age)})
         rc, text, p = go(api)
@@ -287,7 +313,7 @@ def test_an_open_disk_fast_finding_holds_while_its_mount_cant_be_read_and_closes
                                                                                                 level, kind):
     """The tool's real output, applied by the engine as housekeepd applies a run: an open `disk-fast:` detector warn
     (its own case, never pushed) or rule fail (pushed) stays open, no miss counted and no "Resolved", over more than
-    DEBOUNCE_RUNS runs while the host card can't read the mount (its samples 20 min old, then all past the 6 h window),
+    DEBOUNCE_RUNS runs while the host card can't read the mount (its samples 21 min old, then all past the 6 h window),
     and closes as on master after DEBOUNCE_RUNS runs that print neither the finding nor the line (the mount is gone)."""
     from hk_testlib import make_tool
     from test_hk_engine import DEBOUNCE_RUNS, RUN, feed, kinds, make_engine, make_tools, wait
