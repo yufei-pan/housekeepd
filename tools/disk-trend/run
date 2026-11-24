@@ -12,17 +12,20 @@ number. At 80% or more and filling:
 
 A filesystem whose trend is not known is not judged: it gets an `unknown [disk-fast:<slug>]` line (hktool's
 `Report.unknown`), so housekeepd leaves its open finding as it is, and the rest of the run counts as whole. That is
-- one the host card could not read in the last 15 min, whatever its last fill and whether or not it has samples in the
-  6 h: a window with an unread spell gives no trend;
+- one the host card could not read in the last 15 min (it has a `disk_gap` sample that new), whatever its last fill and
+  whether or not it has samples in the 6 h: what it does now is not known. Once that sample is older, the spell has
+  ended and the filesystem is judged as any other, on its 6 h of samples;
 - one at 80% or more whose last sample is over 15 min old while the card reports: it went near full, and gone is no
-  proof that it stopped filling;
+  proof that it stopped filling. That holds while the last sample is in the 6 h window; after that nothing is printed
+  for it, and its open finding closes;
 - a live one at 80% or more with under 4 h of samples: not known yet.
 Below 80% neither of the last two could make a finding at any slope, so neither gets a line: a young or a gone
 throwaway mount says nothing. While the card reports, a filesystem's `disk_pct` stops when the card could not read it
-(its `disk_gap` then says so), when it was unmounted, when it became read-only in a way the host card does not count as
-a stop (a remount read-only, say: `filesystems()` in the host tool; a stopped one stays measured), when it became
-off-limits, when another of its mounts names it now (a new slug), or when its fill read answers no bytes used and none
-available; a read-only root is sampled only while it is mounted read-write (once a day, say).
+(its `disk_gap` then says so), when it was unmounted, when the host tool stops measuring it for being read-only
+(`filesystems()` there: it measures a writable filesystem, and one the kernel stopped, but never one read-only by its
+nature or one with a mount that says `ro` where the filesystem does too, as after a remount read-only; so a stopped one
+with such a mount is not measured), when it became off-limits, when another of its mounts names it now (a new slug), or
+when its fill read answers no bytes used and none available.
 
 Exit 3 (incomplete), with no findings, when the API does not answer or the host card is not reporting: its
 `host.cpu_pct`, which every host has, has no sample in the last 15 min. A filesystem whose history cannot be read is not
@@ -35,14 +38,15 @@ import hktool
 from hktool import Report, cell, color
 
 PREFIX = "host.disk_pct."
-GAP_PREFIX = "host.disk_gap."    # the host card's 1 for a mount it measures but has no fill for this run
+GAP_PREFIX = "host.disk_gap."    # the host card's 1 for a mount it measures but could not read or ask this run
 CARD_METRIC = "host.cpu_pct"    # on every host's card, a sample every minute: whether the card is reporting
 WINDOW_S = 6 * 3600
 #   the triage design's line (a call): the last 6 h rate
 MIN_SPAN_S = 4 * 3600
 #   two thirds of the window, so a slope rests on hours of samples
 FRESH_S = 15 * 60
-#   15 samples of a 60 s host card: older means the host isn't reporting
+#   15 samples of a 60 s host card: a card whose newest sample is older isn't reporting, a `disk_gap` sample older is a
+#   spell that ended, and a filesystem whose last sample is older is gone
 FULL_PCT = 80.0
 #   the triage design's line (a call): already 80% full
 FAIL_H = 3.0
@@ -135,9 +139,9 @@ def judge(series, now):
         pct = pts[-1][1]
         if now - pts[-1][0] > FRESH_S:
             # Gone while the card reports, in a way the card doesn't say (unmounted, made read-only, off-limits: the
-            # module's docstring; one it could not read lately `read` left out). Under FULL_PCT it could not have made
-            # a finding (a read-only root, a throwaway mount). At FULL_PCT or more it went near full, and gone is no
-            # proof that it stopped filling: its trend is unknown, not clear.
+            # module's docstring). Under FULL_PCT it could not have made a finding (a read-only root, a throwaway
+            # mount). At FULL_PCT or more it went near full, and gone is no proof that it stopped filling: its trend
+            # is unknown, not clear.
             if pct >= FULL_PCT:
                 silent.append((slug, pct))
             continue
