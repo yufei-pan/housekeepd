@@ -128,6 +128,18 @@ test("status levels get classes and the worst level is reported", () => {
   assert(!renderMarkdown('```status\nfail [<b class="x">] t\n```', {}).includes("<b"));
 });
 
+test("an unknown line is read apart and draws nothing", () => {
+  // blocks.py _parse_status: `unknown [<key>] <words>` names a key the tool could not look at; it is no finding
+  assert.deepEqual(parseStatus("warn [k] shown\nunknown [disk:/a] /a did not answer\nUNKNOWN: [__proto__]\nunknown x"),
+    { findings: [{ level: "warn", key: "k", text: "shown" }], bad: ["unknown x"],
+      unknown: { "disk:/a": "/a did not answer", ["__proto__"]: "" } });
+  assert.equal(Object.keys(parseStatus("unknown [__proto__] p").unknown)[0], "__proto__");    // an own key, kept
+  const ctx = {};
+  const h = renderMarkdown("```status\nwarn [k] shown\nunknown [disk:/a] /a did not answer\n```", ctx);
+  assert(h.includes("shown") && !h.includes("did not answer") && !h.includes("unknown"), h);
+  assert.equal(ctx.worst, "warn");
+});
+
 test("action JSON is escaped into data-action", () => {
   const body = '{"label": "Restart \\"smbd\\" <now>", "tool": "unit-restart", ' +
     '"args": {"host": "hub", "unit": "smbd\\"><script>alert(1)</script>", "n": 3, "b": true}}';
@@ -244,7 +256,7 @@ test("Python whitespace decides kinds, findings and titles", () => {
   // U+2028 in the info string: still one fence
   assert.deepEqual(segments("````log a\u2028b\n```status\nfail x\n```\n````").map((s) => s.kind), ["log"]);
   assert.deepEqual(parseStatus("fail\x1c[k]\x1ctext\nwarn\ufeff[k] t"),
-    { findings: [{ level: "fail", key: "k", text: "text" }], bad: ["warn\ufeff[k] t"] });
+    { findings: [{ level: "fail", key: "k", text: "text" }], bad: ["warn\ufeff[k] t"], unknown: {} });
 });
 
 test("the settler holds open fences and partial lines", () => {

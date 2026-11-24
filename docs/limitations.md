@@ -926,28 +926,22 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a message is seen to mislead a session.
 - Approved: 2026-11-06, "I want to explicitly allow this".
 
-### A mount the host tool can't read
+### A `disk-trend` finding of a mount at 80% or more that the host card can't read closes after 6 h
 - Kind: deferred.
-- What the operator sees: the host card reads each measured mount's fill with a statvfs. Where that read fails:
-  - a statvfs that never answers (a FUSE daemon that stopped answering: probed on a 7.0 kernel with SIGSTOP, statvfs and
-    stat() both hang) makes the card's run time out at the tool's 30 s, every minute: nothing on the card updates, its
-    open cases stay open (the run "timed out"), and no finding names the mount. What the operator does see: the card
-    greys and keeps its last readings; after `GREY_WARN_S` (600 s) a warn opens that names the card, not the mount ("no
-    fresh data for N min (timed out after 30 s)"); and once the card has had no sample for 15 min (`disk-trend`'s
-    `FRESH_S`), `disk-trend`'s run for the host is incomplete (exit 3), so none of its open findings closes;
-  - a statvfs that fails with an error other than ENOTCONN ("not connected", which the card names: a `disconnected:`
-    finding) leaves the mount off the card without a word (a FUSE daemon that is alive and answers EIO, say; not probed);
-  - a mount left off the card that way, and a `disconnected:` one, lose their open `disk:` or `inodes:` finding: it
-    closes (a "Resolved" where it had pushed) though nothing was read, as a finding absent from a whole run counts a
-    miss, and two misses close it. For a filesystem whose last sample was at 80% or more, `disk-trend` makes its run
-    incomplete, so that filesystem's open `disk-trend` finding does not close (no other `disk-trend` finding of that
-    host closes either), until its samples leave the 6 h window.
-- Why: a thread blocked in a system call can't be ended, so a hang needs a wait with a time limit, a number with a reason
-  from a measurement, and an exit that doesn't wait for the stuck thread; and a mount that could not be read needs a way
-  to say so on the card and to keep its fill findings open for that run, which is a design of its own.
-- Plan for the next version: a time limit on each statvfs, with a measured reason, and a mount the tool could not read
-  named on the card, its fill findings kept open for that run (how: the design of that version).
-- Revisit when: the next version, which starts right after this one (R83).
+- What the operator sees: `disk-trend` judges each filesystem from the host card's `disk_pct.<slug>` samples, and the
+  host card writes none for a mount it could not read (its `unread:` finding: no answer, not connected, or an error).
+  For a mount whose last sample was at 80% or more (`FULL_PCT`; below it `disk-trend` gives no such finding, so an open
+  one closes as when any filesystem drops below the line), once that sample is over 15 minutes old (`FRESH_S`, the line
+  past which `disk-trend` takes the mount's samples as gone), `disk-trend`'s run for that host is incomplete (exit 3),
+  so none of its open findings on that host closes, but only while that mount's samples are in its 6 h window. After
+  that the mount has nothing to judge and the runs are whole again: an open "fills in about N h" finding for it
+  (`disk-fast:<slug>`) closes, with a "Resolved" where it had pushed, though nothing was read. The host card's own
+  `unread:`, `disk:` and `inodes:` findings for that mount stay open all the while.
+- Why: the fix is in another tool (`disk-trend` learning what the host card could not read), with its own tests and
+  its own spec: its own change, built right after this one, not part of it.
+- Plan: the host card tells `disk-trend` which mounts it couldn't read, and `disk-trend` prints `unknown` for that
+  mount's `disk-fast:` key in place of an incomplete run.
+- Revisit when: the next version, which starts right after this one (R84).
 
 ### A secret marked only by its section or parent, or not key-shaped under a plain name, is known only as its line
 - Kind: known limitation.

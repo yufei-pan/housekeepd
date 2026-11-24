@@ -105,6 +105,48 @@ timeout, and reports the run's rusage on stderr. Output is capped at 1 MiB.
 
 Exit codes: 0 is a whole run; 3 means one of the tool's sources did not answer (findings it printed count, but
 none closes for being missing); 124 is a timeout; 255 from ssh is an unreachable host. Anything else fails the run.
+A run can also say, per key, that it could not look at one thing (`unknown [<key>] <why>`, "The markdown stream"):
+that key's open finding holds, and the rest of the run counts as whole.
+
+**The host card's disks** (`tools/host/run`, `collect_disks`). Each measured mount's fill is read by a child process
+of its own (`ask_fill`: the tool's own interpreter, `sys.executable`, `-I -S -c <ASK> <mount point> <major:minor>`,
+through `hktool.run_cmd` with `DISK_READ_S`, 20 s), never in the tool's own process, all mounts side by side. The child
+prints `ok <frsize> <blocks> <bfree> <bavail> <files> <ffree>` or `errno <n>`, read by a strict rule; no answer in time
+is "no answer", and anything else (no child started, other text) is a source that failed for the run: exit 3, with no
+`unread:` finding and no `unknown` line for the mount (a stop its mount table line shows is a finding, as for any
+mount). A mount that did not answer, answered ENOTCONN or ECONNABORTED (its connection gone) or answered another error
+is one finding, `unread:<mount>` (a fail, a fail, a warn), with `unknown` lines for its `disk:` and `inodes:` keys. An
+XFS mount point is `stat()`ed (the shut-down check, `readonly:`) only when its own fill read answered, an error
+included: a stat of a mount that hangs would hang the tool. One that got no answer is not, and its `readonly:` key is
+`unknown` too; one the tool could not ask is not either, and needs no line, as its run is exit 3. A hang that begins
+between the read and the stat() is not guarded. Why a child: a statvfs on a FUSE mount whose daemon has taken the
+request and never answers can't be ended. The caller stays in the kernel, past SIGKILL, until the daemon answers or
+dies, or the kernel cuts the connection off (probed on a 7.0 kernel, 2026-11-23; the cut-off, `fuse_abort_conn` in
+`fs/fuse/dev.c`, from the source); in a thread of the tool it kept the tool from exiting, so every run timed out and
+left one unkillable process. A child stuck that way is left behind by `run_cmd`: about 8 MB (a probe read 7.9 MB),
+uninterruptible (it adds 1 to the load average), and on the hub in housekeepd's control group, so a restart of
+housekeepd while it is stuck is expected to wait for systemd's stop timeout (the unit sets none, so systemd's default
+applies; not measured, and systemd may wait more than one timeout). It goes as soon as the daemon answers or dies, or
+the kernel cuts the connection off. Each run reads the process table first (`waiting_asks`): a process of the tool's
+uid, begun at least `DISK_READ_S` before the run, in the tool's mount namespace, running the tool's own interpreter
+file, whose arguments are exactly an ask's, is an ask still waiting on that mount's path and major:minor, so that mount
+is not asked again and reads "no answer" at once, and the stuck filesystem keeps one child. The uid, the file and the
+namespace are what the kernel says (the owner of `/proc/<pid>` and the links `exe` and `ns/mnt`), and each stops one
+kind of process: another user's has another uid; a setuid program has the uid (when it is root's) and runs its own file;
+a container's root has the uid and may run a file of the same path, but has a mount namespace of its own. None is enough
+alone: an ordinary user can point their own process's `exe` at the interpreter (`prctl_set_mm_map` in a user namespace
+of their own: from the source, not probed) and shares the host's mount namespace, so for them it is the uid that stops
+it. The links are read and never followed: a stat() through `exe` is the getattr of the filesystem the binary is on,
+which may be the hung one (`ns/mnt` points into nsfs), while readlink() calls no filesystem (v7.0.14 `fs/proc/base.c`).
+A program's name and its arguments are text any user can write, and a setuid program started through a symlink named
+like the interpreter has both, so they decide nothing alone. The age test keeps a run beside this one from reading its
+own healthy child (it lives milliseconds) as a stuck one; so a run begun within `DISK_READ_S` of a stuck ask (a manual
+run, a Resolve check) asks again and leaves one more child. After a restart that gives the tool another mount namespace
+(housekeepd's own unit sets none), or an upgrade of the interpreter's file (its link then reads "... (deleted)"), a
+stuck ask is not recognized once, and one more child is left; nor is one of another interpreter file (a run whose PATH
+finds another python3). Nothing is stored: the kernel keeps the stuck child, and the next run reads it. A new mount at
+the same path of another device is another filesystem, with another major:minor, and is asked; a block device mounted
+there again keeps its major:minor, so while a child of the old mount still waits, the new one reads "no answer" too.
 
 **The inventory** (`tools/inventory`, its readers in `hkinv.py`). Rows of `inventory.KINDS`, read without running anything
 it doesn't know:
@@ -711,7 +753,10 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
 - `status`: one finding per line, `<level> [<key>] <text>`. Levels are ok, note, warn and fail (and tolerant
   synonyms). The info string may add a kind (`security`, `hog`, `detector`), `hold=`, `known=`, `again=` and the bare word
   `group`, for `security` only: the block's first line is then its head, `<level> [<group key>] <words>`, and the rest
-  are its members.
+  are its members. A line `unknown [<key>] <why>` (`Report.unknown`; the word in any case, the words optional) is no
+  finding: the tool says it could not look at that key. `parse()` puts it in `Parsed.unknown`, never in the findings or
+  the bad lines, and nothing draws it (`md.js` reads it the same way); see "Closing" for what the engine does with it.
+  Without a key it is a bad line.
 - `metrics`: `<name> <number>` lines, stored as history.
 - `chart`: JSON, either a history chart (metrics from the store) or data the tool computed.
 - `log`: lines shown as they are, in a box.
@@ -953,10 +998,19 @@ markdown goes through `blocks.parse()`, and its findings are matched against the
   printed and moves no miss streak. `_could_not_tell` is the one answer every place that acts on an absence asks:
   `_apply_ok` asks it once for the four places of a scheduled run (the close of a missing finding, the `seen` members a
   group drops, the CVE watch's old-form items, and the inventory's rows), and a Resolve check asks it for its own run
-  (see "A check" below). A group's level and a case's fix buttons are not among them: they follow what a run printed,
-  even a run that can't tell, because no shipped tool prints a fail-level member in a group, or a partial set of buttons
-  on a run that can't tell; a tool that did would need that settled first. A closing `fail` gets "Resolved" only if its
-  push reached the phone; a push still waiting is withdrawn instead.
+  (see "A check" below). Two of the five act on one finding's absence, `_apply_ok`'s close of a missing finding and the
+  Resolve check, and they ask it through `_could_not_tell_about`, which adds the run's `unknown [<key>]` lines (the
+  three run-wide readers, the `seen` members a group drops, the CVE watch's old-form items and the inventory's rows,
+  ask the run's answer alone): a key the tool says it could not look at (a mount the host card could not read) holds its
+  open finding as an incomplete run would, for that finding alone (no miss, no close, a check answers `unknown` with the
+  tool's words, or "it could not look at <key>" when the line has none), and the rest of the run counts as whole. The
+  key is a finding's own: a group's key holds the group's row, and its members with it, when the run prints none of them
+  (a run that prints one makes the group a printed finding, and its unprinted members follow the run-wide answer alone);
+  the key of one member of a group holds nothing, as no shipped tool prints `unknown` for one. A finding the run prints
+  under that key is that finding; a key with no open row opens nothing. A group's level and a case's fix buttons don't
+  ask it: they follow what a run printed, even a run that can't tell, because no shipped tool prints a fail-level member
+  in a group, or a partial set of buttons on a run that can't tell; a tool that did would need that settled first. A
+  closing `fail` gets "Resolved" only if its push reached the phone; a push still waiting is withdrawn instead.
 - **Unreachable hosts.** A host that has not answered for 3 minutes gets one host finding (a `fail`, or a `warn`
   when `may_be_off`), and its cards' grey warnings go. A tool that fails while its host answers greys its card and
   keeps the last good output; after 10 minutes it warns.
@@ -1101,7 +1155,9 @@ than the run last applied for that tool and host (`latest.run_id`), so `apply` o
 the host never undoes a newer one, whether a check's or the next scheduled run's. Under the lock it then reads what the run printed (`_printed`, folded as `_apply_ok` folds groups): a run that
 failed, timed out or didn't reach the host, or one that was incomplete (exit 3) or cut off at the output cap and didn't print
 the finding, is `unknown` and changes nothing (while housekeepd stops, every check is `unknown`, "housekeepd is
-stopping": `apply` applied nothing); a finding
+stopping": `apply` applied nothing), and so is one that says it could not look at the finding's key and doesn't print
+it (`unknown [<key>] <why>`: "<tool> on <host> could not tell: <why>"; a superseded check reads the line from the newer
+run's stored output); a finding
 the run printed, for which an open finding exists for (tool, host, ident), is `still` with that row's level and text now,
 whatever became of its case or of the case's own row (a flap can close it and open another) (a `finding` case
 closes `a rule case follows` when the check is the fail's second sighting, a rule case `no longer fail` when it drops to

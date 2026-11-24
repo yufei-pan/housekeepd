@@ -23,10 +23,15 @@ import hktool
 from hktool import Report, cell, color, fmt_bytes, mask_cmdline, run_cmd
 
 NET_SKIP = re.compile(r"^(lo|veth|tap|fw|docker\d+$|br-[0-9a-f]{12}$)")
+# The filesystem types whose fill is never measured: the kernel's and memory's own (their fill is no disk's), network and
+# remote ones (another host's disk, and a read that can wait on the network), read-only images, and the FUSE types that
+# serve no disk of this host. nfsd is the NFS server's control filesystem (/proc/fs/nfsd): it answers statvfs with
+# zeros (read on a real host, 2026-11-23: f_blocks, f_bfree, f_bavail, f_files and f_ffree all 0), so it was never
+# measured, and each run asked it through a child for nothing.
 SKIP_FS = {"proc", "sysfs", "tmpfs", "devtmpfs", "overlay", "squashfs", "nfs", "nfs4", "cifs", "smb3", "fuse.sshfs",
            "autofs", "cgroup", "cgroup2", "devpts", "mqueue", "securityfs", "pstore", "bpf", "tracefs", "debugfs",
            "configfs", "fusectl", "hugetlbfs", "binfmt_misc", "efivarfs", "rpc_pipefs", "nsfs", "ramfs", "fuse.lxcfs",
-           "fuse.gvfsd-fuse", "fuse.portal", "9p", "selinuxfs"}
+           "fuse.gvfsd-fuse", "fuse.portal", "9p", "selinuxfs", "nfsd"}
 UPDATE_UNITS = ("update.service", "apt-daily-upgrade.service", "dnf-automatic.service")
 WARN_PCT, FAIL_PCT = 90, 95    # a disk's fill: in the measured week no real filesystem reached 90%, so it never misfired
 WEAR_WARN = 90    # NVMe wear used: the drive's own figure, 100 being its rated life
@@ -59,6 +64,11 @@ TOP_N = 30    # processes per detail table
 # end a late one, keeps the read inside the tool's 30 s only because every disk has a thread of its own: each read
 # waits on its own disk, so a host with many disks (3 waves of 8 would be 3 x 24 s) takes as long as one read,
 # after a sampling half-second.
+# It bounds each mount's fill read too (`ask_fill`, a child per mount, all side by side and beside the disk health
+# reads), in the same budget: 0.5 + 20 + 4 = 24.5 s inside the 30 s. Measured (2026-11-23): the worst healthy statvfs on
+# the fleet took 11 ms (14,400 reads over 48 filesystems, FUSE pools included), and in a week no whole run of the host
+# with the most mounts (36 statvfs each) took over 3.83 s (9,984 runs); probed whole, a mount whose daemon took the
+# request and never answered cost a run 24.03 s.
 DISK_READ_S = 20
 # Hogs (fixed values): one process at 90 % or more of a core held 30 min, or using 30 % or more of the memory held
 # 10 min. housekeepd keeps them hidden until the hold has passed, and the triage model decides whether they push.
@@ -565,8 +575,9 @@ Mount = namedtuple("Mount", "source target fstype opts dev root super_opts")
 # msdos with `nfs=nostale_ro` are forced `ro` at mount (fs/fat/inode.c:1587-1588) and print the option (:1028-1029): they
 # are not counted. Any other type whose own options say `ro` is not counted.
 # Where a stop leaves no sign there, two types say it elsewhere, and the tool reads that only for a filesystem whose own
-# options show no stop (`silent_stop`). Both were probed on a 7.0 kernel (2026-11-23): on fresh healthy mounts neither
-# read touched the disk, and on a stopped one the answer comes from memory (source, cited below):
+# options show no stop (`silent_stop`). Both were probed on a 7.0 kernel (2026-11-23): on fresh healthy mounts the XFS
+# stat() left the block device's counters unchanged (the f2fs flag, a sysfs file, was not measured), and on a stopped
+# one the answer comes from memory (source, cited below):
 #   - f2fs, "stopped": the checkpoint error flag CP_ERROR_FLAG (0x8, include/linux/f2fs_fs.h) in
 #     /sys/fs/f2fs/<name>/stat/cp_status, which prints the checkpoint's flags in hex (fs/f2fs/sysfs.c:140, v7.0 and
 #     v7.2.14; the file is in 6.1's source, not in 5.15's). Every critical error sets it, whatever errors= says
@@ -585,7 +596,8 @@ Mount = namedtuple("Mount", "source target fstype opts dev root super_opts")
 #   - XFS, "shut down": a stat() of the mount point answers EIO once it is shut down (xfs_vn_getattr, v7.0 and v7.2.14
 #     fs/xfs/xfs_iops.c:697, v6.12.116 :589): after a log or metadata I/O error, corruption, the shutdown ioctl or its
 #     disk going away, and nothing clears it before an unmount. Never asked of a path in off-limits.txt, so a shut-down
-#     XFS there is not seen.
+#     XFS there is not seen; nor of an XFS whose own fill read got no answer or could not be asked, as a stat() of a
+#     mount that hangs would hang the tool (`stopped_filesystems`).
 # Where neither says anything, the tool does not see the stop, from kernel source only:
 #   - an ext4 on a kernel that no longer sets `ro` after an error and prints neither word (`emergency_ro` came with
 #     6b76715d5e41, in 6.15, backported in 6.14.2; `shutdown` with 5855c3519463, in 6.15, v6.15 fs/ext4/super.c:3038), or
@@ -694,38 +706,105 @@ def disk_targets(mounts, globs):
     return sorted(m.target for m in filesystems(mounts, globs).values() if not never_stat(m.target, globs))
 
 
-def stopped_filesystems(mounts, globs, root, stat):
-    """{mount point: (Mount, "read-only", "shut down" or "stopped")} for each filesystem `stop_of` reads as stopped, or,
-    where it reads nothing, `silent_stop` does (under `root`, with `stat`), named as the disks are. An off-limits one
-    counts too where the mount table or sysfs says it; its mount point is never stat()ed."""
-    out = {}
+def stopped_filesystems(mounts, globs, root, stat, unread=None, unasked=()):
+    """{mount point: (Mount, "read-only", "shut down" or "stopped")} for each filesystem `stop_of` reads as stopped,
+    or, where it reads nothing, `silent_stop` does (under `root`, with `stat`), named as the disks are. An
+    off-limits one counts too where the mount table or sysfs says it; its mount point is never stat()ed. An XFS
+    mount point is stat()ed only after its own fill read answered, an error included (`collect_disks`), for a stat()
+    of a mount that hangs would hang this process. So it is not when that read got no answer (`readonly:` then joins
+    the keys its entry in `unread` leaves unknown), nor when the tool could not ask it (`unasked`: no child started,
+    or an answer it could not read; its run is exit 3, so nothing closes and it needs no key): a FUSE daemon above
+    it may have taken a request, and a read that did not answer says nothing about the path. A hang that begins
+    between the read and the stat() is not guarded. Its mount table line and an f2fs's flag are read as for any
+    other: they are not the mount."""
+    out, unread = {}, unread if unread is not None else {}
     for m in filesystems(mounts, globs).values():
-        how = stop_of(m) or silent_stop(m, root, stat, globs)
+        how = stop_of(m)
+        if not how and m.fstype == "xfs":
+            if m.target in unasked:
+                continue
+            if m.target in unread and unread[m.target].hung:
+                u = unread[m.target]
+                unread[m.target] = u._replace(keys=u.keys + ("readonly:" + m.target,))
+                continue
+        how = how or silent_stop(m, root, stat, globs)
         if how:
             out[m.target] = (m, how)
     return out
 
 
-def collect_disks(mounts, statvfs, globs, sizes=None, inodes=None, disconnected=None):
+class NoReply(Exception):
+    """A mount's fill read got no answer within DISK_READ_S, or an earlier one of the same filesystem still waits
+    (`waiting_asks`). Not hktool.NoAnswer, which means "exit 3": this one is a finding of the mount's own."""
+
+
+class CannotAsk(Exception):
+    """The tool could not ask a mount's fill (no child started, or one that answered nothing we read): a source that
+    failed for the run, so the run is exit 3 and no finding names the mount."""
+
+
+Words = namedtuple("Words", "card finding unknown")    # a mount the tool could not read: its words on the disks
+# line, its finding's sentence, and those of the `unknown` lines it prints for each key it leaves unknown
+# keys: the finding keys it leaves unknown, in order; hung: its ask got no answer (NoReply), not one that came at once
+Unread = namedtuple("Unread", "mount level words keys hung", defaults=(False,))
+
+
+def unread_entry(m, e):
+    """The Unread for Mount `m`, whose fill read raised `e`: NoReply, or an OSError (the filesystem's answer)."""
+    where = "%s (%s on %s)" % (cell(m.target, 80), cell(m.fstype, 20), cell(m.source, 80))
+    mount = cell(m.target, 80)
+    if isinstance(e, NoReply):
+        level, words = "fail", Words(
+            "no answer", "%s does not answer: a read of its fill (statvfs) got no answer in %d s, so its fill is not "
+            "known and what uses it may hang" % (where, DISK_READ_S), "%s did not answer" % mount)
+    elif e.errno in (errno.ENOTCONN, errno.ECONNABORTED):    # a read in flight when a FUSE connection is cut gets
+        # ECONNABORTED, every read after it ENOTCONN (v7.0.14 fs/fuse/dev.c: fuse_abort_conn, fuse_dev_end_requests,
+        # and :217)
+        level, words = "fail", Words(
+            "not connected", "%s is not connected: what serves it has stopped or was cut off, so "
+            "nothing on it can be read or written (%s)" % (where, os.strerror(e.errno)),
+            "%s is not connected" % mount)
+    else:
+        said = cell(e.strerror or (os.strerror(e.errno) if e.errno else str(e)), 80)
+        level, words = "warn", Words(
+            "not read", "%s could not be read: its fill (statvfs) answers %s, so its fill is not known" % (where, said),
+            "%s answers %s" % (mount, said))
+    return Unread(m, level, words, ("disk:" + m.target, "inodes:" + m.target), isinstance(e, NoReply))
+
+
+def collect_disks(mounts, statvfs, globs, sizes=None, inodes=None, unread=None, unasked=None):
     """{mount: (used, total)} the way df counts: total = used + what a non-root user can still use (blocks reserved
     for root are neither). statvfs(path) -> (used, avail[, filesystem size[, inodes used, inodes total]]) or None; it
-    is never called on a path in off-limits.txt (`globs`) or below one. When `sizes` is a dict it receives each mount's
-    filesystem size (df's Size column). When `inodes` is a dict it receives each mount's (used, total) inodes, as df -i
-    counts them; a filesystem with no inode table (btrfs, vfat) says 0 and gets no entry. When `disconnected` is a dict
-    it receives the Mount of each mount whose statvfs answered ENOTCONN (a FUSE filesystem whose daemon is gone); any
-    other error leaves a mount out with no word."""
+    is never called on a path in off-limits.txt (`globs`) or below one, and all mounts are asked side by side, a thread
+    each, so several that hang cost one wait. When `sizes` is a dict it receives each mount's filesystem size (df's Size
+    column). When `inodes` is a dict it receives each mount's (used, total) inodes, as df -i counts them; a filesystem
+    with no inode table (btrfs, vfat) says 0 and gets no entry. When `unread` is a dict it receives an Unread
+    (`unread_entry`) for each mount whose statvfs raised NoReply (no answer: a FUSE daemon that stopped answering) or an
+    OSError (the filesystem answered an error: ENOTCONN, or ECONNABORTED for a read in flight when it went, is a FUSE
+    mount whose connection is gone, what serves it stopped or cut off; any other errno one that could not be read). When
+    `unasked` is a list it receives each mount the tool could not ask (CannotAsk)."""
     usage = {}
     named = {m.target: m for m in filesystems(mounts, globs).values()}
-    for target in disk_targets(mounts, globs):
-        if never_stat(target, globs):
-            continue
+    targets = [t for t in disk_targets(mounts, globs) if not never_stat(t, globs)]
+
+    def ask(target):
         try:
-            r = statvfs(target)
-        except OSError as e:
-            if disconnected is not None and e.errno == errno.ENOTCONN:
-                disconnected[target] = named[target]
-            r = None
-        if r and r[0] + r[1] > 0:
+            return statvfs(target), None
+        except (OSError, NoReply, CannotAsk) as e:
+            return None, e
+
+    answers = []
+    if targets:
+        with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+            answers = list(pool.map(ask, targets))
+    for target, (r, e) in zip(targets, answers):
+        if isinstance(e, CannotAsk):
+            if unasked is not None:
+                unasked.append(target)
+        elif e is not None:
+            if unread is not None:
+                unread[target] = unread_entry(named[target], e)
+        elif r and r[0] + r[1] > 0:
             usage[target] = (r[0], r[0] + r[1])
             if sizes is not None:
                 sizes[target] = r[2] if len(r) > 2 else r[0] + r[1]
@@ -739,11 +818,135 @@ def under(root, target):
     return str(root / target.lstrip("/")) if str(root) != "/" else target
 
 
-def real_statvfs(root):
+# A mount's fill is read by a child process of its own, never in this one. A statvfs on a FUSE mount whose daemon has
+# taken the request and never answers can't be ended: the caller stays in the kernel, past SIGKILL, until the daemon
+# answers or dies, or the kernel cuts the connection off (probed on a 7.0 kernel, 2026-11-23: fs/fuse/dev.c
+# request_wait_answer; the cut-off is `fuse_abort_conn`, from the source). In a thread of this process it would keep the
+# process from exiting, so the run would time out every minute and leave one unkillable process behind each time. In a
+# child, run_cmd ends its wait at DISK_READ_S (4 s later for one that won't die) and the run goes on; a child stuck that
+# way stays behind (about 8 MB, uninterruptible, so it adds 1 to the load average) until the daemon answers or dies, or
+# the kernel cuts the connection off, and then it is gone at once. While it waits, later runs don't ask that filesystem
+# again (`waiting_asks`), so it leaves one child, not one a minute. One more is left by a run that begins within
+# DISK_READ_S of the first ask (a manual run, a Resolve check), and, once, by the first run after an upgrade of the
+# interpreter's file or a restart into another mount namespace, which don't recognize the stuck one. The child prints
+# one line:
+# `ok <frsize> <blocks> <bfree> <bavail> <files> <ffree>` or `errno <n>`, read by a strict rule (`ask_fill`). It reads
+# the path (its last but one argument); the mount's major:minor after it is not used, it is there to be read back from
+# the process table with the path.
+ASK = ("import os, sys\n"
+       "try:\n"
+       "    s = os.statvfs(sys.argv[1])\n"
+       "except OSError as e:\n"
+       "    print('errno %d' % e.errno)\n"
+       "else:\n"
+       "    print('ok %d %d %d %d %d %d' % (s.f_frsize, s.f_blocks, s.f_bfree, s.f_bavail, s.f_files, s.f_ffree))\n")
+ASK_FLAGS = ("-I", "-S", "-c")    # isolated, no site: the child reads nothing of the environment or site-packages
+_ASK_OK = re.compile(r"ok((?: [0-9]+){6})\n")
+_ASK_ERRNO = re.compile(r"errno ([1-9][0-9]*)\n")
+
+
+def fill(frsize, blocks, bfree, bavail, files, ffree):
+    """(used, available to non-root, filesystem size, inodes used, inodes) in bytes and inodes, from a statvfs answer's
+    numbers, as df counts them."""
+    return (blocks - bfree) * frsize, bavail * frsize, blocks * frsize, files - ffree, files
+
+
+def ask_fill(run, path, dev):
+    """`fill` of `path` (mount `dev`), asked by a child (`ASK`) through `run` (run_cmd) within DISK_READ_S. OSError(n)
+    when the filesystem answered errno n; NoReply when the child got no answer in time (run_cmd's 124); CannotAsk for
+    anything else (126 or 127: no child started; another exit, or text that isn't one of the child's two lines)."""
+    rc, out, err = run([sys.executable] + list(ASK_FLAGS) + [ASK, path, dev], DISK_READ_S)
+    if rc == 0:
+        ok = _ASK_OK.fullmatch(out)
+        if ok:
+            return fill(*(int(w) for w in ok.group(1).split()))
+        failed = _ASK_ERRNO.fullmatch(out)
+        if failed:
+            n = int(failed.group(1))
+            raise OSError(n, os.strerror(n))
+    if rc == 124:
+        raise NoReply(path)
+    raise CannotAsk("exit %d: %s" % (rc, " ".join((out + " " + err).split())[:200]))
+
+
+def _start_ticks(root, pid):
+    """A process's start, in clock ticks since boot, from <root>/proc/<pid>/stat (field 22, counted after the last `)`:
+    the name before it can hold one), or None."""
+    line = read_text(root / "proc" / pid / "stat")
+    if not line:
+        return None
+    try:
+        return int(line[line.rfind(")") + 2:].split()[19])
+    except (IndexError, ValueError):
+        return None
+
+
+def waiting_asks(root, uid):
+    """{(path, major:minor)} that an ask of this tool's (`ASK`) still waits on, from the process table under `root`. It
+    is a process of `uid` that began at least DISK_READ_S before this run began (the start ticks of
+    <root>/proc/self/stat), in this process's mount namespace, running this process's own interpreter file (`ns/mnt`
+    and `exe`, as the kernel names them), with arguments after the interpreter's name exactly the ask's. A program's name
+    and its arguments are text any user can write: a setuid program started through a symlink named like the
+    interpreter, with the ask's arguments, passes both, so they tell nothing alone. The two links are read, never
+    followed: a stat() through `exe` asks the filesystem the binary is on, which may be the hung one (`ns/mnt` points
+    into nsfs, and is read the same way), and readlink() asks none (v7.0.14 fs/proc/base.c: `proc_pid_get_link` ends in
+    the target's getattr, `proc_pid_readlink` in d_path).
+    The age test keeps a run beside this one from reading its own healthy child (it lives milliseconds) as a stuck
+    ask; so a run begun within DISK_READ_S of a stuck ask (a manual run, a Resolve check) asks again and leaves one more
+    child. After a restart that gives the tool another mount namespace, or an upgrade of the interpreter's file (its
+    link then reads "... (deleted)"), a stuck ask is not recognized once, and one more child is left; nor is one of
+    another interpreter file (a run whose PATH finds another python3). Of other processes this reads the owner of
+    <root>/proc/<pid>, the stat file and the two links; the command line only of a process that passes them all, as that
+    read takes the process's memory map and can wait behind one stuck in it. Nothing is stored: the kernel keeps the
+    stuck child, and this reads it each run."""
+    begun = _start_ticks(root, "self")
+    try:
+        mnt = os.readlink(str(root / "proc" / "self" / "ns" / "mnt"))
+        entries = os.listdir(str(root / "proc"))
+    except OSError:
+        return set()
+    if begun is None:
+        return set()
+    latest, exe = begun - DISK_READ_S * CLK_TCK, os.path.realpath(sys.executable)
+    want = [a.encode() for a in ASK_FLAGS + (ASK,)]
+    out = set()
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        proc = root / "proc" / entry
+        try:
+            if os.stat(str(proc)).st_uid != uid:
+                continue
+            started = _start_ticks(root, entry)
+            if started is None or started > latest:
+                continue
+            if os.readlink(str(proc / "ns" / "mnt")) != mnt:
+                continue
+            if os.readlink(str(proc / "exe")) != exe:
+                continue
+            with open(str(proc / "cmdline"), "rb") as f:
+                argv = f.read().split(b"\0")
+        except OSError:
+            continue
+        if argv[-1:] == [b""]:
+            argv = argv[:-1]
+        if len(argv) == 7 and argv[1:5] == want:
+            out.add((os.fsdecode(argv[5]), os.fsdecode(argv[6])))
+    return out
+
+
+def real_statvfs(root, run=run_cmd, mounts=()):
+    """The statvfs `collect_disks` calls on this host: each mount point's `fill`, asked by a child (`ask_fill`), never
+    in this process; a mount an earlier ask of the same filesystem (its path and major:minor) still waits on is not
+    asked again, and raises NoReply (`waiting_asks`, read once, here)."""
+    devs = {m.target: m.dev for m in mounts}
+    waiting = waiting_asks(root, os.geteuid())
+
     def statvfs(target):
-        st = os.statvfs(under(root, target))
-        return ((st.f_blocks - st.f_bfree) * st.f_frsize, st.f_bavail * st.f_frsize, st.f_blocks * st.f_frsize,
-                st.f_files - st.f_ffree, st.f_files)
+        path, dev = under(root, target), devs.get(target, "")
+        if (path, dev) in waiting:
+            raise NoReply(path)
+        return ask_fill(run, path, dev)
     return statvfs
 
 
@@ -917,15 +1120,18 @@ def judge_stopped(stopped):
     return j
 
 
-def judge_disconnected(disconnected):
-    """A mount whose statvfs answers ENOTCONN is a fail: the program that serves it (a FUSE daemon) has gone, so every
-    read and write on it fails, and it can't be measured. It lasts while the mount answers so, and closes once it
-    answers again or is unmounted."""
+def judge_unread(unread):
+    """One finding `unread:<mount>` per mount whose fill the tool could not read (`collect_disks`), at its entry's level
+    and in its words: a fail when it gave no answer in DISK_READ_S (the worst healthy read measured took 11 ms, so 20 s
+    with no answer is a mount that programs hang on; as every card fail, it opens its case at its second sighting) or
+    answered ENOTCONN or ECONNABORTED (the connection to what serves it is gone: it stopped or was cut off, so every
+    read and write on it fails); a warn when it answered any other error (a FUSE daemon
+    passes its own errors through, so the filesystem is known only not to answer its fill). One key for the three, so a
+    hung daemon that is killed is one case whose words change. It lasts while the mount answers so, and closes once it
+    is read again or unmounted; while it is open, the keys its entry leaves unknown hold their findings."""
     j = Judged()
-    for mount, m in sorted(disconnected.items()):
-        j.add("fail", "disconnected:" + mount, "%s (%s on %s) is not connected: the program that serves it has stopped, "
-              "so nothing on it can be read or written (Transport endpoint is not connected)"
-              % (cell(mount, 80), cell(m.fstype, 20), cell(m.source, 80)))
+    for mount, u in sorted(unread.items()):
+        j.add(u.level, "unread:" + mount, u.words.finding)
     return j
 
 
@@ -1078,16 +1284,19 @@ def with_unknown(text, unknown):
     return text + (" · %s" % color("dim", "%d unknown" % unknown) if unknown else "")
 
 
-def disk_summary(usage, inodes, stopped=None, disconnected=None):
-    """"ok (12)" or the worst ones, red or amber as their findings: those stopped (`stopped_filesystems`) or not
-    connected (`collect_disks`) first, then those short of space or of inodes."""
+def disk_summary(usage, inodes, stopped=None, unread=None):
+    """"ok (12)" or the worst three, each as its finding's level: red before amber, whichever it is (stopped
+    (`stopped_filesystems`), not read (`collect_disks`), short of space or of inodes); within a level the stopped and the
+    unread ones first, by mount point, then the fullest. A mount both stopped and unread is stopped (its `readonly:`
+    finding is a fail)."""
     rows = [(u / t * 100.0, cell(m, 30)) for m, (u, t) in usage.items()]
     rows += [(u / t * 100.0, cell(m, 30) + " inodes") for m, (u, t) in inodes.items()]
-    red = {m: how for m, (_, how) in (stopped or {}).items()}
-    red.update((m, "not connected") for m in disconnected or {})
-    bad = [color("fail", "%s %s" % (cell(m, 30), how)) for m, how in sorted(red.items())]
-    bad += [graded("%s %d%%" % (name, int(p)), p, (WARN_PCT, FAIL_PCT))
+    named = {m: (u.level, u.words.card) for m, u in (unread or {}).items()}
+    named.update((m, ("fail", how)) for m, (_, how) in (stopped or {}).items())
+    bad = [(level == "fail", color(level, "%s %s" % (cell(m, 30), how))) for m, (level, how) in sorted(named.items())]
+    bad += [(p >= FAIL_PCT, graded("%s %d%%" % (name, int(p)), p, (WARN_PCT, FAIL_PCT)))
             for p, name in sorted((r for r in rows if r[0] >= WARN_PCT), reverse=True)]
+    bad = [text for _, text in sorted(bad, key=lambda entry: not entry[0])]    # red first; the sort keeps each level's order
     return ", ".join(bad[:3]) if bad else ok_count(len(usage))
 
 
@@ -1143,8 +1352,8 @@ def render(report, d, detail):
             mem.append("DIMM " + amber("%d °C" % round(d["dimm_temp"]), d["dimm_temp"], DIMM_TEMP_C))
         lines.append(" · ".join(mem))
     disks = []
-    if d["usage"] or d.get("stopped") or d.get("disconnected") or not (d["nvme"] or d["ssd"]):
-        disks.append("disks " + disk_summary(d["usage"], d["inodes"], d.get("stopped"), d.get("disconnected")))
+    if d["usage"] or d.get("stopped") or d.get("unread") or not (d["nvme"] or d["ssd"]):
+        disks.append("disks " + disk_summary(d["usage"], d["inodes"], d.get("stopped"), d.get("unread")))
     if d["nvme"]:
         disks.append("NVMe " + nvme_summary(d["nvme"]))
     if d["ssd"]:
@@ -1251,7 +1460,7 @@ def link_speed(root, name):
 def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs=None, hosts_path=None, globs=None,
          stat=None):
     """globs: the off-limits globs; None reads off-limits.txt (hktool.off_limits), and the run fails without it.
-    statvfs and stat stand in for os.statvfs and os.stat of a mount point (real_statvfs, real_stat)."""
+    statvfs and stat stand in for the fill read and os.stat of a mount point (real_statvfs, real_stat)."""
     argv = list(sys.argv[1:] if argv is None else argv)
     root = Path(root)
     if globs is None:
@@ -1264,7 +1473,6 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     name = hktool.host()
     entry = load_hosts(hosts_path).get(name.lower(), {"purpose": "", "core": [], "container": []})
     core, containers = entry["core"], entry["container"]
-    statvfs = statvfs or real_statvfs(root)
     stat = stat or real_stat(root)
     mounts = read_mounts(read_text(root / "proc/self/mountinfo") or "")
 
@@ -1282,14 +1490,15 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     dt = time.monotonic() - t1
 
     ssds, hdds = list_sd_disks(root)
+    statvfs = statvfs or real_statvfs(root, run, mounts)    # after the window: it reads the process table
     with ThreadPoolExecutor(max_workers=6) as pool:
         f_sensors = pool.submit(run, ["sensors", "-j"], 10)
         f_nvme = pool.submit(collect_nvme, root, run)
         f_ssd = pool.submit(collect_ssd_health, ssds, run)
         f_units = pool.submit(collect_units, core, run)
         f_cont = pool.submit(collect_containers, containers, run)
-        sizes, inodes, disconnected = {}, {}, {}
-        f_disks = pool.submit(collect_disks, mounts, statvfs, globs, sizes, inodes, disconnected)
+        sizes, inodes, unread, unasked = {}, {}, {}, []
+        f_disks = pool.submit(collect_disks, mounts, statvfs, globs, sizes, inodes, unread, unasked)
         rc, sensors_text, _ = f_sensors.result()
         nvme_devs = f_nvme.result()
         ssd = f_ssd.result()
@@ -1317,7 +1526,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "mem_avail": mem_avail, "mem_cache": buff_cache(meminfo), "swap_total": meminfo.get("SwapTotal"),
         "load": read_loadavg(root), "cpu_facts": read_cpu_facts(root),
         "usage": usage, "sizes": sizes, "inodes": inodes, "fstypes": {m.target: m.fstype for m in mounts},
-        "stopped": stopped_filesystems(mounts, globs, root, stat), "disconnected": disconnected,
+        "stopped": stopped_filesystems(mounts, globs, root, stat, unread, unasked), "unread": unread,
         "nvme": nvme_devs, "nvme_mounts": nvme_mounts(mounts, usage), "ssd": ssd, "hdds": hdds,
         "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
         "net_snap": n2, "links": {n: link_speed(root, n) for n in ifaces}, "top_cpu": top_cpu, "top_mem": top_mem,
@@ -1326,17 +1535,23 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "docker_silent": sorted(n for n, v in cont.items() if v is None),
     }
     # a source that did not answer: the findings it would give are unknown, not gone (exit 3); a SMART read that
-    # timed out counts (a dying disk is the one most likely to), a missing tool or a disk without SMART does not
-    silent = (failed is None or states is None or bool(d["docker_silent"])
+    # timed out counts (a dying disk is the one most likely to), a missing tool or a disk without SMART does not; so
+    # does a mount the tool could not ask (no child started, or an answer it could not read), but not one that did not
+    # answer: that lasts until someone acts, so it is a finding of its own and holds only its own keys (the `unknown`
+    # lines below)
+    silent = (failed is None or states is None or bool(d["docker_silent"]) or bool(unasked)
               or any(dev.get("timed_out") for dev in nvme_devs) or "timeout" in ssd.values())
 
     report = Report()
     render(report, d, detail)
     judged = Judged()
-    for j in (judge_stopped(d["stopped"]), judge_disconnected(disconnected), judge_disks(usage), judge_inodes(inodes), judge_nvme(nvme_devs),
-              judge_ssds(ssd), judge_units(name, failed or [], states or {}, core, cont)):
+    for j in (judge_stopped(d["stopped"]), judge_unread(unread), judge_disks(usage), judge_inodes(inodes),
+              judge_nvme(nvme_devs), judge_ssds(ssd), judge_units(name, failed or [], states or {}, core, cont)):
         judged.extend(j)
     apply(report, judged)
+    for mount, u in sorted(unread.items()):    # its fill, inodes (and an XFS's stop) are not known: not gone
+        for key in u.keys:
+            report.unknown(key, u.words.unknown)
     for level, key, text, hold in judge_hogs(by_cpu, by_mem, mem_total, lambda pid: hktool.read_cmdline(pid, root),
                                              lambda pid: is_vm(pid, root)):
         report.status(level, text, key, kind="hog", hold=hold)

@@ -85,7 +85,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 
 | Tool | What it does |
 |---|---|
-| `host` | one card per host: CPU, memory, disks (space, inodes, a filesystem the kernel stopped though it is mounted read-write, read from its mount options, an f2fs's checkpoint error flag or an XFS's `stat()` answering EIO, and a FUSE mount the card measures whose daemon has gone (not the network and virtual types it skips, a read-only mount or an off-limits path)), NVMe and SSD health, network, top processes, failed units, core services |
+| `host` | one card per host: CPU, memory, disks (space, inodes, a filesystem the kernel stopped though it is mounted read-write, read from its mount options, an f2fs's checkpoint error flag or an XFS's `stat()` answering EIO, and `unread:`, a mount the card measures but could not read (one whose fill read gets no answer in 20 s, as a FUSE mount whose daemon stopped answering does, a FUSE mount whose connection is gone, or any one that answers an error; its fill findings stay as they were); the card never asks the network and virtual types it skips, a read-only mount or an off-limits path), NVMe and SSD health, network, top processes, failed units, core services |
 | `updates` | each host's daily update: when it last ran, whether it worked, which step failed, a pending reboot (its note has a Reboot button), and the notes its last run printed (see The update run's notes) |
 | `security` | listening sockets reachable beyond loopback and the tailnet, or published by a tunnel, checked against each host's expected list |
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
@@ -857,6 +857,14 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   notes"). Its readers raise `hktool.NoAnswer`, which `main` catches once. Exit 2 is a refused
   argument (`hk run --help`): it greys the card like any other exit, but a run someone asked for by hand isn't counted
   as a failure, since it was answered where it was typed. Any other exit greys the card and keeps its last good output.
+- `r.unknown(key, text)` says the run could not look at one key, `unknown [<key>] <text>` in the status block, where one
+  read failed and the rest stand: that key's open finding stays as it is (no miss, no close; a Resolve on it answers
+  `unknown`, "<tool> on <host> could not tell: <text>"), nothing opens for it, and the rest of the run counts as whole.
+  The key is a finding's own: a `group=` key holds the group's row, and its members with it, when the run prints none of
+  them (a run that prints one makes the group a printed finding, which still drops a member the run did not print on a
+  whole run); the key of one member of a group holds nothing. Use it for a state that lasts until it is
+  fixed or ends by itself (the host card's mount that does not answer: until it answers or is restarted), where exit 3
+  would hold the whole card that long.
 - `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first.
 - A finding can be marked `kind="security"`, `"hog"` or `"detector"`, with `hold=` for a hog and `known=` for an
   item in the first baseline, and `again=` for an item seen before that is back with no open security finding (default
@@ -1207,10 +1215,9 @@ Each is explained in `docs/limitations.md`.
   too; a module path can name a private code host.
 - A finding on a kept container closes when its package database is removed or too big to read (the card says `Not asked: no package list`), or when the feed goes silent on that container's release; it comes back amber if the
   release does.
-- A mount the host card can't read: a statvfs that hangs (a FUSE daemon that stopped answering) makes the whole card time
-  out every minute, with nothing on it updating and no finding naming the mount; one that fails with an error other than
-  "not connected" leaves the mount off the card without a word; its open fill findings close as resolved though nothing
-  was read, and so do those of a mount that answers "not connected", which the card names in its own finding (deferred).
+- A mount the host card can't read keeps its open `disk-trend` finding ("fills in about N h") only if it was last
+  sampled at 80% or more, and only until that sample leaves `disk-trend`'s 6 h window; then it closes as resolved
+  though nothing was read (deferred).
 - In `hwstat -n`, when cards are cut to fit the rows, the frame can end a few rows short of the terminal's height; each cut
   box still says how many lines it hides (deferred).
 - The scout can't watch a video: it reads a video's title and description and what people wrote about it, never

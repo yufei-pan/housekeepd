@@ -653,3 +653,32 @@ def test_status_group_is_only_for_security():
     for kind in ("hog", None):
         with pytest.raises(ValueError):
             r.status("warn", "a", key="k", kind=kind, group=WEBD)
+
+
+# -- "I could not look at this key" ------------------------------------------------------------------------------------
+
+def test_unknown_writes_its_line_in_the_plain_block_and_the_parser_reads_it_apart():
+    r = Report()
+    r.status("warn", "x", key="disk:/a")
+    r.unknown("disk:/srv/fuse", "/srv/fuse did not answer")
+    r.unknown("inodes:/srv/fuse")
+    r.status("note", "busy", key="cpu:x", kind="hog", hold=60)
+    text = emit(r)
+    assert text.startswith("```status\nwarn [disk:/a] x\nunknown [disk:/srv/fuse] /srv/fuse did not answer\n"
+                           "unknown [inodes:/srv/fuse]\n```\n")
+    p = parse(text)
+    assert p.unknown == {"disk:/srv/fuse": "/srv/fuse did not answer", "inodes:/srv/fuse": ""}
+    assert [f.key for f in p.findings] == ["disk:/a", "cpu:x"] and p.bad_lines == []
+
+
+def test_unknown_cleans_its_key_as_status_does_and_needs_one():
+    r = Report()
+    r.unknown("disk:/a ]b\n  c", "two\nlines {{warn:coloured}}")
+    r.status("fail", "t", key="disk:/a ]b\n  c")
+    text = emit(r)
+    assert "unknown [disk:/a )b c] two lines coloured\n" in text
+    p = parse(text)
+    assert p.unknown == {"disk:/a )b c": "two lines coloured"} and p.findings[0].key == "disk:/a )b c"    # one key
+    for key in (None, "", "  \n"):
+        with pytest.raises(ValueError):
+            Report().unknown(key, "x")

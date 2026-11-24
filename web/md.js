@@ -320,21 +320,27 @@ function markdown(body, ctx) {
 
 const STATUS = new RegExp(`^([^${WS}]+?):?(?:[${WS}]+\\[([^\\]]+)\\])?(?:[${WS}]+([^${WS}].*))?$`, "s");    // blocks.py _STATUS
 
-// blocks.py _parse_status: [{level, key, text}] for the finding lines, and the lines that are not findings.
+// blocks.py _parse_status: [{level, key, text}] for the finding lines, the lines that are not findings, and
+// {key: words} for the `unknown [<key>] <words>` lines (the keys the tool could not look at), which draw nothing.
 export function parseStatus(body) {
   const findings = [];
   const bad = [];
+  const unknown = new Map();    // made an object by fromEntries: a key such as "__proto__" stays an own key
   for (const raw of String(body).split(LINES)) {
     const line = pyStrip(raw);
     if (!line) continue;
     const m = STATUS.exec(line);
-    const level = m ? parseLevel(m[1]) : null;
     const key = m && m[2] ? pyStrip(m[2]) : null;
+    if (m && key && m[1].toLowerCase() === "unknown") {
+      unknown.set(key, m[3] ? pyStrip(m[3]) : "");
+      continue;
+    }
+    const level = m ? parseLevel(m[1]) : null;
     const text = m && m[3] ? pyStrip(m[3]) : key;
     if (!level || !text) bad.push(line);
     else findings.push({ level, key: key || null, text });
   }
-  return { findings, bad };
+  return { findings, bad, unknown: Object.fromEntries(unknown) };
 }
 
 function statusBlock(body, ctx) {

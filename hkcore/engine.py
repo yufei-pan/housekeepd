@@ -231,7 +231,9 @@ def _printed(parsed):
 def _could_not_tell(r, known=()):
     """Why a run can't say whether a finding is gone, or "" when it can: one that failed, timed out or never reached
     its host, an incomplete one (exit 3: a source that didn't answer may hold it), or one whose output was cut off at
-    the runner's cap (what was past the cut may hold it). The one answer every place that acts on an absence asks."""
+    the runner's cap (what was past the cut may hold it). The one answer every place that acts on an absence asks; the
+    two that act on one finding's absence ask it through `_could_not_tell_about`, which adds the keys the run says it
+    could not look at."""
     if r.unreachable:
         return "the host did not answer"
     if r.timed_out:
@@ -242,6 +244,20 @@ def _could_not_tell(r, known=()):
         return _reason_cut(r.reason or ("exit %s" % r.exit if r.exit is not None else "it failed"), known)
     if r.truncated:
         return CUT_OFF
+    return ""
+
+
+def _could_not_tell_about(ident, unsure, parsed):
+    """Why a run can't say whether the finding `ident` is gone, or "" when it can: the run's own answer (`unsure`,
+    _could_not_tell's), else the words of the run's `unknown [<ident>]` line (the tool says it could not look at that
+    key, `Parsed.unknown`). The two places that act on one finding's absence ask it: `_apply_ok`'s close of a missing
+    finding and a Resolve check. `_apply_ok` looks at what the run printed first and never asks about a printed
+    finding; the Resolve check asks about its case's finding, printed or not, and counts a printed one as there only
+    when the run was applied (`applied and ident in printed`)."""
+    if unsure:
+        return unsure
+    if ident in parsed.unknown:
+        return one_line(parsed.unknown[ident]) or "it could not look at %s" % one_line(ident)
     return ""
 
 
@@ -887,7 +903,13 @@ class Engine:
         findings alike, but acts on no absence (`unsure`, asked at four places below): it closes nothing for being
         missing and moves no miss streak, drops no group member, no old-form CVE item and no inventory row. What the
         silent source, or the output past the cut, would have shown is not known to be gone. A group's level and the
-        open case's buttons follow what it printed, as for a whole run."""
+        open case's buttons follow what it printed, as for a whole run. A key the run says it could not look at (an
+        `unknown [<key>]` line, `_could_not_tell_about`) is the same for that one finding alone: it neither closes nor
+        moves its miss streak, and the rest of the run counts as whole. The key is a finding's own: a group's key holds
+        the group's row, and its members with it, when the run prints none of them (a run that prints one makes the
+        group a printed finding, and the group's drop of the members it did not print (`set_group`) follows the
+        run-wide answer alone); the key of one member of a group holds nothing. No shipped tool prints `unknown` for a
+        member."""
         unsure = _could_not_tell(r)    # an ok or incomplete run: incomplete, cut off, or ""
         parsed = parse(r.output)
         if parsed.metrics:
@@ -917,7 +939,7 @@ class Engine:
             if ident in expected:
                 self._close(row, now, resolve=False)    # an Expected item never counts as missing: it goes quietly
                 continue
-            if ident in current or _core_ident(ident) or unsure:
+            if ident in current or _core_ident(ident) or _could_not_tell_about(ident, unsure, parsed):
                 continue
             missing = row["missing_streak"] + 1
             if missing >= DEBOUNCE_RUNS:
@@ -1670,22 +1692,23 @@ class Engine:
         check {"check": "fixed" | "still" | "unknown", "words", "closed": how or None, "run"}. ValueError with the
         reason for a case that takes no Resolve (CaseBook.resolve_refused), LookupError for no such case.
 
-        With no check behind the case the user's word closes it (CaseBook.resolve), and its turn stops, as on a Dismiss. With
-        one (CaseBook.check_of) the finding's tool runs now on its host, as the user's run with its normal limits, and is
-        applied as its scheduled run would be, out of the engine's lock while it runs. Then, under the lock: while
-        housekeepd stops, apply applied nothing, so the answer is `unknown` whatever the run printed; a run that can't tell
-        (_could_not_tell: it failed, timed out, didn't reach the host, was incomplete or was cut off) leaves the case open,
-        `unknown`, unless it was applied (ok or incomplete) and printed the finding, which is then still there; a finding
-        the run closed, or a case that closed with it (a rule case whose finding left `fail`), is fixed; a finding it
-        printed is still there; one it didn't print closes now, the usual way (_close: a Resolved push when it pushed, and
-        its case closes as when its finding clears), with no wait for a second run: the debounce keeps the watch from a
-        flap, and here a person says it is fixed and asked for this run. A finding the run printed is still there whatever
-        became of its case (or of its row: a flap may have closed it and opened another, whose level and text are the
-        answer); `closed` says how the case closed. When a scheduled run was applied while the check ran, that run read the
-        host later, so it is judged as the check would be: its output is what is read, with the answer _apply_ok kept for
-        it (`_unsure`; none kept reads as can't tell), and a finding it doesn't print closes on that one read unless it
-        can't tell. Each check adds a `check` line with the run's whole output. The reason goes on that line and after the
-        close reason."""
+        With no check behind the case the user's word closes it (CaseBook.resolve), and its turn stops, as on a Dismiss.
+        With one (CaseBook.check_of) the finding's tool runs now on its host, as the user's run with its normal limits,
+        and is applied as its scheduled run would be, out of the engine's lock while it runs. Then, under the lock:
+        while housekeepd stops, apply applied nothing, so the answer is `unknown` whatever the run printed; a run that
+        can't tell (_could_not_tell: it failed, timed out, didn't reach the host, was incomplete or was cut off), or one
+        that says it could not look at the finding's key (an `unknown [<key>] <why>` line, `_could_not_tell_about`: the
+        words are its why), leaves the case open, `unknown`, unless it was applied (ok or incomplete) and printed the
+        finding, which is then still there; a finding the run closed, or a case that closed with it (a rule case whose
+        finding left `fail`), is fixed; a finding it printed is still there; one it didn't print closes now, the usual
+        way (_close: a Resolved push when it pushed, and its case closes as when its finding clears), with no wait for a
+        second run: the debounce keeps the watch from a flap, and here a person says it is fixed and asked for this run.
+        A finding the run printed is still there whatever became of its case (or of its row: a flap may have closed it
+        and opened another, whose level and text are the answer); `closed` says how the case closed. When a scheduled
+        run was applied while the check ran, that run read the host later, so it is judged as the check would be: its
+        output is what is read, with the answer _apply_ok kept for it (`_unsure`; none kept reads as can't tell), and a
+        finding it doesn't print closes on that one read unless it can't tell. Each check adds a `check` line with the
+        run's whole output. The reason goes on that line and after the close reason."""
         with self._lock:
             case = self.cases._case(case_id)
             if case["closed"] is not None:
@@ -1710,7 +1733,8 @@ class Engine:
             self.apply(tool, host, run_id, r, now)    # as a scheduled run: the card and the findings follow
             last = self.store.latest(tool.name, host.name)    # a scheduled run applied while the check ran is newer: it
             superseded = bool(last and last["run_id"] is not None and last["run_id"] > run_id)    # read the host later
-            printed = _printed(parse(last["output"] if superseded else r.output))
+            read = parse(last["output"] if superseded else r.output)
+            printed = _printed(read)
             _fold(printed)
             row, ident = self.store.finding(f["id"]), f["ident"]
             live = self.store.open_finding(tool.name, host.name, ident)    # a flap may have closed the case's row and
@@ -1723,6 +1747,7 @@ class Engine:
                 unsure, applied = self._unsure.get((tool.name, host.name), "its answer was not kept"), True
             else:
                 unsure, applied = _could_not_tell(r, self.config.secrets()), r.ok or r.incomplete    # what apply applies
+            unsure = _could_not_tell_about(ident, unsure, read)    # or the run says it could not look at this key
             gone = False
             if unsure and not (applied and ident in printed):    # a run that was applied and printed it: still there
                 state, words = "unknown", "%s could not tell: %s" % (where, unsure)

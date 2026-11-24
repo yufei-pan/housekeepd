@@ -207,6 +207,14 @@ def _parity_texts():
         texts.append("```status\n" + "\n".join(["fail" + sp + "[k]" + sp + "text", sp + "warn [k] t" + sp,
                                                "note:" + sp + "x", "ok" + sp, "crit" + sp + "[a" + sp + "b]",
                                                "error[k]" + sp + "t", sp]) + "\n```")
+    # "I could not look at this key" lines (blocks.Parsed.unknown): the word in any case, with and without a key or
+    # words, a repeated key, a key a JS object inherits, the Kelvin sign that lowercases to k
+    for sp in ODD:
+        texts.append("```status\n" + "\n".join(["unknown" + sp + "[k]" + sp + "why", sp + "UNKNOWN [k2]" + sp,
+                                               "unknown:" + sp + "[k3] w", "unknown" + sp + "no key", "unknown" + sp,
+                                               "unknown [" + sp + "]", "unknown[k4]" + sp + "w", "un\u212anown [k5] w",
+                                               "unknown [k] again", "unknown [__proto__] p", "unknown [constructor]",
+                                               "fail [k] the finding"]) + "\n```")
     return texts
 
 
@@ -230,7 +238,7 @@ def test_md_js_reads_fences_and_status_like_blocks_py():
                 p = Parsed()
                 _parse_status(seg.body, p)
                 item["status"] = {"findings": [{"level": f.level, "key": f.key, "text": f.text} for f in p.findings],
-                                  "bad": p.bad_lines}
+                                  "bad": p.bad_lines, "unknown": p.unknown}
             want.append(item)
         assert js == want, repr(text)
     for (text, n), js in zip(settle, got["settled"]):
