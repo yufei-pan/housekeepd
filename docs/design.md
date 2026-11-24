@@ -118,16 +118,21 @@ mount). A mount that did not answer, answered ENOTCONN or ECONNABORTED (its conn
 answered 0 bytes used and 0 available is one finding, `unread:<mount>` (a fail, a fail, a warn, a warn), with `unknown`
 lines for its `disk:` and `inodes:` keys. When none of a mergerfs pool's branches answers, the pool answers 0 and 0 as a
 success (2.42.0, probed: every branch folder gone, every branch a dead FUSE mount, or a mix; its statfs skips a branch
-that fails, and with any left it answers theirs). The card can't tell that from a filesystem with no size of its own (a
-FUSE one with no statfs of its own gets every count 0 from libfuse), so it is a warn, for every type. A pseudo
-filesystem that `SKIP_FS` doesn't list answers so too, and shows that warn on its host, where earlier versions dropped
-it without a word: the fix for one is its type in `SKIP_FS`, as `nfsd` got. A FUSE mount (`fuse`, `fuseblk`,
+that fails, and with any left it answers theirs). The card can't tell that from a filesystem that counts nothing as used
+or available: one with no size of its own (a FUSE one with no statfs of its own gets every count 0 from libfuse), or one
+with a size, nothing used and nothing available (an empty pool with `statfs-ignore=nc` and every branch tagged NC:
+probed, 15360 blocks, all free, `bavail` 0). So it is a warn, for every type. A pseudo filesystem that `SKIP_FS` doesn't
+list may answer 0 used and 0 available too (`nfsd` did, before it was listed), or an error (ENOSYS, when it has no
+statfs), and then shows the warn on its host, where earlier versions dropped a 0 used and 0 available one without a
+word. The fix for one is its type in `SKIP_FS`, as `nfsd` got, or its mount's path in `off-limits.txt`, which needs no
+change to the core; until then, or until it is unmounted, the warn stays. A FUSE mount (`fuse`, `fuseblk`,
 `fuse.<subtype>`) made without `allow_other` whose filesystem's options name a `user_id` or `group_id` other than the
-card's own (its real and effective ids) is not measured or asked, as `SKIP_FS`'s types are not: it is another user's
-own, and the kernel lets no other caller in, root included unless the fuse module's `allow_sys_admin_access` is set, and
-answers its statvfs with every count 0 (v7.0.14 `fs/fuse/inode.c` `fuse_statfs`, `fs/fuse/dir.c`
-`fuse_allow_current_process`; the kernel prints both ids on every fuse and fuseblk mount). virtiofs, a type of its own
-that the kernel checks as `allow_other`, is measured. An
+card's own (its real and effective ids) is another user's (or group's) own, so it is not measured or asked, as
+`SKIP_FS`'s types are not. With the fuse module's `allow_sys_admin_access` off, its default, the kernel lets no other
+caller into it, root included, and would answer the card's statvfs of it with every count 0 (v7.0.14 `fs/fuse/inode.c`
+`fuse_statfs`, `fs/fuse/dir.c` `fuse_allow_current_process`; the kernel prints both ids on every fuse and fuseblk
+mount); with it set the kernel would let root in, and the card still leaves the mount out, as it does not read the
+parameter. virtiofs, a type of its own that the kernel checks as `allow_other`, is measured. An
 XFS mount point is `stat()`ed (the shut-down check, `readonly:`) only when its own fill read answered, an error
 included: a stat of a mount that hangs would hang the tool. One that got no answer is not, and its `readonly:` key is
 `unknown` too; one the tool could not ask is not either, and needs no line, as its run is exit 3. A hang that begins

@@ -990,8 +990,8 @@ def test_another_users_fuse_mount_without_allow_other_is_not_measured_and_never_
     """R89: the kernel lets into a FUSE mount made without allow_other only a caller whose uids are all its user_id and
     whose gids are all its group_id (root is no exception, unless the fuse module's allow_sys_admin_access is set), and
     answers anyone else's statvfs with every count 0, as a success (v7.0.14 fs/fuse/inode.c fuse_statfs, fs/fuse/dir.c
-    fuse_allow_current_process). Such a mount is another user's own, as the FUSE types SKIP_FS names are: it is not
-    measured and no child asks it, so it gets no finding, no line and no metric, as before R89 (then its zeros were
+    fuse_allow_current_process). Such a mount is another user's (or group's) own, so it is not measured, as SKIP_FS's
+    types are not: no child asks it, so it gets no finding, no line and no metric, as before R89 (then its zeros were
     dropped)."""
     monkeypatch.setattr(host, "own_ids", lambda: ({0}, {0}))
     rows = mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]) + fuse_line(opts, fstype)

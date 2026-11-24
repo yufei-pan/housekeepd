@@ -697,12 +697,13 @@ def own_ids():
 def anothers_fuse(m, ids):
     """True for a FUSE mount (fuse, fuseblk, fuse.<subtype>) without allow_other whose filesystem's options name a
     user_id or group_id other than this process's (`ids`, `own_ids`). The kernel lets into such a mount only a caller
-    whose uids are all its user_id and whose gids are all its group_id, root included unless the fuse module's
-    allow_sys_admin_access is set, and to anyone else it answers statvfs as a success with every count 0 (v7.0.14
-    fs/fuse/inode.c:665-668 fuse_statfs, fs/statfs.c:62-68; fs/fuse/dir.c:1660-1698 fuse_allow_current_process). Such a
-    mount is another user's own, as the FUSE types SKIP_FS names are, so it is not measured. The kernel prints both ids
-    on every fuse and fuseblk mount (inode.c:912-930, 2058) and checks virtiofs (a type of its own) as allow_other
-    (fs/fuse/virtio_fs.c:1532); a line that names neither id is read as this process's."""
+    whose uids are all its user_id and whose gids are all its group_id, root included, and, with the fuse module's
+    allow_sys_admin_access off (its default), answers anyone else's statvfs as a success with every count 0 (v7.0.14
+    fs/fuse/inode.c:665-668 fuse_statfs, fs/statfs.c:62-68; fs/fuse/dir.c:1660-1698 fuse_allow_current_process). With
+    that parameter set the kernel lets root in, and this still leaves the mount out: it does not read the parameter.
+    Such a mount is another user's (or group's) own, so it is not measured, as SKIP_FS's types are not. The kernel
+    prints both ids on every fuse and fuseblk mount (inode.c:912-930, 2058) and checks virtiofs (a type of its own) as
+    allow_other (fs/fuse/virtio_fs.c:1532); a line that names neither id is read as this process's."""
     if m.fstype not in ("fuse", "fuseblk") and not m.fstype.startswith("fuse."):
         return False
     words = m.super_opts.split(",")
@@ -790,7 +791,7 @@ Unread = namedtuple("Unread", "mount level words keys hung", defaults=(False,))
 
 def unread_entry(m, e):
     """The Unread for Mount `m`, whose fill read raised `e`: NoReply, or an OSError (the filesystem's answer); or, for
-    `e` None, answered 0 bytes used and 0 available, a fill with no size to measure."""
+    `e` None, answered 0 bytes used and 0 available, whatever its size."""
     where = "%s (%s on %s)" % (cell(m.target, 80), cell(m.fstype, 20), cell(m.source, 80))
     mount = cell(m.target, 80)
     if e is None:
@@ -1197,11 +1198,11 @@ def judge_unread(unread):
     answered ENOTCONN or ECONNABORTED (the connection to what serves it is gone: it stopped or was cut off, so every
     read and write on it fails); a warn when it answered any other error (a FUSE daemon
     passes its own errors through, so the filesystem is known only not to answer its fill) or 0 bytes used and 0
-    available (the card can't tell a mergerfs pool that lost every branch from a filesystem with no size of its own: a
-    pseudo filesystem SKIP_FS doesn't name, whose fix is its type there, or a FUSE one with no statfs of its own, for
-    which libfuse answers every count 0, fuse-3.17.4 lib/fuse_lowlevel.c do_statfs). One key for all four, so a hung
-    daemon that is killed is one case whose words change. It lasts while the mount answers so, and closes once it is
-    read again or unmounted; while it is open, the keys its entry leaves unknown hold their findings."""
+    available (the card can't tell a mergerfs pool that lost every branch from a filesystem that counts nothing as used
+    or available: a pseudo filesystem SKIP_FS doesn't name, whose fix is its type there, or a FUSE one with no statfs of
+    its own, for which libfuse answers every count 0, fuse-3.17.4 lib/fuse_lowlevel.c do_statfs). One key for all four,
+    so a hung daemon that is killed is one case whose words change. It lasts while the mount answers so, and closes once
+    it is read again or unmounted; while it is open, the keys its entry leaves unknown hold their findings."""
     j = Judged()
     for mount, u in sorted(unread.items()):
         j.add(u.level, "unread:" + mount, u.words.finding)
