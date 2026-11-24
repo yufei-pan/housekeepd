@@ -919,11 +919,12 @@ def test_any_other_statvfs_error_is_a_mount_that_could_not_be_read(code):
 NO_SIZE = ("/srv/fuse (fuse on /srv/fuse-src) could not be measured: its fill (statvfs) answers 0 bytes used and 0 "
            "available, so its fill is not known")
 ZEROS = "/srv/fuse answers 0 bytes used and 0 available"
-ZERO_FILLS = [
+ZERO_FILLS = [    # fill asks' answers of 0 bytes used and 0 available
     "ok 0 0 0 0 0 0\n",    # a mergerfs pool none of whose branches answers (probed, 2.42.0: f_frsize 0 too)
     "ok 4096 0 0 0 0 0\n",    # the same zeros with a block size
-    "ok 4096 15360 15360 0 23704074 23704071\n",    # a size, all free, none available (probed: statfs-ignore=nc, every
-]                                                    # branch tagged NC)
+    # a size, all of it free and none available (probed: a pool with statfs-ignore=nc and every branch tagged NC)
+    "ok 4096 15360 15360 0 23704074 23704071\n",
+]
 
 
 @pytest.mark.parametrize("ok", ZERO_FILLS)
@@ -987,8 +988,8 @@ def fuse_line(opts, fstype="fuse.rclone", target="/srv/user-fuse", dev="0:260"):
 def test_another_users_fuse_mount_without_allow_other_is_not_measured_and_never_asked(tmp_path, monkeypatch, fstype,
                                                                                     opts):
     """R89: the kernel lets into a FUSE mount made without allow_other only a caller whose uids are all its user_id and
-    whose gids are all its group_id (root too, unless the fuse module's allow_sys_admin_access is set), and answers
-    anyone else's statvfs with every count 0, as a success (v7.0.14 fs/fuse/inode.c fuse_statfs, fs/fuse/dir.c
+    whose gids are all its group_id (root is no exception, unless the fuse module's allow_sys_admin_access is set), and
+    answers anyone else's statvfs with every count 0, as a success (v7.0.14 fs/fuse/inode.c fuse_statfs, fs/fuse/dir.c
     fuse_allow_current_process). Such a mount is another user's own, as the FUSE types SKIP_FS names are: it is not
     measured and no child asks it, so it gets no finding, no line and no metric, as before R89 (then its zeros were
     dropped)."""
