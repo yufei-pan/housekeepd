@@ -124,8 +124,9 @@ with a size, nothing used and nothing available (an empty pool with `statfs-igno
 probed, 15360 blocks, all free, `bavail` 0). So it is a warn, for every type. A pseudo filesystem that `SKIP_FS` doesn't
 list may answer 0 used and 0 available too (`nfsd` did, before it was listed), or an error (ENOSYS, when it has no
 statfs), and then shows the warn on its host, where earlier versions dropped a 0 used and 0 available one without a
-word. The fix for one is its type in `SKIP_FS`, as `nfsd` got, or its mount's path in `off-limits.txt`, which needs no
-change to the core; until then, or until it is unmounted, the warn stays. A FUSE mount (`fuse`, `fuseblk`,
+word. The fix for one is its type in `SKIP_FS`, as `nfsd` got, or its mount's path in the host's `off_limits` in
+`hosts.toml` (which housekeepd sends with each run as `off-limits.txt`), which needs no change to the core; until then,
+or until it is unmounted, the warn stays. A FUSE mount (`fuse`, `fuseblk`,
 `fuse.<subtype>`) made without `allow_other` whose filesystem's options name a `user_id` or `group_id` other than the
 card's own (its real and effective ids) is another user's (or group's) own, so it is not measured or asked, as
 `SKIP_FS`'s types are not. With the fuse module's `allow_sys_admin_access` off, its default, the kernel lets no other

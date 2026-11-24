@@ -1787,9 +1787,11 @@ def test_nfsd_is_never_measured():
     ("fuse.vmware-vmblock", "/run/vmblock-fuse"),
 ])
 def test_a_type_whose_statfs_answers_every_count_0_for_good_is_never_measured(fstype, target):
-    """R89: with a 0 used and 0 available answer now an `unread:` warn, these stock types (read at the v7.0.14 source:
-    their statfs is simple_statfs, or kernfs's, which calls it; a FUSE daemon with no statfs of its own gets every count
-    0 from libfuse) would show a warn that never ends. Each is named by the type the kernel registers it under."""
+    """R89: with a 0 used and 0 available answer now an `unread:` warn, these types would show a warn that never ends.
+    The kernel's eight were read at the v7.0.14 source (their statfs is simple_statfs, or kernfs's, which calls it);
+    fuse.vmware-vmblock at open-vm-tools stable-12.5.0 (a FUSE daemon with no statfs of its own, which libfuse 3.17.4
+    answers with every count 0). Each is named as mountinfo's type column shows it: the kernel's name for the kernel's
+    eight, `fuse.` and the subtype its program mounts with for vmblock."""
     mounts = host.read_mounts(mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
                                          (fstype, target, fstype, "rw,relatime", "0:52", "/")]))
     assert host.disk_targets(mounts, GLOBS) == ["/"]
