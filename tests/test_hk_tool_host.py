@@ -287,9 +287,10 @@ def test_a_filesystem_with_no_inode_count_says_so(tmp_path, monkeypatch):
 
 
 def test_a_mounts_metric_name_is_its_slug_only_where_that_reads_back_as_its_path():
-    """`root` is / alone; a path of letters, digits and `/` keeps its slug (each `_` reads back as a `/`), so a host's
-    root, boot and data mounts keep their names; any other path, or one whose slug is longer than NAME_MAX, gets its
-    slug cut to 45, a `-` and 8 hex digits of the SHA-256 of the path (as `sha256sum` gives them). The names are
+    """`root` is / alone. A path keeps its slug (each run of characters other than ASCII letters and digits one `_`, the
+    ends trimmed) where the slug is not `root`, `/` and the slug with each `_` read as `/` give the path back, and it
+    fits NAME_MAX: a plain data mount (ASCII letters, digits and `/`) keeps its name. Any other path gets its slug cut
+    to at most 45 characters, a `-` and 8 hex digits of the SHA-256 of the path's bytes, with no newline. The names are
     pinned: a stored name is an API, the same on every run, process and host, with nothing stored."""
     import hashlib
     assert host.metric_name("/") == "root" and host.metric_name("/media/store") == "media_store"
@@ -297,7 +298,9 @@ def test_a_mounts_metric_name_is_its_slug_only_where_that_reads_back_as_its_path
     assert host.metric_name("/root") == "root-94a6b447"    # not the root's
     assert host.metric_name("/srv/a_b") == "srv_a_b-7daf2705"    # not /srv/a/b's
     assert host.metric_name("/media/with space/x-y") == "media_with_space_x_y-29a08463"
-    assert host.metric_name("/--") == "-887bbb67"    # no letter or digit: the hash alone
+    assert host.metric_name("/--") == "-887bbb67"    # no letter or digit: a `-` and the hash
+    # a run of `_` and `-` is one `_` in the readable part and a capital stays: pinned whole
+    assert host.metric_name("/srv/A_-b") == "srv_A_b-0e063237"
     plain = "/srv/" + "a" * 49    # a slug of 53, then 54, then 55 characters: the last one is cut and hashed
     assert host.metric_name(plain) == "srv_" + "a" * 49 and host.metric_name(plain + "b") == "srv_" + "a" * 49 + "b"
     digest = hashlib.sha256((plain + "bc").encode()).hexdigest()[:8]
@@ -977,7 +980,7 @@ def card_with(root, answers):
 ])
 def test_a_measured_mount_the_card_could_not_read_or_ask_writes_a_gap_metric_for_disk_trend(tmp_path, monkeypatch,
                                                                                            answer, rc):
-    """`disk_gap.<slug>` 1 for each mount the card measures but could not read or could not ask this run, unread at
+    """`disk_gap.<name>` 1 for each mount the card measures but could not read or could not ask this run, unread at
     any level or not asked, so disk-trend can say that its trend is unknown; none for a mount it read, nor for one it
     never measures (an off-limits path)."""
     root = build_root(tmp_path)

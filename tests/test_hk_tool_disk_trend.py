@@ -167,6 +167,13 @@ def test_disk_trend_the_edges_are_exactly_80_percent_exactly_4_h_and_exactly_15_
     # a last sample exactly 15 min old is still live, judged and not gone
     rc, text, p = go(Api({"host.disk_pct.root": series(80, 2.0, newest_age=15 * 60)}))
     assert rc == 0 and [(f.level, f.key) for f in p.findings] == [("warn", "disk-fast:root")] and p.unknown == {}
+    # the other side of each: a span of 3 h 59 min (1-min steps) is too short; a last sample 15 min 1 s old is gone
+    rc, text, p = go(Api({"host.disk_pct.root": series(80, 2.0, hours=239 / 60, step_min=1)}))
+    assert rc == 0 and p.findings == []
+    assert p.unknown == {"disk-fast:root": "/ is 87% full with under 4 h of history, so its trend is not known yet"}
+    rc, text, p = go(Api({"host.disk_pct.root": series(78, 2.0, newest_age=15 * 60 + 1)}))
+    assert rc == 0 and p.findings == []
+    assert p.unknown == {"disk-fast:root": "/ stopped reporting at 90% full, so its trend is unknown"}
 
 
 def test_disk_trend_a_host_whose_card_stopped_is_unknown_not_clear():
@@ -277,9 +284,11 @@ def test_disk_trend_with_no_answer_for_the_gap_list_is_incomplete():
 def test_disk_trend_names_a_mount_as_the_host_card_stores_it():
     """The host card's name, kept or hashed, taken as it is and never turned back into a path; root's is /."""
     p = go(Api({"host.disk_pct.srv_store_data_d1": series(85, 2.0), "host.disk_pct.root": series(85, 2.0),
-                "host.disk_pct.srv_store_data-24827813": series(85, 2.0)}))[2]
+                "host.disk_pct.srv_store_data-24827813": series(85, 2.0),
+                "host.disk_pct.root-94a6b447": series(85, 2.0)}))[2]    # the last is /root's: not the root
     assert sorted((f.key, f.text.split(" fills")[0]) for f in p.findings) == [
-        ("disk-fast:root", "/"), ("disk-fast:srv_store_data-24827813", "srv_store_data-24827813"),
+        ("disk-fast:root", "/"), ("disk-fast:root-94a6b447", "root-94a6b447"),
+        ("disk-fast:srv_store_data-24827813", "srv_store_data-24827813"),
         ("disk-fast:srv_store_data_d1", "srv_store_data_d1")]
 
 
