@@ -286,9 +286,47 @@ def test_a_filesystem_with_no_inode_count_says_so(tmp_path, monkeypatch):
     assert "inode_pct" not in text and "inodes:" not in text
 
 
-def test_slug():
-    assert host.slug("/") == "root" and host.slug("/media/store") == "media_store"
-    assert host.slug("/media/with space/x-y") == "media_with_space_x_y"
+def test_a_mounts_metric_name_is_its_slug_only_where_that_reads_back_as_its_path():
+    """`root` is / alone; a path of letters, digits and `/` keeps its slug (each `_` reads back as a `/`), so a host's
+    root, boot and data mounts keep their names; any other path, or one whose slug is longer than NAME_MAX, gets its
+    slug cut to 45, a `-` and 8 hex digits of the SHA-256 of the path (as `sha256sum` gives them). The names are
+    pinned: a stored name is an API, the same on every run, process and host, with nothing stored."""
+    import hashlib
+    assert host.metric_name("/") == "root" and host.metric_name("/media/store") == "media_store"
+    assert host.metric_name("/boot/efi") == "boot_efi" and host.metric_name("/srv/a/b") == "srv_a_b"
+    assert host.metric_name("/root") == "root-94a6b447"    # not the root's
+    assert host.metric_name("/srv/a_b") == "srv_a_b-7daf2705"    # not /srv/a/b's
+    assert host.metric_name("/media/with space/x-y") == "media_with_space_x_y-29a08463"
+    assert host.metric_name("/--") == "-887bbb67"    # no letter or digit: the hash alone
+    plain = "/srv/" + "a" * 49    # a slug of 53, then 54, then 55 characters: the last one is cut and hashed
+    assert host.metric_name(plain) == plain[1:].replace("/", "_") and host.metric_name(plain + "b") == "srv_" + "a" * 49 + "b"
+    assert host.metric_name(plain + "bc") == "srv_" + "a" * 41 + "-" + hashlib.sha256((plain + "bc").encode()).hexdigest()[:8]
+    for path in ("/root", "/srv/a_b", "/media/with space/x-y", "/--", "/srv/é"):
+        assert host.metric_name(path).endswith("-" + hashlib.sha256(path.encode("utf-8")).hexdigest()[:8]), path
+    assert (host.NAME_MAX, host.HASH_HEX) == (54, 8)
+
+
+def test_no_two_paths_share_a_metric_name_and_no_family_cuts_one():
+    """2026-11-11 "A key is one-to-one": over every path of up to 5 characters after its `/` from a small alphabet (a
+    letter, a digit, `_`, `/`, `-`, a space, a letter that is not ASCII), and paths of 47 to 66 characters around the
+    cut, no two paths share a name, and each family's metric of every name comes through Report.metric and the parser
+    (hkcore.blocks) as it was written: none is cut or changed."""
+    import itertools
+    from hkcore import blocks
+    alphabet = "a1_/- é"
+    paths = ["/" + "".join(t) for n in range(6) for t in itertools.product(alphabet, repeat=n)]
+    paths += ["/srv/" + "a" * k + "".join(t) for k in range(40, 60) for t in itertools.product(alphabet, repeat=2)]
+    names = {}
+    for path in paths:
+        name = host.metric_name(path)
+        assert names.setdefault(name, path) == path, (path, names[name])
+    assert len(names) == len(paths) == 19608 + 20 * 49
+    for family in ("disk_pct.", "inode_pct.", "disk_gap."):
+        report, out = host.Report(), io.StringIO()
+        for name in names:
+            report.metric(family + name, 1)
+        report.emit(out)
+        assert set(blocks.parse(out.getvalue()).metrics) == {family + name for name in names}
 
 
 NO_SYS = host.Path(os.devnull)    # a root under which nothing can exist (every path below a file fails): no sysfs
@@ -561,9 +599,8 @@ def test_a_stopped_filesystem_shows_on_the_card_and_in_the_run(tmp_path, monkeyp
     assert "fail [disk:/srv/btrfs] /srv/btrfs at 96% (40 B free)" in status    # its fill finding stays open
     assert "fail [disk:/srv/f2fs] /srv/f2fs at 96% (40 B free)" in status and "fail [disk:/srv/xfs-io] /srv/xfs-io at 96% (40 B free)" in status
     metrics = dict(l.split() for l in parse_output(text)["metrics"][0].splitlines())
-    assert sorted(m for m in metrics if m.startswith("disk_pct.")) == [
-        "disk_pct.root", "disk_pct.srv_btrfs", "disk_pct.srv_ext4", "disk_pct.srv_ext4_sd", "disk_pct.srv_f2fs",
-        "disk_pct.srv_xfs_io"]    # a mount that is not connected has none
+    assert sorted(m for m in metrics if m.startswith("disk_pct.")) == sorted("disk_pct." + host.metric_name(m) for m in (
+        "/", "/srv/btrfs", "/srv/ext4", "/srv/ext4-sd", "/srv/f2fs", "/srv/xfs-io"))    # one not connected has none
     assert sorted(m for m in metrics if m.startswith("disk_gap.")) == ["disk_gap.srv_fuse"]    # only that one: a stopped
     # mount that is still read has its fill, so no gap
     for gone in ("readonly:/srv/ro", "readonly:/srv/rw", "readonly:/srv/bt]", "readonly:/srv/bt-sub",
@@ -637,7 +674,8 @@ def test_an_f2fs_whose_checkpoint_error_flag_is_set_is_stopped_and_stays_measure
         "fail [disk:/srv/f2fs-b] /srv/f2fs-b at 96% (40 B free)", "fail [inodes:/srv/f2fs-b] /srv/f2fs-b inodes at 99% (1 free)"]
     assert "disks {{fail:/srv/f2fs-b stopped}}, {{fail:/srv/f2fs-b inodes 99%}}, {{fail:/srv/f2fs-b 96%}}" in text
     metrics = dict(l.split() for l in parse_output(text)["metrics"][0].splitlines())
-    assert float(metrics["disk_pct.srv_f2fs_b"]) == 96.0 and float(metrics["inode_pct.srv_f2fs_b"]) == 99.99
+    name = host.metric_name("/srv/f2fs-b")
+    assert float(metrics["disk_pct." + name]) == 96.0 and float(metrics["inode_pct." + name]) == 99.99
 
 
 CP_STATUS = [
@@ -910,9 +948,9 @@ def test_a_mount_that_does_not_answer_keeps_the_card_running_and_names_it(tmp_pa
     assert "disk_pct.data" in metrics and "disk_pct.srv_fuse" not in metrics and "inode_pct.srv_fuse" not in metrics
 
 
-def card_with(root, answers):
+def card_text(root, answers):
     """One run of the card with the real wiring (real_statvfs, ask_fill), the fill ask of each mount in `answers`
-    ({mount: run_cmd's (rc, out, err)}) answered so and every other mount's asked for real: (exit, {metric: value})."""
+    ({mount: run_cmd's (rc, out, err)}) answered so and every other mount's asked for real: (exit, its output)."""
     paths, inner = {str(root / mount.lstrip("/")): answer for mount, answer in answers.items()}, fake_run(RUN_TABLE)
 
     def run(argv, timeout=10):
@@ -921,7 +959,13 @@ def card_with(root, answers):
         return inner(argv, timeout)
     out = io.StringIO()
     rc = host.main([], root=root, run=run, interval=0, out=out)
-    return rc, dict(l.split() for l in parse_output(out.getvalue())["metrics"][0].splitlines())
+    return rc, out.getvalue()
+
+
+def card_with(root, answers):
+    """card_text's run: (exit, {metric: value})."""
+    rc, text = card_text(root, answers)
+    return rc, dict(l.split() for l in parse_output(text)["metrics"][0].splitlines())
 
 
 @pytest.mark.parametrize("answer, rc", [
@@ -963,16 +1007,15 @@ def test_an_unread_and_an_unasked_mount_in_one_run_each_get_their_gap_metric(tmp
     assert "disk_pct.root" in metrics and not any(m.startswith("disk_gap.") for m in metrics if "root" in m)
 
 
-def test_a_long_mounts_gap_names_the_slug_its_fill_metric_names_so_disk_trend_holds_the_open_finding(tmp_path,
-                                                                                                    monkeypatch):
-    """Report.metric cuts a name at 64 characters, so `disk_pct.` keeps 55 of a slug: the gap metric's family name has
-    the same length, and disk-trend's `unknown` line for an unread long mount names the `disk-fast:` key its finding
-    was opened under (a longer family name would cut the slug sooner, and the finding would close)."""
+def test_a_long_mounts_three_families_carry_one_name_so_disk_trend_holds_the_open_finding(tmp_path, monkeypatch):
+    """A mount's `disk_pct.`, `inode_pct.` and `disk_gap.` carry one name, whole (metric_name: at most NAME_MAX, so
+    Report.metric cuts none), and disk-trend's `unknown` line for an unread long mount names the `disk-fast:` key its
+    finding was opened under. Before R88 Report.metric cut a long slug at 55 characters under `disk_pct.` and 54 under
+    `inode_pct.`."""
     from hkcore import blocks
     from test_hk_tool_disk_trend import NOW, Api, gap, series
     trend = load_run("disk-trend")
-    mount = "/srv/" + "a" * 30 + "/" + "b" * 40
-    assert len(host.slug(mount)) > 55
+    mount = "/srv/" + "a" * 30 + "/" + "b" * 40    # a slug of 75 characters
     root = build_root(tmp_path)
     (root / mount.lstrip("/")).mkdir(parents=True)
     write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
@@ -980,21 +1023,125 @@ def test_a_long_mounts_gap_names_the_slug_its_fill_metric_names_so_disk_trend_ho
     monkeypatch.setenv("HK_HOST", "hub")
     _, read = card_with(root, {mount: (0, "ok 1 1000 20 20 100 50\n", "")})
     _, unread = card_with(root, {mount: (124, "", "")})
-    [fill] = [m for m in read if m.startswith("disk_pct.srv_")]
-    [hole] = [m for m in unread if m not in read]    # the gap metric, whatever its family's name
-    assert len(fill) == 64    # cut
+    [fill], [inode] = ([m for m in read if m.startswith(f + "srv_")] for f in ("disk_pct.", "inode_pct."))
+    [hole] = [m for m in unread if m not in read]    # the gap metric
+    assert {fill.split(".", 1)[1], inode.split(".", 1)[1], hole.split(".", 1)[1]} == {host.metric_name(mount)}
+    assert hole.startswith("disk_gap.") and max(len(fill), len(inode), len(hole)) <= 64
 
     def disk_trend(metrics):
         out = io.StringIO()
-        # the gap list disk-trend reads, whatever its name: the slug's cut is what this test is about
-        api = Api(metrics, lists=("host.disk_pct.", trend.GAP_PREFIX))
-        assert trend.main([], get=api, out=out, now=NOW, host="hub") == 0
+        assert trend.main([], get=Api(metrics), out=out, now=NOW, host="hub") == 0
         return blocks.parse(out.getvalue())
     [finding] = disk_trend({"host." + fill: series(80, 2.0)}).findings    # stored as housekeepd stores it: host.<name>
     # unread for over 6 h: no fill sample left in disk-trend's window, only the gap
     p = disk_trend({"host." + fill: [[NOW - 7 * 3600, 92, 92, 92]], "host." + hole: gap()})
-    assert p.findings == [] and list(p.unknown) == [finding.key]
-    assert fill.split(".", 1)[1] == hole.split(".", 1)[1]
+    assert p.findings == [] and list(p.unknown) == [finding.key] == ["disk-fast:" + host.metric_name(mount)]
+
+
+def fill_of(pct, inodes=(100, 50)):
+    """A fill ask's answer for a mount `pct` percent full (of 1000 bytes), with `inodes` (total, free)."""
+    free = 1000 - int(pct * 10)
+    return 0, "ok 1 1000 %d %d %d %d\n" % (free, free, inodes[0], inodes[1]), ""
+
+
+def card_mounts(tmp_path, monkeypatch, fills):
+    """One run of the card over /, /boot and the ext4 mounts `fills` names ({mount: its fill ask's answer}), / and
+    /boot at 50%: (exit, {metric: value})."""
+    root = build_root(tmp_path)
+    rows = [("/dev/sda1", "/", "ext4", "rw", "8:1", "/"), ("/dev/sda2", "/boot", "ext4", "rw", "8:2", "/")]
+    for i, mount in enumerate(m for m in fills if m != "/"):
+        (root / mount.lstrip("/")).mkdir(parents=True, exist_ok=True)
+        rows.append(("/dev/sdc%d" % (i + 1), mount, "ext4", "rw", "8:%d" % (33 + i), "/"))
+    write(root / "proc/self/mountinfo", mountinfo(rows))
+    monkeypatch.setenv("HK_HOST", "hub")
+    return card_with(root, {"/": fill_of(50), "/boot": fill_of(50), **fills})
+
+
+def disk_names(metrics, family="disk_pct."):
+    """{name: value} of one family's metrics."""
+    return {m[len(family):]: float(v) for m, v in metrics.items() if m.startswith(family)}
+
+
+def test_the_root_is_root_and_slash_root_is_not(tmp_path, monkeypatch):
+    """/ and /root both slugged to `root`: a run kept the last value written under it (/root's), so the root's fill
+    never reached disk-trend."""
+    rc, metrics = card_mounts(tmp_path, monkeypatch, {"/": fill_of(50), "/root": fill_of(92)})
+    assert rc == 0 and disk_names(metrics) == {"root": 50.0, "boot": 50.0, "root-94a6b447": 92.0}
+
+
+def test_an_underscore_path_is_hashed_and_its_slash_twin_keeps_its_slug(tmp_path, monkeypatch):
+    """/srv/a_b and /srv/a/b both slugged to `srv_a_b`; now /srv/a/b keeps it (its slug reads back as its path) and
+    /srv/a_b is hashed: two names, each with its own fill and inodes."""
+    rc, metrics = card_mounts(tmp_path, monkeypatch, {"/srv/a_b": fill_of(92, (100, 10)), "/srv/a/b": fill_of(60)})
+    assert rc == 0
+    assert disk_names(metrics) == {"root": 50.0, "boot": 50.0, "srv_a_b": 60.0, "srv_a_b-7daf2705": 92.0}
+    assert disk_names(metrics, "inode_pct.") == {"root": 50.0, "boot": 50.0, "srv_a_b": 50.0, "srv_a_b-7daf2705": 90.0}
+
+
+def test_a_path_with_a_space_or_with_no_letter_or_digit_gets_a_hashed_name(tmp_path, monkeypatch):
+    """A mount point with a space (mountinfo's \\040) slugged as its twin with a `/` there; one of only other characters
+    (/--) slugged to `root`, the root's name. Each now gets a hashed name, beside the names the others keep."""
+    rc, metrics = card_mounts(tmp_path, monkeypatch, {"/srv/with space": fill_of(91), "/srv/with/space": fill_of(61),
+                                                      "/--": fill_of(93)})
+    assert rc == 0 and disk_names(metrics) == {"root": 50.0, "boot": 50.0, "srv_with_space-72b22a5a": 91.0,
+                                               "srv_with_space": 61.0, "-887bbb67": 93.0}
+
+
+def test_two_long_paths_that_agree_past_the_cut_get_two_whole_names(tmp_path, monkeypatch):
+    """Two mount points that agree in their first 70 characters (throwaway mounts in one scratch folder) shared one cut
+    name. Now each has its own, and every family's metric of each is at most 64 characters: none is cut."""
+    base = "/srv/" + "scratch/" * 8 + "x" * 2
+    one, two = base + "/one", base + "/two"
+    assert one[:70] == two[:70]
+    root = build_root(tmp_path)
+    rows = [("/dev/sda1", "/", "ext4", "rw", "8:1", "/"), ("/dev/sdc1", one, "ext4", "rw", "8:33", "/"),
+            ("/dev/sdd1", two, "ext4", "rw", "8:49", "/")]
+    for mount in (one, two):
+        (root / mount.lstrip("/")).mkdir(parents=True)
+    write(root / "proc/self/mountinfo", mountinfo(rows))
+    monkeypatch.setenv("HK_HOST", "hub")
+    _, read = card_with(root, {one: fill_of(91), two: fill_of(62, (100, 20))})
+    _, unread = card_with(root, {one: (124, "", ""), two: (124, "", "")})
+    a, b = host.metric_name(one), host.metric_name(two)
+    assert a != b and a[:45] == b[:45]
+    assert {m: float(v) for m, v in read.items() if "scratch" in m} == {
+        "disk_pct." + a: 91.0, "disk_pct." + b: 62.0, "inode_pct." + a: 50.0, "inode_pct." + b: 80.0}
+    assert sorted(m for m in unread if "scratch" in m) == sorted(["disk_gap." + a, "disk_gap." + b])
+    assert max(len(m) for m in list(read) + list(unread)) <= 64
+
+
+def test_two_mounts_whose_slugs_matched_each_give_their_own_series_and_judgement(tmp_path, monkeypatch):
+    """/srv/store-data and /srv/store/data both slugged to `srv_store_data`: each run kept one value under it (the last
+    written), so the other's fill never reached disk-trend. End to end: a run of the real card an hour over 6 h, its
+    output read by the parser (hkcore.blocks) and stored as housekeepd stores it (`host.<name>`, a point per run), and
+    disk-trend on those series: two series, and each mount judged on its own."""
+    from hkcore import blocks
+    from test_hk_tool_disk_trend import NOW, Api
+    trend = load_run("disk-trend")
+    a, b = "/srv/store-data", "/srv/store/data"
+    root = build_root(tmp_path)
+    for mount in (a, b):
+        (root / mount.lstrip("/")).mkdir(parents=True)
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
+                                                   ("/dev/sdc1", a, "ext4", "rw", "8:33", "/"),
+                                                   ("/dev/sdd1", b, "ext4", "rw", "8:49", "/")]))
+    monkeypatch.setenv("HK_HOST", "hub")
+    stored = {}
+    for hour in range(7):    # a: 80% to 92%, +2 points/h, 4 h to full; b: 85% to 97%, 1.5 h to full
+        rc, text = card_text(root, {"/": fill_of(50), a: fill_of(80 + 2 * hour), b: fill_of(85 + 2 * hour)})
+        assert rc == 0
+        ts = NOW - 60 - (6 - hour) * 3600
+        for name, value in blocks.parse(text).metrics.items():
+            if name.startswith("disk_pct."):
+                stored.setdefault("host." + name, []).append([ts, value, value, value])
+    na, nb = host.metric_name(a), host.metric_name(b)
+    assert sorted(stored) == sorted("host.disk_pct." + n for n in ("root", na, nb))
+    out = io.StringIO()
+    assert trend.main([], get=Api(stored), out=out, now=NOW, host="hub") == 0
+    p = blocks.parse(out.getvalue())
+    assert sorted((f.level, f.key, f.text.split(" (")[0]) for f in p.findings) == [
+        ("fail", "disk-fast:" + nb, nb + " fills in about 1.5 h"), ("warn", "disk-fast:" + na, na + " fills in about 4.0 h")]
+    assert p.unknown == {}
 
 
 def test_the_card_names_stopped_and_unread_mounts_first_within_each_colour():
@@ -1332,7 +1479,7 @@ def test_an_xfs_the_tool_could_not_ask_is_never_statted(tmp_path, monkeypatch):
     text = out.getvalue()
     assert not re.search(r"/srv/xfs(?![-\w])", text) and "unknown [" not in text    # no finding or line names its path
     assert re.findall(r"\S*srv_xfs(?!\w)\S*", text) == ["disk_gap.srv_xfs"]    # no fill figure for it, only its gap
-    assert "disk_pct.srv_xfs_ok" in text
+    assert "disk_pct.%s " % host.metric_name("/srv/xfs-ok") in text
 
 
 def test_no_ask_is_started_for_an_off_limits_path(tmp_path):

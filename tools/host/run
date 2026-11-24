@@ -11,6 +11,7 @@ from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 import errno
 import glob
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -960,8 +961,31 @@ def real_stat(root):
     return lambda target: os.stat(under(root, target))
 
 
-def slug(mount):
-    return "root" if mount == "/" else (re.sub(r"[^A-Za-z0-9]+", "_", mount).strip("_") or "root")
+# A mount's metric name, the part after the family (`disk_pct.`, `inode_pct.`, `disk_gap.`). NAME_MAX = 64, where
+# Report.metric cuts a name, minus the 10 of `inode_pct.`, the longest family: no name is cut, and a mount's three
+# families carry the same name.
+NAME_MAX = 64 - len("inode_pct.")
+# 8 hex digits (32 bits) of the path's SHA-256. Names meet only in disk-trend's 6 h window, and two of n hashed names in
+# it share a hash with odds about n² / 2³³: about 1 in 7,000 at the 1089 disk_pct names of the hub's busiest 6 h
+# (throwaway test mounts, 2026-11-06, read from its store 2026-11-23); the two must also agree in the 45 characters of
+# slug before the hash.
+HASH_HEX = 8
+
+
+def metric_name(mount):
+    """The name of a mount's metrics, one per path, the same on every run and host (nothing is stored): `root` for /;
+    the slug (each run of characters other than letters and digits one `_`, the ends trimmed) where `/` and the slug,
+    each `_` read as `/`, give the path back and it fits NAME_MAX; else the slug cut to NAME_MAX - 9 characters, a
+    `-`, and HASH_HEX hex digits of the SHA-256 of the path's UTF-8. A slug holds no `-`, so a kept name and a hashed
+    one never meet, and no two paths share a name short of a hash collision: /root, /srv/a_b and /srv/a-b are hashed,
+    and never the root's `root` or /srv/a/b's `srv_a_b`."""
+    if mount == "/":
+        return "root"
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", mount).strip("_")
+    if slug != "root" and "/" + slug.replace("_", "/") == mount and len(slug) <= NAME_MAX:
+        return slug
+    digest = hashlib.sha256(mount.encode("utf-8", "surrogatepass")).hexdigest()[:HASH_HEX]
+    return slug[:NAME_MAX - 1 - HASH_HEX] + "-" + digest
 
 
 def collect_nvme(root, run):
@@ -1572,15 +1596,14 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         if value is not None:
             report.metric(metric, round(value, 2))
     for mount, (used, total) in sorted(usage.items()):
-        report.metric("disk_pct." + slug(mount), round(used / total * 100.0, 2))
+        report.metric("disk_pct." + metric_name(mount), round(used / total * 100.0, 2))
     # a mount measured that the card could not read or could not ask this run (unread: no answer, not connected or an
     # error; or not asked): 1 each run, which disk-trend reads as "its trend is unknown" so its open "fills in about
-    # N h" holds. The family name has disk_pct's 8 characters: Report.metric cuts a name at 64, so both keep the same 55
-    # characters of a long slug
+    # N h" holds; under the mount's disk_pct name (metric_name), the key that finding was opened under
     for mount in sorted(set(unread) | set(unasked)):
-        report.metric("disk_gap." + slug(mount), 1)
+        report.metric("disk_gap." + metric_name(mount), 1)
     for mount, (used, total) in sorted(inodes.items()):
-        report.metric("inode_pct." + slug(mount), round(used / total * 100.0, 2))
+        report.metric("inode_pct." + metric_name(mount), round(used / total * 100.0, 2))
     for dev in nvme_devs:
         if dev["temp"] is not None:
             report.metric("nvme_temp_c." + dev["ctrl"], round(dev["temp"], 2))
