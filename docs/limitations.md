@@ -926,22 +926,39 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a message is seen to mislead a session.
 - Approved: 2026-11-06, "I want to explicitly allow this".
 
-### A `disk-trend` finding of a mount at 80% or more that the host card can't read closes after 6 h
+### Two mounts with the same slug share one metric name
 - Kind: deferred.
-- What the operator sees: `disk-trend` judges each filesystem from the host card's `disk_pct.<slug>` samples, and the
-  host card writes none for a mount it could not read (its `unread:` finding: no answer, not connected, or an error).
-  For a mount whose last sample was at 80% or more (`FULL_PCT`; below it `disk-trend` gives no such finding, so an open
-  one closes as when any filesystem drops below the line), once that sample is over 15 minutes old (`FRESH_S`, the line
-  past which `disk-trend` takes the mount's samples as gone), `disk-trend`'s run for that host is incomplete (exit 3),
-  so none of its open findings on that host closes, but only while that mount's samples are in its 6 h window. After
-  that the mount has nothing to judge and the runs are whole again: an open "fills in about N h" finding for it
-  (`disk-fast:<slug>`) closes, with a "Resolved" where it had pushed, though nothing was read. The host card's own
-  `unread:`, `disk:` and `inodes:` findings for that mount stay open all the while.
-- Why: the fix is in another tool (`disk-trend` learning what the host card could not read), with its own tests and
-  its own spec: its own change, built right after this one, not part of it.
-- Plan: the host card tells `disk-trend` which mounts it couldn't read, and `disk-trend` prints `unknown` for that
-  mount's `disk-fast:` key in place of an incomplete run.
-- Revisit when: the next version, which starts right after this one (R84).
+- What the operator sees: the host card names a mount's metrics by a slug of its path (`slug()`: each run of
+  characters other than letters and digits becomes one `_`), and `Report.metric` cuts a metric name at 64 characters,
+  so `disk_pct.<slug>` and `disk_gap.<slug>` keep only a slug's first 55 characters. Two mounts whose slugs are the
+  same that far write one name: `/srv/pool-data` and `/srv/pool/data`, say, or two throwaway mounts in one scratch
+  folder whose paths agree past the cut.
+  - While both are measured, a run keeps one value per name, the last written (the mounts go in path order), so the
+    other mount's fill never reaches `disk-trend` and its trend is never judged, with no word.
+  - Measured at different times, their samples join into one series, and a slope through both can open a false
+    "fills in about N h". One was seen, never pushed, most likely this way, on a host whose agents mount throwaway
+    filesystems in their scratch folders, where about a third of the disk metric names are at the cut.
+  - While one of the two can't be read, the other's trend is `unknown` too.
+  - The host card's own findings (`disk:<mount>`, `inodes:<mount>`) use the whole path and are not affected.
+- Why: the fix makes a mount's metric name from its whole path, so no two mounts share one, which gives those mounts'
+  metrics new names once. How is that change's own design.
+- Revisit when: the next version, which starts right after this one.
+
+### A mount whose fill reads 0 used and 0 available leaves the host card without a word
+- Kind: deferred.
+- What the operator sees: when a mount's fill read (statvfs) answers a size of 0 with nothing available, the host
+  card gives it no fill, no finding and no metric, as it does for a pseudo filesystem.
+  - A mergerfs pool answers that way, as a success, when none of its branches answers: every branch folder gone, or
+    every branch a dead FUSE mount (mergerfs 2.42.0, probed; its statfs, in `src/fuse_statfs.cpp`, skips a failing
+    branch).
+  - The pool's open `disk:` and `inodes:` findings then close as resolved after two runs, and `disk-trend`'s after its
+    6 h, though nothing was read.
+- Why: the same rule keeps pseudo filesystems that `SKIP_FS` doesn't list off the card, and a FUSE filesystem with no
+  fill read of its own may answer zeros for good. Telling a mount that can't be read from one that has no fill needs a
+  read of every host's mounts first. That is its own change.
+- Plan: read which measured mounts answer 0/0 today; then count such an answer from a FUSE filesystem as a mount the
+  card could not read (`unread:`), with its keys held as for any other.
+- Revisit when: the version after the long-name fix above.
 
 ### A secret marked only by its section or parent, or not key-shaped under a plain name, is known only as its line
 - Kind: known limitation.

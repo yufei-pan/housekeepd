@@ -85,7 +85,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 
 | Tool | What it does |
 |---|---|
-| `host` | one card per host: CPU, memory, disks (space, inodes, a filesystem the kernel stopped though it is mounted read-write, read from its mount options, an f2fs's checkpoint error flag or an XFS's `stat()` answering EIO, and `unread:`, a mount the card measures but could not read (one whose fill read gets no answer in 20 s, as a FUSE mount whose daemon stopped answering does, a FUSE mount whose connection is gone, or any one that answers an error; its fill findings stay as they were); the card never asks the network and virtual types it skips, a read-only mount or an off-limits path), NVMe and SSD health, network, top processes, failed units, core services |
+| `host` | one card per host: CPU, memory, disks (space, inodes, a filesystem the kernel stopped though it is mounted read-write, read from its mount options, an f2fs's checkpoint error flag or an XFS's `stat()` answering EIO, and `unread:`, a mount the card measures but could not read (one whose fill read gets no answer in 20 s, as a FUSE mount whose daemon stopped answering does, a FUSE mount whose connection is gone, or any one that answers an error; its fill findings stay as they were, and so does its `disk-trend` finding); the card never asks the network and virtual types it skips, a read-only mount or an off-limits path), NVMe and SSD health, network, top processes, failed units, core services |
 | `updates` | each host's daily update: when it last ran, whether it worked, which step failed, a pending reboot (its note has a Reboot button), and the notes its last run printed (see The update run's notes) |
 | `security` | listening sockets reachable beyond loopback and the tailnet, or published by a tunnel, checked against each host's expected list |
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
@@ -93,7 +93,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `inventory` | what is on each host, every 6 hours: packages, what runs from no package, hand-written units, named folders, containers, and what each exposes; housekeepd keeps the rows as the host's history |
 | `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record; pushes only what is known exploited and runs, or remote, no login and high impact on an exposed program, and on Ubuntu not what Ubuntu's own record says this release doesn't have (or, for an exposed one, hasn't triaged yet); says on the card what no feed could answer for |
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
-| `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files, new ssh login addresses, disks filling fast |
+| `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files, new ssh login addresses, disks filling fast (from the host card's fill samples over 6 h; a filesystem whose trend it can't know, as one the host card could not read in the last 15 min, holds its finding) |
 | `journal`, `unit-status` | read-only evidence the triage model may ask for |
 | `unit-restart` | restarts one unit, on your tap or by a rule you approved |
 | `update-retry` | reruns a failed daily update, only its failed steps, on your tap or by a rule you approved |
@@ -1215,9 +1215,11 @@ Each is explained in `docs/limitations.md`.
   too; a module path can name a private code host.
 - A finding on a kept container closes when its package database is removed or too big to read (the card says `Not asked: no package list`), or when the feed goes silent on that container's release; it comes back amber if the
   release does.
-- A mount the host card can't read keeps its open `disk-trend` finding ("fills in about N h") only if it was last
-  sampled at 80% or more, and only until that sample leaves `disk-trend`'s 6 h window; then it closes as resolved
-  though nothing was read (deferred).
+- Two mounts whose paths give one metric slug (`/srv/pool-data` and `/srv/pool/data`, or paths that agree past a slug's
+  first 55 characters) share one `disk-trend` series: one of them is never judged, or a slope through both gives a
+  false "fills in about N h" (deferred).
+- A mount whose fill reads 0 used and 0 available (a mergerfs pool none of whose branches answers) leaves the host
+  card without a word, and its open fill findings close (deferred).
 - In `hwstat -n`, when cards are cut to fit the rows, the frame can end a few rows short of the terminal's height; each cut
   box still says how many lines it hides (deferred).
 - The scout can't watch a video: it reads a video's title and description and what people wrote about it, never

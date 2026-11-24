@@ -1573,6 +1573,12 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
             report.metric(metric, round(value, 2))
     for mount, (used, total) in sorted(usage.items()):
         report.metric("disk_pct." + slug(mount), round(used / total * 100.0, 2))
+    # a mount measured that the card could not read or could not ask this run (unread: no answer, not connected or an
+    # error; or not asked): 1 each run, which disk-trend reads as "its trend is unknown" so its open "fills in about
+    # N h" holds. The family name has disk_pct's 8 characters: Report.metric cuts a name at 64, so both keep the same 55
+    # characters of a long slug
+    for mount in sorted(set(unread) | set(unasked)):
+        report.metric("disk_gap." + slug(mount), 1)
     for mount, (used, total) in sorted(inodes.items()):
         report.metric("inode_pct." + slug(mount), round(used / total * 100.0, 2))
     for dev in nvme_devs:

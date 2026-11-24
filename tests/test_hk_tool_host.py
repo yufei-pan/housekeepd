@@ -564,6 +564,8 @@ def test_a_stopped_filesystem_shows_on_the_card_and_in_the_run(tmp_path, monkeyp
     assert sorted(m for m in metrics if m.startswith("disk_pct.")) == [
         "disk_pct.root", "disk_pct.srv_btrfs", "disk_pct.srv_ext4", "disk_pct.srv_ext4_sd", "disk_pct.srv_f2fs",
         "disk_pct.srv_xfs_io"]    # a mount that is not connected has none
+    assert sorted(m for m in metrics if m.startswith("disk_gap.")) == ["disk_gap.srv_fuse"]    # only that one: a stopped
+    # mount that is still read has its fill, so no gap
     for gone in ("readonly:/srv/ro", "readonly:/srv/rw", "readonly:/srv/bt]", "readonly:/srv/bt-sub",
                  "/srv/erofs", "/srv/vfat-nfs", "/srv/msdos-nfs", "fail [disk:/srv/fuse]", "warn [disk:/srv/fuse]"):
         assert gone not in text, gone    # read-only on purpose or by nature: out, as before; the unread mount's fill is
@@ -843,7 +845,9 @@ def test_a_mount_whose_statvfs_answers_enotconn_is_not_connected(tmp_path, monke
     assert "unknown [disk:/srv/fuse] /srv/fuse is not connected" in status
     assert "unknown [inodes:/srv/fuse] /srv/fuse is not connected" in status
     assert "disks {{fail:/srv/fuse not connected}}" in text
-    assert "srv_fuse" not in text and "| /srv/fuse |" not in text    # no metric, no row in the detail table
+    metrics = dict(l.split() for l in parse_output(text)["metrics"][0].splitlines())
+    assert [m for m in metrics if "srv_fuse" in m] == ["disk_gap.srv_fuse"]    # no fill metric, only its gap's
+    assert "| /srv/fuse |" not in text    # no row in the detail table
 
 
 def test_a_read_in_flight_when_the_connection_goes_is_not_connected_too():
@@ -904,6 +908,93 @@ def test_a_mount_that_does_not_answer_keeps_the_card_running_and_names_it(tmp_pa
     assert sorted(asked) == sorted([str(root), str(root / "data"), hung])    # each asked once
     metrics = dict(l.split() for l in parse_output(text)["metrics"][0].splitlines())
     assert "disk_pct.data" in metrics and "disk_pct.srv_fuse" not in metrics and "inode_pct.srv_fuse" not in metrics
+
+
+def card_with(root, answers):
+    """One run of the card with the real wiring (real_statvfs, ask_fill), the fill ask of each mount in `answers`
+    ({mount: run_cmd's (rc, out, err)}) answered so and every other mount's asked for real: (exit, {metric: value})."""
+    paths, inner = {str(root / mount.lstrip("/")): answer for mount, answer in answers.items()}, fake_run(RUN_TABLE)
+
+    def run(argv, timeout=10):
+        if is_ask(argv) and argv[5] in paths:
+            return paths[argv[5]]
+        return inner(argv, timeout)
+    out = io.StringIO()
+    rc = host.main([], root=root, run=run, interval=0, out=out)
+    return rc, dict(l.split() for l in parse_output(out.getvalue())["metrics"][0].splitlines())
+
+
+@pytest.mark.parametrize("answer, rc", [
+    ((124, "", ""), 0),                                  # no answer: unread, a fail
+    ((0, "errno %d\n" % errno.ENOTCONN, ""), 0),        # not connected: unread, a fail
+    ((0, "errno %d\n" % errno.EIO, ""), 0),             # another errno: unread, a warn
+    ((127, "", "python3: not found"), 3),                # not asked (CannotAsk): exit 3, whose metrics are stored too
+])
+def test_a_measured_mount_the_card_could_not_read_or_ask_writes_a_gap_metric_for_disk_trend(tmp_path, monkeypatch,
+                                                                                           answer, rc):
+    """`disk_gap.<slug>` 1 for each mount the card measures but could not read or could not ask this run, unread at
+    any level or not asked, so disk-trend can say that its trend is unknown; none for a mount it read, nor for one it
+    never measures (an off-limits path)."""
+    root = build_root(tmp_path)
+    (root / "srv/fuse").mkdir(parents=True)
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
+                                                   ("mergerfs", "/srv/pool", "fuse.mergerfs", "rw", "0:40", "/")]) + FUSE)
+    monkeypatch.setenv("HK_HOST", "hub")
+    got, metrics = card_with(root, {"/srv/fuse": answer})
+    assert got == rc
+    assert metrics["disk_gap.srv_fuse"] == "1" and "disk_pct.srv_fuse" not in metrics
+    assert "disk_pct.root" in metrics and sorted(m for m in metrics if m.startswith("disk_gap.")) == ["disk_gap.srv_fuse"]
+    got, metrics = card_with(root, {"/srv/fuse": (0, "ok 1 1000 500 500 100 50\n", "")})    # read: no gap
+    assert got == 0 and "disk_pct.srv_fuse" in metrics and not any(m.startswith("disk_gap.") for m in metrics)
+
+
+def test_an_unread_and_an_unasked_mount_in_one_run_each_get_their_gap_metric(tmp_path, monkeypatch):
+    """One unread and one not asked in the same run: both name their gap in that run (the gap list is every such
+    mount, not the first or the last)."""
+    root = build_root(tmp_path)
+    for d in ("srv/fuse", "srv/data"):
+        (root / d).mkdir(parents=True)
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
+                                                   ("/dev/sdc1", "/srv/data", "ext4", "rw", "8:33", "/")]) + FUSE)
+    monkeypatch.setenv("HK_HOST", "hub")
+    got, metrics = card_with(root, {"/srv/fuse": (124, "", ""), "/srv/data": (127, "", "python3: not found")})
+    assert got == 3    # the one it could not ask
+    assert sorted(m for m in metrics if "srv_" in m) == ["disk_gap.srv_data", "disk_gap.srv_fuse"]    # no fill for either
+    assert "disk_pct.root" in metrics and not any(m.startswith("disk_gap.") for m in metrics if "root" in m)
+
+
+def test_a_long_mounts_gap_names_the_slug_its_fill_metric_names_so_disk_trend_holds_the_open_finding(tmp_path,
+                                                                                                    monkeypatch):
+    """Report.metric cuts a name at 64 characters, so `disk_pct.` keeps 55 of a slug: the gap metric's family name has
+    the same length, and disk-trend's `unknown` line for an unread long mount names the `disk-fast:` key its finding
+    was opened under (a longer family name would cut the slug sooner, and the finding would close)."""
+    from hkcore import blocks
+    from test_hk_tool_disk_trend import NOW, Api, gap, series
+    trend = load_run("disk-trend")
+    mount = "/srv/" + "a" * 30 + "/" + "b" * 40
+    assert len(host.slug(mount)) > 55
+    root = build_root(tmp_path)
+    (root / mount.lstrip("/")).mkdir(parents=True)
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
+                                                   ("/dev/sdc1", mount, "ext4", "rw", "8:33", "/")]))
+    monkeypatch.setenv("HK_HOST", "hub")
+    _, read = card_with(root, {mount: (0, "ok 1 1000 20 20 100 50\n", "")})
+    _, unread = card_with(root, {mount: (124, "", "")})
+    [fill] = [m for m in read if m.startswith("disk_pct.srv_")]
+    [hole] = [m for m in unread if m not in read]    # the gap metric, whatever its family's name
+    assert len(fill) == 64    # cut
+
+    def disk_trend(metrics):
+        out = io.StringIO()
+        # the gap list disk-trend reads, whatever its name: the slug's cut is what this test is about
+        api = Api(metrics, lists=("host.disk_pct.", trend.GAP_PREFIX))
+        assert trend.main([], get=api, out=out, now=NOW, host="hub") == 0
+        return blocks.parse(out.getvalue())
+    [finding] = disk_trend({"host." + fill: series(80, 2.0)}).findings    # stored as housekeepd stores it: host.<name>
+    # unread for over 6 h: no fill sample left in disk-trend's window, only the gap
+    p = disk_trend({"host." + fill: [[NOW - 7 * 3600, 92, 92, 92]], "host." + hole: gap()})
+    assert p.findings == [] and list(p.unknown) == [finding.key]
+    assert fill.split(".", 1)[1] == hole.split(".", 1)[1]
 
 
 def test_the_card_names_stopped_and_unread_mounts_first_within_each_colour():
@@ -1223,8 +1314,9 @@ def test_an_xfs_whose_fill_read_got_no_answer_is_never_statted_and_its_stop_is_u
 def test_an_xfs_the_tool_could_not_ask_is_never_statted(tmp_path, monkeypatch):
     """An XFS whose fill read could not start (126: no child) has not answered anything, and a FUSE daemon above it may
     have taken a request: a stat() of its mount point would then hang the tool's own process, the leak R83 stops. So an
-    XFS mount point is stat()ed only after its own fill read answered, this one is not, and it names nothing: the run
-    is exit 3, with no `unread:` finding and no `unknown` line for it. An XFS whose read answered is stat()ed."""
+    XFS mount point is stat()ed only after its own fill read answered, this one is not, and no finding or card line
+    names it: the run is exit 3, with no `unread:` finding and no `unknown` line for it, only a gap metric. An XFS whose
+    read answered is stat()ed."""
     root = build_root(tmp_path)
     for d in ("srv/xfs", "srv/xfs-ok"):
         (root / d).mkdir(parents=True)
@@ -1238,8 +1330,8 @@ def test_an_xfs_the_tool_could_not_ask_is_never_statted(tmp_path, monkeypatch):
     assert host.main([], root=root, run=run, interval=0, out=out, stat=fails_for({}, calls=statted)) == 3
     assert statted == ["/srv/xfs-ok"]
     text = out.getvalue()
-    assert not re.search(r"/srv/xfs(?![-\w])", text) and "unknown [" not in text    # nothing names it
-    assert not re.search(r"srv_xfs(?!\w)", text)    # and no fill figure for it
+    assert not re.search(r"/srv/xfs(?![-\w])", text) and "unknown [" not in text    # no finding or line names its path
+    assert re.findall(r"\S*srv_xfs(?!\w)\S*", text) == ["disk_gap.srv_xfs"]    # no fill figure for it, only its gap
     assert "disk_pct.srv_xfs_ok" in text
 
 
