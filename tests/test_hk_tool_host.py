@@ -968,7 +968,9 @@ def test_a_long_mounts_gap_names_the_slug_its_fill_metric_names_so_disk_trend_ho
 
     def disk_trend(metrics):
         out = io.StringIO()
-        assert trend.main([], get=Api(metrics), out=out, now=NOW, host="hub") == 0
+        # the gap list disk-trend reads, whatever its name: the slug's cut is what this test is about
+        api = Api(metrics, lists=("host.disk_pct.", trend.GAP_PREFIX))
+        assert trend.main([], get=api, out=out, now=NOW, host="hub") == 0
         return blocks.parse(out.getvalue())
     [finding] = disk_trend({"host." + fill: series(80, 2.0)}).findings    # stored as housekeepd stores it: host.<name>
     # unread for over 6 h: no fill sample left in disk-trend's window, only the gap

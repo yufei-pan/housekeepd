@@ -38,9 +38,11 @@ def gap(newest_age=60, minutes=30):
 
 
 class Api:
-    def __init__(self, metrics, down=False, card_age=60):
-        """`card_age`: seconds since the host card's `host.cpu_pct` last sample; None for no sample at all."""
+    def __init__(self, metrics, down=False, card_age=60, lists=("host.disk_pct.", "host.disk_gap.")):
+        """`card_age`: seconds since the host card's `host.cpu_pct` last sample; None for no sample at all. `lists`:
+        the metric lists the tool may ask for (/api/metrics' `prefix`)."""
         self.metrics, self.down, self.paths, self.failing, self.card_age = metrics, down, [], (), card_age
+        self.lists = lists
 
     def __call__(self, path):
         self.paths.append(path)
@@ -51,10 +53,9 @@ class Api:
         u = urlsplit(path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path == "/api/metrics":
-            # the two lists the tool reads (the gap list's name is pinned in
-            # test_disk_trend_asks_for_the_history_of_the_names_in_its_window_only); `prefix` and `since` as the daemon
-            # reads them: the names that start with it, taken literally, with a sample in the last that long
-            assert q["host"] == "hub" and q["prefix"] in ("host.disk_pct.", mod.GAP_PREFIX)
+            # `prefix` and `since` as the daemon reads them: the names that start with it, taken literally, with a
+            # sample in the last that long
+            assert q["host"] == "hub" and q["prefix"] in self.lists
             since = NOW - parse_duration(q["since"])
             return 200, {"host": "hub", "metrics": sorted(m for m, pts in self.metrics.items()
                                                           if m.startswith(q["prefix"]) and any(p[0] >= since for p in pts))}
