@@ -31,6 +31,12 @@ def series(start_pct, per_h, hours=6.0, step_min=10, newest_age=60):
     return pts
 
 
+def gap(newest_age=60, minutes=30):
+    """The host card's `host.disk_gap.<slug>` points (a 1 a minute) for a mount it could not read for `minutes`, until
+    newest_age seconds ago."""
+    return [[NOW - newest_age - 60 * i, 1, 1, 1] for i in range(minutes)][::-1]
+
+
 class Api:
     def __init__(self, metrics, down=False, card_age=60):
         """`card_age`: seconds since the host card's `host.cpu_pct` last sample; None for no sample at all."""
@@ -45,17 +51,19 @@ class Api:
         u = urlsplit(path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path == "/api/metrics":
-            assert q["host"] == "hub" and q["prefix"] == "host.disk_pct."
-            # `since` as the daemon reads it: only the names with a sample in the last that long
+            # the two lists the tool reads (the gap list's name is pinned in
+            # test_disk_trend_asks_for_the_history_of_the_names_in_its_window_only); `prefix` and `since` as the daemon
+            # reads them: the names that start with it, taken literally, with a sample in the last that long
+            assert q["host"] == "hub" and q["prefix"] in ("host.disk_pct.", mod.GAP_PREFIX)
             since = NOW - parse_duration(q["since"])
             return 200, {"host": "hub", "metrics": sorted(m for m, pts in self.metrics.items()
-                                                          if any(p[0] >= since for p in pts))}
+                                                          if m.startswith(q["prefix"]) and any(p[0] >= since for p in pts))}
         assert u.path == "/api/history" and q["host"] == "hub"
         if q["metric"] == "host.cpu_pct":    # the host card's own heartbeat
             assert q["since"] == "1h"
             return 200, {"metric": q["metric"], "host": "hub",
                          "points": [] if self.card_age is None else [[NOW - self.card_age, 5, 5, 5]]}
-        assert q["since"] == "6h"
+        assert q["since"] == "6h" and q["metric"].startswith("host.disk_pct.")    # a gap's history is never read
         return 200, {"metric": q["metric"], "host": "hub", "points": self.metrics[q["metric"]]}
 
 
@@ -104,7 +112,7 @@ def test_disk_trend_the_level_is_judged_on_the_hours_the_text_shows():
     assert one(24.06) == []
 
 
-def test_disk_trend_stale_or_short_history_is_incomplete():
+def test_disk_trend_a_silent_api_or_card_is_incomplete():
     # the API does not answer
     rc, text, p = go(Api({}, down=True))
     assert rc == 3 and p.findings == []
@@ -116,24 +124,33 @@ def test_disk_trend_stale_or_short_history_is_incomplete():
     api.failing = ("metric=host.cpu_pct",)
     rc, text, p = go(api)
     assert rc == 3 and p.findings == [] and "did not answer" in text
-    # a live disk with under 4 h of samples cannot be judged; the others still are
-    rc, text, p = go(Api({"host.disk_pct.root": series(85, 2.0, hours=3.5),
-                          "host.disk_pct.mnt_a": series(85, 2.0)}))
-    assert rc == 3 and [f.key for f in p.findings] == ["disk-fast:mnt_a"]
     # a filesystem under 80% whose samples stopped while the host reports others is gone: skipped, the run is whole
     rc, text, p = go(Api({"host.disk_pct.root": series(50, 0.0), "host.disk_pct.mnt_old": series(50, 2.0, newest_age=3 * 3600, hours=2)}))
-    assert rc == 0 and p.findings == []
+    assert rc == 0 and p.findings == [] and p.unknown == {}
     # no disk metrics at all: nothing to judge, whole
     assert go(Api({}))[0] == 0
 
 
-def test_disk_trend_a_young_mount_under_80_percent_does_not_make_the_run_incomplete():
-    # a throwaway mount 2 h old at 40% could make no finding at any slope: the run is whole
+def test_disk_trend_a_live_disk_at_80_percent_with_under_4h_of_samples_is_unknown_and_the_others_are_judged():
+    """Not known yet, for up to 4 h, and its key is known: an `unknown` line for it (hktool's rule), not exit 3."""
+    rc, text, p = go(Api({"host.disk_pct.root": series(85, 2.0, hours=3.5),
+                          "host.disk_pct.mnt_a": series(85, 2.0)}))
+    assert rc == 0 and [f.key for f in p.findings] == ["disk-fast:mnt_a"]
+    assert p.unknown == {"disk-fast:root": "/ is 92% full with under 4 h of history, so its trend is not known yet"}
+    assert "a filesystem 80% full or more has under 4 h of history yet" in text
+
+
+def test_disk_trend_a_young_mount_under_80_percent_says_nothing_and_one_at_80_is_unknown():
+    # a throwaway mount 2 h old at 40% could make no finding at any slope: no line, the run is whole
     rc, text, p = go(Api({"host.disk_pct.root": series(50, 0.1), "host.disk_pct.mnt_tmp": series(40, 5.0, hours=2.0)}))
-    assert rc == 0 and p.findings == [] and "history yet" not in text
-    # one at 80% or more cannot be judged yet, so the run is incomplete and says why
+    assert rc == 0 and p.findings == [] and "history yet" not in text and p.unknown == {}
+    # one at 80% or more cannot be judged yet: its trend is unknown, the run is whole, and the card says why
     rc, text, p = go(Api({"host.disk_pct.root": series(50, 0.1), "host.disk_pct.mnt_tmp": series(85, 0.0, hours=2.0)}))
-    assert rc == 3 and p.findings == [] and "80% full or more has under 4 h" in text
+    assert rc == 0 and p.findings == [] and "80% full or more has under 4 h" in text
+    assert p.unknown == {"disk-fast:mnt_tmp": "mnt_tmp is 85% full with under 4 h of history, so its trend is not known yet"}
+    # just under 80%: no line
+    rc, text, p = go(Api({"host.disk_pct.root": series(50, 0.1), "host.disk_pct.mnt_tmp": series(79.9, 0.0, hours=2.0)}))
+    assert rc == 0 and p.unknown == {} and "history yet" not in text
 
 
 def test_disk_trend_a_host_whose_card_stopped_is_unknown_not_clear():
@@ -157,27 +174,77 @@ def test_disk_trend_a_reporting_card_with_no_disk_sample_has_nothing_to_trend():
 
 
 def test_disk_trend_a_full_filesystem_that_drops_off_a_reporting_card_is_unknown_not_resolved():
-    """The host tool leaves a mount out of the card when it is read-only with no stop in the mount table, or when
-    statvfs fails, so a filesystem that filled can go silent while the card reports: nothing may close for it."""
+    """A filesystem can leave the card while the card reports (unmounted, made read-only, off-limits): one that went at
+    80% or more may still be filling, so its trend is unknown, said for its own key, and the run is whole."""
     filling = {"host.disk_pct.root": series(50, 0.1), "host.disk_pct.srv_data": series(78, 3.0)}
     rc, text, p = go(Api(filling))
     assert rc == 0 and [(f.level, f.key) for f in p.findings] == [("fail", "disk-fast:srv_data")]
-    # its samples stop 20 min ago at 96%: no finding to keep open, but the run is incomplete, so nothing closes
+    # its samples stop 20 min ago at 96%: no finding, an unknown line for its key, so its open finding holds
     gone = dict(filling, **{"host.disk_pct.srv_data": series(78, 3.0, newest_age=20 * 60)})
     rc, text, p = go(Api(gone))
-    assert rc == 3 and p.findings == []
+    assert rc == 0 and p.findings == []
+    assert p.unknown == {"disk-fast:srv_data": "srv_data stopped reporting at 96% full, so its trend is unknown"}
     assert "srv_data stopped reporting at 96% full, so its trend is unknown" in text and "history yet" not in text
     # as the only filesystem too
     rc, text, p = go(Api({"host.disk_pct.srv_data": series(78, 3.0, newest_age=20 * 60)}))
-    assert rc == 3 and "stopped reporting at 96% full" in text
-    # silent at exactly 80% is unknown; silent just under is gone
-    assert go(Api({"host.disk_pct.root": series(80, 0.0, newest_age=20 * 60)}))[0] == 3
-    assert go(Api({"host.disk_pct.root": series(79.9, 0.0, newest_age=20 * 60)}))[0] == 0
+    assert rc == 0 and "stopped reporting at 96% full" in text and list(p.unknown) == ["disk-fast:srv_data"]
+    # silent at exactly 80% is unknown; silent just under is gone, quietly
+    rc, text, p = go(Api({"host.disk_pct.root": series(80, 0.0, newest_age=20 * 60)}))
+    assert rc == 0 and p.unknown == {"disk-fast:root": "/ stopped reporting at 80% full, so its trend is unknown"}
+    rc, text, p = go(Api({"host.disk_pct.root": series(79.9, 0.0, newest_age=20 * 60)}))
+    assert rc == 0 and p.unknown == {} and "stopped reporting" not in text
     # a read-only root sampled once a day at 46% (and a boot partition) stays whole
     noon = [[NOW - 3 * 3600, 46.7, 46.7, 46.7]]
     assert go(Api({"host.disk_pct.root": noon, "host.disk_pct.boot": noon}))[0] == 0
-    # its samples leave the 6 h window: nothing left to judge
-    assert go(Api({"host.disk_pct.srv_data": []}))[0] == 0
+    # its samples leave the 6 h window: nothing left to judge, nothing said
+    rc, text, p = go(Api({"host.disk_pct.srv_data": []}))
+    assert rc == 0 and p.unknown == {}
+
+
+def test_disk_trend_a_filesystem_the_host_card_could_not_read_lately_is_unknown_whatever_its_samples():
+    """A slug with a `host.disk_gap.` sample in the last 15 min (FRESH_S) is not judged: it gets an `unknown` line for
+    its `disk-fast:` key, whatever its last fill and whether or not its `disk_pct` samples are in the 6 h window, gives
+    no row and no finding, and its history is not asked; the others are judged and the run is whole."""
+    cases = {
+        "no disk_pct name at all": None,
+        "its samples all older than 6 h": [[NOW - 7 * 3600, 96, 96, 96]],
+        "last at 86% and 20 min old": series(80, 1.0, newest_age=20 * 60),
+        "live and filling (a warn if read)": series(80, 2.0),
+        "last under 80%": series(40, 0.1),
+    }
+    for why, pts in cases.items():
+        metrics = {"host.disk_pct.root": series(85, 2.0), "host.disk_gap.srv_fuse": gap()}
+        if pts is not None:
+            metrics["host.disk_pct.srv_fuse"] = pts
+        api = Api(metrics)
+        rc, text, p = go(api, ["--detail"])
+        assert rc == 0, why
+        assert [f.key for f in p.findings] == ["disk-fast:root"], why
+        assert p.unknown == {"disk-fast:srv_fuse": "srv_fuse could not be read by the host card, so its trend is unknown"}, why
+        assert "| srv_fuse |" not in text and "| / |" in text, why
+        assert text.startswith("1 filesystems, 1 filling fast; srv_fuse could not be read by the host card\n"), why
+        assert not any("host.disk_pct.srv_fuse" in path for path in api.paths), why
+
+
+def test_disk_trend_a_gap_over_15_min_old_is_a_spell_that_ended():
+    """The gap list is read over FRESH_S, not the 6 h window: a mount read again for 15 min is judged as any other."""
+    for age, unknown in ((14 * 60, True), (16 * 60, False), (3 * 3600, False)):
+        api = Api({"host.disk_pct.srv_fuse": series(80, 2.0), "host.disk_gap.srv_fuse": gap(newest_age=age)})
+        rc, text, p = go(api)
+        assert rc == 0, age
+        if unknown:
+            assert p.findings == [] and list(p.unknown) == ["disk-fast:srv_fuse"], age
+        else:
+            assert [(f.level, f.key) for f in p.findings] == [("warn", "disk-fast:srv_fuse")] and p.unknown == {}, age
+        [ask] = [parse_qs(urlsplit(path).query) for path in api.paths if "prefix=host.disk_gap." in path]
+        assert ask["since"] == ["900s"]    # FRESH_S
+
+
+def test_disk_trend_with_no_answer_for_the_gap_list_is_incomplete():
+    api = Api({"host.disk_pct.root": series(85, 2.0), "host.disk_gap.mnt_a": gap()})
+    api.failing = ("prefix=host.disk_gap.",)
+    rc, text, p = go(api)
+    assert rc == 3 and p.findings == [] and p.unknown == {} and "did not answer" in text
 
 
 def test_disk_trend_names_the_slug_as_the_host_card_stores_it():
@@ -205,10 +272,59 @@ def test_disk_trend_asks_for_the_history_of_the_names_in_its_window_only():
     assert rc == 0 and [(f.level, f.key) for f in p.findings] == [("warn", "disk-fast:root")]
     assert text.startswith("2 filesystems, 1 filling fast")
     asked = [urlsplit(path) for path in api.paths]
-    assert [u.path for u in asked].count("/api/metrics") == 1
-    assert parse_qs([u for u in asked if u.path == "/api/metrics"][0].query)["since"] == ["21600s"]    # WINDOW_S
+    lists = {parse_qs(u.query)["prefix"][0]: parse_qs(u.query)["since"][0] for u in asked if u.path == "/api/metrics"}
+    assert [u.path for u in asked].count("/api/metrics") == 2
+    assert lists == {"host.disk_pct.": "21600s", "host.disk_gap.": "900s"}    # WINDOW_S and FRESH_S
     history = sorted(parse_qs(u.query)["metric"][0] for u in asked if u.path == "/api/history")
     assert history == ["host.cpu_pct", "host.disk_pct.root", "host.disk_pct.srv"]    # the card check and the 2 live ones
+
+
+# -- through the engine ---------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("filling, level, kind", [(series(80, 2.0), "warn", "detector"), (series(85, 2.0), "fail", "")])
+def test_an_open_disk_fast_finding_holds_while_its_mount_cant_be_read_and_closes_once_it_is_gone(tmp_path, filling,
+                                                                                                level, kind):
+    """The tool's real output, applied by the engine as housekeepd applies a run: an open `disk-fast:` detector warn
+    (its own case, never pushed) or rule fail (pushed) stays open, no miss counted and no "Resolved", over more than
+    DEBOUNCE_RUNS runs while the host card can't read the mount (its samples 20 min old, then all past the 6 h window),
+    and closes as on master after DEBOUNCE_RUNS runs that print neither the finding nor the line (the mount is gone)."""
+    from hk_testlib import make_tool
+    from test_hk_engine import DEBOUNCE_RUNS, RUN, feed, kinds, make_engine, make_tools, wait
+    make_tool(tmp_path / "tools", "disk-trend", (HK / "tools" / "disk-trend" / "tool.toml").read_text(), RUN)
+    engine = make_engine(tmp_path, tools=make_tools(tmp_path / "tools"))
+    row = lambda: engine.store.open_finding("disk-trend", "hub", "disk-fast:srv_fuse")
+    root = {"host.disk_pct.root": series(50, 0.1)}
+
+    def run(metrics):
+        """One run applied; (its exit, its unknown keys)."""
+        rc, text, p = go(Api(dict(root, **metrics)))
+        feed(engine, "disk-trend", "hub", [], extra=text, exit=rc, step=600)    # every = "10m"
+        return rc, list(p.unknown)
+
+    try:
+        for _ in range(2):
+            assert run({"host.disk_pct.srv_fuse": filling}) == (0, [])
+        assert (row()["level"], row()["kind"]) == (level, kind) and row()["case_id"] is not None
+        wait(engine)
+        pushed = ["fail"] if level == "fail" else []
+        assert kinds(engine) == pushed
+        unread = [{"host.disk_pct.srv_fuse": filling[:-2], "host.disk_gap.srv_fuse": gap()}] * 2 + [
+            {"host.disk_pct.srv_fuse": [[NOW - 7 * 3600, 99, 99, 99]], "host.disk_gap.srv_fuse": gap()}] * 2
+        assert len(unread) > DEBOUNCE_RUNS
+        answers = []
+        for metrics in unread:    # master: exit 3 twice (held), then two whole runs that leave it out (closed)
+            answers.append(run(metrics))
+            assert row() is not None and row()["missing_streak"] == 0 and row()["closed"] is None, answers
+        assert answers == [(0, ["disk-fast:srv_fuse"])] * len(unread)
+        assert kinds(engine) == pushed and engine.store.case(row()["case_id"])["closed"] is None
+        for n in range(DEBOUNCE_RUNS):    # unmounted: no gap, no sample in the 6 h
+            assert row() is not None
+            assert run({"host.disk_pct.srv_fuse": []}) == (0, [])
+        assert row() is None
+        assert kinds(engine) == pushed + (["resolved"] if pushed else [])
+    finally:
+        engine.close()
+        engine.store.close()
 
 
 # -- against a real API ---------------------------------------------------------------------------------------
@@ -269,8 +385,9 @@ def test_disk_trend_against_a_real_api_asks_only_for_recent_names(base):
         assert r.returncode == 0, r.stderr + r.stdout
         assert [(f.level, f.key) for f in blocks.parse(r.stdout).findings] == [("warn", "disk-fast:root")]
         assert [call[1] for call in engine.calls if call[0] == "history"] == ["host.disk_pct.root", "host.cpu_pct"]
-        [names] = [call for call in engine.calls if call[0] == "metric_names"]
+        gaps, names = [call for call in engine.calls if call[0] == "metric_names"]
         assert names[1:3] == ("hub", "host.disk_pct.") and abs(names[3] - (now - 6 * 3600)) < 60
+        assert gaps[1:3] == ("hub", "host.disk_gap.") and abs(gaps[3] - (now - 15 * 60)) < 60
     finally:
         for s in servers:
             s.shutdown()
