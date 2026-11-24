@@ -1215,8 +1215,9 @@ Each is explained in `docs/limitations.md`.
   too; a module path can name a private code host.
 - A finding on a kept container closes when its package database is removed or too big to read (the card says `Not asked: no package list`), or when the feed goes silent on that container's release; it comes back amber if the
   release does.
-- Two mounts whose paths make the same first 55 characters of a metric name share one `disk-trend` series, which can
-  give a false "fills in about N h" (deferred).
+- Two mounts whose paths give one metric slug (`/srv/pool-data` and `/srv/pool/data`, or paths that agree past a slug's
+  first 55 characters) share one `disk-trend` series: one of them is never judged, or a slope through both gives a
+  false "fills in about N h" (deferred).
 - A mount whose fill reads 0 used and 0 available (a mergerfs pool none of whose branches answers) leaves the host
   card without a word, and its open fill findings close (deferred).
 - In `hwstat -n`, when cards are cut to fit the rows, the frame can end a few rows short of the terminal's height; each cut

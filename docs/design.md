@@ -151,7 +151,8 @@ there again keeps its major:minor, so while a child of the old mount still waits
 **The disks' metrics and `disk-trend`.** The host card writes `disk_pct.<slug>` for each mount whose fill read answers
 some bytes used or available, `inode_pct.<slug>` where that filesystem has an inode table (btrfs and vfat have none),
 and `disk_gap.<slug>` (1) for each mount it measures but could not read or could not ask this run: an `unread:` one at
-any level, or one it could not ask (only a run with such a mount is exit 3; its metrics are stored all the same).
+any level, or one it could not ask (that one makes the run exit 3, an unread one doesn't; an exit-3 run's metrics are
+stored all the same).
 `disk-trend` judges each filesystem from 6 h of its `disk_pct` samples and reads the `disk_gap` names with a sample in
 the last 15 min (`FRESH_S`, the window in which it takes the card to be reporting): such a filesystem is not judged,
 whatever its samples, and gets `unknown [disk-fast:<slug>]`, so its open "fills in about N h" holds for as long as the

@@ -155,8 +155,8 @@ def test_disk_trend_a_young_mount_under_80_percent_says_nothing_and_one_at_80_is
 
 
 def test_disk_trend_the_edges_are_exactly_80_percent_exactly_4_h_and_exactly_15_min():
-    """Each line is drawn where its word says: "80% or more" (FULL_PCT), a span "of at least 4 h" (MIN_SPAN_S), a last
-    sample "over 15 min old" (FRESH_S)."""
+    """Each line is drawn where its word says: "80% or more" (FULL_PCT), samples "spanning at least 4 h"
+    (MIN_SPAN_S), a last sample "over 15 min old" (FRESH_S)."""
     # exactly 80.0% with under 4 h of samples is not known yet
     rc, text, p = go(Api({"host.disk_pct.root": series(80, 0.0, hours=2.0)}))
     assert rc == 0 and p.findings == []
@@ -178,8 +178,8 @@ def test_disk_trend_a_host_whose_card_stopped_is_unknown_not_clear():
     assert rc == 3 and p.findings == []
 
 
-def test_disk_trend_a_reporting_card_with_no_disk_sample_has_nothing_to_trend():
-    # a filesystem under 80% whose only sample is hours old: with the card reporting there is nothing to trend
+def test_disk_trend_a_filesystem_under_80_percent_or_with_no_sample_has_nothing_to_trend():
+    # under 80% with its only sample minutes to hours old: with the card reporting there is nothing to trend
     for age_h in (0.1, 3, 5.9):
         noon = [[NOW - age_h * 3600, 46.7, 46.7, 46.7]]
         rc, text, p = go(Api({"host.disk_pct.root": noon, "host.disk_pct.boot": noon}))

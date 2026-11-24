@@ -948,9 +948,9 @@ def test_a_measured_mount_the_card_could_not_read_or_ask_writes_a_gap_metric_for
     assert got == 0 and "disk_pct.srv_fuse" in metrics and not any(m.startswith("disk_gap.") for m in metrics)
 
 
-def test_each_of_two_mounts_with_no_fill_in_one_run_gets_its_gap_metric(tmp_path, monkeypatch):
-    """One unread and one not asked in the same run: both name their gap, in the one run, whatever the order of the
-    mount names (the gap list is every such mount, not the first or the last)."""
+def test_an_unread_and_an_unasked_mount_in_one_run_each_get_their_gap_metric(tmp_path, monkeypatch):
+    """One unread and one not asked in the same run: both name their gap in that run (the gap list is every such
+    mount, not the first or the last)."""
     root = build_root(tmp_path)
     for d in ("srv/fuse", "srv/data"):
         (root / d).mkdir(parents=True)

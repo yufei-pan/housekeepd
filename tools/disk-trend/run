@@ -19,13 +19,13 @@ A filesystem whose trend is not known is not judged: it gets an `unknown [disk-f
   proof that it stopped filling. That holds while the last sample is in the 6 h window; after that nothing is printed
   for it, and its open finding closes;
 - a live one at 80% or more with under 4 h of samples: not known yet.
-Below 80% neither of the last two could make a finding at any slope, so neither gets a line: a young or a gone
-throwaway mount says nothing. While the card reports, a filesystem's `disk_pct` stops when the card could not read it
-(its `disk_gap` then says so), when it was unmounted, when the host tool stops measuring it for being read-only
-(`filesystems()` there: it measures a writable filesystem, and one the kernel stopped, but never one read-only by its
-nature or one with a mount that says `ro` where the filesystem does too, as after a remount read-only; so a stopped one
-with such a mount is not measured), when it became off-limits, when another of its mounts names it now (a new slug), or
-when its fill read answers no bytes used and none available.
+Below 80% neither of the last two could make a finding at any slope, so neither gets a line: a young or a gone throwaway
+mount says nothing. While the card reports, a filesystem's `disk_pct` stops when the card could not read it (its
+`disk_gap` then says so), when it was unmounted, when the host tool stops measuring it for being read-only
+(`filesystems()` there: it measures a filesystem through a mount of it that says `rw`, a stopped one too, but never one
+read-only by its nature, one with no such mount, or one with a mount that says `ro` where the filesystem does too, as
+after a remount read-only, stopped or not), when it became off-limits, when another of its mounts names it now (a new
+slug), or when its fill read answers no bytes used and none available.
 
 Exit 3 (incomplete), with no findings, when the API does not answer or the host card is not reporting: its
 `host.cpu_pct`, which every host has, has no sample in the last 15 min. A filesystem whose history cannot be read is not

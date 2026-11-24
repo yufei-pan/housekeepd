@@ -926,19 +926,22 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a message is seen to mislead a session.
 - Approved: 2026-11-06, "I want to explicitly allow this".
 
-### Two mounts whose long paths agree in their first 55 characters share one metric name
+### Two mounts with the same slug share one metric name
 - Kind: deferred.
-- What the operator sees: `disk-trend` reads a mount by its host card metrics `disk_pct.<slug>` and `disk_gap.<slug>`,
-  and `Report.metric` cuts a metric name at 64 characters, so a slug keeps only its first 55. Two mounts whose slugs
-  agree that far (two throwaway mounts in one scratch folder, say) are one series to `disk-trend`.
-  - A slope through both can open a false "fills in about N h": one was seen, never pushed, on a host whose agents
-    mount throwaway filesystems in their scratch folders, where about a third of the disk metric names are at the
-    cut.
+- What the operator sees: the host card names a mount's metrics by a slug of its path (`slug()`: each run of
+  characters other than letters and digits becomes one `_`), and `Report.metric` cuts a metric name at 64 characters,
+  so `disk_pct.<slug>` and `disk_gap.<slug>` keep only a slug's first 55 characters. Two mounts whose slugs are the
+  same that far write one name: `/srv/pool-data` and `/srv/pool/data`, say, or two throwaway mounts in one scratch
+  folder whose paths agree past the cut.
+  - While both are measured, a run keeps one value per name, the last written (the mounts go in path order), so the
+    other mount's fill never reaches `disk-trend` and its trend is never judged, with no word.
+  - Measured at different times, their samples join into one series, and a slope through both can open a false
+    "fills in about N h". One was seen, never pushed, most likely this way, on a host whose agents mount throwaway
+    filesystems in their scratch folders, where about a third of the disk metric names are at the cut.
   - While one of the two can't be read, the other's trend is `unknown` too.
   - The host card's own findings (`disk:<mount>`, `inodes:<mount>`) use the whole path and are not affected.
-- Why: the fix changes how a long name is made. The host card would cut a long slug itself and keep a short hash of
-  the whole slug, so each mount has a name of its own, and those mounts' metrics would get new names once. That is its
-  own change.
+- Why: the fix makes a mount's metric name from its whole path, so no two mounts share one, which gives those mounts'
+  metrics new names once. How is that change's own design.
 - Revisit when: the next version, which starts right after this one.
 
 ### A mount whose fill reads 0 used and 0 available leaves the host card without a word
@@ -946,7 +949,8 @@ change takes it. Reviewers read this first and don't raise these again.
 - What the operator sees: when a mount's fill read (statvfs) answers a size of 0 with nothing available, the host
   card gives it no fill, no finding and no metric, as it does for a pseudo filesystem.
   - A mergerfs pool answers that way, as a success, when none of its branches answers: every branch folder gone, or
-    every branch a dead FUSE mount (mergerfs 2.42.0, probed; its `fuse_statfs` skips a failing branch).
+    every branch a dead FUSE mount (mergerfs 2.42.0, probed; its statfs, in `src/fuse_statfs.cpp`, skips a failing
+    branch).
   - The pool's open `disk:` and `inodes:` findings then close as resolved after two runs, and `disk-trend`'s after its
     6 h, though nothing was read.
 - Why: the same rule keeps pseudo filesystems that `SKIP_FS` doesn't list off the card, and a FUSE filesystem with no
