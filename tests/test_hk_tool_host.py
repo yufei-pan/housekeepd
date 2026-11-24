@@ -1629,6 +1629,18 @@ def test_top_processes(tmp_path):
     assert [p[2] for p in mem] == ["a", "b (x)", "c"] and mem[0][0] == 1000 * 5 * 4096
 
 
+def test_the_tool_leaves_out_the_pid_its_own_proc_names_self(tmp_path):
+    """The tool leaves itself out by the pid the table's own `self` link names. A fixture's table has none, so a fixture
+    process numbered like the test's own process is kept: leaving out os.getpid() dropped the busy VM of
+    test_vm_is_no_memory_hog_but_still_a_cpu_hog (pid 100) whenever the pytest worker running it was pid 100. A real
+    /proc still leaves out this process."""
+    from pathlib import Path
+    proc(tmp_path, os.getpid(), "busy", 100, 5)
+    assert os.getpid() in host.proc_snapshot(tmp_path)
+    real = host.proc_snapshot(Path("/"))
+    assert os.getpid() not in real and os.getppid() in real
+
+
 def test_process_names_stay_text():
     assert host.cell("a`b\nfail [x] y") == "a`b fail [x] y"    # one line: it cannot start a block or a finding
     for bad in ("```", "\n```status", "| x |", "<script>", "javascript:", "{\"label\"}"):
