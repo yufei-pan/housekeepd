@@ -965,10 +965,10 @@ def real_stat(root):
 # Report.metric cuts a name, minus the 10 of `inode_pct.`, the longest family: no name is cut, and a mount's three
 # families carry the same name.
 NAME_MAX = 64 - len("inode_pct.")
-# 8 hex digits (32 bits) of the path's SHA-256. Names meet only in disk-trend's 6 h window, and two of n hashed names in
-# it share a hash with odds about n² / 2³³: about 1 in 7,000 at the 1089 disk_pct names of the hub's busiest 6 h
-# (throwaway test mounts, 2026-11-06, read from its store 2026-11-23); the two must also agree in the 45 characters of
-# slug before the hash.
+# 8 hex digits (32 bits) of the path's SHA-256. Names meet only in disk-trend's 6 h window, where two of n hashed names
+# share a hash with odds about n² / 2³³, and must also agree in the 45 characters before it: about 1 in 7,000 at the
+# 1089 disk_pct names of the hub's busiest 6 h (throwaway test mounts, 2026-11-06, read from its store), 1 in 1,800 at
+# twice that (a third of those names were cut ones, each of which may have held more than one mount).
 HASH_HEX = 8
 
 
