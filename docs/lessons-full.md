@@ -1828,3 +1828,45 @@ entries go last, in the same commit as the change:
   in any one place (a reader's window, the store's years), and write the odds down with what was counted. Test it by
   enumerating a small alphabet's inputs, and long ones around the limit, through the format's own writer and parser. Of
   two kinds of input the old form folded together, rename the smaller kind, counted on the real inputs.
+
+## 2026-11-23 A success that holds no measurement is "could not measure", and a refusal that answers as one is told by the kernel's own rule
+- Changed: the host card's `unread:<mount>` (its definition in the README: a mount the card measures but could not read)
+  gains a fourth shape: a mount whose fill read (statvfs) answers 0 bytes used and 0 available, which the card dropped
+  before (`used + available > 0` was the rule that kept a fill). It is a `warn`, for every type, in words that say only
+  what was read ("could not be measured: its fill (statvfs) answers 0 bytes used and 0 available, so its fill is not
+  known"), with `unknown [disk:<mount>]` and `unknown [inodes:<mount>]` so the mount's open findings hold, and a
+  `disk_gap` sample, so `disk-trend`'s open `disk-fast:` finding holds too. Which mounts the card measures changes in
+  one place: a FUSE mount (`fuse`, `fuseblk`, `fuse.<subtype>`) made without `allow_other` whose `user_id` or
+  `group_id`, in its filesystem's options (mountinfo), is not the card's own (its real and effective ids must all equal
+  it, as the kernel checks) is not measured or asked, as `SKIP_FS`'s types are not. `SKIP_FS` gained the stock types
+  that answer every count 0 for good (read at the v7.0.14 source: `resctrl`, `binder`, `xenfs`, `smackfs`, `functionfs`,
+  `gadgetfs`, `ocfs2_dlmfs`, `apparmorfs`) and `fuse.vmware-vmblock`, a FUSE daemon with no statfs of its own. The
+  deferred entry "A mount whose fill reads 0 used and 0 available leaves the host card without a word" and its README
+  line are gone: this builds its plan, for every type.
+- Why we had to change: probed on mergerfs 2.42.0 in a throwaway container (2026-11-23): a pool none of whose branches
+  answers (every branch folder gone, every branch a dead FUSE mount, or a mix) answers statvfs as a success with every
+  count 0, so the card gave it nothing: no fill, no `unread:`, no `unknown` line. Its open `disk:` and `inodes:`
+  findings closed as "Resolved" after two runs and `disk-trend` read it as gone and closed its `disk-fast:` finding
+  after 6 h, though nothing was read. The kernel gives the same zeros for a FUSE mount whose caller it does not let in
+  (`fs/fuse/inode.c` `fuse_statfs` at v7.0.14: a success with only the type set; root is let in only with `allow_other`,
+  with ids equal to the mount's, or with the fuse module's `allow_sys_admin_access`), so a desktop user's own FUSE mount
+  would have been a false amber the moment every 0/0 was named.
+- Original design was wrong because: a count of zero was read as "not a filesystem to measure", a rule made for pseudo
+  filesystems that have no fill (`nfsd`), and applied to every answer. Three things answer all zeros and the answer
+  alone cannot tell them apart: a filesystem that lost what serves it (a pool with no branch left), a type that has no
+  fill and never will (a pseudo filesystem, a FUSE daemon with no statfs of its own, for which libfuse answers zeros),
+  and a FUSE mount whose caller the kernel refuses. Not even a field of the answer separates them: `f_frsize` is 0 for
+  the branchless pool and the refused read, 4096 for the pseudo types and 512 for libfuse's default, but a pool with
+  `statfs-ignore=nc` and every branch tagged NC answers 4096 and 15360 blocks with nothing used or available, a sized
+  0/0, so "no size" is false for it, and a signal that rests on how each implementation happens to fill a field is no
+  rule to build on. Dropping the answer or showing it as 0 percent of 0 is a wrong result either way. It is a warn, not
+  a fail, because two healthy things answer zeros for good, and a red that never clears is worse than an amber; and not
+  silence, which is the wrong result this fixes.
+- Lesson: a success that holds no measurement is "could not measure", never a measure of nothing and never dropped: say
+  only what was read (no size or cause the card cannot know), hold the keys the measure would have moved (`unknown`
+  lines) and give the trend reader its gap. Where the kernel states why it refuses a caller while answering as a success
+  (a FUSE mount's owner and `allow_other`, in mountinfo), that statement decides, read as the kernel checks it (every
+  one of the caller's ids, real, effective and saved), and the refused mount is left out, not asked: the zeros decide
+  nothing. Naming a state that was silent turns every type that sits in it into a lasting finding, so list the types
+  known from their source to answer zeros for good in the skip list in the same change, and say that one missing from it
+  shows the warn until it is listed.
