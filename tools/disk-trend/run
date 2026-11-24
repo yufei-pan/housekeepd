@@ -61,7 +61,7 @@ API_TIMEOUT_S = 10
 def mount_of(name):
     """How the words name a filesystem: / for root, else the host card's name as it is (srv_pool_data,
     srv_pool_data-1a2b3c4d). Only `root` is turned back into a path; no other name is: a hashed one can't be, and in a
-    slug an older host card wrote, an `_` may have stood for a run of characters other than letters and digits."""
+    slug an older host card wrote, an `_` may have stood for a run of characters other than ASCII letters and digits."""
     return "/" if name == "root" else name
 
 
