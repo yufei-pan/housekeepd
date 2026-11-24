@@ -5526,7 +5526,7 @@ def test_a_finding_whose_key_the_run_could_not_look_at_stays_open_and_the_rest_c
 
 def test_an_unknown_line_opens_nothing_and_a_printed_finding_wins_over_it(engine):
     """An `unknown` line for a key with no open row opens nothing; a run that prints both the finding and `unknown` for
-    its key counts the finding."""
+    its key counts the finding; and an `unknown` line alone holds a finding that was counted: no miss is counted."""
     feed(engine, "host", "vps", [UNREAD])
     feed(engine, "host", "vps", [UNREAD])
     assert open_idents(engine) == set() and engine.store.cases(limit=10) == []
@@ -5535,7 +5535,7 @@ def test_an_unknown_line_opens_nothing_and_a_printed_finding_wins_over_it(engine
     assert open_idents(engine) == {"disk:/srv/fuse"} and row_of(engine, "host", "vps", "disk:/srv/fuse")["seen_streak"] == 2
     wait(engine)
     assert kinds(engine) == ["fail"]
-    feed(engine, "host", "vps", [UNREAD])    # then the line alone: the counted finding holds (master: one miss)
+    feed(engine, "host", "vps", [UNREAD])    # then the line alone: it holds, where a run that said nothing would miss
     assert row_of(engine, "host", "vps", "disk:/srv/fuse")["missing_streak"] == 0
 
 
@@ -5558,7 +5558,8 @@ def test_resolve_when_the_check_could_not_look_at_the_key_says_so_in_the_tools_w
 
 
 def test_resolve_after_a_newer_run_that_could_not_look_at_the_key_says_so(engine):
-    """The same check when a scheduled run was applied while it ran: that run is what is read, its `unknown` line too."""
+    """A Resolve check during which a scheduled run was applied reads that run: its `unknown` line for the case's key
+    answers `unknown`, in words that name the run read after the check."""
     fail_twice(engine, "vps", DISK_FAIL)
     [case] = engine.store.cases(limit=10)
     engine.runner = _During(engine, _newer_run(engine, [UNREAD]), status_block([]))

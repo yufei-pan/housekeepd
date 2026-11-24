@@ -793,14 +793,16 @@ def test_only_eio_from_stat_is_a_shut_down_xfs(code):
 
 
 def test_a_sign_in_the_mount_table_wins_and_nothing_else_is_read(tmp_path, monkeypatch):
-    """A filesystem `stop_of` reads keeps its word, and no sysfs link or flag file is read for it (an f2fs whose line says
-    read-only, its flag set too); an XFS, whose line shows nothing, is read by its stat() alone."""
+    """A filesystem `stop_of` reads keeps its word, and neither the sysfs link nor the flag file is read for it (an f2fs
+    whose line says read-only, its flag set too: no os.readlink, no `read_text`); an XFS, whose line shows nothing, is
+    read by its stat() alone."""
     f2fs_sys(tmp_path, "7:40", "loop40", "4c")
     f2fs = [o for t, o in STOPPED_PER_TYPE if t == "f2fs"][0]
     mounts = host.read_mounts("2500 3178 7:40 / /srv/f2fs-ro rw,relatime - f2fs /dev/loop40 %s\n" % f2fs + XFS_HEALTHY)
     read, calls = [], []
-    readlink = os.readlink
+    readlink, read_text = os.readlink, host.read_text
     monkeypatch.setattr(host.os, "readlink", lambda p: read.append(p) or readlink(p))
+    monkeypatch.setattr(host, "read_text", lambda p: read.append(p) or read_text(p))
     got = stops(mounts, root=tmp_path, stat=fails_for({"/srv/xfs": errno.EIO}, calls=calls))
     assert {t: how for t, (_, how) in got.items()} == {"/srv/f2fs-ro": "read-only", "/srv/xfs": "shut down"}
     assert read == [] and calls == ["/srv/xfs"]
@@ -894,7 +896,7 @@ def test_a_mount_that_does_not_answer_keeps_the_card_running_and_names_it(tmp_pa
     assert "disk_pct.data" in metrics and "disk_pct.srv_fuse" not in metrics and "inode_pct.srv_fuse" not in metrics
 
 
-def test_the_card_names_stopped_and_unread_mounts_first():
+def test_the_card_names_stopped_and_unread_mounts_first_within_each_colour():
     m = host.read_mounts(XFS_HEALTHY)[0]
     fail = lambda card: host.Unread(m, "fail", host.Words(card, "x", "y"), ())
     stopped = {"/x": (m, "stopped"), "/y": (m, "shut down")}
@@ -1097,7 +1099,7 @@ def test_a_mount_an_earlier_ask_still_waits_on_is_not_asked_again(tmp_path, monk
     assert rc == 0 and asked == [str(root)]
     assert "fail [unread:/srv/fuse] " + NO_ANSWER in text and "unknown [disk:/srv/fuse] /srv/fuse did not answer" in text
     write(root / "proc/4242/stat", proc_stat(4242, "renamed", SELF_START - 30 * host.CLK_TCK))
-    assert host.waiting_asks(root, os.geteuid()) == {(path, "0:253")}    # its name is text any user can write: no test
+    assert host.waiting_asks(root, os.geteuid()) == {(path, "0:253")}    # its name decides nothing: a renamed ask counts
 
 
 @pytest.mark.parametrize("change", ["another dev", "another uid", "begun less than DISK_READ_S before",
@@ -1125,27 +1127,35 @@ def test_an_ask_that_is_not_one_still_waiting_on_this_filesystem_is_no_reason_no
 
 
 def test_the_scan_reads_the_exe_and_namespace_links_and_never_follows_them(tmp_path, monkeypatch):
-    """A stat() through /proc/<pid>/exe is the target's own getattr (v7.0.14 fs/proc/base.c, `proc_pid_get_link`, then
-    `vfs_getattr`): for a program on the hung mount it would hang the scan, while readlink() calls no filesystem."""
+    """A call that follows /proc/<pid>/exe is the target's own getattr (v7.0.14 fs/proc/base.c, `proc_pid_get_link`, then
+    `vfs_getattr`): for a program on the hung mount it would hang the scan, while readlink() calls no filesystem. Pinned:
+    no os.stat (also behind os.path.exists, Path.stat), os.path.realpath (also behind Path.resolve; it lstat()s the
+    target's path), os.access or open() is made on an `exe` or `ns/mnt` path of the fixture. Not pinned: any other way
+    to follow a link (os.listdir, os.scandir, subprocess)."""
     root, path = waiting_root(tmp_path)
-    stat = os.stat
+    real = {"os.stat": os.stat, "os.path.realpath": os.path.realpath, "os.access": os.access, "open": open}
 
-    def not_through_a_link(p, *args, **kwargs):
-        assert not str(p).endswith(("/exe", "/mnt")), "followed " + str(p)
-        return stat(p, *args, **kwargs)
-    monkeypatch.setattr(host.os, "stat", not_through_a_link)
+    def guarded(name):
+        def call(p, *args, **kwargs):
+            assert not str(p).endswith(("/exe", "/mnt")), "%s followed %s" % (name, p)
+            return real[name](p, *args, **kwargs)
+        return call
+    monkeypatch.setattr(host.os, "stat", guarded("os.stat"))
+    monkeypatch.setattr(host.os.path, "realpath", guarded("os.path.realpath"))
+    monkeypatch.setattr(host.os, "access", guarded("os.access"))
+    monkeypatch.setattr(host, "open", guarded("open"), raising=False)
     assert host.waiting_asks(root, os.geteuid()) == {(path, "0:253")}
 
 
 def test_the_scan_of_the_process_table_survives_odd_and_missing_entries(tmp_path):
     root, path = waiting_root(tmp_path)
-    exe = os.path.basename(sys.executable)[:15]
+    comm = os.path.basename(sys.executable)[:15]
     write(root / "proc/77/stat", "garbage\n")
-    write(root / "proc/78/stat", proc_stat(78, exe, 1))    # its links, and no cmdline file
+    write(root / "proc/78/stat", proc_stat(78, comm, 1))    # its links, and no cmdline file
     link(root / "proc/78/exe", os.path.realpath(sys.executable))
     link(root / "proc/78/ns/mnt", MNT_NS)
     write(root / "proc/79/stat", proc_stat(79, "x) (y", 1))    # no links
-    write(root / "proc/81/stat", proc_stat(81, exe, 1))    # a namespace link, no exe link
+    write(root / "proc/81/stat", proc_stat(81, comm, 1))    # a namespace link, no exe link
     link(root / "proc/81/ns/mnt", MNT_NS)
     (root / "proc/80").mkdir()
     assert host.waiting_asks(root, os.geteuid()) == {(path, "0:253")}
@@ -1253,8 +1263,9 @@ def test_all_mounts_are_asked_side_by_side():
 
 
 def test_the_real_asks_are_side_by_side_too(tmp_path):
-    """The same through the real wiring: the children's asks (`real_statvfs`, `ask_fill`, `run`) wait for each other at a
-    barrier, where the test above stands in for them. A lock or one worker around the asks breaks it."""
+    """The same through the real wiring (`real_statvfs`, `ask_fill`): the asks wait for each other at a barrier, where
+    the test above stands in for them. A lock or one worker around them breaks it. `run` is the test's stand-in for
+    run_cmd, so run_cmd's own concurrency is not pinned (a wall-clock test of it would be a flaky one)."""
     barrier = threading.Barrier(3, timeout=10)
 
     def run(argv, timeout=10):
