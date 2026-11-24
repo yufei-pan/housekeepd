@@ -1769,3 +1769,43 @@ entries go last, in the same commit as the change:
   the shared part before the family name goes on), and test with a name past the cut, through both readers. A trend
   that is not known for one key (too short, gone near full, not read) is an `unknown` line for that key, not a
   whole-run exit 3: exit 3 is for a source that failed for the run.
+
+## 2026-11-23 A stored name is one per thing and whole: kept where it reads back, hashed where it can't
+- Changed: the host card names a mount's `disk_pct.`, `inode_pct.` and `disk_gap.` metrics by `metric_name(mount)`,
+  which replaces `slug()`: `root` for `/`; the slug where `/` and the slug, each `_` read as a `/`, give the path back
+  and it has at most 54 characters; else the slug cut to 45, a `-`, and 8 hex digits of the SHA-256 of the path. A
+  mount whose path holds any character but letters, digits and `/`, is longer than 55 characters, or is `/root` gets
+  new metric names once, at the upgrade; every other keeps its own (on one fleet's read only mounts with an `_` in
+  their paths changed). `disk-trend` does what it did: it takes a name as it is, and never turns one back into a path.
+- Why we had to change: the slug folded each run of characters other than letters and digits into one `_`, and
+  `Report.metric` cut a name at 64 characters, so two mounts could write one name: `/srv/a-b` and `/srv/a/b`, `/` and
+  `/root` (and `/--`: all `root`), or two long paths that agree past the cut. While both were measured the parser kept
+  the last value per name, so one mount's fill never reached `disk-trend`, with no word; measured at different times,
+  their samples joined one series, and a slope through points of two filesystems most likely opened a false "fills in
+  about 0.1 h" once (never pushed). About a third of one host's 1533 `disk_pct` names were at the cut, throwaway
+  mounts under deep paths. The entry before this one matched `disk_gap`'s family length to `disk_pct`'s so the two met
+  at the cut; `inode_pct.` still cut one character sooner, so a long mount's three families did not carry one name.
+- Original design was wrong because: a slug is a display clean-up, and as a key it makes many inputs one, which
+  2026-11-11 "A key is one-to-one" already ruled out for keys made from outside text; the format's length limit then
+  folded more, and matching two families' lengths at the cut only moved the fold. Keeping the slug for every path of
+  letters, digits, `/` and `_` (which would have renamed nothing on the fleet) still leaves `/a_b` and `/a/b` one name:
+  a name that writes both `_` and `/` as `_` can't be one-to-one, so one of the two kinds has to change, and the `_`
+  kind is the smaller. A name can't hold a long path whole either, so past the limit only a hash keeps it one-to-one;
+  8 hex digits because names meet only in `disk-trend`'s 6 h window, and two of n hashed names there share a hash with
+  odds about n² / 2³³ (about 1 in 7,000 at the 1089 names of the busiest 6 h seen, read from the store).
+- What was keyed by the old names, and its fate (2026-11-05 "Replacing a thing also replaces who owns what was keyed
+  to its name"): the stored samples stay under their old names until the store's keep times end them (`hk history`
+  reads them so) and never join the new series. `disk-trend` reads 6 h, so a renamed mount has under 4 h of history
+  for 4 h (at 80% or more it prints `unknown [disk-fast:<new name>]`, below it nothing), and an open
+  `disk-fast:<old name>` finding is held while its last sample is in the window, if that was at 80% or more, then
+  closes. The host card's own findings (`disk:`, `inodes:`, `unread:`, `readonly:`) are keyed by the whole path and
+  keep their keys, and nothing else reads these names (the page, `hk`, the engine and the digest read none). No alias:
+  it would need each mount's old slug, the many-to-one map this change removes, written beside the new name for the
+  6 h of the one reader's window, to save 4 h of trend on the renamed mounts; the upgrade is deployed with no
+  `disk-fast:` finding open instead.
+- Lesson: a name built from outside text for a format with its own alphabet and length keeps its readable form only
+  where that reads back to its one input and fits whole beside the longest prefix a reader puts before it; every other
+  input gets a form the readable one never takes (a mark it never holds, then a hash of the whole input, with as many
+  digits as the most names that can meet in one reader need). Test it by enumerating a small alphabet's inputs, and
+  long ones around the limit, through the format's own writer and parser. Of two kinds of input the old form folded
+  together, rename the smaller kind.

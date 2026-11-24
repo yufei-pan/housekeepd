@@ -148,22 +148,31 @@ finds another python3). Nothing is stored: the kernel keeps the stuck child, and
 the same path of another device is another filesystem, with another major:minor, and is asked; a block device mounted
 there again keeps its major:minor, so while a child of the old mount still waits, the new one reads "no answer" too.
 
-**The disks' metrics and `disk-trend`.** The host card writes `disk_pct.<slug>` for each mount whose fill read answers
-some bytes used or available, `inode_pct.<slug>` where that filesystem has an inode table (btrfs and vfat have none),
-and `disk_gap.<slug>` (1) for each mount it measures but could not read or could not ask this run: an `unread:` one at
+**The disks' metrics and `disk-trend`.** The host card writes `disk_pct.<name>` for each mount whose fill read answers
+some bytes used or available, `inode_pct.<name>` where that filesystem has an inode table (btrfs and vfat have none),
+and `disk_gap.<name>` (1) for each mount it measures but could not read or could not ask this run: an `unread:` one at
 any level, or one it could not ask (that one makes the run exit 3, an unread one doesn't; an exit-3 run's metrics are
 stored all the same).
+A mount's name (`metric_name`) is one per path, the same on every run, with nothing stored: `root` for `/`; the path's
+slug (each run of characters other than letters and digits one `_`) where `/` and the slug, each `_` read as a `/`,
+give the path back and it has at most 54 characters; else the slug cut to 45, a `-`, and 8 hex digits of the SHA-256
+of the path. 54 is where `Report.metric` cuts a name (64) less the 10 of `inode_pct.`, the longest family, so no
+family's metric is cut and a mount's three carry one name, the key of its `disk-fast:` finding. A slug holds no `-`, so
+a kept name never meets a hashed one, and two paths share a name only through a hash collision: only names with
+samples in one 6 h window can meet in `disk-trend`, and two of n hashed names there share a hash with odds about
+n² / 2³³ (about 1 in 7,000 at the 1089 names of the busiest 6 h a host was seen with, throwaway test mounts). So
+`/srv/a_b`, `/srv/a-b` and `/root` are hashed, and never `/srv/a/b`'s `srv_a_b` or the root's `root`.
 `disk-trend` judges each filesystem from 6 h of its `disk_pct` samples and reads the `disk_gap` names with a sample in
 the last 15 min (`FRESH_S`, the window in which it takes the card to be reporting): such a filesystem is not judged,
-whatever its samples, and gets `unknown [disk-fast:<slug>]`, so its open "fills in about N h" holds for as long as the
+whatever its samples, and gets `unknown [disk-fast:<name>]`, so its open "fills in about N h" holds for as long as the
 card can't read it. Once its gap sample is older the spell has ended, and it is judged as any other. A filesystem at 80%
 or more whose samples stopped while the card reports (unmounted, made read-only, made off-limits: gone is no proof that
 it stopped filling) gets the line too, while its last sample is in the 6 h window; after that nothing is printed for it,
 and its finding closes as one the tool stops printing. So does a live one at 80% or more with under 4 h of samples (not
 known yet); below 80% they could make no finding and are skipped. `disk-trend` exits 3 only when the API does not
-answer, the card is not reporting, or a history can't be read. `disk_gap` has `disk_pct`'s 8 characters: `Report.metric`
-cuts a name at 64, so both keep the same 55 characters of a long slug (throwaway mounts under deep paths reach the cut),
-and the `unknown` line names the key the finding was opened under.
+answer, the card is not reporting, or a history can't be read. It takes a name as it is, and its words say `/` for
+`root` and the name for any other: none is turned back into a path, as a hashed one can't be and one an older card
+wrote (a slug) may hold an `_` that was not a `/`.
 
 **The inventory** (`tools/inventory`, its readers in `hkinv.py`). Rows of `inventory.KINDS`, read without running anything
 it doesn't know:
