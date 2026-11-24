@@ -154,13 +154,17 @@ and `disk_gap.<name>` (1) for each mount it measures but could not read or could
 any level, or one it could not ask (that one makes the run exit 3, an unread one doesn't; an exit-3 run's metrics are
 stored all the same).
 A mount's name (`metric_name`) is one per path, the same on every run, with nothing stored: `root` for `/`; the path's
-slug (each run of characters other than letters and digits one `_`) where `/` and the slug, each `_` read as a `/`,
-give the path back and it has at most 54 characters; else the slug cut to 45, a `-`, and 8 hex digits of the SHA-256
-of the path. 54 is where `Report.metric` cuts a name (64) less the 10 of `inode_pct.`, the longest family, so no
-family's metric is cut and a mount's three carry one name, the key of its `disk-fast:` finding. A slug holds no `-`, so
-a kept name never meets a hashed one, and two paths share a name only through a hash collision: only names with
-samples in one 6 h window can meet in `disk-trend`, and two of n hashed names there share a hash with odds about
-n² / 2³³ (about 1 in 7,000 at the 1089 names of the busiest 6 h a host was seen with, throwaway test mounts). So
+slug (each run of characters other than ASCII letters and digits one `_`, the ends trimmed) where the slug is not
+`root`, `/` and the slug with each `_` read as a `/` give the path back, and it has at most 54 characters; else the slug
+cut to at most 45 characters, a `-`, and 8 hex digits of the SHA-256 of the path. 54 is where `Report.metric` cuts a
+name (64) less the 10 of `inode_pct.`, the longest family, so no family's metric is cut and a mount's three carry one
+name, the key of its `disk-fast:` finding. A slug holds no `-`, so a kept name never meets a hashed one, and two paths
+share a name only through a hash collision. Two names meet where a reader puts them together: `disk-trend`, over the
+names with a sample in its 6 h window (a false trend), and the store, which keeps a name's series for a year (`hk
+history` reads any span). Two of n hashed names share a hash with odds about n² / 2³³: about 1 in 7,000 at the 1,089
+`disk_pct` names of the busiest 6 h one host was seen with (at most: 1,051 of throwaway test mounts and the 38 live
+ones), about 1 in 3,650 over the 1,533 it ever stored. Those were the old names, which folded some mounts into one, so
+the counts are lower bounds; and the 45 characters before the hash add no margin where throwaway mounts share them. So
 `/srv/a_b`, `/srv/a-b` and `/root` are hashed, and never `/srv/a/b`'s `srv_a_b` or the root's `root`.
 `disk-trend` judges each filesystem from 6 h of its `disk_pct` samples and reads the `disk_gap` names with a sample in
 the last 15 min (`FRESH_S`, the window in which it takes the card to be reporting): such a filesystem is not judged,
@@ -173,6 +177,18 @@ known yet); below 80% they could make no finding and are skipped. `disk-trend` e
 answer, the card is not reporting, or a history can't be read. It takes a name as it is, and its words say `/` for
 `root` and the name for any other: none is turned back into a path, as a hashed one can't be and one an older card
 wrote (a slug) may hold an `_` that was not a `/`.
+The names before this one (the slug of each path, cut at 64 with its family) are replaced once, at the upgrade. A
+mount gets new names if its path holds a character other than ASCII letters, digits and `/`, if its slug is over 54
+characters, or if it is `/root`; every other mount keeps its names. A renamed mount's old series stops where it is and a
+new one starts under its new name (the store keeps the old one, and `hk history` reads either); `disk-trend` judges it
+after 4 h of samples, and until then prints `unknown [disk-fast:<new name>]` for it where it is at 80% or more. An open
+`disk-fast:` finding under the old name is held by `unknown` lines while the old name's last sample is in the 6 h
+window (if that was at 80% or more), then closes. A mount that keeps a name another mount shared before can inherit
+that mount's samples: the old names stored the value written last under a shared name, in path order, so where the
+other mount's path sorts after the keeper's (`/root` beside `/`, `/srv/a_b` beside `/srv/a/b`), the kept name's series
+steps from that mount's fill to the keeper's own, and for up to 6 h `disk-trend` can print a false "fills in about N h"
+for the keeper where it is at 80% or more and fuller than the other (a `fail`, which pushes). A twin with `-` or a space
+sorts before `/`, so nothing steps.
 
 **The inventory** (`tools/inventory`, its readers in `hkinv.py`). Rows of `inventory.KINDS`, read without running anything
 it doesn't know:

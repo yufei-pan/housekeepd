@@ -940,7 +940,7 @@ change takes it. Reviewers read this first and don't raise these again.
   read of every host's mounts first. That is its own change.
 - Plan: read which measured mounts answer 0/0 today; then count such an answer from a FUSE filesystem as a mount the
   card could not read (`unread:`), with its keys held as for any other.
-- Revisit when: the version after the long-name fix above.
+- Revisit when: the next version, which starts right after this one.
 
 ### A secret marked only by its section or parent, or not key-shaped under a plain name, is known only as its line
 - Kind: known limitation.

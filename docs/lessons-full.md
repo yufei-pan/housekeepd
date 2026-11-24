@@ -1770,14 +1770,16 @@ entries go last, in the same commit as the change:
   that is not known for one key (too short, gone near full, not read) is an `unknown` line for that key, not a
   whole-run exit 3: exit 3 is for a source that failed for the run.
 
-## 2026-11-23 A stored name is one per thing and whole: kept where it reads back, hashed where it can't
+## 2026-11-23 A stored name keeps things apart and whole: kept where it reads back, hashed where it can't
 - Changed: the host card names a mount's `disk_pct.`, `inode_pct.` and `disk_gap.` metrics by `metric_name(mount)`,
-  which replaces `slug()`: `root` for `/`; the slug where `/` and the slug, each `_` read as a `/`, give the path back
-  and it has at most 54 characters; else the slug cut to 45, a `-`, and 8 hex digits of the SHA-256 of the path. A
-  mount whose path holds any character but letters, digits and `/`, is longer than 55 characters, or is `/root` gets
-  new metric names once, at the upgrade; every other keeps its own (on one fleet's read only mounts with an `_` in
-  their paths changed). `disk-trend` does what it did: it takes a name as it is, and never turns one back into a path.
-- Why we had to change: the slug folded each run of characters other than letters and digits into one `_`, and
+  which replaces `slug()`: `root` for `/`; the slug (each run of characters other than ASCII letters and digits one
+  `_`, the ends trimmed) where it is not `root`, `/` and the slug with each `_` read as a `/` give the path back, and it
+  has at most 54 characters; else the slug cut to at most 45 characters, a `-`, and 8 hex digits of the SHA-256 of the
+  path. A mount whose path holds any character but ASCII letters, digits and `/`, whose slug is over 54 characters, or
+  that is `/root` gets new metric names once, at the upgrade; every other keeps its own (on one fleet's read only
+  mounts with an `_` in their paths changed). `disk-trend` takes a name as it is: it shows `root` as `/` and turns no
+  other name back into a path.
+- Why we had to change: the slug folded each run of characters other than ASCII letters and digits into one `_`, and
   `Report.metric` cut a name at 64 characters, so two mounts could write one name: `/srv/a-b` and `/srv/a/b`, `/` and
   `/root` (and `/--`: all `root`), or two long paths that agree past the cut. While both were measured the parser kept
   the last value per name, so one mount's fill never reached `disk-trend`, with no word; measured at different times,
@@ -1788,24 +1790,40 @@ entries go last, in the same commit as the change:
 - Original design was wrong because: a slug is a display clean-up, and as a key it makes many inputs one, which
   2026-11-11 "A key is one-to-one" already ruled out for keys made from outside text; the format's length limit then
   folded more, and matching two families' lengths at the cut only moved the fold. Keeping the slug for every path of
-  letters, digits, `/` and `_` (which would have renamed nothing on the fleet) still leaves `/a_b` and `/a/b` one name:
-  a name that writes both `_` and `/` as `_` can't be one-to-one, so one of the two kinds has to change, and the `_`
-  kind is the smaller. A name can't hold a long path whole either, so past the limit only a hash keeps it one-to-one;
-  8 hex digits because names meet only in `disk-trend`'s 6 h window, and two of n hashed names there share a hash with
-  odds about n² / 2³³ (about 1 in 7,000 at the 1089 names of the busiest 6 h seen, read from the store).
+  ASCII letters, digits, `/` and `_` (which would have renamed nothing on the fleet) still leaves `/a_b` and `/a/b` one
+  name: a name that writes both `_` and `/` as `_` can't tell them apart, so one of the two kinds has to change. The
+  `_` kind is the smaller. On the one host where it matters, renaming the paths with an `_` changes 28 of its 36 names;
+  leaving the `_` as it is and writing the `/` another way changes every path with a `/` past the first, 34 of 36, the
+  28 among them. A name can't hold a long path whole either, so past the limit only a hash keeps two long paths apart,
+  and a hash makes a shared name unlikely, never impossible. Two names meet where a reader puts them together:
+  `disk-trend`, over the names with a sample in its 6 h window (a false trend), and the store, which keeps a name's
+  series for a year (`hk history` reads any span). Two of n hashed names share a hash with odds about n² / 2³³, so 8
+  hex digits: about 1 in 7,000 at the 1,089 `disk_pct` names of the busiest 6 h that host was seen with (at most: 1,051
+  of throwaway test mounts and the 38 live ones), about 1 in 3,650 over the 1,533 names it ever stored. Those were the
+  old names, which folded some mounts into one, so the counts are lower bounds; and the 45 characters before the hash
+  add no margin where throwaway mounts share them (every cut name sampled shares its first 45).
 - What was keyed by the old names, and its fate (2026-11-05 "Replacing a thing also replaces who owns what was keyed
-  to its name"): the stored samples stay under their old names until the store's keep times end them (`hk history`
-  reads them so) and never join the new series. `disk-trend` reads 6 h, so a renamed mount has under 4 h of history
-  for 4 h (at 80% or more it prints `unknown [disk-fast:<new name>]`, below it nothing), and an open
-  `disk-fast:<old name>` finding is held while its last sample is in the window, if that was at 80% or more, then
-  closes. The host card's own findings (`disk:`, `inodes:`, `unread:`, `readonly:`) are keyed by the whole path and
-  keep their keys, and nothing else reads these names (the page, `hk`, the engine and the digest read none). No alias:
-  it would need each mount's old slug, the many-to-one map this change removes, written beside the new name for the
-  6 h of the one reader's window, to save 4 h of trend on the renamed mounts; the upgrade is deployed with no
-  `disk-fast:` finding open instead.
+  to its name"): the stored samples of a renamed mount stay under its old name until the store's keep times end them
+  (`hk history` reads them so) and don't join its new series; one exception is below. `disk-trend` reads 6 h, so a
+  renamed mount has under 4 h of history for 4 h (at 80% or more it prints `unknown [disk-fast:<new name>]`, below it
+  nothing), and an open `disk-fast:<old name>` finding is held while its last sample is in the window, if that was at
+  80% or more, then closes. A `disk-fast:<old name>` key held in the store (a safe-list entry, an Expected item) stops
+  matching; the fleet has none. The host card's own findings (`disk:`, `inodes:`, `unread:`, `readonly:`) are keyed by
+  the whole path and keep their keys. `disk-trend` is the only code that decides from these names; `hk history` and the
+  raw card show them when asked, the page charts only names a chart block lists, and no tool prints one for these.
+  - The exception is a kept name that another mount shared on master. Master stored the value written last, in path
+    order, so where the other mount's path sorts after the keeper's (`/root` beside `/`, `/srv/a_b` beside
+    `/srv/a/b`), the kept name's series steps from that mount's fill to the keeper's own, and for up to 6 h
+    `disk-trend` can print a false "fills in about N h" for the keeper where it is at 80% or more and fuller than the
+    other (a `fail`, which pushes; reproduced in review with the real card and `disk-trend`). A twin with `-` or a
+    space sorts before `/`, so nothing steps.
+  - No alias: it would need each mount's old slug, the many-to-one map this change removes, written beside the new name
+    for the 6 h of the one reader's window, to save 4 h of trend on the renamed mounts. The upgrade is deployed with no
+    `disk-fast:` finding open and with no host measuring two mounts that shared a name, instead.
 - Lesson: a name built from outside text for a format with its own alphabet and length keeps its readable form only
-  where that reads back to its one input and fits whole beside the longest prefix a reader puts before it; every other
-  input gets a form the readable one never takes (a mark it never holds, then a hash of the whole input, with as many
-  digits as the most names that can meet in one reader need). Test it by enumerating a small alphabet's inputs, and
-  long ones around the limit, through the format's own writer and parser. Of two kinds of input the old form folded
-  together, rename the smaller kind.
+  where that reads back to its one input and fits whole beside the longest prefix its writer puts before it (the family
+  name here); every other input gets a form the readable one never takes (a mark it never holds, then a hash of the
+  whole input). A hash makes a shared name unlikely, never impossible: size its digits from the most names that can meet
+  in any one place (a reader's window, the store's years), and write the odds down with what was counted. Test it by
+  enumerating a small alphabet's inputs, and long ones around the limit, through the format's own writer and parser. Of
+  two kinds of input the old form folded together, rename the smaller kind, counted on the real inputs.
