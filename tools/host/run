@@ -706,7 +706,8 @@ def anothers_fuse(m, ids):
     off (its default), the kernel lets into such a mount only a caller whose uids are all its user_id and whose gids
     are all its group_id, root included, and answers anyone else's statvfs as a success with every count 0 (v7.0.14
     fs/fuse/inode.c:665-668 fuse_statfs, fs/statfs.c:62-68; fs/fuse/dir.c:1660-1698 fuse_allow_current_process). With
-    that parameter set the kernel lets root in too, and this still leaves the mount out: it does not read the parameter.
+    that parameter set the kernel also lets in a caller with CAP_SYS_ADMIN (root, in practice), and this still leaves
+    the mount out: it does not read the parameter.
     Such a mount is another user's (or group's) own, so it is not measured, as SKIP_FS's types are not. The kernel
     prints both ids on every fuse and fuseblk mount (inode.c:912-930, 2058) and checks virtiofs (a type of its own) as
     allow_other (fs/fuse/virtio_fs.c:1532); a line that names neither id is read as this process's."""
