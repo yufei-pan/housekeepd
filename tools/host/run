@@ -706,15 +706,16 @@ def disk_targets(mounts, globs):
 
 
 def stopped_filesystems(mounts, globs, root, stat, unread=None, unasked=()):
-    """{mount point: (Mount, "read-only", "shut down" or "stopped")} for each filesystem `stop_of` reads as stopped, or,
-    where it reads nothing, `silent_stop` does (under `root`, with `stat`), named as the disks are. An off-limits one
-    counts too where the mount table or sysfs says it; its mount point is never stat()ed. An XFS mount point is
-    stat()ed only after its own fill read answered, an error included (`collect_disks`), for a stat() of a mount that
-    hangs would hang this process. So it is not when that read got no answer (`readonly:` then joins the keys its entry
-    in `unread` leaves unknown), nor when the tool could not ask it (`unasked`: no child started; its run is exit 3, so
-    nothing closes and it needs no key): a FUSE daemon above it may have taken a request, and a read that did not
-    answer says nothing about the path. A hang that begins between the read and the stat() is not guarded. Its mount
-    table line and an f2fs's flag are read as for any other: they are not the mount."""
+    """{mount point: (Mount, "read-only", "shut down" or "stopped")} for each filesystem `stop_of` reads as stopped,
+    or, where it reads nothing, `silent_stop` does (under `root`, with `stat`), named as the disks are. An
+    off-limits one counts too where the mount table or sysfs says it; its mount point is never stat()ed. An XFS
+    mount point is stat()ed only after its own fill read answered, an error included (`collect_disks`), for a stat()
+    of a mount that hangs would hang this process. So it is not when that read got no answer (`readonly:` then joins
+    the keys its entry in `unread` leaves unknown), nor when the tool could not ask it (`unasked`: no child started,
+    or an answer it could not read; its run is exit 3, so nothing closes and it needs no key): a FUSE daemon above
+    it may have taken a request, and a read that did not answer says nothing about the path. A hang that begins
+    between the read and the stat() is not guarded. Its mount table line and an f2fs's flag are read as for any
+    other: they are not the mount."""
     out, unread = {}, unread if unread is not None else {}
     for m in filesystems(mounts, globs).values():
         how = stop_of(m)
