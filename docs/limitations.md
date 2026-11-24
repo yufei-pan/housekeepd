@@ -1648,3 +1648,110 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a Retry hides a note the operator needed.
 - Approved: 2026-11-22, chief's decision C196 (not the user's words; the user may reverse it): Q49's option A, a known
   limitation with a README line.
+
+### Some stops read as read-only on purpose, and some read-only set-ups read as a stop
+- Kind: known limitation.
+- What the operator sees: the host card reads a stop from a filesystem's own options in the mount table, and for the
+  types in `RO_ON_ERROR` that sign can be only a plain `ro` while the filesystem's mounts say `rw` (the comment above
+  `RO_ON_ERROR` in `tools/host/run` gives each type's kernels and sources). Three cases fall outside what that reads
+  right:
+  - A stop missed: a stopped filesystem whose own options say `ro`, with one of its mounts already read-only on its
+    own (an operator's read-only bind, a read-only btrfs subvolume such as a backup snapshot), reads as read-only on
+    purpose; so does a vfat mounted `nfs=nostale_ro`, remounted writable by hand, then stopped. It gets no finding and
+    is not measured.
+  - A fail on a set-up made on purpose: `readonly:<mount>`, "is read-only though mounted read-write, so its writes
+    fail", true but no fault, until the filesystem is unmounted or remounted `ro`. It comes with an ext4 or ext3 with
+    the read-only feature, or an ext2, ext3 or ext4 of a revision above its driver's, mounted without `ro`; with `mount
+    -o ro=fs` or `remount,ro=fs` (util-linux 2.41); with a `umount` of a process's own root, which the kernel turns
+    into a read-only remount; and with an emergency remount (the system-request key `u`).
+  - Other types: ocfs2 (by default), gfs2, hfs, hfsplus, ufs and affs also set `ro` on an error and are not in the list
+    (hfs, hfsplus, ufs and gfs2 force `ro` at mount with no error too). A stop of one gets no finding, and the
+    filesystem is not measured, as one read-only by its nature is not.
+- Why: the mount table shows a stop and a deliberate read-only state as the same `ro`. Telling the first case from a
+  deliberate `mount -o remount,ro` needs what was writable on the last run, which is state the host tool keeps none of,
+  and would still miss a stop during the mount itself. Dropping the plain `ro` sign would end all three cases, but then
+  every stop it shows (a vfat EFI partition's, an older kernel's ext4) would leave the card without a word.
+- Revisit when: one of the three is seen on a real host.
+- Approved: 2026-11-23, chief's decision C222 (not the user's words; the user may reverse it): Q57's option A, the
+  three cases as known limitations with a README line.
+
+### An ext4 stopped on a kernel that prints neither `emergency_ro` nor `shutdown` looks healthy
+- Kind: known limitation.
+- What the operator sees: no `readonly:` finding; the filesystem stays on the host card as a healthy disk, with its
+  fill. This is an ext4 stopped by an error on a kernel that no longer sets `ro` after one and prints neither word, or
+  one shut down (by hand, or by the kernel when its disk goes away) on a kernel that doesn't print `shutdown`; the
+  comment above `RO_ON_ERROR` in `tools/host/run` gives the kernels. The kernel log says it (`journalctl -k`).
+- Why: on those kernels the stop leaves nothing a reader can ask without writing (kernel source: a shutdown sets a
+  flag and no `ro`). ext4 does keep a count of recorded errors, `/sys/fs/ext4/<dev>/errors_count`, but it says "has
+  recorded errors and wants a check", not "stopped": probed on a 7.0 kernel, it rises under `errors=continue` while the
+  filesystem stays writable, stays until a full fsck, and stays 0 after a shutdown.
+- Revisit when: every watched host's kernel prints the words, or such a stop is seen on a real host.
+- Approved: 2026-11-23, chief's decision C219 (not the user's words; the user may reverse it): Q59's limitation, a
+  known limitation with a README line. Whether ext4's error count becomes a finding of its own is not decided.
+
+### A filesystem that gives no readable sign of a stop looks healthy after one
+- Kind: known limitation.
+- What the operator sees: no `readonly:` finding; the filesystem stays on the host card as a healthy disk, with its
+  fill, after:
+  - an exFAT shut down;
+  - a btrfs shut down (a shutdown btrfs has from 6.19);
+  - a stop of an f2fs on a kernel without `/sys/fs/f2fs/<name>/stat/cp_status` (in 6.1's source, not in 5.15's);
+  - a stop of an f2fs whose disk the kernel then removed, where it was mounted from `/dev/root` (a root the kernel
+    mounted itself) or from a `/dev/disk/by-*` link.
+- Why: for the first three the kernel gives nothing to read (exFAT's and btrfs's shutdowns set a flag and no `ro`, and
+  neither their getattr nor their options say it; the older f2fs has no such file). For the last, the flag file sits
+  under the device's kernel name, which the tool finds from the device's link or the mount's source, and neither gives
+  it once the disk and its link are gone. The comment above `RO_ON_ERROR` in `tools/host/run` gives the sources.
+- Revisit when: one is mounted on a watched host.
+- Approved: 2026-11-23, chief's decision C220 (not the user's words; the user may reverse it): Q60's option A, as
+  written, with a README line; the card does not mark an f2fs whose flag file it can't find as not looked at.
+
+### A shut-down XFS at an off-limits path is not seen
+- Kind: known limitation.
+- What the operator sees: an XFS mounted at a path in the host's `off_limits` list (in `hosts.toml`) that shuts down
+  gets no `readonly:` finding.
+- Why: an XFS shows a shutdown only by a `stat()` of its mount point answering EIO, and the tools never touch an
+  off-limits path: the list exists for paths whose reads can wake every sleeping disk behind them. A probe on a 7.0
+  kernel showed that a `stat()` of a healthy XFS mount point reads no disk, so the tool could ask off-limits XFS mount
+  points too, but that would bend what the list promises.
+- Revisit when: the operator wants these stops seen, or XFS shows a shutdown somewhere outside the mount.
+- Approved: 2026-11-23, chief's decision C221 (not the user's words; the user may reverse it): Q61's option A, as
+  written, with a README line; off-limits paths stay untouched.
+
+### While a FUSE daemon holds a request it took and never answers, one host-card process per such filesystem stays stuck
+- Kind: known limitation.
+- What the operator sees: the mount reads `unread:<mount>` ("no answer") and the rest of the host card goes on, but one
+  process of the host tool's interpreter (run as `-I -S -c …` with the mount's path) stays per stuck filesystem, in
+  uninterruptible sleep (it adds 1 to the load average), about 8 MB, until the daemon answers or dies, or the kernel
+  cuts the connection off; then it is gone at once (probed: 0.02 s). A run begun within `DISK_READ_S` (20 s) of the
+  stuck ask (a hand run, a Resolve check) leaves one more, and so does the first run after an upgrade of the
+  interpreter's file, or after a restart that gives the tool another mount namespace (housekeepd's own unit sets
+  none). On the hub the process sits in housekeepd's control group, so a restart of housekeepd during such a hang is
+  expected to wait for systemd's stop timeout, possibly more than once (not measured).
+- Why: the kernel doesn't let a caller leave a request the daemon has taken: the caller stays in the kernel past
+  SIGKILL (v7.0.14 `fs/fuse/dev.c`, and probed on a 7.0 kernel). Only the daemon's answer or death, or the kernel's
+  own cut-off, ends it. The kernel's FUSE request timeout (none by default) would cut it off too, but it ends the whole
+  mount once a request passes it, so it needs a number from that filesystem's real request times, and the core sets
+  none. Earlier versions left one 25 MB stuck process every minute instead, and the whole host card stopped updating.
+- Revisit when: such a process is seen on a real host, or the operator wants the kernel's timeout.
+- Approved: 2026-11-23, chief's decision C218 (not the user's words; the user may reverse it): Q64's option A, as
+  written, with a README line; no kernel timeout set.
+
+### The upgrade that gives each mount a metric name of its own renames some mounts' disk metrics once
+- Kind: known limitation.
+- What the operator sees, once, at that upgrade: a mount gets new `disk_pct`, `inode_pct` and `disk_gap` names if its
+  path (as mountinfo gives it, with no empty part) holds a character other than ASCII letters, digits and `/` (an `_`,
+  a `-`, a space), if its slug is over 54 characters, or if it is `/root`. Its old series stops and a new one starts
+  (the store keeps the old one, and `hk history` reads either). `disk-trend` judges it after 4 h of samples, and until
+  then prints `unknown [disk-fast:<new name>]` for it where it is at 80% or more. An open "fills in about N h" under an
+  old name no other mount keeps is held by `unknown` lines while its last sample is in the 6 h window (if that was at
+  80% or more), then closes. Where two mounts shared a name before and one keeps it, the renamed one's open
+  `disk-fast:` finding is judged on the keeper's trend from then on, and for up to 6 h `disk-trend` can print a false
+  "fills in about N h" for the keeper where it is at 80% or more. `docs/design.md`, "The disks' metrics and
+  `disk-trend`", has the whole rule.
+- Why: an alias from each old name to its new one would be code and state kept for good, for a few hours once.
+  Deployed with no `disk-fast:` finding open and no two mounts on a host whose old names match, the upgrade costs only
+  the 4 h.
+- Revisit when: the names change again.
+- Approved: 2026-11-23, chief's decision C217 (not the user's words; the user may reverse it): Q66's option A, as
+  written, with a README line.
