@@ -1008,8 +1008,14 @@ markdown goes through `blocks.parse()`, and its findings are matched against the
   (a run that prints one makes the group a printed finding, and its unprinted members follow the run-wide answer alone);
   the key of one member of a group holds nothing, as no shipped tool prints `unknown` for one. A finding the run prints
   under that key is that finding; a key with no open row opens nothing. A group's level and a case's fix buttons don't
-  ask it: they follow what a run printed, even a run that can't tell, because no shipped tool prints a fail-level member
-  in a group, or a partial set of buttons on a run that can't tell; a tool that did would need that settled first. A
+  ask it: they follow what a run printed, even a run that can't tell. For a group's level that holds because no shipped
+  tool prints a fail-level member in a group; a tool that did would need that settled first. A case takes new buttons
+  only from a run that prints its finding (`refresh_actions`: a finding printed without its button voids its code), so a
+  finding that a run that can't tell leaves out keeps its case's buttons, which the case view shows, and its fix code.
+  Its finding row on the card shows no button until a run prints it again, as the card reads a row's buttons from the
+  latest output. On the host card that happens only when systemctl does not answer: systemctl decides the failed-unit
+  and tailscaled findings, the card's only findings with buttons (Restart), and a restart would wait on systemctl too.
+  The Updates card's one line for a read that gave no answer leaves out its Retry the same way. A
   closing `fail` gets "Resolved" only if its push reached the phone; a push still waiting is withdrawn instead.
 - **Unreachable hosts.** A host that has not answered for 3 minutes gets one host finding (a `fail`, or a `warn`
   when `may_be_off`), and its cards' grey warnings go. A tool that fails while its host answers greys its card and
