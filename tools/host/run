@@ -965,20 +965,23 @@ def real_stat(root):
 # Report.metric cuts a name, minus the 10 of `inode_pct.`, the longest family: no name is cut, and a mount's three
 # families carry the same name.
 NAME_MAX = 64 - len("inode_pct.")
-# 8 hex digits (32 bits) of the path's SHA-256. Names meet only in disk-trend's 6 h window, where two of n hashed names
-# share a hash with odds about n² / 2³³, and must also agree in the 45 characters before it: about 1 in 7,000 at the
-# 1089 disk_pct names of the hub's busiest 6 h (throwaway test mounts, 2026-11-06, read from its store), 1 in 1,800 at
-# twice that (a third of those names were cut ones, each of which may have held more than one mount).
+# 8 hex digits (32 bits) of the path's SHA-256. Two names meet where a reader puts them together: disk-trend, over the
+# names with a sample in its 6 h window (a false trend), and the store, which keeps a name's series for a year (`hk
+# history` reads any span). Two of n hashed names share a hash with odds about n² / 2³³, and the 45 characters before
+# the hash add no margin where throwaway mounts share them (every cut name sampled shares its first 45). Counted on the
+# hub's store, 2026-11-23, in the old names, which folded some mounts into one (324 of the 1,089 below were cut ones),
+# so these are lower bounds: at most 1,089 disk_pct names in its busiest 6 h (2026-11-06: 1,051 of throwaway test
+# mounts, and the 38 live ones), about 1 in 7,000; 1,533 in all, about 1 in 3,650.
 HASH_HEX = 8
 
 
 def metric_name(mount):
     """The name of a mount's metrics, one per path, the same on every run and host (nothing is stored): `root` for /;
-    the slug (each run of characters other than letters and digits one `_`, the ends trimmed) where `/` and the slug,
-    each `_` read as `/`, give the path back and it fits NAME_MAX; else the slug cut to NAME_MAX - 9 characters, a
-    `-`, and HASH_HEX hex digits of the SHA-256 of the path's UTF-8. A slug holds no `-`, so a kept name and a hashed
-    one never meet, and no two paths share a name short of a hash collision: /root, /srv/a_b and /srv/a-b are hashed,
-    and never the root's `root` or /srv/a/b's `srv_a_b`."""
+    the slug (each run of characters other than ASCII letters and digits one `_`, the ends trimmed) where the slug is
+    not `root`, `/` and the slug with each `_` read as `/` give the path back, and it fits NAME_MAX; else the slug cut
+    to NAME_MAX - 1 - HASH_HEX characters, a `-`, and HASH_HEX hex digits of the SHA-256 of the path's UTF-8. A slug
+    holds no `-`, so a kept name and a hashed one never meet, and no two paths share a name short of a hash
+    collision: /root, /srv/a_b and /srv/a-b are hashed, and never the root's `root` or /srv/a/b's `srv_a_b`."""
     if mount == "/":
         return "root"
     slug = re.sub(r"[^A-Za-z0-9]+", "_", mount).strip("_")
