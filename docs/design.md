@@ -114,38 +114,39 @@ through `hktool.run_cmd` with `DISK_READ_S`, 20 s), never in the tool's own proc
 prints `ok <frsize> <blocks> <bfree> <bavail> <files> <ffree>` or `errno <n>`, read by a strict rule; no answer in time
 is "no answer", and anything else (no child started, other text) is a source that failed for the run: exit 3, with no
 `unread:` finding and no `unknown` line for the mount (a stop its mount table line shows is a finding, as for any
-mount). A mount that did not answer, answered ENOTCONN or answered another error is one finding, `unread:<mount>` (a
-fail, a fail, a warn), with `unknown` lines for its `disk:` and `inodes:` keys. An XFS mount point is `stat()`ed (the
-shut-down check, `readonly:`) only when its own fill read answered, an error included: a stat of a mount that hangs
-would hang the tool. One that got no answer is not, and its `readonly:` key is `unknown` too; one the tool could not ask
-is not either, and needs no line, as its run is exit 3. A hang that begins between the read and the stat() is not
-guarded. Why a child: a statvfs on a FUSE mount whose daemon has taken the request and never answers can't be ended. The
-caller stays in the kernel, past SIGKILL, until the daemon answers or dies, or the kernel cuts the connection off
-(probed on a 7.0 kernel, 2026-11-23; the cut-off, `fuse_abort_conn` in `fs/fuse/dev.c`, from the source); in a thread of
-the tool it kept the tool from exiting, so every run timed out and left one unkillable process. A child stuck that way
-is left behind by `run_cmd`: about 8 MB (a probe read 7.9 MB), uninterruptible (it adds 1 to the load average), and on
-the hub in housekeepd's control group, so a restart of housekeepd while it is stuck is expected to wait for systemd's
-stop timeout (the unit sets none, so systemd's default applies; not measured, and systemd may wait more than one
-timeout). It goes as soon as the daemon answers or dies, or the kernel cuts the connection off. Each run reads the
-process table first (`waiting_asks`): a process of the tool's uid, begun at least `DISK_READ_S` before the run, in the
-tool's mount namespace, running the tool's own interpreter file, whose arguments are exactly an ask's, is an ask still
-waiting on that mount's path and major:minor, so that mount is not asked again and reads "no answer" at once, and the
-stuck filesystem keeps one child. The uid, the file and the namespace are what the kernel says (the owner of
-`/proc/<pid>` and the links `exe` and `ns/mnt`), and each stops one kind of process: another user's has another uid; a
-setuid program has the uid (when it is root's) and runs its own file; a container's root has the uid and may run a file
-of the same path, but has a mount namespace of its own. None is enough alone: an ordinary user can point their own
-process's `exe` at the interpreter (`prctl_set_mm_map` in a user namespace of their own: from the source, not probed)
-and shares the host's mount namespace, so for them it is the uid that stops it. The links are read and never followed: a
-stat() through `exe` is the getattr of the filesystem the binary is on, which may be the hung one (`ns/mnt` points into
-nsfs), while readlink() calls no filesystem (v7.0.14 `fs/proc/base.c`). A program's name and its arguments are text any
-user can write, and a setuid program started through a symlink named like the interpreter has both, so they decide
-nothing alone. The age test keeps a run beside this one from reading its own healthy child (it lives milliseconds) as a
-stuck one; so a run begun within `DISK_READ_S` of a stuck ask (a manual run, a Resolve check) asks again and leaves one
-more child. After a restart that gives the tool another mount namespace (housekeepd's own unit sets none), or an upgrade
-of the interpreter's file (its link then reads "... (deleted)"), a stuck ask is not recognized once, and one more child
-is left; nor is one of another interpreter file (a run whose PATH finds another python3). Nothing is stored: the kernel
-keeps the stuck child, and the next run reads it. An unmount and a new mount at the same path is another filesystem,
-with another major:minor, and is asked.
+mount). A mount that did not answer, answered ENOTCONN or ECONNABORTED (its connection gone) or answered another error
+is one finding, `unread:<mount>` (a fail, a fail, a warn), with `unknown` lines for its `disk:` and `inodes:` keys. An
+XFS mount point is `stat()`ed (the shut-down check, `readonly:`) only when its own fill read answered, an error
+included: a stat of a mount that hangs would hang the tool. One that got no answer is not, and its `readonly:` key is
+`unknown` too; one the tool could not ask is not either, and needs no line, as its run is exit 3. A hang that begins
+between the read and the stat() is not guarded. Why a child: a statvfs on a FUSE mount whose daemon has taken the
+request and never answers can't be ended. The caller stays in the kernel, past SIGKILL, until the daemon answers or
+dies, or the kernel cuts the connection off (probed on a 7.0 kernel, 2026-11-23; the cut-off, `fuse_abort_conn` in
+`fs/fuse/dev.c`, from the source); in a thread of the tool it kept the tool from exiting, so every run timed out and
+left one unkillable process. A child stuck that way is left behind by `run_cmd`: about 8 MB (a probe read 7.9 MB),
+uninterruptible (it adds 1 to the load average), and on the hub in housekeepd's control group, so a restart of
+housekeepd while it is stuck is expected to wait for systemd's stop timeout (the unit sets none, so systemd's default
+applies; not measured, and systemd may wait more than one timeout). It goes as soon as the daemon answers or dies, or
+the kernel cuts the connection off. Each run reads the process table first (`waiting_asks`): a process of the tool's
+uid, begun at least `DISK_READ_S` before the run, in the tool's mount namespace, running the tool's own interpreter
+file, whose arguments are exactly an ask's, is an ask still waiting on that mount's path and major:minor, so that mount
+is not asked again and reads "no answer" at once, and the stuck filesystem keeps one child. The uid, the file and the
+namespace are what the kernel says (the owner of `/proc/<pid>` and the links `exe` and `ns/mnt`), and each stops one
+kind of process: another user's has another uid; a setuid program has the uid (when it is root's) and runs its own file;
+a container's root has the uid and may run a file of the same path, but has a mount namespace of its own. None is enough
+alone: an ordinary user can point their own process's `exe` at the interpreter (`prctl_set_mm_map` in a user namespace
+of their own: from the source, not probed) and shares the host's mount namespace, so for them it is the uid that stops
+it. The links are read and never followed: a stat() through `exe` is the getattr of the filesystem the binary is on,
+which may be the hung one (`ns/mnt` points into nsfs), while readlink() calls no filesystem (v7.0.14 `fs/proc/base.c`).
+A program's name and its arguments are text any user can write, and a setuid program started through a symlink named
+like the interpreter has both, so they decide nothing alone. The age test keeps a run beside this one from reading its
+own healthy child (it lives milliseconds) as a stuck one; so a run begun within `DISK_READ_S` of a stuck ask (a manual
+run, a Resolve check) asks again and leaves one more child. After a restart that gives the tool another mount namespace
+(housekeepd's own unit sets none), or an upgrade of the interpreter's file (its link then reads "... (deleted)"), a
+stuck ask is not recognized once, and one more child is left; nor is one of another interpreter file (a run whose PATH
+finds another python3). Nothing is stored: the kernel keeps the stuck child, and the next run reads it. A new mount at
+the same path of another device is another filesystem, with another major:minor, and is asked; a block device mounted
+there again keeps its major:minor, so while a child of the old mount still waits, the new one reads "no answer" too.
 
 **The inventory** (`tools/inventory`, its readers in `hkinv.py`). Rows of `inventory.KINDS`, read without running anything
 it doesn't know:

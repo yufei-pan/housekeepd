@@ -575,8 +575,9 @@ Mount = namedtuple("Mount", "source target fstype opts dev root super_opts")
 # msdos with `nfs=nostale_ro` are forced `ro` at mount (fs/fat/inode.c:1587-1588) and print the option (:1028-1029): they
 # are not counted. Any other type whose own options say `ro` is not counted.
 # Where a stop leaves no sign there, two types say it elsewhere, and the tool reads that only for a filesystem whose own
-# options show no stop (`silent_stop`). Both were probed on a 7.0 kernel (2026-11-23): on fresh healthy mounts neither
-# read touched the disk, and on a stopped one the answer comes from memory (source, cited below):
+# options show no stop (`silent_stop`). Both were probed on a 7.0 kernel (2026-11-23): on fresh healthy mounts the XFS
+# stat() left the block device's counters unchanged (the f2fs flag, a sysfs file, was not measured), and on a stopped
+# one the answer comes from memory (source, cited below):
 #   - f2fs, "stopped": the checkpoint error flag CP_ERROR_FLAG (0x8, include/linux/f2fs_fs.h) in
 #     /sys/fs/f2fs/<name>/stat/cp_status, which prints the checkpoint's flags in hex (fs/f2fs/sysfs.c:140, v7.0 and
 #     v7.2.14; the file is in 6.1's source, not in 5.15's). Every critical error sets it, whatever errors= says
@@ -756,10 +757,12 @@ def unread_entry(m, e):
         level, words = "fail", Words(
             "no answer", "%s does not answer: a read of its fill (statvfs) got no answer in %d s, so its fill is not "
             "known and what uses it may hang" % (where, DISK_READ_S), "%s did not answer" % mount)
-    elif e.errno == errno.ENOTCONN:
+    elif e.errno in (errno.ENOTCONN, errno.ECONNABORTED):    # a read in flight when a FUSE connection is cut gets
+        # ECONNABORTED, every read after it ENOTCONN (v7.0.14 fs/fuse/dev.c: fuse_abort_conn, fuse_dev_end_requests,
+        # and :217)
         level, words = "fail", Words(
             "not connected", "%s is not connected: what serves it has stopped or was cut off, so "
-            "nothing on it can be read or written (Transport endpoint is not connected)" % where,
+            "nothing on it can be read or written (%s)" % (where, os.strerror(e.errno)),
             "%s is not connected" % mount)
     else:
         said = cell(e.strerror or (os.strerror(e.errno) if e.errno else str(e)), 80)
@@ -777,9 +780,9 @@ def collect_disks(mounts, statvfs, globs, sizes=None, inodes=None, unread=None, 
     column). When `inodes` is a dict it receives each mount's (used, total) inodes, as df -i counts them; a filesystem
     with no inode table (btrfs, vfat) says 0 and gets no entry. When `unread` is a dict it receives an Unread
     (`unread_entry`) for each mount whose statvfs raised NoReply (no answer: a FUSE daemon that stopped answering) or an
-    OSError (the filesystem answered an error: ENOTCONN is a FUSE mount whose connection is gone, its daemon stopped or
-    cut off by the kernel; any other errno one that could not be read). When `unasked` is a list it receives each mount
-    the tool could not ask (CannotAsk)."""
+    OSError (the filesystem answered an error: ENOTCONN, or ECONNABORTED for a read in flight when it went, is a FUSE
+    mount whose connection is gone, what serves it stopped or cut off; any other errno one that could not be read). When
+    `unasked` is a list it receives each mount the tool could not ask (CannotAsk)."""
     usage = {}
     named = {m.target: m for m in filesystems(mounts, globs).values()}
     targets = [t for t in disk_targets(mounts, globs) if not never_stat(t, globs)]
@@ -1121,8 +1124,8 @@ def judge_unread(unread):
     """One finding `unread:<mount>` per mount whose fill the tool could not read (`collect_disks`), at its entry's level
     and in its words: a fail when it gave no answer in DISK_READ_S (the worst healthy read measured took 11 ms, so 20 s
     with no answer is a mount that programs hang on; as every card fail, it opens its case at its second sighting) or
-    answered ENOTCONN (the connection to the program that serves it, a FUSE daemon, is gone: the daemon stopped, or the
-    kernel cut it off, so every read and write on it fails); a warn when it answered any other error (a FUSE daemon
+    answered ENOTCONN or ECONNABORTED (the connection to what serves it is gone: it stopped or was cut off, so every
+    read and write on it fails); a warn when it answered any other error (a FUSE daemon
     passes its own errors through, so the filesystem is known only not to answer its fill). One key for the three, so a
     hung daemon that is killed is one case whose words change. It lasts while the mount answers so, and closes once it
     is read again or unmounted; while it is open, the keys its entry leaves unknown hold their findings."""

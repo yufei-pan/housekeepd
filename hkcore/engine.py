@@ -251,9 +251,9 @@ def _could_not_tell_about(ident, unsure, parsed):
     """Why a run can't say whether the finding `ident` is gone, or "" when it can: the run's own answer (`unsure`,
     _could_not_tell's), else the words of the run's `unknown [<ident>]` line (the tool says it could not look at that
     key, `Parsed.unknown`). The two places that act on one finding's absence ask it: `_apply_ok`'s close of a missing
-    finding and a Resolve check. In both a finding the run printed is there, whatever this says: `_apply_ok` looks at
-    what the run printed first and never asks about it; the Resolve check asks for every finding, and counts a printed
-    one as there only when the run was applied (`applied and ident in printed`)."""
+    finding and a Resolve check. `_apply_ok` looks at what the run printed first and never asks about a printed
+    finding; the Resolve check asks about its case's finding, printed or not, and counts a printed one as there only
+    when the run was applied (`applied and ident in printed`)."""
     if unsure:
         return unsure
     if ident in parsed.unknown:

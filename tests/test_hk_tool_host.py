@@ -846,11 +846,21 @@ def test_a_mount_whose_statvfs_answers_enotconn_is_not_connected(tmp_path, monke
     assert "srv_fuse" not in text and "| /srv/fuse |" not in text    # no metric, no row in the detail table
 
 
-@pytest.mark.parametrize("code", [errno.EIO, errno.ENOSYS, errno.ENOENT, errno.EACCES, errno.ECONNABORTED])
+def test_a_read_in_flight_when_the_connection_goes_is_not_connected_too():
+    """A read in flight when a FUSE connection is cut answers ECONNABORTED (v7.0.14 fs/fuse/dev.c, fuse_abort_conn and
+    fuse_dev_end_requests), every read after it ENOTCONN: the same fail, in the errno's own words, so the case doesn't
+    turn amber for one run and open again."""
+    _, unread, _, _, _ = unread_of(fails_for({"/srv/fuse": errno.ECONNABORTED}))
+    u = unread["/srv/fuse"]
+    assert (u.level, u.words.card, u.words.unknown) == ("fail", "not connected", "/srv/fuse is not connected")
+    assert u.words.finding.endswith("so nothing on it can be read or written (%s)" % os.strerror(errno.ECONNABORTED))
+
+
+@pytest.mark.parametrize("code", [errno.EIO, errno.ENOSYS, errno.ENOENT, errno.EACCES])
 def test_any_other_statvfs_error_is_a_mount_that_could_not_be_read(code):
     """Any other errno from statvfs is a warn that says only what was seen (before R83 the mount was left out without a
-    word and its fill finding closed). Only ENOTCONN is the kernel's lasting word for "the connection to the program
-    behind this mount is gone"; a FUSE daemon passes its own errors through (probed: EIO, ENOSYS, EACCES)."""
+    word and its fill finding closed). Only ENOTCONN and ECONNABORTED are the kernel's own words for "the connection to
+    what serves this mount is gone"; a FUSE daemon passes its own errors through (probed: EIO, ENOSYS, EACCES)."""
     usage, unread, _, _, mounts = unread_of(fails_for({"/srv/fuse": code}))
     said = os.strerror(code)
     assert usage == {} and unread == {"/srv/fuse": host.Unread(mounts[0], "warn", host.Words(
@@ -965,8 +975,10 @@ def ok_line(frsize=1, blocks=1000, bfree=500, bavail=500, files=100, ffree=50):
 def test_the_real_ask_reads_what_statvfs_reads_and_raises_its_errors(tmp_path):
     """The real child (no stand-in): on a real folder the numbers os.statvfs gives, on a missing path
     ENOENT. A filesystem other tests write to can move and move back between two reads, so a try counts only where the
-    ask and the two reads around it all agree, up to 20 tries on the test's own folder, else /dev, else /, which the
-    suite doesn't write; a child that reads wrong never agrees."""
+    ask and the two reads around it all agree: up to 20 tries on the test's own folder, else /dev, else /, which the
+    suite doesn't write (a race needs another test's write inside the microseconds between two reads, so a second try
+    nearly always agrees; 20 leaves room for a loaded host). It passes on the first path that agrees, so a child that
+    reads every filesystem wrong fails it; one wrong only for some path need not."""
     folder = tmp_path / "real"
     folder.mkdir()
     numbers = lambda path: (lambda st: host.fill(st.f_frsize, st.f_blocks, st.f_bfree, st.f_bavail, st.f_files,
@@ -1129,9 +1141,9 @@ def test_an_ask_that_is_not_one_still_waiting_on_this_filesystem_is_no_reason_no
 def test_the_scan_reads_the_exe_and_namespace_links_and_never_follows_them(tmp_path, monkeypatch):
     """A call that follows /proc/<pid>/exe is the target's own getattr (v7.0.14 fs/proc/base.c, `proc_pid_get_link`, then
     `vfs_getattr`): for a program on the hung mount it would hang the scan, while readlink() calls no filesystem. Pinned:
-    no os.stat (also behind os.path.exists, Path.stat), os.path.realpath (also behind Path.resolve; it lstat()s the
-    target's path), os.access or open() is made on an `exe` or `ns/mnt` path of the fixture. Not pinned: any other way
-    to follow a link (os.listdir, os.scandir, subprocess)."""
+    no os.stat (also behind os.path.exists, and behind Path.stat on Python 3.10 and later), os.path.realpath (also
+    behind Path.resolve on 3.10 and later; it lstat()s the target's path), os.access or open() is made on an `exe` or
+    `ns/mnt` path of the fixture. Not pinned: any other way to follow a link (os.listdir, os.scandir, subprocess)."""
     root, path = waiting_root(tmp_path)
     real = {"os.stat": os.stat, "os.path.realpath": os.path.realpath, "os.access": os.access, "open": open}
 
@@ -1227,6 +1239,7 @@ def test_an_xfs_the_tool_could_not_ask_is_never_statted(tmp_path, monkeypatch):
     assert statted == ["/srv/xfs-ok"]
     text = out.getvalue()
     assert not re.search(r"/srv/xfs(?![-\w])", text) and "unknown [" not in text    # nothing names it
+    assert not re.search(r"srv_xfs(?!\w)", text)    # and no fill figure for it
     assert "disk_pct.srv_xfs_ok" in text
 
 

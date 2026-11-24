@@ -39,10 +39,10 @@ a silent source never "resolves" a problem it would have shown; the housekeepd c
 incomplete. Any other exit fails the run: the card goes grey and keeps its last good output and findings. Where one read
 of a run fails, the keys it would decide are known, and it stays failed until someone acts (a mount whose filesystem
 does not answer), exit 0 and print unknown() for those keys instead: exit 3 holds every other finding of the card from
-closing for as long, and answers every Resolve on a finding it did not print "could not tell", which suits a source
-that fails for a run or two, not one that stays failed. Exit 2 means a refused argument (`hk run --help`): it fails a
-scheduled run like any other, but a run someone asked for by hand isn't counted as a failure, since it was answered
-where it was typed.
+closing for as long, and a Resolve check that reads it answers "could not tell" for a finding it did not print, which
+suits a source that fails for a run or two, not one that stays failed. Exit 2 means a refused argument
+(`hk run --help`): it fails a scheduled run like any other, but a run someone asked for by hand isn't counted as a
+failure, since it was answered where it was typed.
 
 Colour: color(level, text) marks a span of card text as {{level:text}} (level ok, note, warn, fail or dim). The page
 and the terminal colour it (green, blue, amber, red, muted); pushes and the digest show the bare text. Use it in md()

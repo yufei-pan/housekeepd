@@ -1607,9 +1607,9 @@ entries go last, in the same commit as the change:
   a child the caller can leave" gave it), named first among the red entries of the card's disks line, with the stopped
   ones; a statvfs failing with any other error left the mount out without a word, as before (that entry made it a `warn`
   under the same key). Probed on a 7.0 kernel (loop and device-mapper devices and a FUSE mount in a container,
-  2026-11-23): on fresh, healthy mounts neither read touched the disk (the block device's counters did not move), and on
-  a stopped one the kernel source says the same; the f2fs read by the source's name is from the kernel source only (a
-  removal needs a module load).
+  2026-11-23): on fresh, healthy mounts the XFS stat() left the block device's counters unchanged (the f2fs flag, a
+  sysfs file, was not measured), and on a stopped one the kernel source says neither reads the disk; the f2fs read by
+  the source's name is from the kernel source only (a removal needs a module load).
 - Why we had to change: after a write error or a shutdown that stops it an f2fs refuses every write while its mount
   table line shows no stop (that shutdown also turns discard off, which is no sign) and its stat(), statvfs and readdir
   stay a healthy one's, so the card said "disks ok" for good; a shut-down XFS's line and statvfs stay healthy too; and a
@@ -1619,17 +1619,19 @@ entries go last, in the same commit as the change:
   only its own finding" holds it).
 - Original design was wrong because: `collect_disks` caught every error from statvfs and read it as "nothing to
   measure", though ENOTCONN is the kernel's own lasting answer that the connection to the program behind the mount is
-  gone (the daemon stopped, or the kernel cut the connection off: a request timeout, or an abort under
-  `/sys/fs/fuse/connections`); the change before read a stop only from the mount table, where these stops leave nothing;
-  and the f2fs flag was first found only through the link `/sys/dev/block/<major:minor>`, which the kernel removes with
+  gone (ECONNABORTED for a read in flight when it went: the daemon stopped, or the kernel cut the connection off, on a
+  request timeout or an abort under `/sys/fs/fuse/connections`); the change before read a stop only from the mount
+  table, where these stops leave nothing; and the f2fs flag was first found only through the link
+  `/sys/dev/block/<major:minor>`, which the kernel removes with
   the disk, so it was missed in the case the stop is for (found in review: the flag file stays until the unmount, under
   the kernel's name for the disk, which the last part of the mount's source usually is).
 - Lesson: before a reader drops an error it catches, ask whether that error is the lasting answer about the thing it
   read; if it is, it is a finding of its own, and only a lasting answer is a fail of this kind (in this day's later
-  entries' levels: no answer, or ENOTCONN; any other errno warns): a FUSE daemon passes its own errors through (probed:
-  EIO, ENOSYS, EACCES), so an error from a live daemon says only what was seen. One that passes on an ENOTCONN of its
-  own backend can't be told from a cut connection (not probed whether a real one does), so the finding says only that
-  what serves the mount has stopped or was cut off. Where the shown state says nothing of a stop, read the flag the kernel itself tests before it refuses a write,
+  entries' levels: no answer, or ENOTCONN, or ECONNABORTED for a read in flight when the connection went; any other
+  errno warns): a FUSE daemon passes its own errors through (probed: EIO, ENOSYS, EACCES), so an error from a live
+  daemon says only what was seen. One that passes on an ENOTCONN of its own backend can't be told from a cut connection
+  (not probed whether a real one does), so the finding says only that what serves the mount has stopped or was cut
+  off. Where the shown state says nothing of a stop, read the flag the kernel itself tests before it refuses a write,
   after listing every path that sets it (the lesson before this one), and never infer a stop from what fails; find it by
   a name that outlives the disk, as the disk's removal comes after the stop. A state that reads like a finding's but
   breaks what that finding's readers rely on (`readonly:` promises that a measured filesystem stays measured; a mount
