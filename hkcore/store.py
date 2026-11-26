@@ -938,8 +938,9 @@ class Store:
         """One run's rows (kind, source, name, version, flags), in one transaction. The same version updates last_seen
         and flags, with no history; another version closes the open row and opens a new one; a key with no open row
         reopens the key's newest gone row if that has the same version and went within INVENTORY_KEEP_S, first_seen
-        kept, or opens a new one. With `whole`, an open row this run doesn't have goes, a `binary` only once unseen for BINARY_GONE_S, and
-        the host's first such run takes its baseline, and each such run is the host's latest read (inventory_reads). Without
+        kept, or opens a new one. With `whole`, an open row this run doesn't have goes, a `binary` only once unseen for
+        BINARY_GONE_S (until then it loses `running` and `exposed:*`, since it wasn't running at this run, and last_seen
+        stays), and the host's first such run takes its baseline, and each such run is the host's latest read (inventory_reads). Without
         it nothing goes and nothing is read, and a row seen again, replaced by another version or reopened takes the
         union of the flags it had and the run's, so new exposure shows at once, nothing is dropped and the stale
         words clear on the next whole run; a new row takes what the run gave. A key twice in a run (several versions
@@ -976,8 +977,14 @@ class Store:
                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (host, kind, source, name, version, flags, now, now))
             if whole:
                 for key, row in current.items():
-                    if key not in wanted and (key[0] != "binary" or now - row["last_seen"] >= BINARY_GONE_S):
+                    if key in wanted:
+                        continue
+                    if key[0] != "binary" or now - row["last_seen"] >= BINARY_GONE_S:
                         db.execute("UPDATE inventory SET gone=? WHERE id=?", (now, row["id"]))
+                        continue
+                    flags = _not_running(row["flags"])    # a program waiting out BINARY_GONE_S: not running now
+                    if flags != row["flags"]:
+                        db.execute("UPDATE inventory SET flags=? WHERE id=?", (flags, row["id"]))
                 db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)", (INVENTORY_BASE + host, str(now)))
                 db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (INVENTORY_READ + host, str(now)))
 
@@ -1087,6 +1094,12 @@ def _has_words(row, words):
     and LIKE know only ASCII."""
     name, source = row["name"].casefold(), row["source"].casefold()
     return all(w in name or w in source for w in words)
+
+
+def _not_running(flags):
+    """The flags without the words a run saw of a live process (the inventory tool's `running` and `exposed:*`), for a
+    row the latest whole run didn't see: the rest (`service`) says what the row is, and stays."""
+    return " ".join(w for w in flags.split() if w != "running" and not w.startswith("exposed:"))
 
 
 def _flag_union(had, gave):

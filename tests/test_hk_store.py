@@ -1387,6 +1387,25 @@ def test_binary_is_kept_seven_days_then_goes_and_reopens_within_the_year(store):
     assert changes(store, gone_at + 1) == []    # not "new" again
 
 
+def test_a_binary_not_seen_waits_without_its_running_and_exposed_words(store):
+    """A stopped program kept for BINARY_GONE_S never reads as running or open on a port (it did: a stopped service read
+    "running exposed:tcp/8888" for 7 days)."""
+    unit = ("binary", "proc", "studio.service", "sha256:bbbbbbbbbbbb", "running service exposed:tcp/8888 exposed:+2")
+    store.inventory_apply("hub", [SSL, TUNNEL, unit], True, NOW)
+    store.inventory_apply("hub", [SSL], False, NOW + 60)    # a run that isn't whole says nothing of what stopped
+    assert {r["name"]: r["flags"] for r in inv(store)} == {SSL[2]: "", TUNNEL[2]: "running", unit[2]: unit[4]}
+    store.inventory_apply("hub", [SSL], True, NOW + 120)
+    rows = {r["name"]: r for r in inv(store)}
+    assert (rows[TUNNEL[2]]["flags"], rows[unit[2]]["flags"]) == ("", "service")    # what the row is stays
+    assert all(rows[n]["gone"] is None and rows[n]["last_seen"] == NOW for n in (TUNNEL[2], unit[2]))
+    assert changes(store, NOW) == []    # no history: the row is still there
+    store.inventory_apply("hub", [SSL, unit], True, NOW + 180)    # seen again: the run's words come back
+    assert {r["name"]: r["flags"] for r in inv(store)}[unit[2]] == unit[4]
+    store.inventory_apply("hub", [SSL, unit], True, NOW + BINARY_GONE_S)    # the other one still goes at its time
+    assert [(r["name"], r["flags"]) for r in inv(store) if r["gone"] == NOW + BINARY_GONE_S] == [(TUNNEL[2], "")]
+    assert [c[:2] for c in changes(store, NOW)] == [("gone", TUNNEL[2])]
+
+
 def test_a_binary_back_after_a_year_is_a_row_of_its_own(store):
     store.inventory_apply("hub", [SSL, TUNNEL], True, NOW)
     store.inventory_apply("hub", [SSL], True, NOW + BINARY_GONE_S)
