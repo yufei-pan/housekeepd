@@ -1375,53 +1375,15 @@ def test_a_plain_item_naming_an_open_case_leaves_no_line_on_it(store, book, noti
         "still open as case %d (app.service failed): app failing" % rule]
 
 
-def finding_on(store, host, ident, text, level="warn", tool="updates"):
-    return store.upsert_finding(tool, host, ident, key=ident, level=level, text=text, now=NOW, seen_streak=1,
-                                missing_streak=0, expires=None)
-
-
-def test_a_plain_item_naming_an_open_finding_opens_nothing(store, book, notifier):
-    # by 2026-11-26 the looks had 11 reboot cases open beside 6 hosts' "reboot pending" findings, each with its Reboot
-    # button, and one said its host had no fix tool: a second answer to one question, which disagreed with the first
-    reboot = finding_on(store, "vps", "reboot", "reboot pending (kernel 6.1.1 -> 6.1.2)")
-    unit = finding_on(store, "vps", "unit:app", "app.service failed", level="fail", tool="host")
-    elsewhere = finding_on(store, "kvm", "reboot", "reboot pending (kernel 6.1.1 -> 6.1.2)")
-    cve = finding_on(store, "vps", "cve:x", "CVE-2026-1 in openssl (fixed in 3.5.1)", level="note", tool="cve")
+def test_a_book_with_no_engine_numbers_no_finding_and_an_item_naming_one_opens_its_case(store, book, notifier):
+    # which findings the page lists with a fix button is the engine's to say (Engine.fixable, tested with the real card
+    # output in test_hk_look_findings.py): a book with none numbers no finding, and the item opens as on master
+    fid = store.upsert_finding("updates", "vps", "reboot", key="reboot", level="note", now=NOW, seen_streak=1,
+                               missing_streak=0, expires=None, text="reboot pending (kernel 6.1.1 -> 6.1.2)")
     look = look_of(store, book, "vps", NOW + 600)
-    ev = book.evidence_for(look, NOW + 600)
-    assert "- warn updates, finding %d: reboot pending (kernel 6.1.1 -> 6.1.2)" % reboot in ev
-    assert "- fail host, finding %d: app.service failed" % unit in ev
-    assert "finding %d" % elsewhere not in ev    # another host's
-    # a note is not on the page's list of what needs the user: no number, and a look that finds it needs the user opens
-    assert "- note cve: CVE-2026-1 in openssl (fixed in 3.5.1)" in ev and "finding %d" % cve not in ev
-    book.verdict(look["id"], Verdict(["x"], attention=[
-        {"title": "Reboot vps to load kernel 6.1.2", "why": ["w"], "finding": reboot},
-        {"title": "app.service keeps failing", "finding": unit}]), None, NOW + 660)
-    assert items_on(store) == {} and notifier.calls == []
-    # the look's line names the finding by its own text, so a wrong number shows as one
-    assert [ln["text"] for ln in store.lines(look["id"]) if ln["kind"] == "attention"] == [
-        "still shown as finding %d (reboot pending (kernel 6.1.1 -> 6.1.2)): Reboot vps to load kernel 6.1.2" % reboot,
-        "still shown as finding %d (app.service failed): app.service keeps failing" % unit]
-    # a number naming another host's finding, a closed one, a note or none opens the item as before
-    store.close_finding(unit, NOW + 700)
-    look2 = look_of(store, book, "vps", NOW + DAY)
-    book.verdict(look2["id"], Verdict(["x"], attention=[
-        {"title": "kvm reboot", "finding": elsewhere}, {"title": "app again", "finding": unit},
-        {"title": "openssl is exploited now", "finding": cve}, {"title": "nothing there", "finding": 999999}]),
-        None, NOW + DAY + 60)
-    assert sorted(items_on(store)) == ["app again", "kvm reboot", "nothing there", "openssl is exploited now"]
-    assert notifier.calls == []
-
-
-def test_a_security_item_naming_a_finding_still_opens_and_pushes(store, book, notifier):
-    # a finding pushes nothing by being shown: a security item is with the user only as a case that pushes
-    listen = finding_on(store, "vps", "listen", "nc listens on 0.0.0.0:4444", tool="security")
-    look = look_of(store, book, "vps", NOW + 600)
-    book.verdict(look["id"], Verdict(["x"], attention=[
-        {"title": "nc listens on 4444", "security": True, "finding": listen}]), None, NOW + 660)
-    assert list(items_on(store)) == ["a security problem in the daily look: nc listens on 4444"]
-    assert [c[:2] for c in notifier.calls] == [
-        ("security", "vps: a security problem in the daily look: nc listens on 4444")]
+    assert "- note updates: reboot pending (kernel 6.1.1 -> 6.1.2)" in book.evidence_for(look, NOW + 600)
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "Reboot vps", "finding": fid}]), None, NOW + 660)
+    assert list(items_on(store)) == ["Reboot vps"]
     assert [ln["text"] for ln in store.lines(look["id"]) if ln["kind"] == "attention"] == []
 
 

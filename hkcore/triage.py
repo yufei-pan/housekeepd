@@ -575,8 +575,10 @@ def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
         # the real-model run 30 items were about an open matter, and 25 of them named its case). The sort reads only
         # the id's shape (_case_id), not whether it names an open case (_after_verdict decides that later): an id that
         # names no open case still sorts as named, and with 4 or more items the cap can cut it though it would have
-        # opened (not seen in 27 real looks). A plain item naming a finding sorts as named too (it opens nothing
-        # either); a security item's `finding` opens it all the same (_after_verdict), so it does not count there
+        # opened (not seen in 27 real looks). A plain item naming a finding sorts as named too, by its shape alone and
+        # with the same trade-off (one naming a closed finding, another host's or one with no fix button opens as ever,
+        # and the cap can cut it); a security item's `finding` can open it all the same (_after_verdict), so it does not
+        # count there
         def rank(i):
             d = isinstance(i, dict)
             sec = d and i.get("security") is True
@@ -708,9 +710,10 @@ TASKS = {
             "item. Every open case in the evidence has its id: an item about a matter one of them already covers must "
             "give that id as \"case\", and then opens nothing new, since the user already has it (a security item "
             "only when that case is a security case). An open finding that has a number in the evidence is already "
-            "on the user's page as needing them, with its own buttons: an item about a matter one of them shows must "
-            "give that number as \"finding\", and then opens nothing new (a security item opens all the same). "
-            "An open item a daily look raised (the first list): "
+            "on the user's page with its own fix button: an item about a matter one of them shows must give that "
+            "number as \"finding\", and then opens nothing new (a security item opens all the same). An item that "
+            "names an open case or finding is not shown to the user as a case of its own, so what the look found out "
+            "about it belongs in the digest lines. An open item a daily look raised (the first list): "
             "when the tools show that its cause is gone, name it under resolved; when you are not sure, leave it open.",
     "review": "This is the one-time review of %(host)s's first security baseline (the evidence lists it). Give a "
               "suggestion only for an entry that needs the user's attention: close it, move it to the tailnet, or "

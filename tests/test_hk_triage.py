@@ -240,14 +240,17 @@ def test_a_new_attention_item_is_kept_ahead_of_ones_naming_an_open_case():    # 
 
 
 def test_an_attention_item_names_the_open_finding_it_is_about():
-    """By 2026-11-26 the looks had 11 reboot cases open beside 6 hosts' "reboot pending" findings, each finding with
-    its Reboot button: the look's evidence numbers each open finding, and an item about one names it as `finding`."""
+    """By 2026-11-26 the looks had 11 reboot cases open beside 6 hosts' "reboot pending" findings, each finding with its
+    Reboot button. The look's prompt asks an item about a finding the page lists with a fix button, which the evidence
+    numbers, to name it as `finding`, and the verdict keeps the number as it keeps a case's id. What the evidence
+    numbers and what an item naming one does: tests/test_hk_look_findings.py."""
     system, user = (m["content"] for m in messages_for(dict(RULE, kind="look"), "", "", [], [], "m"))
     assert ('"finding" (optional): the number of the open finding in the evidence it is about, as the number alone, '
             'with no "finding" or "#" before it} for things that need the user') in system
-    assert ('An open finding that has a number in the evidence is already on the user\'s page as needing them, with '
-            'its own buttons: an item about a matter one of them shows must give that number as "finding", and then '
-            'opens nothing new (a security item opens all the same).') in user
+    assert ('An open finding that has a number in the evidence is already on the user\'s page with its own fix button: '
+            'an item about a matter one of them shows must give that number as "finding", and then opens nothing new '
+            '(a security item opens all the same). An item that names an open case or finding is not shown to the user '
+            'as a case of its own, so what the look found out about it belongs in the digest lines.') in user
 
     def kept(items):
         look, _ = check_verdict({"why": "w", "attention": items}, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
@@ -259,9 +262,11 @@ def test_an_attention_item_names_the_open_finding_it_is_about():
                  {"title": "f", "finding": 1.5, "case": 7}]) == [("d", None, None), ("e", None, None), ("f", 7, None)]
 
 
-def test_a_plain_item_naming_a_finding_sorts_as_named_and_a_security_one_does_not():
-    """A plain item naming a finding opens nothing, so the cap drops it before a new matter; a security item naming
-    only a finding still opens its case (_after_verdict), so it keeps its place among the new ones."""
+def test_a_plain_item_naming_a_finding_sorts_as_named_as_one_naming_a_case_does():
+    """The sort reads only the shape of the number (_case_id), as it does for `case`: a plain item with a well-formed
+    `finding` sorts among the named ones, behind a new matter, even when that finding is closed, on another host or has
+    no fix button, so it opens as ever and the cap can cut it (the same trade-off as an id that names no open case). A
+    malformed number is no number, and a security item's `finding` does not count: it can open its case all the same."""
     def kept(items):
         look, _ = check_verdict({"why": "w", "attention": items}, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
         return [(a["title"], a["security"], a.get("finding")) for a in look.attention]
@@ -271,6 +276,9 @@ def test_a_plain_item_naming_a_finding_sorts_as_named_and_a_security_one_does_no
         ("NEW disk failing", False, None), ("reboot", False, 32), ("unit", False, 9591)]
     assert kept([{"title": "s1", "security": True, "case": 1}, {"title": "s2", "security": True, "finding": 5},
                  {"title": "p"}]) == [("s2", True, 5), ("s1", True, None), ("p", False, None)]
+    for bad in ("#5862", "finding 5862"):    # no number, so it sorts with the new matters, in the model's own order
+        assert kept([{"title": "x", "finding": bad}, {"title": "NEW"}, {"title": "y"}, {"title": "z"}]) == [
+            ("x", False, None), ("NEW", False, None), ("y", False, None)]
 
 
 def test_fields_kept_only_for_their_kinds():
@@ -988,7 +996,7 @@ def test_daily_look_reads_open_findings_and_the_last_days_cases(world):
     user = body["messages"][1]["content"]
     assert body["reasoning_effort"] == "xhigh"
     assert "This is the daily look at vps" in user and "Open findings on vps:" in user
-    assert "- fail host, finding %d: frps failed" % store.case(rule)["finding_id"] in user    # its number, to name it
+    assert "- fail host: frps failed" in user
     assert "rule, open, id %d: frps failed (triage: frps lost its config)" % rule in user    # every open case's id (R39)
     assert "check vps's prune" in user    # the host's notes-and-cases view includes the note's case
     case = store.case(vps["id"])

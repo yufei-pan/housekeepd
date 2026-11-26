@@ -4,7 +4,8 @@ model's why and then pushes once, by the push rules (docs/design.md, Push rules)
 A case's state lives in the store, so a restart keeps its deadline (it still pushes once, at the old time) and
 puts a triage that was running back in the queue. The CaseBook has one lock of its own and also takes the
 engine's lock (`outer`, set by the engine) first, because it reads and writes finding rows: lock order is engine,
-then cases, and the CaseBook never calls the engine. Pushes are only rows queued with the notifier."""
+then cases, and the CaseBook calls the engine only through `fixable`, which takes no lock. Pushes are only rows queued
+with the notifier."""
 import collections
 import dataclasses
 import datetime
@@ -84,10 +85,6 @@ NOTE_MAX = 4096    # bytes (UTF-8) of one inbox note
 #   3 times the longest measured note (1,287 bytes)
 NOTE_TITLE = 80    # characters of a note's first line kept as its title
 UNREACHABLE = "hk:unreachable"    # the engine's host-down finding: no daily look for that host
-# a finding at these levels is on the page's list of what needs the user (Engine.status counts them), with its own
-# buttons: a daily look's plain item naming one opens nothing (_after_verdict). A note is not on that list, so a look
-# that finds one needs the user opens a case for it
-NEEDS_YOU_LEVELS = ("warn", "fail")
 # bytes of a daily look's evidence (open findings and its recent cases; the open items the looks raised, and what
 # the last look closed, stand outside it, so a cut never reaches one). 16384 was passed on a busy day at the
 # triage-xhigh branch's why lengths (the hub, 2026-11-06: about 16.3 KB), and a cut loses cases from the
@@ -358,6 +355,9 @@ class CaseBook:
         self.zone = config.zone
         self.outer = threading.RLock()    # the engine's lock once an Engine uses this book (it sets this)
         self.safe = None    # the engine's SafeList (it sets this): detail() shows a case's offer and entry
+        # Engine.fixable (it sets this): host, now -> {finding id: row} of the findings the page lists with a fix
+        # button. None, with no engine: a look's evidence numbers no finding then, and no item can name one
+        self.fixable = None
         self.agent = None    # the engine's AgentRunner (it sets this): detail() shows a case's conversation
         self.proposals = None    # the engine's Proposals (it sets this): detail() shows a tool case's review
         self.clock = clock
@@ -1399,15 +1399,17 @@ class CaseBook:
 
     def _after_verdict(self, case, v, now):
         """What a verdict does beyond the push, by kind: a note closes when settled and otherwise needs Claude Code;
-        a daily look closes the items its check found gone (_look_resolved), opens its attention cases (none for an
-        item naming an open case on its host as its `case`, nor a plain item naming an open warn or fail finding on its
-        host as its `finding`, which the page already lists as needing the user, with its own buttons, nor one whose
-        title matches an open item a look raised) and closes with its digest lines; a review keeps its suggestions, stays open for the user and marks the
-        host reviewed. Security in a deferred note, or a look's attention item marked security, opens a security case,
-        which pushes (a look's verdict keeps no `security` of its own: triage._KIND_FIELDS). A security item counts as
-        naming a case only when that case pushes (a security case, or a note flagged security), and never counts as
-        naming a finding, which pushes nothing by being shown; one naming any other case still opens a security case and
-        pushes, unless its title matches an open security case a look raised."""
+        a daily look closes the items its check found gone (_look_resolved), opens its attention cases and closes with
+        its digest lines; a review keeps its suggestions, stays open for the user and marks the host reviewed. An
+        attention item opens no case when it names an open case on its host as its `case`, or as its `finding` one of
+        the host's open findings whose own case that is (our link, not the model's word); nor when it is a plain item
+        naming as its `finding` one the page lists with a fix button (Engine.fixable), which is already the user's to
+        tap; nor when its title matches an open item a look raised. Security in a deferred note, or a look's attention
+        item marked security, opens a security case, which pushes (a look's verdict keeps no `security` of its own:
+        triage._KIND_FIELDS). A security item counts as naming a case only when that case pushes (a security case, or a
+        note flagged security), and never counts as naming a finding that has no such case, which pushes nothing by
+        being listed; one naming any other case still opens a security case and pushes, unless its title matches an
+        open security case a look raised."""
         kind, cid = case["kind"], case["id"]
         if kind == "note":
             if v.get("security") and not case.get("urgent"):
@@ -1424,12 +1426,15 @@ class CaseBook:
             open_att = [c for c in open_here.values() if _attention(c)]
             already = {_same_title(c["title"]) for c in open_att}    # a plain item matches either kind
             already_sec = {_same_title(c["title"]) for c in open_att if c["kind"] == "security"}
-            shown = {f["id"]: f for f in self.store.open_findings()
-                     if f["host"] == case["host"] and f["level"] in NEEDS_YOU_LEVELS}
+            on_host = {f["id"]: f for f in self.store.open_findings() if f["host"] == case["host"]}
+            fixable = self.fixable(case["host"], now) if self.fixable is not None else {}
             for n, a in enumerate(attention):
                 title = a.get("title") or case["title"]
                 sec = a.get("security") is True
                 named = open_here.get(a.get("case"))    # the open case the model says the item is about (R39)
+                if named is None:    # or the one a finding it names has: our link, so a finding whose own security case
+                    # pushed already is not pushed a second time (the double push the 2026-11-16 change removed)
+                    named = open_here.get((on_host.get(a.get("finding")) or {}).get("case_id"))
                 # a security item is already with the user only as a case that pushes: kind security, or a note flagged
                 # security (the titles' rule reads only the security cases a look raised, never a flagged note)
                 if named is not None and (not sec or named["kind"] == "security" or named.get("security")):
@@ -1443,13 +1448,13 @@ class CaseBook:
                         self.store.add_line(named["id"], now, "attention", "the daily look (case %d) named this case "
                                             "for: %s%s" % (cid, title, ": " + why if why else ""))
                     continue
-                # a plain item about an open warn or fail finding: the page lists it as needing the user, with its own
-                # buttons, and a case beside it was a second answer to one question that could disagree with the first
-                # (by 2026-11-26 the looks had 11 reboot cases open beside 6 hosts' "reboot pending" findings, one
-                # saying its host had no fix tool beside that host's Reboot button). A security item still opens and
-                # pushes: a finding pushes nothing by being shown. The line names the finding by its own text, so a
-                # wrong number shows as one
-                found = None if sec else shown.get(a.get("finding"))
+                # a plain item about a finding the page lists with a fix button: the user has it with its tap, and a
+                # case beside it was a second answer to one question that could disagree with the first (by 2026-11-26
+                # the looks had 11 reboot cases open beside 6 hosts' "reboot pending" findings, one saying its host had
+                # no fix tool beside that host's Reboot button). A security item still opens and pushes: a finding
+                # pushes nothing by being listed. The line names the finding by its own text, so a wrong number shows
+                # as one
+                found = None if sec else fixable.get(a.get("finding"))
                 if found is not None:
                     self.store.add_line(cid, now, "attention", "still shown as finding %d (%s): %s" % (
                         found["id"], one_line(found["text"] or ""), title))
@@ -2078,16 +2083,18 @@ class CaseBook:
     def evidence_for(self, case, now):
         """The evidence the triage model gets: a daily look's is read now (the open items the looks raised, the items
         they closed, the host's open findings, and its cases of the last 24 h or since the last look that read it (closed
-        `looked`) began, whichever reaches further back: titles and first why lines, but nothing the scout filed, which it would raise as
-        attention items, and a --security one only until it has pushed, or a look finding the same hole would push it
-        a second time); every other case's is what it opened with. The open items and the closes come first and
-        outside the cap, so every item the look may name by id (_look_resolved) is shown, and a look's closes are
-        still there when the next one reads."""
+        `looked`) began, whichever reaches further back: titles and first why lines, but nothing the scout filed, which
+        it would raise as attention items, and a --security one only until it has pushed, or a look finding the same
+        hole would push it a second time); every other case's is what it opened with. A finding the page lists with a
+        fix button (Engine.fixable) carries its number, which an item's `finding` names it by. The open items and the
+        closes come first and outside the cap, so every item the look may name by id (_look_resolved) is shown, and a
+        look's closes are still there when the next one reads."""
         if case.get("kind") != "look" or case.get("ident") != "daily":
             return case.get("evidence") or ""
         host = case["host"]
         with self._locked():
             findings = [f for f in self.store.open_findings() if f["host"] == host]
+            fixable = self.fixable(host, now) if self.fixable is not None else {}
             last = self.store.last_closed_case(host, "look", "daily", "looked")    # the look before this one that read
             # the host (one that gave up or was dismissed closed nothing). A close lands after its look began, and
             # looks start minutes apart: a flat 24 h would drop it too soon
@@ -2114,12 +2121,11 @@ class CaseBook:
         if closes:
             head += ["", "Items the looks closed on %s, since the last look or in the last 24 h:" % host]
             head += [line(c) for c in reversed(closes)]
-        def numbered(f):    # one the page counts as needing the user has the number an item's `finding` names it by
-            # (_after_verdict); a note has none, so a look that finds one needs the user still opens a case
-            return ", finding %d" % f["id"] if f["level"] in NEEDS_YOU_LEVELS else ""
         lines = ["Open findings on %s:" % host]
-        lines += ["- %s %s%s: %s" % (f["level"], f["tool"], numbered(f), one_line(f["text"]))
-                  for f in findings] or ["(none)"]
+        # a finding the page lists with a fix button, at any level, has the number an item's `finding` names it by
+        # (_after_verdict); every other line is as it was
+        lines += ["- %s %s%s: %s" % (f["level"], f["tool"], ", finding %d" % f["id"] if f["id"] in fixable else "",
+                                     one_line(f["text"])) for f in findings] or ["(none)"]
         lines += ["", "Cases on %s still open, or closed since the last look or in the last 24 h:" % host]
         lines += [line(c) for c in reversed(rest)] or ["(none)"]
         return "\n".join(head) + "\n\n" + cap_output("\n".join(lines), LOOK_EVIDENCE_MAX, self.config.secrets())

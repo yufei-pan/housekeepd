@@ -28,7 +28,7 @@ from hkcore.blocks import (LEVEL_ORDER, Walker, buttons_for, drop_detail, drop_s
                            parse, verdict_text)
 from hkcore.buttons import ButtonFilter
 from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S,
-                          NEEDS_YOU_LEVELS, UNREACHABLE, CaseBook, _reason, needs_you)
+                          UNREACHABLE, CaseBook, _reason, needs_you)
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.inventory import InventoryFilter
@@ -373,6 +373,7 @@ class Engine:
         self.cases = cases if cases is not None else CaseBook(store, config, hosts, notifier=notifier, clock=clock,
                                                               tools=tools)
         self.cases.outer = self._lock
+        self.cases.fixable = self.fixable    # the daily look numbers these findings and opens no case for one it names
         self._fixing = set()    # (host, key) of the findings a tapped fix is running for: no auto-fix starts then
         self.safe = SafeList(store, config, self.cases, self.tools, clock=clock, debounce=DEBOUNCE_RUNS,
                              fixing=self._fixing)    # offers, approved entries and their auto-runs
@@ -1785,9 +1786,24 @@ class Engine:
             self.agent.ask(case_id, ACCEPT_WORDS, now, you=False)
         return True
 
+    def _shown(self, opened, now):
+        """The open findings `opened` that the page lists: not expired, and not a hog still inside its hold. The one
+        rule, for status and for fixable."""
+        return [r for r in opened if (r["expires"] is None or r["expires"] > now) and not self._held(r, now)]
+
+    def fixable(self, host, now):
+        """{finding id: its row} for `host`'s findings that the page lists (_shown) with at least one fix button
+        (_actions), at any level: what the page offers the user a tap on. The daily look's evidence numbers exactly
+        these and an attention item naming one opens no case (CaseBook._after_verdict), so the look and the page answer
+        one question the same way. Takes no lock: the CaseBook calls it while it holds this engine's."""
+        rows = [r for r in self._shown(self.store.open_findings(), now) if r["host"] == host]
+        latest = {(r["tool"], host): self.store.latest(r["tool"], host) for r in rows}
+        cache = {}
+        return {r["id"]: r for r in rows if self._actions(r, latest, cache)}
+
     def status(self, now):
         opened = self.store.open_findings()
-        rows = [r for r in opened if (r["expires"] is None or r["expires"] > now) and not self._held(r, now)]
+        rows = self._shown(opened, now)
         secure = {(r["tool"], r["host"], r["ident"]): r for r in opened if r["kind"] == "security"}
         latest = {(r["tool"], r["host"]): r for r in self.store.all_latest()}
         host_rank = {h.name: i for i, h in enumerate(self.hosts)}
@@ -1801,12 +1817,12 @@ class Engine:
         rows.sort(key=lambda r: (-LEVEL_ORDER.get(r["level"], 0), card_order(r["tool"]),
                                  host_rank.get(r["host"], len(host_rank)), r["first_seen"], r["id"]))
         linked = {r["case_id"] for r in rows if r["case_id"] is not None}
-        counted = {r["case_id"] for r in rows if r["case_id"] is not None and r["level"] in NEEDS_YOU_LEVELS}
+        counted = {r["case_id"] for r in rows if r["case_id"] is not None and r["level"] in ("warn", "fail")}
         open_cases = [{**c, "needs_you": needs_you(c, linked, counted)} for c in self.cases.briefs(open_only=True)]
         agent = self.agent.status_part()
         # a prompt on a closed case (a fix can close it while Claude's next prompt waits) is in no open case's count
         closed_waiting = {p["case"] for p in agent["prompts"]} - {c["id"] for c in open_cases}
-        need = (sum(r["level"] in NEEDS_YOU_LEVELS for r in rows) + sum(c["needs_you"] for c in open_cases)
+        need = (sum(r["level"] in ("warn", "fail") for r in rows) + sum(c["needs_you"] for c in open_cases)
                 + len(closed_waiting))
         notes = sum(r["level"] == "note" for r in rows)
         actions = {}
