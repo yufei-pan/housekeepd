@@ -356,7 +356,8 @@ class CaseBook:
         self.outer = threading.RLock()    # the engine's lock once an Engine uses this book (it sets this)
         self.safe = None    # the engine's SafeList (it sets this): detail() shows a case's offer and entry
         # Engine.fixable (it sets this): host, now -> {finding id: row} of the findings the page lists with a fix
-        # button. None, with no engine: a look's evidence numbers no finding then, and no item can name one
+        # button. None, with no engine: a look's evidence numbers no finding then, and an item's `finding` is never one
+        # the page lists (a finding whose own case is open is still read as that case: that link comes from the store)
         self.fixable = None
         self.agent = None    # the engine's AgentRunner (it sets this): detail() shows a case's conversation
         self.proposals = None    # the engine's Proposals (it sets this): detail() shows a tool case's review
@@ -1402,7 +1403,8 @@ class CaseBook:
         a daily look closes the items its check found gone (_look_resolved), opens its attention cases and closes with
         its digest lines; a review keeps its suggestions, stays open for the user and marks the host reviewed. An
         attention item opens no case when it names an open case on its host as its `case`, or as its `finding` one of
-        the host's open findings whose own case that is (our link, not the model's word); nor when it is a plain item
+        the host's open findings whose own case that is (our link, not the model's word; the named case is tried first,
+        then the finding's own, and a security item takes the first that pushes); nor when it is a plain item
         naming as its `finding` one the page lists with a fix button (Engine.fixable), which is already the user's to
         tap; nor when its title matches an open item a look raised. Security in a deferred note, or a look's attention
         item marked security, opens a security case, which pushes (a look's verdict keeps no `security` of its own:
@@ -1431,13 +1433,17 @@ class CaseBook:
             for n, a in enumerate(attention):
                 title = a.get("title") or case["title"]
                 sec = a.get("security") is True
-                named = open_here.get(a.get("case"))    # the open case the model says the item is about (R39)
-                if named is None:    # or the one a finding it names has: our link, so a finding whose own security case
-                    # pushed already is not pushed a second time (the double push the 2026-11-16 change removed)
-                    named = open_here.get((on_host.get(a.get("finding")) or {}).get("case_id"))
-                # a security item is already with the user only as a case that pushes: kind security, or a note flagged
-                # security (the titles' rule reads only the security cases a look raised, never a flagged note)
-                if named is not None and (not sec or named["kind"] == "security" or named.get("security")):
+                # the open case the model says the item is about (R39), then the one a finding it names has (our link,
+                # so a finding whose own security case pushed already is not pushed a second time: the double push the
+                # 2026-11-16 change removed); the first that counts. A security item is already with the user only as a
+                # case that pushes: kind security, or a note flagged security (the titles' rule reads only the security
+                # cases a look raised, never a flagged note); a plain item counts whichever open case it is, so the
+                # named case wins
+                links = (open_here.get(a.get("case")),
+                         open_here.get((on_host.get(a.get("finding")) or {}).get("case_id")))
+                named = next((c for c in links if c is not None
+                              and (not sec or c["kind"] == "security" or c.get("security"))), None)
+                if named is not None:
                     # the look's line names the case by its own title, so a wrong id reads as one; a security item's
                     # words also go onto the case it names (nothing else of them is kept where the user was pushed),
                     # but a plain item's do not: a line a day would stop an open ask or idea going idle

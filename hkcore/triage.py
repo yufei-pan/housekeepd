@@ -711,10 +711,11 @@ TASKS = {
             "give that id as \"case\", and then opens nothing new, since the user already has it (a security item "
             "only when that case is a security case). An open finding that has a number in the evidence is already "
             "on the user's page with its own fix button: an item about a matter one of them shows must give that "
-            "number as \"finding\", and then opens nothing new (a security item opens all the same). An item that "
-            "names an open case or finding is not shown to the user as a case of its own, so what the look found out "
-            "about it belongs in the digest lines. An open item a daily look raised (the first list): "
-            "when the tools show that its cause is gone, name it under resolved; when you are not sure, leave it open.",
+            "number as \"finding\", and then opens nothing new (a security item opens all the same). A "
+            "non-security item that names an open case or finding is not shown to the user as a case of its own, so "
+            "what the look found out about it belongs in the digest lines. An open item a daily look raised (the first "
+            "list): when the tools show that its cause is gone, name it under resolved; when you are not sure, leave "
+            "it open.",
     "review": "This is the one-time review of %(host)s's first security baseline (the evidence lists it). Give a "
               "suggestion only for an entry that needs the user's attention: close it, move it to the tailnet, or "
               "look into it. Say nothing about entries that are fine; the why can say how many there are. The user "

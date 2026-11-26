@@ -249,8 +249,9 @@ def test_an_attention_item_names_the_open_finding_it_is_about():
             'with no "finding" or "#" before it} for things that need the user') in system
     assert ('An open finding that has a number in the evidence is already on the user\'s page with its own fix button: '
             'an item about a matter one of them shows must give that number as "finding", and then opens nothing new '
-            '(a security item opens all the same). An item that names an open case or finding is not shown to the user '
-            'as a case of its own, so what the look found out about it belongs in the digest lines.') in user
+            '(a security item opens all the same). A non-security item that names an open case or finding is not '
+            'shown to the user as a case of its own, so what the look found out about it belongs in the digest '
+            'lines.') in user
 
     def kept(items):
         look, _ = check_verdict({"why": "w", "attention": items}, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)

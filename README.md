@@ -474,11 +474,12 @@ lists only the entries that need you; a suggestion naming no item of the review 
 
 **The daily look.** At `look_at` (07:30) the model looks over each host: processes, services, its findings and
 recent cases, and the inbox notes that are due. It writes a few lines into the digest, which waits up to 15
-minutes for it. Anything that needs you opens a case, unless you already have it: open as a case, or on the page as a
-finding with its own fix button, at any level (a reboot pending, with its Reboot button). The look then names that
-case or finding and opens nothing, so the digest has no `needs you` line for it either, and the look's own digest
-lines may still mention it. A security item still opens its case and pushes, unless it names an open case that pushes
-(or a finding whose own case that is). The next morning's look checks the ones still open: one whose
+minutes for it. Anything that needs you opens a case. A plain item (not a security one) opens none when you already
+have it: open as a case, or on the page as a finding with its own fix button, at any level (a reboot pending, with its
+Reboot button). The look then names that case or finding and opens nothing, so the digest has no `needs you` line for
+it either, and the look's own digest lines may still mention it. A security item still opens its case and pushes,
+unless an open case that pushes is the one it names, or the own case of the finding it names. The next morning's look
+checks the ones still open: one whose
 cause its check found gone (a reboot done, a failed update that has since run) closes as `resolved by the daily look:
 <why>`, and the digest says so, in one line after what needs you (`Closed by the daily look: <n> (<host>: <title>;
 ...)`; the items only when one line holds them, else `see the page`). It never closes a security item, one with a turn

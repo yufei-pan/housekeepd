@@ -1880,21 +1880,23 @@ entries go last, in the same commit as the change:
   missing from it shows the warn until it is listed.
 
 ## 2026-11-26 A record the model reads carries a number it can name when the page offers the user a tap on it
-- Changed: a daily look's evidence prints a finding with its number (`- note updates, finding 5862: reboot pending
-  ...`) exactly when the page lists it with at least one fix button, at any level (`Engine.fixable`: `status`'s own
-  rows, less an expired finding and a hog still inside its hold, that have a button by `Engine._actions`); every other
-  finding's line is as it was. An attention item may name the finding it is about (`"finding": <number>`, the number
-  alone, read by the same rule as `case`). A plain item naming a numbered finding of the look's host opens nothing and
-  adds `still shown as finding <n> (<that finding's text>): <item title>` to the look; the look's digest lines are
-  untouched, and the item has no `needs you` digest line, as one naming a case has none. A finding whose own case is
-  open is read as naming that case, numbered or not, when the item names no open case itself (our link, not the model's
-  word): a plain item reads `still open as case <id> (...)`, and a security item counts only when that case pushes, so a
-  finding whose security case has pushed is not pushed a second time. A security item naming a numbered finding with no
-  such case opens and pushes as before, since a finding pushes nothing by being listed. In the sort before the cap of 3,
-  a plain item naming a finding counts as named, by the shape of the number alone, as `case` does. The look's prompt
-  says that an open finding with a number is already on the page with its fix button, and that an item naming an open
-  case or finding is not shown to the user as a case of its own, so what the look found out about it belongs in the
-  digest lines.
+- Changed: a daily look's evidence prints a finding with its number (`- note updates, finding 5862: reboot pending ...`)
+  exactly when the page lists it with at least one fix button, at any level (`Engine.fixable`: `status`'s own rows, less
+  an expired finding and a hog still inside its hold, that have a button by `Engine._actions`); every other finding's
+  line is as it was. An attention item may name the finding it is about (`"finding": <number>`, the number alone, read
+  by the same rule as `case`). A plain item naming a numbered finding of the look's host opens nothing and adds `still
+  shown as finding <n> (<that finding's text>): <item title>` to the look; the look's digest lines are untouched, and
+  the item has no `needs you` digest line, as one naming a case has none. A finding whose own case is open is read as
+  naming that case, numbered or not (our link, not the model's word), when the case the item names does not count: the
+  first link that counts is taken, the case the item names, then the finding's own. A plain item counts whichever open
+  case it names and reads `still open as case <id> (...)`; a security item counts only a case that pushes, so a finding
+  whose security case has pushed is not pushed a second time, even beside an open plain case the item also names. A
+  security item naming a numbered finding with no such case opens and pushes as before, since a finding pushes nothing
+  by being listed. In the sort before the cap of 3, a plain item naming a finding counts as named, by the shape of the
+  number alone, as `case` does. The look's prompt says that an open finding with a number is already on the page with
+  its fix button, and that a non-security item naming an open case or finding is not shown to the user as a case of its
+  own, so what the look found out about it belongs in the digest lines; it says that of a non-security item only, since
+  a security matter put only in a digest line pushes nothing.
 - Why we had to change: by 2026-11-26 the looks had 11 cases open about pending reboots beside 6 hosts' `reboot
   pending` findings, each finding with its Reboot button: 17 entries for 6 reboots in the list the user reads first.
   One host had two cases for the same kernel, another got a second when its target kernel moved, and one case said its
