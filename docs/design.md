@@ -3157,7 +3157,9 @@ leaves it alone.
   `first_seen` kept; otherwise it opens a new row. So a key's rows stay in the order they happened, and a change's `was`
   is the row before it.
 - A row a run doesn't have goes only when the run was whole: the block closed, not exit 3, not cut at the output cap. A
-  `binary` row waits for 7 days unseen as well, since a sample misses what wasn't running at that moment.
+  `binary` row waits for 7 days unseen as well, since a sample misses what wasn't running at that moment. While it
+  waits, each whole run that doesn't see it takes its `running` and `exposed:*` words off (`last_seen` stays), so a
+  stopped program never reads as running or open on a port; a run that sees it again gives them back.
 - A key printed twice in a run keeps its highest version, digits compared as numbers and the rest as text, in any
   order, so it can't churn from run to run.
 
