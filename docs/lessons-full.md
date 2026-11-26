@@ -1878,3 +1878,42 @@ entries go last, in the same commit as the change:
   show reaches the warn. Naming a state that was silent turns every type that sits in it into a lasting finding, so list
   the types known from their source to answer zeros for good in the skip list in the same change, and say that one
   missing from it shows the warn until it is listed.
+
+## 2026-11-26 A record the model reads carries a number it can name when the page offers the user a tap on it
+- Changed: a daily look's evidence prints a finding with its number (`- note updates, finding 5862: reboot pending ...`)
+  exactly when the page lists it with at least one fix button, at any level (`Engine.fixable`: `status`'s own rows, less
+  an expired finding and a hog still inside its hold, that have a button by `Engine._actions`); every other finding's
+  line is as it was. An attention item may name the finding it is about (`"finding": <number>`, the number alone, read
+  by the same rule as `case`). A plain item naming a numbered finding of the look's host opens nothing and adds `still
+  shown as finding <n> (<that finding's text>): <item title>` to the look; the look's digest lines are untouched, and
+  the item has no `needs you` digest line, as one naming a case has none. A finding whose own case is open is read as
+  naming that case, numbered or not (our link, not the model's word), when the case the item names does not count: the
+  first link that counts is taken, the case the item names, then the finding's own. A plain item counts whichever open
+  case it names and reads `still open as case <id> (...)`; a security item counts only a case that pushes, so a finding
+  whose security case has pushed is not pushed a second time, even beside an open plain case the item also names. A
+  security item naming a numbered finding with no such case opens and pushes as before, since a finding pushes nothing
+  by being listed. In the sort before the cap of 3, a plain item naming a finding counts as named, by the shape of the
+  number alone, as `case` does. The look's prompt says that an open finding with a number is already on the page with
+  its fix button, and that a non-security item naming an open case or finding is not shown to the user as a case of its
+  own, so what the look found out about it belongs in the digest lines; it says that of a non-security item only, since
+  a security matter put only in a digest line pushes nothing.
+- Why we had to change: by 2026-11-26 the looks had 11 cases open about pending reboots beside 6 hosts' `reboot
+  pending` findings, each finding with its Reboot button: 17 entries for 6 reboots in the list the user reads first.
+  One host had two cases for the same kernel, another got a second when its target kernel moved, and one case said its
+  host had no fix tool beside that host's Reboot button: a second answer to one question, which disagreed with the
+  first. The scout found it, and the user accepted its suggestion.
+- Original design was wrong because: the 2026-11-16 change gave the look an id for every open case, so it could say
+  "already open", but a finding is not a case: a finding usually has none, so the look had nothing to name, and its only
+  way to say "the user should reboot" was a new case. The title match against the looks' own open items did not hold
+  either, as the model worded the same matter differently from day to day. The first build of this change then drew the
+  line by level: it numbered warn and fail findings, the levels the page counts as needing the user, and missed the
+  matter it was for, because `reboot pending` is a note by its tool's own design (`tools/updates/run`), with a Reboot
+  button: it numbered none of the 6, and its tests passed because their reboot finding was a warn made for the test.
+  Review found it; a list of levels was a second answer to what the page offers a tap on.
+- Lesson: when a model must not raise again what the user already has, number every kind of record it reads that the
+  page offers them a tap on, not only the kind that showed the problem first, and decide it by the page's own rule in
+  one place (the rows it shows, with the buttons it draws), never by a level or any list of ours that the page does not
+  use: what the user can act on from the page is not a level. Where the model's pointer is a record that has its own
+  case, read our link (a finding's case), not the model's word, so the rules that already judge a case judge it. Test it
+  with the real card output (a note and its button, as the tool prints them), not a stand-in at another level. The
+  2026-11-16 lesson, for findings.

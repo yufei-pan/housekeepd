@@ -2043,7 +2043,9 @@ model's old fixed name, matching on structure (the field, the timeline kind, the
 
 **The daily look.** At `look_at` each reachable host gets a look case: processes, services, its findings and recent
 cases, and the inbox notes that are due. Its lines go into the digest, which waits up to 15 minutes for them.
-Its verdict's fields are `why`, `digest`, `attention` (what needs the user, a case each) and `resolved`
+Its verdict's fields are `why`, `digest`, `attention` (what needs the user, a case each: a plain item that names an
+open case, a finding whose own case is open, or a finding the page lists with a fix button opens none; a security item
+opens none only when the open case it names pushes, or its named finding's own does) and `resolved`
 (the open attention items its check found gone, by id: "The daily look closes what it found gone", under Cases).
 A security problem is an attention item with `"security": true`, opened as a security case titled by the item and
 matched by that title against the open security cases the looks raised; items marked security go first, so the
@@ -2053,22 +2055,50 @@ cap of 3 never cuts one. Every open case in the evidence carries its id, and an 
 <id> (<that case's title>): <item title>` to the look, as a title match adds `still open: <title>`; the case's own
 title is there so a wrong id shows as one. A security item counts as open that way only when the case it names
 pushes (kind `security`, or a note flagged security; a title match reads only the security cases a look raised): one
-naming any other case is judged by its title, and opens a security case, as before. A security item's words also go onto the case it names, as an
+naming any other case is judged by its title, and opens a security case, as before, unless the finding it also names has
+a case of its own that pushes (below). A security item's words also go onto the case it names, as an
 `attention` line (`the daily look (case <n>) named this case for: <item title>: <its first why line>`): a wrong id
 silences the item, and the case the user was pushed about is then the only place its words are kept. A plain item
 leaves no line on the case it names: the line would count as activity, and an open ask or idea goes idle, or expires,
-by its last line. Items that name no case id come before those that name one, within each of the security class and the
-rest, before the cap of 3, so the cap does not drop a new matter in favour of one already open (an item naming an open
-case opens nothing, and the model raises open matters daily). The sort reads only the shape of the id (the number
-alone), not whether it names an open case: that is decided after the verdict is read, so an id that names no open case
-still sorts as named, and with 4 or more items the cap can cut it though it would have opened (a shape not seen in 27
-real looks). Why: on 2026-11-14 a root login opened finding security case
+by its last line. Items that name no case id (nor, for a plain item, a `finding` number: see below) come before those
+that name one, within each of the security class and the rest, before the cap of 3, so the cap does not drop a new
+matter in favour of one already open (an item naming an open case opens nothing, and the model raises open matters
+daily). The sort reads only the shape of the id (the number alone; a plain item's `finding` number likewise), not
+whether it names an open case: that is decided after the verdict is read, so an id that names no open case still sorts
+as named, and with 4 or more items the cap can cut it though it would have opened (a shape not seen in 27 real looks).
+Why: on 2026-11-14 a root login opened finding security case
 556 (pushed), and the next look raised the same login as a security item while its why said "Already open as a
 case.": a finding's case has no title a look's item could match, and the prompt's "one already open as a case needs
 no second one" (since 2026-11-03) did not hold the model; it opened 564 and pushed again. Since 2026-11-15 a look is not asked for a `security` of its own, and its parsed verdict keeps
 none (the stored field is always false): such a mark had no title but the summary's first line, so it matched an open
 case only while that line stayed word for word the same, and the local model set it for items it only listed as still
 open ("<host> is healthy ...": 4 of the 7 security cases looks opened from 2026-11-05 to 11-14, each pushed).
+A finding the page lists with at least one fix button carries its number in the evidence as well, at any level (`- note
+updates, finding 5862: reboot pending (kernel 6.1.1 -> 6.1.2)`): `Engine.fixable` answers it from the page's own rules,
+the rows `status` shows (not an expired finding, not a hog still inside its hold) that have a button by
+`Engine._actions` (less a tool that is off and a restart the site's list refuses), so the look and the page read the
+same rows and the same buttons (`_shown`, `_actions`; the page also folds repeated dismissable event notes into one row,
+which `fixable` does not: it reads the rows before the fold, a folded note has an open capture case, which the case link
+below answers first, and no tool prints a button for an event note today); every other finding's line is as it was, and
+a CaseBook with no engine numbers none. An item may name the finding it is about (`"finding": <number>`, the number
+alone, read as `case` is): a plain item naming a numbered finding of the look's host opens nothing and adds `still shown
+as finding <n> (<that finding's text>): <item title>` to the look. The look's own digest lines are untouched, so it can
+still mention the matter, but the item has no `<host>: needs you: <title>` digest line either, as one naming a case has
+none: that line stood for a case, and there is none. A finding of the host whose own case is open is read as naming that
+case, numbered or not (our link, not the model's word), when the case the item names does not count: the rules for `case`
+above then apply, so a plain item reads `still open as case <id> (...)`, and a security item counts only when that case
+pushes, its words go onto that case, and a finding whose security case has pushed is not pushed a second time by a
+look's item naming it, whether the item names only the finding or also another open case that does not push (the first
+link that counts is taken: the case the item names, then the finding's own). A security item naming a numbered finding
+that has no such case opens a security case and pushes as before, since a finding pushes nothing by being listed. A
+plain item naming a finding sorts with the items that name a case, before the cap, by the shape of the number alone, as
+`case` does. A number naming another host's finding, a closed one, one the page does not list with a fix button (no
+button, a held hog, an expired finding) that has no open case, or none, opens the item as before. Why: by 2026-11-26 the
+looks had 11 reboot cases open beside 6 hosts' `reboot pending` findings, each with its Reboot button: 17 lines for 6
+pending reboots in the list the user reads first, two cases for one kernel on one host, and one case saying a host had
+no fix tool beside that host's Reboot button. Only cases carried an id, so the 2026-11-16 rule had nothing to name a
+finding by. The reboot finding is a note (`tools/updates/run`), so the number is not tied to warn or fail: it follows
+the button.
 The first look also reviews each host's security baseline once: its known items. The seeded expected list is not part of
 it; the scout reviews it, through `listeners:<host>`.
 

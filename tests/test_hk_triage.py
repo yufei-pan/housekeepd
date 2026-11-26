@@ -239,6 +239,49 @@ def test_a_new_attention_item_is_kept_ahead_of_ones_naming_an_open_case():    # 
         ("a", False, None), ("b", False, None), ("c", False, None)]
 
 
+def test_an_attention_item_names_the_open_finding_it_is_about():
+    """By 2026-11-26 the looks had 11 reboot cases open beside 6 hosts' "reboot pending" findings, each finding with its
+    Reboot button. The look's prompt asks an item about a finding the page lists with a fix button, which the evidence
+    numbers, to name it as `finding`, and the verdict keeps the number as it keeps a case's id. What the evidence
+    numbers and what an item naming one does: tests/test_hk_look_findings.py."""
+    system, user = (m["content"] for m in messages_for(dict(RULE, kind="look"), "", "", [], [], "m"))
+    assert ('"finding" (optional): the number of the open finding in the evidence it is about, as the number alone, '
+            'with no "finding" or "#" before it} for things that need the user') in system
+    assert ('An open finding that has a number in the evidence is already on the user\'s page with its own fix button: '
+            'an item about a matter one of them shows must give that number as "finding", and then opens nothing new '
+            '(a security item opens all the same). A non-security item that names an open case or finding is not '
+            'shown to the user as a case of its own, so what the look found out about it belongs in the digest '
+            'lines.') in user
+
+    def kept(items):
+        look, _ = check_verdict({"why": "w", "attention": items}, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
+        return [(a["title"], a.get("case"), a.get("finding")) for a in look.attention]
+    # the number alone, read as a case id is (_case_id): a bool, "#5862" or "finding 5862" is no number
+    assert kept([{"title": "a", "finding": 5862}, {"title": "b", "finding": " 32 "}, {"title": "c", "finding": True}]) \
+        == [("c", None, None), ("a", None, 5862), ("b", None, 32)]
+    assert kept([{"title": "d", "finding": "#5862"}, {"title": "e", "finding": "finding 5862"},
+                 {"title": "f", "finding": 1.5, "case": 7}]) == [("d", None, None), ("e", None, None), ("f", 7, None)]
+
+
+def test_a_plain_item_naming_a_finding_sorts_as_named_as_one_naming_a_case_does():
+    """The sort reads only the shape of the number (_case_id), as it does for `case`: a plain item with a well-formed
+    `finding` sorts among the named ones, behind a new matter, even when that finding is closed, on another host or has
+    no fix button, so it opens as ever and the cap can cut it (the same trade-off as an id that names no open case). A
+    malformed number is no number, and a security item's `finding` does not count: it can open its case all the same."""
+    def kept(items):
+        look, _ = check_verdict({"why": "w", "attention": items}, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
+        return [(a["title"], a["security"], a.get("finding")) for a in look.attention]
+    shown_three = [{"title": "reboot", "finding": 32}, {"title": "unit", "finding": 9591},
+                   {"title": "disk", "finding": 7}]
+    assert kept(shown_three + [{"title": "NEW disk failing"}]) == [
+        ("NEW disk failing", False, None), ("reboot", False, 32), ("unit", False, 9591)]
+    assert kept([{"title": "s1", "security": True, "case": 1}, {"title": "s2", "security": True, "finding": 5},
+                 {"title": "p"}]) == [("s2", True, 5), ("s1", True, None), ("p", False, None)]
+    for bad in ("#5862", "finding 5862"):    # no number, so it sorts with the new matters, in the model's own order
+        assert kept([{"title": "x", "finding": bad}, {"title": "NEW"}, {"title": "y"}, {"title": "z"}]) == [
+            ("x", False, None), ("NEW", False, None), ("y", False, None)]
+
+
 def test_fields_kept_only_for_their_kinds():
     full = {"why": "w", "push": True, "settled": True, "security": True, "digest": ["d1", "d2", "d3", "d4"],
             "attention": [{"title": "t" * 100, "why": "because", "security": True}, {"title": ""}, "x",

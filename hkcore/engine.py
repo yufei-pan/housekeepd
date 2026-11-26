@@ -373,6 +373,8 @@ class Engine:
         self.cases = cases if cases is not None else CaseBook(store, config, hosts, notifier=notifier, clock=clock,
                                                               tools=tools)
         self.cases.outer = self._lock
+        # the daily look numbers these findings, and a plain attention item naming one opens no case
+        self.cases.fixable = self.fixable
         self._fixing = set()    # (host, key) of the findings a tapped fix is running for: no auto-fix starts then
         self.safe = SafeList(store, config, self.cases, self.tools, clock=clock, debounce=DEBOUNCE_RUNS,
                              fixing=self._fixing)    # offers, approved entries and their auto-runs
@@ -1785,9 +1787,25 @@ class Engine:
             self.agent.ask(case_id, ACCEPT_WORDS, now, you=False)
         return True
 
+    def _shown(self, opened, now):
+        """The open findings `opened` that the page lists: not expired, and not a hog still inside its hold. The one
+        rule, for status and for fixable."""
+        return [r for r in opened if (r["expires"] is None or r["expires"] > now) and not self._held(r, now)]
+
+    def fixable(self, host, now):
+        """{finding id: its row} for `host`'s findings that the page lists (_shown) with at least one fix button
+        (_actions), at any level: what the page offers the user a tap on. The daily look's evidence numbers exactly
+        these and a plain attention item naming one opens no case (CaseBook._after_verdict), so the look and the page
+        answer one question the same way. Takes no lock: the CaseBook calls it while it holds this engine's."""
+        rows = [r for r in self._shown(self.store.open_findings(), now) if r["host"] == host]
+        # each (tool, host)'s latest output once, however many findings it has: it can be 1 MiB (OUTPUT_CAP)
+        latest = {k: self.store.latest(*k) for k in {(r["tool"], host) for r in rows}}
+        cache = {}
+        return {r["id"]: r for r in rows if self._actions(r, latest, cache)}
+
     def status(self, now):
         opened = self.store.open_findings()
-        rows = [r for r in opened if (r["expires"] is None or r["expires"] > now) and not self._held(r, now)]
+        rows = self._shown(opened, now)
         secure = {(r["tool"], r["host"], r["ident"]): r for r in opened if r["kind"] == "security"}
         latest = {(r["tool"], r["host"]): r for r in self.store.all_latest()}
         host_rank = {h.name: i for i, h in enumerate(self.hosts)}

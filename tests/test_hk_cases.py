@@ -1375,6 +1375,18 @@ def test_a_plain_item_naming_an_open_case_leaves_no_line_on_it(store, book, noti
         "still open as case %d (app.service failed): app failing" % rule]
 
 
+def test_a_book_with_no_engine_numbers_no_finding_and_an_item_naming_one_opens_its_case(store, book, notifier):
+    # which findings the page lists with a fix button is the engine's to say (Engine.fixable, tested with the real card
+    # output in test_hk_look_findings.py): a book with none numbers no finding, and the item opens as on master
+    fid = store.upsert_finding("updates", "vps", "reboot", key="reboot", level="note", now=NOW, seen_streak=1,
+                               missing_streak=0, expires=None, text="reboot pending (kernel 6.1.1 -> 6.1.2)")
+    look = look_of(store, book, "vps", NOW + 600)
+    assert "- note updates: reboot pending (kernel 6.1.1 -> 6.1.2)" in book.evidence_for(look, NOW + 600)
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "Reboot vps", "finding": fid}]), None, NOW + 660)
+    assert list(items_on(store)) == ["Reboot vps"]
+    assert [ln["text"] for ln in store.lines(look["id"]) if ln["kind"] == "attention"] == []
+
+
 def test_a_look_names_an_open_security_review_and_it_stays_open(store, book):    # a review is no item a look raised
     review = store.add_case(host="vps", source="look", kind="review", ident="review:security", opened=NOW,
                             title="Security review: vps", priority=P_LOOK, deadline=NOW, triage="done")
