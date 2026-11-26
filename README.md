@@ -474,7 +474,9 @@ lists only the entries that need you; a suggestion naming no item of the review 
 
 **The daily look.** At `look_at` (07:30) the model looks over each host: processes, services, its findings and
 recent cases, and the inbox notes that are due. It writes a few lines into the digest, which waits up to 15
-minutes for it. Anything that needs you opens a case. The next morning's look checks the ones still open: one whose
+minutes for it. Anything that needs you opens a case, unless it is already open as a case, or already on the page as a
+warn or fail finding with its own buttons (a reboot pending, a failed unit): the look then names that case or finding
+and opens nothing, and its digest lines may still mention it. The next morning's look checks the ones still open: one whose
 cause its check found gone (a reboot done, a failed update that has since run) closes as `resolved by the daily look:
 <why>`, and the digest says so, in one line after what needs you (`Closed by the daily look: <n> (<host>: <title>;
 ...)`; the items only when one line holds them, else `see the page`). It never closes a security item, one with a turn

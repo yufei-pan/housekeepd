@@ -226,10 +226,12 @@ def test_a_reviews_evidence_is_cut_outside_a_span(engine, secret, hidden):    # 
 
 @pytest.mark.parametrize("secret, hidden", SECRETS)
 def test_a_daily_looks_evidence_is_cut_outside_a_span(engine, secret, hidden):    # CaseBook.evidence_for
-    first = "Open findings on vps:\n- warn host: "
+    def finding(text):    # the row's id is part of its line: the second write updates the first's row
+        return engine.store.upsert_finding("host", "vps", "k", key="k", level="warn", text=text, now=engine.clock.t,
+                                           seen_streak=1, missing_streak=0, expires=None)
+    first = "Open findings on vps:\n- warn host, finding %d: " % finding("x")
     text = straddle(secret, LOOK_EVIDENCE_MAX // 4 - len(first), into(secret, hidden)) + "z" * 70000
-    engine.store.upsert_finding("host", "vps", "k", key="k", level="warn", text=text, now=engine.clock.t,
-                                seen_streak=1, missing_streak=0, expires=None)
+    finding(text)
     out = engine.cases.evidence_for({"kind": "look", "ident": "daily", "host": "vps", "id": 0}, engine.clock.t)
     assert "bytes cut" in out
     no_piece(out.partition("[... ")[0], hidden)

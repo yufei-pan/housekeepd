@@ -1878,3 +1878,26 @@ entries go last, in the same commit as the change:
   show reaches the warn. Naming a state that was silent turns every type that sits in it into a lasting finding, so list
   the types known from their source to answer zeros for good in the skip list in the same change, and say that one
   missing from it shows the warn until it is listed.
+
+## 2026-11-26 Every kind of open record the model reads carries a number it can name
+- Changed: a daily look's evidence prints each open warn or fail finding with its number (`- warn updates, finding
+  5862: reboot pending ...`), and an attention item may name the finding it is about (`"finding": <number>`, the
+  number alone, read by the same rule as `case`). A plain item naming an open warn or fail finding on the look's host
+  opens nothing and adds `still shown as finding <n> (<that finding's text>): <item title>` to the look; the digest
+  lines are untouched. A note-level finding carries no number. A security item naming a finding is judged as before,
+  since a finding pushes nothing by being shown. In the sort before the cap of 3, a plain item naming a finding counts
+  as named. `NEEDS_YOU_LEVELS` (warn, fail) is the one list both the page's count of what needs you and the look's
+  rule read.
+- Why we had to change: by 2026-11-26 the looks had 11 cases open about pending reboots beside 6 hosts' `reboot
+  pending` findings, each finding with its Reboot button: 17 entries for 6 reboots in the list the user reads first.
+  One host had two cases for the same kernel, another got a second when its target kernel moved, and one case said its
+  host had no fix tool beside that host's Reboot button: a second answer to one question, which disagreed with the
+  first. The scout found it, and the user accepted its suggestion.
+- Original design was wrong because: the 2026-11-16 change gave the look an id for every open case, so it could say
+  "already open", but a finding is not a case: a warn finding usually has none, so the look had nothing to name, and
+  its only way to say "the user should reboot" was a new case. The title match against the looks' own open items did
+  not hold either, as the model worded the same matter differently from day to day.
+- Lesson: when a model must not raise again what the user already has, number every kind of record it reads that the
+  user already has where they act, not only the kind that showed the problem first; and only those: a record shown
+  but not on that list (a note) carries no number, so the model's judgment that it needs the user still opens a case.
+  The 2026-11-16 lesson, for findings.

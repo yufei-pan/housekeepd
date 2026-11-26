@@ -28,7 +28,7 @@ from hkcore.blocks import (LEVEL_ORDER, Walker, buttons_for, drop_detail, drop_s
                            parse, verdict_text)
 from hkcore.buttons import ButtonFilter
 from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S,
-                          UNREACHABLE, CaseBook, _reason, needs_you)
+                          NEEDS_YOU_LEVELS, UNREACHABLE, CaseBook, _reason, needs_you)
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.inventory import InventoryFilter
@@ -1801,12 +1801,12 @@ class Engine:
         rows.sort(key=lambda r: (-LEVEL_ORDER.get(r["level"], 0), card_order(r["tool"]),
                                  host_rank.get(r["host"], len(host_rank)), r["first_seen"], r["id"]))
         linked = {r["case_id"] for r in rows if r["case_id"] is not None}
-        counted = {r["case_id"] for r in rows if r["case_id"] is not None and r["level"] in ("warn", "fail")}
+        counted = {r["case_id"] for r in rows if r["case_id"] is not None and r["level"] in NEEDS_YOU_LEVELS}
         open_cases = [{**c, "needs_you": needs_you(c, linked, counted)} for c in self.cases.briefs(open_only=True)]
         agent = self.agent.status_part()
         # a prompt on a closed case (a fix can close it while Claude's next prompt waits) is in no open case's count
         closed_waiting = {p["case"] for p in agent["prompts"]} - {c["id"] for c in open_cases}
-        need = (sum(r["level"] in ("warn", "fail") for r in rows) + sum(c["needs_you"] for c in open_cases)
+        need = (sum(r["level"] in NEEDS_YOU_LEVELS for r in rows) + sum(c["needs_you"] for c in open_cases)
                 + len(closed_waiting))
         notes = sum(r["level"] == "note" for r in rows)
         actions = {}

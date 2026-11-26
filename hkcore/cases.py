@@ -84,6 +84,10 @@ NOTE_MAX = 4096    # bytes (UTF-8) of one inbox note
 #   3 times the longest measured note (1,287 bytes)
 NOTE_TITLE = 80    # characters of a note's first line kept as its title
 UNREACHABLE = "hk:unreachable"    # the engine's host-down finding: no daily look for that host
+# a finding at these levels is on the page's list of what needs the user (Engine.status counts them), with its own
+# buttons: a daily look's plain item naming one opens nothing (_after_verdict). A note is not on that list, so a look
+# that finds one needs the user opens a case for it
+NEEDS_YOU_LEVELS = ("warn", "fail")
 # bytes of a daily look's evidence (open findings and its recent cases; the open items the looks raised, and what
 # the last look closed, stand outside it, so a cut never reaches one). 16384 was passed on a busy day at the
 # triage-xhigh branch's why lengths (the hub, 2026-11-06: about 16.3 KB), and a cut loses cases from the
@@ -1396,12 +1400,14 @@ class CaseBook:
     def _after_verdict(self, case, v, now):
         """What a verdict does beyond the push, by kind: a note closes when settled and otherwise needs Claude Code;
         a daily look closes the items its check found gone (_look_resolved), opens its attention cases (none for an
-        item naming an open case on its host as its `case`, nor one whose title matches an open item a look raised)
-        and closes with its digest lines; a review keeps its suggestions, stays open for the user and marks the host
-        reviewed. Security in a deferred note, or a look's attention item marked security, opens a security case, which
-        pushes (a look's verdict keeps no `security` of its own: triage._KIND_FIELDS). A security item counts as naming
-        a case only when that case pushes (a security case, or a note flagged security); one naming any other case still
-        opens a security case and pushes, unless its title matches an open security case a look raised."""
+        item naming an open case on its host as its `case`, nor a plain item naming an open warn or fail finding on its
+        host as its `finding`, which the page already lists as needing the user, with its own buttons, nor one whose
+        title matches an open item a look raised) and closes with its digest lines; a review keeps its suggestions, stays open for the user and marks the
+        host reviewed. Security in a deferred note, or a look's attention item marked security, opens a security case,
+        which pushes (a look's verdict keeps no `security` of its own: triage._KIND_FIELDS). A security item counts as
+        naming a case only when that case pushes (a security case, or a note flagged security), and never counts as
+        naming a finding, which pushes nothing by being shown; one naming any other case still opens a security case and
+        pushes, unless its title matches an open security case a look raised."""
         kind, cid = case["kind"], case["id"]
         if kind == "note":
             if v.get("security") and not case.get("urgent"):
@@ -1418,6 +1424,8 @@ class CaseBook:
             open_att = [c for c in open_here.values() if _attention(c)]
             already = {_same_title(c["title"]) for c in open_att}    # a plain item matches either kind
             already_sec = {_same_title(c["title"]) for c in open_att if c["kind"] == "security"}
+            shown = {f["id"]: f for f in self.store.open_findings()
+                     if f["host"] == case["host"] and f["level"] in NEEDS_YOU_LEVELS}
             for n, a in enumerate(attention):
                 title = a.get("title") or case["title"]
                 sec = a.get("security") is True
@@ -1434,6 +1442,17 @@ class CaseBook:
                         why = (a.get("why") or [""])[0]
                         self.store.add_line(named["id"], now, "attention", "the daily look (case %d) named this case "
                                             "for: %s%s" % (cid, title, ": " + why if why else ""))
+                    continue
+                # a plain item about an open warn or fail finding: the page lists it as needing the user, with its own
+                # buttons, and a case beside it was a second answer to one question that could disagree with the first
+                # (by 2026-11-26 the looks had 11 reboot cases open beside 6 hosts' "reboot pending" findings, one
+                # saying its host had no fix tool beside that host's Reboot button). A security item still opens and
+                # pushes: a finding pushes nothing by being shown. The line names the finding by its own text, so a
+                # wrong number shows as one
+                found = None if sec else shown.get(a.get("finding"))
+                if found is not None:
+                    self.store.add_line(cid, now, "attention", "still shown as finding %d (%s): %s" % (
+                        found["id"], one_line(found["text"] or ""), title))
                     continue
                 # a security item is still open only as a security case: one open as a plain case still pushes
                 seen = (_same_title(LOOK_SECURITY + title) in already_sec if sec else
@@ -2095,8 +2114,12 @@ class CaseBook:
         if closes:
             head += ["", "Items the looks closed on %s, since the last look or in the last 24 h:" % host]
             head += [line(c) for c in reversed(closes)]
+        def numbered(f):    # one the page counts as needing the user has the number an item's `finding` names it by
+            # (_after_verdict); a note has none, so a look that finds one needs the user still opens a case
+            return ", finding %d" % f["id"] if f["level"] in NEEDS_YOU_LEVELS else ""
         lines = ["Open findings on %s:" % host]
-        lines += ["- %s %s: %s" % (f["level"], f["tool"], one_line(f["text"])) for f in findings] or ["(none)"]
+        lines += ["- %s %s%s: %s" % (f["level"], f["tool"], numbered(f), one_line(f["text"]))
+                  for f in findings] or ["(none)"]
         lines += ["", "Cases on %s still open, or closed since the last look or in the last 24 h:" % host]
         lines += [line(c) for c in reversed(rest)] or ["(none)"]
         return "\n".join(head) + "\n\n" + cap_output("\n".join(lines), LOOK_EVIDENCE_MAX, self.config.secrets())

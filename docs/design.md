@@ -2069,6 +2069,18 @@ no second one" (since 2026-11-03) did not hold the model; it opened 564 and push
 none (the stored field is always false): such a mark had no title but the summary's first line, so it matched an open
 case only while that line stayed word for word the same, and the local model set it for items it only listed as still
 open ("<host> is healthy ...": 4 of the 7 security cases looks opened from 2026-11-05 to 11-14, each pushed).
+An open warn or fail finding in the evidence carries its number as well (`- warn updates, finding 5862: reboot pending
+...`), and a plain item may name the one it is about (`"finding": <number>`, the number alone, read as `case` is): an
+item naming an open warn or fail finding on the look's host opens nothing and adds `still shown as finding <n> (<that
+finding's text>): <item title>` to the look; the digest lines are untouched, so the look can still mention it. Only
+warn and fail carry a number (`NEEDS_YOU_LEVELS`, which the page's count of what needs you reads too): the page lists
+those as needing the user, with their buttons, while a note is not on that list, so a look that finds a note needs the
+user still opens a case. A security item naming a finding is judged as before, since a finding pushes nothing by being
+shown; a plain one naming a finding sorts with the items that name a case, before the cap. A number naming another
+host's finding, a closed one or none opens the item as before. Why: by 2026-11-26 the looks had 11 reboot cases open
+beside 6 hosts' `reboot pending` findings, each with its Reboot button: 17 lines for 6 pending reboots in the list
+the user reads first, two cases for one kernel on one host, and one case saying a host had no fix tool beside that
+host's Reboot button. Only cases carried an id, so the 2026-11-16 rule had nothing to name a finding by.
 The first look also reviews each host's security baseline once: its known items. The seeded expected list is not part of
 it; the scout reviews it, through `listeners:<host>`.
 

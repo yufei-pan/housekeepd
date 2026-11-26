@@ -239,6 +239,40 @@ def test_a_new_attention_item_is_kept_ahead_of_ones_naming_an_open_case():    # 
         ("a", False, None), ("b", False, None), ("c", False, None)]
 
 
+def test_an_attention_item_names_the_open_finding_it_is_about():
+    """By 2026-11-26 the looks had 11 reboot cases open beside 6 hosts' "reboot pending" findings, each finding with
+    its Reboot button: the look's evidence numbers each open finding, and an item about one names it as `finding`."""
+    system, user = (m["content"] for m in messages_for(dict(RULE, kind="look"), "", "", [], [], "m"))
+    assert ('"finding" (optional): the number of the open finding in the evidence it is about, as the number alone, '
+            'with no "finding" or "#" before it} for things that need the user') in system
+    assert ('An open finding that has a number in the evidence is already on the user\'s page as needing them, with '
+            'its own buttons: an item about a matter one of them shows must give that number as "finding", and then '
+            'opens nothing new (a security item opens all the same).') in user
+
+    def kept(items):
+        look, _ = check_verdict({"why": "w", "attention": items}, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
+        return [(a["title"], a.get("case"), a.get("finding")) for a in look.attention]
+    # the number alone, read as a case id is (_case_id): a bool, "#5862" or "finding 5862" is no number
+    assert kept([{"title": "a", "finding": 5862}, {"title": "b", "finding": " 32 "}, {"title": "c", "finding": True}]) \
+        == [("c", None, None), ("a", None, 5862), ("b", None, 32)]
+    assert kept([{"title": "d", "finding": "#5862"}, {"title": "e", "finding": "finding 5862"},
+                 {"title": "f", "finding": 1.5, "case": 7}]) == [("d", None, None), ("e", None, None), ("f", 7, None)]
+
+
+def test_a_plain_item_naming_a_finding_sorts_as_named_and_a_security_one_does_not():
+    """A plain item naming a finding opens nothing, so the cap drops it before a new matter; a security item naming
+    only a finding still opens its case (_after_verdict), so it keeps its place among the new ones."""
+    def kept(items):
+        look, _ = check_verdict({"why": "w", "attention": items}, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
+        return [(a["title"], a["security"], a.get("finding")) for a in look.attention]
+    shown_three = [{"title": "reboot", "finding": 32}, {"title": "unit", "finding": 9591},
+                   {"title": "disk", "finding": 7}]
+    assert kept(shown_three + [{"title": "NEW disk failing"}]) == [
+        ("NEW disk failing", False, None), ("reboot", False, 32), ("unit", False, 9591)]
+    assert kept([{"title": "s1", "security": True, "case": 1}, {"title": "s2", "security": True, "finding": 5},
+                 {"title": "p"}]) == [("s2", True, 5), ("s1", True, None), ("p", False, None)]
+
+
 def test_fields_kept_only_for_their_kinds():
     full = {"why": "w", "push": True, "settled": True, "security": True, "digest": ["d1", "d2", "d3", "d4"],
             "attention": [{"title": "t" * 100, "why": "because", "security": True}, {"title": ""}, "x",
@@ -954,7 +988,7 @@ def test_daily_look_reads_open_findings_and_the_last_days_cases(world):
     user = body["messages"][1]["content"]
     assert body["reasoning_effort"] == "xhigh"
     assert "This is the daily look at vps" in user and "Open findings on vps:" in user
-    assert "- fail host: frps failed" in user
+    assert "- fail host, finding %d: frps failed" % store.case(rule)["finding_id"] in user    # its number, to name it
     assert "rule, open, id %d: frps failed (triage: frps lost its config)" % rule in user    # every open case's id (R39)
     assert "check vps's prune" in user    # the host's notes-and-cases view includes the note's case
     case = store.case(vps["id"])

@@ -575,10 +575,13 @@ def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
         # the real-model run 30 items were about an open matter, and 25 of them named its case). The sort reads only
         # the id's shape (_case_id), not whether it names an open case (_after_verdict decides that later): an id that
         # names no open case still sorts as named, and with 4 or more items the cap can cut it though it would have
-        # opened (not seen in 27 real looks)
+        # opened (not seen in 27 real looks). A plain item naming a finding sorts as named too (it opens nothing
+        # either); a security item's `finding` opens it all the same (_after_verdict), so it does not count there
         def rank(i):
             d = isinstance(i, dict)
-            return (not (d and i.get("security") is True), d and _case_id(i.get("case")) is not None)
+            sec = d and i.get("security") is True
+            return (not sec, d and (_case_id(i.get("case")) is not None
+                                    or not sec and _case_id(i.get("finding")) is not None))
         for item in sorted(_list(v, "attention"), key=rank):
             if not isinstance(item, dict) or not isinstance(item.get("title"), str):
                 continue
@@ -589,6 +592,9 @@ def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
                 named = _case_id(item.get("case"))    # the id it names; _after_verdict opens nothing for one open here
                 if named is not None:
                     verdict.attention[-1]["case"] = named
+                shown = _case_id(item.get("finding"))    # the finding it names: a number of the same shape
+                if shown is not None:
+                    verdict.attention[-1]["finding"] = shown
         verdict.resolved, note = _resolved(v.get("resolved"), known)
     if kind == "review":
         verdict.suggestions, note = _suggestions(_list(v, "suggestions"), keys, known)
@@ -646,7 +652,9 @@ _FIELDS = {
     "digest": '"digest": at most 3 short lines for the user\'s morning digest',
     "attention": '"attention": at most 3 items {"title" (at most 80 characters), "why", "security": true/false, '
                  '"case" (optional): the id of the open case in the evidence it is about, as the number alone, '
-                 'with no "id", "#" or "case" before it} for things that need the user',
+                 'with no "id", "#" or "case" before it, "finding" (optional): the number of the open finding in the '
+                 'evidence it is about, as the number alone, with no "finding" or "#" before it} for things that '
+                 'need the user',
     "resolved": '"resolved" (optional): items {"id", "why"} for the open items a daily look raised (the evidence\'s '
                 'first list) whose cause you checked with the read-only tools and found gone; "why" is one short line '
                 "on what the check showed. Leave out any you are not sure of: it stays open for the user",
@@ -699,7 +707,10 @@ TASKS = {
             "Write what the user should know into the digest; anything new that needs the user is an attention "
             "item. Every open case in the evidence has its id: an item about a matter one of them already covers must "
             "give that id as \"case\", and then opens nothing new, since the user already has it (a security item "
-            "only when that case is a security case). An open item a daily look raised (the first list): "
+            "only when that case is a security case). An open finding that has a number in the evidence is already "
+            "on the user's page as needing them, with its own buttons: an item about a matter one of them shows must "
+            "give that number as \"finding\", and then opens nothing new (a security item opens all the same). "
+            "An open item a daily look raised (the first list): "
             "when the tools show that its cause is gone, name it under resolved; when you are not sure, leave it open.",
     "review": "This is the one-time review of %(host)s's first security baseline (the evidence lists it). Give a "
               "suggestion only for an entry that needs the user's attention: close it, move it to the tailnet, or "
