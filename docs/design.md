@@ -2085,7 +2085,7 @@ alone, read as `case` is): a plain item naming a numbered finding of the look's 
 as finding <n> (<that finding's text>): <item title>` to the look. The look's own digest lines are untouched, so it can
 still mention the matter, but the item has no `<host>: needs you: <title>` digest line either, as one naming a case has
 none: that line stood for a case, and there is none. A finding of the host whose own case is open is read as naming that
-case, numbered or not (our link, not the model's word), when the item names no open case itself: the rules for `case`
+case, numbered or not (our link, not the model's word), when the case the item names does not count: the rules for `case`
 above then apply, so a plain item reads `still open as case <id> (...)`, and a security item counts only when that case
 pushes, its words go onto that case, and a finding whose security case has pushed is not pushed a second time by a
 look's item naming it, whether the item names only the finding or also another open case that does not push (the first
