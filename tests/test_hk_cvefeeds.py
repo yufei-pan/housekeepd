@@ -6,7 +6,8 @@ import sys
 
 import pytest
 
-from hk_testlib import FEED_FIXTURES, HK, FakeFeeds, feed_fixture, padded_kev, padded_tracker, py39
+from hk_testlib import (FEED_FIXTURES, HK, KERNEL_CANARY, FakeFeeds, feed_fixture, kernel_entries, kernel_records,
+                        padded_kev, padded_tracker, py39)
 
 sys.path.insert(0, str(HK / "tools" / "cve"))
 import cvefeeds    # noqa: E402
@@ -1260,3 +1261,158 @@ def test_ubuntu_status_agreeing_rows_and_notes_beside_a_word_are_one():
 def test_is_version_is_dpkgs_shape():
     assert all(map(cvefeeds.is_version, ["1.0", "1:9.6p1-3ubuntu13.3", "2.42-4ubuntu2.10", "1.0~rc1+dfsg-1"]))
     assert not any(map(cvefeeds.is_version, ["", "-1", "v1.0", "1.0 1", "a1", None, "1.0\n"]))
+
+
+# -- The running kernel by the known-exploited list (pacman), on the real records of 2026-11-28 ---------------------------
+
+@pytest.mark.parametrize("release, version", [
+    ("7.2.14-arch1-1", "7.2.14"), ("6.12.116-1-rpi", "6.12.116"), ("6.12.50-1-lts", "6.12.50"),
+    ("7.1.2-zen1-1-zen", "7.1.2"), ("6.18.3-1-aarch64", "6.18.3"), ("6.12.47+rpt-rpi-v8", "6.12.47"),
+    ("7.0.14-28-pve", "7.0.14"), ("6.19.10", "6.19.10"),
+    ("7.3.0-rc4-1-mainline", None),    # a release candidate's numbers name a release it is older than
+    ("4.19", None), ("6.1.2.300-x", None), ("", None), ("garbage", None), (None, None),
+    ("\u0667.\u0662.\u0661\u0664-arch1-1", None),    # digits of another script
+])
+def test_the_upstream_version_of_a_kernel_release(release, version):
+    assert cvefeeds.upstream_version(release) == version
+
+
+def kernel_record(cve):
+    return kernel_records()[cve]
+
+
+def verdict(cve, version):
+    return cvefeeds.kernel_verdict(kernel_record(cve), version)
+
+
+@pytest.mark.parametrize("version, fixed", [
+    ("4.14.0", "5.10.254"), ("5.10.253", "5.10.254"), ("5.11.0", "5.15.204"), ("6.12.84", "6.12.85"),
+    ("6.19.0", "6.19.12"), ("6.19.11", "6.19.12")])
+def test_the_canarys_real_record_is_open_within_each_span_with_that_spans_fix(version, fixed):
+    assert verdict("CVE-2026-31431", version) == (True, (fixed,))
+
+
+@pytest.mark.parametrize("version", ["4.13.9", "5.10.254", "6.12.85", "6.12.100", "6.19.12", "7.0.0", "7.2.14"])
+def test_the_canarys_real_record_is_not_open_at_a_fix_or_outside_every_span(version):
+    assert verdict("CVE-2026-31431", version) == (False, ())
+
+
+def test_two_part_versions_in_a_real_record_read_as_x_y_0():
+    # CVE-2026-53266 holds `5.4.73..5.5` and `5.9.2..5.10`, and a span from 5.10.0 on
+    assert verdict("CVE-2026-53266", "5.4.80") == (True, ("5.5",))
+    assert verdict("CVE-2026-53266", "5.9.2") == (True, ("5.10",))
+    assert verdict("CVE-2026-53266", "5.5.0").open is False and verdict("CVE-2026-53266", "5.9.1").open is False
+    assert verdict("CVE-2026-53266", "5.10.0") == (True, ("5.10.259",))
+
+
+def test_versions_compare_as_numbers_not_text():
+    assert verdict("CVE-2026-31431", "6.12.100").open is False    # above 6.12.85, though "1" sorts before "8"
+    assert verdict("CVE-2026-31431", "6.12.9") == (True, ("6.12.85",))
+
+
+@pytest.mark.parametrize("cve, version", [
+    ("CVE-2024-1086", "6.1.0"),    # git commits only, and mainline tags in `versions`
+    ("CVE-2014-0196", "3.14.0"),    # no `affected` at all
+    ("CVE-2021-22555", "5.11.5"),    # inside its `unresolved_ranges` (NVD's), still never read
+    ("CVE-2016-5195", "7.0.9"),    # inside another product's `unresolved_ranges`: never open
+])
+def test_a_real_record_with_no_version_data_is_not_judged(cve, version):
+    assert verdict(cve, version) is None
+
+
+def test_the_real_records_of_the_37_kernel_entries():
+    """C1's numbers as of 2026-11-28, and the forced outcome at 6.19.10: the four NVD names too (design check)."""
+    records = kernel_records()
+    entries = [cve for cve, e in kernel_entries().items() if cvefeeds.is_kernel_entry(e)]
+    assert sorted(entries) == sorted(records) and len(records) == 37
+    judged = {cve for cve, r in records.items() if r and cvefeeds.kernel_verdict(r, "7.2.14") is not None}
+    assert len(judged) == 12 and [cve for cve, r in records.items() if r is None] == ["CVE-2010-3904"]
+    assert all(cvefeeds._good_record(r) for r in records.values() if r)
+    hits = {cve: cvefeeds.kernel_verdict(r, "6.19.10").fixed for cve, r in records.items() if cve in judged
+            and cvefeeds.kernel_verdict(r, "6.19.10").open}
+    assert hits == {"CVE-2026-31431": ("6.19.12",), "CVE-2026-46300": ("7.0.10",), "CVE-2026-53266": ("7.0.13",),
+                    "CVE-2026-53362": ("7.1.3",)}
+    assert not [cve for cve in judged if cvefeeds.kernel_verdict(records[cve], "7.2.14").open]
+
+
+def kernel_entry_of(*ranges, package=None, events=None):
+    """A record of one `Linux`/`Kernel` entry holding `ranges` ([(introduced, fixed)], fixed None for none), beside a
+    GIT entry as the real ones have."""
+    git = {"ranges": [{"type": "GIT", "repo": "https://git.kernel.org/x", "events": [{"introduced": "0"}, {"fixed": "abc"}]}]}
+    made = [{"type": "ECOSYSTEM", "events": [{"introduced": a}] + ([{"fixed": b}] if b else [])} for a, b in ranges]
+    own = {"package": package or {"name": "Kernel", "ecosystem": "Linux"}, "ranges": made}
+    if events is not None:
+        own["ranges"] = [{"type": "ECOSYSTEM", "events": events}]
+    return {"id": "CVE-2026-9999", "affected": [git, own]}
+
+
+@pytest.mark.parametrize("record", [
+    kernel_entry_of(events=[{"introduced": "6.1.0"}, {"limit": "6.2.0"}]),    # an event key the rule doesn't know
+    kernel_entry_of(events=[{"introduced": "6.1.0", "fixed": "6.1.5"}]),    # two keys in one event
+    kernel_entry_of(events=[{"introduced": "6.1.0"}, {"fixed": "6.19-rc3"}]),    # a version of another shape
+    kernel_entry_of(events=[{"introduced": "6.1.0"}, {"fixed": "6.1.0.300"}]),    # four numbers
+    kernel_entry_of(events=[{"introduced": 6}, {"fixed": "6.1.5"}]),    # a number, not a version
+    kernel_entry_of(events=[]),    # a range with nothing in it
+    kernel_entry_of(),    # an entry with no range
+    {"id": "CVE-2026-9999", "affected": [{"package": {"name": "Kernel", "ecosystem": "Linux"},
+                                         "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}]}]}]},
+    kernel_entry_of(("6.1.0", "6.1.5"), package={"name": "kernel", "ecosystem": "Linux"}),    # not its spelling
+    kernel_entry_of(("6.1.0", "6.1.5"), package={"name": "Kernel", "ecosystem": "Linux:6"}),
+])
+def test_a_shape_the_rule_does_not_know_leaves_the_record_not_judged(record):
+    assert cvefeeds.kernel_verdict(record, "6.1.2") is None
+
+
+def test_one_unknown_range_beside_good_ones_leaves_the_whole_record_not_judged():
+    record = kernel_entry_of(("6.1.0", "6.1.5"))
+    record["affected"][1]["ranges"].append({"type": "GIT", "events": [{"introduced": "0"}]})
+    assert cvefeeds.kernel_verdict(record, "6.1.2") is None
+
+
+def test_an_introduced_with_no_end_is_open_ever_after_and_names_no_fix():
+    record = kernel_entry_of(("6.1.0", "6.1.5"), ("6.6.0", None))
+    assert cvefeeds.kernel_verdict(record, "6.6.0") == (True, ())
+    assert cvefeeds.kernel_verdict(record, "9.0.0") == (True, ())
+    assert cvefeeds.kernel_verdict(record, "6.5.9") == (False, ())
+
+
+def test_last_affected_closes_above_itself_and_names_no_fix():
+    record = kernel_entry_of(events=[{"introduced": "6.1.0"}, {"last_affected": "6.1.7"}])
+    assert cvefeeds.kernel_verdict(record, "6.1.7") == (True, ())
+    assert cvefeeds.kernel_verdict(record, "6.1.8") == (False, ())
+
+
+def test_a_range_of_several_spans_and_events_out_of_order_read_by_osvs_rule():
+    record = kernel_entry_of(events=[{"fixed": "6.6.3"}, {"introduced": "6.1.0"}, {"fixed": "6.1.4"},
+                                     {"introduced": "6.6.0"}])
+    assert cvefeeds.kernel_verdict(record, "6.1.3") == (True, ("6.1.4",))
+    assert cvefeeds.kernel_verdict(record, "6.2.0") == (False, ())
+    assert cvefeeds.kernel_verdict(record, "6.6.1") == (True, ("6.6.3",))
+    assert cvefeeds.kernel_verdict(record, "6.6.3") == (False, ())
+
+
+def test_introduced_zero_opens_from_the_start():
+    assert cvefeeds.kernel_verdict(kernel_entry_of(("0", "5.0")), "2.6.0") == (True, ("5.0",))
+
+
+def test_a_verdict_asks_an_upstream_version():
+    with pytest.raises(ValueError):
+        cvefeeds.kernel_verdict(kernel_record("CVE-2026-31431"), "7.2.14-arch1-1")
+
+
+def test_the_kernel_entries_of_the_real_list():
+    entries = kernel_entries()
+    pairs = {(e["vendorProject"], e["product"]) for e in entries.values() if cvefeeds.is_kernel_entry(e)}
+    assert pairs == {("Linux", "Kernel"), ("Android", "Kernel"), ("Android", "Android Kernel")}
+    others = {(e["vendorProject"], e["product"]) for e in entries.values() if not cvefeeds.is_kernel_entry(e)}
+    assert others == {("Arm", "Mali GPU Kernel Driver"), ("Microsoft", "DirectX Graphics Kernel (DXGKRNL)"),
+                      ("F5", "BIG-IP Traffic Management Microkernel"), ("Android", "Framework")}
+    assert sum(e["vendorProject"] == "Linux" for e in entries.values() if cvefeeds.is_kernel_entry(e)) == 32
+    for vendor, product in (("linux", "kernel"), ("Linux", "kernel"), ("LINUX", "Kernel"), ("Linux", "Kernel ")):
+        assert not cvefeeds.is_kernel_entry({"vendorProject": vendor, "product": product})
+
+
+def test_the_canary_is_a_kernel_entry_open_at_its_version_in_its_real_record():
+    cve, version = cvefeeds.KERNEL_CANARY
+    assert cve == KERNEL_CANARY and cvefeeds.is_kernel_entry(kernel_entries()[cve])
+    assert verdict(cve, version) == (True, ("6.19.12",))

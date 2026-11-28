@@ -663,8 +663,9 @@ class FakeFeeds(ThreadingHTTPServer):
     `hits` overrides. `dead_pages` makes every page after the first a 500. `kev_doc` and `tracker_doc` are served as
     they stand, padded past the floor at the start.
 
-    `vulns` holds records by ID for GET /v1/vulns/<id> (replies key "/v1/vulns"); an ID it lacks is a 404 whose body is
-    the error shape OSV gives a 400: `code` and `message`. `endless` names packages /v1/query must never be asked for.
+    `vulns` holds records by ID for GET /v1/vulns/<id> (replies key "/v1/vulns"), the kernel's canary's real one
+    from the start (KERNEL_CANARY); an ID it lacks is a 404 whose body is the error shape OSV gives a 400: `code` and
+    `message`. `endless` names packages /v1/query must never be asked for.
     `ubuntu_records` holds Ubuntu's records by CVE for GET <ubuntu>/<CVE>.json (replies key "/ubuntu"); a CVE it lacks is
     Ubuntu's 404, `{"message": ...}`.
 
@@ -682,7 +683,7 @@ class FakeFeeds(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), _FeedsHandler)
         self.hits = {}
         self.records = {}
-        self.vulns = {}
+        self.vulns = {KERNEL_CANARY: kernel_records()[KERNEL_CANARY]}
         self.ubuntu_records = {}
         self.endless = set()    # package names whose /v1/query fails: a real one for a kernel never ends
         self.page_size = 1000
@@ -859,10 +860,25 @@ def feed_fixture(name):
     return json.loads((FEED_FIXTURES / name).read_text())
 
 
+KERNEL_CANARY = "CVE-2026-31431"    # cvefeeds.KERNEL_CANARY's: the kernel entry a pacman host's run must find on the list
+
+
+def kernel_entries():
+    """KEV's real kernel entries (37) and six other entries, by CVE, as read 2026-11-28 (tests/fixtures/cve/kev-kernel.json
+    says how it was cut)."""
+    return {e["cveID"]: e for e in feed_fixture("kev-kernel.json")["vulnerabilities"]}
+
+
+def kernel_records():
+    """OSV's record of each of KEV's 37 kernel entries by CVE, None for OSV's 404, as read 2026-11-28
+    (tests/fixtures/cve/osv-kernel.json says how it was cut)."""
+    return feed_fixture("osv-kernel.json")["records"]
+
+
 def padded_kev(size=1000):
-    """The captured KEV list, its three real entries first, padded to `size` entries."""
+    """The captured KEV list, its three real entries and the kernel's canary entry first, padded to `size` entries."""
     doc = feed_fixture("kev.json")
-    real = doc["vulnerabilities"]
+    real = doc["vulnerabilities"] + [kernel_entries()[KERNEL_CANARY]]
     doc["vulnerabilities"] = real + [dict(real[0], cveID="CVE-2000-%05d" % i) for i in range(size - len(real))]
     doc["count"] = len(doc["vulnerabilities"])    # the real list states its own length
     return doc
