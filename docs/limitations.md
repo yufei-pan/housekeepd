@@ -1609,20 +1609,51 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-17, chief's decision C97 (not the user's words; the user may reverse it): Q26's option A, a known
   limitation with a README line.
 
-### A pacman host without kernel-modules-hook has its running kernel Not asked until the reboot
+### On a pacman host the tracker's kernel groups are matched to the installed kernel package, not the running kernel
 - Kind: known limitation.
-- What the operator sees: on a pacman host without kernel-modules-hook (a stock Arch Linux install), a kernel upgrade
-  removes the running kernel's folder (or leaves only a DKMS module's files in it), so from the upgrade to the reboot
-  the CVE card lists the running kernel under "Not asked", and the tracker is asked about the installed kernel, which
-  doesn't run yet: a bug the upgrade fixed reads as fixed while the old kernel still runs.
-- Why: `uname -r` still names the running release, but not which package it came from or which part of it is that
-  package's version. The kind (`pkgbase`) in the kernel's folder answers both (`hkinv.replaced_kernel`): the package
-  that owns the installed kernel of that kind, and the ending to cut off the release. The hook keeps the folder until
-  the reboot; without it only a guess ties the release to a package (by the release's ending, or from pacman's log of
-  what was installed when the host booted), and each would be a new part.
-- Revisit when: a watched pacman host has no kernel-modules-hook.
-- Approved: 2026-11-17, chief's decision C98 (not the user's words; the user may reverse it): Q32's option A, a known
-  limitation with a README line.
+- What the operator sees: on a pacman host the tracker's groups for a kernel package (`linux`, `linux-lts` and the
+  like) are compared with the installed package's version, not with the kernel that runs: from an upgrade to the
+  reboot, a bug the upgrade fixed reads as fixed to the tracker while the old kernel still runs. They count on the
+  card ("N known CVEs"; one for a known-exploited CVE as "known exploited, no service runs any", with its `--detail`
+  row), and one for a known-exploited CVE makes no finding for being the kernel: it is judged as any package is (a
+  finding only where a service is seen running, mapping or holding open a file of the package, or its file list
+  doesn't read). The running kernel's known-exploited bugs push through the list's own kernel entries, judged against
+  the kernel as it runs (the two entries below say what that leaves out).
+- Why: the tracker names a kernel only by its package and version, which an upgrade replaces before the reboot;
+  matching its groups to the running kernel needed a translation of the release back into a package version (R54's
+  `hkinv.replaced_kernel`, which needed kernel-modules-hook's folder), and the tracker has filed one kernel group since
+  early 2023 (CVE-2026-31431, which the list's records judge too). One question, one answer: the source that names the
+  kernel as it runs answers it.
+- Revisit when: the tracker files a kernel group for a known-exploited CVE that the list's kernel records can't judge.
+- Approved: 2026-11-26, the user (through chief): Q34 with Q35's L3, "The second source alone (Recommended)". It
+  replaces "A pacman host without kernel-modules-hook has its running kernel Not asked until the reboot" (chief's
+  decision C98, 2026-11-17), which no longer holds: no hook or folder is read.
+
+### A known-exploited kernel bug with no version data is not judged
+- Kind: known limitation.
+- What the operator sees: on a pacman host the card's kernel line counts the known-exploited list's kernel entries
+  whose OSV record has no version data the rule reads ("25 more have none and are not judged": 25 of the 37 on
+  2026-11-28), `--detail` names them by reason (no version ranges in OSV's record; OSV has no record), and none of them
+  can push. A record that loses its ranges moves to not judged, and an open finding on it closes.
+- Why: their records carry git commits of mainline or nothing; all were assigned before the kernel's own CVE authority
+  began (February 2024), whose records all carry ranges, and NVD's data says none of the 25 reaches a kernel at 6.8.0 or
+  later (asked 2026-11-20). Judging them needs a second feed (NVD's CPE match, which the design check measured and left
+  out: a new feed with its own parsing, and a CVE it has not analysed is silently absent).
+- Revisit when: a watched pacman host runs a kernel below 6.8, or an entry joins the not-judged count that NVD says
+  reaches a current kernel.
+- Approved: 2026-11-22, chief's decision C186 (not the user's words; the user may reverse it).
+
+### A pacman host's kernel is judged by its upstream version alone
+- Kind: known limitation.
+- What the operator sees: a bug the distribution patched before upstream's release still shows (and pushes) until the
+  kernel reaches upstream's fixed version: a fixed bug shown, never an open one hidden. A kernel that names an upstream
+  version without following upstream's stable releases is misjudged. A pacman container is judged by its host's kernel,
+  whose release it reports. A release candidate (`-rc`) is Not asked ("the running kernel").
+- Why: the upstream version is the one name the kernel's own CVE records and `uname -r` share; anything else needs a
+  rule per packager. A release candidate's numbers name the release it comes before, so a fix in that release would
+  read as present.
+- Revisit when: a false push from it.
+- Approved: 2026-11-22, chief's decision C186 (not the user's words; the user may reverse it).
 
 ### A note from the update run can't be dismissed
 - Kind: known limitation.

@@ -1917,3 +1917,35 @@ entries go last, in the same commit as the change:
   case, read our link (a finding's case), not the model's word, so the rules that already judge a case judge it. Test it
   with the real card output (a note and its button, as the tool prints them), not a stand-in at another level. The
   2026-11-16 lesson, for findings.
+
+## 2026-11-28 Before keeping a translation, look for a source that already names the thing as it runs
+- Changed: on a pacman host the CVE watch judges the running kernel by the known-exploited list's own kernel entries
+  (`vendorProject` `Linux` or `Android`, `product` `Kernel` or `Android Kernel`): OSV's record of each, read by its ID,
+  whose `Linux`/`Kernel` ranges (one per stable branch) are compared with the upstream version `uname -r` starts with.
+  A hit is `cve:kev/linux:<CVE>`, on the constant carrier `linux` whatever package the kernel came from; a record with
+  no version data is counted and named, never judged; a canary (CVE-2026-31431 open at 6.19.11) vouches for the
+  list's naming and the records' shape. The tracker is asked of every installed package at its installed version,
+  kernel packages included, with none marked as the running kernel, so its kernel groups count on the card and push
+  nothing for being the kernel. `hkinv.replaced_kernel` (2026-11-17), the `running` argument of `tracker_subjects` and
+  `host_subjects`, and pacman's use of `hkinv.kernel_package` (its `KERNEL_FILE` entry) are gone, and so is the known
+  limitation "A pacman host without kernel-modules-hook has its running kernel Not asked until the reboot", replaced by
+  a smaller one (the tracker's kernel groups are matched to the installed package) and two new ones (records with no
+  version data; the upstream version alone).
+- Why we had to change: the tracker's kernel groups had stopped: of its 388 groups naming a `linux*` package, one came
+  after early 2023 (AVG-2908, CVE-2026-31431), and none ever named `linux-rpi`, so a board's kernel was asked of
+  nothing. The list meanwhile held 32 `Linux | Kernel` entries, 23 added since 2023: a host at 6.19.12 (AVG-2908's fix)
+  had three known-exploited kernel bugs open that the card called "none known exploited". The user picked a second
+  source for the kernel (Q33, 2026-11-17, "Add a second source for the kernel (Recommended)"), then the second source as
+  the only judge of the running kernel (Q34, 2026-11-26, "The second source alone (Recommended)").
+- Original design was wrong because: the 2026-11-17 lesson took it as given that no place shares a name for the
+  running kernel, since the one source asked (the tracker) speaks only package versions, so R54 turned the release back
+  into a package version: a folder that only kernel-modules-hook keeps, one installed package per kind, and a `.0` rule
+  that a packager could break. A source that speaks the release's own name existed (the kernel's own CVE authority
+  writes upstream versions, and `uname -r` starts with one, for every packager); only the tracker had been asked. With
+  both sources judging one kernel, both could hit one CVE, so they would have needed one shared carrier, and the
+  tracker's half would still vanish in the upgrade window without the hook.
+- Lesson: before writing a translation between two names, look for another source of the same answer that already
+  uses the name the thing carries as it runs; where there is one, ask it, and drop the translation and the state it
+  needed. When two sources could answer one question, let one answer it, the one that names the thing as it runs, so
+  its key can't move and the other's gaps don't decide it. This bounds 2026-11-17 "One translation where no place
+  shares a name": "no place" includes the sources not asked yet.
