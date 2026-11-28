@@ -734,23 +734,26 @@ def anothers_fuse(m, ids):
     return False
 
 
-def filesystems(mounts, globs):
+def filesystems(mounts, globs, every=False):
     """{major:minor: the Mount that names it} for each real filesystem that is writable, or that `stop_of` reads as
     stopped; never one read-only by its nature, nor one with a mount that says `ro` where the filesystem does too (not
     counted), nor another user's FUSE mount (`anothers_fuse`); a mount read-only on its own (a read-only bind) names
-    none.
+    none. With `every`, each filesystem in the mount table, those too, named by a mount the plain call takes where it
+    has one, so a filesystem the card lists keeps its name.
     A filesystem mounted twice (a bind of a subdirectory, a btrfs subvolume, another mount of the same disk) is named
     by a mount outside off-limits.txt, then the mount of its whole tree (root is /), then the shortest path."""
     on_purpose = {m.dev for m in mounts if "ro" in m.opts.split(",") and "ro" in m.super_opts.split(",")}
     ids = own_ids()
     chosen = {}
     for m in mounts:
-        if m.fstype in SKIP_FS or "ro" in m.opts.split(",") or m.dev in on_purpose or anothers_fuse(m, ids):
+        # not listed: a type never measured, a read-only mount, or one read-only by its nature or a property (erofs),
+        # not stopped
+        out = (m.fstype in SKIP_FS or "ro" in m.opts.split(",") or m.dev in on_purpose or anothers_fuse(m, ids)
+               or "ro" in m.super_opts.split(",") and not stop_of(m))
+        if out and not every:
             continue
-        if "ro" in m.super_opts.split(",") and not stop_of(m):
-            continue    # read-only by its nature or a property (erofs), not stopped: not measured
         key = m.dev    # btrfs subvolumes and binds share a device; separate fuse filesystems have their own 0:N
-        rank = (never_stat(m.target, globs), m.root != "/", len(m.target), m.target)
+        rank = (out, never_stat(m.target, globs), m.root != "/", len(m.target), m.target)
         if key not in chosen or rank < chosen[key][0]:
             chosen[key] = (rank, m)
     return {key: m for key, (_, m) in chosen.items()}
@@ -802,13 +805,14 @@ def ext4_errors(root, m):
     return int(t) if t is not None and re.fullmatch("[0-9]+", t) else None
 
 
-def fs_errors(mounts, globs, root, stopped):
-    """({mount point: (Mount, N)} for each ext4 the card lists (`filesystems`, named as the disks are) whose count
-    (`ext4_errors`) is over 0, [mount point] for each whose count could not be read). Never one whose `readonly:` this
-    run raises (`stopped`): that finding says more."""
+def fs_errors(mounts, globs, root):
+    """({mount point: (Mount, N)} for each ext4 in the mount table whose count (`ext4_errors`) is over 0, [mount point]
+    for each whose count could not be read): one per filesystem, read-only ones too, as the count is the filesystem's
+    own record, not its mount's (`filesystems` with every: named as its disk is, and a read-only one by the same rule).
+    A stopped one too: its `readonly:` says it stopped, this that it has errors."""
     recorded, unknown = {}, []
-    for m in filesystems(mounts, globs).values():
-        if m.fstype != "ext4" or m.target in stopped:
+    for m in filesystems(mounts, globs, every=True).values():
+        if m.fstype != "ext4":
             continue
         n = ext4_errors(root, m)
         if n is None:
@@ -1652,8 +1656,8 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     meminfo = read_meminfo(root)
     mem_pct, mem_total, mem_avail, swap_used = mem_stats(meminfo)
     cpu_w = rapl_watts(r1, r2, dt)
-    stopped = stopped_filesystems(mounts, globs, root, stat, unread, unasked)
-    fserrors, errors_unknown = fs_errors(mounts, globs, root, stopped)
+    fserrors, errors_unknown = fs_errors(mounts, globs, root)
+    listed = filesystems(mounts, globs)
     d = {
         "purpose": entry["purpose"], "cpu_pct": cpu_pct(c1, c2), "mhz": read_cpu_mhz(root), "cpu_temp": sens["cpu_temp"],
         # the cores' share is shown and kept only beside the package's watts (a guest that fakes MSRs reads 0)
@@ -1664,7 +1668,9 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "mem_avail": mem_avail, "mem_cache": buff_cache(meminfo), "swap_total": meminfo.get("SwapTotal"),
         "load": read_loadavg(root), "cpu_facts": read_cpu_facts(root),
         "usage": usage, "sizes": sizes, "inodes": inodes, "fstypes": {m.target: m.fstype for m in mounts},
-        "stopped": stopped, "unread": unread, "fserrors": fserrors,
+        "stopped": stopped_filesystems(mounts, globs, root, stat, unread, unasked), "unread": unread,
+        # the disks line names the errors of a filesystem the card lists; a read-only one has its finding alone
+        "fserrors": {t: e for t, e in fserrors.items() if e[0].dev in listed},
         "nvme": nvme_devs, "nvme_mounts": nvme_mounts(mounts, usage), "ssd": ssd, "hdds": hdds,
         "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
         "net_snap": n2, "links": {n: link_speed(root, n) for n in ifaces}, "top_cpu": top_cpu, "top_mem": top_mem,
@@ -1683,7 +1689,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     report = Report()
     render(report, d, detail)
     judged = Judged()
-    for j in (judge_stopped(stopped), judge_unread(unread), judge_fserrors(fserrors), judge_disks(usage),
+    for j in (judge_stopped(d["stopped"]), judge_unread(unread), judge_fserrors(fserrors), judge_disks(usage),
               judge_inodes(inodes), judge_nvme(nvme_devs), judge_ssds(ssd),
               judge_units(name, failed or [], states or {}, core, cont)):
         judged.extend(j)
