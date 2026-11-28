@@ -645,6 +645,16 @@ def f2fs_sys(root, dev, name, cp_status, link=None):
         write(root / "sys/fs/f2fs" / name / "stat/cp_status", cp_status + "\n")
 
 
+def ext4_sys(root, dev, name, errors_count, link=None):
+    """What sysfs holds for an ext4: the link sys/dev/block/<dev> (the probe's shape for a loop or dm device unless
+    given) and sys/fs/ext4/<name>/errors_count (none when errors_count is None)."""
+    path = root / "sys/dev/block" / dev
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(link or "../../devices/virtual/block/" + name)
+    if errors_count is not None:
+        write(root / "sys/fs/ext4" / name / "errors_count", errors_count + "\n")
+
+
 def fails_for(errnos, answer=None, calls=None):
     """A stat() or statvfs() stand-in: raises OSError(errno) for a path `errnos` names, else returns `answer`; each path
     asked goes into `calls`."""
@@ -853,6 +863,213 @@ def test_a_sign_in_the_mount_table_wins_and_nothing_else_is_read(tmp_path, monke
     assert read == [] and calls == ["/srv/xfs"]
 
 
+# An ext4's recorded error count (R91). Real lines and counts from the R81 probe (a 7.0 kernel, 2026-11-23, loop and
+# device-mapper devices in a throwaway container), each as the kernel printed it after the step beside it; the count is
+# what /sys/fs/ext4/<name>/errors_count read then.
+EXT4_CONTINUE = "3845 4314 7:13 / /srv/ext4 rw,relatime - ext4 /dev/loop13 rw\n"    # errors=continue: 0, after
+# trigger_fs_error 1 (and still writable), unmounted and mounted again 1, after e2fsck -fy 0; the line never changed
+EXT4_REMOUNT_RO = "3846 4314 7:14 / /srv/ext4-ro rw,relatime - ext4 /dev/loop14 rw,errors=remount-ro,emergency_ro\n"    # 1
+EXT4_SHUT_DOWN = "3847 4314 7:15 / /srv/ext4-sd rw,relatime - ext4 /dev/loop15 rw,shutdown\n"    # 0: a shutdown records none
+EXT4_DM_ABORTED = "3848 4314 252:3 / /srv/ext4-io rw,relatime - ext4 /dev/mapper/r81-ext4 rw,emergency_ro\n"    # dm-3: 2
+# the same dm ext4 before its journal abort, with errors recorded (as after a metadata error under errors=continue):
+# built from the probe's line with `emergency_ro` taken out, from no run
+EXT4_DM = EXT4_DM_ABORTED.replace(",emergency_ro", "")
+SDA1 = mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")])    # build_root's root ext4, its count 0
+
+
+def card_run(root, monkeypatch, mounts_text, stat=None, statvfs=None):
+    """One run of the card on `root` with `mounts_text` beside its root ext4: (exit, output, status lines)."""
+    write(root / "proc/self/mountinfo", SDA1 + mounts_text)
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    rc = host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out, stat=stat or answers,
+                   statvfs=statvfs or (lambda p: (10, 990, 1000)))
+    return rc, out.getvalue(), parse_output(out.getvalue())["status"][0].splitlines()
+
+
+@pytest.mark.parametrize("count, words", [("1", "1 error"), ("3", "3 errors")])
+def test_an_ext4_that_has_recorded_errors_is_a_warn_naming_its_count(tmp_path, monkeypatch, count, words):
+    """The probe's ext4 under errors=continue after an error: its mount table line and every read of it stay a healthy
+    one's, and it stays writable; only its count says it has errors and wants a fsck. A warn, on the card too."""
+    root = build_root(tmp_path)
+    ext4_sys(root, "7:13", "loop13", count)
+    rc, text, status = card_run(root, monkeypatch, EXT4_CONTINUE)
+    assert rc == 0
+    assert [l for l in status if "fserrors:" in l] == [
+        "warn [fserrors:/srv/ext4] /srv/ext4 (ext4 on /dev/loop13) has recorded %s since its last check (fsck), so it "
+        "wants one. See the kernel log (journalctl -k)" % words]
+    assert "disks {{warn:/srv/ext4 %s}}" % words in text.split("```")[0]
+    assert "disk_pct.srv_ext4" in text    # still measured
+
+
+@pytest.mark.parametrize("line, dev, name, link", [
+    (EXT4_DM, "252:3", "dm-3", None),    # a dm device: its kernel name is not the one the mount table gives
+    (EXT4_CONTINUE.replace("7:13", "8:2").replace("/dev/loop13", "/dev/sda2"), "8:2", "sda2",
+     "../../devices/pci0000:00/0000:00:12.0/ata1/host0/target0:0:0/0:0:0:0/block/sda/sda2"),    # a partition
+])
+def test_the_count_is_read_under_the_name_the_device_link_gives(tmp_path, line, dev, name, link):
+    """The folder is named by the kernel's name for the device (the superblock's s_id: dm-3 for the probe's
+    /dev/mapper/r81-ext4), found as R81's f2fs flag is (`block_name`); a file under the mapper name, or under the
+    major:minor, is not this filesystem's."""
+    ext4_sys(tmp_path, dev, name, "2", link)
+    write(tmp_path / "sys/fs/ext4/r81-ext4/errors_count", "0\n")
+    write(tmp_path / "sys/fs/ext4" / dev / "errors_count", "0\n")
+    mounts = host.read_mounts(line)
+    recorded, unknown = host.fs_errors(mounts, GLOBS, tmp_path, {})
+    assert {t: n for t, (_, n) in recorded.items()} == {mounts[0].target: 2} and unknown == []
+    assert host.ext4_errors(tmp_path, mounts[0]) == 2
+
+
+def test_an_ext4_whose_count_is_0_gets_no_finding(tmp_path, monkeypatch):
+    """0 is a filesystem with no error since its last check: the probe's ext4 before its error, and after its
+    e2fsck -fy. No finding and no `unknown` line."""
+    root = build_root(tmp_path)
+    ext4_sys(root, "7:13", "loop13", "0")
+    rc, text, status = card_run(root, monkeypatch, EXT4_CONTINUE)
+    assert rc == 0 and "fserrors:" not in text
+    assert "disks {{ok:ok}} (2)" in text
+
+
+def test_a_filesystem_whose_readonly_finding_this_run_raises_gets_no_errors_finding(tmp_path, monkeypatch):
+    """`readonly:` says more: the probe's ext4 stopped under errors=remount-ro (count 1) and the dm one stopped by a
+    journal abort (count 2) get that fail alone, neither an `fserrors:` warn nor an `unknown` line; the one shut down
+    by hand recorded no error (0)."""
+    root = build_root(tmp_path)
+    ext4_sys(root, "7:14", "loop14", "1")
+    ext4_sys(root, "7:15", "loop15", "0")
+    ext4_sys(root, "252:3", "dm-3", "2")
+    rc, text, status = card_run(root, monkeypatch, EXT4_REMOUNT_RO + EXT4_SHUT_DOWN + EXT4_DM_ABORTED)
+    assert rc == 0
+    assert [l.split("]")[0] for l in status if "[readonly:" in l] == [
+        "fail [readonly:/srv/ext4-io", "fail [readonly:/srv/ext4-ro", "fail [readonly:/srv/ext4-sd"]
+    assert "fserrors:" not in text
+    mounts = host.read_mounts(EXT4_REMOUNT_RO + EXT4_DM_ABORTED)
+    assert host.fs_errors(mounts, GLOBS, root, {}) == ({"/srv/ext4-io": (mounts[1], 2), "/srv/ext4-ro": (mounts[0], 1)},
+                                                       [])    # what it would say with no stop raised
+
+
+UNREADABLE = ["no folder", "no file", "a folder", "empty", "not a number", "negative", "hex", "underscore", "unicode digit",
+              "two lines"]
+
+
+def unreadable(root, case):
+    """A count `ext4_errors` can't read, for the probe's ext4 (7:13, loop13)."""
+    if case == "no folder":    # its disk gone with its link, and mounted from a name that is not the kernel's
+        return
+    ext4_sys(root, "7:13", "loop13", None)
+    count = root / "sys/fs/ext4/loop13/errors_count"
+    if case == "no file":
+        count.parent.mkdir(parents=True)
+    elif case == "a folder":
+        count.mkdir(parents=True)
+    else:
+        write(count, {"empty": "", "not a number": "3x\n", "negative": "-1\n", "hex": "0x3\n", "underscore": "1_0\n",
+                      "unicode digit": "٣\n", "two lines": "3\n4\n"}[case])
+
+
+@pytest.mark.parametrize("case", UNREADABLE)
+def test_a_count_that_cannot_be_read_is_an_unknown_line_and_no_finding(tmp_path, monkeypatch, case):
+    """A check that could not look says so for its key (`unknown [fserrors:<mount>]`), which holds an open finding of
+    that key and opens none (R83's rule), never "no sign", which would close one. The rest of the run is whole."""
+    root = build_root(tmp_path)
+    unreadable(root, case)
+    line = EXT4_CONTINUE.replace("/dev/loop13", "/dev/root") if case == "no folder" else EXT4_CONTINUE
+    rc, text, status = card_run(root, monkeypatch, line)
+    assert rc == 0
+    assert [l for l in status if "fserrors:" in l] == [
+        "unknown [fserrors:/srv/ext4] /srv/ext4: its error count (errors_count) could not be read"]
+    assert "disks {{ok:ok}} (2)" in text and "disk_pct.srv_ext4" in text
+
+
+def test_through_the_engine_an_open_errors_finding_holds_while_its_count_cannot_be_read(tmp_path, monkeypatch):
+    """The card's real output applied by the engine as housekeepd applies a run: an open `fserrors:` warn stays open,
+    no miss counted, over more than DEBOUNCE_RUNS runs that could not read the count, and closes as any finding does
+    once the count reads 0 (a full fsck). A warn opens no case and pushes nothing."""
+    from test_hk_engine import DEBOUNCE_RUNS, feed, kinds, make_engine, wait
+    (tmp_path / "engine").mkdir()
+    engine = make_engine(tmp_path / "engine")
+    root = data_root(tmp_path)
+    count = root / "sys/fs/ext4/sdc1/errors_count"
+    quiet = {**RUN_TABLE, ("systemctl", "list-units"): (0, "", "")}
+    monkeypatch.setenv("HK_HOST", "vps")
+    row = lambda: engine.store.open_finding("host", "vps", "fserrors:/srv/data")
+
+    def run(text):
+        """One run of the card with the count reading `text` (None: no file), applied: its exit."""
+        if text is None:
+            count.unlink()
+        else:
+            write(count, text)
+        out = io.StringIO()
+        rc = host.main([], root=root, run=fake_run(quiet), interval=0, out=out, statvfs=lambda p: (10, 990, 1000))
+        feed(engine, "host", "vps", [], extra=out.getvalue(), exit=rc)
+        return rc
+
+    try:
+        for _ in range(2):
+            assert run("2\n") == 0
+        wait(engine)
+        assert row()["level"] == "warn" and row()["case_id"] is None and kinds(engine) == []
+        for text in [None, "", "2x\n"] * DEBOUNCE_RUNS:
+            assert run(text) == 0
+            assert row() is not None and row()["missing_streak"] == 0
+        assert row()["text"].startswith("/srv/data (ext4 on /dev/sdc1) has recorded 2 errors")
+        for _ in range(DEBOUNCE_RUNS):
+            assert row() is not None
+            assert run("0\n") == 0
+        assert row() is None and kinds(engine) == []
+    finally:
+        engine.close()
+        engine.store.close()
+
+
+@pytest.mark.parametrize("fstype", ["xfs", "f2fs", "btrfs", "vfat", "ext3", "ext2"])
+def test_no_other_type_is_read_under_sys_fs_ext4(tmp_path, monkeypatch, fstype):
+    """Only an ext4 has its count read: no other type, ext3 included (which the ext4 driver serves, with a folder there
+    too), looks under /sys/fs/ext4, even with a folder and a count under its device's name."""
+    root = build_root(tmp_path)
+    ext4_sys(root, "7:13", "loop13", "3")
+    read, readlink = [], os.readlink
+    read_text = host.read_text
+    monkeypatch.setattr(host.os, "readlink", lambda p: read.append(str(p)) or readlink(p))
+    monkeypatch.setattr(host, "read_text", lambda p: read.append(str(p)) or read_text(p))
+    rc, text, status = card_run(root, monkeypatch, EXT4_CONTINUE.replace("- ext4 ", "- %s " % fstype))
+    assert rc == 0 and "fserrors:" not in text and "/srv/ext4" in host.disk_targets(
+        host.read_mounts(EXT4_CONTINUE.replace("- ext4 ", "- %s " % fstype)), GLOBS)
+    assert [p for p in read if "sys/fs/ext4" in p] == [str(root / "sys/fs/ext4/sda1/errors_count")]    # the root's
+    assert str(root / "sys/dev/block/7:13") not in read or fstype == "f2fs"    # an f2fs reads its own flag through it
+
+
+def test_an_off_limits_ext4_has_its_count_read_and_is_never_touched(tmp_path, monkeypatch):
+    """The count is a sysfs file, not the mount, so an off-limits ext4 (a pooled disk) has it read and gets its
+    finding; its mount point is never asked, by stat() or by statvfs, and it is not measured."""
+    root = build_root(tmp_path)
+    ext4_sys(root, "7:13", "loop13", "2")
+    statted = []
+    rc, text, status = card_run(root, monkeypatch, EXT4_CONTINUE.replace("/srv/ext4", "/srv/pool"),
+                                stat=fails_for({}, None, statted), statvfs=fails_for({}, (10, 990, 1000), statted))
+    assert rc == 0 and statted == ["/"]    # the root's statvfs; nothing on the pooled mount
+    assert [l.split("]")[0] for l in status if "fserrors:" in l] == ["warn [fserrors:/srv/pool"]
+    assert "disk_pct.srv_pool" not in text
+
+
+def test_an_ext4_mounted_at_several_places_is_one_finding_named_as_its_disk(tmp_path, monkeypatch):
+    """A bind (of a subdirectory, at a shorter path) and a mount at an off-limits path are the same filesystem: one
+    finding, named by the mount its fill finding takes (`filesystems`: one outside off-limits.txt, then the mount of its
+    whole tree, then the shortest path), and its count read once."""
+    root = build_root(tmp_path)
+    ext4_sys(root, "7:13", "loop13", "1")
+    lines = (EXT4_CONTINUE.replace("3845 4314 7:13 / /srv/ext4", "3846 4314 7:13 /d /srv/e")
+             + EXT4_CONTINUE.replace("/srv/ext4", "/srv/pool") + EXT4_CONTINUE)
+    read, read_text = [], host.read_text
+    monkeypatch.setattr(host, "read_text", lambda p: read.append(str(p)) or read_text(p))
+    rc, text, status = card_run(root, monkeypatch, lines)
+    assert rc == 0
+    assert [l.split("]")[0] for l in status if "fserrors:" in l] == ["warn [fserrors:/srv/ext4"]
+    assert host.disk_targets(host.read_mounts(lines), GLOBS) == ["/srv/ext4"]
+    assert read.count(str(root / "sys/fs/ext4/loop13/errors_count")) == 1
+
+
 NOT_CONNECTED = ("/srv/fuse (fuse on /srv/fuse-src) is not connected: what serves it has stopped or was cut off, so "
                  "nothing on it can be read or written (Transport endpoint is not connected)")
 NO_ANSWER = ("/srv/fuse (fuse on /srv/fuse-src) does not answer: a read of its fill (statvfs) got no answer in 20 s, so "
@@ -1058,6 +1275,7 @@ def test_a_mount_that_does_not_answer_keeps_the_card_running_and_names_it(tmp_pa
     (root / "data").mkdir()
     write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
                                                    ("/dev/sdc1", "/data", "ext4", "rw", "8:33", "/")]) + FUSE)
+    ext4_sys(root, "8:33", "sdc1", "0", "../../devices/pci0000:00/0000:00:12.0/ata3/host2/target2:0:0/2:0:0:0/block/sdc/sdc1")
     hung = str(root / "srv/fuse")
     inner, asked = fake_run(RUN_TABLE), []
 
@@ -1186,6 +1404,7 @@ def data_root(tmp_path):
     (root / "srv/data").mkdir(parents=True)
     write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
                                                    ("/dev/sdc1", "/srv/data", "ext4", "rw", "8:33", "/")]))
+    ext4_sys(root, "8:33", "sdc1", "0", "../../devices/pci0000:00/0000:00:12.0/ata3/host2/target2:0:0/2:0:0:0/block/sdc/sdc1")    # its error count, as a real host has
     return root
 
 
@@ -2161,6 +2380,9 @@ def build_root(tmp_path):
     write(tmp_path / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
                                                        ("/dev/sda2", "/boot", "ext4", "rw", "8:2", "/"),
                                                        ("mergerfs", "/srv/pool", "fuse.mergerfs", "rw", "0:40", "/")]))
+    for dev, name in (("8:1", "sda1"), ("8:2", "sda2")):    # each ext4's error count, as a real host has: 0
+        ext4_sys(tmp_path, dev, name, "0", "../../devices/pci0000:00/0000:00:12.0/ata1/host0/target0:0:0/0:0:0:0/block/sda/"
+                 + name)
     proc(tmp_path, 7, "worker", 100, 5000)
     write(tmp_path / "sys/class/net/eth0/statistics/rx_bytes", "1000\n")
     write(tmp_path / "sys/class/net/eth0/statistics/tx_bytes", "1000\n")

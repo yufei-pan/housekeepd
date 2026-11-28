@@ -616,6 +616,8 @@ Mount = namedtuple("Mount", "source target fstype opts dev root super_opts")
 #   - an ext4 on a kernel that no longer sets `ro` after an error and prints neither word (`emergency_ro` came with
 #     6b76715d5e41, in 6.15, backported in 6.14.2; `shutdown` with 5855c3519463, in 6.15, v6.15 fs/ext4/super.c:3038), or
 #     shut down before 6.15 by hand or by the kernel when its disk goes away (ext4_force_shutdown sets a flag and no `ro`);
+#     where an error stopped it, its count of recorded errors still makes an `fserrors:` warn (`fs_errors`), which says
+#     it has errors and wants a fsck, not that it stopped; a shutdown records no error;
 #   - an f2fs on a kernel without stat/cp_status, and one whose disk the kernel removed when its source's last part is not
 #     its kernel name (/dev/root, a root the kernel mounted itself, or a /dev/disk/by-* link passed as the source);
 #   - an exFAT shut down (exfat_force_shutdown, fs/exfat/super.c:155-181, sets a flag and turns discard off, and sets no
@@ -638,18 +640,25 @@ def stop_of(m):
 CP_ERROR_FLAG = 0x8    # the kernel's own (include/linux/f2fs_fs.h): f2fs_cp_error() tests it before every write
 
 
+def block_name(root, dev, source):
+    """The kernel's name for block device `dev` (major:minor), mounted from `source`: the name a filesystem's folder under
+    sys/fs/<type>/ takes (f2fs's and ext4's: the superblock's s_id). It is the device the link sys/dev/block/<dev> names,
+    or, where the link is gone, the last part of `source` (the kernel's name for a disk or a partition, /dev/sdq1 -> sdq1,
+    not for a device-mapper device): the kernel shuts a filesystem down when its disk goes away and then removes the disk
+    and its link, and the filesystem's folder stays until the unmount (block/genhd.c __del_gendisk, drivers/base/core.c
+    device_del; v7.0.14 and v7.2.14)."""
+    try:
+        return os.path.basename(os.readlink(str(root / "sys/dev/block" / dev)))
+    except OSError:
+        return os.path.basename(source)
+
+
 def f2fs_stopped(root, dev, source):
     """True when the f2fs on block device `dev` (major:minor), mounted from `source`, has its checkpoint error flag set,
-    read from sys/fs/f2fs/<name>/stat/cp_status (hex). <name> is the device the link sys/dev/block/<dev> names, or, where
-    the link is gone, the last part of `source` (the kernel's name for a disk or a partition, /dev/sdq1 -> sdq1, not for a
-    device-mapper device): the kernel shuts a filesystem down when its disk goes away and then removes the disk and its
-    link, and sys/fs/f2fs/<name>/ stays until the unmount (block/genhd.c __del_gendisk, drivers/base/core.c device_del;
-    v7.0.14 and v7.2.14). A name that finds no file, a missing file, or text that isn't hex is no sign."""
+    read from sys/fs/f2fs/<name>/stat/cp_status (hex), <name> its `block_name`. A name that finds no file, a missing file,
+    or text that isn't hex is no sign."""
     try:
-        name = os.path.basename(os.readlink(str(root / "sys/dev/block" / dev)))
-    except OSError:
-        name = os.path.basename(source)
-    try:
+        name = block_name(root, dev, source)
         return bool(int(read_text(root / "sys/fs/f2fs" / name / "stat/cp_status") or "", 16) & CP_ERROR_FLAG)
     except (OSError, ValueError):
         return False
@@ -778,6 +787,37 @@ def stopped_filesystems(mounts, globs, root, stat, unread=None, unasked=()):
         if how:
             out[m.target] = (m, how)
     return out
+
+
+def ext4_errors(root, m):
+    """The number of errors the ext4 of Mount `m` has recorded since its last full check, from
+    sys/fs/ext4/<name>/errors_count, <name> its `block_name`: the superblock's s_error_count, printed "%u\\n" (v7.0.14
+    fs/ext4/sysfs.c: EXT4_RO_ATTR_ES_UI, ext4_attr_show). Every error ext4 handles adds to it, whatever errors= says, and
+    a filesystem under errors=continue stays writable; it stays across mounts until a full fsck (probed on a 7.0 kernel,
+    2026-11-23: 1 after an error, still 1 after a remount, 0 after e2fsck -fy); a shutdown, by hand or by the kernel
+    when its disk goes away, records none (probed: 0; ext4_force_shutdown). None where it can't be read: no file under
+    that name, an unreadable one, or text that is not a decimal number. A sysfs file, not the mount: read for an
+    off-limits mount too."""
+    t = read_text(root / "sys/fs/ext4" / block_name(root, m.dev, m.source) / "errors_count")
+    return int(t) if t is not None and re.fullmatch("[0-9]+", t) else None
+
+
+def fs_errors(mounts, globs, root, stopped):
+    """({mount point: (Mount, N)} for each ext4 the card lists (`filesystems`, named as the disks are) whose count
+    (`ext4_errors`) is over 0, [mount point] for each whose count could not be read). Never one whose `readonly:` this
+    run raises (`stopped`): that finding says more."""
+    recorded, unknown = {}, []
+    for m in filesystems(mounts, globs).values():
+        if m.fstype != "ext4" or m.target in stopped:
+            continue
+        n = ext4_errors(root, m)
+        if n is None:
+            unknown.append(m.target)
+        elif n > 0:    # any recorded error: the count is the kernel's own "error count since last fsck", which it
+            # prints daily while it is over 0 (print_daily_error_info, v7.0.14 fs/ext4/super.c:3684-3687), and only a
+            # full fsck sets it back to 0
+            recorded[m.target] = (m, n)
+    return recorded, sorted(unknown)
 
 
 class NoReply(Exception):
@@ -1198,6 +1238,18 @@ def judge_stopped(stopped):
     return j
 
 
+def judge_fserrors(recorded):
+    """An ext4 that has recorded errors since its last check (`fs_errors`) is a warn: it has known errors and wants a
+    fsck, but it need not be stopped (under errors=continue it stays writable), so it is no fail. It lasts while the
+    count does, across mounts, and closes once a full fsck sets the count back to 0 or the filesystem is unmounted."""
+    j = Judged()
+    for mount, (m, n) in sorted(recorded.items()):
+        j.add("warn", "fserrors:" + mount, "%s (%s on %s) has recorded %d error%s since its last check (fsck), so it "
+              "wants one. See the kernel log (journalctl -k)" % (cell(mount, 80), cell(m.fstype, 20), cell(m.source, 80),
+                                                                n, "" if n == 1 else "s"))
+    return j
+
+
 def judge_unread(unread):
     """One finding `unread:<mount>` per mount whose fill the tool could not read (`collect_disks`), at its entry's level
     and in its words: a fail when it gave no answer in DISK_READ_S (the worst healthy read measured took 11 ms, so 20 s
@@ -1365,16 +1417,18 @@ def with_unknown(text, unknown):
     return text + (" · %s" % color("dim", "%d unknown" % unknown) if unknown else "")
 
 
-def disk_summary(usage, inodes, stopped=None, unread=None):
+def disk_summary(usage, inodes, stopped=None, unread=None, errors=None):
     """"ok (12)" or the worst three, each as its finding's level: red before amber, whichever it is (stopped
-    (`stopped_filesystems`), not read (`collect_disks`), short of space or of inodes); within a level the stopped and the
-    unread ones first, by mount point, then the fullest. A mount both stopped and unread is stopped (its `readonly:`
-    finding is a fail)."""
+    (`stopped_filesystems`), not read (`collect_disks`), with recorded errors (`fs_errors`), short of space or of
+    inodes); within a level the stopped and the unread ones first, by mount point, then those with errors, then the
+    fullest. A mount both stopped and unread is stopped (its `readonly:` finding is a fail)."""
     rows = [(u / t * 100.0, cell(m, 30)) for m, (u, t) in usage.items()]
     rows += [(u / t * 100.0, cell(m, 30) + " inodes") for m, (u, t) in inodes.items()]
     named = {m: (u.level, u.words.card) for m, u in (unread or {}).items()}
     named.update((m, ("fail", how)) for m, (_, how) in (stopped or {}).items())
     bad = [(level == "fail", color(level, "%s %s" % (cell(m, 30), how))) for m, (level, how) in sorted(named.items())]
+    bad += [(False, color("warn", "%s %d error%s" % (cell(m, 30), n, "" if n == 1 else "s")))
+            for m, (_, n) in sorted((errors or {}).items())]
     bad += [(p >= FAIL_PCT, graded("%s %d%%" % (name, int(p)), p, (WARN_PCT, FAIL_PCT)))
             for p, name in sorted((r for r in rows if r[0] >= WARN_PCT), reverse=True)]
     bad = [text for _, text in sorted(bad, key=lambda entry: not entry[0])]    # red first; the sort keeps each level's order
@@ -1433,8 +1487,9 @@ def render(report, d, detail):
             mem.append("DIMM " + amber("%d °C" % round(d["dimm_temp"]), d["dimm_temp"], DIMM_TEMP_C))
         lines.append(" · ".join(mem))
     disks = []
-    if d["usage"] or d.get("stopped") or d.get("unread") or not (d["nvme"] or d["ssd"]):
-        disks.append("disks " + disk_summary(d["usage"], d["inodes"], d.get("stopped"), d.get("unread")))
+    if d["usage"] or d.get("stopped") or d.get("unread") or d.get("fserrors") or not (d["nvme"] or d["ssd"]):
+        disks.append("disks " + disk_summary(d["usage"], d["inodes"], d.get("stopped"), d.get("unread"),
+                                             d.get("fserrors")))
     if d["nvme"]:
         disks.append("NVMe " + nvme_summary(d["nvme"]))
     if d["ssd"]:
@@ -1597,6 +1652,8 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     meminfo = read_meminfo(root)
     mem_pct, mem_total, mem_avail, swap_used = mem_stats(meminfo)
     cpu_w = rapl_watts(r1, r2, dt)
+    stopped = stopped_filesystems(mounts, globs, root, stat, unread, unasked)
+    fserrors, errors_unknown = fs_errors(mounts, globs, root, stopped)
     d = {
         "purpose": entry["purpose"], "cpu_pct": cpu_pct(c1, c2), "mhz": read_cpu_mhz(root), "cpu_temp": sens["cpu_temp"],
         # the cores' share is shown and kept only beside the package's watts (a guest that fakes MSRs reads 0)
@@ -1607,7 +1664,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "mem_avail": mem_avail, "mem_cache": buff_cache(meminfo), "swap_total": meminfo.get("SwapTotal"),
         "load": read_loadavg(root), "cpu_facts": read_cpu_facts(root),
         "usage": usage, "sizes": sizes, "inodes": inodes, "fstypes": {m.target: m.fstype for m in mounts},
-        "stopped": stopped_filesystems(mounts, globs, root, stat, unread, unasked), "unread": unread,
+        "stopped": stopped, "unread": unread, "fserrors": fserrors,
         "nvme": nvme_devs, "nvme_mounts": nvme_mounts(mounts, usage), "ssd": ssd, "hdds": hdds,
         "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
         "net_snap": n2, "links": {n: link_speed(root, n) for n in ifaces}, "top_cpu": top_cpu, "top_mem": top_mem,
@@ -1626,13 +1683,16 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     report = Report()
     render(report, d, detail)
     judged = Judged()
-    for j in (judge_stopped(d["stopped"]), judge_unread(unread), judge_disks(usage), judge_inodes(inodes),
-              judge_nvme(nvme_devs), judge_ssds(ssd), judge_units(name, failed or [], states or {}, core, cont)):
+    for j in (judge_stopped(stopped), judge_unread(unread), judge_fserrors(fserrors), judge_disks(usage),
+              judge_inodes(inodes), judge_nvme(nvme_devs), judge_ssds(ssd),
+              judge_units(name, failed or [], states or {}, core, cont)):
         judged.extend(j)
     apply(report, judged)
     for mount, u in sorted(unread.items()):    # its fill, inodes (and an XFS's stop) are not known: not gone
         for key in u.keys:
             report.unknown(key, u.words.unknown)
+    for mount in errors_unknown:    # its count is not known: an open `fserrors:` finding holds, and none opens
+        report.unknown("fserrors:" + mount, "%s: its error count (errors_count) could not be read" % cell(mount, 80))
     for level, key, text, hold in judge_hogs(by_cpu, by_mem, mem_total, lambda pid: hktool.read_cmdline(pid, root),
                                              lambda pid: is_vm(pid, root)):
         report.status(level, text, key, kind="hog", hold=hold)
