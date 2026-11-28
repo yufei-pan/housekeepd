@@ -928,6 +928,7 @@ def test_an_ext4_whose_count_is_0_gets_no_finding(tmp_path, monkeypatch):
     rc, text, status = card_run(root, monkeypatch, EXT4_CONTINUE)
     assert rc == 0 and "fserrors:" not in text
     assert "disks {{ok:ok}} (2)" in text
+    assert host.fs_errors(host.read_mounts(EXT4_CONTINUE), GLOBS, root, {}) == ({}, [])    # read, and 0: not unknown
 
 
 def test_a_filesystem_whose_readonly_finding_this_run_raises_gets_no_errors_finding(tmp_path, monkeypatch):
