@@ -166,6 +166,17 @@ finds another python3). Nothing is stored: the kernel keeps the stuck child, and
 the same path of another device is another filesystem, with another major:minor, and is asked; a block device mounted
 there again keeps its major:minor, so while a child of the old mount still waits, the new one reads "no answer" too.
 
+**An ext4's recorded errors** (`fs_errors`). For each ext4 the card lists, named as its disk is, one sysfs file is
+read, never the mount, so an off-limits one's is read too: `/sys/fs/ext4/<name>/errors_count`, `<name>` the kernel's
+name for the device, found as the f2fs flag's is (`block_name`). It is the superblock's count of errors since the
+last full check, the kernel's own "error count since last fsck", which it logs daily while it is over 0. Over 0 is
+`fserrors:<mount>`, a warn: the filesystem has recorded errors and wants a fsck, but it need not be stopped (under
+`errors=continue` it stays writable), so it is no fail. The count stays across mounts until a full fsck, so the finding
+closes when a fsck clears it, with nothing stored. A shutdown records no error, so it raises no count. A filesystem
+whose `readonly:` the same run raises gets none: that finding says more. A count that can't be read (no file under
+that name, an unreadable one, text that is not a decimal number) is `unknown [fserrors:<mount>]`, which holds an open
+finding and opens none.
+
 **The disks' metrics and `disk-trend`.** The host card writes `disk_pct.<name>` for each mount whose fill read answers
 some bytes used or available, `inode_pct.<name>` where that filesystem has an inode table (btrfs and vfat have none),
 and `disk_gap.<name>` (1) for each mount it measures but could not read or could not ask this run: an `unread:` one at
