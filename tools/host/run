@@ -816,7 +816,7 @@ def fs_errors(mounts, globs, root):
     same rule). A stopped one too: its `readonly:` says it stopped, this that it has errors."""
     recorded, unknown = {}, []
     for m in filesystems(mounts, globs, every=True).values():
-        # the ext4 driver serves ext3 whatever the config (ext3_fs_type, v7.0.14 fs/ext4/super.c:149-158; the same
+        # the ext4 driver serves ext3 whatever the config (ext3_fs_type, v7.0.14 fs/ext4/super.c:150-159; the same
         # in the fleet's other kernel trees), with the same folder under /sys/fs/ext4; not ext2, which the ext2 driver
         # may serve: it has no such folder, and its line would be unknown on every run
         if m.fstype not in ("ext3", "ext4"):

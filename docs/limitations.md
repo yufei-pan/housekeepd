@@ -1684,7 +1684,7 @@ change takes it. Reviewers read this first and don't raise these again.
   its last check (fsck)", which says it has errors, not that it stopped (on a writable block device: the kernel records
   no error on a read-only one); one shut down shows no stop, only its `fserrors:` warn if it had recorded errors.
 - Why: on those kernels the stop itself leaves nothing a reader can ask without writing (kernel source: a shutdown
-  sets a flag and no `ro`); the error that caused it leaves the count. ext4's count of recorded errors,
+  sets a flag and no `ro`); the error that caused it leaves the count (on a writable block device). ext4's count of recorded errors,
   `/sys/fs/ext4/<name>/errors_count` (`<name>` the kernel's name for the device), is a finding of its own (`fserrors:`),
   but a count above 0 means the filesystem has had errors and needs a fsck, not that it stopped: probed on a 7.0
   kernel, it rises under `errors=continue` while the filesystem stays writable, stays until a full fsck, and stays 0

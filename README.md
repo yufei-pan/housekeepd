@@ -1048,7 +1048,7 @@ Each is explained in `docs/limitations.md`.
   with the read-only feature mounted without `ro`, `mount -o ro=fs`, an emergency remount) get a `readonly:` fail; and a
   stop of ocfs2 (by default), gfs2, hfs, hfsplus, ufs or affs gets none.
 - An ext4 stopped on a kernel that prints neither `emergency_ro` nor `shutdown` is not shown as stopped on the host
-  card: one an error stopped shows only its `fserrors:` warn (it has recorded errors), and one shut down shows no
+  card: one an error stopped shows only its `fserrors:` warn (it has recorded errors, on a writable block device), and one shut down shows no
   stop, only its `fserrors:` warn if it had recorded errors.
 - A shut-down exFAT or btrfs, an f2fs stop on a kernel without `stat/cp_status`, and an f2fs stop whose disk the kernel
   then removed where it was mounted from `/dev/root` or a `/dev/disk/by-*` link look healthy on the host card.

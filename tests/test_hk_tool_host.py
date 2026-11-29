@@ -871,7 +871,8 @@ def test_a_sign_in_the_mount_table_wins_and_nothing_else_is_read(tmp_path, monke
 # what /sys/fs/ext4/<name>/errors_count read then.
 EXT4_CONTINUE = "3845 4314 7:13 / /srv/ext4 rw,relatime - ext4 /dev/loop13 rw\n"    # errors=continue: after
 # trigger_fs_error 1 (and still writable), unmounted and mounted again 1, after e2fsck -fy 0 (probed); the line never
-# changed. A 0 before the first error is not a probe row: it is what every ext4 of the fleet read on 2026-11-28
+# changed. A 0 before the first error is not a probe row: it is what every ext4 read on the fleet showed on
+# 2026-11-28 (one host's not read)
 EXT4_REMOUNT_RO = "3846 4314 7:14 / /srv/ext4-ro rw,relatime - ext4 /dev/loop14 rw,errors=remount-ro,emergency_ro\n"    # 1
 EXT4_SHUT_DOWN = "3847 4314 7:15 / /srv/ext4-sd rw,relatime - ext4 /dev/loop15 rw,shutdown\n"    # 0: a shutdown records none
 EXT4_DM_ABORTED = "3848 4314 252:3 / /srv/ext4-io rw,relatime - ext4 /dev/mapper/r81-ext4 rw,emergency_ro\n"    # dm-3: 2
@@ -926,7 +927,7 @@ def test_the_count_is_read_under_the_name_the_device_link_gives(tmp_path, line, 
 
 def test_an_ext4_whose_count_is_0_gets_no_finding(tmp_path, monkeypatch):
     """0 is a filesystem with no error since its last check: the probe's ext4 after its e2fsck -fy (probed), and an ext4
-    that never had one (the fleet's, 2026-11-28; the probe's table has no row of its own for that). No finding and no
+    with none recorded since its last check (the fleet's read, 2026-11-28; the probe's table has no row of its own for that). No finding and no
     `unknown` line."""
     root = build_root(tmp_path)
     ext4_sys(root, "7:13", "loop13", "0")
@@ -1041,8 +1042,8 @@ def test_a_host_whose_only_ext4_is_read_only_still_has_its_errors_on_the_disks_l
 
 
 def test_the_disks_line_names_recorded_errors_before_the_fullest_in_their_colour():
-    """Within amber the stopped and unread ones come first, then the ones with recorded errors, then the fullest, and the
-    errors are among the three the line shows however many fill rows there are."""
+    """Red comes first; within amber the ones with recorded errors come before the fullest, and the errors are among the
+    three the line shows however many fill rows there are."""
     m = host.read_mounts(EXT4_CONTINUE)[0]
     usage = {"/a": (91, 100), "/b": (92, 100), "/c": (93, 100)}
     errors = {"/srv/y": (m, 1), "/srv/x": (m, 3)}
