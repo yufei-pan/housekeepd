@@ -166,16 +166,20 @@ finds another python3). Nothing is stored: the kernel keeps the stuck child, and
 the same path of another device is another filesystem, with another major:minor, and is asked; a block device mounted
 there again keeps its major:minor, so while a child of the old mount still waits, the new one reads "no answer" too.
 
-**An ext4's recorded errors** (`fs_errors`). For each ext4 in the mount table, one per filesystem, one sysfs file is
-read, never the mount, so an off-limits or read-only one's is read too (the count is the filesystem's own record, not
+**An ext4's recorded errors** (`fs_errors`). For each ext4 or ext3 in the mount table (the ext4 driver serves ext3, with
+the same folder; ext2 is not read, as the ext2 driver may serve it, with no such folder), one per filesystem, one sysfs
+file is read, never the mount, so an off-limits or read-only one's is read too (the count is the filesystem's own record, not
 its mount's): `/sys/fs/ext4/<name>/errors_count`, `<name>` the kernel's name for the device, found as the f2fs flag's
 is (`block_name`). It is named as its disk is (`filesystems`); one the card doesn't list (read-only) by the same rule
 over its mounts. Every one with errors is named on the disks line in amber, a read-only one too, so the card never says
-`disks ok` beside an open disk warn. The count is the superblock's count of errors since
-the last full check, the kernel's own "error count since last fsck", which it logs daily while it is over 0. Over 0 is
-`fserrors:<mount>`, a warn: the filesystem has recorded errors and wants a fsck, but it need not be stopped (under
+`disks ok` beside an open disk warn. The count is the superblock's count of errors since the
+last full check, the kernel's own "error count since last fsck", which it logs daily while it is over 0. Over 0 is
+`fserrors:<mount>`, a warn: the filesystem has recorded errors and needs a fsck, but it need not be stopped (under
 `errors=continue` it stays writable), so it is no fail. The count stays across mounts until a full fsck, so the finding
-closes when a fsck clears it, with nothing stored. A shutdown records no error, so it raises no count. A stopped
+closes when a fsck clears it, with nothing stored; it closes too when the filesystem is unmounted (its key is the
+mount's, as `disk:`'s and `readonly:`'s are) and opens again at the next mount while the count stands. A shutdown
+records no error by itself, and while the block device is itself read-only the kernel records none at all, so no count
+rises then. A stopped
 filesystem with recorded errors gets both findings, neither closing the other: `readonly:` says it stopped, this one
 that it has errors. A count that can't be read (no file under that name, an unreadable one, text that is not a decimal
 number) is `unknown [fserrors:<mount>]`, which holds an open finding and opens none.

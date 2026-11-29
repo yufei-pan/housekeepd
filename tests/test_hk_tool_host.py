@@ -587,7 +587,8 @@ def test_a_stopped_filesystem_shows_on_the_card_and_in_the_run(tmp_path, monkeyp
           + KERNEL_STOPPED + ON_PURPOSE + XFS_SHUT_DOWN + FORCED_READ_ONLY + FAT_NFS_NOSTALE_RO + F2FS_HEALTHY + FUSE)
     f2fs_sys(root, "7:11", "loop11", "4c")    # its flag set: after write errors its line stays a healthy one's (probed)
     for dev, name, count in (("7:9", "loop9", "1"), ("7:12", "loop12", "0"), ("7:13", "loop13", "0"), ("7:14", "loop14", "0")):
-        ext4_sys(root, dev, name, count)    # each ext4's count: the probe's 1 after its error, 0 after a shutdown
+        ext4_sys(root, dev, name, count)    # each ext4's count, assumed (these lines are not the probe's e1 to e4 rows, below):
+        # 1 for the one an error stopped, 0 for the others, as a shutdown or no error leaves it
     monkeypatch.setenv("HK_HOST", "hub")
     out = io.StringIO()
     rc = host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out,
@@ -868,8 +869,9 @@ def test_a_sign_in_the_mount_table_wins_and_nothing_else_is_read(tmp_path, monke
 # An ext4's recorded error count (R91). Real lines and counts from the R81 probe (a 7.0 kernel, 2026-11-23, loop and
 # device-mapper devices in a throwaway container), each as the kernel printed it after the step beside it; the count is
 # what /sys/fs/ext4/<name>/errors_count read then.
-EXT4_CONTINUE = "3845 4314 7:13 / /srv/ext4 rw,relatime - ext4 /dev/loop13 rw\n"    # errors=continue: 0, after
-# trigger_fs_error 1 (and still writable), unmounted and mounted again 1, after e2fsck -fy 0; the line never changed
+EXT4_CONTINUE = "3845 4314 7:13 / /srv/ext4 rw,relatime - ext4 /dev/loop13 rw\n"    # errors=continue: after
+# trigger_fs_error 1 (and still writable), unmounted and mounted again 1, after e2fsck -fy 0 (probed); the line never
+# changed. A 0 before the first error is not a probe row: it is what every ext4 of the fleet read on 2026-11-28
 EXT4_REMOUNT_RO = "3846 4314 7:14 / /srv/ext4-ro rw,relatime - ext4 /dev/loop14 rw,errors=remount-ro,emergency_ro\n"    # 1
 EXT4_SHUT_DOWN = "3847 4314 7:15 / /srv/ext4-sd rw,relatime - ext4 /dev/loop15 rw,shutdown\n"    # 0: a shutdown records none
 EXT4_DM_ABORTED = "3848 4314 252:3 / /srv/ext4-io rw,relatime - ext4 /dev/mapper/r81-ext4 rw,emergency_ro\n"    # dm-3: 2
@@ -923,8 +925,9 @@ def test_the_count_is_read_under_the_name_the_device_link_gives(tmp_path, line, 
 
 
 def test_an_ext4_whose_count_is_0_gets_no_finding(tmp_path, monkeypatch):
-    """0 is a filesystem with no error since its last check: the probe's ext4 before its error, and after its
-    e2fsck -fy. No finding and no `unknown` line."""
+    """0 is a filesystem with no error since its last check: the probe's ext4 after its e2fsck -fy (probed), and an ext4
+    that never had one (the fleet's, 2026-11-28; the probe's table has no row of its own for that). No finding and no
+    `unknown` line."""
     root = build_root(tmp_path)
     ext4_sys(root, "7:13", "loop13", "0")
     rc, text, status = card_run(root, monkeypatch, EXT4_CONTINUE)
@@ -952,10 +955,11 @@ def test_a_stopped_filesystem_with_recorded_errors_gets_both_findings(tmp_path, 
 
 
 def test_through_the_engine_neither_finding_closes_the_other(tmp_path, monkeypatch):
-    """An ext4 under errors=continue records errors (an `fserrors:` warn opens), then stops (the probe's dm ext4: a
-    journal abort adds `emergency_ro`, the count stays): its `readonly:` fail opens and pushes, and the warn stays open,
-    the same finding, no miss counted. The stop ends with no fsck (mounted again: the line is a healthy one's, the count
-    stays): the fail closes and the warn stays. A full fsck sets the count to 0: the warn closes. A rule that left the
+    """An ext4 under errors=continue records errors (an `fserrors:` warn opens), then stops (the probe's dm ext4 line: a
+    journal abort adds `emergency_ro`; the probe read 2 after it, and that the count was already 2 before is built
+    here, not probed): its `readonly:` fail opens and pushes, and the warn stays open, the same finding, no miss
+    counted. The stop ends with no fsck (mounted again: the line is a healthy one's, the count stays, as the probe read
+    1 after a remount): the fail closes and the warn stays. A full fsck sets the count to 0: the warn closes. A rule that left the
     warn out while `readonly:` was raised closed it after DEBOUNCE_RUNS runs (the digest listed it as cleared, errors
     still recorded) and opened it again as a new finding after the stop."""
     from test_hk_engine import DEBOUNCE_RUNS, feed, kinds, make_engine, wait
@@ -1200,9 +1204,10 @@ def test_an_off_limits_ext4_has_its_count_read_and_is_never_touched(tmp_path, mo
 
 
 def test_an_ext4_mounted_at_several_places_is_one_finding_named_as_its_disk(tmp_path, monkeypatch):
-    """A bind (of a subdirectory, at a shorter path) and a mount at an off-limits path are the same filesystem: one
-    finding, named by the mount its fill finding takes (`filesystems`: one outside off-limits.txt, then the mount of its
-    whole tree, then the shortest path), and its count read once."""
+    """A bind of a subdirectory at a shorter path, a mount at an off-limits path and the mount of the whole tree are the
+    same filesystem: one finding, named by the mount of its whole tree (as its fill finding is, `filesystems`), and its
+    count read once. The ranking's off-limits rung is decided by
+    `test_a_filesystem_at_an_off_limits_and_an_ordinary_path_is_named_by_the_ordinary_one`."""
     root = build_root(tmp_path)
     ext4_sys(root, "7:13", "loop13", "1")
     lines = (EXT4_CONTINUE.replace("3845 4314 7:13 / /srv/ext4", "3846 4314 7:13 /d /srv/e")
