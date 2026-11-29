@@ -587,7 +587,7 @@ def test_a_stopped_filesystem_shows_on_the_card_and_in_the_run(tmp_path, monkeyp
           + KERNEL_STOPPED + ON_PURPOSE + XFS_SHUT_DOWN + FORCED_READ_ONLY + FAT_NFS_NOSTALE_RO + F2FS_HEALTHY + FUSE)
     f2fs_sys(root, "7:11", "loop11", "4c")    # its flag set: after write errors its line stays a healthy one's (probed)
     for dev, name, count in (("7:9", "loop9", "1"), ("7:12", "loop12", "0"), ("7:13", "loop13", "0"), ("7:14", "loop14", "0")):
-        ext4_sys(root, dev, name, count)    # each ext4's count, assumed (these lines are not the probe's rows of a count):
+        ext4_sys(root, dev, name, count)    # each ext4's count, assumed (made up for these lines, not the probe's counts):
         # 1 for the one an error stopped, 0 for the others, as a shutdown or no error leaves it
     monkeypatch.setenv("HK_HOST", "hub")
     out = io.StringIO()
