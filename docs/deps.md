@@ -111,7 +111,9 @@ rule, and a shape it doesn't know is "not answered", never "no vulnerabilities".
   after another from the hub they took 9.2 s on 11-20 and 20.3 s on 11-28 (the slowest 4.7 s). The kernel's own CVE
   authority's records (`database_specific.cna_assigner` `Linux`: 12 of the 37, every CVE of 2024 or later on the list
   but CVE-2024-1086) hold an `affected` entry of package `{"ecosystem": "Linux", "name": "Kernel"}` with one `ECOSYSTEM`
-  range per stable branch, each exactly `[{"introduced": V}, {"fixed": V}]`, V `x.y` or `x.y.z` in plain numbers
+  range per stable branch, each exactly `[{"introduced": V}, {"fixed": V}]`, V `x.y` or `x.y.z` in plain numbers,
+  or four of them for a 2.6 stable release (CVE-2026-46303's first range starts at `2.6.32` and a fourth number, read
+  2026-11-28; none of the 37 has one; `cvefeeds` reads one to four, compared as numbers)
   (CVE-2026-31431: `4.14.0..5.10.254` up to `6.19.0..6.19.12`; CVE-2026-53266 has two-part ones, `5.4.73..5.5`), and an
   `affected` entry with no package holding a GIT range of the stable tree's commits; a version in no range is not
   affected (a newer branch carries the fix from its start). The other 25: GIT ranges with `versions` of mainline tags

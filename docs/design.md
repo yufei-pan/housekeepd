@@ -544,17 +544,19 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   in all from the hub on 2026-11-28; no cache), the canary's first, and judged against the upstream version the release
   starts with (`cvefeeds.upstream_version`: Linux's Makefile builds the release as `VERSION.PATCHLEVEL.SUBLEVEL`, then
   `-rcN` on a release candidate, then the packager's own words, so `7.1.2-zen1-1-zen`, `6.12.50-1-lts` and
-  `6.12.116-1-rpi` all read, with no rule per packager; a release candidate, or a release that doesn't start with three
-  numbers, has none and the kernel is Not asked as `the running kernel`). That is the one name both sides carry: the
+  `6.12.116-1-rpi` all read, with no rule per packager; a release candidate, a release that doesn't start with three
+  numbers, or one with a fourth (only a 2.6 kernel has one) has none and the kernel is Not asked as
+  `the running kernel`). That is the one name both sides carry: the
   kernel's own CVE records speak upstream versions, and `uname -r` starts with one, so nothing reads a package, a folder
   or a hook, and a kernel an upgrade replaced before the reboot is judged as it runs. A kernel entry is
   `vendorProject` `Linux` or `Android` and `product` `Kernel` or `Android Kernel`, exactly (`cvefeeds.is_kernel_entry`;
   the one place the list is read by its product). A record's verdict (`cvefeeds.kernel_verdict`) reads only `affected`
   entries of ecosystem `Linux`, name `Kernel`, and only their `ECOSYSTEM` ranges, by OSV's own rule for a range
-  (`introduced` opens at and above, `fixed` closes at and above, `last_affected` closes above), versions of one to three
-  plain numbers compared as numbers; anything else (no such entry, no range, another range type there, an event or a
-  version of another shape) is not judged, never guessed, and `versions`, GIT ranges and
-  `database_specific.unresolved_ranges` (NVD's, of every product the CVE names) are never read. The canary,
+  (`introduced` opens at and above, `fixed` closes at and above, `last_affected` closes above), versions of one to four
+  plain numbers (a 2.6 stable release has four) compared as numbers, `.0` added to a short one; anything else (no such
+  entry, no range, another range type there, an event or a version of another shape) is not judged, never guessed, and
+  `versions`, GIT ranges and `database_specific.unresolved_ranges` (NVD's, of every product the CVE names) are never
+  read. The canary,
   CVE-2026-31431, must be a kernel entry on the list and its record open at 6.19.11, or `the kernel's known-exploited
   records did not answer` (exit 3, no verdict printed): a renamed product or a reshaped record would otherwise read as
   nothing open. An open entry is a known-exploited hit on one subject, `linux` at the upstream version, which runs (the

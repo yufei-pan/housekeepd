@@ -1350,7 +1350,7 @@ def kernel_entry_of(*ranges, package=None, events=None):
     kernel_entry_of(events=[{"introduced": "6.1.0"}, {"limit": "6.2.0"}]),    # an event key the rule doesn't know
     kernel_entry_of(events=[{"introduced": "6.1.0", "fixed": "6.1.5"}]),    # two keys in one event
     kernel_entry_of(events=[{"introduced": "6.1.0"}, {"fixed": "6.19-rc3"}]),    # a version of another shape
-    kernel_entry_of(events=[{"introduced": "6.1.0"}, {"fixed": "6.1.0.300"}]),    # four numbers
+    kernel_entry_of(events=[{"introduced": "6.1.0"}, {"fixed": "6.1.0.300.1"}]),    # five numbers
     kernel_entry_of(events=[{"introduced": 6}, {"fixed": "6.1.5"}]),    # a number, not a version
     kernel_entry_of(events=[]),    # a range with nothing in it
     kernel_entry_of(),    # an entry with no range
@@ -1361,6 +1361,25 @@ def kernel_entry_of(*ranges, package=None, events=None):
 ])
 def test_a_shape_the_rule_does_not_know_leaves_the_record_not_judged(record):
     assert cvefeeds.kernel_verdict(record, "6.1.2") is None
+
+
+def test_a_version_of_four_numbers_in_a_record_is_judged_against_a_running_kernels_three():
+    """CVE-2026-46303's real record starts a range at a 2.6 stable release, four numbers (read 2026-11-28); the fourth
+    numbers here are made up, over 255, so the leak gate reads them as versions and not as addresses."""
+    record = kernel_entry_of(("6.1.0.300", "6.1.9"))    # an `introduced` of four numbers
+    assert cvefeeds.kernel_verdict(record, "6.1.0") == (False, ())    # 6.1.0 has a 0 for its fourth number, below 300
+    assert cvefeeds.kernel_verdict(record, "6.1.1") == (True, ("6.1.9",))
+    assert cvefeeds.kernel_verdict(record, "6.1.8") == (True, ("6.1.9",))
+    assert cvefeeds.kernel_verdict(record, "6.1.9") == (False, ())
+    record = kernel_entry_of(("6.1.0", "6.1.0.300"))    # a `fixed` of four numbers, named as the fix
+    assert cvefeeds.kernel_verdict(record, "6.1.0") == (True, ("6.1.0.300",))
+    assert cvefeeds.kernel_verdict(record, "6.1.1") == (False, ())
+
+
+def test_the_fourth_number_compares_as_a_number():
+    record = kernel_entry_of(("6.1.0.300", "6.1.0.1000"))
+    assert [cvefeeds.kernel_verdict(record, v).open for v in
+            ("6.1.0.299", "6.1.0.300", "6.1.0.999", "6.1.0.1000", "6.1.1")] == [False, True, True, False, False]
 
 
 def test_one_unknown_range_beside_good_ones_leaves_the_whole_record_not_judged():

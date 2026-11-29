@@ -1671,6 +1671,25 @@ def test_entries_with_no_record_or_no_version_data_are_counted_and_named_not_jud
     assert "Not judged, no version ranges in OSV's record: CVE-2024-1086" in r
 
 
+def test_a_record_with_a_version_of_four_numbers_is_judged_and_not_counted_as_having_no_version_data(tool, host, fake):
+    """CVE-2026-46303's real record starts a range at a 2.6 stable release, four numbers (read 2026-11-28); the fourth
+    numbers here are made up, over 255, so the leak gate reads them as versions and not as addresses."""
+    pacman_host(host, release="6.19.10-arch1-1")
+    kernel_list(fake, "CVE-2026-46300", KERNEL_CANARY)
+    record = json.loads(json.dumps(kernel_records()[KERNEL_CANARY]))
+    record["id"] = "CVE-2026-46300"
+    next(a for a in record["affected"] if "package" in a)["ranges"] = [
+        {"type": "ECOSYSTEM", "events": [{"introduced": "2.6.32.300"}, {"fixed": "2.6.33"}]},
+        {"type": "ECOSYSTEM", "events": [{"introduced": "6.19.0"}, {"fixed": "6.19.12.300"}]}]
+    fake.vulns["CVE-2026-46300"] = record
+    r = go(tool, host, fake, ["--detail"])
+    key = "cve:kev/linux:CVE-2026-46300"
+    assert r.rc == 0 and set(r.findings) == {CANARY_KEY, key}
+    assert r.findings[key].text.endswith(": linux 6.19.10; fixed in 6.19.12.300")
+    assert "Running kernel 6.19.10: 2 of the 2 known-exploited kernel CVEs with version data are open" in r
+    assert "no version ranges" not in r and "more have none" not in r
+
+
 def test_one_more_not_judged_entry_reads_as_one(tool, host, fake):
     pacman_host(host)
     kernel_list(fake, "CVE-2010-3904", KERNEL_CANARY)

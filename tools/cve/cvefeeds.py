@@ -91,7 +91,8 @@ KERNEL_CANARY = ("CVE-2026-31431", "6.19.11")    # a kernel entry on the list wh
 #   its spans run 6.19.0 to 6.19.12 (read 2026-11-20 and 2026-11-28), and it is the one kernel bug both the tracker and
 #   the list name. Not so, and the list's naming or OSV's record shape changed: the kernel was not asked
 _RELEASE = re.compile(r"([0-9]+\.[0-9]+\.[0-9]+)(?![0-9.])(?!-rc)")    # ASCII digits: `\d` takes other scripts' too
-_KERNEL_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){0,2}")
+_KERNEL_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){0,3}")    # a 2.6 stable release has four numbers (OSV's record of
+#   CVE-2026-46303 starts a range at one, read 2026-11-28); a release since 3.0 has three
 _KERNEL_EVENTS = ("introduced", "fixed", "last_affected")
 
 Hit = namedtuple("Hit", "group cve_ids severity package fixed")
@@ -572,11 +573,11 @@ def upstream_version(release):
 
 
 def _kernel_number(text):
-    """A kernel version of one to three plain numbers as three numbers, `.0` added; None for anything else."""
+    """A kernel version of one to four plain numbers as four numbers, `.0` added; None for anything else."""
     if not (isinstance(text, str) and _KERNEL_VERSION.fullmatch(text)):
         return None
     parts = [int(p) for p in text.split(".")]
-    return tuple(parts + [0] * (3 - len(parts)))
+    return tuple(parts + [0] * (4 - len(parts)))
 
 
 def _kernel_span(events, at):
@@ -596,11 +597,12 @@ def kernel_verdict(record, version):
     """KernelVerdict(open, fixed) of the kernel at upstream `version` by OSV's `record`, `fixed` being the versions that
     end the spans holding it (none for a span that `last_affected` ends or that has no end); or None when the record
     can't tell: not judged, never guessed. Only `affected` entries of exactly KERNEL_ECOSYSTEM and KERNEL_NAME are read,
-    and only their ECOSYSTEM ranges; versions are one to three plain numbers, compared as numbers (6.12.100 is above
-    6.12.85). None for no such entry, one with no range, a range of another type there or with no events, an event
-    that isn't one key of `introduced`, `fixed` and `last_affected`, a version of any other shape (`6.19-rc3`). Never
-    read: `versions` (mainline tags), GIT ranges (commits, in entries that name no package), and
-    `database_specific.unresolved_ranges` (NVD's ranges of every product the CVE names, another vendor's too)."""
+    and only their ECOSYSTEM ranges; versions are one to four plain numbers (a 2.6 stable release has four), compared as
+    numbers (6.12.100 is above 6.12.85) with `.0` added to a short one. None for no such entry, one with no range, a
+    range of another type there or with no events, an event that isn't one key of `introduced`, `fixed` and
+    `last_affected`, a version of any other shape (`6.19-rc3`). Never read: `versions` (mainline tags), GIT ranges
+    (commits, in entries that name no package), and `database_specific.unresolved_ranges` (NVD's ranges of every
+    product the CVE names, another vendor's too)."""
     at = _kernel_number(version)
     if at is None:
         raise ValueError("not an upstream kernel version: %r" % (version,))
