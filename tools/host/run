@@ -795,16 +795,18 @@ def stopped_filesystems(mounts, globs, root, stat, unread=None, unasked=()):
 
 def ext4_errors(root, m):
     """The number of errors the ext4 (or ext3) of Mount `m` has recorded since its last full check, from
-    sys/fs/ext4/<name>/errors_count, <name> its `block_name`: the superblock's s_error_count, printed "%u\\n" (v7.0.14
-    fs/ext4/sysfs.c: EXT4_RO_ATTR_ES_UI, ext4_attr_show). Every error ext4 handles adds to it, whatever errors= says, and
-    a filesystem under errors=continue stays writable; except while the block device itself is read-only, when the kernel
-    records nothing (both save_error_info calls sit behind !bdev_read_only, v7.0.14 fs/ext4/super.c:704-705 and
-    1076-1077), so such an error leaves no count to read. The count stays across mounts until a full fsck (probed on a 7.0
-    kernel, 2026-11-23: 1 after an error, still 1 after a remount, 0 after e2fsck -fy). A shutdown records no error by
-    itself (probed 0 after one by hand; the kernel's own, when its disk goes away, is source only: ext4_shutdown calls
-    ext4_force_shutdown, v7.0.14 fs/ext4/ioctl.c:810-850, which sets a flag, aborts the journal and calls no
-    save_error_info). None where it can't be read: no file under that name, an unreadable one, or text that is not a
-    decimal number. A sysfs file, not the mount: read for an off-limits mount too."""
+    sys/fs/ext4/<name>/errors_count, <name> its `block_name`: the superblock's s_error_count, printed "%u\\n"
+    (v7.0.14 fs/ext4/sysfs.c: EXT4_RO_ATTR_ES_UI, ext4_attr_show). An error adds to it, whatever errors= says, and a
+    filesystem under errors=continue stays writable; except once the filesystem is in its emergency state (read-only
+    after an error, or shut down), when the error functions return first (v7.0.14 fs/ext4/super.c:815, 841, 878, 958,
+    1053), and while the block device itself is read-only, when the kernel records nothing (both save_error_info
+    calls sit behind !bdev_read_only, super.c:704-705 and 1076-1077): such an error leaves no count to read. The
+    count stays across mounts until a full fsck (probed on a 7.0 kernel, 2026-11-23: 1 after an error, still 1 after
+    a remount, 0 after e2fsck -fy). A shutdown records no error by itself (probed 0 after one by hand; the kernel's
+    own, when its disk goes away, is source only: ext4_shutdown calls ext4_force_shutdown, v7.0.14
+    fs/ext4/ioctl.c:810-850, which sets a flag, aborts the journal and calls no save_error_info). None where it can't
+    be read: no file under that name, an unreadable one, or text that is not a decimal number. A sysfs file, not the
+    mount: read for an off-limits mount too."""
     t = read_text(root / "sys/fs/ext4" / block_name(root, m.dev, m.source) / "errors_count")
     return int(t) if t is not None and re.fullmatch("[0-9]+", t) else None
 

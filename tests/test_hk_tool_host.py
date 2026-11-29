@@ -587,7 +587,7 @@ def test_a_stopped_filesystem_shows_on_the_card_and_in_the_run(tmp_path, monkeyp
           + KERNEL_STOPPED + ON_PURPOSE + XFS_SHUT_DOWN + FORCED_READ_ONLY + FAT_NFS_NOSTALE_RO + F2FS_HEALTHY + FUSE)
     f2fs_sys(root, "7:11", "loop11", "4c")    # its flag set: after write errors its line stays a healthy one's (probed)
     for dev, name, count in (("7:9", "loop9", "1"), ("7:12", "loop12", "0"), ("7:13", "loop13", "0"), ("7:14", "loop14", "0")):
-        ext4_sys(root, dev, name, count)    # each ext4's count, assumed (these lines are not the probe's e1 to e4 rows, below):
+        ext4_sys(root, dev, name, count)    # each ext4's count, assumed (these lines are not the probe's rows of a count):
         # 1 for the one an error stopped, 0 for the others, as a shutdown or no error leaves it
     monkeypatch.setenv("HK_HOST", "hub")
     out = io.StringIO()
@@ -1003,7 +1003,7 @@ def test_through_the_engine_neither_finding_closes_the_other(tmp_path, monkeypat
         engine.store.close()
 
 
-# The shape of a real read-only ext4 line (a 6.12 kernel, read 2026-11-28; its mount point changed): mounted `ro`, so
+# The shape of a real read-only ext4 line (a 6.12 kernel, read 2026-11-28; its mount point and its count are made up): mounted `ro`, so
 # the card doesn't list it, but its count is the filesystem's own record and is read all the same
 EXT4_READ_ONLY = ("57 23 179:2 / /srv/rodata ro,nosuid,nodev,noexec,relatime shared:93 - ext4 /dev/mmcblk0p2 "
                   "ro,errors=remount-ro\n")
@@ -1042,8 +1042,8 @@ def test_a_host_whose_only_ext4_is_read_only_still_has_its_errors_on_the_disks_l
 
 
 def test_the_disks_line_names_recorded_errors_before_the_fullest_in_their_colour():
-    """Red comes first; within amber the ones with recorded errors come before the fullest, and the errors are among the
-    three the line shows however many fill rows there are."""
+    """Red comes first; within amber an unread one comes before the ones with recorded errors, and they before the
+    fullest; the errors are among the three the line shows however many fill rows there are."""
     m = host.read_mounts(EXT4_CONTINUE)[0]
     usage = {"/a": (91, 100), "/b": (92, 100), "/c": (93, 100)}
     errors = {"/srv/y": (m, 1), "/srv/x": (m, 3)}
@@ -1051,6 +1051,9 @@ def test_the_disks_line_names_recorded_errors_before_the_fullest_in_their_colour
         "{{warn:/srv/x 3 errors}}, {{warn:/srv/y 1 error}}, {{warn:/c 93%}}")    # a mount point order, then the fullest
     assert host.disk_summary({"/full": (99, 100), **usage}, {}, {}, {}, errors) == (
         "{{fail:/full 99%}}, {{warn:/srv/x 3 errors}}, {{warn:/srv/y 1 error}}")    # red first, a fill one too
+    unread = {"/a": host.Unread(m, "warn", host.Words("not read", "x", "y"), ())}
+    assert host.disk_summary({"/c": (93, 100)}, {}, {}, unread, errors) == (
+        "{{warn:/a not read}}, {{warn:/srv/x 3 errors}}, {{warn:/srv/y 1 error}}")    # an unread one before the errors
 
 
 def test_a_writable_filesystem_keeps_its_disks_name_beside_a_read_only_bind(tmp_path, monkeypatch):
