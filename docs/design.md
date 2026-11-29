@@ -170,7 +170,8 @@ there again keeps its major:minor, so while a child of the old mount still waits
 read, never the mount, so an off-limits or read-only one's is read too (the count is the filesystem's own record, not
 its mount's): `/sys/fs/ext4/<name>/errors_count`, `<name>` the kernel's name for the device, found as the f2fs flag's
 is (`block_name`). It is named as its disk is (`filesystems`); one the card doesn't list (read-only) by the same rule
-over its mounts, and only a listed one shows on the disks line. The count is the superblock's count of errors since
+over its mounts. Every one with errors is named on the disks line in amber, a read-only one too, so the card never says
+`disks ok` beside an open disk warn. The count is the superblock's count of errors since
 the last full check, the kernel's own "error count since last fsck", which it logs daily while it is over 0. Over 0 is
 `fserrors:<mount>`, a warn: the filesystem has recorded errors and wants a fsck, but it need not be stopped (under
 `errors=continue` it stays writable), so it is no fail. The count stays across mounts until a full fsck, so the finding

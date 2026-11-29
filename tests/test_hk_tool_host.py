@@ -1002,15 +1002,16 @@ def test_through_the_engine_neither_finding_closes_the_other(tmp_path, monkeypat
 # the card doesn't list it, but its count is the filesystem's own record and is read all the same
 EXT4_READ_ONLY = ("57 23 179:2 / /srv/rodata ro,nosuid,nodev,noexec,relatime shared:93 - ext4 /dev/mmcblk0p2 "
                   "ro,errors=remount-ro\n")
+MMCBLK0P2_LINK = "../../devices/platform/emmc2bus/fe340000.mmc/mmc_host/mmc0/mmc0:aaaa/block/mmcblk0/mmcblk0p2"
 
 
-def test_a_read_only_ext4_has_its_count_read_and_its_finding_alone(tmp_path, monkeypatch):
-    """A read-only ext4 is not measured and not on the disks line, but a count over 0 is its finding all the same
-    (the user's words: one sysfs read per ext4); nothing under the mount is touched, and its other mount, a read-only
-    bind at a shorter path, makes no second finding: named by the same rule as a bind of a listed one."""
+def test_a_read_only_ext4_has_its_count_read_and_named_on_the_disks_line(tmp_path, monkeypatch):
+    """A read-only ext4 is not measured, but a count over 0 is its finding all the same (the user's words: one sysfs
+    read per ext4) and is on the disks line, so the card never says `disks ok` beside an open disk warn; nothing under
+    the mount is touched, and its other mount, a read-only bind at a shorter path, makes no second finding: named by
+    the same rule as a bind of a listed one."""
     root = build_root(tmp_path)
-    ext4_sys(root, "179:2", "mmcblk0p2", "2",
-             "../../devices/platform/emmc2bus/fe340000.mmc/mmc_host/mmc0/mmc0:aaaa/block/mmcblk0/mmcblk0p2")
+    ext4_sys(root, "179:2", "mmcblk0p2", "2", MMCBLK0P2_LINK)
     bind = EXT4_READ_ONLY.replace("57 23 179:2 / /srv/rodata", "58 23 179:2 /sub /srv/ro")
     statted = []
     rc, text, status = card_run(root, monkeypatch, bind + EXT4_READ_ONLY, stat=fails_for({}, None, statted),
@@ -1019,8 +1020,32 @@ def test_a_read_only_ext4_has_its_count_read_and_its_finding_alone(tmp_path, mon
     assert [l for l in status if "fserrors:" in l] == [
         "warn [fserrors:/srv/rodata] /srv/rodata (ext4 on /dev/mmcblk0p2) has recorded 2 errors since its last check "
         "(fsck), so it wants one. See the kernel log (journalctl -k)"]
-    assert "disks {{ok:ok}} (1)" in text and "rodata" not in text.split("```")[0]    # not listed: no amber
-    assert "disk_pct.srv_rodata" not in text
+    assert "disks {{warn:/srv/rodata 2 errors}}" in text.split("```")[0] and "disks {{ok" not in text
+    assert "disk_pct.srv_rodata" not in text    # named, not measured
+
+
+def test_a_host_whose_only_ext4_is_read_only_still_has_its_errors_on_the_disks_line(tmp_path, monkeypatch):
+    """With an NVMe and an SSD on the card and no filesystem measured, the disks entry would be left out for the NVMe's
+    and the SSD's; an ext4 with recorded errors, here a read-only one, still has to be on it."""
+    root = build_root(tmp_path)    # an NVMe and an SSD
+    write(root / "proc/self/mountinfo", EXT4_READ_ONLY)
+    ext4_sys(root, "179:2", "mmcblk0p2", "2", MMCBLK0P2_LINK)
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    assert host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out) == 0
+    assert "disks {{warn:/srv/rodata 2 errors}} · NVMe {{ok:ok}} (1) · SSD" in out.getvalue()
+
+
+def test_the_disks_line_names_recorded_errors_before_the_fullest_in_their_colour():
+    """Within amber the stopped and unread ones come first, then the ones with recorded errors, then the fullest, and the
+    errors are among the three the line shows however many fill rows there are."""
+    m = host.read_mounts(EXT4_CONTINUE)[0]
+    usage = {"/a": (91, 100), "/b": (92, 100), "/c": (93, 100)}
+    errors = {"/srv/y": (m, 1), "/srv/x": (m, 3)}
+    assert host.disk_summary(usage, {}, {}, {}, errors) == (
+        "{{warn:/srv/x 3 errors}}, {{warn:/srv/y 1 error}}, {{warn:/c 93%}}")    # a mount point order, then the fullest
+    assert host.disk_summary({"/full": (99, 100), **usage}, {}, {}, {}, errors) == (
+        "{{fail:/full 99%}}, {{warn:/srv/x 3 errors}}, {{warn:/srv/y 1 error}}")    # red first, a fill one too
 
 
 def test_a_writable_filesystem_keeps_its_disks_name_beside_a_read_only_bind(tmp_path, monkeypatch):

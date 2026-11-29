@@ -1657,7 +1657,6 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     mem_pct, mem_total, mem_avail, swap_used = mem_stats(meminfo)
     cpu_w = rapl_watts(r1, r2, dt)
     fserrors, errors_unknown = fs_errors(mounts, globs, root)
-    listed = filesystems(mounts, globs)
     d = {
         "purpose": entry["purpose"], "cpu_pct": cpu_pct(c1, c2), "mhz": read_cpu_mhz(root), "cpu_temp": sens["cpu_temp"],
         # the cores' share is shown and kept only beside the package's watts (a guest that fakes MSRs reads 0)
@@ -1669,8 +1668,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "load": read_loadavg(root), "cpu_facts": read_cpu_facts(root),
         "usage": usage, "sizes": sizes, "inodes": inodes, "fstypes": {m.target: m.fstype for m in mounts},
         "stopped": stopped_filesystems(mounts, globs, root, stat, unread, unasked), "unread": unread,
-        # the disks line names the errors of a filesystem the card lists; a read-only one has its finding alone
-        "fserrors": {t: e for t, e in fserrors.items() if e[0].dev in listed},
+        "fserrors": fserrors,
         "nvme": nvme_devs, "nvme_mounts": nvme_mounts(mounts, usage), "ssd": ssd, "hdds": hdds,
         "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
         "net_snap": n2, "links": {n: link_speed(root, n) for n in ifaces}, "top_cpu": top_cpu, "top_mem": top_mem,
