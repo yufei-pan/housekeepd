@@ -617,7 +617,8 @@ Mount = namedtuple("Mount", "source target fstype opts dev root super_opts")
 #     6b76715d5e41, in 6.15, backported in 6.14.2; `shutdown` with 5855c3519463, in 6.15, v6.15 fs/ext4/super.c:3038), or
 #     shut down before 6.15 by hand or by the kernel when its disk goes away (ext4_force_shutdown sets a flag and no `ro`);
 #     where an error stopped it, its count of recorded errors still makes an `fserrors:` warn (`fs_errors`), which says
-#     it has errors and wants a fsck, not that it stopped; a shutdown records no error;
+#     it has errors and needs a fsck, not that it stopped (no count is recorded while the block device itself is
+#     read-only); a shutdown records no error by itself (`ext4_errors`);
 #   - an f2fs on a kernel without stat/cp_status, and one whose disk the kernel removed when its source's last part is not
 #     its kernel name (/dev/root, a root the kernel mounted itself, or a /dev/disk/by-* link passed as the source);
 #   - an exFAT shut down (exfat_force_shutdown, fs/exfat/super.c:155-181, sets a flag and turns discard off, and sets no
@@ -793,26 +794,32 @@ def stopped_filesystems(mounts, globs, root, stat, unread=None, unasked=()):
 
 
 def ext4_errors(root, m):
-    """The number of errors the ext4 of Mount `m` has recorded since its last full check, from
+    """The number of errors the ext4 (or ext3) of Mount `m` has recorded since its last full check, from
     sys/fs/ext4/<name>/errors_count, <name> its `block_name`: the superblock's s_error_count, printed "%u\\n" (v7.0.14
     fs/ext4/sysfs.c: EXT4_RO_ATTR_ES_UI, ext4_attr_show). Every error ext4 handles adds to it, whatever errors= says, and
-    a filesystem under errors=continue stays writable; it stays across mounts until a full fsck (probed on a 7.0 kernel,
-    2026-11-23: 1 after an error, still 1 after a remount, 0 after e2fsck -fy); a shutdown, by hand or by the kernel
-    when its disk goes away, records none (probed: 0; ext4_force_shutdown). None where it can't be read: no file under
-    that name, an unreadable one, or text that is not a decimal number. A sysfs file, not the mount: read for an
-    off-limits mount too."""
+    a filesystem under errors=continue stays writable; except while the block device itself is read-only, when the kernel
+    records nothing (both save_error_info calls sit behind !bdev_read_only, v7.0.14 fs/ext4/super.c:704-705 and
+    1076-1077), so such an error leaves no count to read. The count stays across mounts until a full fsck (probed on a 7.0
+    kernel, 2026-11-23: 1 after an error, still 1 after a remount, 0 after e2fsck -fy). A shutdown records no error by
+    itself (probed 0 after one by hand; the kernel's own, when its disk goes away, is source only: ext4_shutdown calls
+    ext4_force_shutdown, v7.0.14 fs/ext4/ioctl.c:810-850, which sets a flag, aborts the journal and calls no
+    save_error_info). None where it can't be read: no file under that name, an unreadable one, or text that is not a
+    decimal number. A sysfs file, not the mount: read for an off-limits mount too."""
     t = read_text(root / "sys/fs/ext4" / block_name(root, m.dev, m.source) / "errors_count")
     return int(t) if t is not None and re.fullmatch("[0-9]+", t) else None
 
 
 def fs_errors(mounts, globs, root):
-    """({mount point: (Mount, N)} for each ext4 in the mount table whose count (`ext4_errors`) is over 0, [mount point]
-    for each whose count could not be read): one per filesystem, read-only ones too, as the count is the filesystem's
-    own record, not its mount's (`filesystems` with every: named as its disk is, and a read-only one by the same rule).
-    A stopped one too: its `readonly:` says it stopped, this that it has errors."""
+    """({mount point: (Mount, N)} for each ext4 (or ext3) in the mount table whose count (`ext4_errors`) is over 0,
+    [mount point] for each whose count could not be read): one per filesystem, read-only ones too, as the count is the
+    filesystem's own record, not its mount's (`filesystems` with every: named as its disk is, and a read-only one by the
+    same rule). A stopped one too: its `readonly:` says it stopped, this that it has errors."""
     recorded, unknown = {}, []
     for m in filesystems(mounts, globs, every=True).values():
-        if m.fstype != "ext4":
+        # the ext4 driver serves ext3 whatever the config (ext3_fs_type, v7.0.14 fs/ext4/super.c:149-158; the same
+        # in the fleet's other kernel trees), with the same folder under /sys/fs/ext4; not ext2, which the ext2 driver
+        # may serve: it has no such folder, and its line would be unknown on every run
+        if m.fstype not in ("ext3", "ext4"):
             continue
         n = ext4_errors(root, m)
         if n is None:
@@ -1243,14 +1250,16 @@ def judge_stopped(stopped):
 
 
 def judge_fserrors(recorded):
-    """An ext4 that has recorded errors since its last check (`fs_errors`) is a warn: it has known errors and wants a
+    """An ext4 that has recorded errors since its last check (`fs_errors`) is a warn: it has known errors and needs a
     fsck, but it need not be stopped (under errors=continue it stays writable), so it is no fail. It lasts while the
-    count does, across mounts, and closes once a full fsck sets the count back to 0 or the filesystem is unmounted."""
+    count does, and closes once a full fsck sets the count back to 0. It closes too when the filesystem is unmounted,
+    as every per-mount finding does (its key is the mount's: it is no longer in the mount table); the count outlives
+    the unmount, so the finding opens again at the next mount while the count stands."""
     j = Judged()
     for mount, (m, n) in sorted(recorded.items()):
         j.add("warn", "fserrors:" + mount, "%s (%s on %s) has recorded %d error%s since its last check (fsck), so it "
-              "wants one. See the kernel log (journalctl -k)" % (cell(mount, 80), cell(m.fstype, 20), cell(m.source, 80),
-                                                                n, "" if n == 1 else "s"))
+              "needs a fsck. See the kernel log (journalctl -k)" % (cell(mount, 80), cell(m.fstype, 20),
+                                                                    cell(m.source, 80), n, "" if n == 1 else "s"))
     return j
 
 

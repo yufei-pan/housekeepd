@@ -899,7 +899,7 @@ def test_an_ext4_that_has_recorded_errors_is_a_warn_naming_its_count(tmp_path, m
     assert rc == 0
     assert [l for l in status if "fserrors:" in l] == [
         "warn [fserrors:/srv/ext4] /srv/ext4 (ext4 on /dev/loop13) has recorded %s since its last check (fsck), so it "
-        "wants one. See the kernel log (journalctl -k)" % words]
+        "needs a fsck. See the kernel log (journalctl -k)" % words]
     assert "disks {{warn:/srv/ext4 %s}}" % words in text.split("```")[0]
     assert "disk_pct.srv_ext4" in text    # still measured
 
@@ -1019,7 +1019,7 @@ def test_a_read_only_ext4_has_its_count_read_and_named_on_the_disks_line(tmp_pat
     assert rc == 0 and statted == ["/"]    # the root's statvfs; nothing on the read-only one
     assert [l for l in status if "fserrors:" in l] == [
         "warn [fserrors:/srv/rodata] /srv/rodata (ext4 on /dev/mmcblk0p2) has recorded 2 errors since its last check "
-        "(fsck), so it wants one. See the kernel log (journalctl -k)"]
+        "(fsck), so it needs a fsck. See the kernel log (journalctl -k)"]
     assert "disks {{warn:/srv/rodata 2 errors}}" in text.split("```")[0] and "disks {{ok" not in text
     assert "disk_pct.srv_rodata" not in text    # named, not measured
 
@@ -1151,10 +1151,11 @@ def test_through_the_engine_an_open_errors_finding_holds_while_its_count_cannot_
         engine.store.close()
 
 
-@pytest.mark.parametrize("fstype", ["xfs", "f2fs", "btrfs", "vfat", "ext3", "ext2"])
+@pytest.mark.parametrize("fstype", ["xfs", "f2fs", "btrfs", "vfat", "ext2"])
 def test_no_other_type_is_read_under_sys_fs_ext4(tmp_path, monkeypatch, fstype):
-    """Only an ext4 has its count read: no other type, ext3 included (which the ext4 driver serves, with a folder there
-    too), looks under /sys/fs/ext4, even with a folder and a count under its device's name."""
+    """Only an ext4 and an ext3 (see the next test) have their count read: no other type, ext2 included (which the ext2
+    driver serves where it is built, and it has no folder under /sys/fs/ext4: an unknown line on every run), looks
+    under /sys/fs/ext4, even with a folder and a count under its device's name."""
     root = build_root(tmp_path)
     ext4_sys(root, "7:13", "loop13", "3")
     read, readlink = [], os.readlink
@@ -1166,6 +1167,23 @@ def test_no_other_type_is_read_under_sys_fs_ext4(tmp_path, monkeypatch, fstype):
         host.read_mounts(EXT4_CONTINUE.replace("- ext4 ", "- %s " % fstype)), GLOBS)
     assert [p for p in read if "sys/fs/ext4" in p] == [str(root / "sys/fs/ext4/sda1/errors_count")]    # the root's
     assert str(root / "sys/dev/block/7:13") not in read or fstype == "f2fs"    # an f2fs reads its own flag through it
+
+
+def test_an_ext3_has_its_count_read_as_an_ext4_has(tmp_path, monkeypatch):
+    """The ext4 driver serves ext3 on every kernel tree of the fleet (fs/ext4/super.c, ext3_fs_type, built whatever the
+    config), and keeps its count in the same file, /sys/fs/ext4/<name>/errors_count: an ext3 with a count over 0 gets the
+    same warn, naming its type. Where a kernel served it by a separate ext3 driver the folder is not there, and the
+    line is the unknown one."""
+    root = build_root(tmp_path)
+    ext4_sys(root, "7:13", "loop13", "2")
+    ext3 = EXT4_CONTINUE.replace("- ext4 ", "- ext3 ")
+    rc, text, status = card_run(root, monkeypatch, ext3)
+    assert rc == 0
+    assert [l for l in status if "fserrors:" in l] == [
+        "warn [fserrors:/srv/ext4] /srv/ext4 (ext3 on /dev/loop13) has recorded 2 errors since its last check (fsck), so "
+        "it needs a fsck. See the kernel log (journalctl -k)"]
+    assert "disks {{warn:/srv/ext4 2 errors}}" in text.split("```")[0]
+    assert host.fs_errors(host.read_mounts(ext3), GLOBS, tmp_path / "no-sysfs") == ({}, ["/srv/ext4"])
 
 
 def test_an_off_limits_ext4_has_its_count_read_and_is_never_touched(tmp_path, monkeypatch):
