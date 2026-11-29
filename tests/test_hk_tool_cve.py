@@ -1689,7 +1689,7 @@ def test_a_kernel_record_read_that_fails_stops_the_reading_and_keeps_the_hits_ju
     assert len(kernel_reads(fake)) == 4 and len(set(kernel_reads(fake))) == 2
 
 
-@pytest.mark.parametrize("change", ["off the list", "renamed", "no ranges", "no record"])
+@pytest.mark.parametrize("change", ["off the list", "renamed", "no ranges", "no open range", "no record"])
 def test_the_kernels_canary_failing_is_not_answered_and_prints_no_verdict(tool, host, fake, change):
     pacman_host(host, release="6.19.10-arch1-1")
     kernel_list(fake)
@@ -1703,6 +1703,14 @@ def test_the_kernels_canary_failing_is_not_answered_and_prints_no_verdict(tool, 
     elif change == "no ranges":
         record = json.loads(json.dumps(fake.vulns[KERNEL_CANARY]))
         record["affected"] = [a for a in record["affected"] if "package" not in a]
+        fake.vulns[KERNEL_CANARY] = record
+    elif change == "no open range":    # still ranges the rule reads, none holding 6.19.11: every entry would read not open
+        record = json.loads(json.dumps(fake.vulns[KERNEL_CANARY]))
+        ranges = next(a for a in record["affected"] if "package" in a)["ranges"]
+        held = [r for r in ranges if {"introduced": "6.19.0"} in r["events"] and {"fixed": "6.19.12"} in r["events"]]
+        assert len(held) == 1 and len(ranges) > 1    # the real record's one range for 6.19.11, among the other branches'
+        ranges.remove(held[0])
+        assert cvefeeds.kernel_verdict(record, "6.19.11") == (False, ())    # the record is one the rule reads and judges
         fake.vulns[KERNEL_CANARY] = record
     else:
         del fake.vulns[KERNEL_CANARY]
