@@ -1675,20 +1675,25 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-23, chief's decision C222 (not the user's words; the user may reverse it): Q57's option A, the
   three cases as known limitations with a README line.
 
-### An ext4 stopped on a kernel that prints neither `emergency_ro` nor `shutdown` looks healthy
+### An ext4 stopped on a kernel that prints neither `emergency_ro` nor `shutdown` is not shown as stopped
 - Kind: known limitation.
-- What the operator sees: no `readonly:` finding; the filesystem stays on the host card as a healthy disk, with its
-  fill. This is an ext4 on a kernel that prints neither word, stopped by an error (where the kernel no longer sets
-  `ro` after one) or shut down (by hand, or by the kernel when its disk goes away); the comment above `RO_ON_ERROR` in
-  `tools/host/run` gives the kernels.
-- Why: on those kernels the stop leaves nothing a reader can ask without writing (kernel source: a shutdown sets a
-  flag and no `ro`). ext4 does keep a count of recorded errors, `/sys/fs/ext4/<dev>/errors_count`, but a count above
-  0 means the filesystem has had errors and wants a fsck, not that it stopped: probed on a 7.0 kernel, it rises under
-  `errors=continue` while the filesystem stays writable, stays until a full fsck, and stays 0 after a shutdown.
+- What the operator sees: no `readonly:` finding, and the filesystem stays on the host card as a disk, with its fill.
+  This is an ext4 on a kernel that prints neither word, stopped by an error (where the kernel no longer sets `ro` after
+  one) or shut down (by hand, or by the kernel when its disk goes away); the comment above `RO_ON_ERROR` in
+  `tools/host/run` gives the kernels. One an error stopped has its `fserrors:<mount>` warn, "has recorded N errors since
+  its last check (fsck)", which says it has errors, not that it stopped (on a writable block device: the kernel records
+  no error on a read-only one); one shut down shows no stop, only its `fserrors:` warn if it had recorded errors.
+- Why: on those kernels the stop itself leaves nothing a reader can ask without writing (kernel source: a shutdown
+  sets a flag and no `ro`); the error that caused it leaves the count (on a writable block device). ext4's count of recorded errors,
+  `/sys/fs/ext4/<name>/errors_count` (`<name>` the kernel's name for the device), is a finding of its own (`fserrors:`),
+  but a count above 0 means the filesystem has had errors and needs a fsck, not that it stopped: probed on a 7.0
+  kernel, it rises under `errors=continue` while the filesystem stays writable, stays until a full fsck, and stays 0
+  after a shutdown by hand.
 - Revisit when: a watched host with an ext4 moves to a kernel that prints the words (6.15 or later, or a distribution
   kernel that took them), or such a stop is seen on a real host.
 - Approved: 2026-11-23, chief's decision C219 (not the user's words; the user may reverse it): Q59's limitation, a
-  known limitation with a README line. Whether ext4's error count becomes a finding of its own is not decided.
+  known limitation with a README line. The error count as a finding of its own was decided after it: the user's pick
+  of 2026-11-26, "Build it (Recommended)" (Q59's option A, `fserrors:`).
 
 ### A filesystem that gives no readable sign of a stop looks healthy after one
 - Kind: known limitation.
