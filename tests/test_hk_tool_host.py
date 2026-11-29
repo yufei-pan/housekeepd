@@ -1060,6 +1060,22 @@ def test_a_writable_filesystem_keeps_its_disks_name_beside_a_read_only_bind(tmp_
     assert "disks {{warn:/srv/ext4 1 error}}" in text.split("```")[0]
 
 
+def test_an_off_limits_filesystem_keeps_its_name_beside_a_read_only_mount_at_an_ordinary_path(tmp_path, monkeypatch):
+    """The card lists a filesystem by its writable mount even at an off-limits path (never asked, but the name its
+    `readonly:` finding takes); a read-only mount of it at an ordinary path, which the card leaves out, doesn't rename
+    its errors finding. A rank that put off-limits before "left out" would name it by the read-only mount."""
+    root = build_root(tmp_path)
+    ext4_sys(root, "7:13", "loop13", "1")
+    lines = EXT4_CONTINUE.replace("/srv/ext4", "/srv/pool") + EXT4_CONTINUE.replace(
+        "3845 4314 7:13 / /srv/ext4 rw,", "3846 4314 7:13 / /srv/e ro,")
+    mounts = host.read_mounts(lines)
+    assert [m.target for m in host.filesystems(mounts, GLOBS).values()] == ["/srv/pool"]    # the card's own name for it
+    rc, text, status = card_run(root, monkeypatch, lines)
+    assert rc == 0
+    assert [l.split("]")[0] for l in status if "fserrors:" in l] == ["warn [fserrors:/srv/pool"]
+    assert "disks {{warn:/srv/pool 1 error}}" in text.split("```")[0]
+
+
 UNREADABLE = ["no folder", "no file", "a folder", "empty", "not a number", "negative", "hex", "underscore", "unicode digit",
               "two lines"]
 
