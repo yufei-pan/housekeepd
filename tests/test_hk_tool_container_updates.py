@@ -141,7 +141,7 @@ def test_dockcheck_with_updates_names_them_in_its_order():
     # a line under the header of the names left out that is no name
     "\nExcluding container(s) completely:\nold-bridge - x\n\nNo updates available.\n",
     # a one-character line under a header is no container's name: Docker's rule needs two characters at least, the one
-    # rule for a name in this core (hktool.CONTAINER_NAME), in every section
+    # rule for a name in this core (hktool.CONTAINER_NAME)
     "\nContainers with updates available:\na\n\nNo updates installed.\n",
     "\nContainers with errors, won't get updated:\na - x\ninfo: y\n\nNo updates available.\n",
     "\nExcluding container(s) completely:\na\n\nNo updates available.\n",

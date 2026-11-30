@@ -25,8 +25,8 @@ what a caller acts on (README). In the order they are checked:
 - run_started: update.service has started since the weigh began: that night's run is under way or done, and a hold
   written now would reach only the next night, which the next weigh decides;
 - held_too_long: the container was held HOLD_NIGHTS_MAX nights in a row up to the night before: tonight it updates.
-Otherwise it writes the container's line (its end the weigh's start plus HOLD_S; the first night kept from a hold of
-it for the same or the previous night, else this night), drops lines that ended over HOLD_S ago, keeps every other
+Otherwise it writes the container's line (its end the start's whole second plus HOLD_S; the first night kept from a hold
+of it for the same or the previous night, else this night), drops lines that ended over HOLD_S ago, keeps every other
 line, and prints `ok [hold] ...`. Argument errors exit 2.
 
 Before this runs, the engine's door (Engine.run_now, the tool.toml mark `holds_container`) refuses an exposed
@@ -116,8 +116,8 @@ def main(argv=None, run=run_cmd, out=None, now=None, hold_file=HOLD_FILE, lock_f
     now = time.time() if now is None else now
     name = hktool.container_name(params.get("container", ""))
     if name is None:
-        sys.stderr.write("update-hold: container= must be a container's exact name (a letter or digit, then letters, "
-                         "digits, _ . -)\n")
+        sys.stderr.write("update-hold: container= must be a container's exact name (two characters or more: a letter "
+                         "or digit first, then letters, digits, _ . -)\n")
         return 2
     reason = hktool.hold_field(params.get("reason", ""))
     if not reason:

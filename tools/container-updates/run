@@ -22,7 +22,7 @@ the update before the host's nightly run takes it (README "Container updates").
    revision and source.
 4. Everything read is outside text (an image's labels are its author's): each value is cleaned as the Updates card
    cleans a step name (hktool.clean_step, never cut) and goes into a log block, never into markdown: two blocks a
-   container, what it is with its two images, then its mounts.
+   container, what it is with its two images, then its mounts (one, saying `not read`, when its inspect gave none).
 
 Exit 3 when dockcheck gave no answer it reads, named a container it could not check (a registry that did not answer:
 named, the rest stand), or a read of one container gave none or ran out of time; exit 2 for a `skip` that is not

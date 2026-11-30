@@ -1800,8 +1800,9 @@ change takes it. Reviewers read this first and don't raise these again.
   tool accepts it) has its line ignored: the script journals `== hold ignored`, prints no `== held:` line, so the card
   shows nothing, and the container updates as it would have anyway. A container its run always leaves out of
   dockcheck (its `-e`) is held like any other: the script prints `== held:`, and the Updates card shows a hold with an
-  Upgrade now button that changes nothing (the hold ends by itself, in 24 hours). Only a person's typed `hk run update-hold`
-  can reach either today: no card and no triage fix offers a hold, and the scout cannot hold until R22d exists.
+  Upgrade now button that changes nothing (the hold ends by itself, in 24 hours). Only a person's own run (`hk run
+  update-hold`, or the page's Tools form) can reach either today: no card and no triage fix offers a hold, and the
+  scout cannot hold until R22d exists.
 - Why: the names a site's own run leaves out are the site's own knowledge. The core's `update-hold` has no list of
   them, where `container-updates` takes one as its `skip` param. Neither answer loses data or blocks an update.
 - Revisit when: R22d, which refuses them: a `skip`-like param on `update-hold` that a site sets from the places its

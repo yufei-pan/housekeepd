@@ -1025,7 +1025,8 @@ than the one they run: what a nightly run that updates them with dockcheck would
 prints no finding. It is the read a person or the scout uses to weigh an update before it runs.
 
 **What it prints.** A first line saying how many containers have a newer image (or that none has), then two log blocks
-for each, titled with its name and with its name and `mounts`, one value a line, each after a fixed word or two:
+for each (one, saying `not read`, for a container docker gave no answer about), titled with its name and with its name
+and `mounts`, one value a line, each after a fixed word or two:
 
     container app-web
     compose project app

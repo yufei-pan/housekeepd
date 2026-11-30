@@ -994,16 +994,16 @@ HOLD_NIGHTS_MAX = 7    # nights in a row one container may be held; the night af
 CONTAINER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]+")    # Docker's own rule for a container's name
 # The update script's line for each container a live line kept out of its run, and the step that obeyed it (the Upgrade
 # now button reruns that step): `== held: <name> (<step>)`, colour codes out. A name holds no space or `(`.
-HELD_LINE = re.compile(r"^== held: ([A-Za-z0-9][A-Za-z0-9_.-]+) \((.+)\)$")
+HELD_LINE = re.compile(r"^== held: (%s) \((.+)\)$" % CONTAINER_NAME.pattern)    # the one name rule, not a copy
 _HOLD_END = re.compile(r"[0-9]{1,12}")    # the end the update script takes: 1 to 12 digits
 
 Hold = namedtuple("Hold", "end night first name reason")
 
 
 def container_name(text):
-    """A container's name from outside text (trimmed), or None when it can't be one (Docker's rule: a letter or digit,
-    then letters, digits, `_`, `.` and `-`): no comma, space or tab, so it can add no name to dockcheck's exclusions
-    and no field to the hold file."""
+    """A container's name from outside text (trimmed), or None when it can't be one (Docker's rule: two characters or
+    more, a letter or digit first, then letters, digits, `_`, `.` and `-`): no comma, space or tab, so it can add no
+    name to dockcheck's exclusions and no field to the hold file."""
     name = str(text).strip()
     return name if CONTAINER_NAME.fullmatch(name) else None
 
