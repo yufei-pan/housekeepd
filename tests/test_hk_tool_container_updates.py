@@ -336,13 +336,16 @@ def test_dockcheck_is_given_only_the_environment_it_needs(tmp_path):
     """dockcheck takes its settings from the environment too (`AutoPrune=${AutoPrune:-false}` and the others), and
     -C leaves only its config unread: a name exported to the tool would prune images, remove backups, send or update
     dockcheck on a run that is meant to read. It gets PATH, HOME, DOCKER_*, the proxy variables (either case) and the
-    ones that tell regctl and curl where a registry's logins and certificates are: none of them is a dockcheck setting."""
+    ones that tell regctl and curl where a registry's logins and certificates are: none of them is a dockcheck setting
+    (under -C, XDG_CONFIG_HOME is where dockcheck would read its config, which it then leaves unread; regctl reads its
+    logins file there, tried on regctl v0.11.2). Every name but the proxy ones is exact."""
     exported = {"AutoPrune": "true", "AutoSelfUpdate": "true", "BackupForDays": "1", "Notify": "true", "Exclude": "x",
-                "DaysOld": "9", "Timeout": "1", "MaxAsync": "9", "CONTAINERIZED_DC": "1", "XDG_CONFIG_HOME": "/x",
-                "TestNotify": "true", "LANG": "C"}
+                "DaysOld": "9", "Timeout": "1", "MaxAsync": "9", "CONTAINERIZED_DC": "1",
+                "TestNotify": "true", "LANG": "C", "docker_host": "x", "regctl_config": "x", "ssl_cert_file": "x",
+                "xdg_config_home": "x"}
     kept = {"DOCKER_HOST": "unix:///x.sock", "DOCKER_CONFIG": "/d", "HTTP_PROXY": "p", "https_proxy": "q",
             "NO_PROXY": "r", "no_proxy": "s", "ALL_PROXY": "t", "REGCTL_CONFIG": "/r.json", "SSL_CERT_FILE": "/ca.pem",
-            "SSL_CERT_DIR": "/cas"}
+            "SSL_CERT_DIR": "/cas", "XDG_CONFIG_HOME": "/x"}
     env = {**environ(tmp_path, bin_with(tmp_path, "dockcheck.sh", "regctl")), **exported, **kept}
     fake = Fake()
     rc, _ = go_with(tmp_path, fake, environ=env)

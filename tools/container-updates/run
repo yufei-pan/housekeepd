@@ -71,10 +71,16 @@ NO_LABEL = "(no label)"
 NO_TIME = "(no time)"    # an image config's `created` is optional (OCI image spec): regctl prints null for one without
 # What dockcheck and the reads are given of this tool's environment: dockcheck takes its settings from the environment
 # (`AutoPrune=${AutoPrune:-false}` and the others in its first lines), so a name exported here would act despite -C.
-# PATH and HOME are set below; the rest is how the programs reach a registry, none of it a dockcheck setting: docker
-# reads DOCKER_*, curl and regctl the proxy variables (either case), regctl its REGCTL_CONFIG (its logins file), and
-# SSL_CERT_FILE and SSL_CERT_DIR name the certificates a registry's TLS is checked against (Go reads them, so regctl).
-ENV_KEPT = re.compile(r"DOCKER_.*|(?:http|https|all|no)_proxy|REGCTL_CONFIG|SSL_CERT_(?:FILE|DIR)", re.IGNORECASE)
+# PATH and HOME are set below; the rest is how the programs reach the docker daemon, a registry and GitHub, none of it
+# a dockcheck setting. docker reads DOCKER_*. regctl, which reaches the registry, reads the proxy variables HTTP_PROXY,
+# HTTPS_PROXY and NO_PROXY (either case; it has no ALL_PROXY); its config file, where its logins are, is REGCTL_CONFIG,
+# else $XDG_CONFIG_HOME/regctl/config.json, else ~/.regctl/config.json (tried on regctl v0.11.2: a set
+# XDG_CONFIG_HOME wins over ~/.regctl); SSL_CERT_FILE and SSL_CERT_DIR name the certificates its TLS is checked against
+# (Go reads them). curl reaches GitHub only (dockcheck's version check): it reads the proxy variables too (ALL_PROXY
+# as well, and http_proxy in lower case only) and SSL_CERT_FILE and SSL_CERT_DIR as --cacert and --capath. Under -C
+# dockcheck reads XDG_CONFIG_HOME for nothing: its config is the one thing it takes from there. Every name is exact,
+# the proxy ones in either case.
+ENV_KEPT = re.compile(r"DOCKER_.*|(?i:(?:http|https|all|no)_proxy)|REGCTL_CONFIG|SSL_CERT_(?:FILE|DIR)|XDG_CONFIG_HOME")
 
 
 def search_path(environ):
@@ -291,8 +297,8 @@ def main(argv=None, run=run_cmd, environ=None, out=None, clock=time.monotonic):
         unread += any(isinstance(x, str) for x in (container, running, new))
         blocks += container_blocks(name, container, running, new)
     # the names `skip` left out were never checked: a head that said "no container has a newer image" without them would
-    # answer for containers it did not look at (a count, as markdown carries only our own words and counts; the caller
-    # gave the names)
+    # answer for containers it did not look at. It counts the names `skip` holds, each once, a name no container has
+    # too (the tool never asks docker which exist); markdown carries only our own words and counts
     via = "dockcheck.sh -n" + ("; %s in skip left out" % plural(len(skip), "name", "names") if skip else "")
     head = ("%s a newer image than the one %s (%s)." % (
         plural(len(updates), "container has", "containers have"), "it runs" if len(updates) == 1 else "they run", via)

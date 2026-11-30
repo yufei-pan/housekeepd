@@ -1983,8 +1983,8 @@ entries go last, in the same commit as the change:
   spaces between, each held to docker's name rule (anything else is exit 2 and nothing runs), passed to dockcheck as
   `-e`, empty in the core. A site sets its own value as the tool's default in its `tool.toml` (whose `[params]` replaces
   the public table whole) and pins it by a test to the place its update script keeps the same names. The output's
-  head says how many names `skip` left out (`(dockcheck.sh -n; 2 names in skip left out)`), because "no container has a
-  newer image" is not true of a container that was never checked; dockcheck's `Excluding container(s) completely:`
+  head says how many names `skip` holds (`(dockcheck.sh -n; 2 names in skip left out)`; each once, a name no container
+  has counts too), because "no container has a newer image" is not true of a container that was never checked; dockcheck's `Excluding container(s) completely:`
   section is read and not listed, and a line of a section's shape outside any section now makes the output "not read".
 - Why we had to change: the first version listed every compose container dockcheck finds, and the host's own update
   run leaves some out (`-e`): one whose image is gone from its registry can only fail a check. dockcheck names it under
@@ -1997,8 +1997,8 @@ entries go last, in the same commit as the change:
 - Lesson: when a read stands for what a run would do, it takes that run's own exclusions as input, set by the site from
   the one place that run keeps them (or pinned to it by a test), rather than listing them and explaining why. A core tool
   that can't know a site's standing facts takes them as a param with an empty default. A read whose "incomplete" answer
-  is true on every run says nothing on the run that matters. And a "none" it prints says how many it left out, since
-  "none" is not true of what was never looked at.
+  is true on every run says nothing on the run that matters. And a "none" it prints says how many names it was told to
+  leave out (it does not ask which exist), since "none" is not true of what was never looked at.
 
 ## 2026-11-30 A hold is a line that ends by itself, and the run that obeys it says so with the step that did
 - Changed: a container can be kept out of one night's update. `update-hold` writes one line per container to a file on

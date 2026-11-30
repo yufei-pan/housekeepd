@@ -287,10 +287,14 @@ Facts in this section were measured on 2026-11-11.
     (`OnlyShowUpdateable` drops `No updates available.`, `PrintReleaseURL` appends `  ->  <url>` to a name).
   - Every one of those settings is read from the environment too (`AutoPrune=${AutoPrune:-false}` and the others,
     dockcheck.sh:106-131): `-C` leaves only the config files unread, so a name exported to the tool would act the same.
-    The tool gives dockcheck `PATH`, `HOME`, `DOCKER_*`, the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`,
-    either case: curl and regctl read them; `ALL_PROXY`, either case, which curl reads and regctl does not), and
-    `REGCTL_CONFIG`, `SSL_CERT_FILE` and `SSL_CERT_DIR` (regctl's config file, and the certificates that regctl, a Go
-    program, and curl trust): how regctl reaches a registry, none of them a dockcheck setting. Nothing else.
+    The tool gives dockcheck `PATH`, `HOME`, `DOCKER_*`, the proxy variables (`HTTPS_PROXY` and `NO_PROXY`, either
+    case, which regctl and curl both read; `HTTP_PROXY`, which regctl reads in either case and curl in lower case only;
+    `ALL_PROXY`, either case, which curl reads and regctl does not), `REGCTL_CONFIG` and `XDG_CONFIG_HOME` (where
+    regctl reads its config file, the logins, `REGCTL_CONFIG` first, then `$XDG_CONFIG_HOME/regctl/config.json`, then
+    `~/.regctl/config.json`; under `-C` dockcheck reads its own config there for nothing), and `SSL_CERT_FILE` and
+    `SSL_CERT_DIR` (the certificates that regctl, a Go program, and curl trust): how the programs reach the docker
+    daemon, a registry (regctl) and GitHub (curl, for dockcheck's version check), none of them a dockcheck setting.
+    Every name is kept exactly, the proxy ones in either case; nothing else is.
   - Its dependencies: `regctl` by `command -v`, else a file of that name beside the script's real path; `jq` the same.
     A missing one is a prompt on stdin; with no stdin (as the tool runs it) the answer is no, and it exits 1 with
     `Dependency '<name>' missing, exiting.` on stdout.
@@ -325,8 +329,10 @@ Facts in this section were measured on 2026-11-11.
   lines, still one valid array.
 - **Quirks:** an error is on stderr with exit 1 (`failed to get manifest ...: unauthorized`, `invalid reference "..."`);
   warnings may come before it on stderr, so the tool names the last line. It reads registry logins from docker's own
-  `~/.docker/config.json` and its own `~/.regctl`, so it needs `HOME`; `REGCTL_CONFIG` names its own config file
-  instead (tried at v0.11.2: the file it names is the one read).
+  `~/.docker/config.json` (or `DOCKER_CONFIG`'s) and its own config file, so it needs `HOME`: `REGCTL_CONFIG` names
+  that file, else `$XDG_CONFIG_HOME/regctl/config.json` when `XDG_CONFIG_HOME` is set (not empty), else
+  `~/.regctl/config.json` (tried at v0.11.2 in scratch folders with a different host in each file: the file named is
+  the one read, in that order; regctl's `--help` names only the last two).
 - **Pitfalls:**
   - Docker Hub counts a manifest GET as a pull against its rate limit, and a HEAD (dockcheck's digest check) not
     (Docker's documentation; not measured).

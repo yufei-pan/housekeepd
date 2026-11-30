@@ -1024,8 +1024,8 @@ than the one they run: what a nightly run that updates them with dockcheck would
 (what that run leaves out: see "Leaving containers out"). It only reads, runs only when asked (no card, no schedule) and
 prints no finding. It is the read a person or the scout uses to weigh an update before it runs.
 
-**What it prints.** A line saying how many containers have a newer image, then two log blocks for each, titled with
-its name and with its name and `mounts`, one value a line, each after a fixed word or two:
+**What it prints.** A first line saying how many containers have a newer image (or that none has), then two log blocks
+for each, titled with its name and with its name and `mounts`, one value a line, each after a fixed word or two:
 
     container app-web
     compose project app
@@ -1045,8 +1045,8 @@ its name and with its name and `mounts`, one value a line, each after a fixed wo
 
 - `running` is the image the container runs now, `new` the one its image reference names in the registry today, read
   without a pull. `created` is the image's own time; `version`, `revision` and `source` are its OCI labels
-  (`org.opencontainers.image.version`, `.revision`, `.source`). A label the image has none of reads `(no label)`, and
-  an image with no `created` (the OCI image spec makes it optional) reads `(no time)`.
+  (`org.opencontainers.image.version`, `.revision`, `.source`). A label the image does not have reads `(no label)`,
+  and an image with no `created` (the OCI image spec makes it optional) reads `(no time)`.
 - `mount` is a mount's path inside the container, one a line, or `mount (none)`, in a block of their own: a terminal
   shows a log block's last 20 lines, so a container with many mounts keeps its first block whole. A mount's host
   folder, the container's environment and compose's folder label (the one that names the project's folder) are never
@@ -1054,8 +1054,9 @@ its name and with its name and `mounts`, one value a line, each after a fixed wo
 - Every value is the image author's or the container's text: what can't print becomes a space and a run of spaces one,
   nothing is cut, and it is printed in a log block, never as markdown.
 - With none: `No container has a newer image (dockcheck.sh -n).`, or, when some container could not be checked,
-  `No container that could be checked has a newer image (dockcheck.sh -n).` When `skip` names any container, every
-  such line says how many names it left out, as in `(dockcheck.sh -n; 2 names in skip left out)`: a container left
+  `No container that could be checked has a newer image (dockcheck.sh -n).` When `skip` names any container, the first
+  line, whichever it is, says in its parentheses how many names `skip` holds, as in `(dockcheck.sh -n; 2 names in skip
+  left out)` (each name once; a name no container has counts too, as the tool asks docker for none): a container left
   out was never checked, so the line does not say it has no newer image.
 - A container dockcheck could not check (its registry did not answer, or the image is gone from it) is named in a
   block titled `not checked`, with dockcheck's words, and the run exits 3. A read of one container that gives no
@@ -1085,27 +1086,27 @@ its name and with its name and `mounts`, one value a line, each after a fixed wo
 **Leaving containers out.** A host's own update run may leave containers out (dockcheck's `-e`: one whose image is gone
 from its registry, say, which a check could only fail on). Listed here, such a container is named under `not checked` on
 every run, so every run exits 3 and says nothing. The param `skip` names them: container names with commas or spaces
-between, each held to docker's name rule, two characters at least (anything else is exit 2 and nothing runs), passed
-to dockcheck as `-e`. It is empty here, since the core can't know them; a site sets its own value as the tool's
-default, from the place its update script keeps the same names, or pinned to it by a test (every run then fills it
-in, and `skip=names` on the command line replaces it; a blank `skip=` takes the default, and `skip=,` leaves none
-out). The site's
-`tool.toml` replaces the public tool's whole `[params]` table (see The site layer), so it holds the param as `skip = {
-type = "text", default = "app-aio,old-bridge" }`.
+between, each held to docker's name rule, two characters at least (anything else is exit 2 and nothing runs), passed to
+dockcheck as `-e`. It is empty here, since the core can't know them; a site sets its own value as the tool's default,
+from the place its update script keeps the same names, or pinned to it by a test (every run then fills it in, and
+`skip=names` on the command line replaces it; a blank `skip=` takes the default, and `skip=,` leaves none out). The
+site's `tool.toml` replaces the public tool's whole `[params]` table (see The site layer), so it holds the param itself,
+for example `skip = { type = "text", default = "app-aio,old-bridge" }` (made-up names).
 
 **What it runs, and why it changes nothing.** `dockcheck.sh -n -C`, with `-e` and the `skip` names when there are any:
 `-n` only checks: it updates nothing. `-C` leaves `dockcheck.config` unread, since options set there act on every run, a
 check's too (`AutoPrune` prunes images, `BackupForDays` removes old backup tags, `Notify` sends notifications,
 `AutoSelfUpdate` fetches and runs a new dockcheck). dockcheck reads those settings from its environment too, so it (and
-docker and regctl) gets only `PATH`, `HOME`, `DOCKER_*`, the proxy variables, `REGCTL_CONFIG`, `SSL_CERT_FILE` and
-`SSL_CERT_DIR` of the tool's own environment (what the programs reach a registry with, none of it a dockcheck setting),
-not the rest. So the list is dockcheck's own check with its defaults: the running compose containers, 10 s for each
-registry check, and the containers `skip` names left out. Then, for each container listed, `docker inspect` and `docker
-image inspect` with templates that name only the fields printed, and `regctl image config --platform local` of its image
-reference, which reads the manifest and the image's config from the registry and no layer (`local`: the platform a plain
-`docker pull` takes, as the nightly run's does). Nothing is pulled, recreated, tagged or pruned. dockcheck also asks
-GitHub for its own newest version on every run, as it always does; the tool doesn't print that. See docs/deps.md for
-dockcheck's output and regctl.
+docker and regctl) gets only `PATH`, `HOME`, `DOCKER_*`, the proxy variables (either case), `REGCTL_CONFIG`,
+`XDG_CONFIG_HOME` (where regctl reads its logins when `REGCTL_CONFIG` is not set; dockcheck reads its own config there,
+which `-C` leaves unread), `SSL_CERT_FILE` and `SSL_CERT_DIR` of the tool's own environment (how the programs reach the
+docker daemon, a registry and GitHub, none of it a dockcheck setting), not the rest. So the list is dockcheck's own
+check with its defaults: the running compose containers, 10 s for each registry check, and the containers `skip` names
+left out. Then, for each container listed, `docker inspect` and `docker image inspect` with templates that name only the
+fields printed, and `regctl image config --platform local` of its image reference, which reads the manifest and the
+image's config from the registry and no layer (`local`: the platform a plain `docker pull` takes, as the nightly run's
+does). Nothing is pulled, recreated, tagged or pruned. dockcheck also asks GitHub for its own newest version on every
+run, as it always does; the tool doesn't print that. See docs/deps.md for dockcheck's output and regctl.
 
 ## Holding a container back
 

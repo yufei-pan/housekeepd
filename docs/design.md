@@ -910,18 +910,20 @@ a nightly run takes them. It is dockcheck's own check, never one of ours: `dockc
 have a newer image (its digest and platform-layer comparison), so the list is what a dockcheck run would update, less
 the containers named in the param `skip`: what the site's own run leaves out with its `-e`, which the core can't know
 and so is told (empty in the core; a site sets its value as the tool's default, from where its update script keeps the
-same names or pinned to it by a test). The output's head says how many names `skip` left out (`(dockcheck.sh -n; 2 names
-in skip left out)`), since a container left out was never checked and "no container has a newer image" would answer for
-it. Without it, a container no registry knows (an image built locally, or gone from its registry) is named under `not
+same names or pinned to it by a test). The output's head, whichever it is, says how many names `skip` holds
+(`(dockcheck.sh -n; 2 names in skip left out)`; each name once, and a name no container has counts too, as the tool asks
+docker for none), since a container left out was never checked and "no container has a newer image" would answer for it.
+Without `skip`, a container no registry knows (an image built locally, or gone from its registry) is named under `not
 checked` on every run and makes every run exit 3, which then says nothing about tonight: exit 3 is for a check or a read
 that failed tonight. `-C` keeps `dockcheck.config` unread, because its options act on every run, `-n`'s included
 (pruning, backup removal, pushes, a self-update) and change the output's shape; the cost is that options set only there
 (an exclude list, a minimum age) are not followed, which `skip` gives back for the exclude list. dockcheck also reads
-its settings from the environment, so it gets only `PATH`, `HOME`, `DOCKER_*`, the proxy variables, `REGCTL_CONFIG`,
-`SSL_CERT_FILE` and `SSL_CERT_DIR` of the tool's (`child_env`): how regctl and curl reach a registry, none of them a
-dockcheck setting. Both programs are found on PATH, then in `~/.local/bin`, regctl also beside dockcheck's real file,
-and dockcheck runs with that path as its PATH (`search_path`, `find_regctl`): dockcheck's own rule for regctl, on the
-same path, so the two always agree.
+its settings from the environment, so it gets only `PATH`, `HOME`, `DOCKER_*`, the proxy variables (either case),
+`REGCTL_CONFIG`, `XDG_CONFIG_HOME` (regctl's logins file when `REGCTL_CONFIG` is not set; dockcheck's own config is read
+there too, which `-C` leaves unread), `SSL_CERT_FILE` and `SSL_CERT_DIR` of the tool's (`child_env`): how the programs
+reach the docker daemon, a registry (regctl) and GitHub (curl), none of them a dockcheck setting. Both programs are
+found on PATH, then in `~/.local/bin`, regctl also beside dockcheck's real file, and dockcheck runs with that path as
+its PATH (`search_path`, `find_regctl`): dockcheck's own rule for regctl, on the same path, so the two always agree.
 
 dockcheck's output is read by a strict rule (`parse_dockcheck`): its four headers, a container name a line under the
 updates header (docker's name rule), `<name> - <words>` under the error header until its `info:` line, a blank line
@@ -945,11 +947,12 @@ update), so a hung registry leaves `not read` lines for the reads rather than a 
 dockcheck's check, the first command, gets all 50 s, and one that takes them gives its own one line (`No container
 listing: ... gave no answer in 50 s`) and no read; a read gets what is left, at most `READ_S` (10 s, dockcheck's own
 per-registry limit). The values go into two log blocks per container (what it is with its two images, then its mounts,
-so that a terminal, which shows a block's last `term.LOG_TAIL` lines, keeps the first whole), each line a fixed word or
-two of ours and one value cleaned by `hktool.clean_step` uncut: what can't print becomes a space, runs of spaces one, so
-no value can make a line, close a fence or open a block, and markdown carries only our own words and counts: when
-dockcheck exits with an error, its last line is a log block under our own one-line reason (`No container listing:
-dockcheck.sh -n -C exited 1.`); after a timeout, or words the tool does not read, there is none.
+so that a terminal, which shows a block's last `term.LOG_TAIL` lines, keeps the first whole; a container whose own read
+failed has the first block only, with its `not read` line), each line a fixed word or two of ours and one value cleaned
+by `hktool.clean_step` uncut: what can't print becomes a space, runs of spaces one, so no value can make a line, close a
+fence or open a block, and markdown carries only our own words and counts: when dockcheck exits with an error, its last
+line is a log block under our own one-line reason (`No container listing: dockcheck.sh -n -C exited 1.`); after a
+timeout, or words the tool does not read, there is none.
 
 ## The markdown stream
 
