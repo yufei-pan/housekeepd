@@ -533,9 +533,9 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   and name, none cut.
 - On dpkg and rpm the kernel is the running one: the package owning its file (`hkinv.kernel_package`). On dpkg it alone
   is asked, at its binary version under its unsigned source name, since a signed image's source and version are only a
-  wrapper's. Every other kernel package is `other kernel packages`. `linux` inside an image isn't asked: a container
-  runs on the host's kernel. There the distribution's own record covers its kernel, which carries fixes without moving
-  its upstream version.
+  wrapper's. Every other kernel package is `other kernel packages`. On dpkg and rpm the distribution's own record covers
+  its kernel, which carries fixes without moving its upstream version. `linux` inside an image isn't asked: a container
+  runs on the host's kernel.
 - **On pacman the running kernel is judged by the known-exploited list** (`kernel_subject`; the user's picks of
   2026-11-17, Q33 "Add a second source for the kernel (Recommended)", and 2026-11-26, Q34 "The second source alone
   (Recommended)"). The tracker's kernel groups stopped in early 2023 but for one, and name only Arch Linux's own kernels,
@@ -545,7 +545,7 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   starts with (`cvefeeds.upstream_version`: Linux's Makefile builds the release as `VERSION.PATCHLEVEL.SUBLEVEL`, then
   `-rcN` on a release candidate, then the packager's own words, so `7.1.2-zen1-1-zen`, `6.12.50-1-lts` and
   `6.12.116-1-rpi` all read, with no rule per packager; a release candidate, a release that doesn't start with three
-  numbers, or one with a fourth (only a 2.6 kernel has one) has none and the kernel is Not asked as
+  numbers, or one with a fourth (only a 2.4 or 2.6 kernel has one) has none and the kernel is Not asked as
   `the running kernel`). That is the one name both sides carry: the
   kernel's own CVE records speak upstream versions, and `uname -r` starts with one, so nothing reads a package, a folder
   or a hook, and a kernel an upgrade replaced before the reboot is judged as it runs. A kernel entry is
@@ -553,7 +553,7 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   the one place the list is read by its product). A record's verdict (`cvefeeds.kernel_verdict`) reads only `affected`
   entries of ecosystem `Linux`, name `Kernel`, and only their `ECOSYSTEM` ranges, by OSV's own rule for a range
   (`introduced` opens at and above, `fixed` closes at and above, `last_affected` closes above), versions of one to four
-  plain numbers (a 2.6 stable release has four) compared as numbers, `.0` added to a short one; anything else (no such
+  plain numbers (a 2.4 or 2.6 stable release has four) compared as numbers, `.0` added to a short one; anything else (no such
   entry, no range, another range type there, an event or a version of another shape) is not judged, never guessed, and
   `versions`, GIT ranges and `database_specific.unresolved_ranges` (NVD's, of every product the CVE names) are never
   read. The canary,
@@ -568,9 +568,10 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   known-exploited list` gives the version, the open entries with their fixes, the others, and the not judged by reason.
   A record read that fails is `OSV did not answer`: the reading stops (`Run.ask`), what it judged before stands, and the
   card prints no count of the kernel's. KEV not answering reads no record. Only the list's own CVE IDs leave the host
-  for it. The tracker is asked of every installed package at its installed version, kernel packages too, with none
-  marked as the running kernel: a tracker hit on a kernel package counts like any package's (`no service runs any`
-  unless something is seen running a file of it), so its known-exploited CVE pushes only through the list. This
+  for it. The tracker is asked of every installed package from the distribution's own repositories at its installed version
+  (one from another repository is counted Not asked), kernel packages too, with none marked as the running kernel: a tracker hit on a kernel package counts like any package's (`no service runs any`
+  unless something is seen running a file of it), so its known-exploited CVE pushes through the list, and through the tracker only if something is seen running a file
+  of that package. This
   replaced R54's translation (`hkinv.replaced_kernel`, 2026-11-17), which turned the running release back into a
   package version for the tracker where kernel-modules-hook kept its folder (lesson 2026-11-28).
 - `querybatch` gives IDs. `osv_detail`, with every ID the batch named, is only for an exposed package (each hit's vector
@@ -732,7 +733,7 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   exploited` whenever `Asked` is 0 and nothing is on the list: OSV failing, or every package Not asked with a container
   or a Go binary left, never "none" about nothing. A hit on the list outranks it, since a container may have been asked.
   When the split of packages by repository failed, every package went to the question and `Not asked` says `package
-  origins not read`, also in `--detail`. A running kernel with no IDs (dpkg), or a pacman kernel's release that names
+  origins not read`, also in `--detail`. A running kernel with no IDs (dpkg or rpm), or a pacman kernel's release that names
   no upstream version, is Not asked as `the running kernel`, not clear.
 - `--detail` is the tiers, the list's last 14 days, what runs replaced files, then a line per package with its count;
   `rows=all` prints the IDs there. Only names and versions leave for OSV: `cvefeeds._wire` builds every question. On

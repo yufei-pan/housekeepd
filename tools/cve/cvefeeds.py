@@ -91,8 +91,8 @@ KERNEL_CANARY = ("CVE-2026-31431", "6.19.11")    # a kernel entry on the list wh
 #   its spans run 6.19.0 to 6.19.12 (read 2026-11-20 and 2026-11-28), and it is the one kernel bug both the tracker and
 #   the list name. Not so, and the list's naming or OSV's record shape changed: the kernel was not asked
 _RELEASE = re.compile(r"([0-9]+\.[0-9]+\.[0-9]+)(?![0-9.])(?!-rc)")    # ASCII digits: `\d` takes other scripts' too
-_KERNEL_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){0,3}")    # a 2.6 stable release has four numbers (OSV's record of
-#   CVE-2026-46303 starts a range at one, read 2026-11-28); a release since 3.0 has three
+_KERNEL_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){0,3}")    # a 2.4 or 2.6 stable release has four numbers (OSV's
+#   record of CVE-2026-46303 has a first range from `2.6.32` and a fourth number to `2.6.33`, read 2026-11-28); a release since 3.0 has three
 _KERNEL_EVENTS = ("introduced", "fixed", "last_affected")
 
 Hit = namedtuple("Hit", "group cve_ids severity package fixed")
@@ -565,7 +565,8 @@ def is_kernel_entry(entry):
 def upstream_version(release):
     """The upstream version a kernel's release (`uname -r`) starts with, or None. Linux's Makefile builds the release as
     VERSION.PATCHLEVEL.SUBLEVEL, then EXTRAVERSION (`-rc4` on a release candidate), then the packager's own words, so
-    the three numbers are upstream's for every packager (`7.1.2-zen1-1-zen`, `6.12.116-1-rpi`, `6.12.47+rpt-rpi-v8`). A
+    the three numbers are upstream's for a kernel that keeps upstream's numbering (`7.1.2-zen1-1-zen`, `6.12.116-1-rpi`,
+    `6.12.47+rpt-rpi-v8` do; one whose tree carries its own SUBLEVEL is misjudged: docs/limitations.md). A
     release candidate's numbers name a release it is older than, so it has none, nor has a release that doesn't start
     with three numbers, or has a fourth."""
     match = _RELEASE.match(release) if isinstance(release, str) else None
@@ -597,8 +598,8 @@ def kernel_verdict(record, version):
     """KernelVerdict(open, fixed) of the kernel at upstream `version` by OSV's `record`, `fixed` being the versions that
     end the spans holding it (none for a span that `last_affected` ends or that has no end); or None when the record
     can't tell: not judged, never guessed. Only `affected` entries of exactly KERNEL_ECOSYSTEM and KERNEL_NAME are read,
-    and only their ECOSYSTEM ranges; versions are one to four plain numbers (a 2.6 stable release has four), compared as
-    numbers (6.12.100 is above 6.12.85) with `.0` added to a short one. None for no such entry, one with no range, a
+    and only their ECOSYSTEM ranges; versions are one to four plain numbers (a 2.4 or 2.6 stable release has four),
+    compared as numbers (6.12.100 is above 6.12.85) with `.0` added to a short one. None for no such entry, one with no range, a
     range of another type there or with no events, an event that isn't one key of `introduced`, `fixed` and
     `last_affected`, a version of any other shape (`6.19-rc3`). Never read: `versions` (mainline tags), GIT ranges
     (commits, in entries that name no package), and `database_specific.unresolved_ranges` (NVD's ranges of every

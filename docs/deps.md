@@ -112,16 +112,15 @@ rule, and a shape it doesn't know is "not answered", never "no vulnerabilities".
   authority's records (`database_specific.cna_assigner` `Linux`: 12 of the 37, every CVE of 2024 or later on the list
   but CVE-2024-1086) hold an `affected` entry of package `{"ecosystem": "Linux", "name": "Kernel"}` with one `ECOSYSTEM`
   range per stable branch, each exactly `[{"introduced": V}, {"fixed": V}]`, V `x.y` or `x.y.z` in plain numbers,
-  or four of them for a 2.6 stable release (CVE-2026-46303's first range starts at `2.6.32` and a fourth number, read
-  2026-11-28; none of the 37 has one; `cvefeeds` reads one to four, compared as numbers)
+  or four of them for a 2.4 or 2.6 stable release (OSV's record of CVE-2026-46303, not one of the 37, has a first range
+  from `2.6.32` and a fourth number to `2.6.33`, read 2026-11-28; none of the 37 has one; `cvefeeds` reads one to four, compared as numbers)
   (CVE-2026-31431: `4.14.0..5.10.254` up to `6.19.0..6.19.12`; CVE-2026-53266 has two-part ones, `5.4.73..5.5`), and an
   `affected` entry with no package holding a GIT range of the stable tree's commits; a version in no range is not
   affected (a newer branch carries the fix from its start). The other 25: GIT ranges with `versions` of mainline tags
   only (`v3.15` to `v6.8-rc7`: no stable release can be looked up in them), `affected` with no ranges and only
   `database_specific.unresolved_ranges`, or no `affected`, and one 404 (CVE-2010-3904). **Never read
   `unresolved_ranges`:** they are NVD's, mixing every product the CVE names with no product name (CVE-2016-5195's hold
-  `5.1..7.0.14` and `7.1.0..7.1.8`, another vendor's product, which a kernel 7.0.9 would fall into). NVD's data says
-  none of the 25 reaches a kernel at 6.8.0 or later (asked 2026-11-20). `cvefeeds.kernel_verdict` reads only the
+  `5.1..7.0.14` and `7.1.0..7.1.8`, another vendor's product, which a kernel 7.0.9 would fall into). `cvefeeds.kernel_verdict` reads only the
   `Linux`/`Kernel` entries' `ECOSYSTEM` ranges, by OSV's own rule for a range; any other shape there is not judged.
 - **The version query does not match the kernel.** `POST /v1/query` for `Linux`/`Kernel` at 6.19.10 answered an empty
   page with a `next_page_token` after 20 s, four times, then `{}`: 5 pages, 87 s, no hit, though CVE-2026-31431's record

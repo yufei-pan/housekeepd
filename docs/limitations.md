@@ -1633,10 +1633,10 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: on a pacman host the card's kernel line counts the known-exploited list's kernel entries
   whose OSV record has no version data the rule reads ("25 more have none and are not judged": 25 of the 37 on
-  2026-11-28), `--detail` names them by reason (no version ranges in OSV's record; OSV has no record), and none of them
+  2026-11-28), `--detail` names them by reason (no version data the rule reads; OSV has no record), and none of them
   can push. A record that loses its ranges moves to not judged, and an open finding on it closes.
 - Why: their records carry git commits of mainline or nothing; all were assigned before the kernel's own CVE authority
-  began (February 2024), whose records all carry ranges, and NVD's data says none of the 25 reaches a kernel at 6.8.0 or
+  began (February 2024), and NVD's data says none of the 25 reaches a kernel at 6.8.0 or
   later (asked 2026-11-20). Judging them needs a second feed (NVD's CPE match, which the design check measured and left
   out: a new feed with its own parsing, and a CVE it has not analysed is silently absent).
 - Revisit when: a watched pacman host runs a kernel below 6.8, or an entry joins the not-judged count that NVD says
