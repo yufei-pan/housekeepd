@@ -1347,7 +1347,7 @@ def kernel_rows(k):
     if k.open:
         rows.append("Open: " + ", ".join("%s (%s)" % (cve, "fixed in " + ", ".join(fixed) if fixed else "no fix named")
                                          for cve, fixed in sorted(k.open.items())))
-    for title, cves in (("Not open", k.not_open), ("Not judged, no version ranges in OSV's record", k.no_ranges),
+    for title, cves in (("Not open", k.not_open), ("Not judged, no version data the rule reads", k.no_ranges),
                         ("Not judged, OSV has no record", k.no_record)):
         if cves:
             rows.append("%s: %s" % (title, ", ".join(sorted(cves))))

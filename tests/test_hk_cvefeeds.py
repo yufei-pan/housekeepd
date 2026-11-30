@@ -1364,8 +1364,8 @@ def test_a_shape_the_rule_does_not_know_leaves_the_record_not_judged(record):
 
 
 def test_a_version_of_four_numbers_in_a_record_is_judged_against_a_running_kernels_three():
-    """CVE-2026-46303's real record starts a range at a 2.6 stable release, four numbers (read 2026-11-28); the fourth
-    numbers here are made up, over 255, so the leak gate reads them as versions and not as addresses."""
+    """OSV's record of CVE-2026-46303 (not in the fixtures) has a first range from `2.6.32` and a fourth number to
+    `2.6.33` (read 2026-11-28); the fourth numbers here are made up, over 255, so the leak gate reads them as versions and not as addresses."""
     record = kernel_entry_of(("6.1.0.300", "6.1.9"))    # an `introduced` of four numbers
     assert cvefeeds.kernel_verdict(record, "6.1.0") == (False, ())    # 6.1.0 has a 0 for its fourth number, below 300
     assert cvefeeds.kernel_verdict(record, "6.1.1") == (True, ("6.1.9",))
@@ -1429,6 +1429,46 @@ def test_the_kernel_entries_of_the_real_list():
     assert sum(e["vendorProject"] == "Linux" for e in entries.values() if cvefeeds.is_kernel_entry(e)) == 32
     for vendor, product in (("linux", "kernel"), ("Linux", "kernel"), ("LINUX", "Kernel"), ("Linux", "Kernel ")):
         assert not cvefeeds.is_kernel_entry({"vendorProject": vendor, "product": product})
+
+
+@pytest.mark.parametrize("cve", [
+    "CVE-2024-4610", "CVE-2023-4211",    # Arm's Mali GPU Kernel Driver
+    "CVE-2018-8406", "CVE-2018-8405",    # Microsoft's DirectX Graphics Kernel (DXGKRNL)
+    "CVE-2021-22991",    # F5's BIG-IP Traffic Management Microkernel
+    "CVE-2025-48595"])    # Android's Framework
+def test_the_lists_entries_that_only_have_kernel_in_a_name_are_not_kernel_entries(cve):
+    assert cvefeeds.is_kernel_entry(kernel_entries()[cve]) is False
+
+
+@pytest.mark.parametrize("cve", ["CVE-2024-36971", "CVE-2020-0041"])    # `Android | Kernel`, `Android | Android Kernel`
+def test_the_lists_android_kernel_entries_are_kernel_entries(cve):
+    assert cvefeeds.is_kernel_entry(kernel_entries()[cve]) is True
+
+
+def test_a_span_is_open_at_its_introduced_version_and_not_at_its_fixed_one():
+    record = kernel_entry_of(("6.1.4", "6.1.9"))
+    assert cvefeeds.kernel_verdict(record, "6.1.3") == (False, ())
+    assert cvefeeds.kernel_verdict(record, "6.1.4") == (True, ("6.1.9",))    # `introduced` opens at its version
+    assert cvefeeds.kernel_verdict(record, "6.1.8") == (True, ("6.1.9",))
+    assert cvefeeds.kernel_verdict(record, "6.1.9") == (False, ())    # `fixed` closes at its version
+
+
+def test_a_last_affected_version_is_open_and_the_next_one_is_not():
+    record = kernel_entry_of(events=[{"introduced": "6.1.4"}, {"last_affected": "6.1.9"}])
+    assert cvefeeds.kernel_verdict(record, "6.1.9") == (True, ())    # no fix is named, there is none to name
+    assert cvefeeds.kernel_verdict(record, "6.1.10") == (False, ())
+
+
+@pytest.mark.parametrize("events, version, is_open", [
+    ([{"introduced": "5.5"}, {"last_affected": "5.5"}], "5.5.0", True),    # `5.5` is 5.5.0, so that version is the last
+    ([{"introduced": "7"}, {"last_affected": "7"}], "7.0.0", True),    # one number is three, so is the version
+    ([{"introduced": "7"}, {"fixed": "7.0.1"}], "7", True),
+    ([{"introduced": "2.6.32.300"}, {"fixed": "2.6.33"}], "2.6.32", False),    # a fourth number is above none
+    ([{"introduced": "2.6.32.300"}, {"fixed": "2.6.33"}], "2.6.32.300", True),
+    ([{"introduced": "2.6.32"}, {"fixed": "2.6.32.300"}], "2.6.32", True),
+    ([{"introduced": "2.6.32"}, {"fixed": "2.6.32.300"}], "2.6.32.300", False)])
+def test_one_to_four_numbers_are_compared_as_numbers_with_zeros_added(events, version, is_open):
+    assert cvefeeds.kernel_verdict(kernel_entry_of(events=events), version).open is is_open
 
 
 def test_the_canary_is_a_kernel_entry_open_at_its_version_in_its_real_record():

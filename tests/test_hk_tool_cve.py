@@ -1587,7 +1587,7 @@ def test_a_pacman_kernel_past_every_fix_has_no_finding_and_its_line_counts_the_e
     assert "Upstream version 7.2.14, read off the release 7.2.14-arch1-1" in detail
     assert "Not open: CVE-2024-36971, CVE-2024-50302," in detail and "Open:" not in detail
     assert "Not judged, OSV has no record: CVE-2010-3904" in detail
-    assert "Not judged, no version ranges in OSV's record: CVE-2013-2094, " in detail and "CVE-2024-1086" in detail
+    assert "Not judged, no version data the rule reads: CVE-2013-2094, " in detail and "CVE-2024-1086" in detail
 
 
 def test_the_real_entries_at_6_19_10_are_exactly_the_four_nvd_names(tool, host, fake):
@@ -1604,12 +1604,10 @@ def test_the_real_entries_at_6_19_10_are_exactly_the_four_nvd_names(tool, host, 
 
 
 def test_a_running_kernel_no_package_owns_is_judged_by_its_release_alone(tool, host, fake):
-    """An upgrade with no hook left no folder and no package of it, or a board's kernel: the release is enough, and
+    """An upgrade replaced the kernel before the reboot (7.2.14 installed, 6.19.10 running): the release is enough, and
     pacman is never asked about a kernel file."""
     pacman_host(host, release="6.19.10-arch1-1")
     host.answers[("pacman", "-Q")] = (0, "openssl 3.6.5-1\nlinux 7.2.14.arch1-1\n", "")
-    host.put("usr/lib/modules/7.2.14-arch1-1/modules.order", "kernel/fs/x.ko\n")
-    host.put("usr/lib/modules/7.2.14-arch1-1/pkgbase", "linux\n")
     r = go(tool, host, fake)
     assert r.findings[CANARY_KEY].text.endswith(": linux 6.19.10; fixed in 6.19.12") and r.rc == 0
     assert "the running kernel" not in r
@@ -1668,12 +1666,12 @@ def test_entries_with_no_record_or_no_version_data_are_counted_and_named_not_jud
     assert r.rc == 0 and set(r.findings) == {CANARY_KEY}
     assert "Running kernel 6.1.0: 1 of the 1 known-exploited kernel CVE with version data is open; 2 more have none" in r
     assert "Not judged, OSV has no record: CVE-2010-3904" in r
-    assert "Not judged, no version ranges in OSV's record: CVE-2024-1086" in r
+    assert "Not judged, no version data the rule reads: CVE-2024-1086" in r
 
 
 def test_a_record_with_a_version_of_four_numbers_is_judged_and_not_counted_as_having_no_version_data(tool, host, fake):
-    """CVE-2026-46303's real record starts a range at a 2.6 stable release, four numbers (read 2026-11-28); the fourth
-    numbers here are made up, over 255, so the leak gate reads them as versions and not as addresses."""
+    """OSV's record of CVE-2026-46303 (not in the fixtures) has a first range from `2.6.32` and a fourth number to
+    `2.6.33` (read 2026-11-28); the fourth numbers here are made up, over 255, so the leak gate reads them as versions and not as addresses."""
     pacman_host(host, release="6.19.10-arch1-1")
     kernel_list(fake, "CVE-2026-46300", KERNEL_CANARY)
     record = json.loads(json.dumps(kernel_records()[KERNEL_CANARY]))
@@ -1687,7 +1685,7 @@ def test_a_record_with_a_version_of_four_numbers_is_judged_and_not_counted_as_ha
     assert r.rc == 0 and set(r.findings) == {CANARY_KEY, key}
     assert r.findings[key].text.endswith(": linux 6.19.10; fixed in 6.19.12.300")
     assert "Running kernel 6.19.10: 2 of the 2 known-exploited kernel CVEs with version data are open" in r
-    assert "no version ranges" not in r and "more have none" not in r
+    assert "no version data" not in r and "more have none" not in r
 
 
 def test_one_more_not_judged_entry_reads_as_one(tool, host, fake):
