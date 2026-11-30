@@ -1201,14 +1201,15 @@ propose) checks, in order, and refuses with one line `fail [hold:<code>] <why>`,
 - `held_too_long`: it was held the 7 nights before this one in a row (the most nights in a row: the user's pick,
   2026-11-26): it updates tonight;
 - `one_a_night`, only when the param `one_a_night` is `true` (default `false`, `auto = false`; `hk hold` sets it, a
-  person's `hk run` or Tools form does not): another container has a live line for this night (checked under the hold
-  file's lock, so two holds at once can't both pass), and the scout holds one container a night at most (the user's
-  pick, 2026-11-26, "hold one a night": one container for one night); the words name the one held, and this one
-  updates tonight. A container that has a live line for this night is the one held, so its renewal passes whoever else
-  is held (a person may have held another by hand that night). The scout's count takes every other live line labelled
-  this night, a person's too, so a hold by hand can make the scout's hold of another container refuse (that
-  container updates); it does not take a line a person typed after the previous night's run (labelled the day before),
-  which that night's run obeys beside the scout's one: the cap bounds the scout's holds, not a person's.
+  person's `hk run` or Tools form does not): another container has a live line and this one has none (checked under the
+  hold file's lock, so two holds at once can't both pass), and the scout holds one container a night at most (the
+  user's pick, 2026-11-26, "hold one a night": one container for one night); the words name each container held and
+  until when, and this one updates tonight. A line is live by the update script's own rule: now is before its end, and
+  its end at most 24 hours ahead, whatever night it is labelled and whoever wrote it. So a hold a person typed (the
+  evening before, say) that tonight's run still obeys counts, and a hold by hand can make the scout's hold of another
+  container refuse (that container updates); a line the script ignores counts for nothing, a container's own ended one
+  included. A container that has a live line is the one held, so its renewal passes whoever else is held. The cap
+  bounds what one night's run leaves out for the scout's holds; a person's holds are not capped.
 
 Otherwise it writes the line and prints `ok [hold] <name> is held out of the update until <time> (night <n> of 7)`.
 A hold of a container held the same night or the night before keeps that one's first night; a night with no hold for

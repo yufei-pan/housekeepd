@@ -129,7 +129,7 @@ def test_the_scouts_second_container_a_night_is_refused_by_the_tool_it_runs_but_
     `one_a_night`; the arguments a person's `hk run` or the Tools form give it (the same, without `one_a_night`, which
     resolve_args fills with its default) hold the second beside the first."""
     from hk_testlib import load_run
-    from test_hk_tool_update_hold import Fake, NIGHT, NOW as TOOL_NOW, START
+    from test_hk_tool_update_hold import Fake, NOW as TOOL_NOW, START
     tool = load_run("update-hold")
     hold_file, lock_file = tmp_path / "hold", tmp_path / "hold.lock"
 
@@ -145,7 +145,7 @@ def test_the_scouts_second_container_a_night_is_refused_by_the_tool_it_runs_but_
         e.hold(case, "vps", container, REASON)
         scouts.append({**holds(e)[-1], "weigh_start": "%d" % START})
     assert "ok [hold] bot-core is held" in run_tool(scouts[0])
-    assert "fail [hold:one_a_night] bot-core is already held for the night of %s" % NIGHT in run_tool(scouts[1])
+    assert "fail [hold:one_a_night] bot-core is already held until " in run_tool(scouts[1])
     by_hand = {k: v for k, v in scouts[1].items() if k != "one_a_night"}    # as `hk run` gives it: the param's default
     resolved = resolve_args(e.tools["update-hold"], by_hand, datetime.date(2026, 11, 1))
     assert resolved["one_a_night"] == "false"
@@ -221,7 +221,7 @@ def test_the_doors_refusals_come_back_with_their_codes(e):
                  "would change nothing"),
     ("held_too_long", "bot-core was held 7 nights in a row (from 2026-10-25): it updates tonight, at most 7 nights in "
                       "a row"),
-    ("one_a_night", "web is already held for the night of 2026-11-01, and at most one container is held a night: "
+    ("one_a_night", "web is already held until 2026-11-02 01:00 UTC, and at most one container is held a night: "
                     "bot-core updates tonight"),
 ])
 def test_the_tools_own_refusal_comes_back_with_its_code(e, code, words):

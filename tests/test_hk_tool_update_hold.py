@@ -203,14 +203,25 @@ def test_past_seven_nights_in_a_row_it_is_refused_and_the_old_line_stays(tmp_pat
 
 def test_the_scouts_second_container_the_same_night_is_refused_naming_the_held_one(tmp_path):
     """The user's pick, 2026-11-26 (Q46): "hold one a night", its text: one container, for one night. The scout's hold
-    (`one_a_night=true`, which `hk hold` sets) of another container for the night that has a live line is refused with
-    its own code, writes nothing, and the first container's line stays."""
+    (`one_a_night=true`, which `hk hold` sets) of another container while one has a live line is refused with its own
+    code, its words name the one held and until when, nothing is written, and the first container's line stays."""
     first = line("web", NIGHT)
     write(tmp_path, first)
     rc, out = hold(tmp_path, Fake(), one_a_night=True)
     assert rc == 0 and lines(tmp_path) == [first]
-    assert out == ("```status\nfail [hold:one_a_night] web is already held for the night of %s, and at most one container "
-                   "is held a night: bot-core updates tonight\n```\n" % NIGHT)
+    assert out == ("```status\nfail [hold:one_a_night] web is already held until %s, and at most one container is held "
+                   "a night: bot-core updates tonight\n```\n" % mod.when_text(START + DAY))
+
+
+def test_the_refusal_names_every_container_held_and_until_when(tmp_path):
+    """Two held by hand beside each other (a person's word has no cap): the scout's third is refused, each named with
+    its own end, in name order."""
+    write(tmp_path, line("web", NIGHT, end=NOW + 7200), line("bot-db", NIGHT, end=NOW + 3600))
+    rc, out = hold(tmp_path, Fake(), one_a_night=True)
+    assert rc == 0 and len(lines(tmp_path)) == 2
+    assert ("fail [hold:one_a_night] bot-db is already held until %s, web is already held until %s, and at most one "
+            "container is held a night: bot-core updates tonight" % (mod.when_text(NOW + 3600),
+                                                                      mod.when_text(NOW + 7200))) in out
 
 
 @pytest.mark.parametrize("given", [None, False, "false", " FALSE "])
@@ -250,18 +261,69 @@ def test_a_renewal_with_no_one_else_held_passes_too(tmp_path):
     assert lines(tmp_path) == [line("bot-core", NIGHT, first=night(-1), reason="a better reason")]
 
 
-def test_only_a_live_line_for_this_night_counts_toward_the_one_a_night(tmp_path):
-    """A line for the night before is no hold for this one, though it can still be live (the night the clocks go forward
-    has 23 hours, so yesterday's line ends an hour after today's weigh begins); nor is one the script would ignore (ended,
-    or ending over a day ahead), nor one that does not read."""
-    before = line("web", night(-1), end=NOW + 3600)    # live now, for the night before
+def test_a_container_with_two_live_lines_is_named_once_until_the_later_end(tmp_path):
+    """A line written by hand beside the tool's own (the file may hold two for one name): the script holds the container
+    until the later one ends, and so do the refusal's words."""
+    write(tmp_path, line("web", NIGHT, end=NOW + 7200), line("web", night(-1), end=NOW + 3600))
+    rc, out = hold(tmp_path, Fake(), one_a_night=True)
+    assert rc == 0 and "fail [hold:one_a_night] web is already held until %s, and at most" % mod.when_text(NOW + 7200) in out
+
+
+def test_a_live_line_counts_toward_the_one_a_night_whatever_night_it_is_labelled(tmp_path):
+    """The count is what tonight's run obeys, by the update script's own rule (hktool.live_hold), not the night a line
+    is labelled with: a hold a person typed yesterday evening (after the previous night's run, so labelled the day
+    before) is obeyed by tonight's run, and the scout's hold of another container is refused beside it. Likewise the
+    night the clocks go forward (23 hours: yesterday's line ends an hour after today's weigh begins)."""
+    for label in (night(-1), night(-3), "no date at all"):
+        write(tmp_path, line("web", label, end=NOW + 3600))    # live now, labelled the day before or oddly
+        rc, out = hold(tmp_path, Fake(), one_a_night=True)
+        assert rc == 0 and "fail [hold:one_a_night] web is already held until %s" % mod.when_text(NOW + 3600) in out, out
+        assert lines(tmp_path) == [line("web", label, end=NOW + 3600)]
+
+
+def test_a_line_the_script_would_ignore_counts_for_nothing(tmp_path):
+    """Nor does one the script ignores (ended, or ending over a day ahead), or that does not read."""
     ended = line("bot-db", NIGHT, end=NOW)    # its end is not after now
-    far = line("scratch", NIGHT, end=NOW + DAY + 1)    # ends over a day ahead: the script ignores it
+    far = line("scratch", NIGHT, end=NOW + DAY + 1)    # ends over a day ahead
+    old = line("aio-db", night(-2), end=NOW - 3600)    # ended an hour ago
     odd = "a line housekeepd did not write"
-    write(tmp_path, before, ended, far, odd)
+    write(tmp_path, ended, far, old, odd)
     rc, out = hold(tmp_path, Fake(), one_a_night=True)
     assert rc == 0 and "ok [hold] bot-core is held" in out, out
-    assert lines(tmp_path)[:-1] == [before, ended, far, odd] and lines(tmp_path)[-1].split("\t")[3] == "bot-core"
+    assert lines(tmp_path)[:-1] == [ended, far, old, odd] and lines(tmp_path)[-1].split("\t")[3] == "bot-core"
+
+
+@pytest.mark.parametrize("own", [
+    line("bot-core", night(-1), first=night(-1), end=START),    # the scout's hold of the night before: ended
+    line("bot-core", NIGHT, end=NOW),    # one for this night whose end is not after now
+])
+def test_a_containers_own_stale_line_is_no_renewal_beside_another_held(tmp_path, own):
+    """The scout held bot-core last night: its line stays in the file until a day past its end. A person holds web by
+    hand at 00:30, and the look at 01:05 holds bot-core again: a line the script ignores is no hold, so this is a second
+    container, refused, nothing written. A renewal exempt for any line of its own (or for any ended one) holds both."""
+    web = line("web", NIGHT, end=NOW + 3600)
+    write(tmp_path, own, web)
+    rc, out = hold(tmp_path, Fake(), one_a_night=True)
+    assert rc == 0 and "fail [hold:one_a_night] web is already held until" in out and "bot-core updates tonight" in out
+    assert lines(tmp_path) == [own, web]
+
+
+def test_a_containers_own_stale_line_does_not_block_it_when_nothing_else_is_held(tmp_path):
+    own = line("bot-core", night(-1), first=night(-1), end=START)
+    write(tmp_path, own)
+    rc, out = hold(tmp_path, Fake(), one_a_night=True)
+    assert rc == 0 and "ok [hold] bot-core is held" in out and "(night 2 of 7)" in out, out
+
+
+def test_a_renewal_whose_line_is_live_passes_whatever_night_it_is_labelled(tmp_path):
+    """A person holds bot-core at 23:00 and web at 00:30; the scout's look holds bot-core again. bot-core's line is
+    live (the script obeys it tonight) though labelled the day before: it is the one held, so a second container is not
+    asked of tonight's run, and its words ("updates tonight") would be false for it. Its line is written again."""
+    write(tmp_path, line("bot-core", night(-1), first=night(-1), end=NOW + 3600), line("web", NIGHT))
+    rc, out = hold(tmp_path, Fake(), reason="a better reason", one_a_night=True)
+    assert rc == 0 and "ok [hold] bot-core is held" in out, out
+    assert sorted(lines(tmp_path)) == sorted([line("web", NIGHT),
+                                              line("bot-core", NIGHT, first=night(-1), reason="a better reason")])
 
 
 def test_the_cap_reads_the_hold_file_under_the_lock_not_before_it(tmp_path, monkeypatch):

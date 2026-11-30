@@ -838,16 +838,18 @@ reports it in its journal) and is no hold anywhere.
   when it depends on a recreated one); journalctl not answering (`no_answer` again, asked after the checks above);
   `update.service` started since the weigh began, read from systemd's own start line (`_PID=1`,
   `SD_MESSAGE_UNIT_STARTING`) in the journal (`run_started`); the 8th night in a row (`held_too_long`); and, only
-  with the param `one_a_night` true (default false, `auto = false`), a second container the same night (`one_a_night`:
-  another container's live line, by `hktool.live_hold`, is for this night; checked under the hold file's lock after
-  `held_too_long`, so two holds at once can't both pass; a container that has a live line for this night is the one held,
-  so its renewal passes whoever else is held). The cap is the scout's: `Engine.hold` (`hk hold`) sets the param, and a
+  with the param `one_a_night` true (default false, `auto = false`), a second container while another is held
+  (`one_a_night`: a line is live by the update script's own rule, `hktool.live_hold`, whatever night it is labelled and
+  whoever wrote it; checked under the hold file's lock after `held_too_long`, so two holds at once can't both pass; a
+  container that has a live line is the one held, so its renewal passes whoever else is held; a line the script
+  ignores, a container's own ended one included, counts for nothing; its words name each container held and until
+  when). The cap is the scout's: `Engine.hold` (`hk hold`) sets the param, and a
   person's `hk run update-hold` or Tools form, their own word, leaves it off and holds as many as they say (the user's
   pick of 2026-11-26, Q46, "hold one a night", its text: one container for one night, is about what the scout may
   hold; the R22 design's worst case, that a steered look holds one non-exposed container a night, rests on it). The
-  scout's count takes every other live line labelled this night, a person's too, and not a line a person typed after
-  the previous night's run (labelled the day before, though that night's run obeys it): the cap bounds the scout's
-  holds, not a person's. A hold of a container whose line is for the
+  count is what one night's run leaves out, so it takes a hold a person typed the evening before, which tonight's run
+  still obeys, as it takes one typed after midnight: a hold by hand can make the scout's hold of another container
+  refuse, and that container updates. A hold of a container whose line is for the
   same night or the night before keeps its first night; anything else starts it again.
 - The door (`Engine._hold_door`, from `run_now`, for every caller and `by_hand` too, after the confirm): the inventory's
   open container row by that exact name on the host must exist (`hold_not_in_inventory`) and carry no `exposed:*` flag

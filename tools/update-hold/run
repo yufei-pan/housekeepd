@@ -28,11 +28,13 @@ what a caller acts on (README). In the order they are checked:
   reads the hold file just before its container step, so whether a line written now would be read in time is not
   known, and it ends when the next weigh is due, before the next night's run: the next night is the next weigh's;
 - held_too_long: the container was held HOLD_NIGHTS_MAX nights in a row up to the night before: tonight it updates;
-- one_a_night, only with `one_a_night=true`: another container already has a live line for this night, and the
-  scout holds one container a night at most (the user's pick, 2026-11-26, "hold one a night"): tonight this one
-  updates. A renewal passes whoever else is held: a container that has a live line for this night is the one held, and
-  its hold is only written again. The count takes every other live line labelled this night, a person's too, and not a
-  line a person typed after the previous night's run (labelled the day before) though that night's run obeys it.
+- one_a_night, only with `one_a_night=true`: another container has a live line and this one has none, and the scout
+  holds one container a night at most (the user's pick, 2026-11-26, "hold one a night"): tonight this one updates. A
+  line is live by the update script's own rule (hktool.live_hold: now is before its end, and its end at most HOLD_S
+  ahead), whatever night it is labelled and whoever wrote it, so a hold a person typed yesterday evening and the run
+  still obeys counts, and a line of the container's own never blocks it. A container that has a live line is the one
+  held: its renewal passes whoever else is held, and its hold is only written again. The words name each container
+  held and until when.
 Otherwise it writes the container's line (its end the start's whole second plus HOLD_S; the first night kept from a hold
 of it for the same or the previous night, else this night), drops lines that ended over HOLD_S ago, keeps every other
 line, and prints `ok [hold] ...`. Argument errors exit 2.
@@ -189,15 +191,21 @@ def main(argv=None, run=run_cmd, out=None, now=None, hold_file=HOLD_FILE, lock_f
             return refuse(out, "held_too_long", "%s was held %d nights in a row (from %s): it updates tonight, at most "
                           "%d nights in a row" % (name, count - 1, first, HOLD_NIGHTS_MAX))
         # `one_a_night` (the scout's hold, `hk hold`; a person's hold leaves it off): the user's pick, 2026-11-26, Q46
-        # "Tell always, hold one a night (Recommended)", its text: one container, for one night. Checked here, under the
-        # lock, so two holds of two containers at once can't both pass; a line that is not live (the script ignores it)
-        # is no hold tonight. A container with a live line for this night is the one held: its hold is renewed, and the
-        # others' lines are no reason to refuse it (and the words, "updates tonight", would be false)
-        tonight = [h for h in holds if h.night == night and hktool.live_hold(h, now)]
-        held = sorted(h.name for h in tonight if h.name != name)
-        if one_a_night == "true" and held and name not in {h.name for h in tonight}:
-            return refuse(out, "one_a_night", "%s is already held for the night of %s, and at most one container is held "
-                          "a night: %s updates tonight" % (", ".join(held), night, name))
+        # "Tell always, hold one a night (Recommended)", its text: one container, for one night. That is about what one
+        # night's run leaves out, so the count is the script's own: every line it reads as live (hktool.live_hold),
+        # whatever night it is labelled (a person's line typed after the previous night's run is obeyed tonight and
+        # counts) and whoever wrote it; a line that is not live (the script ignores it) counts for nothing, a
+        # container's own stale one included. Checked here, under the lock, so two holds of two containers at once can't
+        # both pass. A container that has a live line is the one held: its hold is renewed, whoever else is held (the
+        # words, "updates tonight", would be false for it)
+        live = {}    # name: the latest end of its live lines
+        for h in holds:
+            if hktool.live_hold(h, now):
+                live[h.name] = max(h.end, live.get(h.name, 0))
+        if one_a_night == "true" and live and name not in live:
+            held = ", ".join("%s is already held until %s" % (n, when_text(e)) for n, e in sorted(live.items()))
+            return refuse(out, "one_a_night", "%s, and at most one container is held a night: %s updates tonight" % (
+                held, name))
         hktool.rewrite_holds(hold_file, lambda h: h.name != name and h.end > now - HOLD_S,
                              Hold(end, night, first, name, reason))
     report = Report()

@@ -4,7 +4,7 @@ changes = true
 host = "any"
 timeout = "2m"    # its waits are 84 s at most: two docker questions (DOCKER_S 30 s each) and one journal read (JOURNAL_S
 #   20 s, which `run_cmd` can return about 4 s late; a call that runs out its limit ends the run, so only the last one
-#   adds it), and a third more for the rest; whole runs took 0.02 to 0.09 s with 21 running containers, 14 of them
+#   adds it), and 36 s more for the rest; whole runs took 0.02 to 0.09 s with 21 running containers, 14 of them
 #   compose ones (2026-11-30)
 holds_container = "container"    # run_now's door: never an exposed container, nor one with an open known-exploited or
 #   exposed CVE finding, whoever asks
@@ -15,4 +15,4 @@ container = { type = "text", description = "the compose container's exact name" 
 reason = { type = "text", description = "one line: what would go wrong if it updated tonight, and what to do first" }
 weigh_start = { type = "number", description = "when the weigh that decided began, in epoch seconds: the hold ends 24 hours after it" }
 skip = { type = "text", default = "", description = "Containers the host's own update run leaves out of its container step (its dockcheck -e): a hold of one is refused, since it would change nothing. Container names, with commas or spaces between; empty leaves none out." }
-one_a_night = { type = "bool", default = false, auto = false, description = "true: refuse a container while another is already held for the same night. `hk hold` (the scout's hold) sets it: the scout holds at most one container a night (the user's pick, 2026-11-26, \"hold one a night\"); a hold typed by hand leaves it false and holds as many as the person says. Never a safe-list rule and never a fix triage proposes." }
+one_a_night = { type = "bool", default = false, auto = false, description = "true: refuse a container while another is held (a line the update script obeys now), unless this one is held too. `hk hold` (the scout's hold) sets it: the scout holds at most one container a night (the user's pick, 2026-11-26, \"hold one a night\"); a hold typed by hand leaves it false and holds as many as the person says. Never a safe-list rule and never a fix triage proposes." }

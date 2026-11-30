@@ -36,7 +36,7 @@ What would go wrong if it updated tonight, and what to do first, in one line a p
 EOF
 ```
 
-The hold lasts until your next daily look, which decides again: a container you don't hold again updates that night. housekeepd checks the rest and refuses with its reason and code: an exposed container, one with an open known-exploited or exposed CVE, one its host's run leaves out anyway, a run that has started since this look was due (so a look that began after that night's run holds nothing), a container when another is already held that night, and the most nights in a row. A refusal ends that hold, not your look. With each hold, also file the work to do first (copy the data out, add the mount, run the migration) as a suggestion, so the user's Accept starts an agent on it.
+The hold lasts until your next daily look, which decides again: a container you don't hold again updates that night. housekeepd checks the rest and refuses with its reason and code: an exposed container, one with an open known-exploited or exposed CVE, one its host's run leaves out anyway, a run that has started since this look was due (so a look that began after that night's run holds nothing), a container when another is already held that night (holding the one already held again passes), and the most nights in a row. A refusal ends that hold, not your look. With each hold, also file the work to do first (copy the data out, add the mount, run the migration) as a suggestion, so the user's Accept starts an agent on it.
 
 ## What to read first
 

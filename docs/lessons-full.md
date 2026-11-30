@@ -2117,15 +2117,16 @@ entries go last, in the same commit as the change:
 
 ## 2026-11-30 A bound the user set on what a model may change is the writer's, counted where the state is, under its lock
 - Changed: `update-hold` has a param `one_a_night` (bool, default false, `auto = false`), and with it true refuses a hold
-  when another container already has a live line for the same night, with its own code (`one_a_night`, its words naming
-  the one held): `h.night == this night` and `hktool.live_hold` for every line but the container's own. A container that
-  has a live line for this night is the one held, so its renewal passes whoever else is held (its words, "updates
-  tonight", would be false for it). `Engine.hold` (`hk hold`, the scout's hold) sets the param; a hold by hand through
+  when another container already has a live line and this one has none, with its own code (`one_a_night`, its words
+  naming each container held and until when): `hktool.live_hold`, the update script's own rule (now is before the end,
+  the end at most a day ahead), for every line, whatever night it is labelled. A container that has a live line is the
+  one held, so its renewal passes whoever else is held (its words, "updates tonight", would be false for it). `Engine.hold` (`hk hold`, the scout's hold) sets the param; a hold by hand through
   `hk run update-hold` or the Tools form leaves it off and is not capped, so a person's second container passes. The
   check is made under the hold file's lock, after `held_too_long`, in the same hold of it as the read and the rewrite.
-  The scout's prompt says "one container a night at most" and lists the refusal. The scout's count takes every other
-  live line labelled this night, a person's too, and not one a person typed after the previous night's run (labelled
-  the day before, though that night's run obeys it): the cap bounds the scout's holds, not a person's.
+  The scout's prompt says "one container a night at most" and lists the refusal. The count is what one night's run
+  leaves out, so it takes a person's line too, and one a person typed after the previous night's run (labelled the day
+  before, which that night's run obeys); a line the script ignores counts for nothing, a container's own ended one
+  included. The cap bounds the scout's holds, not a person's.
 - Why we had to change: the user's pick was labelled "Tell always, hold one a night (Recommended)" and its text said
   one container for one night (2026-11-26, Q46). The first build had no cap, on the design's table line "No cap on
   holds a night" (RULES 11: no limit until there is a problem), while the design's own worst case, a page that argues
@@ -2136,15 +2137,20 @@ entries go last, in the same commit as the change:
   round put the cap in the tool for every caller; the main session ruled, the same day, that it is the scout's: a
   person's typed `hk run update-hold` or Tools form is their own word, and refusing them a second container is a
   refusal of what is clear and safe (RULES 6). That round's re-review also found that a renewal was refused while
-  another container was held that night, which a person's hold beside the scout's makes reachable.
-- Original design was wrong because: it filed the pick under "no number needed" because nothing had gone wrong yet. A
+  another container was held that night, which a person's hold beside the scout's makes reachable. The next round found
+  the count itself disagreeing with its own docs: it took the lines labelled this night, while the docs said it counted
+  what the run obeys, so a hold a person typed the evening before (obeyed by the night's run, labelled the day before)
+  was no hold to it.
+- Original design was wrong because: it kept to its table's "No cap on holds a night" because nothing had gone wrong yet. A
   number the user gave is not a number the design must justify: it is the requirement, and the worst-case sentence of
   the design rested on it. And a bound on a model's writes kept only in its prompt is text an outside page can argue
   with. Then the fix put the bound where the state is but on every caller, though the pick bounds what the scout may
   hold, not what a person may.
 - Lesson: when the user's pick bounds how many of a thing a model may change in one run, the writer that owns the state
   counts it, under the lock its writes take (two at once can't both pass), with a code of its own, counting what the
-  receiver would obey, passing a renewal of the one already counted whoever else is counted, and naming the one held in
+  receiver would obey by the receiver's own rule for it (not a label of the writer's, which the receiver never reads),
+  passing a renewal of the one already counted whoever else is counted, and naming each one held, and until when, in
   the refusal so the caller can say so; never the prompt alone, and never a table's "no cap until there is a problem"
   against the pick's own words. The bound is the model's: the writer takes it as a param, off by default, that only the
-  model's own route sets, and a person's typed command is their own word and is never refused for it.
+  model's own route sets, and a person's typed command is their own word and is never refused for it (unless they
+  type the param themselves).

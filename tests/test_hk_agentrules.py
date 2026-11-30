@@ -395,7 +395,7 @@ def test_scout_tools_and_lists_are_the_rulings():
 def test_every_short_name_of_a_read_verb_the_scout_and_the_general_turn_may_run_is_allowed_with_it():
     """The allow lists are by verb, and a verb's other spellings (`ls`, `hist`, `inv`) are the same command (the
     command table's own); a spelling left out of the list falls through to the mode (the classifier, or a tap). The
-    docs say each list holds "their short names"."""
+    docs say the scout's list holds the read verbs "with their short names"; the general list holds them the same."""
     for allow, verbs in ((SCOUT_ALLOW, ("status", "show", "read", "list", "history", "inventory")),
                          (ALLOW, ("status", "show", "read", "list", "history", "inventory", "settle"))):
         for word, command in cli.COMMANDS.items():
