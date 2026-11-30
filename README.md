@@ -91,7 +91,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
 | `guests` | Proxmox VMs and containers on a host |
 | `inventory` | what is on each host, every 6 hours: packages, what runs from no package, hand-written units, named folders, containers, and what each exposes; housekeepd keeps the rows as the host's history |
-| `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record; pushes only what is known exploited and runs, or remote, no login and high impact on an exposed program, and on Ubuntu not what Ubuntu's own record says this release doesn't have (or, for an exposed one, hasn't triaged yet); says on the card what no feed could answer for |
+| `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record (a pacman host's running kernel by the known-exploited list's kernel entries); pushes only what is known exploited and runs, or remote, no login and high impact on an exposed program, and on Ubuntu not what Ubuntu's own record says this release doesn't have (or, for an exposed one, hasn't triaged yet); says on the card what no feed could answer for |
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
 | `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files, new ssh login addresses, disks filling fast (from the host card's fill samples over 6 h; a filesystem whose trend it can't know, as one the host card could not read in the last 15 min, holds its finding) |
 | `journal`, `unit-status` | read-only evidence the triage model may ask for |
@@ -1072,9 +1072,13 @@ Each is explained in `docs/limitations.md`.
 - A container with a kernel package installed (pacman or apt) gets a reboot note with a Reboot button on every run:
   it runs on its host's kernel, which none of its own kernels match, and a tap reboots the container and the note
   comes back.
-- On a pacman host without kernel-modules-hook, from a kernel upgrade to the reboot the CVE card lists the running
-  kernel under Not asked, and asks the tracker about the installed one, so a bug the upgrade fixed reads as fixed before
-  the reboot.
+- On a pacman host the tracker's kernel groups are matched to the installed kernel package, not the running kernel:
+  they count on the card, and a known-exploited one pushes only through the known-exploited list's own kernel entries.
+- On a pacman host a known-exploited kernel bug whose OSV record has no version data (25 of the 37 kernel entries on
+  2026-11-28, all assigned before 2024-02) is counted and named on the card, never judged, so it can't push.
+- On a pacman host the running kernel is judged by its upstream version alone: a bug the distribution patched before
+  upstream's release shows until the kernel reaches upstream's fix, a kernel that doesn't follow upstream's stable
+  releases is misjudged, a pacman container is judged by its host's kernel, and a release candidate is Not asked.
 - Anyone who reads your ntfy topic can copy a fix button into a fake push. It still runs only that one proposed
   fix, once, on your tap from a `page_devices` device. A prompt's push carries the whole command too, and a copied
   Allow answers only that one open prompt, once, from such a device. A CVE push names the CVE and the host on the topic.

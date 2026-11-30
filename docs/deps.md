@@ -106,6 +106,27 @@ rule, and a shape it doesn't know is "not answered", never "no vulnerabilities".
   and a fix only if its own `affected` has one. We take a 404 as "no such record" only when its body is a JSON object
   with `code` 5 (gRPC's not-found, beside the `code` 3 of its 400s); any other 404 is not answered. Its `severity` may
   be empty, like any record's.
+- **The Linux kernel's own records** (read 2026-11-20 and again 2026-11-28, all 37 of the known-exploited list's kernel
+  entries, through `Feeds.osv_record`): `GET /v1/vulns/<CVE>` answers each, 0.7 to 30 KB, about 270 KB together; one
+  after another from the hub they took 9.2 s on 11-20 and 20.3 s on 11-28 (the slowest 4.7 s). The kernel's own CVE
+  authority's records (`database_specific.cna_assigner` `Linux`: 12 of the 37, every CVE of 2024 or later on the list
+  but CVE-2024-1086) hold an `affected` entry of package `{"ecosystem": "Linux", "name": "Kernel"}` with one `ECOSYSTEM`
+  range per stable branch, each exactly `[{"introduced": V}, {"fixed": V}]`, V `x.y` or `x.y.z` in plain numbers,
+  or four of them for a 2.4 or 2.6 stable release (OSV's record of CVE-2026-46303, not one of the 37, has a first range
+  from a four-number `2.6.32` release to `2.6.33`, read 2026-11-28; none of the 37 has one; `cvefeeds` reads one to four, compared as numbers)
+  (CVE-2026-31431: `4.14.0..5.10.254` up to `6.19.0..6.19.12`; CVE-2026-53266 has two-part ones, `5.4.73..5.5`), and an
+  `affected` entry with no package holding a GIT range of the stable tree's commits; a version in no range is not
+  affected (a newer branch carries the fix from its start). The other 25: GIT ranges with `versions` of mainline tags
+  only (`v3.15` to `v6.8-rc7`: no stable release can be looked up in them), `affected` with no ranges and only
+  `database_specific.unresolved_ranges`, or no `affected`, and one 404 (CVE-2010-3904). **Never read
+  `unresolved_ranges`:** they are NVD's, mixing every product the CVE names with no product name (CVE-2016-5195's hold
+  `5.1..7.0.14` and `7.1.0..7.1.8`, another vendor's product, which a kernel 7.0.9 would fall into). `cvefeeds.kernel_verdict` reads only the
+  `Linux`/`Kernel` entries' `ECOSYSTEM` ranges, by OSV's own rule for a range; any other shape there is not judged.
+- **The version query does not match the kernel.** `POST /v1/query` for `Linux`/`Kernel` at 6.19.10 answered an empty
+  page with a `next_page_token` after 20 s, four times, then `{}`: 5 pages, 87 s, no hit, though CVE-2026-31431's record
+  covers 6.19.0 to 6.19.12; the batch form took 35 s and also named nothing; the same at 6.19.0, 6.12.50, 5.10.100 and
+  7.0.5 (2026-11-20). So the kernel is never a batch question (it has no canary there either): each record is read by
+  its ID.
 - **Debian's urgency** is `affected[].ecosystem_specific.urgency`. `cvefeeds.is_unimportant` reads it strictly; any other
   shape stays visible.
 - **`affected` covers other releases.** One record lists every release, and even other packages (`nodejs` in an
@@ -165,6 +186,14 @@ rule, and a shape it doesn't know is "not answered", never "no vulnerabilities".
   capture), so a list that says otherwise is cut, and is not answered.
 - **Its product may not be the package.** `vendorProject` and `product` are a vendor's names (`Apache Log4j2`, `Apple
   Multiple Products`), so never match them against a package name. They are for a person to read.
+- **One selection by vendor and product: the Linux kernel.** A pacman host's running kernel is judged by the list's
+  kernel entries (`cvefeeds.is_kernel_entry`): `vendorProject` `Linux` or `Android` and `product` `Kernel` or `Android
+  Kernel`, spelled exactly. On 2026-11-28 that is 37 entries (`Linux | Kernel` 32, every `Linux` entry's product;
+  `Android | Kernel` 3, upstream kernel bugs among them, CVE-2024-36971 with version ranges; `Android | Android Kernel`
+  2). Not the kernel, though the product says "Kernel": `Arm | Mali GPU Kernel Driver` (2), `Microsoft | DirectX Graphics
+  Kernel (DXGKRNL)` (2), `F5 | BIG-IP Traffic Management Microkernel` (1). Since the names could change, the selection
+  has a canary (`cvefeeds.KERNEL_CANARY`): CVE-2026-31431 must be a kernel entry and its OSV record open at 6.19.11
+  (its spans run 6.19.0 to 6.19.12), or the kernel's records are not answered. It costs no read of its own.
 - **Pitfall:** entries gain fields over time, so read only the keys above and ignore the rest.
 
 ## Ubuntu's CVE tracker

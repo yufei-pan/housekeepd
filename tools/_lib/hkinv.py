@@ -389,40 +389,17 @@ def owners(paths, os_info, run=run_cmd):
     return owned, not silent
 
 
-KERNEL_FILE = {"dpkg": "/boot/vmlinuz-%s", "pacman": "/usr/lib/modules/%s/vmlinuz", "rpm": "/lib/modules/%s/vmlinuz"}
+KERNEL_FILE = {"dpkg": "/boot/vmlinuz-%s", "rpm": "/lib/modules/%s/vmlinuz"}    # pacman's running kernel is judged
+#   by its release alone (the CVE tool's kernel_subject): an upgrade replaces its package before the reboot
 
 
 def kernel_package(release, os_info, run=run_cmd):
-    """(the package that owns the running kernel `release`, ok), by the file each family keeps it in and as that family's
-    database spells it. "" with ok true is a kernel no package owns: a vendor's build, or a guest on its host's kernel."""
+    """(the package that owns the running kernel `release`, ok) on a dpkg or rpm host, by the file each family keeps it in
+    and as that family's database spells it. "" with ok true is a kernel no package owns: a vendor's build, or a guest on
+    its host's kernel."""
     path = KERNEL_FILE[package_manager(os_info)] % release
     owned, ok = owners([path], os_info, run)
     return owned.get(path, "").split(":")[0], ok
-
-
-def replaced_kernel(release, os_info, run=run_cmd, modules_dir="/usr/lib/modules"):
-    """(package, version) of a pacman host's running kernel `release` once an upgrade has replaced its package, or ("",
-    "") when that can't be told. pacman then owns no file of it, but kernel-modules-hook keeps its folder until the
-    reboot, `pkgbase` and all (`hktool.kernel_kinds`): the installed kernel of that kind names the package. The version
-    is read off the release, which Arch Linux's kernel packages build from it: the version, `-<pkgrel>`, then the kind
-    past `linux` (`6.12.50-1-lts` is linux-lts 6.12.50-1, `6.12.116-1-rpi` a board's linux-rpi 6.12.116-1; linux's own
-    version has its tag after a `.`, where the release has a `-`). vercmp reads a `-` inside a version as it reads `.`,
-    so the release less that ending compares as the version does; but a kernel's first release is `x.y` to the package
-    and `x.y.0` to `uname -r` (Linux's Makefile), so a `.0` there goes. A packager who keeps `x.y.0` gets a running
-    kernel read one step older than itself, against a fix at exactly that version: a fixed CVE shown, never an open one
-    hidden. A folder gone (no hook), no `pkgbase`, a kind that isn't `linux...`, a release without its kind's ending, or
-    no single installed package of the kind: ("", "")."""
-    kinds = hktool.kernel_kinds(modules_dir) or {}
-    kind = kinds.get(release, "")
-    ending = kind[len("linux"):]
-    if not kind.startswith("linux") or not release.endswith(ending):
-        return "", ""
-    owned, _ = owners([KERNEL_FILE["pacman"] % name for name, k in kinds.items() if k == kind], os_info, run)
-    packages = set(owned.values())
-    if len(packages) != 1:
-        return "", ""
-    version = release[:len(release) - len(ending)]
-    return packages.pop(), re.sub(r"^(\d+\.\d+)\.0(?=-)", r"\1", version)
 
 
 def files_only(lines):

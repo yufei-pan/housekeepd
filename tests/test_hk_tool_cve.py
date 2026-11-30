@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from hk_testlib import HK, FakeFeeds, load_run, py39
+from hk_testlib import HK, KERNEL_CANARY, FakeFeeds, kernel_entries, kernel_records, load_run, py39
 import hkinv
 from hkinv import OsInfo
 from hkcore import blocks
@@ -1470,12 +1470,14 @@ def test_dnf_that_fails_is_not_answered(tool, host, fake):
     assert r.rc == 3 and "dnf did not answer" in r.findings["cve:not-asked"].text
 
 
-PACMAN_OWNERS = ("/usr/lib/modules/%s/vmlinuz is owned by linux 6.12.1-1\n"
-                 "/usr/lib/systemd/systemd is owned by systemd 257-1\n" % RELEASE)
+PACMAN_OWNERS = "/usr/lib/systemd/systemd is owned by systemd 257-1\n"
+PACMAN_RELEASE = "7.2.14-arch1-1"    # a real host's, read 2026-11-20: no known-exploited kernel entry is open at 7.2.14
 
 
-def pacman_host(host, packages="openssl 3.6.5-1\nwebd 1.0-1\nmine 0.1-1\nvkvm 1.0-1\n"):
+def pacman_host(host, packages="openssl 3.6.5-1\nwebd 1.0-1\nmine 0.1-1\nvkvm 1.0-1\n", release=PACMAN_RELEASE):
+    """A pacman host running `release`; the fake feeds hold the kernel's canary entry and its real record."""
     host.put("etc/os-release", "ID=rolling\nPRETTY_NAME=Rolling\n")
+    host.answers[("uname",)] = (0, release + "\n", "")
     host.answers[("pacman", "-Q")] = (0, packages, "")
     host.answers[("pacman", "-Sl")] = (0, (HK / "tests/fixtures/cve/pacman-sl.txt").read_text(), "")
     host.answers[("pacman", "-Qm")] = (0, "mine 0.1-1\n", "")
@@ -1539,64 +1541,255 @@ def test_a_package_the_distribution_holds_is_asked_whatever_testing_repository_l
     assert "Asked 3 of 4" in r and "core-testing" not in r
 
 
-RUNNING, INSTALLED = "7.2.14-arch1-1", "7.3.4-arch1-2"    # a real host's, read 2026-11-17: `linux` upgraded, no reboot
+# -- the running kernel of a pacman host, by the known-exploited list's kernel entries (R60) -----------------------------
+
+def kernel_list(fake, *cves):
+    """KEV holds the real kernel entries `cves` (all 37 when none is named) beside the canary, and OSV their real records
+    (an entry OSV has none of, CVE-2010-3904, is its 404)."""
+    entries, records = kernel_entries(), kernel_records()
+    for cve in cves or sorted(records):
+        if cve != KERNEL_CANARY:
+            fake.kev_doc["vulnerabilities"].append(entries[cve])
+        if records[cve]:
+            fake.vulns[cve] = records[cve]
+    fake.kev_doc["count"] = len(fake.kev_doc["vulnerabilities"])
 
 
-def replaced_kernel_host(host, fake, keep_folder=True):
-    """A pacman host running RUNNING after an upgrade installed linux 7.3.4.arch1-2: pacman owns only the new kernel's
-    file, and kernel-modules-hook kept the running kernel's folder (`keep_folder`). The tracker has a known-exploited
-    CVE in `linux` fixed in 7.2.15.arch1-1, and the host's vercmp finds only the running version below it."""
-    pacman_host(host, "openssl 3.6.5-1\nlinux 7.3.4.arch1-2\n")
-    host.answers[("pacman", "-Sl")] = (0, (HK / "tests/fixtures/cve/pacman-sl.txt").read_text()
-                                       + "core linux 7.3.4.arch1-2 [installed]\n", "")
-    host.answers[("uname",)] = (0, RUNNING + "\n", "")
-    for release in (RUNNING, INSTALLED) if keep_folder else (INSTALLED,):
-        host.put("usr/lib/modules/%s/modules.order" % release, "kernel/fs/x.ko\n")
-        host.put("usr/lib/modules/%s/pkgbase" % release, "linux\n")
-    host.answers[("pacman", "-Qo")] = (1, "/usr/lib/modules/%s/vmlinuz is owned by linux 7.3.4.arch1-2\n"
-                                       "/usr/lib/systemd/systemd is owned by systemd 257-1\n" % INSTALLED,
-                                       "error: No package owns /usr/lib/modules/%s/vmlinuz\n" % RUNNING)
-    host.answers[("pacman", "-Qlq")] = (0, "/usr/lib/modules/%s/vmlinuz\n" % INSTALLED, "")    # read whole: only the
-    #   running kernel's mark makes the kernel's package run
-    del host.answers[("vercmp",)]
-    host.answers[("vercmp", RUNNING, "7.2.15.arch1-1")] = (0, "-1\n", "")    # a made-up fix the running one lacks
-    host.answers[("vercmp",)] = (0, "1\n", "")
-    fake.tracker_doc = [group("AVG-9", ["linux"], [A], status="Fixed", fixed="7.2.15.arch1-1")] + fake.tracker_doc
-    fake.add_kev(A, "Linux", "Kernel")
+def kernel_reads(fake):
+    return [q[1][len("/v1/vulns/"):] for q in fake.requests if q[1].startswith("/v1/vulns/")]
 
 
-def test_a_pacman_kernel_an_upgrade_replaced_is_asked_at_the_running_version(tool, host, fake):
-    """Until the reboot the running kernel is the one asked, as on dpkg: its known-exploited CVE stays, marked running,
-    though the installed `linux` has the fix."""
-    replaced_kernel_host(host, fake)
+CANARY_KEY = "cve:kev/linux:" + KERNEL_CANARY
+
+
+def test_a_pacman_kernel_open_to_a_known_exploited_bug_is_a_finding_on_linux(tool, host, fake):
+    pacman_host(host, release="6.19.10-arch1-1")
     r = go(tool, host, fake)
-    compared = [c[1] for c in host.calls if c[0] == "vercmp"]
-    assert RUNNING in compared and "7.3.4.arch1-2" not in compared
-    assert r.findings[kev_key("linux")].text.endswith(": linux %s; fixed in 7.2.15.arch1-1" % RUNNING)
+    f = r.findings[CANARY_KEY]
+    assert r.rc == 0 and list(r.findings) == [CANARY_KEY]
+    assert (f.level, f.kind, f.group) == ("warn", "security", "cve:kev/linux")
+    assert f.text == "%s known exploited (Linux Kernel): linux 6.19.10; fixed in 6.19.12" % KERNEL_CANARY
+    assert "warn [cve:kev/linux] CVEs known exploited: linux" in r
+    assert "1 known exploited, 1 of them running" in r and r.metrics["kev"] == 1
+    assert "Running kernel 6.19.10: 1 of the 1 known-exploited kernel CVE with version data is open" in r
+    assert kernel_reads(fake) == [KERNEL_CANARY]
+
+
+def test_a_pacman_kernel_past_every_fix_has_no_finding_and_its_line_counts_the_entries(tool, host, fake):
+    pacman_host(host)
+    kernel_list(fake)
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 0 and not r.findings and "none known exploited" in r
+    assert ("Running kernel 7.2.14: none of the 12 known-exploited kernel CVEs with version data is open; 25 more have "
+            "none and are not judged") in r
+    assert sorted(kernel_reads(fake)) == sorted(kernel_records()) and kernel_reads(fake)[0] == KERNEL_CANARY
+    detail = r.text.split("**The running kernel, by the known-exploited list**")[1].split("**")[0]
+    assert "Upstream version 7.2.14, read off the release 7.2.14-arch1-1" in detail
+    assert "Not open: CVE-2024-36971, CVE-2024-50302," in detail and "Open:" not in detail
+    assert "Not judged, OSV has no record: CVE-2010-3904" in detail
+    assert "Not judged, no version data the rule reads: CVE-2013-2094, " in detail and "CVE-2024-1086" in detail
+
+
+def test_the_real_entries_at_6_19_10_are_exactly_the_four_nvd_names(tool, host, fake):
+    """The forced outcome of the design check, on the real records: NVD's own match named the same four."""
+    pacman_host(host, release="6.19.10-arch1-1")
+    kernel_list(fake)
+    r = go(tool, host, fake, ["--detail"])
+    expected = {"CVE-2026-31431": "6.19.12", "CVE-2026-46300": "7.0.10", "CVE-2026-53266": "7.0.13", "CVE-2026-53362": "7.1.3"}
+    assert set(r.findings) == {"cve:kev/linux:" + c for c in expected} and r.rc == 0
+    for cve, fixed in expected.items():
+        assert r.findings["cve:kev/linux:" + cve].text.endswith(": linux 6.19.10; fixed in " + fixed)
+    assert "4 known exploited, 4 of them running" in r and "4 of the 12 known-exploited kernel CVEs" in r
+    assert "Open: CVE-2026-31431 (fixed in 6.19.12), CVE-2026-46300 (fixed in 7.0.10)," in r
+
+
+def test_a_running_kernel_no_package_owns_is_judged_by_its_release_alone(tool, host, fake):
+    """An upgrade replaced the kernel before the reboot (7.2.14 installed, 6.19.10 running): the release is enough, and
+    pacman is never asked about a kernel file."""
+    pacman_host(host, release="6.19.10-arch1-1")
+    host.answers[("pacman", "-Q")] = (0, "openssl 3.6.5-1\nlinux 7.2.14.arch1-1\n", "")
+    r = go(tool, host, fake)
+    assert r.findings[CANARY_KEY].text.endswith(": linux 6.19.10; fixed in 6.19.12") and r.rc == 0
     assert "the running kernel" not in r
+    asked = [a for c in host.calls if c[:2] == ["pacman", "-Qo"] for a in c[2:]]
+    assert not [a for a in asked if "vmlinuz" in a or a.startswith("/usr/lib/modules")]
 
 
-def test_a_pacman_kernel_an_upgrade_replaced_with_no_folder_left_is_named_not_asked(tool, host, fake):
-    """No hook kept the running kernel's folder: nothing says which package or version it was, so the card names it
-    Not asked and the installed version is what the tracker is asked about; the running kernel's CVEs are not
-    judged."""
-    replaced_kernel_host(host, fake, keep_folder=False)
-    r = go(tool, host, fake)
-    assert "the running kernel" in r.text.split("Not asked:")[1]
-    assert "7.3.4.arch1-2" in [c[1] for c in host.calls if c[0] == "vercmp"] and kev_key("linux") not in r.findings
+@pytest.mark.parametrize("release, before, after", [
+    ("6.19.10-arch1-1", "linux 6.19.10.arch1-1", "linux 7.2.14.arch1-1"),
+    ("6.12.50-1-lts", "linux-lts 6.12.50-1", "linux-lts 6.12.95-1"),    # another kind: still `linux`
+    ("6.12.50-1-rpi", "linux-rpi 6.12.50-1", "linux-rpi 6.12.95-1"),    # a board's
+])
+def test_the_kernels_key_holds_through_an_upgrade_that_replaces_its_package(tool, host, fake, release, before, after):
+    keys = []
+    for installed in (before, after):
+        pacman_host(host, "openssl 3.6.5-1\n%s\n" % installed, release=release)
+        keys.append(set(go(tool, host, fake).findings))
+    assert keys[0] == keys[1] == {CANARY_KEY}
 
 
-def test_a_pacman_kernel_pacman_owns_is_asked_at_its_installed_version(tool, host, fake):
-    """No upgrade since the boot: the owner of the running kernel's file is the package, at the version pacman lists."""
-    pacman_host(host, "openssl 3.6.5-1\nlinux 6.12.1-1\n")
+def tracker_kernel_group(host, fake, installed="linux 6.19.10.arch1-1"):
+    """The tracker's real kernel group for the canary (AVG-2908, fixed in 6.19.12-1), and the installed `linux` below
+    it: its file list read, and nothing runs it."""
+    host.answers[("pacman", "-Q")] = (0, "openssl 3.6.5-1\n%s\n" % installed, "")
     host.answers[("pacman", "-Sl")] = (0, (HK / "tests/fixtures/cve/pacman-sl.txt").read_text()
-                                       + "core linux 6.12.1-1 [installed]\n", "")
-    fake.tracker_doc = [group("AVG-9", ["linux"], [A], status="Fixed", fixed="6.12.2-1")] + fake.tracker_doc
-    fake.add_kev(A, "Linux", "Kernel")
+                                       + "core %s [installed]\n" % installed, "")
+    name, version = installed.split()
+    host.put("var/lib/pacman/local/%s-%s/desc" % (name, version), "%%NAME%%\n%s\n\n%%ARCH%%\nx86_64\n" % name)
+    host.answers[("pacman", "-Qlq")] = (0, "/usr/lib/modules/6.19.10-arch1-1/vmlinuz\n", "")
+    fake.tracker_doc = [group("AVG-2908", ["linux", "linux-lts", "linux-zen", "linux-hardened"], [KERNEL_CANARY],
+                              status="Fixed", fixed="6.19.12-1")] + fake.tracker_doc
+
+
+def test_the_trackers_kernel_group_counts_and_makes_no_finding_by_itself(tool, host, fake):
+    pacman_host(host)
+    tracker_kernel_group(host, fake)
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 0 and not r.findings
+    assert "1 known exploited, no service runs any" in r and r.metrics["kev"] == 1
+    assert "%s (Linux Kernel): linux" % KERNEL_CANARY in r.text.split("**Known exploited, no service runs it**")[1]
+    assert ["vercmp", "6.19.10.arch1-1", "6.19.12-1"] in host.calls
+
+
+def test_the_tracker_and_the_list_open_on_one_kernel_cve_are_one_finding(tool, host, fake):
+    pacman_host(host, release="6.19.10-arch1-1")
+    tracker_kernel_group(host, fake)
     r = go(tool, host, fake)
-    assert ["vercmp", "6.12.1-1", "6.12.2-1"] in host.calls
-    assert r.findings[kev_key("linux")].text.endswith(": linux 6.12.1-1; fixed in 6.12.2-1")
-    assert "the running kernel" not in r
+    assert list(r.findings) == [CANARY_KEY] and "1 known exploited, 1 of them running" in r
+    assert r.findings[CANARY_KEY].text.endswith(": linux 6.19.10; fixed in 6.19.12")
+
+
+def test_entries_with_no_record_or_no_version_data_are_counted_and_named_not_judged(tool, host, fake):
+    pacman_host(host, release="6.1.0-1-lts")    # CVE-2024-1086 reaches 6.1.0 by NVD, but its record holds commits only
+    kernel_list(fake, "CVE-2010-3904", "CVE-2024-1086", KERNEL_CANARY)
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 0 and set(r.findings) == {CANARY_KEY}
+    assert "Running kernel 6.1.0: 1 of the 1 known-exploited kernel CVE with version data is open; 2 more have none" in r
+    assert "Not judged, OSV has no record: CVE-2010-3904" in r
+    assert "Not judged, no version data the rule reads: CVE-2024-1086" in r
+
+
+def test_a_record_with_a_version_of_four_numbers_is_judged_and_not_counted_as_having_no_version_data(tool, host, fake):
+    """OSV's record of CVE-2026-46303 (not in the fixtures) has a first range from a four-number `2.6.32` release
+    to `2.6.33` (read 2026-11-28); the fourth numbers here are made up, over 255, so the leak gate reads them as versions and not as addresses."""
+    pacman_host(host, release="6.19.10-arch1-1")
+    kernel_list(fake, "CVE-2026-46300", KERNEL_CANARY)
+    record = json.loads(json.dumps(kernel_records()[KERNEL_CANARY]))
+    record["id"] = "CVE-2026-46300"
+    next(a for a in record["affected"] if "package" in a)["ranges"] = [
+        {"type": "ECOSYSTEM", "events": [{"introduced": "2.6.32.300"}, {"fixed": "2.6.33"}]},
+        {"type": "ECOSYSTEM", "events": [{"introduced": "6.19.0"}, {"fixed": "6.19.12.300"}]}]
+    fake.vulns["CVE-2026-46300"] = record
+    r = go(tool, host, fake, ["--detail"])
+    key = "cve:kev/linux:CVE-2026-46300"
+    assert r.rc == 0 and set(r.findings) == {CANARY_KEY, key}
+    assert r.findings[key].text.endswith(": linux 6.19.10; fixed in 6.19.12.300")
+    assert "Running kernel 6.19.10: 2 of the 2 known-exploited kernel CVEs with version data are open" in r
+    assert "no version data" not in r and "more have none" not in r
+
+
+def test_one_more_not_judged_entry_reads_as_one(tool, host, fake):
+    pacman_host(host)
+    kernel_list(fake, "CVE-2010-3904", KERNEL_CANARY)
+    assert "none of the 1 known-exploited kernel CVE with version data is open; 1 more has none and is not judged" in \
+        go(tool, host, fake)
+
+
+def test_a_kernel_record_read_that_fails_stops_the_reading_and_keeps_the_hits_judged_before(tool, host, fake):
+    pacman_host(host, release="6.19.10-arch1-1")
+    kernel_list(fake)
+    fake.replies["/v1/vulns"] = [("pass",)] + [("status", 500)] * 3    # the canary, then the next read's three tries
+    r = go(tool, host, fake)
+    assert r.rc == 3 and r.findings["cve:not-asked"].text == "OSV did not answer (HTTP 500)"
+    assert r.findings["cve:not-asked"].level == "note" and not r.metrics
+    assert CANARY_KEY in r.findings and "So far: " in r and "Running kernel" not in r
+    assert len(kernel_reads(fake)) == 4 and len(set(kernel_reads(fake))) == 2
+
+
+@pytest.mark.parametrize("change", ["off the list", "renamed", "no ranges", "no open range", "no record"])
+def test_the_kernels_canary_failing_is_not_answered_and_prints_no_verdict(tool, host, fake, change):
+    pacman_host(host, release="6.19.10-arch1-1")
+    kernel_list(fake)
+    entries = fake.kev_doc["vulnerabilities"]
+    canary = next(e for e in entries if e["cveID"] == KERNEL_CANARY)
+    if change == "off the list":
+        entries.remove(canary)
+        fake.kev_doc["count"] = len(entries)
+    elif change == "renamed":
+        canary["product"] = "Linux Kernel"
+    elif change == "no ranges":
+        record = json.loads(json.dumps(fake.vulns[KERNEL_CANARY]))
+        record["affected"] = [a for a in record["affected"] if "package" not in a]
+        fake.vulns[KERNEL_CANARY] = record
+    elif change == "no open range":    # still ranges the rule reads, none holding 6.19.11: every entry would read not open
+        record = json.loads(json.dumps(fake.vulns[KERNEL_CANARY]))
+        ranges = next(a for a in record["affected"] if "package" in a)["ranges"]
+        held = [r for r in ranges if {"introduced": "6.19.0"} in r["events"] and {"fixed": "6.19.12"} in r["events"]]
+        assert len(held) == 1 and len(ranges) > 1    # the real record's one range for 6.19.11, among the other branches'
+        ranges.remove(held[0])
+        assert cvefeeds.kernel_verdict(record, "6.19.11") == (False, ())    # the record is one the rule reads and judges
+        fake.vulns[KERNEL_CANARY] = record
+    else:
+        del fake.vulns[KERNEL_CANARY]
+    r = go(tool, host, fake)
+    why = "is not a kernel entry on the list" if change in ("off the list", "renamed") else \
+        "record does not read as open at 6.19.11"
+    assert r.rc == 3 and why in r.findings["cve:not-asked"].text
+    assert "Not answered: the kernel's known-exploited records did not answer (%s" % KERNEL_CANARY in r
+    assert list(r.findings) == ["cve:not-asked"] and "Running kernel" not in r
+    assert kernel_reads(fake) == ([] if change in ("off the list", "renamed") else [KERNEL_CANARY])
+
+
+def test_kev_not_answering_reads_no_kernel_record(tool, host, fake):
+    pacman_host(host, release="6.19.10-arch1-1")
+    fake.replies["/kev"] = [("status", 500)] * 3
+    r = go(tool, host, fake)
+    assert r.rc == 3 and "KEV did not answer" in r.findings["cve:not-asked"].text
+    assert kernel_reads(fake) == [] and "Running kernel" not in r and "the known-exploited list not read" in r
+
+
+@pytest.mark.parametrize("release", ["7.3.0-rc4-1-mainline", "custom"])
+def test_a_release_with_no_upstream_version_is_not_asked(tool, host, fake, release):
+    pacman_host(host, release=release)
+    r = go(tool, host, fake)
+    assert r.rc == 0 and "the running kernel" in r.text.split("Not asked:")[1] and kernel_reads(fake) == []
+    assert "Running kernel" not in r
+
+
+def test_a_pacman_uname_that_fails_is_the_running_kernel_not_answering(tool, host, fake):
+    pacman_host(host)
+    host.answers[("uname",)] = (1, "", "")
+    r = go(tool, host, fake)
+    assert r.rc == 3 and "the running kernel did not answer" in r.findings["cve:not-asked"].text
+    assert kernel_reads(fake) == []
+
+
+def test_a_debian_or_dnf_host_reads_no_kernel_record(tool, host, fake):
+    kernel_list(fake)
+    r = go(tool, host, fake)
+    assert r.rc == 0 and kernel_reads(fake) == [] and "Running kernel" not in r
+    rocky(host)
+    fake.requests.clear()
+    r = go(tool, host, fake)
+    assert kernel_reads(fake) == [] and "Running kernel" not in r
+
+
+def test_an_expected_kernel_member_prints_no_finding_and_counts(tool, host, fake):
+    pacman_host(host, release="6.19.10-arch1-1")
+    r = go(tool, host, fake, ["expected=" + CANARY_KEY])
+    assert r.rc == 0 and not r.findings and "1 expected" in r
+
+
+def test_the_kernels_records_are_read_before_a_batch_that_spends_the_budget(tool, host, fake):
+    pacman_host(host, release="6.19.10-arch1-1")
+    docker(host, [ctr("one", pid=70)])
+    host.proc(70, "/usr/sbin/app", root=host.container_root("c"))
+    small = sum(len(json.dumps(doc)) for doc in (fake.kev_doc, fake.tracker_doc, fake.vulns[KERNEL_CANARY]))
+    fake.replies["/v1/querybatch"] = [("raw", b" " * (1 << 20) + b"{}")] * 3
+    r = go(tool, host, fake, budget=small + (1 << 16))
+    assert r.rc == 3 and "budget" in r.findings["cve:not-asked"].text
+    assert CANARY_KEY in r.findings and "Running kernel 6.19.10: 1 of the 1" in r
+    assert [q[1] for q in fake.requests][:4] == ["/kev", "/tracker", "/v1/vulns/" + KERNEL_CANARY, "/v1/querybatch"]
 
 
 def test_vercmp_that_fails_is_the_tracker_not_answering(tool, host, fake):
@@ -2217,7 +2410,7 @@ def test_the_lists_are_asked_first(tool, host, fake):
     docker(host, [ctr("one", pid=70)])
     host.proc(70, "/usr/sbin/app", root=host.container_root("c"))
     go(tool, host, fake)
-    assert [q[1] for q in fake.requests][:3] == ["/kev", "/tracker", "/v1/querybatch"]
+    assert [q[1] for q in fake.requests][:4] == ["/kev", "/tracker", "/v1/vulns/" + KERNEL_CANARY, "/v1/querybatch"]
 
 
 def test_the_kernel_is_never_a_query(tool, host, fake):
@@ -2892,7 +3085,6 @@ def test_only_an_interpreters_first_argument_that_is_no_option_is_its_script_whe
 
 @pytest.mark.parametrize("info, path, line", [
     (DEB, "/boot/vmlinuz-r1", "linux-image-r1:amd64: /boot/vmlinuz-r1\n"),
-    (PAC, "/usr/lib/modules/r1/vmlinuz", "/usr/lib/modules/r1/vmlinuz is owned by linux-image-r1 1-1\n"),
     (RPM, "/lib/modules/r1/vmlinuz", "linux-image-r1\t/lib/modules/r1/vmlinuz\n")])
 def test_kernel_package_per_family(info, path, line):
     assert hkinv.kernel_package("r1", info, lambda a, t=10, errors="replace": (0, line, "")) == ("linux-image-r1", True)
@@ -2902,73 +3094,6 @@ def test_a_kernel_nobody_owns_is_an_answer():
     said = "dpkg-query: no path found matching pattern /boot/vmlinuz-r1\n"
     assert hkinv.kernel_package("r1", DEB, lambda a, t=10, errors="replace": (1, "", said)) == ("", True)
     assert hkinv.kernel_package("r1", DEB, lambda a, t=10, errors="replace": (127, "", ""))[1] is False
-
-
-def kernel_folders(tmp_path, *folders):
-    """A modules folder: (release, pkgbase or None for none) per kernel."""
-    for release, kind in folders:
-        (tmp_path / release).mkdir(parents=True)
-        (tmp_path / release / "modules.order").write_text("kernel/fs/x.ko\n")
-        if kind is not None:
-            (tmp_path / release / "pkgbase").write_text(kind + "\n")
-    return str(tmp_path)
-
-
-def pacman_owns(owned):
-    """`pacman -Qo` owning `owned` ({release: package}), and nothing else."""
-    def run(argv, timeout=10, errors="replace"):
-        assert argv[:2] == ["pacman", "-Qo"]
-        lines = ["%s is owned by %s 1-1\n" % (p, owned[p.split("/")[4]]) for p in argv[2:] if p.split("/")[4] in owned]
-        said = ["error: No package owns %s\n" % p for p in argv[2:] if p.split("/")[4] not in owned]
-        return (1 if said else 0), "".join(lines), "".join(said)
-    return run
-
-
-@pytest.mark.parametrize("running, kind, installed, package, version", [
-    ("7.2.14-arch1-1", "linux", "7.3.4-arch1-2", "linux", "7.2.14-arch1-1"),    # a real host's, read 2026-11-17
-    ("6.12.116-1-rpi", "linux-rpi", "6.12.120-1-rpi", "linux-rpi-board", "6.12.116-1"),    # named past its kind
-    ("6.12.50-1-lts", "linux-lts", "6.12.52-1-lts", "linux-lts", "6.12.50-1"),
-    ("7.3.0-arch1-1", "linux", "7.3.4-arch1-2", "linux", "7.3-arch1-1"),    # a first release: `7.3.arch1-1` to pacman
-])
-def test_a_replaced_kernel_is_its_kinds_package_at_the_release_less_its_kinds_ending(
-        tmp_path, running, kind, installed, package, version):
-    other = ("6.6.1-1-lts", "linux-lts") if kind != "linux-lts" else ("7.3.4-arch1-2", "linux")    # another kind beside
-    modules = kernel_folders(tmp_path, (running, kind), (installed, kind), other)
-    run = pacman_owns({installed: package, other[0]: other[1]})
-    assert hkinv.replaced_kernel(running, PAC, run, modules) == (package, version)
-
-
-@pytest.mark.parametrize("running, folders, owned", [
-    ("7.2.14-arch1-1", [("7.3.4-arch1-2", "linux")], {"7.3.4-arch1-2": "linux"}),    # the running one's folder is gone
-    ("7.2.14-arch1-1", [("7.2.14-arch1-1", None), ("7.3.4-arch1-2", None)],
-     {"7.3.4-arch1-2": "linux-aarch64"}),    # no pkgbase
-    ("7.2.14-1-custom", [("7.2.14-1-custom", "custom"), ("7.3.4-1-custom", "custom")],
-     {"7.3.4-1-custom": "custom"}),    # a kind not named `linux...`, though the release ends as `custom`[5:] does
-    ("7.2.14-arch1-1", [("7.2.14-arch1-1", "linux-lts"), ("7.3.4-arch1-2", "linux-lts")],
-     {"7.3.4-arch1-2": "linux-lts"}),    # a release without its kind's ending
-    ("7.2.14-arch1-1", [("7.2.14-arch1-1", "linux")], {}),    # nothing else of its kind installed
-    ("7.2.14-arch1-1", [("7.2.14-arch1-1", "linux"), ("7.3.4-arch1-2", "linux")], {}),    # pacman owns none of the kind
-    ("7.2.14-arch1-1", [("7.2.14-arch1-1", "linux"), ("7.3.4-arch1-2", "linux"), ("7.3.5-arch1-1", "linux")],
-     {"7.3.4-arch1-2": "linux", "7.3.5-arch1-1": "linux-other"}),    # two packages of the kind
-])
-def test_a_replaced_kernel_that_cant_be_told_is_none(tmp_path, running, folders, owned):
-    modules = kernel_folders(tmp_path, *folders)
-    assert hkinv.replaced_kernel(running, PAC, pacman_owns(owned), modules) == ("", "")
-
-
-def test_a_replaced_kernel_with_no_modules_folder_or_one_that_cant_be_read_is_none(tmp_path):
-    run = pacman_owns({"7.3.4-arch1-2": "linux"})
-    assert hkinv.replaced_kernel("7.2.14-arch1-1", PAC, run, str(tmp_path / "none")) == ("", "")
-    (tmp_path / "file").write_text("")
-    assert hkinv.replaced_kernel("7.2.14-arch1-1", PAC, run, str(tmp_path / "file")) == ("", "")
-    modules = kernel_folders(tmp_path / "locked", ("7.2.14-arch1-1", "linux"), ("7.3.4-arch1-2", "linux"))
-    os.chmod(modules, 0)
-    try:
-        if os.access(modules, os.R_OK):
-            pytest.skip("root reads a folder of mode 0")
-        assert hkinv.replaced_kernel("7.2.14-arch1-1", PAC, run, modules) == ("", "")
-    finally:
-        os.chmod(modules, 0o755)
 
 
 def test_one_detail_run_gives_the_card_and_the_detail(tool, host, fake):

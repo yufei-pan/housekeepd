@@ -1,0 +1,694 @@
+{
+ "catalogVersion": "2026.11.27",
+ "note": "KEV's 37 Linux kernel entries by the strict rule and 6 others, read 2026-11-28; shortDescription cut to 60 characters, requiredAction to its first clause, notes to its NVD link",
+ "vulnerabilities": [
+  {
+   "cveID": "CVE-2026-46300",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Missing Initialization of a Variable Vulnerability",
+   "dateAdded": "2026-10-28",
+   "shortDescription": "Linux Kernel contains a missing initialization of a variable",
+   "requiredAction": "Apply mitigations in accordance with vendor instructions.",
+   "dueDate": "2026-10-31",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "Yes",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2026-46300",
+   "cwes": [
+    "CWE-456"
+   ]
+  },
+  {
+   "cveID": "CVE-2026-53266",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Out-of-Bounds Write Vulnerability",
+   "dateAdded": "2026-09-18",
+   "shortDescription": "Linux Kernel contains an out-of-bounds write vulnerability i",
+   "requiredAction": "Apply mitigations in accordance with vendor instructions.",
+   "dueDate": "2026-09-21",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "Yes",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2026-53266",
+   "cwes": [
+    "CWE-787"
+   ]
+  },
+  {
+   "cveID": "CVE-2025-39964",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Race Condition Vulnerability",
+   "dateAdded": "2026-09-18",
+   "shortDescription": "Linux Kernel contains a race condition vulnerability which a",
+   "requiredAction": "Apply mitigations in accordance with vendor instructions.",
+   "dueDate": "2026-09-21",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "Yes",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2025-39964",
+   "cwes": [
+    "CWE-362"
+   ]
+  },
+  {
+   "cveID": "CVE-2025-39682",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Improper Check for Unusual or Exceptional Conditions Vulnerability",
+   "dateAdded": "2026-09-18",
+   "shortDescription": "Linux Kernel contains an improper check for unusual or excep",
+   "requiredAction": "Apply mitigations in accordance with vendor instructions.",
+   "dueDate": "2026-09-21",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "Yes",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2025-39682",
+   "cwes": [
+    "CWE-754"
+   ]
+  },
+  {
+   "cveID": "CVE-2026-53362",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Unspecified Vulnerability",
+   "dateAdded": "2026-08-27",
+   "shortDescription": "Linux Kernel contains an unspecified vulnerability that can ",
+   "requiredAction": "Apply mitigations in accordance with vendor instructions.",
+   "dueDate": "2026-08-30",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "Yes",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2026-53362",
+   "cwes": []
+  },
+  {
+   "cveID": "CVE-2022-0995",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Out-of-Bounds Write Vulnerability",
+   "dateAdded": "2026-08-26",
+   "shortDescription": "Linux Kernel contains an out-of-bounds memory write vulnerab",
+   "requiredAction": "Apply mitigations in accordance with vendor instructions.",
+   "dueDate": "2026-08-29",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "Yes",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2022-0995",
+   "cwes": [
+    "CWE-787"
+   ]
+  },
+  {
+   "cveID": "CVE-2025-48595",
+   "vendorProject": "Android",
+   "product": "Framework",
+   "vulnerabilityName": "Android Framework Integer Overflow Vulnerability",
+   "dateAdded": "2026-06-02",
+   "shortDescription": "Android Framework contains an integer overflow vulnerability",
+   "requiredAction": "Apply mitigations per vendor instructions.",
+   "dueDate": "2026-06-05",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2025-48595",
+   "cwes": [
+    "CWE-190"
+   ]
+  },
+  {
+   "cveID": "CVE-2022-0492",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Improper Authentication Vulnerability",
+   "dateAdded": "2026-06-02",
+   "shortDescription": "Linux Kernel contains an improper authentication vulnerabili",
+   "requiredAction": "Apply mitigations per vendor instructions.",
+   "dueDate": "2026-06-05",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2022-0492",
+   "cwes": [
+    "CWE-287",
+    "CWE-862"
+   ]
+  },
+  {
+   "cveID": "CVE-2026-31431",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Incorrect Resource Transfer Between Spheres Vulnerability",
+   "dateAdded": "2026-05-01",
+   "shortDescription": "Linux Kernel contains an incorrect resource transfer between",
+   "requiredAction": "\"Apply mitigations per vendor instructions.",
+   "dueDate": "2026-05-15",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2026-31431",
+   "cwes": [
+    "CWE-669"
+   ]
+  },
+  {
+   "cveID": "CVE-2018-14634",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Integer Overflow Vulnerability",
+   "dateAdded": "2026-01-26",
+   "shortDescription": "Linux Kernel contains an integer overflow vulnerability in t",
+   "requiredAction": "Apply mitigations per vendor instructions.",
+   "dueDate": "2026-02-16",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2018-14634",
+   "cwes": [
+    "CWE-190"
+   ]
+  },
+  {
+   "cveID": "CVE-2021-22555",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Heap Out-of-Bounds Write Vulnerability",
+   "dateAdded": "2025-10-06",
+   "shortDescription": "Linux Kernel contains a heap out-of-bounds write vulnerabili",
+   "requiredAction": "Apply mitigations per vendor instructions.",
+   "dueDate": "2025-10-27",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2021-22555",
+   "cwes": [
+    "CWE-787"
+   ]
+  },
+  {
+   "cveID": "CVE-2025-38352",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Time-of-Check Time-of-Use (TOCTOU) Race Condition Vulnerability",
+   "dateAdded": "2025-09-04",
+   "shortDescription": "Linux kernel contains a time-of-check time-of-use (TOCTOU) r",
+   "requiredAction": "Apply mitigations per vendor instructions.",
+   "dueDate": "2025-09-25",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2025-38352",
+   "cwes": [
+    "CWE-367"
+   ]
+  },
+  {
+   "cveID": "CVE-2023-0386",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Improper Ownership Management Vulnerability",
+   "dateAdded": "2025-06-17",
+   "shortDescription": "Linux Kernel contains an improper ownership management vulne",
+   "requiredAction": "Apply mitigations per vendor instructions.",
+   "dueDate": "2025-07-08",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2023-0386",
+   "cwes": [
+    "CWE-282"
+   ]
+  },
+  {
+   "cveID": "CVE-2024-53197",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Out-of-Bounds Access Vulnerability",
+   "dateAdded": "2025-04-09",
+   "shortDescription": "Linux Kernel contains an out-of-bounds access vulnerability ",
+   "requiredAction": "Apply mitigations per vendor instructions.",
+   "dueDate": "2025-04-30",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2024-53197",
+   "cwes": [
+    "CWE-787"
+   ]
+  },
+  {
+   "cveID": "CVE-2024-53150",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Out-of-Bounds Read Vulnerability",
+   "dateAdded": "2025-04-09",
+   "shortDescription": "Linux Kernel contains an out-of-bounds read vulnerability in",
+   "requiredAction": "Apply mitigations per vendor instructions.",
+   "dueDate": "2025-04-30",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2024-53150",
+   "cwes": [
+    "CWE-125"
+   ]
+  },
+  {
+   "cveID": "CVE-2024-50302",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Use of Uninitialized Resource Vulnerability",
+   "dateAdded": "2025-03-04",
+   "shortDescription": "The Linux kernel contains a use of uninitialized resource vu",
+   "requiredAction": "Apply mitigations per vendor instructions.",
+   "dueDate": "2025-03-25",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2024-50302",
+   "cwes": [
+    "CWE-908"
+   ]
+  },
+  {
+   "cveID": "CVE-2024-53104",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Out-of-Bounds Write Vulnerability",
+   "dateAdded": "2025-02-05",
+   "shortDescription": "Linux kernel contains an out-of-bounds write vulnerability i",
+   "requiredAction": "Apply mitigations per vendor instructions or discontinue use of the product if mitigations are unavailable.",
+   "dueDate": "2025-02-26",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2024-53104",
+   "cwes": [
+    "CWE-787"
+   ]
+  },
+  {
+   "cveID": "CVE-2017-1000253",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel PIE Stack Buffer Corruption Vulnerability",
+   "dateAdded": "2024-09-09",
+   "shortDescription": "Linux kernel contains a position-independent executable (PIE",
+   "requiredAction": "Apply mitigations per vendor instructions or discontinue use of the product if mitigations are unavailable.",
+   "dueDate": "2024-09-30",
+   "knownRansomwareCampaignUse": "Known",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2017-1000253",
+   "cwes": [
+    "CWE-119"
+   ]
+  },
+  {
+   "cveID": "CVE-2022-0185",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Heap-Based Buffer Overflow Vulnerability",
+   "dateAdded": "2024-08-21",
+   "shortDescription": "Linux kernel contains a heap-based buffer overflow vulnerabi",
+   "requiredAction": "Apply updates per vendor instructions or discontinue use of the product if updates are unavailable.",
+   "dueDate": "2024-09-11",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2022-0185",
+   "cwes": [
+    "CWE-190"
+   ]
+  },
+  {
+   "cveID": "CVE-2024-36971",
+   "vendorProject": "Android",
+   "product": "Kernel",
+   "vulnerabilityName": "Android Kernel Remote Code Execution Vulnerability",
+   "dateAdded": "2024-08-07",
+   "shortDescription": "Android contains an unspecified vulnerability in the kernel ",
+   "requiredAction": "Apply mitigations per vendor instructions or discontinue use of the product if mitigations are unavailable.",
+   "dueDate": "2024-08-28",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2024-36971",
+   "cwes": [
+    "CWE-416"
+   ]
+  },
+  {
+   "cveID": "CVE-2022-2586",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Use-After-Free Vulnerability",
+   "dateAdded": "2024-06-26",
+   "shortDescription": "Linux Kernel contains a use-after-free vulnerability in the ",
+   "requiredAction": "Apply updates per vendor instructions or discontinue use of the product if updates are unavailable.",
+   "dueDate": "2024-07-17",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2022-2586",
+   "cwes": [
+    "CWE-416"
+   ]
+  },
+  {
+   "cveID": "CVE-2024-4610",
+   "vendorProject": "Arm",
+   "product": "Mali GPU Kernel Driver",
+   "vulnerabilityName": "Arm Mali GPU Kernel Driver Use-After-Free Vulnerability",
+   "dateAdded": "2024-06-12",
+   "shortDescription": "Arm Bifrost and Valhall GPU kernel drivers contain a use-aft",
+   "requiredAction": "Apply mitigations per vendor instructions or discontinue use of the product if mitigations are unavailable.",
+   "dueDate": "2024-07-03",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2024-4610",
+   "cwes": [
+    "CWE-416"
+   ]
+  },
+  {
+   "cveID": "CVE-2024-1086",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Use-After-Free Vulnerability",
+   "dateAdded": "2024-05-30",
+   "shortDescription": "Linux kernel contains a use-after-free vulnerability in the ",
+   "requiredAction": "Apply mitigations per vendor instructions or discontinue use of the product if mitigations are unavailable.",
+   "dueDate": "2024-06-20",
+   "knownRansomwareCampaignUse": "Known",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2024-1086",
+   "cwes": [
+    "CWE-416"
+   ]
+  },
+  {
+   "cveID": "CVE-2023-4211",
+   "vendorProject": "Arm",
+   "product": "Mali GPU Kernel Driver",
+   "vulnerabilityName": "Arm Mali GPU Kernel Driver Use-After-Free Vulnerability",
+   "dateAdded": "2023-10-03",
+   "shortDescription": "Arm Mali GPU Kernel Driver contains a use-after-free vulnera",
+   "requiredAction": "Apply mitigations per vendor instructions or discontinue use of the product if mitigations are unavailable.",
+   "dueDate": "2023-10-24",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2023-4211",
+   "cwes": [
+    "CWE-416"
+   ]
+  },
+  {
+   "cveID": "CVE-2014-0196",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Race Condition Vulnerability",
+   "dateAdded": "2023-05-12",
+   "shortDescription": "Linux Kernel contains a race condition vulnerability within ",
+   "requiredAction": "The impacted product is end-of-life and should be disconnected if still in use.",
+   "dueDate": "2023-06-02",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2014-0196",
+   "cwes": [
+    "CWE-362"
+   ]
+  },
+  {
+   "cveID": "CVE-2010-3904",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Improper Input Validation Vulnerability",
+   "dateAdded": "2023-05-12",
+   "shortDescription": "Linux Kernel contains an improper input validation vulnerabi",
+   "requiredAction": "The impacted product is end-of-life and should be disconnected if still in use.",
+   "dueDate": "2023-06-02",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2010-3904",
+   "cwes": [
+    "CWE-20"
+   ]
+  },
+  {
+   "cveID": "CVE-2023-0266",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Use-After-Free Vulnerability",
+   "dateAdded": "2023-03-30",
+   "shortDescription": "Linux kernel contains a use-after-free vulnerability that al",
+   "requiredAction": "Apply updates per vendor instructions.",
+   "dueDate": "2023-04-20",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2023-0266",
+   "cwes": [
+    "CWE-416"
+   ]
+  },
+  {
+   "cveID": "CVE-2021-3493",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Privilege Escalation Vulnerability",
+   "dateAdded": "2022-10-20",
+   "shortDescription": "The overlayfs stacking file system in Linux kernel does not ",
+   "requiredAction": "Apply updates per vendor instructions.",
+   "dueDate": "2022-11-10",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2021-3493",
+   "cwes": [
+    "CWE-862"
+   ]
+  },
+  {
+   "cveID": "CVE-2013-6282",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Improper Input Validation Vulnerability",
+   "dateAdded": "2022-09-15",
+   "shortDescription": "The get_user and put_user API functions of the Linux kernel ",
+   "requiredAction": "Apply updates per vendor instructions.",
+   "dueDate": "2022-10-06",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2013-6282",
+   "cwes": [
+    "CWE-20"
+   ]
+  },
+  {
+   "cveID": "CVE-2013-2596",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Integer Overflow Vulnerability",
+   "dateAdded": "2022-09-15",
+   "shortDescription": "Linux kernel fb_mmap function in drivers/video/fbmem.c conta",
+   "requiredAction": "Apply updates per vendor instructions.",
+   "dueDate": "2022-10-06",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2013-2596",
+   "cwes": [
+    "CWE-189"
+   ]
+  },
+  {
+   "cveID": "CVE-2013-2094",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Privilege Escalation Vulnerability",
+   "dateAdded": "2022-09-15",
+   "shortDescription": "Linux kernel fails to check all 64 bits of attr.config passe",
+   "requiredAction": "Apply updates per vendor instructions.",
+   "dueDate": "2022-10-06",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2013-2094",
+   "cwes": [
+    "CWE-189"
+   ]
+  },
+  {
+   "cveID": "CVE-2014-3153",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Privilege Escalation Vulnerability",
+   "dateAdded": "2022-05-25",
+   "shortDescription": "The futex_requeue function in kernel/futex.c in Linux kernel",
+   "requiredAction": "Apply updates per vendor instructions.",
+   "dueDate": "2022-06-15",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2014-3153",
+   "cwes": [
+    "CWE-269"
+   ]
+  },
+  {
+   "cveID": "CVE-2021-1048",
+   "vendorProject": "Android",
+   "product": "Kernel",
+   "vulnerabilityName": "Android Kernel Use-After-Free Vulnerability",
+   "dateAdded": "2022-05-23",
+   "shortDescription": "Android kernel contains a use-after-free vulnerability that ",
+   "requiredAction": "Apply updates per vendor instructions.",
+   "dueDate": "2022-06-13",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2021-1048",
+   "cwes": [
+    "CWE-416"
+   ]
+  },
+  {
+   "cveID": "CVE-2021-0920",
+   "vendorProject": "Android",
+   "product": "Kernel",
+   "vulnerabilityName": "Android Kernel Race Condition Vulnerability",
+   "dateAdded": "2022-05-23",
+   "shortDescription": "Android kernel contains a race condition, which allows for a",
+   "requiredAction": "Apply updates per vendor instructions.",
+   "dueDate": "2022-06-13",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2021-0920",
+   "cwes": [
+    "CWE-362",
+    "CWE-416"
+   ]
+  },
+  {
+   "cveID": "CVE-2022-0847",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Privilege Escalation Vulnerability",
+   "dateAdded": "2022-04-25",
+   "shortDescription": "Linux kernel contains an improper initialization vulnerabili",
+   "requiredAction": "Apply updates per vendor instructions.",
+   "dueDate": "2022-05-16",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2022-0847",
+   "cwes": [
+    "CWE-665"
+   ]
+  },
+  {
+   "cveID": "CVE-2021-22600",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Privilege Escalation Vulnerability",
+   "dateAdded": "2022-04-11",
+   "shortDescription": "Linux Kernel contains a flaw in the packet socket (AF_PACKET",
+   "requiredAction": "Apply updates per vendor instructions.",
+   "dueDate": "2022-05-02",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2021-22600",
+   "cwes": [
+    "CWE-415"
+   ]
+  },
+  {
+   "cveID": "CVE-2018-8406",
+   "vendorProject": "Microsoft",
+   "product": "DirectX Graphics Kernel (DXGKRNL)",
+   "vulnerabilityName": "Microsoft DirectX Graphics Kernel Privilege Escalation Vulnerability",
+   "dateAdded": "2022-03-28",
+   "shortDescription": "An elevation of privilege vulnerability exists when the Dire",
+   "requiredAction": "Apply updates per vendor instructions.",
+   "dueDate": "2022-04-18",
+   "knownRansomwareCampaignUse": "Known",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2018-8406",
+   "cwes": [
+    "CWE-404"
+   ]
+  },
+  {
+   "cveID": "CVE-2018-8405",
+   "vendorProject": "Microsoft",
+   "product": "DirectX Graphics Kernel (DXGKRNL)",
+   "vulnerabilityName": "Microsoft DirectX Graphics Kernel Privilege Escalation Vulnerability",
+   "dateAdded": "2022-03-28",
+   "shortDescription": "An elevation of privilege vulnerability exists when the Dire",
+   "requiredAction": "Apply updates per vendor instructions.",
+   "dueDate": "2022-04-18",
+   "knownRansomwareCampaignUse": "Known",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2018-8405",
+   "cwes": [
+    "CWE-404"
+   ]
+  },
+  {
+   "cveID": "CVE-2016-5195",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Race Condition Vulnerability",
+   "dateAdded": "2022-03-03",
+   "shortDescription": "Race condition in mm/gup.c in the Linux kernel allows local ",
+   "requiredAction": "Apply updates per vendor instructions.",
+   "dueDate": "2022-03-24",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2016-5195",
+   "cwes": [
+    "CWE-362"
+   ]
+  },
+  {
+   "cveID": "CVE-2021-22991",
+   "vendorProject": "F5",
+   "product": "BIG-IP Traffic Management Microkernel",
+   "vulnerabilityName": "F5 BIG-IP Traffic Management Microkernel Buffer Overflow",
+   "dateAdded": "2022-01-18",
+   "shortDescription": "The Traffic Management Microkernel of BIG-IP ASM Risk Engine",
+   "requiredAction": "Apply updates per vendor instructions.",
+   "dueDate": "2022-02-01",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2021-22991",
+   "cwes": [
+    "CWE-119"
+   ]
+  },
+  {
+   "cveID": "CVE-2019-13272",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel Improper Privilege Management Vulnerability",
+   "dateAdded": "2021-12-10",
+   "shortDescription": "Kernel/ptrace.c in Linux kernel mishandles contains an impro",
+   "requiredAction": "Apply updates per vendor instructions.",
+   "dueDate": "2022-06-10",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2019-13272",
+   "cwes": [
+    "CWE-269"
+   ]
+  },
+  {
+   "cveID": "CVE-2020-0041",
+   "vendorProject": "Android",
+   "product": "Android Kernel",
+   "vulnerabilityName": "Android Kernel Out-of-Bounds Write Vulnerability",
+   "dateAdded": "2021-11-03",
+   "shortDescription": "Android Kernel binder_transaction of binder.c contains an ou",
+   "requiredAction": "Apply updates per vendor instructions.",
+   "dueDate": "2022-05-03",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2020-0041",
+   "cwes": [
+    "CWE-20"
+   ]
+  },
+  {
+   "cveID": "CVE-2019-2215",
+   "vendorProject": "Android",
+   "product": "Android Kernel",
+   "vulnerabilityName": "Android Kernel Use-After-Free Vulnerability",
+   "dateAdded": "2021-11-03",
+   "shortDescription": "Android Kernel contains a use-after-free vulnerability in bi",
+   "requiredAction": "Apply updates per vendor instructions.",
+   "dueDate": "2022-05-03",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2019-2215",
+   "cwes": [
+    "CWE-416"
+   ]
+  }
+ ]
+}

@@ -1,5 +1,6 @@
 """The public vulnerability feeds, for the CVE tool (Python 3.9; standard library only): OSV.dev, CISA's KEV list, the
-tracker, Ubuntu's own record of a CVE, and the text dnf prints.
+tracker, Ubuntu's own record of a CVE, and the text dnf prints; and the rule that judges a running kernel by the list's
+kernel entries, from OSV's record of each and the upstream version its release starts with.
 
 An absence counts only when the source was asked and answered, so every question here ends in an answer or NotAnswered:
 a timeout, any status but 200, text that isn't JSON, a key or shape we don't know, a page left unread, every canary of a
@@ -78,8 +79,25 @@ _DNF_LABEL = re.compile(r"\s*(Update ID|Type|Updated|Bugs|CVEs|Description|Sever
 _DNF_MORE = re.compile(r"\s+: ?(.*)")    # a continuation line is dnf's colon, then its text
 _DEB_VERSION = re.compile(r"(?:[0-9]+:)?[0-9][A-Za-z0-9.+~-]*")    # dpkg's: [epoch:]upstream[-revision], a digit first
 
+# The running kernel by the known-exploited list, where the distribution's own record doesn't follow the kernel as it
+# runs (pacman; docs/deps.md, "CISA KEV" and "OSV.dev"): each of the list's kernel entries, judged by OSV's record of it
+# against the upstream version `uname -r` starts with.
+KERNEL_VENDORS = ("Linux", "Android")
+KERNEL_PRODUCTS = ("Kernel", "Android Kernel")    # the list's own words for the Linux kernel, spelled exactly: its
+#   `Arm Mali GPU Kernel Driver`, `Microsoft DirectX Graphics Kernel (DXGKRNL)` and `F5 BIG-IP Traffic Management
+#   Microkernel` are other products (read 2026-11-20 and 2026-11-28)
+KERNEL_ECOSYSTEM, KERNEL_NAME = "Linux", "Kernel"    # OSV's names for it in the kernel's own CVE authority's records
+KERNEL_CANARY = ("CVE-2026-31431", "6.19.11")    # a kernel entry on the list whose record must read open at this version:
+#   its spans run 6.19.0 to 6.19.12 (read 2026-11-20 and 2026-11-28), and it is the one kernel bug both the tracker and
+#   the list name. Not so, and the list's naming or OSV's record shape changed: the kernel was not asked
+_RELEASE = re.compile(r"([0-9]+\.[0-9]+\.[0-9]+)(?![0-9.])(?!-rc)")    # ASCII digits: `\d` takes other scripts' too
+_KERNEL_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){0,3}")    # a 2.4 or 2.6 stable release has four numbers (OSV's
+#   record of CVE-2026-46303 has a first range from a four-number `2.6.32` release to `2.6.33`, read 2026-11-28); a release since 3.0 has three
+_KERNEL_EVENTS = ("introduced", "fixed", "last_affected")
+
 Hit = namedtuple("Hit", "group cve_ids severity package fixed")
 UbuntuStatus = namedtuple("UbuntuStatus", "status fixed")    # fixed: the version of a `released`, else None
+KernelVerdict = namedtuple("KernelVerdict", "open fixed")    # fixed: the versions that end the spans holding it
 
 
 class NotAnswered(Exception):
@@ -536,6 +554,83 @@ def fix_of(record, ecosystem, name):
     fixed = [e["fixed"] for e in events if "fixed" in e]
     sure = [kind for e in events for kind in ("introduced", "fixed") if kind in e] == ["introduced", "fixed"]
     return bool(fixed), fixed[0] if sure else None
+
+
+def is_kernel_entry(entry):
+    """True for an entry of the known-exploited list that is the Linux kernel, by its vendor and product exactly
+    (KERNEL_VENDORS, KERNEL_PRODUCTS). The one place the list is read by its product: KERNEL_CANARY watches it."""
+    return entry.get("vendorProject") in KERNEL_VENDORS and entry.get("product") in KERNEL_PRODUCTS
+
+
+def upstream_version(release):
+    """The upstream version a kernel's release (`uname -r`) starts with, or None. Linux's Makefile builds the release as
+    VERSION.PATCHLEVEL.SUBLEVEL, then EXTRAVERSION (`-rc4` on a release candidate), then the packager's own words, so
+    the three numbers are upstream's for a kernel that keeps upstream's numbering (`7.1.2-zen1-1-zen`, `6.12.116-1-rpi`,
+    `6.12.47+rpt-rpi-v8` do; one whose tree carries its own SUBLEVEL is misjudged: docs/limitations.md). A
+    release candidate's numbers name a release it is older than, so it has none, nor has a release that doesn't start
+    with three numbers, or has a fourth."""
+    match = _RELEASE.match(release) if isinstance(release, str) else None
+    return match.group(1) if match else None
+
+
+def _kernel_number(text):
+    """A kernel version of one to four plain numbers as four numbers, `.0` added; None for anything else."""
+    if not (isinstance(text, str) and _KERNEL_VERSION.fullmatch(text)):
+        return None
+    parts = [int(p) for p in text.split(".")]
+    return tuple(parts + [0] * (4 - len(parts)))
+
+
+def _kernel_span(events, at):
+    """(open, the fix that ends its span or None) at version `at` in one range's events, by OSV's own rule: sorted by
+    version, `introduced` opens at and above, `fixed` closes at and above, `last_affected` closes above it."""
+    vulnerable, fix = False, None
+    for number, kind, text in sorted(events, key=lambda e: (e[0], e[1] != "introduced")):
+        if not (at > number if kind == "last_affected" else at >= number):
+            if vulnerable and kind == "fixed":
+                fix = text
+            break
+        vulnerable = kind == "introduced"
+    return vulnerable, fix
+
+
+def kernel_verdict(record, version):
+    """KernelVerdict(open, fixed) of the kernel at upstream `version` by OSV's `record`, `fixed` being the versions that
+    end the spans holding it (none for a span that `last_affected` ends or that has no end); or None when the record
+    can't tell: not judged, never guessed. Only `affected` entries of exactly KERNEL_ECOSYSTEM and KERNEL_NAME are read,
+    and only their ECOSYSTEM ranges; versions are one to four plain numbers (a 2.4 or 2.6 stable release has four),
+    compared as numbers (6.12.100 is above 6.12.85) with `.0` added to a short one. None for no such entry, one with no range, a
+    range of another type there or with no events, an event that isn't one key of `introduced`, `fixed` and
+    `last_affected`, a version of any other shape (`6.19-rc3`). Never read: `versions` (mainline tags), GIT ranges
+    (commits, in entries that name no package), and `database_specific.unresolved_ranges` (NVD's ranges of every
+    product the CVE names, another vendor's too)."""
+    at = _kernel_number(version)
+    if at is None:
+        raise ValueError("not an upstream kernel version: %r" % (version,))
+    entries = [a for a in record.get("affected", [])
+               if a.get("package", {}).get("ecosystem") == KERNEL_ECOSYSTEM and a.get("package", {}).get("name") == KERNEL_NAME]
+    if not entries:
+        return None
+    vulnerable, fixes = False, []
+    for entry in entries:
+        ranges = entry.get("ranges", [])
+        if not ranges:
+            return None
+        for rng in ranges:
+            if rng.get("type") != "ECOSYSTEM" or not rng.get("events"):
+                return None
+            events = []
+            for event in rng["events"]:
+                kind, text = next(iter(event.items())) if len(event) == 1 else (None, None)
+                number = _kernel_number(text) if kind in _KERNEL_EVENTS else None
+                if number is None:
+                    return None
+                events.append((number, kind, text))
+            inside, fix = _kernel_span(events, at)
+            vulnerable = vulnerable or inside
+            if inside and fix and fix not in fixes:
+                fixes.append(fix)
+    return KernelVerdict(vulnerable, tuple(fixes))
 
 
 def is_unimportant(record, ecosystem, name):
