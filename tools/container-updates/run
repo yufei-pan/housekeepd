@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""Tonight's container updates (housekeepd tool `container-updates`; Python 3.9; it only reads, on demand): which
+compose containers have a newer image than the one they run, by dockcheck's own check, each with what is needed to weigh
+the update before the host's nightly run takes it (README "Container updates").
+
+1. `dockcheck.sh` is looked for on PATH, then in `~/.local/bin` (where dockcheck's README installs it, and which a
+   service's PATH lacks), and `regctl` as dockcheck itself looks for it: on that same path, then beside dockcheck.sh's
+   real file. With no dockcheck.sh the run is one line and exit 0: asked and answered, there is no listing here.
+2. `dockcheck.sh -n -C` runs with that path as its PATH, and only the environment it needs (dockcheck reads its
+   settings from the environment too: a name exported to this tool would act despite -C). -n only checks: it updates
+   nothing. -C leaves dockcheck.config unread: options set there act on every run, -n's too (AutoPrune prunes images,
+   BackupForDays removes old backup tags, Notify sends, AutoSelfUpdate fetches and runs a new dockcheck), and others
+   change the output's shape. The `skip` param (container names, empty here) is dockcheck's `-e`: what a site's own
+   update run leaves out, so that the list is the check that run makes. Its output is read by a strict rule
+   (parse_dockcheck): an output that says neither that some container has a newer image nor that none has, or holds a
+   line of a section's shape outside any section, is not read, never "none".
+3. For each container under its updates header: `docker inspect` with a template that reads only the image reference,
+   the running image's id, the compose project and service labels and each mount's destination, so no environment
+   value and no host path ever reaches this process; `docker image inspect` of the running image; and `regctl image
+   config --platform local` of the reference, the registry's new image, read without a pull (`local` is the platform
+   the nightly run's plain `docker pull` takes). Of each image: its created time and three OCI labels, version,
+   revision and source.
+4. Everything read is outside text (an image's labels are its author's): each value is cleaned as the Updates card
+   cleans a step name (hktool.clean_step, never cut) and goes into a log block, never into markdown: two blocks a
+   container, what it is with its two images, then its mounts.
+
+Exit 3 when dockcheck gave no answer it reads, named a container it could not check (a registry that did not answer:
+named, the rest stand), or a read of one container gave none or ran out of time; exit 2 for a `skip` that is not
+container names; otherwise 0. The tool prints no finding."""
+import json
+import os
+import re
+import shutil
+import sys
+import time
+
+import hktool
+from hktool import Report, clean_step, run_cmd
+
+DOCKCHECK = "dockcheck.sh"    # the name dockcheck's README installs it under
+DOCKCHECK_RUN = DOCKCHECK + " -n -C"    # the command as a reason names it, without the names of a `skip`
+REGCTL = "regctl"
+BUDGET_S = 50    # every command of a run shares this; tool.toml's timeout is 5 s more (a test holds them in step)
+#   the 5 s: run_cmd returns up to 4 s after a command's own limit (2 s of TERM grace, then up to 2 s for the pipes),
+#   and the printing that follows is quick
+READ_S = 10    # one `docker inspect`, `docker image inspect` or `regctl image config`
+#   regctl's: dockcheck's own limit on each registry check (its -t, "10 is default"), so a registry too slow for it has
+#   failed tonight's check as well; docker's: as the host card's `docker inspect` (measured here: 9 ms)
+
+# dockcheck's output (v0.8.4, measured 2026-11-30): a header, then a line a container, ended by a blank line; its error
+# section ends with an `info:` line. A progress bar of `\r`-separated pieces and colour codes come before and around.
+HEADERS = {"Containers on latest version:": "latest", "Containers with errors, won't get updated:": "errors",
+           "Containers with updates available:": "updates", "Excluding container(s) completely:": "excluded"}
+#   the last is printed before the check, with the names `-e` was given, when it was given any
+NONE_LINE = "No updates available."    # printed when none has a newer image, unless dockcheck's -o is set (never here)
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")    # docker's own rule for a container name
+ERROR_LINE = re.compile(r"([A-Za-z0-9][A-Za-z0-9_.-]*) -(?: (.*))?")    # `<name> - <regctl's words>`; a regctl its
+#   own limit stopped said nothing, and the line's trailing space is gone
+NO_WORDS = "(dockcheck gave no reason)"
+
+LABELS = ("org.opencontainers.image.version", "org.opencontainers.image.revision", "org.opencontainers.image.source")
+FIELDS = ("created", "version", "revision", "source")
+# One JSON array each, of only what is printed: a container's other fields (its environment, a mount's host folder,
+# compose's own labels naming the project's folder) are never read. `index` of a label not set gives "".
+CONTAINER_FORMAT = ('[{{json .Config.Image}},{{json .Image}},'
+                    '{{json (index .Config.Labels "com.docker.compose.project")}},'
+                    '{{json (index .Config.Labels "com.docker.compose.service")}},'
+                    '[{{range $i, $m := .Mounts}}{{if $i}},{{end}}{{json $m.Destination}}{{end}}]]')
+IMAGE_FORMAT = "[{{json .Created}}" + "".join(',{{json (index .Config.Labels "%s")}}' % k for k in LABELS) + "]"
+NO_LABEL = "(no label)"
+NO_TIME = "(no time)"    # an image config's `created` is optional (OCI image spec): regctl prints null for one without
+# What dockcheck and the reads are given of this tool's environment: dockcheck takes its settings from the environment
+# (`AutoPrune=${AutoPrune:-false}` and the others in its first lines), so a name exported here would act despite -C.
+# PATH and HOME are set below; the rest is how the programs reach a registry, none of it a dockcheck setting: docker
+# reads DOCKER_*, curl and regctl the proxy variables (either case), regctl its REGCTL_CONFIG (its logins file), and
+# SSL_CERT_FILE and SSL_CERT_DIR name the certificates a registry's TLS is checked against (Go reads them, so regctl).
+ENV_KEPT = re.compile(r"DOCKER_.*|(?:http|https|all|no)_proxy|REGCTL_CONFIG|SSL_CERT_(?:FILE|DIR)", re.IGNORECASE)
+
+
+def search_path(environ):
+    """The folders the programs are looked for in, in order: PATH's, then ~/.local/bin (HOME's, else the user's own)."""
+    dirs = [d for d in environ.get("PATH", "").split(os.pathsep) if d]
+    local = os.path.join(environ.get("HOME") or os.path.expanduser("~"), ".local", "bin")
+    return dirs + ([local] if local not in dirs else [])
+
+
+def child_env(environ, path):
+    """The environment of dockcheck, docker and regctl: PATH, HOME, and what ENV_KEPT names of environ."""
+    env = {k: v for k, v in environ.items() if ENV_KEPT.fullmatch(k)}
+    env["HOME"] = environ.get("HOME") or os.path.expanduser("~")
+    env["PATH"] = path
+    return env
+
+
+def skip_names(text):
+    """(names, "") from the `skip` param: container names with commas or spaces between, each once, in order; (None,
+    the first word) when a word is not a container name (docker's own rule)."""
+    names = []
+    for word in re.split(r"[\s,]+", text):
+        if word and not NAME.fullmatch(word):
+            return None, word
+        if word and word not in names:
+            names.append(word)
+    return names, ""
+
+
+def find_regctl(path, dockcheck):
+    """regctl as dockcheck finds it: on its PATH (`command -v`), else beside its own real file; else the bare name,
+    which then answers 127 as a program that is not there."""
+    found = shutil.which(REGCTL, path=path)
+    if found:
+        return found
+    beside = os.path.join(os.path.dirname(os.path.realpath(dockcheck)), REGCTL)
+    return beside if os.path.isfile(beside) else REGCTL
+
+
+def parse_dockcheck(text):
+    """(updates, errors) from dockcheck's output: the names under its updates header, in its order, and
+    (name, error) for each line under its error header; None when the output says neither that some container has a
+    newer image (the updates header) nor that none has (NONE_LINE), or holds a line under a header that is not of its
+    shape, or a line outside any section that has the shape of a name, of an error line or of its `info:` line (a
+    header whose words changed leaves the lines under it there): a dockcheck that changed its words is not read, never
+    taken for "none"."""
+    updates, errors, section, answered = [], [], None, False
+    for raw in hktool.ANSI.sub("", text or "").split("\n"):
+        line = raw.rstrip().rsplit("\r", 1)[-1].rstrip()    # a terminal shows what follows the last carriage return
+        if line in HEADERS:
+            section = HEADERS[line]
+            answered = answered or section == "updates"
+        elif not line:
+            section = None
+        elif section == "updates":
+            if not NAME.fullmatch(line):
+                return None
+            updates.append(line)
+        elif section == "excluded":    # the names `-e` was given: not listed, but a line that is no name is not read
+            if not NAME.fullmatch(line):
+                return None
+        elif section == "errors":
+            if line.startswith("info:"):
+                section = None
+                continue
+            m = ERROR_LINE.fullmatch(line)
+            if not m:
+                return None
+            errors.append((m.group(1), m.group(2) or ""))
+        elif line == NONE_LINE:
+            answered = True
+        elif section is None and (line.startswith("info:") or NAME.fullmatch(line) or ERROR_LINE.fullmatch(line)):
+            return None
+    return (updates, errors) if answered else None
+
+
+def exit_words(words, rc, limit):
+    """What a command did when it gave no answer, in our own words: ran out of its time, or exited with rc."""
+    # rounded: the time left is a hair under the budget (a clock's own step), and %d would say 49 s of a 50 s one
+    return "%s gave no answer in %d s" % (words, round(limit)) if rc == 124 else "%s exited %d" % (words, rc)
+
+
+def last_line(out, err):
+    """The command's last line on stderr, else on stdout (dockcheck says why it stopped on stdout), as one cleaned line
+    (outside text), colour codes and a progress bar's pieces left out; "" for none."""
+    for text in (err, out):
+        lines = [l.rstrip().rsplit("\r", 1)[-1] for l in hktool.ANSI.sub("", text or "").split("\n")]
+        last = [clean_step(l, None) for l in lines if clean_step(l, None)]
+        if last:
+            return last[-1]
+    return ""
+
+
+def failed(words, rc, out, err, limit):
+    """Why a command gave no answer, in one line: its exit_words, then the last line it said (outside text, for a log
+    block, never for markdown)."""
+    said = "" if rc == 124 else last_line(out, err)
+    return exit_words(words, rc, limit) + (": " + said if said else "")
+
+
+def read_json(run, argv, limit, env, words):
+    """The JSON value a command printed, or a str saying why there is none. words: the command as a reason names
+    it."""
+    if limit <= 0:
+        return "no time was left to run %s" % words
+    rc, out, err = run(argv, limit, env=env)
+    if rc != 0:
+        return failed(words, rc, out, err, limit)
+    try:
+        return json.loads(out)
+    except ValueError:
+        return "%s answered in a shape not asked for" % words
+
+
+def strings(value, n):
+    return isinstance(value, list) and len(value) == n and all(isinstance(v, str) for v in value)
+
+
+def read_container(run, name, limit, env):
+    """(reference, image id, project, service, [mount destinations]) of a container, or a str saying why not."""
+    v = read_json(run, ["docker", "inspect", "--type", "container", "--format", CONTAINER_FORMAT, "--", name],
+                  limit, env, "docker inspect")
+    if isinstance(v, str):
+        return v
+    if not (isinstance(v, list) and len(v) == 5 and strings(v[:4], 4) and isinstance(v[4], list)
+            and all(isinstance(d, str) for d in v[4])):
+        return "docker inspect answered in a shape not asked for"
+    return v[0], v[1], v[2], v[3], v[4]
+
+
+def read_image(run, argv, limit, env, words):
+    """(created, version, revision, source) of an image, or a str saying why not. `created` null (regctl, for a config
+    without one) is "", as a label not set is."""
+    v = read_json(run, argv, limit, env, words)
+    if isinstance(v, str):
+        return v
+    if isinstance(v, list) and v and v[0] is None:
+        v = [""] + v[1:]
+    if not strings(v, 4):
+        return "%s answered in a shape not asked for" % words
+    return tuple(v)
+
+
+def value(text, absent=NO_LABEL):
+    return clean_step(text, None) or absent
+
+
+def container_blocks(name, container, running, new):
+    """The log blocks of one container, (title, lines) each: what it is and its two images, then its mounts, each line a
+    fixed word or two of ours and one cleaned value. Two blocks, so that a terminal, which shows a log block's last 20
+    lines (hkcore/term.py LOG_TAIL), never cuts the first block's 12 for a container with many mounts."""
+    lines = ["container " + name]
+    if isinstance(container, str):
+        return [(name, lines + ["not read: " + container])]
+    ref, _, project, service, mounts = container
+    lines += ["compose project " + value(project), "compose service " + value(service), "image " + value(ref)]
+    for word, image in (("running", running), ("new", new)):
+        if isinstance(image, str):
+            lines.append("%s image not read: %s" % (word, image))
+        else:
+            lines += ["%s %s %s" % (word, field, value(v, NO_TIME if field == "created" else NO_LABEL))
+                      for field, v in zip(FIELDS, image)]
+    return [(name, lines), (name + " mounts", ["mount " + value(d) for d in mounts] or ["mount (none)"])]
+
+
+def plural(n, one, many):
+    return "%d %s" % (n, one if n == 1 else many)
+
+
+def main(argv=None, run=run_cmd, environ=None, out=None, clock=time.monotonic):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    environ = os.environ if environ is None else environ
+    skip, bad = skip_names(hktool.args(argv).get("skip", ""))
+    if skip is None:
+        sys.stderr.write("container-updates: skip= takes container names (a letter or digit first, then letters, "
+                         "digits, _ . -), not %s\n" % clean_step(bad, None))
+        return 2
+    deadline = clock() + BUDGET_S
+    path = os.pathsep.join(search_path(environ))
+    env = child_env(environ, path)
+    report = Report()
+    dockcheck = shutil.which(DOCKCHECK, path=path)
+    if dockcheck is None:
+        report.md("No container listing here: %s is not installed (looked for on PATH and in ~/.local/bin)."
+                  % DOCKCHECK)
+        report.emit(out)
+        return 0
+    argv_dc = [dockcheck, "-n", "-C"] + (["-e", ",".join(skip)] if skip else [])
+    limit = deadline - clock()
+    rc, text, err = run(argv_dc, limit, env=env)
+    parsed = parse_dockcheck(text) if rc == 0 else None
+    if parsed is None:
+        if rc == 0:
+            why, said = DOCKCHECK_RUN + " answered in words this tool does not read", ""
+        else:    # the reason is ours; what dockcheck said last is its own words, so a log block's, never markdown's
+            why, said = exit_words(DOCKCHECK_RUN, rc, limit), "" if rc == 124 else last_line(text, err)
+        report.md("No container listing: %s." % why)
+        if said:
+            report.log([said], DOCKCHECK)
+        report.emit(out)
+        return hktool.INCOMPLETE
+    updates, errors = parsed
+    regctl = find_regctl(path, dockcheck)
+    blocks, unread = [], 0
+    for name in updates:
+        container = read_container(run, name, min(READ_S, deadline - clock()), env)
+        running = new = None
+        if not isinstance(container, str):
+            running = read_image(run, ["docker", "image", "inspect", "--format", IMAGE_FORMAT, "--", container[1]],
+                                 min(READ_S, deadline - clock()), env, "docker image inspect")
+            new = read_image(run, [regctl, "image", "config", "--platform", "local", "--format", IMAGE_FORMAT, "--",
+                                   container[0]], min(READ_S, deadline - clock()), env, "regctl image config")
+        unread += any(isinstance(x, str) for x in (container, running, new))
+        blocks += container_blocks(name, container, running, new)
+    # the names `skip` left out were never checked: a head that said "no container has a newer image" without them would
+    # answer for containers it did not look at (a count, as markdown carries only our own words and counts; the caller
+    # gave the names)
+    via = "dockcheck.sh -n" + ("; %s in skip left out" % plural(len(skip), "name", "names") if skip else "")
+    head = ("%s a newer image than the one %s (%s)." % (
+        plural(len(updates), "container has", "containers have"), "it runs" if len(updates) == 1 else "they run", via)
+        if updates else "No container %shas a newer image (%s)." % ("that could be checked " if errors else "", via))
+    if unread:
+        head += " Some of what follows could not be read: its lines say `not read`."
+    report.md(head)
+    for title, lines in blocks:
+        report.log(lines, title)
+    if errors:
+        report.md("dockcheck.sh could not check %s, so it says it won't update %s:" % (
+            plural(len(errors), "container", "containers"), "it" if len(errors) == 1 else "them"))
+        report.log(["%s: %s" % (name, clean_step(why, None) or NO_WORDS) for name, why in errors], "not checked")
+    report.emit(out)
+    return hktool.INCOMPLETE if errors or unread else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

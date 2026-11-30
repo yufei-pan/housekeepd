@@ -1949,3 +1949,53 @@ entries go last, in the same commit as the change:
   needed. When two sources could answer one question, let one answer it, the one that names the thing as it runs, so
   its key can't move and the other's gaps don't decide it. This bounds 2026-11-17 "One translation where no place
   shares a name": "no place" includes the sources not asked yet.
+
+## 2026-11-30 A read through another program leaves that program's config unread, and asks only for what it prints
+- Changed: a new tool and its output, `container-updates` (README "Container updates"): on demand, no card, it lists
+  the compose containers that have a newer image than the one they run, by `dockcheck.sh -n -C`, each with its compose
+  project and service, its image reference, both images' created time and OCI version, revision and source labels
+  (the new one read with `regctl image config`, no pull) and its mounts' paths inside the container. Its output is a
+  new API: two log blocks per container, titled with its name and with its name and `mounts`, each line a fixed word
+  or two (`container`, `compose
+  project`, `compose service`, `image`, `running <field>`, `new <field>`, `mount`) and one cleaned value; `(no label)`
+  for a label not set, `(no time)` for a `created` an image config has none of, `mount (none)`, `not read: <why>`,
+  `running image not read: <why>` and `new image not read: <why>` for a read with no answer, and a `not checked` block
+  for what dockcheck could not check. The scout of R22's later parts reads it.
+- Why we had to change: R22's design ("smart" upgrades) needs the scout to weigh tonight's container updates before the
+  nightly run: which containers will move, to which upstream revision, and where each keeps its data, so it can compare
+  the mounts with upstream's install file at the new revision. Nothing printed a container's mounts or an image's
+  revision.
+- Original design was wrong because: it said "`dockcheck.sh -n` only checks". Reading dockcheck's source (v0.8.4) showed
+  that `-n` only stops the pull and the recreate: options read from `dockcheck.config` before the command line still
+  act on a `-n` run (`AutoPrune` prunes images, `BackupForDays` removes old backup tags, `Notify` sends, and
+  `AutoSelfUpdate` fetches and runs a newer dockcheck), and others change the output's shape. And a plain `docker
+  inspect` hands the reader the container's whole environment and every mount's host folder, which the design forbids
+  printing: a rule "never print them" in our code would hold only as long as every later change remembers it.
+- Lesson: when a read-only tool runs another program's check, pass that program's own switch for "no config" (`-C`)
+  and say what the config can no longer narrow (an exclude list, a minimum age): an option set in a config acts on every
+  run, the check's too, and "this flag only checks" is a reading of the flag, not of the program. Ask another program
+  for only the fields you print (a template that names them), so what must not be printed never reaches the reader at
+  all, rather than reading the whole record and leaving fields out. Read its output by a strict rule with a positive
+  word for "none" (`No updates available.`), so changed words read as "not read", never as "nothing to do".
+
+## 2026-11-30 A read of "what the run would take" is told what that run leaves out, and never settles for a standing failure
+- Changed: `container-updates` takes a param, `skip` (README "Container updates"): container names with commas or
+  spaces between, each held to docker's name rule (anything else is exit 2 and nothing runs), passed to dockcheck as
+  `-e`, empty in the core. A site sets its own value as the tool's default in its `tool.toml` (whose `[params]` replaces
+  the public table whole) and pins it by a test to the place its update script keeps the same names. The output's
+  head says how many names `skip` left out (`(dockcheck.sh -n; 2 names in skip left out)`), because "no container has a
+  newer image" is not true of a container that was never checked; dockcheck's `Excluding container(s) completely:`
+  section is read and not listed, and a line of a section's shape outside any section now makes the output "not read".
+- Why we had to change: the first version listed every compose container dockcheck finds, and the host's own update
+  run leaves some out (`-e`): one whose image is gone from its registry can only fail a check. dockcheck names it under
+  its errors header on every run, so the tool exited 3 ("incomplete") on every run on that host, and each hand run
+  counted as a failure in the card's stats (three failed runs in an hour, and at least half of that hour's runs, read
+  "keeps failing"). The list was not "the check tonight's run makes" either.
+- Original design was wrong because: it took "the core can't know the site's exclusions" to mean "list them anyway and
+  document it". The core need not know them; it has to be told, by the site that does. And it gave exit 3 a standing
+  cause on the one host it was built for, though exit 3 means a source failed for a run or two.
+- Lesson: when a read stands for what a run would do, it takes that run's own exclusions as input, set by the site from
+  the one place that run keeps them (or pinned to it by a test), rather than listing them and explaining why. A core tool
+  that can't know a site's standing facts takes them as a param with an empty default. A read whose "incomplete" answer
+  is true on every run says nothing on the run that matters. And a "none" it prints says how many it left out, since
+  "none" is not true of what was never looked at.
