@@ -1791,3 +1791,19 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: the names change again.
 - Approved: 2026-11-23, chief's decision C217 (not the user's words; the user may reverse it): Q66's option A, as
   written, with a README line.
+
+### A hold of a container the site's own run leaves out is answered "ok, held"
+- Kind: deferred.
+- What the operator sees: `update-hold` answers `ok [hold]` for a container the site's own update run leaves out with
+  its own options, because the core can't know them (R22c). What follows depends on that run's script. A container
+  its script updates in a step of its own (Nextcloud AIO's mastercontainer carries dockcheck's compose label, so the
+  tool accepts it) has its line ignored: the script journals `== hold ignored`, prints no `== held:` line, so the card
+  shows nothing, and the container updates as it would have anyway. A container its run always leaves out of
+  dockcheck (its `-e`) is held like any other: the script prints `== held:`, and the Updates card shows a hold with an
+  Upgrade now button that changes nothing (the hold ends by itself, in 24 hours). Only a person's typed `hk run update-hold`
+  can reach either today: no card and no triage fix offers a hold, and the scout cannot hold until R22d exists.
+- Why: the names a site's own run leaves out are the site's own knowledge. The core's `update-hold` has no list of
+  them, where `container-updates` takes one as its `skip` param. Neither answer loses data or blocks an update.
+- Revisit when: R22d, which refuses them: a `skip`-like param on `update-hold` that a site sets from the places its
+  update script keeps the same names (pinned to them by a test, as `container-updates`' is), and a refusal code of its
+  own for a name in it. If R22d decides not to refuse, this becomes a known limitation and needs the user's OK.
