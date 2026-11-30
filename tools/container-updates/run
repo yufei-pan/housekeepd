@@ -35,7 +35,7 @@ import sys
 import time
 
 import hktool
-from hktool import Report, clean_step, run_cmd
+from hktool import CONTAINER_NAME, Report, clean_step, run_cmd
 
 DOCKCHECK = "dockcheck.sh"    # the name dockcheck's README installs it under
 DOCKCHECK_RUN = DOCKCHECK + " -n -C"    # the command as a reason names it, without the names of a `skip`
@@ -53,8 +53,8 @@ HEADERS = {"Containers on latest version:": "latest", "Containers with errors, w
            "Containers with updates available:": "updates", "Excluding container(s) completely:": "excluded"}
 #   the last is printed before the check, with the names `-e` was given, when it was given any
 NONE_LINE = "No updates available."    # printed when none has a newer image, unless dockcheck's -o is set (never here)
-NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")    # docker's own rule for a container name
-ERROR_LINE = re.compile(r"([A-Za-z0-9][A-Za-z0-9_.-]*) -(?: (.*))?")    # `<name> - <regctl's words>`; a regctl its
+# a container's name is hktool.CONTAINER_NAME (Docker's own rule: the one rule for a name in every tool of this core)
+ERROR_LINE = re.compile("(%s) -(?: (.*))?" % CONTAINER_NAME.pattern)    # `<name> - <regctl's words>`; a regctl its
 #   own limit stopped said nothing, and the line's trailing space is gone
 NO_WORDS = "(dockcheck gave no reason)"
 
@@ -94,10 +94,10 @@ def child_env(environ, path):
 
 def skip_names(text):
     """(names, "") from the `skip` param: container names with commas or spaces between, each once, in order; (None,
-    the first word) when a word is not a container name (docker's own rule)."""
+    the first word) when a word is not a container name (hktool.CONTAINER_NAME, Docker's own rule)."""
     names = []
     for word in re.split(r"[\s,]+", text):
-        if word and not NAME.fullmatch(word):
+        if word and not CONTAINER_NAME.fullmatch(word):
             return None, word
         if word and word not in names:
             names.append(word)
@@ -130,11 +130,11 @@ def parse_dockcheck(text):
         elif not line:
             section = None
         elif section == "updates":
-            if not NAME.fullmatch(line):
+            if not CONTAINER_NAME.fullmatch(line):
                 return None
             updates.append(line)
         elif section == "excluded":    # the names `-e` was given: not listed, but a line that is no name is not read
-            if not NAME.fullmatch(line):
+            if not CONTAINER_NAME.fullmatch(line):
                 return None
         elif section == "errors":
             if line.startswith("info:"):
@@ -146,7 +146,8 @@ def parse_dockcheck(text):
             errors.append((m.group(1), m.group(2) or ""))
         elif line == NONE_LINE:
             answered = True
-        elif section is None and (line.startswith("info:") or NAME.fullmatch(line) or ERROR_LINE.fullmatch(line)):
+        elif section is None and (line.startswith("info:") or CONTAINER_NAME.fullmatch(line)
+                                  or ERROR_LINE.fullmatch(line)):
             return None
     return (updates, errors) if answered else None
 
@@ -249,8 +250,8 @@ def main(argv=None, run=run_cmd, environ=None, out=None, clock=time.monotonic):
     environ = os.environ if environ is None else environ
     skip, bad = skip_names(hktool.args(argv).get("skip", ""))
     if skip is None:
-        sys.stderr.write("container-updates: skip= takes container names (a letter or digit first, then letters, "
-                         "digits, _ . -), not %s\n" % clean_step(bad, None))
+        sys.stderr.write("container-updates: skip= takes container names (two characters or more: a letter or digit "
+                         "first, then letters, digits, _ . -), not %s\n" % clean_step(bad, None))
         return 2
     deadline = clock() + BUDGET_S
     path = os.pathsep.join(search_path(environ))

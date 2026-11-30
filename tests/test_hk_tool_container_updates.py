@@ -12,6 +12,7 @@ import sys
 
 import pytest
 
+import hktool
 from hk_testlib import HK, load_run
 from hkcore import blocks as hkblocks
 
@@ -139,9 +140,24 @@ def test_dockcheck_with_updates_names_them_in_its_order():
     "\nContainers with errors, won't get updated:\nold-bridge: unauthorized\ninfo: x\n\nNo updates available.\n",
     # a line under the header of the names left out that is no name
     "\nExcluding container(s) completely:\nold-bridge - x\n\nNo updates available.\n",
-], ids=["empty", "socket", "dependency", "other-words", "url-line", "dash-name", "error-shape", "excluded-shape"])
+    # a one-character line under a header is no container's name: Docker's rule needs two characters at least, the one
+    # rule for a name in this core (hktool.CONTAINER_NAME), in every section
+    "\nContainers with updates available:\na\n\nNo updates installed.\n",
+    "\nContainers with errors, won't get updated:\na - x\ninfo: y\n\nNo updates available.\n",
+    "\nExcluding container(s) completely:\na\n\nNo updates available.\n",
+], ids=["empty", "socket", "dependency", "other-words", "url-line", "dash-name", "error-shape", "excluded-shape",
+        "one-character-update", "one-character-error", "one-character-excluded"])
 def test_an_output_it_does_not_read_is_none(text):
     assert mod.parse_dockcheck(text) is None
+
+
+def test_a_container_name_is_the_one_rule_of_the_cores_tools():
+    """What a name is (skip's words, the lines under dockcheck's headers) is hktool's rule, so `update-hold`, the
+    Updates card and this tool can't disagree about one name: two characters at least, as Docker's own."""
+    assert mod.CONTAINER_NAME is hktool.CONTAINER_NAME
+    assert mod.skip_names("ab, c1") == (["ab", "c1"], "")
+    assert mod.skip_names("a") == (None, "a")
+    assert mod.parse_dockcheck("\nContainers with updates available:\nab\n\nNo updates installed.\n") == (["ab"], [])
 
 
 def test_an_error_line_with_no_words_is_read():
@@ -264,7 +280,7 @@ def test_with_no_skip_dockcheck_is_given_no_exclusion(tmp_path):
 
 
 @pytest.mark.parametrize("given, passed, left_out", [
-    ("old-cache", "old-cache", "1 name"), ("b,a", "b,a", "2 names"), ("c, b  a,,b ,c", "c,b,a", "3 names"),
+    ("old-cache", "old-cache", "1 name"), ("bb,aa", "bb,aa", "2 names"), ("cc, bb  aa,,bb ,cc", "cc,bb,aa", "3 names"),
     (" Z_1.x-y ", "Z_1.x-y", "1 name"),
 ], ids=["one", "two", "tolerant-and-once", "name-rule"])
 def test_skip_is_dockchecks_exclusion_with_each_name_once_in_order(tmp_path, given, passed, left_out):
@@ -296,13 +312,15 @@ def test_the_head_never_answers_for_the_containers_skip_left_out(tmp_path):
         "No container that could be checked has a newer image (dockcheck.sh -n).\n")
 
 
-@pytest.mark.parametrize("given", ["-rf", "a b/c", "a;b", "a,$(x)", "a\nb;c", "_a", "a,-b", "ünï", "a\x00b"])
+@pytest.mark.parametrize("given", ["-rf", "a b/c", "a;b", "a,$(x)", "a\nb;c", "_a", "a,-b", "ünï", "a\x00b", "a",
+                                   "ab,c"])
 def test_a_skip_that_is_not_container_names_is_refused_and_nothing_runs(tmp_path, capsys, given):
     fake = Fake()
     rc, text = go_with(tmp_path, fake, "skip=" + given)
     assert rc == 2 and text == "" and fake.calls == []
     err = capsys.readouterr().err
     assert err.startswith("container-updates: skip= takes container names") and "a letter or digit first" in err
+    assert "two characters or more" in err    # a one-character name is no container's, so it says why
 
 
 def test_the_names_left_out_are_not_listed_and_do_not_count_as_not_checked(tmp_path):
@@ -688,5 +706,5 @@ def test_the_skip_param_reaches_dockcheck_as_e_through_the_real_file(tmp_path):
 def test_a_skip_that_is_not_container_names_is_exit_2_through_the_real_file(tmp_path):
     r, calls = run_file(tmp_path, ["dockcheck.sh", "docker", "regctl"], "skip=app-db;reboot")
     assert r.returncode == 2 and r.stdout == "" and calls == []
-    assert r.stderr == ("container-updates: skip= takes container names (a letter or digit first, then letters, digits, "
-                        "_ . -), not app-db;reboot\n")
+    assert r.stderr == ("container-updates: skip= takes container names (two characters or more: a letter or digit "
+                        "first, then letters, digits, _ . -), not app-db;reboot\n")

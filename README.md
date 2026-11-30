@@ -1085,10 +1085,11 @@ its name and with its name and `mounts`, one value a line, each after a fixed wo
 **Leaving containers out.** A host's own update run may leave containers out (dockcheck's `-e`: one whose image is gone
 from its registry, say, which a check could only fail on). Listed here, such a container is named under `not checked` on
 every run, so every run exits 3 and says nothing. The param `skip` names them: container names with commas or spaces
-between, each held to docker's name rule (anything else is exit 2 and nothing runs), passed to dockcheck as `-e`. It is
-empty here, since the core can't know them; a site sets its own value as the tool's default, from the place its update
-script keeps the same names, or pinned to it by a test (every run then fills it in, and `skip=names` on the command line
-replaces it; a blank `skip=` takes the default, and `skip=,` leaves none out). The site's
+between, each held to docker's name rule, two characters at least (anything else is exit 2 and nothing runs), passed
+to dockcheck as `-e`. It is empty here, since the core can't know them; a site sets its own value as the tool's
+default, from the place its update script keeps the same names, or pinned to it by a test (every run then fills it
+in, and `skip=names` on the command line replaces it; a blank `skip=` takes the default, and `skip=,` leaves none
+out). The site's
 `tool.toml` replaces the public tool's whole `[params]` table (see The site layer), so it holds the param as `skip = {
 type = "text", default = "app-aio,old-bridge" }`.
 
