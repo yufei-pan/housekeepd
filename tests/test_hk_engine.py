@@ -104,9 +104,9 @@ def make_tools(folder):
     return load_tools(folder, [h.name for h in HOSTS])
 
 
-def make_engine(tmp_path, store=None, notifier=None, tools=None, hosts=HOSTS, **config):
+def make_engine(tmp_path, store=None, notifier=None, tools=None, hosts=HOSTS, timezone="UTC", **config):
     clock = Clock(NOW)
-    config = Config(page_url=PAGE, zellij_url="https://zellij/", ntfy_url="https://ntfy/hk", timezone="UTC",
+    config = Config(page_url=PAGE, zellij_url="https://zellij/", ntfy_url="https://ntfy/hk", timezone=timezone,
                     out_dir=tmp_path / "out", tools_dirs=(tmp_path / "tools",), db=tmp_path / "history.sqlite",
                     **config)
     tools = tools if tools is not None else make_tools(tmp_path / "tools")

@@ -11,6 +11,7 @@ of the home page. The same program: `hwstat` is `hk dashboard` with hwstat's own
     hk case <id> resolve|dismiss|noise|should-push|expected|accept|task [reason...]    hk expected HOST TOOL KEY [--undo]
     hk resolve <id> [--json] [reason...]
     hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] [--json] BODY... | -
+    hk hold [--json] HOST CONTAINER REASON... | -
     hk safe [--json]              hk safe pause|resume|remove ENTRY    hk safe approve OFFER
     hk ask [--case N] [--no-wait] [--json] TEXT... | -    hk ask --case N [--look]    hk ask --finding N    hk stop <case>
     hk prompts [--json]    hk prompt <id> allow|deny [reason...]    hk prompt <id> answer [<label>...] [--other TEXT]...
@@ -64,6 +65,13 @@ SHOW_USAGE = "Usage: hk show [<id>] [--open] [--detail] [--json]   |   hk show -
 SUGGEST_USAGE = ("Usage: hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] [--json] "
                  "BODY... | -   (with HK_CASE set)")
 SETTLE_USAGE = "Usage: hk settle [--json] [--] <answer>...   |   hk settle -   (with HK_CASE set)"
+HOLD_USAGE = "Usage: hk hold [--json] HOST CONTAINER REASON... | -   (with HK_CASE set)"
+HOLD_TIMEOUT_S = 180
+#   180 s: the most one run of update-hold takes before housekeepd answers, and 31 s more. That is its tool.toml's
+#   timeout (2m = 120 s) and the runner's own allowances past it (runner.SSH_SETUP_S 25, DRAIN_S 2, and two 1 s joins
+#   of the readers: 149 s in all), then 31 s for the door, the store and the route. `hk hold` so hears a run that was
+#   killed at its limit, and never reports "not answering" (exit 3) for a hold that landed; the scout's prompt asks
+#   for a Bash timeout above it
 EXPECTED_USAGE = "Usage: hk expected HOST TOOL KEY [--undo] [--json]"
 TELL_USAGE = "Usage: hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] [--json] TEXT... | -"
 SAFE_USAGE = ("Usage: hk safe [list|ls] [--json]   |   hk safe pause|resume|remove ENTRY [--json]   |   "
@@ -126,6 +134,8 @@ Commands:
                 hk settle [--json] [--] <answer>...    (hk settle - reads stdin)
   suggest     the scout's filing of one idea (HK_CASE; hk suggest -h says it all):
                 hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] [--json] BODY... | -
+  hold        the scout's hold of one container out of tonight's update (HK_CASE; hk hold -h says it all):
+                hk hold [--json] HOST CONTAINER REASON... | -
   scout       start the scout's look now, beside its daily one; one runs at a time:
                 hk scout [--json]
   tui         a full-screen view for a terminal: what needs you as a list, the dashboard, an item's taps, prompts and
@@ -1608,6 +1618,46 @@ def cmd_suggest(client, argv):
     return 0
 
 
+HOLD_HELP = """%s
+
+The scout holds one container out of tonight's update with this, on a case running a scout turn (HK_CASE), when
+installing it tonight unattended would lose data or leave it down. housekeepd decides the rest: the hold runs
+update-hold through the door every hold passes, its weigh's start is when the scout's daily look was due ([scout] at),
+never the turn's own start, and it ends when the next one is due. REASON is one line a phone shows: what would go wrong
+tonight, and what to do first. Options end at the reason's first word (put `--` before a reason that starts with a
+dash); `-` alone after CONTAINER reads the reason from stdin, which is how it keeps quotes and words a rule would match
+in an argument:
+
+  hk hold web1 app-db - <<'EOF'
+  The new image's install file mounts /data, which this container does not: copy it out and add the mount first.
+  EOF
+
+Exit: 0 held, 2 refused, with the reason, which ends with its code in brackets (an exposed container, one with an open
+known-exploited or exposed CVE, a run that already started since the look was due, too many nights in a row, ...)
+except for a host the tool doesn't run on or a tool turned off, 1 the hold's run did not end well (whether it is held
+is not known), 3 housekeepd not answering."""
+
+
+def cmd_hold(client, argv):
+    found, words = split_options(argv, HOLD_USAGE, flags=("--json",), words_from=2)
+    if found.get("--help"):
+        say(HOLD_HELP % HOLD_USAGE + "\n")
+        return 0
+    case = os.environ.get("HK_CASE", "").strip()
+    if not case.isascii() or not case.isdigit():
+        raise UsageError("HK_CASE must name the case: only a running scout turn holds a container", HOLD_USAGE)
+    if len(words) < 3:
+        raise UsageError("the host, the container and the reason are needed", HOLD_USAGE)
+    host, container, rest = words[0], words[1], words[2:]
+    reason = _stdin_text() if rest == ["-"] else _utf8(" ".join(rest))
+    if not reason.strip():
+        raise UsageError("the reason is needed (the words, or - to read stdin)", HOLD_USAGE)
+    answer = client.post_json("/api/hold", {"case": case, "host": _utf8(host), "container": _utf8(container),
+                                            "reason": reason}, timeout=HOLD_TIMEOUT_S)
+    say(json.dumps(answer) + "\n" if "--json" in found else term.safe(str(answer.get("words") or "")) + "\n")
+    return 0
+
+
 def cmd_tell(client, argv):
     found, words = split_options(argv, TELL_USAGE, flags=("--urgent", "--security", "--json"),
                                  valued=("--after", "--host", "--from", "--sender"))
@@ -2296,12 +2346,13 @@ def cmd_prompt(client, argv):
 
 FREE_TEXT_OPTIONS = {"ask": ("--no-wait", "--json", "--look", "--case", "--finding", "-h", "--help"),
                      "settle": ("--json", "-h", "--help"),    # what may stand before the words of these verbs
-                     "suggest": ("--key", "--title", "--host", "--again", "--security", "--json", "-h", "--help")}
+                     "suggest": ("--key", "--title", "--host", "--again", "--security", "--json", "-h", "--help"),
+                     "hold": ("--json", "-h", "--help")}
 SUGGEST_VALUED = ("--key", "--title", "--host", "--again")
 
 
 def take_globals(argv):
-    """(argv without --socket/--token-file, socket, token file). For `ask`, `settle` and `suggest` they are taken only
+    """(argv without --socket/--token-file, socket, token file). For `ask`, `settle`, `suggest` and `hold` they are taken only
     before the words: from the first word on, everything is the text, so `hk ask what does --socket do` asks that, and
     an option's value is no word. `hk prompt` does the same for a reason: it starts at the third word (after the id and
     the verb), unless that is `answer`, whose words take options anywhere. So does `hk case`, for a verb with a reason."""
@@ -2362,7 +2413,7 @@ COMMANDS = {"dashboard": "dashboard", "status": "status", "list": "list", "ls": 
             "safe": "safe", "safe-list": "safe", "safe_list": "safe", "safelist": "safe",
             "show": "show", "read": "read", "settle": "settle", "ask": "ask", "stop": "stop", "prompt": "prompt",
             "prompts": "prompt", "tool": "tool", "inventory": "inventory", "inv": "inventory", "suggest": "suggest",
-            "scout": "scout", "tui": "tui", **{word: "resolve" for word in RESOLVE_WORDS}}
+            "hold": "hold", "scout": "scout", "tui": "tui", **{word: "resolve" for word in RESOLVE_WORDS}}
 AGENT_REFUSED = {"ask": "an agent doesn't type as the user: hk ask is the user's",
                  "prompt": "an agent answers no prompt, its own or another's: that is the user's",
                  "prompts": "an agent answers no prompt, so it has no use for their list: that is the user's",
@@ -2427,7 +2478,8 @@ def main(argv, prog="hk"):
                 "tell": cmd_tell, "notes": cmd_notes, "expected": cmd_expected,
                 "safe": cmd_safe, "show": cmd_show, "read": cmd_read, "settle": cmd_settle, "ask": cmd_ask,
                 "stop": cmd_stop, "prompt": cmd_prompt, "tool": cmd_tool, "inventory": cmd_inventory,
-                "suggest": cmd_suggest, "scout": cmd_scout, "resolve": cmd_resolve}[command](client, argv[1:])
+                "suggest": cmd_suggest, "hold": cmd_hold, "scout": cmd_scout, "resolve": cmd_resolve}[command](client,
+                                                                                                         argv[1:])
     except UsageError as e:
         if e.message:
             say("%s: %s\n" % (prog, term.safe(e.message)), sys.stderr)

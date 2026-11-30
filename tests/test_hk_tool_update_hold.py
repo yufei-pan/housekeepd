@@ -70,10 +70,11 @@ class Fake:
 
 
 def hold(tmp_path, fake, container="bot-core", reason="its settings live in the container: copy them out first",
-         start=START, now=NOW):
+         start=START, now=NOW, skip=None):
     out = io.StringIO()
-    rc = mod.main(["container=" + container, "reason=" + reason, "weigh_start=%s" % start], run=fake, out=out,
-                  now=now, hold_file=str(tmp_path / "hold"), lock_file=str(tmp_path / "hold.lock"))
+    argv = ["container=" + container, "reason=" + reason, "weigh_start=%s" % start]
+    rc = mod.main(argv + ([] if skip is None else ["skip=" + skip]), run=fake, out=out, now=now,
+                  hold_file=str(tmp_path / "hold"), lock_file=str(tmp_path / "hold.lock"))
     return rc, out.getvalue()
 
 
@@ -335,5 +336,46 @@ def test_a_hold_file_that_cant_be_read_is_an_honest_failure_that_writes_nothing(
 def test_the_tool_toml_marks_the_container_for_the_door_and_is_never_auto():
     tool = load_tools(HK / "tools", ["hub"], "hub")["update-hold"]
     assert tool.error is None and tool.changes and not tool.auto
-    assert tool.holds_container == "container" and sorted(tool.params) == ["container", "reason", "weigh_start"]
-    assert all(tool.params[p].default is None for p in tool.params)    # each required, the weigh's start too
+    assert tool.holds_container == "container" and sorted(tool.params) == ["container", "reason", "skip", "weigh_start"]
+    assert all(tool.params[p].default is None for p in ("container", "reason", "weigh_start"))    # each required
+    assert tool.params["skip"].default == ""    # the core leaves none out: a site sets its own run's names
+
+
+@pytest.mark.parametrize("skip", ["bot-core", "web, bot-core", "web bot-core,bot-core"])
+def test_a_container_the_hosts_own_run_leaves_out_is_refused_and_nothing_is_asked(tmp_path, skip):
+    """A hold of what the site's run leaves out of its container step whatever the hold says (its `-e`) would change
+    nothing: the card would show a hold whose Upgrade now does nothing, or the script would ignore the line. Refused
+    before docker or the journal is asked."""
+    write(tmp_path, line("web"))
+    fake = Fake()
+    rc, out = hold(tmp_path, fake, skip=skip)
+    assert rc == 0 and out == ("```status\nfail [hold:left_out] this host's own update run leaves bot-core out of its "
+                               "container step whatever a hold says, so a hold would change nothing\n```\n")
+    assert fake.calls == [] and lines(tmp_path) == [line("web")]
+
+
+@pytest.mark.parametrize("skip", ["", "web", "bot-core-old,core", "Bot-core"])
+def test_a_skip_that_doesnt_name_the_container_holds_as_before(tmp_path, skip):
+    rc, out = hold(tmp_path, Fake(), skip=skip)    # names are exact, as dockcheck's -e and docker's own are
+    assert rc == 0 and "\nok [hold] bot-core is held" in out, out
+
+
+@pytest.mark.parametrize("skip", ["a", "bot,core;x", "-e", "bot core\tx\u00e9"])
+def test_a_skip_that_is_not_container_names_is_an_argument_error(tmp_path, skip, capsys):
+    rc, out = hold(tmp_path, Fake(), skip=skip)
+    assert rc == 2 and out == "" and lines(tmp_path) == []
+    assert "skip= takes container names" in capsys.readouterr().err
+
+
+def test_skip_is_read_by_the_one_reader_container_updates_takes_too(tmp_path, monkeypatch):
+    """update-hold calls hktool's `skip_names` (a spy sees the text it is given); container-updates holds that same
+    function, not a copy of it. Two tools given one site list must read it alike."""
+    seen, real = [], hktool.skip_names
+    assert load_run("container-updates").skip_names is real
+
+    def spy(text):
+        seen.append(text)
+        return real(text)
+    monkeypatch.setattr(hktool, "skip_names", spy)
+    rc, out = hold(tmp_path, Fake(), skip="web, bot-db")
+    assert rc == 0 and seen == ["web, bot-db"], out

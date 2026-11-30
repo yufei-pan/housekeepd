@@ -88,8 +88,9 @@ def test_every_tool_verb_but_propose_has_an_ask_rule():
 
 def test_allow_is_the_specs_list():
     assert ALLOW == ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
-                     "Bash(hk history:*)", "Bash(hk settle:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)",
-                     "Read(//var/log/**)", "Read(//etc/**)", "Read(//proc/**)", "Read(//sys/**)", "Read(//usr/**)")
+                     "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk settle:*)", "Bash(hk inventory:*)",
+                     "Bash(hk inv:*)", "Read(//var/log/**)", "Read(//etc/**)", "Read(//proc/**)", "Read(//sys/**)",
+                     "Read(//usr/**)")
     assert "Read(//root/**)" not in ALLOW
     # /etc is read freely, so the deny on housekeepd's own folder only stops the plain spelling; the redaction of tool
     # results is what keeps a secret out of the model's view
@@ -387,7 +388,73 @@ def _scout_config(tmp_path, notes=None, reads=(), settings=None):
 def test_scout_tools_and_lists_are_the_rulings():
     assert SCOUT_TOOLS == ("Bash", "Read", "WebSearch", "WebFetch")    # the web as every other turn has it (2026-11-07)
     assert SCOUT_ALLOW == ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
-                           "Bash(hk history:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)", "Bash(hk suggest:*)")
+                           "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)",
+                           "Bash(hk suggest:*)", "Bash(hk hold:*)")
+
+
+def test_every_short_name_of_a_read_verb_the_scout_and_the_general_turn_may_run_is_allowed_with_it():
+    """The allow lists are by verb, and a verb's other spellings (`ls`, `hist`, `inv`) are the same command (the
+    command table's own); a spelling left out of the list falls through to the mode (the classifier, or a tap). The
+    docs say the scout's list holds the read verbs "with their short names"; the general list holds them the same."""
+    for allow, verbs in ((SCOUT_ALLOW, ("status", "show", "read", "list", "history", "inventory")),
+                         (ALLOW, ("status", "show", "read", "list", "history", "inventory", "settle"))):
+        for word, command in cli.COMMANDS.items():
+            if command in verbs:
+                assert "Bash(hk %s:*)" % word in allow, (word, command)
+
+
+def _ruled(rules, command):
+    """What Claude Code does with one simple Bash command `command` (no `&&`, `;` or pipe: it judges each part of a
+    compound command on its own, which this does not model; the module header's live check covers that) under `rules`
+    ({allow, ask, deny}), in its own order: "deny", then "ask", then "allow", the first list with a match deciding (its
+    permissions page: "Rules are evaluated in order: deny, then ask, then allow ... a matching ask rule prompts even when
+    a more specific allow rule also matches"); None when none matches, which the mode decides. A rule's `:*` is a
+    trailing ` *` and `\\*` a literal star, as it reads them."""
+    for name in ("deny", "ask", "allow"):
+        patterns = [r[len("Bash("):-1].replace("\\*", "[*]") for r in rules[name] if r.startswith("Bash(")]
+        patterns = [p[:-len(":*")] + " *" if p.endswith(":*") else p for p in patterns]
+        if any(fnmatchcase(command, p) for p in patterns):
+            return name
+    return None
+
+
+HOLD_CALL = "hk hold vps bot-core - <<'EOF'\nIts settings live in the container: copy them out first.\nEOF"
+
+
+@pytest.mark.parametrize("command", [HOLD_CALL, "hk hold vps bot-core its settings live in the container",
+                                     "hk read container-updates vps", "hk read cve vps --detail",
+                                     "hk suggest --key x --title y - <<'EOF'\nbody\nEOF", "hk inventory vps bot-core"])
+def test_the_scout_holds_and_reads_tonights_updates_with_no_tap(tmp_path, command):
+    rules = settings_for(_scout_config(tmp_path), [OFF], "scout")["permissions"]
+    assert _ruled(rules, command) == "allow", command
+
+
+@pytest.mark.parametrize("command", [
+    "hk run update-hold --host vps container=bot-core reason=r weigh_start=1", "hk run update-retry --host vps",
+    "hk tell look at this", "hk scout", "hk case 5 dismiss", "hk resolve 5", "hk tool disable x", "hk expected a b c",
+    "hk safe approve 3", "hk notes vps --set x", "hk stop 5", "HK_CASE=7 hk hold vps bot-core r",
+    "env HK_CASE=7 hk hold vps bot-core r"])
+def test_the_scout_still_asks_for_every_other_write_and_a_hold_with_another_case(tmp_path, command):
+    """An ask outranks the scout's allow, so `hk run update-hold` takes a tap however narrow an allow would be (why a
+    hold is a verb of its own); a hold that names its case itself asks too."""
+    rules = settings_for(_scout_config(tmp_path), [OFF], "scout")["permissions"]
+    assert _ruled(rules, command) == "ask", command
+
+
+def test_a_hold_with_an_off_limits_path_in_an_argument_is_denied_not_asked(tmp_path):
+    """The host's off-limits trees are a deny for every Bash call (docs/design.md, the agent's rules), which comes
+    before the scout's allow: a reason that names one is refused outright, never a tap."""
+    rules = settings_for(_scout_config(tmp_path), [OFF], "scout")["permissions"]
+    assert _ruled(rules, "hk hold vps bot-core see /srv/pool1/x") == "deny"
+
+
+def test_hold_is_the_scouts_alone_and_has_no_tap_rule(tmp_path):
+    """No ask rule, or the scout's allow would never decide (an ask is taken first). No general allow: in any other
+    turn it goes to the mode, and the server refuses a case that is no running scout turn."""
+    assert "hold" in READ_VERBS and cli.COMMANDS["hold"] == "hold"
+    assert not [rule for rule in ask_rules(cli.COMMANDS) if "hold" in rule]
+    general = settings_for(_scout_config(tmp_path), [OFF], "")["permissions"]
+    assert _ruled(general, HOLD_CALL) is None and _ruled(general, "hk read container-updates vps") == "allow"
 
 
 def test_scout_settings_are_only_its_own(tmp_path):
@@ -435,6 +502,24 @@ def test_scout_prompt_words():
         assert words not in text
     assert "stop filing plain suggestions; a `--security` matter is apart from that limit and still files" in text
     assert "hk run web" not in text
+
+
+def test_the_scout_weighs_tonights_container_updates_first_in_general_words():
+    """R22's design (the user's Q46, 2026-11-26): the weigh is the look's first task, a hold only where installing it
+    tonight would lose data or leave it down, with the work filed as a suggestion; the one exception to "nothing read
+    here goes into an address". The rule only: the fleet's history is the site's notes, never this public file."""
+    text = " ".join(SCOUT_FILE.read_text().split())
+    weigh, read_first = text.index("## First: tonight's container updates"), text.index("## What to read first")
+    assert weigh < read_first and text.index("hk read container-updates <host>") < read_first
+    for words in ("You change nothing but a hold", "`hk hold <host> <container> -`", "upstream's install file",
+                  "the container's mount points", "lose data or leave the service down", "Never for a version number "
+                  "alone", "Never when the new version fixes something exposed here", "no labels, no notes), don't hold",
+                  "file the work to do first", "a run that has started since this look was due",
+                  "a public image's `source` and `revision` labels", "which containers you weighed, what you held and "
+                  "what a refusal stopped", "for every `hk read cve` and every `hk hold`", "a hold waits up to three minutes"):
+        assert words in text, words
+    assert "You change nothing." not in text
+    assert not re.search(r"\b\d\d?:\d\d\b", text)    # the hour is a config's (`[scout] at`); the fleet's names are the gate's
 
 
 def test_typed_kind_gets_the_general_rules(tmp_path):

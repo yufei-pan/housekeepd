@@ -1008,6 +1008,19 @@ def container_name(text):
     return name if CONTAINER_NAME.fullmatch(name) else None
 
 
+def skip_names(text):
+    """(names, "") from a `skip` param (container-updates', update-hold's): container names with commas or spaces
+    between, each once, in order; (None, the first word) when a word is not a container name (CONTAINER_NAME, Docker's
+    own rule). One reader, so the two tools a site gives the same list read it alike."""
+    names = []
+    for word in re.split(r"[\s,]+", str(text)):
+        if word and not CONTAINER_NAME.fullmatch(word):
+            return None, word
+        if word and word not in names:
+            names.append(word)
+    return names, ""
+
+
 def hold_field(text):
     """Text as the hold file's last field: control characters (a tab and a line end among them) and other spacing become
     one space, the ends trimmed, nothing cut."""

@@ -35,7 +35,7 @@ import sys
 import time
 
 import hktool
-from hktool import CONTAINER_NAME, Report, clean_step, run_cmd
+from hktool import CONTAINER_NAME, Report, clean_step, run_cmd, skip_names    # skip_names: update-hold's too
 
 DOCKCHECK = "dockcheck.sh"    # the name dockcheck's README installs it under
 DOCKCHECK_RUN = DOCKCHECK + " -n -C"    # the command as a reason names it, without the names of a `skip`
@@ -96,18 +96,6 @@ def child_env(environ, path):
     env["HOME"] = environ.get("HOME") or os.path.expanduser("~")
     env["PATH"] = path
     return env
-
-
-def skip_names(text):
-    """(names, "") from the `skip` param: container names with commas or spaces between, each once, in order; (None,
-    the first word) when a word is not a container name (hktool.CONTAINER_NAME, Docker's own rule)."""
-    names = []
-    for word in re.split(r"[\s,]+", text):
-        if word and not CONTAINER_NAME.fullmatch(word):
-            return None, word
-        if word and word not in names:
-            names.append(word)
-    return names, ""
 
 
 def find_regctl(path, dockcheck):

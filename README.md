@@ -700,8 +700,12 @@ limit is `limited`, as anywhere.
 
 The scout's turn runs in `[agent] turn_mode`, like every turn nobody typed, with an allow list of its own and every turn's
 asks and denies, and `Bash`, `Read`, `WebSearch` and `WebFetch` its only tools: it reads the fleet through `hk`, the web
-with Claude Code's own search and fetch, the files `[scout] reads` names, and files its suggestions with `hk suggest`.
-Anything else goes to the mode (the classifier in `auto`), and a write takes your tap, as on any turn. A word you type while the look is running (or waiting for a slot or a limit) joins it, under the same rules; a reply once it has ended is an ordinary turn in `typed_mode`. A `[scout] notes` file that can't be read stops only the scout (`hk scout` and `status.scout.why` say so), not your other turns. A look that failed with no `[scout] at` to retry it closes after 7 days idle. Its system prompt is `hkcore/agent-scout.md` and the `[scout] notes` file, in place of the
+with Claude Code's own search and fetch, the files `[scout] reads` names, files its suggestions with `hk suggest` and
+holds a container with `hk hold`. Its first task is the weigh: for each host its notes name as one whose update run obeys
+holds, `hk read container-updates <host>`, each container listed set against upstream's notes and install file; it holds
+one only when installing it that night would lose data or leave it down, and files the work to do first as a
+suggestion (see "Holding a container back"). A public image's `source` and `revision` labels are the one thing read on
+a host it may put into an address, a fetch of that public repository. Anything else goes to the mode (the classifier in `auto`), and a write takes your tap, as on any turn. Its web reads (WebSearch, WebFetch) are in no allow list, so in `default` each waits for a tap, and a look that waits for one past the night's run holds nothing: the weigh wants `turn_mode = "auto"`. A word you type while the look is running (or waiting for a slot or a limit) joins it, under the same rules; a reply once it has ended is an ordinary turn in `typed_mode`. A `[scout] notes` file that can't be read stops only the scout (`hk scout` and `status.scout.why` say so), not your other turns. A look that failed with no `[scout] at` to retry it closes after 7 days idle. Its system prompt is `hkcore/agent-scout.md` and the `[scout] notes` file, in place of the
 agent's. Its first message says how many it may file today, and quotes what it already said (each dismissal with your
 reason, whatever its age), what its last seven runs ended with and what the inventory shows changed since. Until each
 host has a suggestion under the key `listeners:<host>`, it also asks for a review of that host's expected listeners still
@@ -758,6 +762,7 @@ marked seeded and not reviewed.
     hk ask --finding N       look into finding N (hk status numbers those with no case): opens its case, starts a turn
     hk stop <case>           end what Claude Code is doing on a case
     hk scout [--json]        start the scout's look now, beside its daily one
+    hk hold HOST CONTAINER REASON...   the scout's hold of one container out of tonight's update (HK_CASE)
     hk prompts               what Claude Code waits on
     hk prompt <id> allow|deny [reason...]   answer one (a reason goes with deny)
     hk prompt <id> answer [<label>...] [--other TEXT]...   answer a question, by its labels or in free text
@@ -796,6 +801,19 @@ It is refused for a security note, for anything but a note, and when Claude isn'
 `hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] (- | BODY...)` is how a scout turn files one
 idea (`HK_CASE` names its case; `-` reads stdin, so a heredoc keeps the body whole). Only the scout's rules allow it: in any
 other turn it takes a tap, and the server then refuses it. Exit 2 prints the server's words.
+`hk hold [--json] HOST CONTAINER (- | REASON...)` is how a scout turn holds one container out of tonight's update (see
+"Holding a container back"), the same way: `HK_CASE` names its case, `-` reads the reason from stdin, only the scout's
+rules allow it, and the server decides the rest. It posts `{case, host, container, reason}` to `POST /api/hold` (CLI
+token only; a page caller gets 403, `cli_only`), which runs `update-hold` through the door every hold passes, as the
+turn's own run, and answers 201 `{held, host, words}`, the tool's words. A refusal is exit 2 with its words, and the
+answer's `code`. The engine's own words end with the code in brackets: `no_scout_turn` (the case is no scout turn at
+work, running or waiting for a tap), `not_scheduled` (no `[scout] at`: no look was due before a night's run),
+`bad_reason`, `bad_argument`, the door's `hold_exposed`, `hold_not_in_inventory` and `hold_cve`, and `update-hold`'s own
+(`run_started`, `left_out`, `not_compose`, `held_too_long`, ...). The route's own refusals carry the code
+only in `code`, their words ending as they are: `cli_only` (403, a page caller), a field of the wrong type
+(`bad_host`, `bad_container`, `bad_reason`), `cannot_run` (404, a host `update-hold` doesn't run on) and `tool_off`
+(409, `update-hold` is off). A run that did not end well is exit 1 (502, `run_failed`): whether the container is held is
+then not known.
 
 ## Events from other programs
 
@@ -1115,9 +1133,20 @@ A container can be kept out of one night's update, when installing it unattended
 it down (a volume upstream now mounts that it doesn't, a step to do before the new version starts). Only a compose
 container of a host whose update script reads the hold file can be held, one line per container, and each hold ends by
 itself. `update-hold` writes the line; the update script obeys it; the Updates card shows it with an **Upgrade now**
-button. Who decides to hold is the caller's: `hk run update-hold --host <host> container=<name> reason=<one line>
-weigh_start=<epoch seconds>`, the weigh's start being when the decision began (R22d's scheduled weigh will fill it;
-until then the caller types it).
+button. Who holds:
+- **The scout**, first thing in its daily look, with `hk hold <host> <container> <reason>` (see "hk and hwstat"): it
+  weighs what `container-updates` lists against upstream's notes and install file, and holds only what would lose
+  data or leave the service down tonight. A hold is one container for one night, and a night's look may hold more than
+  one: each is checked on its own, with no count across them. housekeepd fills the weigh's start: when that look was
+  due (`[scout] at`, that day's or, before it, the day before's), never when the turn began. So a hold covers the first
+  update run after the look was due and ends when the next look is due; once a run has started since the look was due,
+  its holds are refused `run_started`, so a look that began after that night's run started (housekeepd down past it, a
+  usage limit that long) or a person's `hk scout` after it holds nothing, while a look that began late but before the
+  run holds as usual. A person's `hk scout` begun shortly before `at` and still on at `at` is that day's look (none
+  opens at `at`), and its holds take the day before's time, so they are refused or reach no run: that night goes
+  unweighed. For its holds to reach the night's run, `[scout] at` comes before the hour that run starts.
+- **A person**, by hand: `hk run update-hold --host <host> container=<name> reason=<one line> weigh_start=<epoch
+  seconds>`, or the page's Tools form, with the weigh's start the person's own word.
 
 **The hold file** is `/var/lib/housekeepd-update-hold` on the host (root, 0600), written only by housekeepd's tools
 (`update-hold`, and `update-retry` releasing a container), whole each time through a temp file and a rename, never
@@ -1145,19 +1174,22 @@ empty (the last line's removal removes the file). One line per held container, f
 - Every run that gets as far as that place obeys every live line, a Retry's included (one that runs the container step
   leaves the container out of it); only Upgrade now removes a line first.
 
-**`update-hold`** (`container`, `reason`, `weigh_start`; never `auto`, never a fix triage may propose) checks, in order,
-and refuses with one line `fail [hold:<code>] <why>`, writing nothing:
+**`update-hold`** (`container`, `reason`, `weigh_start`, `skip`; never `auto`, never a fix triage may propose) checks,
+in order, and refuses with one line `fail [hold:<code>] <why>`, writing nothing:
 - `bad_start`: the weigh began after now (its line would end over 24 hours ahead, which the script ignores), or its
   hold would already have ended (its end, the start's whole second plus 24 hours, is not after now);
+- `left_out`: `skip` names the container: the host's own run leaves it out of its container step whatever a hold says
+  (one that step never updates, or one another step of its own updates), so a hold would change nothing. `skip` is
+  container names with commas or spaces between, read as `container-updates` reads its `skip` (each held to docker's
+  name rule; anything else is exit 2), empty in the core; a site sets the same names as both tools' default, from the
+  place its update script keeps them (see "Leaving containers out" under "Container updates");
 - `no_answer`: docker did not answer;
 - `not_compose`: no running compose container there has that exact name (the words name those that do). A compose
   container is what dockcheck updates: one whose `com.docker.compose.project.working_dir` label is not empty. One with
   only the project label (Nextcloud AIO's containers, its mastercontainer excepted: that one has both) is none. What a
-  site's own run leaves out of dockcheck the tool can't know, so a hold of such a container is answered `ok [hold]` and
-  changes nothing: AIO's mastercontainer, which AIO's own step updates, has its line ignored by the script (`== hold
-  ignored`; it never shows a hold on the card) and updates; a container the site's run leaves out with its own options
-  is held like any other, the script prints `== held:` for it, and the card shows a hold whose Upgrade now changes
-  nothing. Whether `update-hold` should refuse those names is R22d's to decide (docs/limitations.md);
+  site's own run leaves out of dockcheck is `skip`'s, refused above: with it left empty, a hold of such a container is
+  answered `ok [hold]` and changes nothing (the script ignores the line of one its own step updates; one its `-e`
+  always leaves out shows a hold whose Upgrade now changes nothing);
 - `shared_image`: another running compose container uses the same image reference: its pull would move the held one's
   tag too, and compose would recreate the held one with its stack;
 - `no_answer` again: journalctl did not answer (it is asked after the checks above, so a name that fails them is

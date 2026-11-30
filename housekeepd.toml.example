@@ -86,7 +86,9 @@ secret_paths = []
 
 # The scout: one Claude Code turn a day that reads across the fleet and files suggestions. Off until `at` is set.
 [scout]
-# at = ""                # its time each day, in the time zone above, such as "05:30"; empty means off. The scout reads the
+# at = ""                # its time each day, in the time zone above, such as "01:00"; empty means off. Its first task is
+#     to weigh the night's container updates, and a hold it writes is for the first update run after this time, so set
+#     it before the hour your hosts' update runs start (README "Holding a container back"). The scout reads the
 #     web with WebSearch and WebFetch, so it needs `turn_mode = "auto"` above: in `default` every one of them waits for a tap
 # model = ""             # its --model; empty means what the agent uses
 # effort = ""            # its --effort; likewise
