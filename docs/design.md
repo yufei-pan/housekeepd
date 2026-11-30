@@ -852,6 +852,37 @@ today:
   kernel, with a Reboot button, on every run, though no reboot is pending (a tap reboots the container and the note
   comes back; docs/limitations.md): its running release is no folder there.
 
+**Container updates** (`tools/container-updates`, README "Container updates"). A tool that only reads, on demand, with
+no card: the compose containers that have a newer image than the one they run, for a person or the scout to weigh
+before a nightly run takes them. It is dockcheck's own check, never one of ours: `dockcheck.sh -n -C` decides which
+containers have a newer image (its digest and platform-layer comparison), so the list is what a dockcheck run would
+update, less what the site's own run leaves out with its options (`-e`, which the core can't know). `-C` keeps
+`dockcheck.config` unread, because its options act on every run, `-n`'s included (pruning, backup removal, pushes, a
+self-update) and change the output's shape; the cost is that options set only there (an exclude list, a minimum age)
+are not followed. Both programs are found on PATH, then in `~/.local/bin`, regctl also beside dockcheck's real file,
+and dockcheck runs with that path as its PATH (`search_path`, `find_regctl`): dockcheck's own rule for regctl, on the
+same path, so the two always agree.
+
+dockcheck's output is read by a strict rule (`parse_dockcheck`): its three headers, a container name a line under the
+updates header (docker's name rule), `<name> - <words>` under the error header until its `info:` line, a blank line
+ending a section, colour codes and the progress bar's `\r` pieces taken out. The output is an answer only when it has
+the updates header or `No updates available.`; anything else, or a line under a header that is not of its shape, is
+"not read" (exit 3, one line), never "none". A container under the error header is named under `not checked` and the
+run exits 3, the rest standing.
+
+Each container listed is then read by three commands, each with a Go template that names only what is printed, so the
+container's environment, its mounts' host folders and compose's folder labels never reach the tool: `docker inspect`
+(the image reference, the running image's id, the compose project and service labels, each mount's destination),
+`docker image inspect` of that id and `regctl image config --platform local` of the reference (each: the created time
+and the OCI version, revision and source labels). regctl reads the manifest and the config blob, no layer. A read with
+no answer, or one whose JSON is not the array asked for, is that container's `not read` line with why, and exit 3; the
+other containers stand. Every command shares one budget, `BUDGET_S` (50 s), 5 s under the tool's timeout (55 s, twice
+the slowest measured run: six containers to update), so a hung registry leaves `not read` lines rather than a run
+that times out with nothing printed; a read gets what is left, at most `READ_S` (10 s, dockcheck's own per-registry
+limit). The values go into one log block per container, each line a fixed word or two of ours and one value cleaned
+by `hktool.clean_step` uncut: what can't print becomes a space, runs of spaces one, so no value can make a line, close
+a fence or open a block, and markdown carries only our own words and counts.
+
 ## The markdown stream
 
 A tool prints markdown. Fenced blocks with these info words are data (`blocks.py`, `web/md.js`, `term.py`):

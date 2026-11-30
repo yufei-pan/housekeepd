@@ -1949,3 +1949,29 @@ entries go last, in the same commit as the change:
   needed. When two sources could answer one question, let one answer it, the one that names the thing as it runs, so
   its key can't move and the other's gaps don't decide it. This bounds 2026-11-17 "One translation where no place
   shares a name": "no place" includes the sources not asked yet.
+
+## 2026-11-30 A read through another program leaves that program's config unread, and asks only for what it prints
+- Changed: a new tool and its output, `container-updates` (README "Container updates"): on demand, no card, it lists
+  the compose containers that have a newer image than the one they run, by `dockcheck.sh -n -C`, each with its compose
+  project and service, its image reference, both images' created time and OCI version, revision and source labels
+  (the new one read with `regctl image config`, no pull) and its mounts' paths inside the container. Its output is a
+  new API: a log block per container, titled with its name, each line a fixed word or two (`container`, `compose
+  project`, `compose service`, `image`, `running <field>`, `new <field>`, `mount`) and one cleaned value; `(no label)`
+  for a label not set, `mount (none)`, `not read: <why>` for a read with no answer, and a `not checked` block for what
+  dockcheck could not check. The scout of R22's later parts reads it.
+- Why we had to change: R22's design ("smart" upgrades) needs the scout to weigh tonight's container updates before the
+  nightly run: which containers will move, to which upstream revision, and where each keeps its data, so it can compare
+  the mounts with upstream's install file at the new revision. Nothing printed a container's mounts or an image's
+  revision.
+- Original design was wrong because: it said "`dockcheck.sh -n` only checks". Reading dockcheck's source (v0.8.4) showed
+  that `-n` only stops the pull and the recreate: options read from `dockcheck.config` before the command line still
+  act on a `-n` run (`AutoPrune` prunes images, `BackupForDays` removes old backup tags, `Notify` sends, and
+  `AutoSelfUpdate` fetches and runs a newer dockcheck), and others change the output's shape. And a plain `docker
+  inspect` hands the reader the container's whole environment and every mount's host folder, which the design forbids
+  printing: a rule "never print them" in our code would hold only as long as every later change remembers it.
+- Lesson: when a read-only tool runs another program's check, pass that program's own switch for "no config" (`-C`)
+  and say what the config can no longer narrow (an exclude list, a minimum age): an option set in a config acts on every
+  run, the check's too, and "this flag only checks" is a reading of the flag, not of the program. Ask another program
+  for only the fields you print (a template that names them), so what must not be printed never reaches the reader at
+  all, rather than reading the whole record and leaving fields out. Read its output by a strict rule with a positive
+  word for "none" (`No updates available.`), so changed words read as "not read", never as "nothing to do".

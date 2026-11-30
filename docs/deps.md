@@ -251,3 +251,70 @@ Facts in this section were measured on 2026-11-11.
   answered, since dnf may be saying it couldn't look. The cache's age is the newest file in any
   `/var/cache/dnf/<repository>/repodata`, since dnf touches one there when a repository hasn't changed **[not verified
   on a real host]**.
+
+## dockcheck (on the host; not shipped)
+
+- **What it is:** [dockcheck](https://github.com/mag37/dockcheck), one bash script, `dockcheck.sh`, that checks each
+  running compose container's image against its registry and can pull and recreate it. A site's own update run may use
+  it; the core only reads with it, in `tools/container-updates`. Read whole at v0.8.4 (824 lines), 2026-11-30.
+- **What we use:** `dockcheck.sh -n -C`, and its printed lists. Nothing else: no option that updates, no notification
+  and no config.
+- **How it decides.** For each running container (`docker ps`) with a compose working-folder label (others are listed
+  `!<name> - not checked, no compose file` unless `-r`): `regctl image digest <the container's image reference>`; a
+  digest among the local image's RepoDigests is current; otherwise `regctl image inspect --platform <the running
+  image's os and architecture>` compares the layers' diff ids, and equal layers are current too (v0.8.4's fix for
+  false updates); else it has an update. Each regctl call runs under `timeout --foreground 10` (`-t`, "10 is
+  default"); a call that fails or is stopped makes `<name> - <what regctl printed>`, the words empty when it was
+  stopped silently (the line then ends in ` - `). One container at a time by default (`-x`).
+- **Its output** (stdout, colour codes unless `-m`, a progress bar of `\r` pieces first): after a blank line,
+  `Containers on latest version:` and a name a line; `Containers with errors, won't get updated:`, a `<name> - <words>`
+  line each, then `info: 'unauthorized' often means not found in a public registry.`; `Containers with updates
+  available:` and a name a line; then `No updates installed.` under `-n`. With no update, `No updates available.`
+  in place of the updates list. It exits 0 in all of these, errors included. Before the lists it asks GitHub for its
+  own newest version (`curl -r 0-200` of the script on GitHub, every run) and prints `New version available! ...` or
+  `ERROR: Failed to curl latest Dockcheck.sh release version.`; neither is about a container.
+- **Quirks:**
+  - `-n` sets "no updates" and "automatic" together. It still prunes images at the end with `AutoPrune` set, removes
+    backup tags older than `BackupForDays` days, sends notifications with `Notify` set, and fetches and runs a newer
+    copy of itself with `AutoSelfUpdate` set: each of them may be set in `dockcheck.config`, read from
+    `$XDG_CONFIG_HOME` (or `~/.config`), its `dockcheck` folder or beside the script, before the command line. `-C`
+    skips the config; the test is a regex `-C` anywhere in the arguments. The config can also change the output's shape
+    (`OnlyShowUpdateable` drops `No updates available.`, `PrintReleaseURL` appends `  ->  <url>` to a name).
+  - Its dependencies: `regctl` by `command -v`, else a file of that name beside the script's real path; `jq` the same.
+    A missing one is a prompt on stdin; with no stdin (as the tool runs it) the answer is no, and it exits 1 with
+    `Dependency '<name>' missing, exiting.` on stdout.
+  - Its errors go to stdout, not stderr (`Your current user does not have permissions to the docker socket ...`, exit
+    1). A bad option prints its help and exits 2.
+  - `-e` names containers to skip (`Skip <name>`, counted nowhere in the lists); the core passes none.
+- **Pitfalls:**
+  - Its words are the contract. A newer dockcheck that changes a header, or the shape of a line under one, reads as
+    "not read" (exit 3), never as "no updates"; update `parse_dockcheck` from its new `printf` lines and the tests'
+    fixtures.
+  - `-C` exists in v0.8.3 and v0.8.4 (both read); an older dockcheck without it prints its help, exits 2, and the tool
+    says so.
+  - The GitHub version check has no overall time limit of its own (`--connect-timeout 5`, three retries, no
+    `--max-time`); the tool's budget bounds it.
+
+## regctl (on the host; not shipped)
+
+- **What it is:** [regclient](https://github.com/regclient/regclient)'s command line, `regctl`, a Go binary that talks
+  to container registries without a container engine. dockcheck needs it; the core calls it once a container. Read
+  what we use at v0.11.2 (`cmd/regctl/image.go` `runImageInspect`, `image.go` `ImageConfig`, `types/platform`
+  `Parse`), 2026-11-30.
+- **What we use:** `regctl image config --platform local --format <template> -- <reference>` (`config` is an alias of
+  `image inspect`): the image's config, read from the registry. It GETs the manifest (and, for a list, the matching
+  platform's manifest) and the config blob, never a layer. `--platform` defaults to `local` in `ImageConfig` anyway;
+  `local` is regctl's own platform (`platform.Local()`, believed from its name to be Go's running OS and architecture;
+  its body was not read), the one a plain `docker pull` on that host takes.
+- **The template** is Go's, over regclient's OCI image config: `.Created`, `.Config.Labels`. `index` of a label not set
+  gives "". Its `json` writes a newline after each value, so `[{{json .Created}},...]` comes back as JSON spread over
+  lines, still one valid array.
+- **Quirks:** an error is on stderr with exit 1 (`failed to get manifest ...: unauthorized`, `invalid reference "..."`);
+  warnings may come before it on stderr, so the tool names the last line. It reads registry logins from docker's own
+  `~/.docker/config.json` and its own `~/.regctl`, so it needs `HOME`.
+- **Pitfalls:**
+  - Docker Hub counts a manifest GET as a pull against its rate limit, and a HEAD (dockcheck's digest check) not
+    (Docker's documentation; not measured).
+    So each container listed costs about one counted pull for the tool's read, and one for dockcheck's layer check. A
+    limit reached reads as that container's `not read` line.
+  - An image whose platform the list lacks is `failed to find platform in manifest list` (`not read`).

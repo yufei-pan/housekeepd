@@ -97,6 +97,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `journal`, `unit-status` | read-only evidence the triage model may ask for |
 | `unit-restart` | restarts one unit, on your tap or by a rule you approved |
 | `update-retry` | reruns a failed daily update, only its failed steps, on your tap or by a rule you approved |
+| `container-updates` | on demand (`hk read container-updates <host>`), no card: the compose containers that have a newer image than the one they run, by `dockcheck.sh -n`, each with both images' created time and version, revision and source labels and its mount points inside the container; it updates nothing (see Container updates) |
 | `reboot` | reboots a host, only on your tap on its pending-reboot note, the Tools list or `hk run reboot --host H`; it waits for a running daily update |
 
 A tap on a card opens its detail, each host's tool run live with `--detail`. A tool that keeps its detail
@@ -1006,6 +1007,71 @@ The shape is a contract between the card and the scripts:
   what it has read and exits 3, so no note closes for that. A read that a failed run's steps (and so its Retry) or a
   stale run's `--detail` log needs still makes the card one line, as above: an open case keeps the Retry it had.
 - Only `update.service` is read for notes. The distribution's own units are not, whatever their journals hold.
+
+## Container updates
+
+`hk read container-updates <host>` lists the compose containers on a host that have a newer image in their registry
+than the one they run: what a nightly run that updates them with dockcheck would take. It only reads, runs only when
+asked (no card, no schedule) and prints no finding. It is the read a person or the scout uses to weigh an update
+before it runs.
+
+**What it prints.** A line saying how many containers have a newer image, then a log block for each, titled with its
+name, one value a line, each after a fixed word or two:
+
+    container app-web
+    compose project app
+    compose service web
+    image registry.example.org/web:2
+    running created 2026-10-01T10:00:00Z
+    running version 2.3.0
+    running revision 0123456789abcdef0123456789abcdef01234567
+    running source https://github.com/example/web
+    new created 2026-11-29T09:00:00Z
+    new version 2.4.0
+    new revision 89abcdef0123456789abcdef0123456789abcdef
+    new source https://github.com/example/web
+    mount /srv/data
+    mount /etc/web
+
+- `running` is the image the container runs now, `new` the one its image reference names in the registry today, read
+  without a pull. `created` is the image's own time; `version`, `revision` and `source` are its OCI labels
+  (`org.opencontainers.image.version`, `.revision`, `.source`), `(no label)` where the image has none.
+- `mount` is a mount's path inside the container, one a line, or `mount (none)`. A mount's host folder, the
+  container's environment and compose's own labels (which name the project's folder) are never read, so they can't be
+  printed.
+- Every value is the image author's or the container's text: what can't print becomes a space and a run of spaces one,
+  nothing is cut, and it is printed in a log block, never as markdown.
+- With none: `No container has a newer image (dockcheck.sh -n).`
+- A container dockcheck could not check (its registry did not answer, or the image is gone from it) is named in a
+  block titled `not checked`, with dockcheck's words, and the run exits 3. A read of one container that gives no
+  answer (it was removed since the check, the registry did not answer regctl) says `not read` and why on that
+  container's lines, the rest stand, and the run exits 3. dockcheck's check itself giving no answer it reads (it
+  stopped, it ran out of time, its words changed) is one line, `No container listing: <why>.`, and exit 3.
+- The tool's timeout is 55 s, twice the slowest run measured (26.7 s): a host with six containers to update (the most
+  a host took in one night in 16 nights measured). Everything it asks shares 50 s of that, and what it could not ask in
+  time says `not read`.
+
+**Where it works, and what it needs.** A host that updates its containers with
+[dockcheck](https://github.com/mag37/dockcheck). It needs, on that host:
+
+- `dockcheck.sh`, found on the tool's PATH or in its user's `~/.local/bin` (where dockcheck's README puts it, and
+  which a service's PATH, housekeepd's included, lacks). Without it the run is one line,
+  `No container listing here: dockcheck.sh is not installed (looked for on PATH and in ~/.local/bin).`, and exit 0.
+- `regctl` and `jq`, which dockcheck needs too. The tool finds `regctl` as dockcheck does: on that same path, then
+  beside dockcheck.sh's real file. dockcheck runs with that path as its PATH, so both find the same one.
+- docker, with compose. The tool runs as root.
+
+**What it runs, and why it changes nothing.** `dockcheck.sh -n -C`: `-n` checks and updates nothing, and `-C` leaves
+`dockcheck.config` unread, since options set there act on every run, a check's too (`AutoPrune` prunes images,
+`BackupForDays` removes old backup tags, `Notify` sends notifications, `AutoSelfUpdate` fetches and runs a new
+dockcheck). So the list is dockcheck's own check with its defaults: the running compose containers, 10 s for each
+registry check, no container left out. A container the site's own update run leaves out (its `-e`) is listed like any
+other, and one dockcheck can't check is named under `not checked` on every run. Then, for each container listed,
+`docker inspect` and `docker image inspect` with templates that name only the fields printed, and `regctl image config
+--platform local` of its image reference, which reads the manifest and the image's config from the registry and no
+layer (`local`: the platform a plain `docker pull` takes, as the nightly run's does). Nothing is pulled, recreated,
+tagged or pruned. dockcheck also asks GitHub for its own newest version on every run, as it always does; the tool
+doesn't print that. See docs/deps.md for dockcheck's output and regctl.
 
 ## The watchdog
 

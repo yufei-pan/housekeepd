@@ -1,0 +1,7 @@
+title = "Container updates"
+description = "Which compose containers have a newer image than the one they run, by dockcheck.sh -n (which updates nothing): each with its compose project and service, its image reference, the running and the registry's new image's created time and version, revision and source labels (read without a pull), and its mount points inside the container. Never an environment value or a host path."
+changes = false
+host = "any"
+user = "root"
+timeout = "55s"    # twice the slowest measured run: 26.7 s through hk read with six containers to update (2026-11-30;
+#   the other eight runs 17.4 to 19.6 s), the most a host took in one night in 16 nights measured
