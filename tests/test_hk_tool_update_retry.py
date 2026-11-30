@@ -359,7 +359,7 @@ def test_a_hold_file_that_cant_be_read_starts_nothing(tmp_path):
 
 
 def test_a_release_whose_lock_cant_be_taken_starts_nothing_and_keeps_every_line(tmp_path):
-    """The lock's folder is missing, so release_hold fails before it reads or writes the hold file."""
+    """The lock's folder is missing, so release_hold fails and the hold file is left as it was."""
     (tmp_path / "hold").write_text(HELD % "bot-core" + HELD % "web")
     fake = Watching(str(tmp_path / "only"), str(tmp_path / "hold"))
     rc, out = upgrade(tmp_path, fake, "bot-core", lock=str(tmp_path / "no-folder" / "hold.lock"))

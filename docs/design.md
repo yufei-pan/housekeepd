@@ -820,23 +820,25 @@ the weigh that wrote it began (`HOLD_S`), when the next daily weigh is due to be
 update-retry's `release` write the file, through `hktool.rewrite_holds` under `hold_lock` (a flock in /run) and a temp
 file and a rename; `parse_hold` is the one reader, with the script's own rule (at least five tab-separated fields, an
 end of 1 to 12 digits, Docker's rule for a name), and a line it can't read is kept as it is on a rewrite (the script
-names it in its journal) and is no hold anywhere.
+reports it in its journal) and is no hold anywhere.
 - `update-hold` refuses, each with a code in its status line's key (`fail [hold:<code>]`), in the order it checks: a
   weigh's start in the future or whose hold would already have ended (`bad_start`: a start after now is refused
-  outright, so no line ends over `HOLD_S` ahead, which the script ignores; the end is the start's whole second plus
-  `HOLD_S`, so a start a fraction of a second under a day old counts as ended); docker not answering (`no_answer`); a
-  name that is no running compose container's (`not_compose`, naming those that are: dockcheck's own rule, a non-empty
-  `com.docker.compose.project.working_dir` label, so Nextcloud AIO's containers that carry only the project label,
-  which AIO updates itself, are none; its mastercontainer carries the working_dir label as well, and what a site's own
-  run leaves out of dockcheck the tool can't know, so a hold of it is answered `ok` and changes nothing: the script
-  ignores the line, or leaves the container out as it always does and the card shows a hold whose Upgrade now changes
-  nothing. Whether the tool should refuse those names is R22d's to decide); an image reference another running compose
-  container shares (`shared_image`: measured with dockcheck v0.8.4, the other's pull moves the tag and compose recreates
-  the held one with its stack, while a container on its own reference keeps its id, restarted only when it depends on a
-  recreated one); journalctl not answering (`no_answer` again, asked after the three checks above); `update.service`
-  started since the weigh began, read from systemd's own start line (`_PID=1`, `SD_MESSAGE_UNIT_STARTING`) in the
-  journal (`run_started`); and the 8th night in a row (`held_too_long`). A hold of a container whose line is for the
-  same night or the night before keeps its first night; anything else starts it again.
+  outright, so no line ends over `HOLD_S` ahead, which the script ignores; a hold would already have ended when its end,
+  the start's whole second plus `HOLD_S`, is not after now); docker not answering (`no_answer`); a name that is no
+  running compose container's (`not_compose`, naming those that are: dockcheck's own rule, a non-empty
+  `com.docker.compose.project.working_dir` label, so Nextcloud AIO's containers that carry only the project label, which
+  AIO updates itself, are none; its mastercontainer carries the working_dir label as well, and what a site's own run
+  leaves out of dockcheck the tool can't know, so a hold of such a container is answered `ok` and changes nothing: AIO's
+  mastercontainer, which AIO's own step updates, has its line ignored by the script (`== hold ignored`, no `== held:`
+  line, so never a hold on the card) and updates; a container the site's run leaves out with its own options is held
+  like any other, the script prints `== held:` for it, and the card shows a hold whose Upgrade now changes nothing.
+  Whether the tool should refuse those names is R22d's to decide, docs/limitations.md); an image reference another
+  running compose container shares (`shared_image`: measured with dockcheck v0.8.4, the other's pull moves the tag and
+  compose recreates the held one with its stack, while a container on its own reference keeps its id, restarted only
+  when it depends on a recreated one); journalctl not answering (`no_answer` again, asked after the checks above);
+  `update.service` started since the weigh began, read from systemd's own start line (`_PID=1`,
+  `SD_MESSAGE_UNIT_STARTING`) in the journal (`run_started`); and the 8th night in a row (`held_too_long`). A hold of a
+  container whose line is for the same night or the night before keeps its first night; anything else starts it again.
 - The door (`Engine._hold_door`, from `run_now`, for every caller and `by_hand` too, after the confirm): the inventory's
   open container row by that exact name on the host must exist (`hold_not_in_inventory`) and carry no `exposed:*` flag
   (`hold_exposed`), and no open finding of the CVE watch may have the container's group key on the known-exploited or

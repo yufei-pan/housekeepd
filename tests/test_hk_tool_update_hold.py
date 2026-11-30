@@ -22,7 +22,8 @@ NOW = START + 300
 NIGHT = hktool.night_of(START)
 COMPOSE = {"bot-core": "example/bot:latest", "bot-db": "example/db:16", "web": "example/web"}
 # Running containers that dockcheck does not update: one that carries the compose project label and no working_dir
-# label (Nextcloud AIO's own do), and one made by `docker run`, with no compose label at all
+# label (Nextcloud AIO's own do, its mastercontainer excepted: that one has both), and one made by `docker run`, with no
+# compose label at all
 PROJECT_ONLY = {"aio-db": "example/aio-db:1"}
 BARE = {"scratch": "example/scratch"}
 
@@ -126,8 +127,9 @@ def test_a_container_that_is_not_a_running_compose_one_is_refused_naming_those_t
 
 @pytest.mark.parametrize("name", ["aio-db", "scratch"])
 def test_a_container_dockcheck_does_not_update_is_refused_as_no_compose_container(tmp_path, name):
-    """Nextcloud AIO's own containers carry the compose project label and no working_dir label: dockcheck skips them
-    ("not checked, no compose file"), so a hold of one would hold nothing. A `docker run` container has neither."""
+    """Nextcloud AIO's own containers (its mastercontainer excepted: that one has both) carry the compose project label
+    and no working_dir label: dockcheck skips them ("not checked, no compose file"), so a hold of one would hold
+    nothing. A `docker run` container has neither."""
     rc, out = hold(tmp_path, Fake(), container=name)
     assert rc == 0 and lines(tmp_path) == []
     assert ("fail [hold:not_compose] no running compose container here is named %s; those that are: bot-core, bot-db, "
@@ -147,7 +149,7 @@ def test_the_compose_rule_is_a_working_dir_label_that_is_not_empty(tmp_path):
 
 def test_the_other_containers_do_not_make_two_compose_ones_share_an_image(tmp_path):
     """A container that dockcheck never pulls can't move a tag, so it does not count as sharing the held one's image,
-    though each of these uses the held one's own reference."""
+    though each of these has the held one's own reference (the second without its tag, which compares equal)."""
     rc, out = hold(tmp_path, Fake(project_only={"aio-db": "example/bot:latest"}, bare={"scratch": "example/bot"}))
     assert rc == 0 and len(lines(tmp_path)) == 1, out
 
@@ -244,8 +246,8 @@ ENDED = "a hold lasts 24 hours from its start: one from it would already have en
                                           (1e300, "is in the future"), (-1e300, ENDED)])
 def test_a_weigh_start_out_of_its_day_is_refused(tmp_path, start, words):
     """Any start after now (a weigh takes minutes, so none is allowed ahead of the clock), and any whose hold would
-    already have ended: its end is its start's whole second plus a day, so a start 23 h 59 m 59.5 s ago is one too. A
-    finite number too large for a time is a refusal as well, never a traceback (nan and inf are argument errors)."""
+    already have ended: its end, its start's whole second plus a day, is not after now. A finite number too large for a
+    time is a refusal as well, never a traceback (nan and inf are argument errors)."""
     rc, out = hold(tmp_path, Fake(), start=start)
     assert rc == 0 and lines(tmp_path) == [] and "fail [hold:bad_start]" in out and words in out
 

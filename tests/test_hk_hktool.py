@@ -1,4 +1,6 @@
 import base64
+import contextlib
+import fcntl
 import io
 import json
 import os
@@ -736,6 +738,46 @@ def test_release_removes_only_that_containers_lines_and_the_file_with_the_last(t
     assert hktool.release_hold("bot-core", path, lock) is False
     assert hktool.release_hold("web", path, lock) is True and not os.path.exists(path)    # never an empty file
     assert hktool.release_hold("web", path, lock) is False and hktool.read_holds(path) == []
+
+
+def test_release_reads_and_rewrites_the_hold_file_under_one_hold_of_the_writers_lock(tmp_path, monkeypatch):
+    """The Upgrade now button's release and `update-hold` are the file's two writers: a release that read under one hold
+    of the lock and rewrote under another (or read outside it) would let a hold written in between be undone, as the
+    update-hold test for its own side (`..._both_happen_under_one_hold_of_the_writers_lock`) does for a hold."""
+    path, lock = str(tmp_path / "hold"), str(tmp_path / "lock")
+    (tmp_path / "hold").write_text(hold_line() + "\n" + hold_line("web") + "\n")
+    events = []
+
+    def under_lock(real, what):
+        def wrapped(*a, **kw):
+            fd = os.open(lock, os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)    # taken by another open file: the lock is held
+                events.append((what, False))
+            except BlockingIOError:
+                events.append((what, True))
+            finally:
+                os.close(fd)
+            return real(*a, **kw)
+        return wrapped
+
+    real_lock = hktool.hold_lock
+
+    @contextlib.contextmanager
+    def marked_lock(where):
+        with real_lock(where):
+            events.append("lock")
+            try:
+                yield
+            finally:
+                events.append("unlock")
+
+    monkeypatch.setattr(hktool, "hold_lock", marked_lock)
+    monkeypatch.setattr(hktool, "read_holds", under_lock(hktool.read_holds, "read"))
+    monkeypatch.setattr(hktool, "rewrite_holds", under_lock(hktool.rewrite_holds, "rewrite"))
+    assert hktool.release_hold("bot-core", path, lock) is True
+    assert events == ["lock", ("read", True), ("rewrite", True), "unlock"]
+    assert (tmp_path / "hold").read_text() == hold_line("web") + "\n"
 
 
 def test_an_unreadable_hold_file_raises(tmp_path):

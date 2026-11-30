@@ -2027,12 +2027,14 @@ entries go last, in the same commit as the change:
   names; the receiver says so on every run that reaches the step's place, not only the run that obeys it, or a run that
   skips the step hides the record. A writer that takes a name for such an instruction applies the receiver's own rule
   for the names it can know (dockcheck's label rule), never a looser one that sounds the same, and sets an end no
-  further off than the receiver obeys. What only the receiver's own script leaves out (a container its own step
-  updates) the writer can't know: the receiver says it ignored the line, and the writer's `ok` for such a name is a
-  known gap (AIO's mastercontainer carries dockcheck's label, so `update-hold` accepts it and the script ignores it;
-  R22d decides whether the writer refuses those names). Every reader takes the same narrow rule for a line (here:
-  fields, digits, Docker's own name rule), and a line that fails it is no instruction anywhere, said where it was read
-  and kept where it was written.
+  further off than the receiver obeys. What only the receiver's own script leaves out (what its own step updates, or
+  what its own options always leave out) the writer can't know, so its `ok` for such a name is a known gap, and what
+  follows depends on the receiver: a container its own step updates (AIO's mastercontainer carries dockcheck's label,
+  so `update-hold` accepts it) has its line ignored, and the script says so; one its own `-e` already leaves out
+  prints `== held:` and changes nothing, and the card shows a hold whose button does nothing (R22d decides whether the
+  writer refuses those names). Every reader takes the same narrow rule for a line (here: fields, digits, Docker's own
+  name rule), and a line that fails it is no instruction anywhere: the site's script says where it ignored one, and a
+  writer keeps it as it is.
 
 ## 2026-11-30 A rule every run of a tool must pass is a mark on the tool, read at the one door
 - Changed: `holds_container = "<param>"` in a tool.toml (needs `changes`, never `auto`) makes `Engine.run_now` refuse a

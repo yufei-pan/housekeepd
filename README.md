@@ -1141,22 +1141,22 @@ empty (the last line's removal removes the file). One line per held container, f
   more than 24 hours ahead, one with fewer than five fields, an end that is not 1 to 12 digits, a name a container
   can't have (Docker's rule: a letter or digit, then letters, digits, `_`, `.`, `-`; so no comma and no space), a
   container the script updates in a step of its own, an empty file, a file it can't read. A missing file is no hold.
-- Every run obeys every live line, a Retry's included (one that runs the container step leaves the container out of
-  it); only Upgrade now removes a line first.
+- Every run that gets as far as that place obeys every live line, a Retry's included (one that runs the container step
+  leaves the container out of it); only Upgrade now removes a line first.
 
 **`update-hold`** (`container`, `reason`, `weigh_start`; never `auto`, never a fix triage may propose) checks, in order,
 and refuses with one line `fail [hold:<code>] <why>`, writing nothing:
 - `bad_start`: the weigh began after now (its line would end over 24 hours ahead, which the script ignores), or its
-  hold would already have ended (its end is the start's whole second plus 24 hours, so a start a fraction of a second
-  under 24 hours ago counts);
+  hold would already have ended (its end, the start's whole second plus 24 hours, is not after now);
 - `no_answer`: docker did not answer;
 - `not_compose`: no running compose container there has that exact name (the words name those that do). A compose
   container is what dockcheck updates: one whose `com.docker.compose.project.working_dir` label is not empty. One with
   only the project label (Nextcloud AIO's containers, its mastercontainer excepted: that one has both) is none. What a
-  site's own run leaves out of dockcheck the tool can't know: a hold of such a container (AIO's mastercontainer) is
-  answered `ok [hold]` and changes nothing, the script ignoring the line (`== hold ignored`, no line on the card) or
-  leaving the container out as it always does (the card then shows a hold whose Upgrade now changes nothing). Whether
-  `update-hold` should refuse those names is R22d's to decide;
+  site's own run leaves out of dockcheck the tool can't know, so a hold of such a container is answered `ok [hold]` and
+  changes nothing: AIO's mastercontainer, which AIO's own step updates, has its line ignored by the script (`== hold
+  ignored`; it never shows a hold on the card) and updates; a container the site's run leaves out with its own options
+  is held like any other, the script prints `== held:` for it, and the card shows a hold whose Upgrade now changes
+  nothing. Whether `update-hold` should refuse those names is R22d's to decide (docs/limitations.md);
 - `shared_image`: another running compose container uses the same image reference: its pull would move the held one's
   tag too, and compose would recreate the held one with its stack;
 - `no_answer` again: journalctl did not answer (it is asked after the checks above, so a name that fails them is
@@ -1169,7 +1169,7 @@ and refuses with one line `fail [hold:<code>] <why>`, writing nothing:
 Otherwise it writes the line and prints `ok [hold] <name> is held out of the update until <time> (night <n> of 7)`.
 A hold of a container held the same night or the night before keeps that one's first night; a night with no hold for
 it, or an Upgrade now (which removes the line), starts the count again. Lines that ended over 24 hours ago are
-dropped; every other line, one housekeepd can't read included, is kept as it is.
+dropped; every other container's line, one housekeepd can't read included, is kept as it is.
 
 **The door.** Before `update-hold` runs at all, whoever asks (`hk run` by hand, a fix code, any later caller), housekeepd
 refuses (`/api/run` answers 400 with the words and a `code`; `hk run` exits 2) a container:
