@@ -120,7 +120,7 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
         sys.stderr.write("update-retry: release= must be a container's exact name (a letter or digit, then letters, "
                          "digits, _ . -), or empty\n")
         return 2
-    if release and unit != hktool.HOLD_UNIT:    # only that unit's run reads the hold file: with another unit the line
+    if release and unit != hktool.HOLD_UNIT:    # only that unit's run obeys the hold file: with another unit the line
         #   would go, and that run updates no container
         sys.stderr.write("update-retry: release= goes only with unit=%s, the run that obeys the holds\n"
                          % hktool.HOLD_UNIT)

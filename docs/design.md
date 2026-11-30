@@ -814,24 +814,29 @@ stale run's journal (its last 40 lines) only, as before.
 
 **Holding a container back** (`update-hold`, README "Holding a container back"; R22's design of 2026-11-22, the
 user's picks of 2026-11-26: Q46 "Tell always, hold one a night (Recommended)", Q47 "7 nights (Recommended)"). A hold
-is one line per container in `hktool.HOLD_FILE` on the host, which the site's update script reads on every run, just
-before its container step, and passes to dockcheck's `-e`; it ends 24 hours after the weigh that wrote it began
-(`HOLD_S`), when the next daily weigh is due to begin. Only `update-hold` and update-retry's `release` write the file,
-through `hktool.rewrite_holds` under `hold_lock` (a flock in /run) and a temp file and a rename; `parse_hold` is the
-one reader, with the script's own rule (at least five tab-separated fields, an end of 1 to 12 digits, Docker's rule
-for a name), and a line it can't read is kept as it is on a rewrite (the script names it in its journal) and is no
-hold anywhere.
-- `update-hold` refuses, each with a code in its status line's key (`fail [hold:<code>]`): a weigh's start in the future
-  or a day old (`bad_start`: a start after now is refused outright, so no line ends over `HOLD_S` ahead, which the
-  script ignores); docker or journalctl not answering (`no_answer`); a name that is no running compose container's
-  (`not_compose`, naming those that are: dockcheck's own rule, a non-empty `com.docker.compose.project.working_dir`
-  label, so Nextcloud AIO's own containers, which carry only the project label and which AIO updates itself, are
-  none); an image reference another running compose container shares
-  (`shared_image`: measured with dockcheck v0.8.4, the other's pull moves the tag and compose recreates the held one
-  with its stack, while a container on its own reference keeps its id, restarted only when it depends on a recreated
-  one); `update.service` started since the weigh began, read from systemd's own start line (`_PID=1`,
-  `SD_MESSAGE_UNIT_STARTING`) in the journal (`run_started`); and the 8th night in a row (`held_too_long`). A hold of a
-  container whose line is for the same night or the night before keeps its first night; anything else starts it again.
+is one line per container in `hktool.HOLD_FILE` on the host, which the site's update script reads on every run that
+gets as far as its container step's place, just before the step, and passes to dockcheck's `-e`; it ends 24 hours after
+the weigh that wrote it began (`HOLD_S`), when the next daily weigh is due to begin. Only `update-hold` and
+update-retry's `release` write the file, through `hktool.rewrite_holds` under `hold_lock` (a flock in /run) and a temp
+file and a rename; `parse_hold` is the one reader, with the script's own rule (at least five tab-separated fields, an
+end of 1 to 12 digits, Docker's rule for a name), and a line it can't read is kept as it is on a rewrite (the script
+names it in its journal) and is no hold anywhere.
+- `update-hold` refuses, each with a code in its status line's key (`fail [hold:<code>]`), in the order it checks: a
+  weigh's start in the future or whose hold would already have ended (`bad_start`: a start after now is refused
+  outright, so no line ends over `HOLD_S` ahead, which the script ignores; the end is the start's whole second plus
+  `HOLD_S`, so a start a fraction of a second under a day old counts as ended); docker not answering (`no_answer`); a
+  name that is no running compose container's (`not_compose`, naming those that are: dockcheck's own rule, a non-empty
+  `com.docker.compose.project.working_dir` label, so Nextcloud AIO's containers that carry only the project label,
+  which AIO updates itself, are none; its mastercontainer carries the working_dir label as well, and what a site's own
+  run leaves out of dockcheck the tool can't know, so a hold of it is answered `ok` and changes nothing: the script
+  ignores the line, or leaves the container out as it always does and the card shows a hold whose Upgrade now changes
+  nothing. Whether the tool should refuse those names is R22d's to decide); an image reference another running compose
+  container shares (`shared_image`: measured with dockcheck v0.8.4, the other's pull moves the tag and compose recreates
+  the held one with its stack, while a container on its own reference keeps its id, restarted only when it depends on a
+  recreated one); journalctl not answering (`no_answer` again, asked after the three checks above); `update.service`
+  started since the weigh began, read from systemd's own start line (`_PID=1`, `SD_MESSAGE_UNIT_STARTING`) in the
+  journal (`run_started`); and the 8th night in a row (`held_too_long`). A hold of a container whose line is for the
+  same night or the night before keeps its first night; anything else starts it again.
 - The door (`Engine._hold_door`, from `run_now`, for every caller and `by_hand` too, after the confirm): the inventory's
   open container row by that exact name on the host must exist (`hold_not_in_inventory`) and carry no `exposed:*` flag
   (`hold_exposed`), and no open finding of the CVE watch may have the container's group key on the known-exploited or
@@ -846,10 +851,11 @@ hold anywhere.
   Its Upgrade now is `update-retry` for that step with `release=<name>`, withheld as Retry is (retry rules, a step that
   can't be carried exactly). update-retry removes the line (`release_hold`) after its own checks and the unit's state,
   just before the hand-off and the start, so a running unit releases nothing; the run then obeys every other line.
-  `release` goes only with `unit=update.service`, the one run that reads the hold file (any other unit exits 2).
+  `release` goes only with `unit=update.service`, the one run that obeys the hold file (any other unit exits 2).
 - A hold is not R22d's weigh: who calls `update-hold` and with which weigh start is the caller's. The script prints its
-  `== held:` lines on every run, a Retry of other steps included (its read of the file sits just before its container
-  step, which the card's read of a run's last lines still reaches), so the warn stays while the hold stands.
+  `== held:` lines on every run that gets as far as its container step's place, a Retry of other steps included (its
+  read of the file sits just before that step, which the card's read of a run's last lines still reaches), so the warn
+  stays while the hold stands; a run that stops before that place prints none.
 
 On a pacman host the pending-reboot check compares `uname -r` with the kernels installed, read from their folders in
 `/usr/lib/modules`; it asks no command. A kernel is a direct child folder there that holds `modules.order`: a file of

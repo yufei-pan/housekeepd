@@ -1,6 +1,7 @@
 """The update-hold fix tool (housekeepd/tools/update-hold/run), with a fake docker and journalctl and the hold file in a
 temp folder: it writes one container's line for one night, renews it keeping the first night, refuses past
 HOLD_NIGHTS_MAX nights in a row, and refuses with a code what it must not hold (README "Holding a container back")."""
+import contextlib
 import fcntl
 import io
 import os
@@ -145,7 +146,8 @@ def test_the_compose_rule_is_a_working_dir_label_that_is_not_empty(tmp_path):
 
 
 def test_the_other_containers_do_not_make_two_compose_ones_share_an_image(tmp_path):
-    """A container that dockcheck never pulls can't move a tag: it shares no image with the held one."""
+    """A container that dockcheck never pulls can't move a tag, so it does not count as sharing the held one's image,
+    though each of these uses the held one's own reference."""
     rc, out = hold(tmp_path, Fake(project_only={"aio-db": "example/bot:latest"}, bare={"scratch": "example/bot"}))
     assert rc == 0 and len(lines(tmp_path)) == 1, out
 
@@ -234,12 +236,16 @@ def test_a_registrys_port_is_no_tag(tmp_path, ref, other):
     assert rc == 0 and len(lines(tmp_path)) == 1, out
 
 
+ENDED = "a hold lasts 24 hours from its start: one from it would already have ended"
+
+
 @pytest.mark.parametrize("start, words", [(NOW + 1, "is in the future"), (NOW + 0.001, "is in the future"),
-                                          (NOW + 61, "is in the future"), (NOW - DAY, "over 24 hours ago"),
-                                          (NOW - DAY + 0.5, "over 24 hours ago"), (1e300, "is in the future"), (-1e300, "over 24 hours ago")])
+                                          (NOW + 61, "is in the future"), (NOW - DAY, ENDED), (NOW - DAY + 0.5, ENDED),
+                                          (1e300, "is in the future"), (-1e300, ENDED)])
 def test_a_weigh_start_out_of_its_day_is_refused(tmp_path, start, words):
-    """Any start after now (a weigh takes minutes, so none is allowed ahead of the clock), and any a day old or more;
-    a number no time exists for is a refusal as well, never a traceback."""
+    """Any start after now (a weigh takes minutes, so none is allowed ahead of the clock), and any whose hold would
+    already have ended: its end is its start's whole second plus a day, so a start 23 h 59 m 59.5 s ago is one too. A
+    finite number too large for a time is a refusal as well, never a traceback (nan and inf are argument errors)."""
     rc, out = hold(tmp_path, Fake(), start=start)
     assert rc == 0 and lines(tmp_path) == [] and "fail [hold:bad_start]" in out and words in out
 
@@ -278,29 +284,43 @@ def test_bad_arguments_exit_2_and_write_nothing(tmp_path, argv):
     assert rc == 2 and fake.calls == [] and lines(tmp_path) == []
 
 
-def test_the_hold_files_read_and_rewrite_both_happen_under_the_writers_lock(tmp_path, monkeypatch):
-    """Two writers (a hold, an Upgrade now) lose each other's line unless each reads and rewrites under one lock."""
+def test_the_hold_files_read_and_rewrite_both_happen_under_one_hold_of_the_writers_lock(tmp_path, monkeypatch):
+    """Two writers (a hold, an Upgrade now) lose each other's line unless each reads and rewrites under one lock: both
+    steps run while the lock is held, and in the same hold of it (a lock taken once for the read and again for the
+    rewrite lets the other writer in between)."""
     lock = str(tmp_path / "hold.lock")
-    seen = []
+    events = []
 
     def under_lock(real, what):
         def wrapped(*a, **kw):
             fd = os.open(lock, os.O_RDWR)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)    # taken by another open file: the lock is held
-                seen.append((what, False))
+                events.append((what, False))
             except BlockingIOError:
-                seen.append((what, True))
+                events.append((what, True))
             finally:
                 os.close(fd)
             return real(*a, **kw)
         return wrapped
 
+    real_lock = hktool.hold_lock
+
+    @contextlib.contextmanager
+    def marked_lock(path):
+        with real_lock(path):
+            events.append("lock")
+            try:
+                yield
+            finally:
+                events.append("unlock")
+
+    monkeypatch.setattr(hktool, "hold_lock", marked_lock)
     monkeypatch.setattr(hktool, "read_holds", under_lock(hktool.read_holds, "read"))
     monkeypatch.setattr(hktool, "rewrite_holds", under_lock(hktool.rewrite_holds, "rewrite"))
     rc, out = hold(tmp_path, Fake())
     assert rc == 0 and "ok [hold]" in out
-    assert seen == [("read", True), ("rewrite", True)]
+    assert events == ["lock", ("read", True), ("rewrite", True), "unlock"]
 
 
 def test_a_hold_file_that_cant_be_read_is_an_honest_failure_that_writes_nothing(tmp_path):

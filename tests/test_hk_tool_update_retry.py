@@ -358,13 +358,34 @@ def test_a_hold_file_that_cant_be_read_starts_nothing(tmp_path):
     assert rc == 0 and fake.started() == [] and "fail [retry] could not release the hold on bot-core" in out
 
 
-def test_a_release_that_cant_be_written_starts_nothing_and_keeps_every_line(tmp_path):
-    """The write side (release_hold's lock, temp file and rename), apart from the read: the lock's folder is missing."""
+def test_a_release_whose_lock_cant_be_taken_starts_nothing_and_keeps_every_line(tmp_path):
+    """The lock's folder is missing, so release_hold fails before it reads or writes the hold file."""
     (tmp_path / "hold").write_text(HELD % "bot-core" + HELD % "web")
     fake = Watching(str(tmp_path / "only"), str(tmp_path / "hold"))
     rc, out = upgrade(tmp_path, fake, "bot-core", lock=str(tmp_path / "no-folder" / "hold.lock"))
     assert rc == 0 and fake.started() == [] and "fail [retry] could not release the hold on bot-core" in out
     assert (tmp_path / "hold").read_text() == HELD % "bot-core" + HELD % "web" and not os.path.exists(fake.only)
+
+
+def test_a_release_whose_rewrite_fails_starts_nothing_and_leaves_the_file_as_it_was(tmp_path, monkeypatch):
+    """The rename of the new hold file onto the old one raises (a full or failing disk): the release is a `fail`, nothing
+    is started, the old file is as it was, and no temp file is left beside it."""
+    path = tmp_path / "hold"
+    path.write_text(HELD % "bot-core" + HELD % "web")
+    real = os.replace
+
+    def replace(src, dst, *a, **kw):
+        if str(dst) == str(path):
+            raise OSError(28, "No space left on device")
+        return real(src, dst, *a, **kw)
+
+    monkeypatch.setattr(os, "replace", replace)
+    fake = Watching(str(tmp_path / "only"), str(path))
+    rc, out = upgrade(tmp_path, fake, "bot-core")
+    assert rc == 0 and fake.started() == [] and "fail [retry] could not release the hold on bot-core" in out
+    assert "No space left on device" in out
+    assert path.read_text() == HELD % "bot-core" + HELD % "web" and not os.path.exists(fake.only)
+    assert sorted(os.listdir(str(tmp_path))) == ["hold", "hold.lock"]
 
 
 def test_a_refused_upgrade_now_keeps_the_hold(tmp_path):

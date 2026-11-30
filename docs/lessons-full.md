@@ -1954,10 +1954,10 @@ entries go last, in the same commit as the change:
 - Changed: a container can be kept out of one night's update. `update-hold` writes one line per container to a file on
   the host (`/var/lib/housekeepd-update-hold`, five tab-separated fields: the end in epoch seconds, the night, the first
   night of the run of holds, the name, the reason); the site's update script reads only the end and the name, on every
-  run just before its container step, passes each live line's name to dockcheck's `-e`, and prints `== held: <name>
-  (<step>)` whether or not that run goes on to run the step; the Updates card shows that line as
-  a `warn` with an Upgrade now button that reruns `<step>` with the container released. All three are new contracts
-  between the core and a site's scripts (README "Holding a container back").
+  run that gets as far as its container step's place, just before the step, passes each live line's name to dockcheck's
+  `-e`, and prints `== held: <name> (<step>)` whether or not that run goes on to run the step; the Updates card shows
+  that line as a `warn` with an Upgrade now button that reruns `<step>` with the container released. All three are new
+  contracts between the core and a site's scripts (README "Holding a container back").
 - Why we had to change: nothing could say "not tonight" for one container; R22's design (2026-11-22) and the user's
   picks of 2026-11-26 asked for exactly that, one non-exposed container for one night, at most 7 nights in a row.
 - Original design was wrong because: the design gave the script's line as `== held: <name>`. The card's button must
@@ -1974,11 +1974,15 @@ entries go last, in the same commit as the change:
   ignores one whose end is further off than any writer of ours would set (2026-11-04's hand-off again, for a decision
   that must outlive one run but not two nights); the run that obeys it says so in a fixed shape its watcher reads, and
   that record names whatever the watcher's button must act on (the step), since the watcher can't know the receiver's
-  names; the receiver says so on every run, not only the run that obeys it, or a run that skips the step hides the
-  record. A writer that takes a name for such an instruction applies the receiver's own rule for which names are its
-  own, never a looser one that sounds the same, and sets an end no further off than the receiver obeys. Every reader
-  takes the same narrow rule for a line (here: fields, digits, Docker's own name rule), and a line
-  that fails it is no instruction anywhere, said where it was read and kept where it was written.
+  names; the receiver says so on every run that reaches the step's place, not only the run that obeys it, or a run that
+  skips the step hides the record. A writer that takes a name for such an instruction applies the receiver's own rule
+  for the names it can know (dockcheck's label rule), never a looser one that sounds the same, and sets an end no
+  further off than the receiver obeys. What only the receiver's own script leaves out (a container its own step
+  updates) the writer can't know: the receiver says it ignored the line, and the writer's `ok` for such a name is a
+  known gap (AIO's mastercontainer carries dockcheck's label, so `update-hold` accepts it and the script ignores it;
+  R22d decides whether the writer refuses those names). Every reader takes the same narrow rule for a line (here:
+  fields, digits, Docker's own name rule), and a line that fails it is no instruction anywhere, said where it was read
+  and kept where it was written.
 
 ## 2026-11-30 A rule every run of a tool must pass is a mark on the tool, read at the one door
 - Changed: `holds_container = "<param>"` in a tool.toml (needs `changes`, never `auto`) makes `Engine.run_now` refuse a
@@ -2000,7 +2004,7 @@ entries go last, in the same commit as the change:
 - Changed: a param may say `auto = false`. A run that gives it a value earns no safe-list offer and is
   dropped from triage's fixes (`toolspec.one_off`, read by both), while the tool's other runs still do. update-retry's
   new `release` (Upgrade now: remove one container's hold, then rerun its step; only with `unit=update.service`, the
-  one run that reads the hold file) is marked so.
+  one run that obeys the hold file) is marked so.
 - Why we had to change: update-retry is `auto`, and its Retry should keep earning "Do this automatically next time";
   but an approved rule for an Upgrade now would run every time the card showed that container held, and undo every
   later hold.

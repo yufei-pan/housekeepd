@@ -174,7 +174,8 @@ def test_a_model_fix_that_lifts_a_hold_is_dropped_and_a_plain_retry_stays(e, key
                                                        "person gives")
 
 
-LONG = "bot-" + "x" * 66    # 70 characters: each refusal's words pass FIX_REASON_MAX bytes (200) from 17 to 41
+LONG = "bot-" + "x" * 66    # 70 characters: each refusal's words pass FIX_REASON_MAX bytes (200) from this many
+#   characters of name on host `vps`: 18 (not in the inventory), 34 (exposed, with the two flags below), 42 (a CVE)
 
 
 @pytest.mark.parametrize("code", ["hold_not_in_inventory", "hold_exposed", "hold_cve"])

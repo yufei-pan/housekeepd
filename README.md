@@ -1038,8 +1038,9 @@ empty (the last line's removal removes the file). One line per held container, f
 5. the reason: one line (control characters, tabs and line ends become spaces), the rest of the line.
 
 **What the update script does with it** (a site's script that obeys holds):
-- It reads the file on every run, a Retry of other steps included, just before its container step, only the end and
-  the name of each line: the reason is never printed, matched or run.
+- It reads the file on every run that gets as far as its container step's place, a Retry of other steps included
+  (a run that stops before that place, such as one refused at its first lines, reads nothing), just before the step,
+  only the end and the name of each line: the reason is never printed, matched or run.
 - A line is live while now is before its end and the end is at most 24 hours ahead. Each live line's name joins the
   containers the container step leaves out (dockcheck's `-e`), and the script prints `== held: <name> (<step>)`,
   `<step>` being that step's own name as a Retry names it, whether or not that run goes on to run the step. The Updates
@@ -1053,14 +1054,21 @@ empty (the last line's removal removes the file). One line per held container, f
 
 **`update-hold`** (`container`, `reason`, `weigh_start`; never `auto`, never a fix triage may propose) checks, in order,
 and refuses with one line `fail [hold:<code>] <why>`, writing nothing:
-- `bad_start`: the weigh began after now (its line would end over 24 hours ahead, which the script ignores), or 24 hours
-  ago or more;
-- `no_answer`: docker or journalctl did not answer;
+- `bad_start`: the weigh began after now (its line would end over 24 hours ahead, which the script ignores), or its
+  hold would already have ended (its end is the start's whole second plus 24 hours, so a start a fraction of a second
+  under 24 hours ago counts);
+- `no_answer`: docker did not answer;
 - `not_compose`: no running compose container there has that exact name (the words name those that do). A compose
   container is what dockcheck updates: one whose `com.docker.compose.project.working_dir` label is not empty. One with
-  only the project label (Nextcloud AIO's own containers, which AIO updates itself) is none;
+  only the project label (Nextcloud AIO's containers, its mastercontainer excepted: that one has both) is none. What a
+  site's own run leaves out of dockcheck the tool can't know: a hold of such a container (AIO's mastercontainer) is
+  answered `ok [hold]` and changes nothing, the script ignoring the line (`== hold ignored`, no line on the card) or
+  leaving the container out as it always does (the card then shows a hold whose Upgrade now changes nothing). Whether
+  `update-hold` should refuse those names is R22d's to decide;
 - `shared_image`: another running compose container uses the same image reference: its pull would move the held one's
   tag too, and compose would recreate the held one with its stack;
+- `no_answer` again: journalctl did not answer (it is asked after the checks above, so a name that fails them is
+  refused with their code);
 - `run_started`: `update.service` has started since the weigh began (systemd's own start line in the journal): that
   night's run is under way or done, and the next night is the next weigh's;
 - `held_too_long`: it was held the 7 nights before this one in a row (the most nights in a row: the user's pick,
