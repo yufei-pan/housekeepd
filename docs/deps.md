@@ -257,16 +257,21 @@ Facts in this section were measured on 2026-11-11.
 - **What it is:** [dockcheck](https://github.com/mag37/dockcheck), one bash script, `dockcheck.sh`, that checks each
   running compose container's image against its registry and can pull and recreate it. A site's own update run may use
   it; the core only reads with it, in `tools/container-updates`. Read whole at v0.8.4 (824 lines), 2026-11-30.
-- **What we use:** `dockcheck.sh -n -C`, and its printed lists. Nothing else: no option that updates, no notification
-  and no config.
+- **What we use:** `dockcheck.sh -n -C` (with `-e <names>` when the tool is given a `skip`), and its printed lists.
+  Nothing else: no option that updates, no notification and no config.
 - **How it decides.** For each running container (`docker ps`) with a compose working-folder label (others are listed
   `!<name> - not checked, no compose file` unless `-r`): `regctl image digest <the container's image reference>`; a
   digest among the local image's RepoDigests is current; otherwise `regctl image inspect --platform <the running
   image's os and architecture>` compares the layers' diff ids, and equal layers are current too (v0.8.4's fix for
-  false updates); else it has an update. Each regctl call runs under `timeout --foreground 10` (`-t`, "10 is
-  default"); a call that fails or is stopped makes `<name> - <what regctl printed>`, the words empty when it was
-  stopped silently (the line then ends in ` - `). One container at a time by default (`-x`).
-- **Its output** (stdout, colour codes unless `-m`, a progress bar of `\r` pieces first): after a blank line,
+  false updates); else it has an update. Each of those regctl calls runs under `timeout --foreground 10` (`-t`, "10 is
+  default"; busybox's `timeout`, which has no `--foreground`, gets `timeout 10`; the `-d` option's own regctl call has
+  none, and this tool never passes `-d`). Only the first, the digest, can give an error: its failure or stop makes
+  `<name> - <what regctl printed>`, the words empty when it was stopped silently (the line then ends in ` - `). The
+  layer check (`platform_current`, dockcheck.sh:515-522) gives none: any failure of it, a stop included, returns "not
+  shown current", and the container is listed under the updates header though it may be current. One container at a time
+  by default (`-x`).
+- **Its output** (stdout, colour codes unless `-m`, a progress bar of `\r` pieces first; with `-e`, before the bar,
+  `Excluding container(s) completely:` and the names given, a line each, then a blank line): after a blank line,
   `Containers on latest version:` and a name a line; `Containers with errors, won't get updated:`, a `<name> - <words>`
   line each, then `info: 'unauthorized' often means not found in a public registry.`; `Containers with updates
   available:` and a name a line; then `No updates installed.` under `-n`. With no update, `No updates available.`
@@ -280,16 +285,25 @@ Facts in this section were measured on 2026-11-11.
     `$XDG_CONFIG_HOME` (or `~/.config`), its `dockcheck` folder or beside the script, before the command line. `-C`
     skips the config; the test is a regex `-C` anywhere in the arguments. The config can also change the output's shape
     (`OnlyShowUpdateable` drops `No updates available.`, `PrintReleaseURL` appends `  ->  <url>` to a name).
+  - Every one of those settings is read from the environment too (`AutoPrune=${AutoPrune:-false}` and the others,
+    dockcheck.sh:106-131): `-C` leaves only the config files unread, so a name exported to the tool would act the same.
+    The tool gives dockcheck `PATH`, `HOME`, `DOCKER_*`, the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`,
+    either case: curl and regctl read them; `ALL_PROXY`, either case, which curl reads and regctl does not), and
+    `REGCTL_CONFIG`, `SSL_CERT_FILE` and `SSL_CERT_DIR` (regctl's config file, and the certificates that regctl, a Go
+    program, and curl trust): how regctl reaches a registry, none of them a dockcheck setting. Nothing else.
   - Its dependencies: `regctl` by `command -v`, else a file of that name beside the script's real path; `jq` the same.
     A missing one is a prompt on stdin; with no stdin (as the tool runs it) the answer is no, and it exits 1 with
     `Dependency '<name>' missing, exiting.` on stdout.
-  - Its errors go to stdout, not stderr (`Your current user does not have permissions to the docker socket ...`, exit
-    1). A bad option prints its help and exits 2.
-  - `-e` names containers to skip (`Skip <name>`, counted nowhere in the lists); the core passes none.
+  - Its own errors go to stdout, not stderr (`Your current user does not have permissions to the docker socket ...`,
+    exit 1). An unknown option is bash's `getopts` message on stderr (`<its path>: illegal option -- Z`), then its
+    help on stdout, exit 2.
+  - `-e` names containers to skip (`Skip <name>`, counted nowhere in the lists), comma-separated; the core passes the
+    names of its `skip` param, none by default.
 - **Pitfalls:**
   - Its words are the contract. A newer dockcheck that changes a header, or the shape of a line under one, reads as
-    "not read" (exit 3), never as "no updates"; update `parse_dockcheck` from its new `printf` lines and the tests'
-    fixtures.
+    "not read" (exit 3), never as "no updates": the lines a reworded header leaves outside any section are of a
+    section's shape (a name, `<name> - <words>`, `info:`), and a line of that shape there is not read; update
+    `parse_dockcheck` from its new `printf` lines and the tests' fixtures.
   - `-C` exists in v0.8.3 and v0.8.4 (both read); an older dockcheck without it prints its help, exits 2, and the tool
     says so.
   - The GitHub version check has no overall time limit of its own (`--connect-timeout 5`, three retries, no
@@ -311,10 +325,12 @@ Facts in this section were measured on 2026-11-11.
   lines, still one valid array.
 - **Quirks:** an error is on stderr with exit 1 (`failed to get manifest ...: unauthorized`, `invalid reference "..."`);
   warnings may come before it on stderr, so the tool names the last line. It reads registry logins from docker's own
-  `~/.docker/config.json` and its own `~/.regctl`, so it needs `HOME`.
+  `~/.docker/config.json` and its own `~/.regctl`, so it needs `HOME`; `REGCTL_CONFIG` names its own config file
+  instead (tried at v0.11.2: the file it names is the one read).
 - **Pitfalls:**
   - Docker Hub counts a manifest GET as a pull against its rate limit, and a HEAD (dockcheck's digest check) not
     (Docker's documentation; not measured).
     So each container listed costs about one counted pull for the tool's read, and one for dockcheck's layer check. A
-    limit reached reads as that container's `not read` line.
+    limit reached reads as that container's `not read` line on the tool's own read; on dockcheck's layer check it
+    gives no error line, and the container is listed as an update (see dockcheck, "How it decides").
   - An image whose platform the list lacks is `failed to find platform in manifest list` (`not read`).
