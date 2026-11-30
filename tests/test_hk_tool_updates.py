@@ -1388,3 +1388,121 @@ def test_a_silent_journal_leaves_an_open_cases_retry_as_it_was(tmp_path, monkeyp
     finally:
         engine.close()
         engine.store.close()
+
+
+# -- a held container: its warn, and Upgrade now (README "Holding a container back") ---------------------------------
+
+HOLD_REASON = "its settings live in the container, which upstream now mounts: copy them out first"
+HELD_RUN = ("\x1b[1;34m==> docker containers\x1b[0m\n== held: bot-core (docker containers)\n"
+            "== hold ignored (ended: web)\nExcluding container(s) completely:\nbot-core\n"
+            "\n==== summary ====\n  all steps succeeded\n")
+
+
+def hold_file(tmp_path, *rows):
+    path = tmp_path / "hold"
+    path.write_text("".join("2000000000\t%s\t%s\t%s\t%s\n" % row for row in rows))
+    return str(path)
+
+
+def held_run(monkeypatch, journal, holds, **kw):
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    return go([], Systemd(GOOD, {NOTES_ID: journal}), hold_file=holds, **kw)
+
+
+def test_a_held_container_is_a_warn_with_its_reason_and_night_and_an_upgrade_now(monkeypatch, tmp_path):
+    holds = hold_file(tmp_path, ("2031-06-11", "2031-06-10", "bot-core", HOLD_REASON),
+                      ("2031-06-11", "2031-06-11", "web", "not held by this run"))
+    rc, text = held_run(monkeypatch, HELD_RUN, holds)
+    assert rc == 0 and strip_spans(text).splitlines()[0] == "update ok · Sun 04:01 PST"
+    assert blocks(text)["status"] == ["warn [update-held:bot-core] bot-core not updated by the last run, held (night 2 "
+                                      "of 7): " + HOLD_REASON]
+    assert [(a.label, a.tool, a.args, a.for_key) for a in actions_of(text)] == [
+        ("Upgrade now", "update-retry", {"unit": "update.service", "steps": '["docker containers"]',
+                                         "release": "bot-core"}, "update-held:bot-core")]
+
+
+def test_each_held_container_has_its_own_warn_and_button_and_a_failed_run_keeps_its_retry(monkeypatch, tmp_path):
+    holds = hold_file(tmp_path, ("2031-06-11", "2031-06-11", "bot-core", "a"), ("2031-06-11", "2031-06-05", "bot-db", "b"))
+    journal = ("== held: bot-core (docker containers)\n== held: bot-db (docker containers)\n!! node failed\n"
+               "  FAILED   node\n")
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    units = {"update.service": {"Result": "exit-code", "ExecMainExitTimestamp": GPU1_WHEN, "InvocationID": NOTES_ID}}
+    rc, text = go([], Systemd(units, {NOTES_ID: journal}), hold_file=holds)
+    assert rc == 0
+    assert [l.split("]")[0] for l in blocks(text)["status"][0].splitlines()] == [
+        "warn [update:update.service", "warn [update-held:bot-core", "warn [update-held:bot-db"]
+    assert "bot-db not updated by the last run, held (night 7 of 7): b" in text
+    assert [(a.label, a.args.get("release"), a.for_key) for a in actions_of(text)] == [
+        ("Retry", None, "update:update.service"), ("Upgrade now", "bot-core", "update-held:bot-core"),
+        ("Upgrade now", "bot-db", "update-held:bot-db")]
+
+
+@pytest.mark.parametrize("holds, words", [
+    (None, "bot-core not updated by the last run, held; its hold is no longer in the hold file"),
+    ("folder", "bot-core not updated by the last run, held (the hold file can't be read: Is a directory)"),
+], ids=["no-line", "unreadable"])
+def test_a_held_container_whose_line_cant_be_read_still_shows_with_its_button(monkeypatch, tmp_path, holds, words):
+    path = tmp_path / "hold"
+    if holds == "folder":
+        path.mkdir()
+    rc, text = held_run(monkeypatch, HELD_RUN, str(path))
+    assert rc == 0 and blocks(text)["status"] == ["warn [update-held:bot-core] " + words]
+    assert [a.label for a in actions_of(text)] == ["Upgrade now"]
+
+
+def test_a_hostile_reason_prints_cleaned_and_whole(monkeypatch, tmp_path):
+    from hkcore import blocks as hkblocks
+    long = "y" * 300
+    holds = hold_file(tmp_path, ("2031-06-11", "2031-06-11", "bot-core", "a\x00b\x1b]0;t\x07 {{fail:pwned}} ``` [k] "
+                                 + long))
+    rc, text = held_run(monkeypatch, HELD_RUN, holds)
+    parsed = hkblocks.parse(text)
+    assert rc == 0 and parsed.bad_lines == [] and len(parsed.actions) == 1
+    [f] = parsed.findings
+    assert f.text == "bot-core not updated by the last run, held (night 1 of 7): a b ]0;t pwned ``` [k] " + long
+
+
+def test_a_line_that_only_looks_held_is_no_finding(monkeypatch, tmp_path):
+    journal = ("== held: bot,core (docker containers)\n  == held: x (y)\n== held: bot-core\n== hold ignored (a missing "
+               "field)\nnote == held: bot-core (docker containers)\n")
+    rc, text = held_run(monkeypatch, journal, hold_file(tmp_path, ("2031-06-11", "2031-06-11", "bot-core", "a")))
+    assert rc == 0 and "status" not in blocks(text) and actions_of(text) == []
+
+
+def test_upgrade_now_follows_the_retry_rules_and_needs_a_step_it_can_carry(monkeypatch, tmp_path):
+    holds = hold_file(tmp_path, ("2031-06-11", "2031-06-11", "bot-core", "a"))
+    rules = tmp_path / "rules.txt"
+    rules.write_text("skip gpu1 update.service docker containers\n")
+    rc, text = held_run(monkeypatch, HELD_RUN, holds, retry_file=str(rules))
+    assert rc == 0 and "warn [update-held:bot-core]" in text and actions_of(text) == []
+    long = HELD_RUN.replace("(docker containers)", "(%s)" % ("s" * 121))
+    rc, text = held_run(monkeypatch, long, holds)
+    assert rc == 0 and "warn [update-held:bot-core]" in text and actions_of(text) == []
+
+
+def test_a_held_container_is_under_needs_you_pushes_nothing_and_closes_once_runs_hold_it_no_more(tmp_path, monkeypatch):
+    """The engine with the card's real output: the held warn is a finding under Needs you with no case and no push, in
+    the digest; a run that no longer holds it (an Upgrade now's) leaves it out, and the second such run closes it."""
+    from test_hk_engine import PAGE, feed, make_engine
+    holds = hold_file(tmp_path, ("2031-06-11", "2031-06-11", "bot-core", HOLD_REASON))
+    engine = make_engine(tmp_path)
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    try:
+        rc, text = go([], Systemd(GOOD, {NOTES_ID: HELD_RUN}), hold_file=holds)
+        for _ in range(3):
+            feed(engine, "updates", "gpu1", [], extra=text, exit=rc, step=600)
+        engine.cases.tick(engine.clock.t + 3600)
+        [f] = [f for f in engine.store.open_findings() if f["tool"] == "updates"]
+        assert (f["ident"], f["level"], f["case_id"]) == ("update-held:bot-core", "warn", None)
+        assert engine.notifier.calls == [] and engine.store.cases(limit=10) == []
+        status = engine.status(engine.clock.t)
+        assert status["verdict"]["need_you"] == 1
+        assert "gpu1: bot-core not updated by the last run, held (night 1 of 7)" in digest_text(status, {}, 0, PAGE)[1]
+        rc, text = go([], Systemd(GOOD, {NOTES_ID: "==> docker containers\nall steps succeeded\n"}), hold_file=holds)
+        feed(engine, "updates", "gpu1", [], extra=text, exit=rc, step=600)
+        assert [f["ident"] for f in engine.store.open_findings() if f["tool"] == "updates"] == ["update-held:bot-core"]
+        feed(engine, "updates", "gpu1", [], extra=text, exit=rc, step=600)
+        assert [f for f in engine.store.open_findings() if f["tool"] == "updates"] == []
+    finally:
+        engine.close()
+        engine.store.close()

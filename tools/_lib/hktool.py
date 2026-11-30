@@ -51,6 +51,10 @@ through cell() first (cell() breaks up "{{" and "}}", so a process name can neve
 cell(name)). Status lines never carry spans: status() drops the markers and keeps the text. A tool that never calls
 color() prints exactly what it printed before."""
 import base64
+from collections import namedtuple
+import contextlib
+import datetime
+import fcntl
 import fnmatch
 import http.client
 import json
@@ -970,4 +974,154 @@ def read_journal(run, unit, invocation):
     rc, out, _ = run(["journalctl", "-u", unit, "-n", "400", "-o", "cat", "--no-pager"], 20)
     if rc != 0:
         raise NoAnswer("journalctl for %s's log" % unit)
+    return out
+
+
+# -- a hold: one container kept out of one night's update (tools/update-hold; README "Holding a container back") ------
+
+# One line per held container, five tab-separated fields: the end (epoch seconds), the night it is for and the first
+# night of this run of holds (local dates, YYYY-MM-DD), the container's name, and the reason (the rest of the line).
+# The site's update script reads only the end and the name; the reason is never printed, matched or run there.
+HOLD_FILE = "/var/lib/housekeepd-update-hold"
+# Its two writers (update-hold, and update-retry releasing one container) take turns on this lock; in /run, so no lock
+# outlives a boot. The update script only reads: a writer renames a whole new file into place.
+HOLD_LOCK = "/run/housekeepd-update-hold.lock"
+HOLD_UNIT = "update.service"    # the unit whose run obeys the holds: the site's own update script
+HOLD_S = 24 * 3600    # a hold ends this long after the weigh that wrote it began, which is when the next daily weigh
+#   begins (the R22 design's table); the update script ignores a line that ends further ahead than this
+HOLD_NIGHTS_MAX = 7    # nights in a row one container may be held; the night after, it updates (the user's pick,
+#   2026-11-26, Q47 "7 nights (Recommended)")
+CONTAINER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]+")    # Docker's own rule for a container's name
+# The update script's line for each container a live line kept out of its run, and the step that obeyed it (the Upgrade
+# now button reruns that step): `== held: <name> (<step>)`, colour codes out. A name holds no space or `(`.
+HELD_LINE = re.compile(r"^== held: ([A-Za-z0-9][A-Za-z0-9_.-]+) \((.+)\)$")
+_HOLD_END = re.compile(r"[0-9]{1,12}")    # the end the update script takes: 1 to 12 digits
+
+Hold = namedtuple("Hold", "end night first name reason")
+
+
+def container_name(text):
+    """A container's name from outside text (trimmed), or None when it can't be one (Docker's rule: a letter or digit,
+    then letters, digits, `_`, `.` and `-`): no comma, space or tab, so it can add no name to dockcheck's exclusions
+    and no field to the hold file."""
+    name = str(text).strip()
+    return name if CONTAINER_NAME.fullmatch(name) else None
+
+
+def hold_field(text):
+    """Text as the hold file's last field: control characters (a tab and a line end among them) and other spacing become
+    one space, the ends trimmed, nothing cut."""
+    return " ".join(_NOT_IN_A_FIELD.sub(" ", str(text)).split())
+
+
+def night_of(start):
+    """The night a weigh that began at `start` (epoch seconds) is for: its local date here, YYYY-MM-DD."""
+    return time.strftime("%Y-%m-%d", time.localtime(start))
+
+
+def nights(first, night):
+    """How many nights a run of holds from `first` to `night` (YYYY-MM-DD) spans, both counted; None when either is
+    not a date."""
+    try:
+        return (datetime.date.fromisoformat(night) - datetime.date.fromisoformat(first)).days + 1
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_hold(line):
+    """The Hold a line of the hold file holds, or None when the update script would not read it either: fewer than
+    five tab-separated fields, an end that is not 1 to 12 digits, or a name that can't be a container's. The nights are
+    not checked here (the script never reads them): `nights` answers None for one that is not a date."""
+    f = line.split("\t")
+    if len(f) < 5 or not _HOLD_END.fullmatch(f[0]) or container_name(f[3]) != f[3]:
+        return None
+    return Hold(int(f[0]), f[1], f[2], f[3], "\t".join(f[4:]))
+
+
+def _hold_lines(path):
+    """The hold file's lines, blank ones left out; [] when there is no file. OSError when it can't be read."""
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:
+            text = f.read()
+    except FileNotFoundError:
+        return []
+    return [line for line in text.split("\n") if line.strip()]
+
+
+def read_holds(path=HOLD_FILE):
+    """The holds the file's lines give, in file order, each line that does not read left out (parse_hold); [] when
+    there is no file. OSError when it can't be read."""
+    return [h for h in map(parse_hold, _hold_lines(path)) if h is not None]
+
+
+def live_hold(hold, now):
+    """Whether the update script obeys the line now: before its end, and its end at most HOLD_S ahead."""
+    return now < hold.end <= now + HOLD_S
+
+
+@contextlib.contextmanager
+def hold_lock(path=HOLD_LOCK):
+    """The writers' turn: flock on `path` (made 0600 if missing) while the block runs. The lock is the open file's, so
+    the holder's exit releases it."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def rewrite_holds(path, keep, add=None):
+    """Writes the hold file again, under the caller's hold_lock: each line for which keep(its Hold) is true, every line
+    that does not read as it was (a writer never edits away what it doesn't understand: the script names each such line
+    in its journal), then `add`. Atomic: a 0600 temp file beside it, then a rename, so the script reads the old file or
+    the new one, never a part. A file left with no line is removed: no empty file is written."""
+    lines = []
+    for line in _hold_lines(path):
+        hold = parse_hold(line)
+        if hold is None or keep(hold):
+            lines.append(line)
+    if add is not None:
+        lines.append("%d\t%s\t%s\t%s\t%s" % (add.end, add.night, add.first, add.name, hold_field(add.reason)))
+    if not lines:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        return
+    tmp = "%s.%s.tmp" % (path, os.urandom(6).hex())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.write("".join(line + "\n" for line in lines))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def release_hold(name, path=HOLD_FILE, lock=HOLD_LOCK):
+    """Removes every line for container `name` (the Upgrade now button's release): True when there was one. OSError
+    when the file can't be read or written."""
+    with hold_lock(lock):
+        if not any(h.name == name for h in read_holds(path)):
+            return False
+        rewrite_holds(path, lambda h: h.name != name)
+        return True
+
+
+def held(journal):
+    """[(name, step)] of the update script's `== held: <name> (<step>)` lines in a run's journal (HELD_LINE, colour
+    codes out), in order of first appearance, each name once. The step is raw, for the Upgrade now button to carry."""
+    out, seen = [], set()
+    for raw in ANSI.sub("", journal or "").replace("\r", "").split("\n"):
+        m = HELD_LINE.match(raw)
+        if m and m.group(1) not in seen:
+            seen.add(m.group(1))
+            out.append((m.group(1), m.group(2)))
     return out

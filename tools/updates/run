@@ -7,11 +7,14 @@ wires the real commands. Journal lines are untrusted: the failed-step names go i
 clean_step(), each note of update.service's last run (NOTE, README "The update run's notes") is a `note` finding
 through clean_step() uncut, and --detail shows the last 40 lines of a failed or stale run's journal in a log block.
 A failed run gets a Retry button (update-retry) carrying the raw step names exactly (hktool.steps_arg), or no button
-when they can't be carried exactly or hktool.retry_refusal says no. A pending reboot's note gets a Reboot button (the
-`reboot` tool, on this host, with if_pending=true: it reboots only if a reboot is still pending), which only a person's
-tap runs. A read that gets no answer raises hktool.NoAnswer, and the card is then one line naming it, with exit 3; the
-read made only for a run's notes is the exception: card() prints the rest and exits 3. Only a unit's own Result that
-systemctl doesn't give fails the run (exit 1)."""
+when they can't be carried exactly or hktool.retry_refusal says no. Each container update.service's last run held
+(`== held: <name> (<step>)`, hktool.held; README "Holding a container back") is a `warn` with its reason and night
+count from the hold file, and an Upgrade now button where the Retry conditions allow one (retry_buttons): update-retry
+for that step, releasing that container. A pending reboot's note gets a Reboot button (the `reboot` tool, on this
+host, with if_pending=true: it reboots only if a reboot is still pending), which only a person's tap runs. A read
+that gets no answer raises hktool.NoAnswer, and the card is then one line naming it, with exit 3; the read made only
+for a run's notes is the exception: card() prints the rest and exits 3. Only a unit's own Result that systemctl
+doesn't give fails the run (exit 1)."""
 from collections import namedtuple
 import json
 import os
@@ -21,7 +24,8 @@ import sys
 import time
 
 import hktool
-from hktool import REBOOT_UPDATER, Report, clean_step, color, pending_reboot, read_journal, run_cmd
+from hktool import (HOLD_FILE, HOLD_NIGHTS_MAX, HOLD_UNIT, REBOOT_UPDATER, Report, clean_step, color, held,
+                    pending_reboot, read_journal, run_cmd)
 
 STALE = 36 * 3600    # a daily job that has not run for this long counts as failed
 #   a daily job plus 12 h of slack for a run that starts late
@@ -200,11 +204,29 @@ def boot_time_text(now, uptime):
 
 # -- judges ----------------------------------------------------------------------------------------------
 
-def judge_updates(rows, journals=None):
+def held_text(name, holds, unread=""):
+    """The words of a held container's finding, from its line in the hold file (the file's last line for the name:
+    update-hold keeps one line a name): `<name> not updated by the last run, held (night <n> of <N>): <reason>`. `holds`
+    are the file's Holds and `unread` why it could not be read ("" when it was). The reason is outside text: one
+    printable line, never cut."""
+    mine = [h for h in holds if h.name == name]
+    if unread:
+        return "%s not updated by the last run, held (%s)" % (name, unread)
+    if not mine:
+        return "%s not updated by the last run, held; its hold is no longer in the hold file" % name
+    count = hktool.nights(mine[-1].first, mine[-1].night)
+    night = " (night %d of %d)" % (count, HOLD_NIGHTS_MAX) if count and count > 0 else ""
+    return "%s not updated by the last run, held%s: %s" % (name, night, clean_step(mine[-1].reason, None))
+
+
+def judge_updates(rows, journals=None, holds=(), unread=""):
     """Findings for the rows. journals: {unit: journal text} for the units whose last run to read. Each note in
     NOTES_UNIT's journal is a plain `note` finding, its key `update-note:<text>`, whatever the run's result: a note
     opens no case, makes no push of its own and is not under Needs you, and the engine closes it after two runs of the
-    card in a row that no longer print it (a run that exits 3 can't tell: it neither counts nor ends the row)."""
+    card in a row that no longer print it (a run that exits 3 can't tell: it neither counts nor ends the row).
+    Each container HOLD_UNIT's last run held is a `warn` keyed `update-held:<name>` (held_text, from `holds`, the hold
+    file's lines, or `unread`, why it could not be read): under Needs you and in the digest, no push of its own; it
+    closes as a note does, once runs no longer hold it."""
     journals = journals or {}
     findings = []
     for r in rows:
@@ -220,6 +242,9 @@ def judge_updates(rows, journals=None):
             findings.append(Finding("warn", "update-stale:" + r.unit, "%s has not run since %s" % (r.unit, when_text(r.when))))
         if r.unit == NOTES_UNIT:
             findings += [Finding("note", "update-note:" + text, text) for text in notes(journals.get(r.unit, ""))]
+        if r.unit == HOLD_UNIT:
+            findings += [Finding("warn", "update-held:" + name, held_text(name, holds, unread))
+                         for name, _ in held(journals.get(r.unit, ""))]
         if r.reboot:
             findings.append(Finding("note", "reboot", "reboot pending (%s)" % r.reboot))
     return findings
@@ -291,10 +316,12 @@ def row_of(run, label, unit, reboot, boot_stamp, now):
 
 def retry_buttons(report, rows, journals, reboot_updater=REBOOT_UPDATER, retry_file=None):
     """The Retry button of each failed row: update-retry with the unit and its raw failed steps, exactly. None when
-    the steps can't be carried exactly (never a cut list) or hktool.retry_refusal says no. Broken retry rules give
-    no button and a warn naming the line."""
+    the steps can't be carried exactly (never a cut list) or hktool.retry_refusal says no. Each held container's
+    Upgrade now: update-retry with HOLD_UNIT, the step that held it (from its `== held:` line, exactly) and `release`,
+    under the same two conditions. Broken retry rules give no button and a warn naming the line."""
     failed = [r for r in rows if r.result != "success"]
-    if not failed:
+    holds = held(journals.get(HOLD_UNIT, "")) if any(r.unit == HOLD_UNIT for r in rows) else []
+    if not failed and not holds:
         return
     try:
         rules = hktool.retry_rules(retry_file)
@@ -307,13 +334,20 @@ def retry_buttons(report, rows, journals, reboot_updater=REBOOT_UPDATER, retry_f
         if arg is None or hktool.retry_refusal(rules, hktool.host(), r.unit, steps, reboot_updater) is not None:
             continue
         report.action("Retry", "update-retry", {"unit": r.unit, "steps": arg}, "update:" + r.unit)
+    for name, step in holds:
+        arg = hktool.steps_arg([step])
+        if arg is None or hktool.retry_refusal(rules, hktool.host(), HOLD_UNIT, [step], reboot_updater) is not None:
+            continue
+        report.action("Upgrade now", "update-retry", {"unit": HOLD_UNIT, "steps": arg, "release": name},
+                      "update-held:" + name)
 
 
-def main(argv=None, run=run_cmd, has=shutil.which, now=None, release=None, out=None, retry_file=None, **paths):
+def main(argv=None, run=run_cmd, has=shutil.which, now=None, release=None, out=None, retry_file=None,
+         hold_file=HOLD_FILE, **paths):
     argv = list(sys.argv[1:] if argv is None else argv)
     now = time.time() if now is None else now
     try:
-        return card(argv, run, has, now, release, out, retry_file, paths)
+        return card(argv, run, has, now, release, out, retry_file, paths, hold_file)
     except hktool.NoAnswer as e:    # one line and nothing else: a finding without its button would void a case's Retry
         report = Report()
         report.md("update status not read: %s gave no answer" % e)
@@ -321,7 +355,15 @@ def main(argv=None, run=run_cmd, has=shutil.which, now=None, release=None, out=N
         return hktool.INCOMPLETE
 
 
-def card(argv, run, has, now, release, out, retry_file, paths):
+def read_hold_file(path):
+    """(the hold file's Holds, "") or ([], why it can't be read): the reason and night count of what a run held."""
+    try:
+        return hktool.read_holds(path), ""
+    except OSError as e:
+        return [], "the hold file can't be read: %s" % (e.strerror or e)
+
+
+def card(argv, run, has, now, release, out, retry_file, paths, hold_file=HOLD_FILE):
     rows = collect(run, has, now, release or os.uname().release, **paths)
     if any(r.result == "unknown" for r in rows):
         sys.stderr.write("systemctl gave no Result for %s\n" % ", ".join(r.unit for r in rows if r.result == "unknown"))
@@ -352,7 +394,10 @@ def card(argv, run, has, now, release, out, retry_file, paths):
                 continue
             if shown:
                 logged.append(r.unit)
-    for f in judge_updates(rows, journals):
+    holds, unread_holds = ([], "")
+    if held(journals.get(HOLD_UNIT, "")):    # read only when the last run held something
+        holds, unread_holds = read_hold_file(hold_file)
+    for f in judge_updates(rows, journals, holds, unread_holds):
         report.status(f.level, f.text, f.key)
     if any(r.reboot for r in rows):    # the reboot note's button: only a person starts it (tools/reboot, person_only);
         # if_pending: after a reboot the button stays until the next run and the note one run longer; a tap then must not reboot again

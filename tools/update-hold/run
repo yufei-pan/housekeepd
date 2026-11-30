@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Hold one compose container back from tonight's daily update (housekeepd fix tool `update-hold`; Python 3.9). The
+hold file's contract is the core README's "Holding a container back"; hktool reads and writes it.
+
+Arguments: `container` (its exact name), `reason` (one line: what would go wrong tonight, and what to do first) and
+`weigh_start` (epoch seconds: when the weigh that decided began; R22d's `hk hold` fills it from the scout's case).
+
+A refusal prints one `fail [hold:<code>] <words>` line, writes nothing and exits 0: the tool answered, and the code is
+what a caller acts on (README). In the order they are checked:
+- bad_start: the weigh began after now (so its line could end over HOLD_S ahead, which the update script ignores), or
+  its hold would already have ended (its end, the start's whole second plus HOLD_S, is not after now: a start a
+  fraction of a second under HOLD_S ago counts);
+- no_answer: docker gave no answer, so nothing could be checked;
+- not_compose: no running compose container has that exact name (the words name those that do); a compose container
+  is what dockcheck updates, one with a non-empty `com.docker.compose.project.working_dir` label. A container with
+  only the project label (Nextcloud AIO's, its mastercontainer excepted: that one has both) is none, and a hold of it
+  would hold nothing. What a site's own run leaves out of dockcheck this tool can't know: a hold of such a container
+  (AIO's mastercontainer) is answered `ok` and changes nothing, the script ignoring the line or leaving the container
+  out as it always does (R22d decides whether to refuse those names);
+- shared_image: another running compose container uses the same image reference: dockcheck's pull for that one would
+  move this one's tag too, and compose would recreate this one with its stack (measured with dockcheck v0.8.4);
+- no_answer, again: journalctl gave no answer, so whether update.service has started could not be checked (read after
+  the three checks above);
+- run_started: update.service has started since the weigh began: that night's run is under way or done, and a hold
+  written now would reach only the next night, which the next weigh decides;
+- held_too_long: the container was held HOLD_NIGHTS_MAX nights in a row up to the night before: tonight it updates.
+Otherwise it writes the container's line (its end the weigh's start plus HOLD_S; the first night kept from a hold of
+it for the same or the previous night, else this night), drops lines that ended over HOLD_S ago, keeps every other
+line, and prints `ok [hold] ...`. Argument errors exit 2.
+
+Before this runs, the engine's door (Engine.run_now, the tool.toml mark `holds_container`) refuses an exposed
+container, one the inventory has no row for, and one with an open known-exploited or exposed CVE finding."""
+import math
+import sys
+import time
+
+import hktool
+from hktool import HOLD_FILE, HOLD_LOCK, HOLD_NIGHTS_MAX, HOLD_S, HOLD_UNIT, Hold, Report, cell, run_cmd
+
+DOCKER_S = 30    # each question to docker, as the inventory asks its engine (hkinv.COMMAND_S); measured 13 to 16 ms
+#   (`docker ps`) and 18 to 22 ms (one `docker inspect` of all) on a host with 21 running containers, 14 of them
+#   compose ones (2026-11-30)
+JOURNAL_S = 20    # one journal read, as the Updates card gives its own (hktool.read_journal)
+# systemd's own line for a unit's start ("Starting <unit>..."), SD_MESSAGE_UNIT_STARTING in the public sd-messages.h;
+# matched with _PID=1, which a process in the unit can't forge (read on this fleet's update.service, 2026-11-30)
+UNIT_STARTING = "7d4958e842da4a758f6c1cdc7b36dcc5"
+# dockcheck's own rule for "a compose container" (v0.8.4, check_image: no working_dir label, "not checked, no compose
+# file"): a non-empty working_dir label. The project label alone is not it: Nextcloud AIO's containers, its
+# mastercontainer excepted, carry that one and no working_dir (read with docker inspect on a host running it,
+# 2026-11-30), and AIO's mastercontainer updates them, never dockcheck.
+COMPOSE_DIR_LABEL = "com.docker.compose.project.working_dir"
+
+
+def refuse(out, code, words):
+    report = Report()
+    report.status("fail", words, "hold:" + code)
+    report.emit(out)
+    return 0
+
+
+def image_key(ref):
+    """An image reference as written, for comparing two: `:latest` added to one with neither tag nor digest, the form
+    a compose file most often leaves out. The same image written with and without its registry's name is not matched
+    (a stack that writes one image two ways)."""
+    r = ref.strip()
+    if "@" not in r and ":" not in r.rsplit("/", 1)[-1]:
+        r += ":latest"
+    return r
+
+
+def compose_containers(run):
+    """{name: image reference} of the running compose containers (COMPOSE_DIR_LABEL non-empty), or None when docker did
+    not answer. The reference is the one the container was made from (`.Config.Image`): `docker ps` shows an image id
+    there once the tag moved."""
+    rc, out, _ = run(["docker", "ps", "-q", "--no-trunc"], DOCKER_S)
+    if rc != 0:
+        return None
+    ids = out.split()
+    if not ids:
+        return {}
+    form = '{{.Name}}\t{{.Config.Image}}\t{{index .Config.Labels "%s"}}' % COMPOSE_DIR_LABEL
+    rc, out, _ = run(["docker", "inspect", "--format", form] + ids, DOCKER_S)
+    if rc != 0:
+        return None
+    found = {}
+    for line in out.splitlines():
+        f = line.split("\t", 2)
+        if len(f) == 3 and f[2]:
+            found[f[0].lstrip("/")] = f[1]
+    return found
+
+
+def started_since(run, start):
+    """Whether HOLD_UNIT has started since `start` (epoch seconds), by systemd's own start line; None when journalctl
+    gave no answer."""
+    rc, out, _ = run(["journalctl", "-q", "--no-pager", "-o", "cat", "-n", "1", "--since", "@%d" % math.floor(start),
+                      "_PID=1", "UNIT=" + HOLD_UNIT, "MESSAGE_ID=" + UNIT_STARTING], JOURNAL_S)
+    if rc != 0:
+        return None
+    return bool(out.strip())
+
+
+def when_text(epoch):
+    """An epoch time as the host's local time; the number itself when the platform has no such time (an argument of
+    1e300 is a number, so it is a refusal's words, never a traceback)."""
+    try:
+        return time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(epoch))
+    except (OverflowError, OSError, ValueError):
+        return cell("%g" % epoch, 40)
+
+
+def main(argv=None, run=run_cmd, out=None, now=None, hold_file=HOLD_FILE, lock_file=HOLD_LOCK):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    params = hktool.args(argv)
+    now = time.time() if now is None else now
+    name = hktool.container_name(params.get("container", ""))
+    if name is None:
+        sys.stderr.write("update-hold: container= must be a container's exact name (a letter or digit, then letters, "
+                         "digits, _ . -)\n")
+        return 2
+    reason = hktool.hold_field(params.get("reason", ""))
+    if not reason:
+        sys.stderr.write("update-hold: reason= is required: one line on what would go wrong tonight, and what to do\n")
+        return 2
+    try:
+        start = float(params.get("weigh_start", ""))
+    except ValueError:
+        start = float("nan")
+    if not math.isfinite(start):
+        sys.stderr.write("update-hold: weigh_start= must be epoch seconds: when the weigh that decided began\n")
+        return 2
+
+    if start > now:    # a weigh's start is a time that has passed (a weigh takes minutes), so none is allowed ahead of
+        #   this clock: the line then ends at most HOLD_S ahead of it, which is all the update script obeys
+        return refuse(out, "bad_start", "the weigh's start, %s, is in the future" % when_text(start))
+    end = int(math.floor(start)) + HOLD_S
+    if end <= now:    # (the end is the whole second below the start: a start 23 h 59 m 59.5 s ago ends now)
+        return refuse(out, "bad_start", "the weigh began at %s, and a hold lasts %d hours from its start: one from it "
+                      "would already have ended" % (when_text(start), HOLD_S // 3600))
+    found = compose_containers(run)
+    if found is None:
+        return refuse(out, "no_answer", "docker did not answer, so %s could not be checked; nothing was held" % name)
+    if name not in found:
+        return refuse(out, "not_compose", "no running compose container here is named %s; those that are: %s" % (
+            name, cell(", ".join(sorted(found)) or "none", 2000)))
+    ref = image_key(found[name])
+    shared = sorted(n for n, image in found.items() if n != name and image_key(image) == ref)
+    if shared:
+        return refuse(out, "shared_image", "%s shares its image %s with %s: dockcheck would pull it for %s, and compose "
+                      "would recreate %s with it" % (name, cell(found[name], 200), ", ".join(shared), shared[0], name))
+    ran = started_since(run, start)
+    if ran is None:
+        return refuse(out, "no_answer", "journalctl did not answer, so whether %s has started since the weigh began "
+                      "could not be checked; nothing was held" % HOLD_UNIT)
+    if ran:
+        return refuse(out, "run_started", "%s has started since the weigh began (%s): tonight's run is under way or "
+                      "done, and the next night is the next weigh's to decide" % (HOLD_UNIT, when_text(start)))
+
+    night = hktool.night_of(start)
+    with hktool.hold_lock(lock_file):
+        mine = [h for h in hktool.read_holds(hold_file) if h.name == name]
+        first = night
+        if mine and hktool.nights(mine[-1].night, night) in (1, 2) and hktool.nights(mine[-1].first, night):
+            first = mine[-1].first    # held the same night or the night before: the same run of holds
+        count = hktool.nights(first, night)
+        if count > HOLD_NIGHTS_MAX:
+            return refuse(out, "held_too_long", "%s was held %d nights in a row (from %s): it updates tonight, at most "
+                          "%d nights in a row" % (name, count - 1, first, HOLD_NIGHTS_MAX))
+        hktool.rewrite_holds(hold_file, lambda h: h.name != name and h.end > now - HOLD_S,
+                             Hold(end, night, first, name, reason))
+    report = Report()
+    report.status("ok", "%s is held out of the update until %s (night %d of %d)" % (name, when_text(end), count,
+                                                                                    HOLD_NIGHTS_MAX), "hold")
+    report.emit(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

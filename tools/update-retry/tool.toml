@@ -1,11 +1,12 @@
 title = "Retry a failed update"
-description = "Rerun a host's daily update unit, with only the steps that failed when its script reads the step hand-off, and report how it ended."
+description = "Rerun a host's daily update unit, with only the named steps when its script reads the step hand-off, and report how it ended. With release, it first removes that container's hold (the Updates card's Upgrade now)."
 changes = true
 auto = true
-label = "Retry the failed update steps ({unit})"
+label = "Run the update steps again ({unit})"
 host = "any"
-timeout = "90m"    # it waits for a whole update run (START_TIMEOUT 85 min, run:33); one measured run took 1.5 s (2026-11-07)
+timeout = "90m"    # it waits for a whole update run (START_TIMEOUT 85 min, in run); one measured run took 1.5 s (2026-11-07)
 
 [params]
 unit = { type = "choice", choices = ["update.service", "apt-daily-upgrade.service", "dnf-automatic.service"] }
 steps = { type = "text", default = "" }
+release = { type = "text", default = "", auto = false, description = "a held container whose hold is removed first (Upgrade now; only with unit update.service): a person's word, never a safe-list rule, which would undo every later hold" }
