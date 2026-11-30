@@ -144,6 +144,26 @@ def look_on(case):
             and (case["agent_state"], case["agent_last"]) != ("closing", "stopped"))
 
 
+def scout_turn_on(case):
+    """The case (a row, or None) is an open scout case with a turn at work on it, running or waiting on a prompt: what
+    `hk suggest`'s filing and `hk hold` must name. One test for both."""
+    return (case is not None and case["kind"] == "scout" and case["closed"] is None
+            and case["agent_state"] in ("running", "waiting"))
+
+
+def weigh_due(opened, at, zone):
+    """When the scheduled weigh a scout case opened at `opened` (epoch seconds) belongs to was due: the latest local
+    `at` at or before it, that day's or the day before's. A hold takes this as its weigh's start, never the turn's own
+    start: a scheduled turn that began late (housekeepd down at `at`, a slot or a limit) and a person's turn by day get
+    the time the weigh was due, so a run that started since then refuses their holds (update-hold's `run_started`) and
+    no hold of theirs reaches a later night, which the next weigh decides."""
+    local = datetime.datetime.fromtimestamp(opened, zone)
+    due = datetime.datetime.combine(local.date(), at, tzinfo=zone)
+    if due.timestamp() > opened:
+        due = datetime.datetime.combine(local.date() - datetime.timedelta(days=1), at, tzinfo=zone)
+    return due.timestamp()
+
+
 def priority_of(kind, urgent=False):
     if kind in ("rule", "security", "autofix"):
         return P_ALERT
@@ -634,8 +654,7 @@ class CaseBook:
         """The fields a filing shares, once what it says is checked and the key's memory allows it. SuggestRefused
         otherwise. A closed key takes `again`, whose line goes on top of the body. Under the lock."""
         scout = self.store.case(scout_case) if isinstance(scout_case, int) else None
-        if (scout is None or scout["kind"] != "scout" or scout["closed"] is not None
-                or scout["agent_state"] not in ("running", "waiting")):
+        if not scout_turn_on(scout):
             raise SuggestRefused(400, "no_scout_turn", "only a running scout turn can file a suggestion")
         known = self.config.secrets()
         key = idea_key(key)

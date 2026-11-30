@@ -47,7 +47,7 @@ from hkcore import scrub
 from hkcore.agent import PROMPT_GONE, AgentOff, AllowRefused, PromptGone, ScoutBusy
 from hkcore.cases import TEXT_MAX, NotesMarkers, SuggestRefused, TooLong, parse_after, resolve_verb, teach_verb
 from hkcore.config import find_host, parse_bool, tailnet_address
-from hkcore.engine import BUSY, FIXING, Stopping
+from hkcore.engine import BUSY, FIXING, HOLD_RUN_FAILED, HoldRefused, Stopping
 from hkcore.inventory import KINDS, OVERVIEW_KINDS, READ_LATE_S, WORDS_MAX
 from hkcore.proposals import ProposalRefused
 from hkcore.safelist import OFFER_GONE, SAFE_VERBS
@@ -650,7 +650,8 @@ class _Handler(BaseHTTPRequestHandler):
         raise _Reply(404, "not found")
 
     def _case_routes(self, method, path, query, who):
-        """The cases, the one-tap fix, host notes and Expected by item; None when `path` is none of them."""
+        """The cases, the one-tap fix, host notes, Expected by item, and what a turn says through hk (tell, settle, the
+        scout's suggest and hold); None when `path` is none of them."""
         srv, now = self.server, self.server.clock()
         if m := _FIX.fullmatch(path):
             self._method(method, "POST")
@@ -771,6 +772,13 @@ class _Handler(BaseHTTPRequestHandler):
             if who == "page":    # the scout's filing: nothing on the page says this
                 raise _Reply(403, "only hk suggest files a suggestion", code="cli_only")
             self._json(201, {"case": self._suggest(req, now)})
+            return True
+        if path == "/api/hold":
+            self._method(method, "POST")
+            req = self._object()
+            if who == "page":    # the scout's hold: nothing on the page says this
+                raise _Reply(403, "only hk hold holds a container", code="cli_only")
+            self._json(201, self._hold(req))
             return True
         return None
 
@@ -1224,6 +1232,29 @@ class _Handler(BaseHTTPRequestHandler):
                                                     again=again, security=security, now=now)
         except SuggestRefused as e:
             raise _Reply(e.status, str(e), code=e.code)
+
+    def _hold(self, req):
+        """{case, host, container, reason}: the scout's hold of one container for tonight (Engine.hold), run on an engine
+        worker so a stop finishes its run's row; returns {held, host, words}, the tool's words. Every refusal has its
+        code: a field of the wrong type is refused here under the code of what it fills, the rest are the engine's."""
+        for name in ("host", "container", "reason"):
+            if not isinstance(req.get(name), str):
+                raise _Reply(400, "%s: required text" % name, code="bad_" + name)
+        try:
+            case = self._case_of(req.get("case"))
+        except _Reply:    # no case at all can be a scout's: the engine says so, with its code
+            case = None
+        engine = self.server.engine
+        try:
+            words = engine.start_worker(engine.hold, (case, req["host"], req["container"], req["reason"]),
+                                        "hk-hold").result()
+        except HoldRefused as e:
+            raise _Reply(502 if e.code == HOLD_RUN_FAILED else 400, str(e), code=e.code)
+        except ToolOff as e:
+            raise _Reply(409, str(e), code="tool_off")
+        except LookupError as e:    # a host the tool doesn't run on, or the tool gone or broken
+            raise _Reply(404, str(e), code="cannot_run")
+        return {"held": req["container"].strip(), "host": req["host"].strip(), "words": words}
 
     def _expected(self, req, now):
         """{"host", "tool", "key", "expected"}: Expected by item (true, the default) or its Undo (false)."""

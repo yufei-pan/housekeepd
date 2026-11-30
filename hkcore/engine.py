@@ -28,11 +28,11 @@ from hkcore.blocks import (LEVEL_ORDER, Walker, buttons_for, drop_detail, drop_s
                            parse, verdict_text)
 from hkcore.buttons import ButtonFilter
 from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S,
-                          UNREACHABLE, CaseBook, _reason, needs_you)
+                          UNREACHABLE, CaseBook, _reason, needs_you, scout_turn_on, weigh_due)
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.inventory import InventoryFilter
-from hkcore.notify import DAILY_CAP, PRIORITY
+from hkcore.notify import DAILY_CAP, PRIORITY, clean_text
 from hkcore.proposals import Proposals
 from hkcore.runner import RunResult, run_tool
 from hkcore.safelist import SafeList
@@ -175,6 +175,11 @@ OFF_NO_WHY = "turned off"    # the reason when nobody gave one: Tool.off is neve
 # known-exploited or exposed CVE finding (the user's pick of 2026-11-26, Q46: a hold never delays an exposed container
 # or a known-exploited fix). Each refusal names its code, in its words and in /api/run's `code`.
 HOLD_EXPOSED, HOLD_UNKNOWN, HOLD_CVE = "hold_exposed", "hold_not_in_inventory", "hold_cve"
+# `hk hold` (Engine.hold): the scout's hold runs this core tool, whose params are `container`, `reason` and
+# `weigh_start`; its own refusals are its status line's key, `hold:<code>`
+HOLD_TOOL = "update-hold"
+HOLD_NO_TURN, HOLD_NO_AT, HOLD_BAD_REASON = "no_scout_turn", "not_scheduled", "bad_reason"
+HOLD_BAD_ARGUMENT, HOLD_RUN_FAILED = "bad_argument", "run_failed"
 HOLD_TIERS = ("kev", "net")    # the CVE watch's two tiers that raise findings: known-exploited, and exposed with no login
 CVE_CARRIER = re.compile(r"[^A-Za-z0-9._+@-]")    # tools/cve/run's carrier(): anything past its set is `_`,
 CVE_CARRIER_MAX = 103    # cut at its GROUP_NAME_MAX (a test holds both equal to the tool's)
@@ -188,7 +193,7 @@ def hold_cve_keys(name):
 
 
 class HoldRefused(ValueError):
-    """run_now's door refused a hold: the words (NOT_RUN's) and the refusal's `code`."""
+    """run_now's door refused a hold, or `Engine.hold` did: the words (they end ` [<code>]`) and the refusal's `code`."""
 
     def __init__(self, code, words):
         super().__init__(words)
@@ -913,6 +918,57 @@ class Engine:
                 raise HoldRefused(HOLD_CVE, NOT_RUN % (
                     "%s: %s on %s has an open CVE finding (%s), and a hold never delays its fix [%s]"
                     % (tool.name, name, host.name, key, HOLD_CVE)))
+
+    def hold(self, case_id, host_name, container, reason):
+        """`hk hold` (`POST /api/hold`): one container held out of tonight's update for the scout turn running on
+        `case_id`, by HOLD_TOOL through run_now's door, as that turn's own run (its row names the case; never by hand).
+        Returns the tool's words for the hold it wrote. HoldRefused, its code in its words and in `code`, for:
+        - `no_scout_turn`: the case is no open scout case with a turn at work (`scout_turn_on`, hk suggest's test too);
+        - `not_scheduled`: no `[scout] at`, so no weigh was due before a night's run;
+        - `bad_reason`: a reason with nothing in it once it is one line;
+        - the door's (`hold_*`), and the tool's own (its `fail [hold:<code>]` line: `run_started`, `left_out`, ...);
+        - `bad_argument`: an argument resolve_args or the tool refused (a ValueError, or the tool's exit 2);
+        - `run_failed`: a run that did not end well, or ended with no status line of the tool's: whether anything is
+          held is then not known.
+        LookupError for a host the tool doesn't run on (ToolOff, a LookupError, when it is off).
+        The weigh's start is the server's, never an argument: when the scheduled weigh the case belongs to was due
+        (`weigh_due` of `[scout] at`), so a turn that began late, or a person's by day, has its holds refused once that
+        night's run has started, and none of its holds reaches a later night. The reason is made one line and redacted of
+        the config's secrets and scrub's patterns before it reaches the hold file, as every stored line is."""
+        case = self.store.case(case_id) if isinstance(case_id, int) else None
+        if not scout_turn_on(case):
+            raise HoldRefused(HOLD_NO_TURN, "only a running scout turn holds a container: name its case in HK_CASE [%s]"
+                              % HOLD_NO_TURN)
+        at = self.config.scout.at
+        if at is None:
+            raise HoldRefused(HOLD_NO_AT, "the scout has no daily time ([scout] at), so no weigh was due before a night's "
+                                          "run, and a hold is for the night after one [%s]" % HOLD_NO_AT)
+        start = weigh_due(case["opened"], at, self.zone)
+        why = scrub.redact(one_line(clean_text(reason if isinstance(reason, str) else "")), self.config.secrets()).strip()
+        if not why:
+            raise HoldRefused(HOLD_BAD_REASON, "a hold needs its reason: one line on what would go wrong tonight, and "
+                                               "what to do first [%s]" % HOLD_BAD_REASON)
+        try:
+            r = self.run_now(HOLD_TOOL, host_name, {"container": container, "reason": why, "weigh_start": "%d" % start},
+                             False, lambda text: None, by_hand=False, confirm=True, case=case_id)
+        except HoldRefused:
+            raise
+        except ValueError as e:    # resolve_args' ArgError: a container left out, say
+            raise HoldRefused(HOLD_BAD_ARGUMENT, "%s [%s]" % (e, HOLD_BAD_ARGUMENT)) from None
+        if r.exit == 2 and not r.timed_out and not r.unreachable:    # the tool's own refusal of an argument
+            raise HoldRefused(HOLD_BAD_ARGUMENT, "%s refused an argument: %s [%s]" % (HOLD_TOOL, r.reason or "exit 2",
+                                                                                      HOLD_BAD_ARGUMENT))
+        if r.ok:
+            for f in parse(r.output).findings:
+                key = f.key if isinstance(f.key, str) else ""
+                if f.level == "fail" and key.startswith("hold:") and key[len("hold:"):]:
+                    code = key[len("hold:"):]
+                    raise HoldRefused(code, "%s [%s]" % (f.text, code))
+                if f.level == "ok" and key == "hold":
+                    return f.text
+        said = (r.reason or "it failed") if not r.ok else "no status line housekeepd reads"
+        raise HoldRefused(HOLD_RUN_FAILED, "%s did not end well (%s): whether the container is held is not known [%s]"
+                          % (HOLD_TOOL, said, HOLD_RUN_FAILED))
 
     def _mark_due(self, host_name, skip=None):
         """Every scheduled instance on the host is due now; one that is running starts again once it ends."""

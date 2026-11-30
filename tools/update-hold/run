@@ -2,22 +2,22 @@
 """Hold one compose container back from tonight's daily update (housekeepd fix tool `update-hold`; Python 3.9). The
 hold file's contract is the core README's "Holding a container back"; hktool reads and writes it.
 
-Arguments: `container` (its exact name), `reason` (one line: what would go wrong tonight, and what to do first) and
-`weigh_start` (epoch seconds: when the weigh that decided began; R22d's `hk hold` fills it from the scout's case).
+Arguments: `container` (its exact name), `reason` (one line: what would go wrong tonight, and what to do first),
+`weigh_start` (epoch seconds: when the weigh that decided began; `hk hold` gives the time the scout's daily look was
+due, never a typed one) and `skip` (the containers the host's own run leaves out of its container step, which a site
+sets as the param's default, as it sets container-updates' `skip`; empty in the core).
 
 A refusal prints one `fail [hold:<code>] <words>` line, writes nothing and exits 0: the tool answered, and the code is
 what a caller acts on (README). In the order they are checked:
 - bad_start: the weigh began after now (so its line could end over HOLD_S ahead, which the update script ignores), or
   its hold would already have ended (its end, the start's whole second plus HOLD_S, is not after now);
+- left_out: `skip` names the container: the host's own run leaves it out of its container step whatever the hold
+  says (one that step never updates, or one another step updates), so a hold would change nothing;
 - no_answer: docker gave no answer, so nothing could be checked;
 - not_compose: no running compose container has that exact name (the words name those that do); a compose container
   is what dockcheck updates, one with a non-empty `com.docker.compose.project.working_dir` label. A container with
   only the project label (Nextcloud AIO's, its mastercontainer excepted: that one has both) is none, and a hold of it
-  would hold nothing. What a site's own run leaves out of dockcheck this tool can't know, so a hold of such a
-  container is answered `ok` and changes nothing: AIO's mastercontainer, which AIO's own step updates, has its line
-  ignored by the script (`== hold ignored`, no `== held:` line); a container the site's run leaves out with its own
-  options is held like any other, and the card shows a hold whose Upgrade now changes nothing (R22d decides whether to
-  refuse those names; docs/limitations.md);
+  would hold nothing;
 - shared_image: another running compose container uses the same image reference: dockcheck's pull for that one would
   move this one's tag too, and compose would recreate this one with its stack (measured with dockcheck v0.8.4);
 - no_answer, again: journalctl gave no answer, so whether update.service has started could not be checked (read after
@@ -36,7 +36,7 @@ import sys
 import time
 
 import hktool
-from hktool import HOLD_FILE, HOLD_LOCK, HOLD_NIGHTS_MAX, HOLD_S, HOLD_UNIT, Hold, Report, cell, run_cmd
+from hktool import HOLD_FILE, HOLD_LOCK, HOLD_NIGHTS_MAX, HOLD_S, HOLD_UNIT, Hold, Report, cell, clean_step, run_cmd
 
 DOCKER_S = 30    # each question to docker, as the inventory asks its engine (hkinv.COMMAND_S); measured 13 to 16 ms
 #   (`docker ps`) and 18 to 22 ms (one `docker inspect` of all) on a host with 21 running containers, 14 of them
@@ -130,6 +130,11 @@ def main(argv=None, run=run_cmd, out=None, now=None, hold_file=HOLD_FILE, lock_f
     if not math.isfinite(start):
         sys.stderr.write("update-hold: weigh_start= must be epoch seconds: when the weigh that decided began\n")
         return 2
+    skip, bad = hktool.skip_names(params.get("skip", ""))
+    if skip is None:
+        sys.stderr.write("update-hold: skip= takes container names (two characters or more: a letter or digit first, "
+                         "then letters, digits, _ . -), not %s\n" % clean_step(bad, None))
+        return 2
 
     if start > now:    # a weigh's start is a time that has passed (a weigh takes minutes), so none is allowed ahead of
         #   this clock: the line then ends at most HOLD_S ahead of it, which is all the update script obeys
@@ -138,6 +143,9 @@ def main(argv=None, run=run_cmd, out=None, now=None, hold_file=HOLD_FILE, lock_f
     if end <= now:    # (the end is the start's whole second plus HOLD_S)
         return refuse(out, "bad_start", "the weigh began at %s, and a hold lasts %d hours from its start: one from it "
                       "would already have ended" % (when_text(start), HOLD_S // 3600))
+    if name in skip:
+        return refuse(out, "left_out", "this host's own update run leaves %s out of its container step whatever a hold "
+                      "says, so a hold would change nothing" % name)
     found = compose_containers(run)
     if found is None:
         return refuse(out, "no_answer", "docker did not answer, so %s could not be checked; nothing was held" % name)

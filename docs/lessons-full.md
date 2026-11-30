@@ -2067,3 +2067,49 @@ entries go last, in the same commit as the change:
   argument, in the tool's own spec, and let every automatic path read it there (the safe list, and the model's proposals,
   whose button would read as a plain Retry): never by matching a button's label, its key or a tool's name, and never by
   a flag each button must carry (a stored code would lose it).
+
+## 2026-11-30 A decision tied to a scheduled job's night takes the time the job was due, from the server
+- Changed: a new verb, `hk hold HOST CONTAINER (- | REASON...)`, and its route, `POST /api/hold` `{case, host,
+  container, reason}` (CLI token only), are how the scout holds a container out of tonight's update. The server checks
+  that `HK_CASE` names an open scout case with a turn at work (the one test `hk suggest` takes too), and runs
+  `update-hold` through `run_now`'s door as that turn's own run, with `weigh_start` its own: when the scout's daily look
+  was due, the latest `[scout] at` at or before the case opened (`cases.weigh_due`), never the turn's own start, and
+  never an argument. Each refusal has a code (`no_scout_turn`, `not_scheduled`, `bad_reason`, `bad_argument`,
+  `run_failed`, the door's `hold_*`, the tool's own). `hold` has no ask rule (`READ_VERBS`), and only the scout's allow
+  list lets it through (`Bash(hk hold:*)`).
+- Why we had to change: R22's design (2026-11-22) and the user's pick of 2026-11-26 (Q46 "Tell always, hold one a
+  night (Recommended)") have the scout hold, and R22c built the tool with `weigh_start` as the caller's. Its review
+  (F5) found the way a hold outlives its night: a weigh that begins after that night's run started (housekeepd down at
+  01:00 and back at 04:00, a usage limit, a person's `hk scout` by day) finds no run started since its own start, so
+  its hold is written, ends 24 hours after that start, and covers the next night's run; if the next 01:00 weigh says
+  "go" it writes nothing, and the old line still holds the container.
+- Original design was wrong because: it took "the weigh's start is that case's", the turn's own start. `run_started`
+  asks whether the run started since the weigh began, so a start taken from when the turn happened to begin answers for
+  the wrong night whenever the turn is late. Also, the design kept a verb of its own over an allow rule for `hk run
+  update-hold` on a reading not yet checked; Claude Code's permissions page settles it (read 2026-11-30): "Rules are
+  evaluated in order: deny, then ask, then allow", and "a matching ask rule prompts even when a more specific allow rule
+  also matches the same call", so `hk run`'s ask would win over any narrower allow.
+- Lesson: when a one-off instruction is tied to a scheduled job's night, stamp it with the time the scheduled decision
+  was due, filled by the server from the schedule, never with the time the deciding turn happened to begin: a decision
+  made late or by hand then meets the night's run already started and is refused, which is the night going undecided,
+  as it would with no decision at all, and no instruction outlives the next scheduled decision. And a write an agent may
+  make with no tap is a verb with no ask rule of its own, allowed by that agent's list alone, never a narrower allow
+  under a verb that asks: in Claude Code an ask outranks every allow.
+
+## 2026-11-30 A writer refuses what the receiver's own run leaves out, from the list the read takes
+- Changed: `update-hold` takes a `skip` param, read as `container-updates` reads its own (`hktool.skip_names`, the one
+  reader of both), empty in the core, and refuses a container it names with its own code (`left_out`: "this host's own
+  update run leaves <name> out of its container step whatever a hold says, so a hold would change nothing"), before it
+  asks docker anything. A site sets the same names as both tools' default, each pinned by its test to the place its
+  update script keeps them.
+- Why we had to change: R22c answered `ok [hold]` for a container the site's own run leaves out: one its own step
+  updates (Nextcloud AIO's mastercontainer carries dockcheck's compose label) had its line ignored by the script, and one
+  its `-e` always leaves out showed a hold whose Upgrade now changed nothing. With the scout holding, that `ok` would
+  also go into its summary as a hold that held.
+- Original design was wrong because: R22c took "the core can't know a site's exclusions" to mean "the writer answers
+  `ok` and the receiver sorts it out", a known gap. The core need not know them; the site can tell it, as it already
+  told the read (2026-11-30 "A read of what the run would take is told what that run leaves out").
+- Lesson: a writer of an instruction a receiver obeys takes the receiver's standing exclusions as input, from the same
+  site list the read of that receiver's run takes, through one reader, and refuses a name in it with a code of its own,
+  rather than answer `ok` for an instruction that changes nothing. This is 2026-11-30's "told what that run leaves out",
+  for the writer.
