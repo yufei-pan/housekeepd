@@ -1,5 +1,5 @@
 title = "Hold a container back from tonight's update"
-description = "Keep one compose container out of tonight's daily update (the update script passes it to dockcheck's -e). The scout holds at most one container a night (hk hold sets one_a_night); a hold typed by hand has no such limit. The hold ends by itself 24 hours after the weigh that decided it began; the Updates card shows it with an Upgrade now button."
+description = "Keep one compose container out of tonight's daily update (the update script passes it to dockcheck's -e). The hold ends by itself 24 hours after the weigh that decided it began; the Updates card shows it with an Upgrade now button."
 changes = true
 host = "any"
 timeout = "2m"    # its waits are 84 s at most: two docker questions (DOCKER_S 30 s each) and one journal read (JOURNAL_S
@@ -15,4 +15,3 @@ container = { type = "text", description = "the compose container's exact name" 
 reason = { type = "text", description = "one line: what would go wrong if it updated tonight, and what to do first" }
 weigh_start = { type = "number", description = "when the weigh that decided began, in epoch seconds: the hold ends 24 hours after it" }
 skip = { type = "text", default = "", description = "Containers the host's own update run leaves out of its container step (its dockcheck -e): a hold of one is refused, since it would change nothing. Container names, with commas or spaces between; empty leaves none out." }
-one_a_night = { type = "bool", default = false, auto = false, description = "true: refuse a container while another is held (a line the update script obeys now), unless this one is held too. `hk hold` (the scout's hold) sets it: the scout holds at most one container a night (the user's pick, 2026-11-26, \"hold one a night\"); a hold typed by hand leaves it false and holds as many as the person says. Never a safe-list rule and never a fix triage proposes." }

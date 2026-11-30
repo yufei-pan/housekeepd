@@ -837,20 +837,13 @@ reports it in its journal) and is no hold anywhere.
   compose recreates the held one with its stack, while a container on its own reference keeps its id, restarted only
   when it depends on a recreated one); journalctl not answering (`no_answer` again, asked after the checks above);
   `update.service` started since the weigh began, read from systemd's own start line (`_PID=1`,
-  `SD_MESSAGE_UNIT_STARTING`) in the journal (`run_started`); the 8th night in a row (`held_too_long`); and, only
-  with the param `one_a_night` true (default false, `auto = false`), a second container while another is held
-  (`one_a_night`: a line is live by the update script's own rule, `hktool.live_hold`, whatever night it is labelled and
-  whoever wrote it; checked under the hold file's lock after `held_too_long`, so two holds at once can't both pass; a
-  container that has a live line is the one held, so its renewal passes whoever else is held; a line the script
-  ignores, a container's own ended one included, counts for nothing; its words name each container held and until
-  when). The cap is the scout's: `Engine.hold` (`hk hold`) sets the param, and a
-  person's `hk run update-hold` or Tools form, their own word, leaves it off and holds as many as they say (the user's
-  pick of 2026-11-26, Q46, "hold one a night", its text: one container for one night, is about what the scout may
-  hold; the R22 design's worst case, that a steered look holds one non-exposed container a night, rests on it). The
-  count is what one night's run leaves out, so it takes a hold a person typed the evening before, which tonight's run
-  still obeys, as it takes one typed after midnight: a hold by hand can make the scout's hold of another container
-  refuse, and that container updates. A hold of a container whose line is for the
-  same night or the night before keeps its first night; anything else starts it again.
+  `SD_MESSAGE_UNIT_STARTING`) in the journal (`run_started`); and the 8th night in a row (`held_too_long`). A hold of a
+  container whose line is for the same night or the night before keeps its first night; anything else starts it again.
+  No check reads another container's line: each hold is one container for one night (the user's pick of 2026-11-26,
+  Q46: hold one container for one night when installing it would lose data or leave it down), and how many one
+  night's look holds is not counted, since no limit goes in before something real needs one. A look misled by a
+  page can at worst hold the non-exposed containers that pass the door, each for one night, each in full view with its
+  reason and Upgrade now, up to 7 nights in a row.
 - The door (`Engine._hold_door`, from `run_now`, for every caller and `by_hand` too, after the confirm): the inventory's
   open container row by that exact name on the host must exist (`hold_not_in_inventory`) and carry no `exposed:*` flag
   (`hold_exposed`), and no open finding of the CVE watch may have the container's group key on the known-exploited or
@@ -1500,9 +1493,8 @@ whose words are written for a turn on one case, and `[scout] notes` replaces `[a
 follows as ever. `agent-scout.md` makes the weigh its first task (R22's design, the user's pick of 2026-11-26, Q46 "Tell
 always, hold one a night (Recommended)"): for each host its notes name as one whose run obeys holds, `hk read
 container-updates <host>`, each container set against upstream's notes and install file at the new revision, the
-container's mounts, the inventory and the CVE watch; go (nothing said), go and tell (a suggestion), or hold (`hk hold`,
-one container a night at most, which `update-hold` enforces for `hk hold`) only where installing it that night would lose data or
-leave it down, never for a version number alone, never past a fix
+container's mounts, the inventory and the CVE watch; go (nothing said), go and tell (a suggestion), or hold (`hk hold`)
+only where installing it that night would lose data or leave it down, never for a version number alone, never past a fix
 of something exposed, never when it can't tell what the new version is, and with a hold the work to do first filed as a
 suggestion. The rules a hold must pass are the server's (`Engine.hold`, the door, update-hold), not the prompt's. The
 prompt's rule that nothing read here goes into a search or an address gains one exception, written in it: a public
@@ -3173,8 +3165,7 @@ worker (`start_worker`, so a stop finishes its run's row), which refuses, each a
 `cases.scout_turn_on`, `hk suggest`'s one test too), no `[scout] at` (`not_scheduled`: no look was due before a night's run), a reason with nothing
 in it once it is one line (`bad_reason`). Otherwise it runs `update-hold` (`HOLD_TOOL`) through `run_now`, confirmed,
 never by hand, with the case on the run's row, with `container`, the reason made one line and redacted of the config's
-secrets and scrub's patterns, `weigh_start` the look's due time (`weigh_due`) and `one_a_night` true (the scout's cap
-of one container a night, which the tool enforces); the length of a hold is no argument.
+secrets and scrub's patterns, and `weigh_start` the look's due time (`weigh_due`); the length of a hold is no argument.
 The door's refusals come back as they are; the tool's `fail [hold:<code>]` line becomes a refusal with that code;
 an argument `resolve_args` or the tool refused (its exit 2) is `bad_argument`; a run that did not end well, or ended with
 no status line of the tool's, is `run_failed` (502): whether anything is held is then not known. Every other refusal is

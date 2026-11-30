@@ -516,8 +516,7 @@ def test_the_scout_weighs_tonights_container_updates_first_in_general_words():
                   "alone", "Never when the new version fixes something exposed here", "no labels, no notes), don't hold",
                   "file the work to do first", "a run that has started since this look was due",
                   "a public image's `source` and `revision` labels", "which containers you weighed, what you held and "
-                  "what a refusal stopped", "one container a night at most", "when another is already held that night",
-                  "for every `hk read cve` and every `hk hold`", "a hold waits up to three minutes"):
+                  "what a refusal stopped", "for every `hk read cve` and every `hk hold`", "a hold waits up to three minutes"):
         assert words in text, words
     assert "You change nothing." not in text
     assert not re.search(r"\b\d\d?:\d\d\b", text)    # the hour is a config's (`[scout] at`); the fleet's names are the gate's

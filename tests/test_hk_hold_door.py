@@ -75,15 +75,6 @@ def test_a_container_the_door_allows_runs(e):
     assert [c[2]["container"] for c in holds(e)] == ["bot-core"]
 
 
-def test_a_hold_by_hand_leaves_the_scouts_cap_off(e):
-    """What `hk run update-hold` and the Tools form send (a person's word) is these arguments: `one_a_night`, the scout's
-    cap of one container a night (`Engine.hold` sets it), takes its default, false; it can't be offered as a rule."""
-    e.run_now("update-hold", "vps", ARGS, False, None, by_hand=True, confirm=True)
-    assert holds(e)[0][2]["one_a_night"] == "false"
-    param = e.tools["update-hold"].params["one_a_night"]
-    assert param.default == "false" and not param.auto
-
-
 @pytest.mark.parametrize("name, flags", [("dns", "exposed:tcp/53, exposed:udp/53"), ("web", "exposed:tunnel/8443"),
                                          ("crowded", "exposed:+7")])
 def test_an_exposed_container_is_refused_by_hand_too(e, name, flags):

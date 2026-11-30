@@ -4,10 +4,8 @@ hold file's contract is the core README's "Holding a container back"; hktool rea
 
 Arguments: `container` (its exact name), `reason` (one line: what would go wrong tonight, and what to do first),
 `weigh_start` (epoch seconds: when the weigh that decided began; `hk hold` gives the time the scout's daily look was
-due, never a typed one), `skip` (the containers the host's own run leaves out of its container step, which a site
-sets as the param's default, as it sets container-updates' `skip`; empty in the core) and `one_a_night` (true or
-false, default false: `hk hold` sets it, so the scout's hold meets the cap below; a hold typed by hand, through `hk
-run` or the Tools form, leaves it off and holds as many containers as the person says).
+due, never a typed one) and `skip` (the containers the host's own run leaves out of its container step, which a site
+sets as the param's default, as it sets container-updates' `skip`; empty in the core).
 
 A refusal prints one `fail [hold:<code>] <words>` line, writes nothing and exits 0: the tool answered, and the code is
 what a caller acts on (README). In the order they are checked:
@@ -27,14 +25,7 @@ what a caller acts on (README). In the order they are checked:
 - run_started: update.service has started since the weigh began: that night's run is under way or done. The script
   reads the hold file just before its container step, so whether a line written now would be read in time is not
   known, and it ends when the next weigh is due, before the next night's run: the next night is the next weigh's;
-- held_too_long: the container was held HOLD_NIGHTS_MAX nights in a row up to the night before: tonight it updates;
-- one_a_night, only with `one_a_night=true`: another container has a live line and this one has none, and the scout
-  holds one container a night at most (the user's pick, 2026-11-26, "hold one a night"): tonight this one updates. A
-  line is live by the update script's own rule (hktool.live_hold: now is before its end, and its end at most HOLD_S
-  ahead), whatever night it is labelled and whoever wrote it, so a hold a person typed yesterday evening and the run
-  still obeys counts, and a line of the container's own never blocks it. A container that has a live line is the one
-  held: its renewal passes whoever else is held, and its hold is only written again. The words name each container
-  held and until when.
+- held_too_long: the container was held HOLD_NIGHTS_MAX nights in a row up to the night before: tonight it updates.
 Otherwise it writes the container's line (its end the start's whole second plus HOLD_S; the first night kept from a hold
 of it for the same or the previous night, else this night), drops lines that ended over HOLD_S ago, keeps every other
 line, and prints `ok [hold] ...`. Argument errors exit 2.
@@ -145,10 +136,6 @@ def main(argv=None, run=run_cmd, out=None, now=None, hold_file=HOLD_FILE, lock_f
         sys.stderr.write("update-hold: skip= takes container names (two characters or more: a letter or digit first, "
                          "then letters, digits, _ . -), not %s\n" % clean_step(bad, None))
         return 2
-    one_a_night = params.get("one_a_night", "false").strip().lower()
-    if one_a_night not in ("true", "false"):
-        sys.stderr.write("update-hold: one_a_night= must be true or false\n")
-        return 2
 
     if start > now:    # a weigh's start is a time that has passed (a weigh takes minutes), so none is allowed ahead of
         #   this clock: the line then ends at most HOLD_S ahead of it, which is all the update script obeys
@@ -181,8 +168,7 @@ def main(argv=None, run=run_cmd, out=None, now=None, hold_file=HOLD_FILE, lock_f
 
     night = hktool.night_of(start)
     with hktool.hold_lock(lock_file):
-        holds = hktool.read_holds(hold_file)
-        mine = [h for h in holds if h.name == name]
+        mine = [h for h in hktool.read_holds(hold_file) if h.name == name]
         first = night
         if mine and hktool.nights(mine[-1].night, night) in (1, 2) and hktool.nights(mine[-1].first, night):
             first = mine[-1].first    # held the same night or the night before: the same run of holds
@@ -190,22 +176,6 @@ def main(argv=None, run=run_cmd, out=None, now=None, hold_file=HOLD_FILE, lock_f
         if count > HOLD_NIGHTS_MAX:
             return refuse(out, "held_too_long", "%s was held %d nights in a row (from %s): it updates tonight, at most "
                           "%d nights in a row" % (name, count - 1, first, HOLD_NIGHTS_MAX))
-        # `one_a_night` (the scout's hold, `hk hold`; a person's hold leaves it off): the user's pick, 2026-11-26, Q46
-        # "Tell always, hold one a night (Recommended)", its text: one container, for one night. That is about what one
-        # night's run leaves out, so the count is the script's own: every line it reads as live (hktool.live_hold),
-        # whatever night it is labelled (a person's line typed after the previous night's run is obeyed tonight and
-        # counts) and whoever wrote it; a line that is not live (the script ignores it) counts for nothing, a
-        # container's own stale one included. Checked here, under the lock, so two holds of two containers at once can't
-        # both pass. A container that has a live line is the one held: its hold is renewed, whoever else is held (the
-        # words, "updates tonight", would be false for it)
-        live = {}    # name: the latest end of its live lines
-        for h in holds:
-            if hktool.live_hold(h, now):
-                live[h.name] = max(h.end, live.get(h.name, 0))
-        if one_a_night == "true" and live and name not in live:
-            held = ", ".join("%s is already held until %s" % (n, when_text(e)) for n, e in sorted(live.items()))
-            return refuse(out, "one_a_night", "%s, and at most one container is held a night: %s updates tonight" % (
-                held, name))
         hktool.rewrite_holds(hold_file, lambda h: h.name != name and h.end > now - HOLD_S,
                              Hold(end, night, first, name, reason))
     report = Report()

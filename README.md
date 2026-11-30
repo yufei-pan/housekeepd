@@ -809,7 +809,7 @@ turn's own run, and answers 201 `{held, host, words}`, the tool's words. A refus
 answer's `code`. The engine's own words end with the code in brackets: `no_scout_turn` (the case is no scout turn at
 work, running or waiting for a tap), `not_scheduled` (no `[scout] at`: no look was due before a night's run),
 `bad_reason`, `bad_argument`, the door's `hold_exposed`, `hold_not_in_inventory` and `hold_cve`, and `update-hold`'s own
-(`run_started`, `left_out`, `not_compose`, `held_too_long`, `one_a_night`, ...). The route's own refusals carry the code
+(`run_started`, `left_out`, `not_compose`, `held_too_long`, ...). The route's own refusals carry the code
 only in `code`, their words ending as they are: `cli_only` (403, a page caller), a field of the wrong type
 (`bad_host`, `bad_container`, `bad_reason`), `cannot_run` (404, a host `update-hold` doesn't run on) and `tool_off`
 (409, `update-hold` is off). A run that did not end well is exit 1 (502, `run_failed`): whether the container is held is
@@ -1136,19 +1136,17 @@ itself. `update-hold` writes the line; the update script obeys it; the Updates c
 button. Who holds:
 - **The scout**, first thing in its daily look, with `hk hold <host> <container> <reason>` (see "hk and hwstat"): it
   weighs what `container-updates` lists against upstream's notes and install file, and holds only what would lose
-  data or leave the service down tonight, at most one container a night (the user's pick, 2026-11-26: "hold one a
-  night"; `hk hold` asks `update-hold` for that cap with its `one_a_night` param, see below). housekeepd fills the
-  weigh's start: when that look was due (`[scout] at`, that day's or, before it, the day before's), never when the
-  turn began. So a hold covers the first update run after the look was due and ends when
-  the next look is due; once a run has started since the look was due, its holds are refused `run_started`, so a look
-  that began after that night's run started (housekeepd down past it, a usage limit that long) or a person's `hk scout`
-  after it holds nothing, while a look that began late but before the run holds as usual. A person's `hk scout` begun
-  shortly before `at` and still on at `at` is that day's look (none opens at `at`), and its holds take the day before's
-  time, so they are refused or reach no run: that night goes unweighed. For its holds to reach the night's run,
-  `[scout] at` comes before the hour that run starts.
+  data or leave the service down tonight. A hold is one container for one night, and a night's look may hold more than
+  one: each is checked on its own, with no count across them. housekeepd fills the weigh's start: when that look was
+  due (`[scout] at`, that day's or, before it, the day before's), never when the turn began. So a hold covers the first
+  update run after the look was due and ends when the next look is due; once a run has started since the look was due,
+  its holds are refused `run_started`, so a look that began after that night's run started (housekeepd down past it, a
+  usage limit that long) or a person's `hk scout` after it holds nothing, while a look that began late but before the
+  run holds as usual. A person's `hk scout` begun shortly before `at` and still on at `at` is that day's look (none
+  opens at `at`), and its holds take the day before's time, so they are refused or reach no run: that night goes
+  unweighed. For its holds to reach the night's run, `[scout] at` comes before the hour that run starts.
 - **A person**, by hand: `hk run update-hold --host <host> container=<name> reason=<one line> weigh_start=<epoch
-  seconds>`, or the page's Tools form, with the weigh's start the person's own word. A hold by hand is not capped at
-  one container a night: that cap is the scout's, and a person holds as many as they say.
+  seconds>`, or the page's Tools form, with the weigh's start the person's own word.
 
 **The hold file** is `/var/lib/housekeepd-update-hold` on the host (root, 0600), written only by housekeepd's tools
 (`update-hold`, and `update-retry` releasing a container), whole each time through a temp file and a rename, never
@@ -1176,8 +1174,8 @@ empty (the last line's removal removes the file). One line per held container, f
 - Every run that gets as far as that place obeys every live line, a Retry's included (one that runs the container step
   leaves the container out of it); only Upgrade now removes a line first.
 
-**`update-hold`** (`container`, `reason`, `weigh_start`, `skip`, `one_a_night`; never `auto`, never a fix triage may
-propose) checks, in order, and refuses with one line `fail [hold:<code>] <why>`, writing nothing:
+**`update-hold`** (`container`, `reason`, `weigh_start`, `skip`; never `auto`, never a fix triage may propose) checks,
+in order, and refuses with one line `fail [hold:<code>] <why>`, writing nothing:
 - `bad_start`: the weigh began after now (its line would end over 24 hours ahead, which the script ignores), or its
   hold would already have ended (its end, the start's whole second plus 24 hours, is not after now);
 - `left_out`: `skip` names the container: the host's own run leaves it out of its container step whatever a hold says
@@ -1199,17 +1197,7 @@ propose) checks, in order, and refuses with one line `fail [hold:<code>] <why>`,
 - `run_started`: `update.service` has started since the weigh began (systemd's own start line in the journal): that
   night's run is under way or done, and the next night is the next weigh's;
 - `held_too_long`: it was held the 7 nights before this one in a row (the most nights in a row: the user's pick,
-  2026-11-26): it updates tonight;
-- `one_a_night`, only when the param `one_a_night` is `true` (default `false`, `auto = false`; `hk hold` sets it, a
-  person's `hk run` or Tools form does not): another container has a live line and this one has none (checked under the
-  hold file's lock, so two holds at once can't both pass), and the scout holds one container a night at most (the
-  user's pick, 2026-11-26, "hold one a night": one container for one night); the words name each container held and
-  until when, and this one updates tonight. A line is live by the update script's own rule: now is before its end, and
-  its end at most 24 hours ahead, whatever night it is labelled and whoever wrote it. So a hold a person typed (the
-  evening before, say) that tonight's run still obeys counts, and a hold by hand can make the scout's hold of another
-  container refuse (that container updates); a line the script ignores counts for nothing, a container's own ended one
-  included. A container that has a live line is the one held, so its renewal passes whoever else is held. The cap
-  bounds what one night's run leaves out for the scout's holds; a person's holds are not capped.
+  2026-11-26): it updates tonight.
 
 Otherwise it writes the line and prints `ok [hold] <name> is held out of the update until <time> (night <n> of 7)`.
 A hold of a container held the same night or the night before keeps that one's first night; a night with no hold for

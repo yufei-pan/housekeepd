@@ -176,9 +176,8 @@ OFF_NO_WHY = "turned off"    # the reason when nobody gave one: Tool.off is neve
 # or a known-exploited fix). Each refusal names its code, in its words and in /api/run's `code`.
 HOLD_EXPOSED, HOLD_UNKNOWN, HOLD_CVE = "hold_exposed", "hold_not_in_inventory", "hold_cve"
 # `hk hold` (Engine.hold): the scout's hold runs this core tool, which takes `container`, `reason` and `weigh_start` from
-# the caller, `skip` from the tool's own default (a site's list of what its run leaves out) and `one_a_night` true: the
-# cap of one container a night is the scout's, so only this caller sets it (a person's `hk run` or Tools form leaves it
-# at its default, false); its own refusals are its status line's key, `hold:<code>`
+# the caller and `skip` from the tool's own default (a site's list of what its run leaves out); its own refusals are its
+# status line's key, `hold:<code>`
 HOLD_TOOL = "update-hold"
 HOLD_NO_TURN, HOLD_NO_AT, HOLD_BAD_REASON = "no_scout_turn", "not_scheduled", "bad_reason"
 HOLD_BAD_ARGUMENT, HOLD_RUN_FAILED = "bad_argument", "run_failed"
@@ -928,9 +927,7 @@ class Engine:
         - `no_scout_turn`: the case is no open scout case with a turn at work (`scout_turn_on`, hk suggest's test too);
         - `not_scheduled`: no `[scout] at`, so no weigh was due before a night's run;
         - `bad_reason`: a reason with nothing in it once it is one line;
-        - the door's (`hold_*`), and the tool's own (its `fail [hold:<code>]` line: `run_started`, `left_out`, `one_a_night`,
-          ...): the scout's hold passes the tool's `one_a_night` param, so it holds at most one container a night, as
-          the user picked; a person's hold through `hk run` or the Tools form is their own word and is not capped;
+        - the door's (`hold_*`), and the tool's own (its `fail [hold:<code>]` line: `run_started`, `left_out`, ...);
         - `bad_argument`: an argument resolve_args or the tool refused (a ValueError, or the tool's exit 2);
         - `run_failed`: a run that did not end well, or ended with no status line of the tool's: whether anything is
           held is then not known.
@@ -953,8 +950,7 @@ class Engine:
             raise HoldRefused(HOLD_BAD_REASON, "a hold needs its reason: one line on what would go wrong tonight, and "
                                                "what to do first [%s]" % HOLD_BAD_REASON)
         try:
-            r = self.run_now(HOLD_TOOL, host_name, {"container": container, "reason": why, "weigh_start": "%d" % start,
-                                                    "one_a_night": "true"},
+            r = self.run_now(HOLD_TOOL, host_name, {"container": container, "reason": why, "weigh_start": "%d" % start},
                              False, lambda text: None, by_hand=False, confirm=True, case=case_id)
         except HoldRefused:
             raise

@@ -1633,9 +1633,9 @@ in an argument:
   EOF
 
 Exit: 0 held, 2 refused, with the reason, which ends with its code in brackets (an exposed container, one with an open
-known-exploited or exposed CVE, a run that already started since the look was due, too many nights in a row, another
-container already held that night, ...) except for a host the tool doesn't run on or a tool turned off, 1 the hold's
-run did not end well (whether it is held is not known), 3 housekeepd not answering."""
+known-exploited or exposed CVE, a run that already started since the look was due, too many nights in a row, ...)
+except for a host the tool doesn't run on or a tool turned off, 1 the hold's run did not end well (whether it is held
+is not known), 3 housekeepd not answering."""
 
 
 def cmd_hold(client, argv):
