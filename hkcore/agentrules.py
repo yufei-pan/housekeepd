@@ -14,13 +14,14 @@ from hkcore.cli import COMMANDS, TOOL_VERBS
 # 2026-11-30), which is also why a hold is a verb of its own and not an allow for `hk run update-hold`.
 READ_VERBS = {"status", "list", "history", "show", "read", "settle", "suggest", "hold", "dashboard", "inventory"}
 ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
-         "Bash(hk history:*)", "Bash(hk settle:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)", "Read(//var/log/**)",
-         "Read(//etc/**)", "Read(//proc/**)", "Read(//sys/**)", "Read(//usr/**)")
+         "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk settle:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)",
+         "Read(//var/log/**)", "Read(//etc/**)", "Read(//proc/**)", "Read(//sys/**)", "Read(//usr/**)")
 # The scout runs in `[agent] turn_mode`, like every turn nobody typed, so the same classifier guards it in `auto`.
 # No system paths: `hk read` reaches every host. `[scout] reads` come after these, and nothing of the site's allow.
 # Its two writes: `hk suggest`, and `hk hold`, whose every check is the server's (Engine.hold).
 SCOUT_ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
-               "Bash(hk history:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)", "Bash(hk suggest:*)", "Bash(hk hold:*)")
+               "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)", "Bash(hk suggest:*)",
+               "Bash(hk hold:*)")
 # What a turn has. Rules aren't a turn's reach: some tools never ask, so no mode or rule stops them. `--tools` is,
 # for the built-in ones. It names no MCP tool: the scout's spawn adds `--strict-mcp-config` for those. A list of
 # what's wanted, not of what isn't: new tools are left out until someone wants them. The scout reads the web with

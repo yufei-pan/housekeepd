@@ -70,11 +70,15 @@ class Fake:
 
 
 def hold(tmp_path, fake, container="bot-core", reason="its settings live in the container: copy them out first",
-         start=START, now=NOW, skip=None):
+         start=START, now=NOW, skip=None, one_a_night=None):
+    """One run of the tool, as `hk hold` makes it with `one_a_night=True`; by default as a person's hold is made (the
+    param left out, which is its default, false)."""
     out = io.StringIO()
     argv = ["container=" + container, "reason=" + reason, "weigh_start=%s" % start]
-    rc = mod.main(argv + ([] if skip is None else ["skip=" + skip]), run=fake, out=out, now=now,
-                  hold_file=str(tmp_path / "hold"), lock_file=str(tmp_path / "hold.lock"))
+    argv += [] if skip is None else ["skip=" + skip]
+    argv += [] if one_a_night is None else ["one_a_night=%s" % ("true" if one_a_night is True else one_a_night)]
+    rc = mod.main(argv, run=fake, out=out, now=now, hold_file=str(tmp_path / "hold"),
+                  lock_file=str(tmp_path / "hold.lock"))
     return rc, out.getvalue()
 
 
@@ -197,21 +201,51 @@ def test_past_seven_nights_in_a_row_it_is_refused_and_the_old_line_stays(tmp_pat
     assert "(night 7 of 7)" in out
 
 
-def test_a_second_container_the_same_night_is_refused_naming_the_held_one(tmp_path):
-    """The user's pick, 2026-11-26 (Q46): "hold one a night", its text: one container, for one night. A hold of
-    another container for the night that has a live line is refused with its own code, writes nothing, and the first
-    container's line stays."""
+def test_the_scouts_second_container_the_same_night_is_refused_naming_the_held_one(tmp_path):
+    """The user's pick, 2026-11-26 (Q46): "hold one a night", its text: one container, for one night. The scout's hold
+    (`one_a_night=true`, which `hk hold` sets) of another container for the night that has a live line is refused with
+    its own code, writes nothing, and the first container's line stays."""
     first = line("web", NIGHT)
     write(tmp_path, first)
-    rc, out = hold(tmp_path, Fake())
+    rc, out = hold(tmp_path, Fake(), one_a_night=True)
     assert rc == 0 and lines(tmp_path) == [first]
     assert out == ("```status\nfail [hold:one_a_night] web is already held for the night of %s, and at most one container "
                    "is held a night: bot-core updates tonight\n```\n" % NIGHT)
 
 
+@pytest.mark.parametrize("given", [None, False, "false", " FALSE "])
+def test_a_hold_by_hand_has_no_cap_so_a_second_container_the_same_night_passes(tmp_path, given):
+    """A person's typed `hk run update-hold` or the Tools form is their own word (RULES principle 6): the param is left
+    out, or false, and their second and third container are held beside the first."""
+    write(tmp_path, line("web", NIGHT))
+    for name in ("bot-core", "bot-db"):
+        rc, out = hold(tmp_path, Fake(), container=name, one_a_night=given)
+        assert rc == 0 and "ok [hold] %s is held" % name in out, out
+    assert sorted(l.split("\t")[3] for l in lines(tmp_path)) == ["bot-core", "bot-db", "web"]
+
+
+@pytest.mark.parametrize("given", ["yes", "1", "tonight"])
+def test_a_one_a_night_that_is_not_true_or_false_is_an_argument_error(tmp_path, given, capsys):
+    rc, out = hold(tmp_path, Fake(), one_a_night=given)
+    assert rc == 2 and out == "" and lines(tmp_path) == []
+    assert "one_a_night= must be true or false" in capsys.readouterr().err
+
+
 def test_a_renewal_of_the_container_held_that_night_passes_whoever_else_is_held(tmp_path):
+    """A person holds web by hand at 01:30; the scout holds bot-core, then holds it again with a better reason: bot-core
+    has a live line for this night, so it is the one held (the cap is for a second container), and the refusal's words,
+    "bot-core updates tonight", would be false while its line stays. Both lines are kept; bot-core's takes the new
+    reason and its first night."""
+    write(tmp_path, line("bot-core", NIGHT, first=night(-1)), line("web", NIGHT))
+    rc, out = hold(tmp_path, Fake(), reason="a better reason", one_a_night=True)
+    assert rc == 0 and "ok [hold] bot-core is held" in out and "(night 2 of 7)" in out, out
+    assert sorted(lines(tmp_path)) == sorted([line("web", NIGHT),
+                                              line("bot-core", NIGHT, first=night(-1), reason="a better reason")])
+
+
+def test_a_renewal_with_no_one_else_held_passes_too(tmp_path):
     write(tmp_path, line("bot-core", NIGHT, first=night(-1)))
-    rc, out = hold(tmp_path, Fake(), reason="a better reason")
+    rc, out = hold(tmp_path, Fake(), reason="a better reason", one_a_night=True)
     assert rc == 0 and "(night 2 of 7)" in out
     assert lines(tmp_path) == [line("bot-core", NIGHT, first=night(-1), reason="a better reason")]
 
@@ -225,27 +259,37 @@ def test_only_a_live_line_for_this_night_counts_toward_the_one_a_night(tmp_path)
     far = line("scratch", NIGHT, end=NOW + DAY + 1)    # ends over a day ahead: the script ignores it
     odd = "a line housekeepd did not write"
     write(tmp_path, before, ended, far, odd)
-    rc, out = hold(tmp_path, Fake())
+    rc, out = hold(tmp_path, Fake(), one_a_night=True)
     assert rc == 0 and "ok [hold] bot-core is held" in out, out
     assert lines(tmp_path)[:-1] == [before, ended, far, odd] and lines(tmp_path)[-1].split("\t")[3] == "bot-core"
 
 
-def test_two_holds_of_two_containers_at_once_let_one_through(tmp_path):
-    """The check and the write are under the one lock, so two writers can't both see an empty night."""
+def test_the_cap_reads_the_hold_file_under_the_lock_not_before_it(tmp_path, monkeypatch):
+    """Two scout holds of two containers at once: the check and the write are under the one lock, so the second sees the
+    first's line. Forced, not raced: this test is the first writer, paused inside the lock; the second hold is started,
+    shown to wait for the lock, and the first's line is written before it is let go. Read inside the lock the second is
+    refused every time; a read before the lock (or none) has already seen an empty file and holds a second container."""
     import threading
-    results = []
-    barrier = threading.Barrier(2)
+    arrived = threading.Event()
+    real_lock = hktool.hold_lock
 
-    def one(name):
-        barrier.wait()
-        results.append(hold(tmp_path, Fake(), container=name)[1])
-    threads = [threading.Thread(target=one, args=(n,)) for n in ("bot-core", "web")]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(30)
-    assert sorted(("ok [hold]" in r, "one_a_night" in r) for r in results) == [(False, True), (True, False)]
-    assert len(lines(tmp_path)) == 1
+    def watched_lock(path):
+        arrived.set()    # the second writer asks for the lock: whatever it read before this, it read before the lock
+        return real_lock(path)
+    monkeypatch.setattr(hktool, "hold_lock", watched_lock)
+    results = []
+    second = threading.Thread(target=lambda: results.append(hold(tmp_path, Fake(), container="web", one_a_night=True)))
+    with real_lock(str(tmp_path / "hold.lock")):
+        second.start()
+        assert arrived.wait(30), "the second hold never asked for the lock"
+        second.join(0.5)
+        assert second.is_alive(), "the second hold did not wait for the lock: %s" % results    # nothing past it ran
+        write(tmp_path, line("bot-core", NIGHT))    # the first writer's line, written while it holds the lock
+    second.join(30)
+    assert not second.is_alive()
+    [(rc, out)] = results
+    assert rc == 0 and "fail [hold:one_a_night] bot-core is already held" in out, out
+    assert lines(tmp_path) == [line("bot-core", NIGHT)]
 
 
 def test_a_night_with_no_hold_starts_the_count_again(tmp_path):
@@ -387,9 +431,12 @@ def test_a_hold_file_that_cant_be_read_is_an_honest_failure_that_writes_nothing(
 def test_the_tool_toml_marks_the_container_for_the_door_and_is_never_auto():
     tool = load_tools(HK / "tools", ["hub"], "hub")["update-hold"]
     assert tool.error is None and tool.changes and not tool.auto
-    assert tool.holds_container == "container" and sorted(tool.params) == ["container", "reason", "skip", "weigh_start"]
+    assert tool.holds_container == "container" and sorted(tool.params) == ["container", "one_a_night", "reason", "skip",
+                                                                           "weigh_start"]
     assert all(tool.params[p].default is None for p in ("container", "reason", "weigh_start"))    # each required
     assert tool.params["skip"].default == ""    # the core leaves none out: a site sets its own run's names
+    cap = tool.params["one_a_night"]    # the scout's cap, off for a person's hold; no safe-list rule or fix may carry it
+    assert (cap.type, cap.default, cap.auto) == ("bool", "false", False)
 
 
 @pytest.mark.parametrize("skip", ["bot-core", "web, bot-core", "web bot-core,bot-core"])

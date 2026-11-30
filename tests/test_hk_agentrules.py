@@ -88,8 +88,9 @@ def test_every_tool_verb_but_propose_has_an_ask_rule():
 
 def test_allow_is_the_specs_list():
     assert ALLOW == ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
-                     "Bash(hk history:*)", "Bash(hk settle:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)",
-                     "Read(//var/log/**)", "Read(//etc/**)", "Read(//proc/**)", "Read(//sys/**)", "Read(//usr/**)")
+                     "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk settle:*)", "Bash(hk inventory:*)",
+                     "Bash(hk inv:*)", "Read(//var/log/**)", "Read(//etc/**)", "Read(//proc/**)", "Read(//sys/**)",
+                     "Read(//usr/**)")
     assert "Read(//root/**)" not in ALLOW
     # /etc is read freely, so the deny on housekeepd's own folder only stops the plain spelling; the redaction of tool
     # results is what keeps a secret out of the model's view
@@ -387,8 +388,19 @@ def _scout_config(tmp_path, notes=None, reads=(), settings=None):
 def test_scout_tools_and_lists_are_the_rulings():
     assert SCOUT_TOOLS == ("Bash", "Read", "WebSearch", "WebFetch")    # the web as every other turn has it (2026-11-07)
     assert SCOUT_ALLOW == ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
-                           "Bash(hk history:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)", "Bash(hk suggest:*)",
-                           "Bash(hk hold:*)")
+                           "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)",
+                           "Bash(hk suggest:*)", "Bash(hk hold:*)")
+
+
+def test_every_short_name_of_a_read_verb_the_scout_and_the_general_turn_may_run_is_allowed_with_it():
+    """The allow lists are by verb, and a verb's other spellings (`ls`, `hist`, `inv`) are the same command (the
+    command table's own); a spelling left out of the list falls through to the mode (the classifier, or a tap). The
+    docs say each list holds "their short names"."""
+    for allow, verbs in ((SCOUT_ALLOW, ("status", "show", "read", "list", "history", "inventory")),
+                         (ALLOW, ("status", "show", "read", "list", "history", "inventory", "settle"))):
+        for word, command in cli.COMMANDS.items():
+            if command in verbs:
+                assert "Bash(hk %s:*)" % word in allow, (word, command)
 
 
 def _ruled(rules, command):

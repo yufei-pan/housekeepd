@@ -4,6 +4,7 @@ weigh start of its own: when the scout's daily look was due (`[scout] at`), neve
 began late or by day can't hold past the night's run. Each refusal has a code; only a scout turn at work holds (running,
 or waiting for the user's tap: `scout_turn_on`, `hk suggest`'s test too)."""
 import datetime
+import io
 import json
 from pathlib import Path
 import shutil
@@ -18,7 +19,7 @@ from hk_testlib import HK, make_tool, unix_request
 from hkcore import engine as hkengine
 from hkcore.cases import weigh_due
 from hkcore.config import ScoutConfig
-from hkcore.toolspec import load_tools
+from hkcore.toolspec import load_tools, resolve_args
 from test_hk_cli import base_env
 from test_hk_engine import HOSTS, NOW, RUN, make_engine, make_tools, result
 from test_hk_hold_door import INVENTORY, cve_finding, real_toml
@@ -117,7 +118,38 @@ def test_the_hold_reckons_the_weighs_start_in_the_engines_zone(tmp_path):
 def test_a_hold_runs_update_hold_with_the_looks_due_time_never_the_turns_own_start(e, opened):
     case = scout(e, opened)
     assert e.hold(case, "vps", "bot-core", REASON) == HELD
-    assert holds(e) == [{"container": "bot-core", "reason": REASON, "weigh_start": "%d" % DUE, "skip": ""}]
+    assert holds(e) == [{"container": "bot-core", "reason": REASON, "weigh_start": "%d" % DUE, "skip": "",
+                         "one_a_night": "true"}]    # the cap of one a night is the scout's: only `hk hold` sets it
+
+
+def test_the_scouts_second_container_a_night_is_refused_by_the_tool_it_runs_but_a_hold_by_hand_passes(e, tmp_path,
+                                                                                                    monkeypatch):
+    """End to end through the real tool (docker and the journal faked, the hold file in a temp folder): the arguments
+    `Engine.hold` gives update-hold, for two different containers in one night, make the tool refuse the second with
+    `one_a_night`; the arguments a person's `hk run` or the Tools form give it (the same, without `one_a_night`, which
+    resolve_args fills with its default) hold the second beside the first."""
+    from hk_testlib import load_run
+    from test_hk_tool_update_hold import Fake, NIGHT, NOW as TOOL_NOW, START
+    tool = load_run("update-hold")
+    hold_file, lock_file = tmp_path / "hold", tmp_path / "hold.lock"
+
+    def run_tool(args):
+        argv = ["%s=%s" % kv for kv in args.items()]
+        out = io.StringIO()
+        tool.main(argv, run=Fake(), out=out, now=TOOL_NOW, hold_file=str(hold_file), lock_file=str(lock_file))
+        return out.getvalue()
+    e.store.inventory_apply("vps", INVENTORY + [("container", "docker", "bot-db", "sha256:5", "running")], True,
+                            e.clock.t + 1)    # a second container the door lets through
+    case, scouts = scout(e), []
+    for container in ("bot-core", "bot-db"):
+        e.hold(case, "vps", container, REASON)
+        scouts.append({**holds(e)[-1], "weigh_start": "%d" % START})
+    assert "ok [hold] bot-core is held" in run_tool(scouts[0])
+    assert "fail [hold:one_a_night] bot-core is already held for the night of %s" % NIGHT in run_tool(scouts[1])
+    by_hand = {k: v for k, v in scouts[1].items() if k != "one_a_night"}    # as `hk run` gives it: the param's default
+    resolved = resolve_args(e.tools["update-hold"], by_hand, datetime.date(2026, 11, 1))
+    assert resolved["one_a_night"] == "false"
+    assert "ok [hold] bot-db is held" in run_tool(resolved)
 
 
 def test_a_hold_is_the_scout_turns_own_run_never_by_hand(e):

@@ -69,7 +69,7 @@ HOLD_USAGE = "Usage: hk hold [--json] HOST CONTAINER REASON... | -   (with HK_CA
 HOLD_TIMEOUT_S = 180
 #   180 s: the most one run of update-hold takes before housekeepd answers, and 31 s more. That is its tool.toml's
 #   timeout (2m = 120 s) and the runner's own allowances past it (runner.SSH_SETUP_S 25, DRAIN_S 2, and two 1 s joins
-#   of the readers: 149 s in all), then 30 s for the door, the store and the route. `hk hold` so hears a run that was
+#   of the readers: 149 s in all), then 31 s for the door, the store and the route. `hk hold` so hears a run that was
 #   killed at its limit, and never reports "not answering" (exit 3) for a hold that landed; the scout's prompt asks
 #   for a Bash timeout above it
 EXPECTED_USAGE = "Usage: hk expected HOST TOOL KEY [--undo] [--json]"
