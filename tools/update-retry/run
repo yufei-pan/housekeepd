@@ -27,7 +27,8 @@ hktool.parse_steps); `steps` never reaches a shell.
    anything else a `fail` with systemctl's words. No step is named from a read that didn't answer.
 
 `release` (the Updates card's Upgrade now on a held container, README "Holding a container back"): a container's
-exact name, or "" for none. After step 2, just before the hand-off, its lines leave the hold file
+exact name, or "" for none; only with unit=update.service (hktool.HOLD_UNIT, the one run that obeys holds: exit 2
+otherwise). After step 2, just before the hand-off, its lines leave the hold file
 (hktool.release_hold), so the run that follows updates it; every other hold stays. A file that can't be read or
 written is a `fail`, and nothing starts. The param is marked `auto = false`: a run that sets it never becomes a
 safe-list rule, which would undo every later hold of that container."""
@@ -118,6 +119,11 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
     if release and hktool.container_name(release) is None:
         sys.stderr.write("update-retry: release= must be a container's exact name (a letter or digit, then letters, "
                          "digits, _ . -), or empty\n")
+        return 2
+    if release and unit != hktool.HOLD_UNIT:    # only that unit's run reads the hold file: with another unit the line
+        #   would go, and that run updates no container
+        sys.stderr.write("update-retry: release= goes only with unit=%s, the run that obeys the holds\n"
+                         % hktool.HOLD_UNIT)
         return 2
     report = Report()
     try:

@@ -81,6 +81,14 @@ class Param:
     #   person's one-off override, such as update-retry's `release` of a held container
 
 
+def one_off(tool, args):
+    """Whether `args` give a value to a param of `tool` marked `auto = false`: a person's one-off override
+    (update-retry's `release` of a held container), which neither the safe list nor the triage model may repeat: a
+    rule for it would undo every later hold. Keys in any case, as resolve_args reads them."""
+    given = {str(k).strip().lower(): v for k, v in args.items()}
+    return any(not p.auto and str(given.get(name) or "").strip() for name, p in tool.params.items())
+
+
 @dataclass
 class Tool:
     name: str

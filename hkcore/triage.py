@@ -19,7 +19,7 @@ from hkcore.blocks import one_line as _line
 from hkcore.config import find_host
 from hkcore.llm import LLMError
 from hkcore.notify import clean_text
-from hkcore.toolspec import ArgError, overlay_file, resolve_args
+from hkcore.toolspec import ArgError, one_off, overlay_file, resolve_args
 
 # The level, the time limits and the run count come from the 2026-11-07 replay of real cases at each thinking level
 # (docs/design.md, Triage).
@@ -312,6 +312,8 @@ def _check_fix(fix, case, tools, hosts, today, seen="", known=()):
     args = _scalar_args(raw)
     if args is None:
         return None, "fix dropped: %s: args must be a table of plain values" % tool.name
+    if one_off(tool, args):    # a person's one-off (update-retry's `release` lifts a hold), under a plain Retry's label
+        return None, "fix dropped: %s: a value for a parameter that only a person gives" % tool.name
     try:
         resolved = resolve_args(tool, args, today)
     except ArgError as e:

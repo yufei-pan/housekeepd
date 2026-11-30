@@ -500,6 +500,23 @@ def test_a_params_auto_defaults_to_true_and_a_bad_one_is_a_broken_tool(tmp_path)
     assert tools["junk"].error == "param x: auto: expected true or false"
 
 
+@pytest.mark.parametrize("args, one", [({"unit": "u.service", "release": "bot-core"}, True),
+                                       ({"unit": "u.service", "RELEASE": "bot-core"}, True),
+                                       ({" Release ": " bot-core "}, True),
+                                       ({"release": 7}, True),
+                                       ({"unit": "u.service", "release": ""}, False),
+                                       ({"unit": "u.service", "release": "  "}, False),
+                                       ({"release": None}, False),
+                                       ({"unit": "u.service"}, False), ({}, False)])
+def test_one_off_is_a_value_for_a_param_marked_auto_false_in_any_case(tmp_path, args, one):
+    """What the safe list's offer and triage's fix check both read (a person's one-off: update-retry's `release`)."""
+    from hkcore.toolspec import one_off
+    make_tool(tmp_path, "retry", 'title = "R"\nchanges = true\nauto = true\n[params]\nunit = { type = "text" }\n'
+                                 'release = { type = "text", default = "", auto = false }\n', RUN)
+    tool = load_tools(tmp_path, HOSTS)["retry"]
+    assert tool.error is None and one_off(tool, args) is one
+
+
 def test_label_naming_an_unknown_param_is_a_spec_error(tmp_path):
     make_tool(tmp_path, "t", 'title = "T"\nchanges = true\nlabel = "Restart {x}"\n[params]\nunit = {}\n', RUN)
     make_tool(tmp_path, "pos", 'title = "T"\nlabel = "Restart {}"\n', RUN)

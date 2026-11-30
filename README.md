@@ -838,7 +838,8 @@ A tool is a folder in a tools folder: `tool.toml` and an executable `run`. Copy 
     [params]
     day = { type = "date", default = "today", description = "the day to chart" }
     # release = { type = "text", default = "", auto = false }   # auto = false: a run that gives it a value is a
-    #                     # person's one-off, never offered as a safe-list rule (an `auto` tool's other runs still are)
+    #                     # person's one-off, never offered as a safe-list rule and never a fix triage proposes (an
+    #                     # `auto` tool's other runs still are offered)
 
 A tool on the hub gets `HK_AGENT_COMMAND`, the `[agent] command`, and `HK_AGENT_PATH`, the `[agent] path` folders joined by `:`, when they are set; a tool on another host never does.
 
@@ -892,8 +893,9 @@ go in `tests/test_hk_tool_<name>.py`.
 When a host's daily update fails, the Updates card gives its finding a **Retry** button. The button runs
 `update-retry unit=<unit> steps=<the failed steps>`, which reruns only the steps that failed. A held container's
 **Upgrade now** runs the same tool for the step that held it, with `release=<container>` (see "Holding a container
-back"): it removes that container's hold just before the start, so the run updates it; a run that sets `release` is
-never offered as a safe-list rule.
+back"): it removes that container's hold just before the start, so the run updates it. `release` goes only with
+`unit=update.service`, the one run that obeys holds (any other unit exits 2); a run that sets it is never offered as a
+safe-list rule, and triage never proposes one.
 
 - **`steps`** is a JSON array of the raw step names from the unit's journal, with no spaces between items, such as
   `["app (all hosts)","demo-cli (user)"]`. `""` and `[]` both mean no step. It holds at most 10 names, each 1–120
@@ -1021,35 +1023,42 @@ it down (a volume upstream now mounts that it doesn't, a step to do before the n
 container of a host whose update script reads the hold file can be held, one line per container, and each hold ends by
 itself. `update-hold` writes the line; the update script obeys it; the Updates card shows it with an **Upgrade now**
 button. Who decides to hold is the caller's: `hk run update-hold --host <host> container=<name> reason=<one line>
-weigh_start=<epoch seconds>`, the weigh's start being when the decision began (a scheduled weigh fills it).
+weigh_start=<epoch seconds>`, the weigh's start being when the decision began (R22d's scheduled weigh will fill it;
+until then the caller types it).
 
 **The hold file** is `/var/lib/housekeepd-update-hold` on the host (root, 0600), written only by housekeepd's tools
 (`update-hold`, and `update-retry` releasing a container), whole each time through a temp file and a rename, never
 empty (the last line's removal removes the file). One line per held container, five tab-separated fields:
 
-1. when it ends, in epoch seconds: the weigh's start plus 24 hours, so it ends when the next daily weigh begins;
+1. when it ends, in epoch seconds: the weigh's start plus 24 hours, so it ends when the next daily weigh is due to
+   begin;
 2. the night it is for, `YYYY-MM-DD` (the weigh's local date);
 3. the first night of this run of holds (the same date, or the one a renewal kept);
 4. the container's exact name;
 5. the reason: one line (control characters, tabs and line ends become spaces), the rest of the line.
 
 **What the update script does with it** (a site's script that obeys holds):
-- It reads the file in its container step, only the end and the name of each line: the reason is never printed,
-  matched or run.
+- It reads the file on every run, a Retry of other steps included, just before its container step, only the end and
+  the name of each line: the reason is never printed, matched or run.
 - A line is live while now is before its end and the end is at most 24 hours ahead. Each live line's name joins the
-  containers the step leaves out (dockcheck's `-e`), and the step prints `== held: <name> (<step>)`, `<step>` being the
-  step's own name as a Retry names it. The Updates card reads that line; it never reads it as a failed step.
+  containers the container step leaves out (dockcheck's `-e`), and the script prints `== held: <name> (<step>)`,
+  `<step>` being that step's own name as a Retry names it, whether or not that run goes on to run the step. The Updates
+  card reads that line; it never reads it as a failed step.
 - A line that does not count is ignored with one line, `== hold ignored (<why>)`: a line past its end, one that ends
   more than 24 hours ahead, one with fewer than five fields, an end that is not 1 to 12 digits, a name a container
   can't have (Docker's rule: a letter or digit, then letters, digits, `_`, `.`, `-`; so no comma and no space), a
   container the script updates in a step of its own, an empty file, a file it can't read. A missing file is no hold.
-- Every run obeys every live line, a Retry's included; only Upgrade now removes a line first.
+- Every run obeys every live line, a Retry's included (one that runs the container step leaves the container out of
+  it); only Upgrade now removes a line first.
 
 **`update-hold`** (`container`, `reason`, `weigh_start`; never `auto`, never a fix triage may propose) checks, in order,
 and refuses with one line `fail [hold:<code>] <why>`, writing nothing:
-- `bad_start`: the weigh began more than a minute in the future, or 24 hours ago or more;
+- `bad_start`: the weigh began after now (its line would end over 24 hours ahead, which the script ignores), or 24 hours
+  ago or more;
 - `no_answer`: docker or journalctl did not answer;
-- `not_compose`: no running compose container there has that exact name (the words name those that do);
+- `not_compose`: no running compose container there has that exact name (the words name those that do). A compose
+  container is what dockcheck updates: one whose `com.docker.compose.project.working_dir` label is not empty. One with
+  only the project label (Nextcloud AIO's own containers, which AIO updates itself) is none;
 - `shared_image`: another running compose container uses the same image reference: its pull would move the held one's
   tag too, and compose would recreate the held one with its stack;
 - `run_started`: `update.service` has started since the weigh began (systemd's own start line in the journal): that

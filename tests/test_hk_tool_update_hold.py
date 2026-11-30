@@ -1,6 +1,7 @@
 """The update-hold fix tool (housekeepd/tools/update-hold/run), with a fake docker and journalctl and the hold file in a
 temp folder: it writes one container's line for one night, renews it keeping the first night, refuses past
 HOLD_NIGHTS_MAX nights in a row, and refuses with a code what it must not hold (README "Holding a container back")."""
+import fcntl
 import io
 import os
 import stat
@@ -19,26 +20,46 @@ START = time.mktime((2031, 6, 10, 1, 0, 0, 0, 0, -1))
 NOW = START + 300
 NIGHT = hktool.night_of(START)
 COMPOSE = {"bot-core": "example/bot:latest", "bot-db": "example/db:16", "web": "example/web"}
+# Running containers that dockcheck does not update: one that carries the compose project label and no working_dir
+# label (Nextcloud AIO's own do), and one made by `docker run`, with no compose label at all
+PROJECT_ONLY = {"aio-db": "example/aio-db:1"}
+BARE = {"scratch": "example/scratch"}
 
 
 class Fake:
-    """docker (ps, inspect) answering `containers` {name: image}, and journalctl answering whether update.service
-    started since --since (`started`: epoch seconds of its start lines). rc 1 for a command told to fail."""
+    """docker (ps, inspect) answering `containers` {name: image}, the compose ones (both compose labels), beside
+    PROJECT_ONLY and BARE; and journalctl answering whether update.service started since --since (`started`: epoch
+    seconds of its start lines). `docker ps --filter label=KEY` lists only the containers that have that label, and
+    inspect's format asks for the working_dir label's value (empty when there is none), as docker does. rc 1 for a
+    command told to fail."""
 
-    def __init__(self, containers=None, started=(), fail=()):
+    def __init__(self, containers=None, started=(), fail=(), project_only=None, bare=None):
         self.containers = dict(COMPOSE if containers is None else containers)
+        self.project_only = dict(PROJECT_ONLY if project_only is None else project_only)
+        self.bare = dict(BARE if bare is None else bare)
         self.started, self.fail, self.calls = list(started), set(fail), []
+
+    def labels(self):
+        """{name: (image, set of label keys)} of every running container."""
+        every = {n: (i, {mod.COMPOSE_DIR_LABEL, "com.docker.compose.project"}) for n, i in self.containers.items()}
+        every.update({n: (i, {"com.docker.compose.project"}) for n, i in self.project_only.items()})
+        every.update({n: (i, set()) for n, i in self.bare.items()})
+        return every
 
     def __call__(self, argv, timeout=10):
         self.calls.append(list(argv))
         if argv[0] in self.fail or " ".join(argv[:2]) in self.fail:
             return 1, "", "Cannot connect to the Docker daemon"
         if argv[:2] == ["docker", "ps"]:
-            assert "label=com.docker.compose.project" in argv
-            return 0, "".join("id-%s\n" % n for n in self.containers), ""
+            keys = [argv[i + 1][len("label="):] for i, a in enumerate(argv) if a == "--filter"]
+            return 0, "".join("id-%s\n" % n for n, (_, have) in self.labels().items() if set(keys) <= have), ""
         if argv[:2] == ["docker", "inspect"]:
-            by_id = {"id-" + n: n for n in self.containers}
-            return 0, "".join("/%s\t%s\n" % (by_id[i], self.containers[by_id[i]]) for i in argv[4:]), ""
+            assert mod.COMPOSE_DIR_LABEL in argv[3]    # the format reads the working_dir label's value
+            every = self.labels()
+            by_id = {"id-" + n: n for n in every}
+            return 0, "".join("/%s\t%s\t%s\n" % (by_id[i], every[by_id[i]][0],
+                                                   "/srv/" + by_id[i] if mod.COMPOSE_DIR_LABEL in every[by_id[i]][1]
+                                                   else "") for i in argv[4:]), ""
         if argv[0] == "journalctl":
             since = float(argv[argv.index("--since") + 1].lstrip("@"))
             return 0, "".join("Starting update.service - Daily Update Service...\n" for t in self.started
@@ -102,6 +123,33 @@ def test_a_container_that_is_not_a_running_compose_one_is_refused_naming_those_t
                                 "are: bot-core, bot-db, web\n```")
 
 
+@pytest.mark.parametrize("name", ["aio-db", "scratch"])
+def test_a_container_dockcheck_does_not_update_is_refused_as_no_compose_container(tmp_path, name):
+    """Nextcloud AIO's own containers carry the compose project label and no working_dir label: dockcheck skips them
+    ("not checked, no compose file"), so a hold of one would hold nothing. A `docker run` container has neither."""
+    rc, out = hold(tmp_path, Fake(), container=name)
+    assert rc == 0 and lines(tmp_path) == []
+    assert ("fail [hold:not_compose] no running compose container here is named %s; those that are: bot-core, bot-db, "
+            "web\n" % name) in out
+
+
+def test_the_compose_rule_is_a_working_dir_label_that_is_not_empty(tmp_path):
+    fake = Fake()
+    rc, out = hold(tmp_path, fake)
+    assert rc == 0 and len(lines(tmp_path)) == 1, out
+    ask = [c for c in fake.calls if c[:2] == ["docker", "inspect"]][0]
+    assert "index .Config.Labels \"com.docker.compose.project.working_dir\"" in ask[3]
+    assert mod.COMPOSE_DIR_LABEL == "com.docker.compose.project.working_dir"    # dockcheck v0.8.4's own label
+    ids = {a for a in ask[4:]}
+    assert ids == {"id-" + n for n in list(COMPOSE) + list(PROJECT_ONLY) + list(BARE)}    # none is left to a filter
+
+
+def test_the_other_containers_do_not_make_two_compose_ones_share_an_image(tmp_path):
+    """A container that dockcheck never pulls can't move a tag: it shares no image with the held one."""
+    rc, out = hold(tmp_path, Fake(project_only={"aio-db": "example/bot:latest"}, bare={"scratch": "example/bot"}))
+    assert rc == 0 and len(lines(tmp_path)) == 1, out
+
+
 def test_once_update_service_started_since_the_weigh_began_it_is_refused(tmp_path):
     fake = Fake(started=[START + 120])    # tonight's run started two minutes after the weigh began
     rc, out = hold(tmp_path, fake)
@@ -163,7 +211,8 @@ def test_other_lines_stay_unless_they_ended_over_a_day_ago(tmp_path):
 
 
 @pytest.mark.parametrize("image, other", [("example/bot:latest", "example/bot"), ("example/bot", "example/bot"),
-                                          ("registry.example:5000/bot@sha256:ab", "registry.example:5000/bot@sha256:ab")])
+                                          ("registry.example:5000/bot@sha256:ab", "registry.example:5000/bot@sha256:ab"),
+                                          ("registry.example:5000/bot", "registry.example:5000/bot:latest")])
 def test_a_container_sharing_its_image_reference_is_refused(tmp_path, image, other):
     rc, out = hold(tmp_path, Fake({"bot-core": image, "bot-worker": other, "web": "example/web"}))
     assert rc == 0 and lines(tmp_path) == []
@@ -176,10 +225,33 @@ def test_another_tag_of_the_same_image_is_not_shared(tmp_path):
     assert rc == 0 and len(lines(tmp_path)) == 1, out
 
 
-@pytest.mark.parametrize("start, words", [(NOW + 61, "is in the future"), (NOW - DAY, "over 24 hours ago")])
+@pytest.mark.parametrize("ref, other", [("registry.example:5000/bot", "registry.example:5000/bot:2"),
+                                        ("registry.example:5000/bot:2", "registry.example:5000/bot")])
+def test_a_registrys_port_is_no_tag(tmp_path, ref, other):
+    """`host:5000/app` is an image with no tag (so `:latest`), never a tag `5000/app` of `host`: it shares no
+    reference with another tag of the same image."""
+    rc, out = hold(tmp_path, Fake({"bot-core": ref, "bot-old": other}))
+    assert rc == 0 and len(lines(tmp_path)) == 1, out
+
+
+@pytest.mark.parametrize("start, words", [(NOW + 1, "is in the future"), (NOW + 0.001, "is in the future"),
+                                          (NOW + 61, "is in the future"), (NOW - DAY, "over 24 hours ago"),
+                                          (NOW - DAY + 0.5, "over 24 hours ago"), (1e300, "is in the future"), (-1e300, "over 24 hours ago")])
 def test_a_weigh_start_out_of_its_day_is_refused(tmp_path, start, words):
+    """Any start after now (a weigh takes minutes, so none is allowed ahead of the clock), and any a day old or more;
+    a number no time exists for is a refusal as well, never a traceback."""
     rc, out = hold(tmp_path, Fake(), start=start)
     assert rc == 0 and lines(tmp_path) == [] and "fail [hold:bad_start]" in out and words in out
+
+
+@pytest.mark.parametrize("start, now", [(NOW, NOW), (NOW - 0.5, NOW), (START, NOW + 0.7), (NOW - DAY + 1, NOW)])
+def test_the_line_it_writes_is_live_for_the_script_at_once_and_never_ends_over_a_day_ahead(tmp_path, start, now):
+    """The lessons' sentence: the receiver ignores a line ending further off than any writer of ours would set. A start
+    up to now gives an end at most 24 hours past the clock of this host, which the script's own read shares."""
+    rc, out = hold(tmp_path, Fake(), start=start, now=now)
+    assert rc == 0 and "ok [hold]" in out, out
+    [only] = hktool.read_holds(str(tmp_path / "hold"))
+    assert hktool.live_hold(only, now) and only.end <= now + DAY
 
 
 @pytest.mark.parametrize("fail, words", [("docker ps", "docker did not answer"),
@@ -204,6 +276,38 @@ def test_bad_arguments_exit_2_and_write_nothing(tmp_path, argv):
     rc = mod.main(argv, run=fake, out=io.StringIO(), now=NOW, hold_file=str(tmp_path / "hold"),
                   lock_file=str(tmp_path / "hold.lock"))
     assert rc == 2 and fake.calls == [] and lines(tmp_path) == []
+
+
+def test_the_hold_files_read_and_rewrite_both_happen_under_the_writers_lock(tmp_path, monkeypatch):
+    """Two writers (a hold, an Upgrade now) lose each other's line unless each reads and rewrites under one lock."""
+    lock = str(tmp_path / "hold.lock")
+    seen = []
+
+    def under_lock(real, what):
+        def wrapped(*a, **kw):
+            fd = os.open(lock, os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)    # taken by another open file: the lock is held
+                seen.append((what, False))
+            except BlockingIOError:
+                seen.append((what, True))
+            finally:
+                os.close(fd)
+            return real(*a, **kw)
+        return wrapped
+
+    monkeypatch.setattr(hktool, "read_holds", under_lock(hktool.read_holds, "read"))
+    monkeypatch.setattr(hktool, "rewrite_holds", under_lock(hktool.rewrite_holds, "rewrite"))
+    rc, out = hold(tmp_path, Fake())
+    assert rc == 0 and "ok [hold]" in out
+    assert seen == [("read", True), ("rewrite", True)]
+
+
+def test_a_hold_file_that_cant_be_read_is_an_honest_failure_that_writes_nothing(tmp_path):
+    (tmp_path / "hold").mkdir()    # a folder where the file should be
+    with pytest.raises(OSError):
+        hold(tmp_path, Fake())
+    assert os.listdir(str(tmp_path / "hold")) == [] and sorted(os.listdir(str(tmp_path))) == ["hold", "hold.lock"]
 
 
 def test_the_tool_toml_marks_the_container_for_the_door_and_is_never_auto():

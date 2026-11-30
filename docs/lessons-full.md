@@ -1953,8 +1953,9 @@ entries go last, in the same commit as the change:
 ## 2026-11-30 A hold is a line that ends by itself, and the run that obeys it says so with the step that did
 - Changed: a container can be kept out of one night's update. `update-hold` writes one line per container to a file on
   the host (`/var/lib/housekeepd-update-hold`, five tab-separated fields: the end in epoch seconds, the night, the first
-  night of the run of holds, the name, the reason); the site's update script reads only the end and the name, passes
-  each live line's name to dockcheck's `-e`, and prints `== held: <name> (<step>)`; the Updates card shows that line as
+  night of the run of holds, the name, the reason); the site's update script reads only the end and the name, on every
+  run just before its container step, passes each live line's name to dockcheck's `-e`, and prints `== held: <name>
+  (<step>)` whether or not that run goes on to run the step; the Updates card shows that line as
   a `warn` with an Upgrade now button that reruns `<step>` with the container released. All three are new contracts
   between the core and a site's scripts (README "Holding a container back").
 - Why we had to change: nothing could say "not tonight" for one container; R22's design (2026-11-22) and the user's
@@ -1963,19 +1964,27 @@ entries go last, in the same commit as the change:
   rerun the step that obeyed the hold, and the core knows no site's step names (a Retry carries the names a failed run
   printed): so the line carries its step, as a failed run's lines carry theirs. And a writer that rewrites a shared
   file must not drop the lines it can't read: the script names each in its journal (`== hold ignored (<why>)`), and an
-  edit that removed them would hide what a person wrote there.
+  edit that removed them would hide what a person wrote there. The first build also let two
+  rules of the writer drift from the receiver's: it took any container with the compose project label for one dockcheck
+  updates, when dockcheck's own rule is a non-empty `working_dir` label (Nextcloud AIO's own containers carry the
+  project label and no working_dir, and AIO updates them itself), so it answered "held" for a container nothing
+  held; and it took a weigh that began up to a minute ahead, so its line could end further ahead than the receiver
+  obeys and be ignored. Fixed: the writer takes dockcheck's rule, and refuses a start after now.
 - Lesson: a one-off instruction to a program that also runs on a schedule carries its own end, and the receiver
   ignores one whose end is further off than any writer of ours would set (2026-11-04's hand-off again, for a decision
   that must outlive one run but not two nights); the run that obeys it says so in a fixed shape its watcher reads, and
   that record names whatever the watcher's button must act on (the step), since the watcher can't know the receiver's
-  names. Every reader takes the same narrow rule for a line (here: fields, digits, Docker's own name rule), and a line
+  names; the receiver says so on every run, not only the run that obeys it, or a run that skips the step hides the
+  record. A writer that takes a name for such an instruction applies the receiver's own rule for which names are its
+  own, never a looser one that sounds the same, and sets an end no further off than the receiver obeys. Every reader
+  takes the same narrow rule for a line (here: fields, digits, Docker's own name rule), and a line
   that fails it is no instruction anywhere, said where it was read and kept where it was written.
 
 ## 2026-11-30 A rule every run of a tool must pass is a mark on the tool, read at the one door
 - Changed: `holds_container = "<param>"` in a tool.toml (needs `changes`, never `auto`) makes `Engine.run_now` refuse a
   run, whoever asks and by hand too, for a container the inventory has no row for, marks exposed, or that carries an
-  open known-exploited or exposed CVE finding, each refusal with its code (`HoldRefused`, `/api/run`'s `code`). The same
-  mark keeps the tool off triage's fix list.
+  open known-exploited or exposed CVE finding, each refusal with its code (`HoldRefused`, `/api/run`'s `code`; the words end `[<code>]`, which the 200-byte cut
+  of a fix code's reason spares: the words before it give way). The same mark keeps the tool off triage's fix list.
 - Why we had to change: a hold must never delay an exposed container or a known-exploited fix (the user's pick, Q46),
   and a hold can reach the tool through `hk run`, a fix code and, later, the scout's own verb: a check inside one route
   would need a second mark to close the others.
@@ -1988,9 +1997,10 @@ entries go last, in the same commit as the change:
   the old ones"). Sharpens 2026-11-06 "A rule that must hold on every path goes at the door they all pass".
 
 ## 2026-11-30 A person's one-off override is marked on its parameter, and never becomes a rule
-- Changed: a param may say `auto = false`. A run that gives it a value earns no safe-list offer
-  (`safelist.one_off`), while the tool's other runs still do. update-retry's new `release` (Upgrade now: remove one
-  container's hold, then rerun its step) is marked so.
+- Changed: a param may say `auto = false`. A run that gives it a value earns no safe-list offer and is
+  dropped from triage's fixes (`toolspec.one_off`, read by both), while the tool's other runs still do. update-retry's
+  new `release` (Upgrade now: remove one container's hold, then rerun its step; only with `unit=update.service`, the
+  one run that reads the hold file) is marked so.
 - Why we had to change: update-retry is `auto`, and its Retry should keep earning "Do this automatically next time";
   but an approved rule for an Upgrade now would run every time the card showed that container held, and undo every
   later hold.
@@ -1998,5 +2008,6 @@ entries go last, in the same commit as the change:
   whether it may run unattended"), as if every run of an `auto` tool were alike; one argument can turn a repair into
   the overriding of a decision.
 - Lesson: where one argument changes what a run means (an override of a decision, not a repair), say so on that
-  argument, in the tool's own spec, and let the automatic path read it there: never by matching a button's label, its
-  key or a tool's name, and never by a flag each button must carry (a stored code would lose it).
+  argument, in the tool's own spec, and let every automatic path read it there (the safe list, and the model's proposals,
+  whose button would read as a plain Retry): never by matching a button's label, its key or a tool's name, and never by
+  a flag each button must carry (a stored code would lose it).

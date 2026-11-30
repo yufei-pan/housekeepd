@@ -7,9 +7,13 @@ Arguments: `container` (its exact name), `reason` (one line: what would go wrong
 
 A refusal prints one `fail [hold:<code>] <words>` line, writes nothing and exits 0: the tool answered, and the code is
 what a caller acts on (README). In the order they are checked:
-- bad_start: the weigh began in the future, or HOLD_S or more ago, when a hold from it would already have ended;
+- bad_start: the weigh began after now (so its line could end over HOLD_S ahead, which the update script ignores), or
+  HOLD_S or more ago, when a hold from it would already have ended;
 - no_answer: docker or journalctl gave no answer, so nothing could be checked;
-- not_compose: no running compose container has that exact name (the words name those that do);
+- not_compose: no running compose container has that exact name (the words name those that do); a compose container
+  is what dockcheck updates, one with a non-empty `com.docker.compose.project.working_dir` label: a container that
+  carries only the project label (Nextcloud AIO's own, which AIO's mastercontainer updates) is none, and a hold of it
+  would hold nothing;
 - shared_image: another running compose container uses the same image reference: dockcheck's pull for that one would
   move this one's tag too, and compose would recreate this one with its stack (measured with dockcheck v0.8.4);
 - run_started: update.service has started since the weigh began: that night's run is under way or done, and a hold
@@ -31,12 +35,14 @@ from hktool import HOLD_FILE, HOLD_LOCK, HOLD_NIGHTS_MAX, HOLD_S, HOLD_UNIT, Hol
 DOCKER_S = 30    # each question to docker, as the inventory asks its engine (hkinv.COMMAND_S); measured 9 and 23 ms
 #   on a host with 18 compose containers (2026-11-30)
 JOURNAL_S = 20    # one journal read, as the Updates card gives its own (hktool.read_journal)
-CLOCK_SLACK_S = 60    # a weigh may have begun this far "in the future": the hub's clock and this host's may differ
-#   by seconds (both keep NTP time); a minute is far past that, and far short of a night
 # systemd's own line for a unit's start ("Starting <unit>..."), SD_MESSAGE_UNIT_STARTING in the public sd-messages.h;
 # matched with _PID=1, which a process in the unit can't forge (read on this fleet's update.service, 2026-11-30)
 UNIT_STARTING = "7d4958e842da4a758f6c1cdc7b36dcc5"
-COMPOSE_LABEL = "label=com.docker.compose.project"
+# dockcheck's own rule for "a compose container" (v0.8.4, check_image: no working_dir label, "not checked, no compose
+# file"): a non-empty working_dir label. The project label alone is not it: Nextcloud AIO's own containers carry
+# that one and no working_dir (read with docker inspect on a host running it, 2026-11-30), and AIO's mastercontainer
+# updates them, never dockcheck.
+COMPOSE_DIR_LABEL = "com.docker.compose.project.working_dir"
 
 
 def refuse(out, code, words):
@@ -57,22 +63,24 @@ def image_key(ref):
 
 
 def compose_containers(run):
-    """{name: image reference} of the running compose containers, or None when docker did not answer. The reference
-    is the one the container was made from (`.Config.Image`): `docker ps` shows an image id there once the tag moved."""
-    rc, out, _ = run(["docker", "ps", "-q", "--no-trunc", "--filter", COMPOSE_LABEL], DOCKER_S)
+    """{name: image reference} of the running compose containers (COMPOSE_DIR_LABEL non-empty), or None when docker did
+    not answer. The reference is the one the container was made from (`.Config.Image`): `docker ps` shows an image id
+    there once the tag moved."""
+    rc, out, _ = run(["docker", "ps", "-q", "--no-trunc"], DOCKER_S)
     if rc != 0:
         return None
     ids = out.split()
     if not ids:
         return {}
-    rc, out, _ = run(["docker", "inspect", "--format", "{{.Name}}\t{{.Config.Image}}"] + ids, DOCKER_S)
+    form = '{{.Name}}\t{{.Config.Image}}\t{{index .Config.Labels "%s"}}' % COMPOSE_DIR_LABEL
+    rc, out, _ = run(["docker", "inspect", "--format", form] + ids, DOCKER_S)
     if rc != 0:
         return None
     found = {}
     for line in out.splitlines():
-        name, sep, image = line.partition("\t")
-        if sep:
-            found[name.lstrip("/")] = image
+        f = line.split("\t", 2)
+        if len(f) == 3 and f[2]:
+            found[f[0].lstrip("/")] = f[1]
     return found
 
 
@@ -87,7 +95,12 @@ def started_since(run, start):
 
 
 def when_text(epoch):
-    return time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(epoch))
+    """An epoch time as the host's local time; the number itself when the platform has no such time (an argument of
+    1e300 is a number, so it is a refusal's words, never a traceback)."""
+    try:
+        return time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(epoch))
+    except (OverflowError, OSError, ValueError):
+        return cell("%g" % epoch, 40)
 
 
 def main(argv=None, run=run_cmd, out=None, now=None, hold_file=HOLD_FILE, lock_file=HOLD_LOCK):
@@ -111,9 +124,11 @@ def main(argv=None, run=run_cmd, out=None, now=None, hold_file=HOLD_FILE, lock_f
         sys.stderr.write("update-hold: weigh_start= must be epoch seconds: when the weigh that decided began\n")
         return 2
 
-    if start > now + CLOCK_SLACK_S:
+    if start > now:    # a weigh's start is a time that has passed (a weigh takes minutes), so none is allowed ahead of
+        #   this clock: the line then ends at most HOLD_S ahead of it, which is all the update script obeys
         return refuse(out, "bad_start", "the weigh's start, %s, is in the future" % when_text(start))
-    if start + HOLD_S <= now:
+    end = int(math.floor(start)) + HOLD_S
+    if end <= now:    # (the end is the whole second below the start: a start 23 h 59 m 59.5 s ago ends now)
         return refuse(out, "bad_start", "the weigh began at %s, over %d hours ago: a hold from it would already have "
                       "ended" % (when_text(start), HOLD_S // 3600))
     found = compose_containers(run)
@@ -136,7 +151,6 @@ def main(argv=None, run=run_cmd, out=None, now=None, hold_file=HOLD_FILE, lock_f
                       "done, and the next night is the next weigh's to decide" % (HOLD_UNIT, when_text(start)))
 
     night = hktool.night_of(start)
-    end = int(math.floor(start)) + HOLD_S
     with hktool.hold_lock(lock_file):
         mine = [h for h in hktool.read_holds(hold_file) if h.name == name]
         first = night

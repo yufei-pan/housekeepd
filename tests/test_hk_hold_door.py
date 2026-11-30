@@ -21,7 +21,8 @@ from test_hk_engine import HOSTS, RUN, feed, make_engine, make_tools, result
 ARGS = {"container": "bot-core", "reason": "copy the settings out first", "weigh_start": "1900000000"}
 INVENTORY = [("container", "docker", "bot-core", "sha256:1", "image:example/bot:latest running"),
              ("container", "docker", "dns", "sha256:2", "running exposed:tcp/53 exposed:udp/53"),
-             ("container", "docker", "web", "sha256:3", "running exposed:tunnel/8443")]
+             ("container", "docker", "web", "sha256:3", "running exposed:tunnel/8443"),
+             ("container", "docker", "crowded", "sha256:4", "running exposed:+7")]    # +7: the cut form, none left to name
 
 
 def real_toml(name):
@@ -63,12 +64,19 @@ def refused(e, code, **kw):
     return str(caught.value)
 
 
+def test_each_refusals_code_is_pinned():
+    """The code is an API (/api/run's 400 `code`, the words' last bracket): a rename must change this test."""
+    assert (hkengine.HOLD_EXPOSED, hkengine.HOLD_UNKNOWN, hkengine.HOLD_CVE) == (
+        "hold_exposed", "hold_not_in_inventory", "hold_cve")
+
+
 def test_a_container_the_door_allows_runs(e):
     e.run_now("update-hold", "vps", ARGS, False, None, by_hand=False, confirm=True)
     assert [c[2]["container"] for c in holds(e)] == ["bot-core"]
 
 
-@pytest.mark.parametrize("name, flags", [("dns", "exposed:tcp/53, exposed:udp/53"), ("web", "exposed:tunnel/8443")])
+@pytest.mark.parametrize("name, flags", [("dns", "exposed:tcp/53, exposed:udp/53"), ("web", "exposed:tunnel/8443"),
+                                         ("crowded", "exposed:+7")])
 def test_an_exposed_container_is_refused_by_hand_too(e, name, flags):
     words = refused(e, hkengine.HOLD_EXPOSED, container=name)
     assert "%s on vps is exposed beyond loopback and the tailnet (%s)" % (name, flags) in words
@@ -97,6 +105,26 @@ def test_a_cve_finding_on_anything_else_does_not_refuse(e, key, host):
     cve_finding(e, key, host)
     e.run_now("update-hold", "vps", ARGS, False, None, by_hand=True, confirm=True)
     assert len(holds(e)) == 1
+
+
+def test_the_door_reads_the_named_hosts_rows_and_findings_only(e):
+    """The same container name on two hosts: one's exposure and CVE finding never reach the other's hold."""
+    db = ("container", "docker", "bot-db", "sha256:5", "running")
+    e.store.inventory_apply("vps", INVENTORY + [db], True, e.clock.t + 1)
+    e.store.inventory_apply("hub", [("container", "docker", "bot-core", "sha256:9", "running exposed:tcp/80"), db],
+                            True, e.clock.t + 1)
+    run = lambda host, name: e.run_now("update-hold", host, {**ARGS, "container": name}, False, None, by_hand=True,
+                                       confirm=True)
+    run("vps", "bot-core")    # vps's bot-core is not exposed, hub's is
+    with pytest.raises(hkengine.HoldRefused) as caught:
+        run("hub", "bot-core")
+    assert caught.value.code == hkengine.HOLD_EXPOSED and "bot-core on hub is exposed" in str(caught.value)
+    cve_finding(e, "cve:kev/container/bot-db", "hub")    # an open finding on hub's bot-db only
+    run("vps", "bot-db")
+    with pytest.raises(hkengine.HoldRefused) as caught:
+        run("hub", "bot-db")
+    assert caught.value.code == hkengine.HOLD_CVE
+    assert [(c[1], c[2]["container"]) for c in holds(e)] == [("vps", "bot-core"), ("vps", "bot-db")]
 
 
 def test_a_fix_code_for_it_is_refused_at_the_same_door(e):
@@ -129,6 +157,45 @@ def test_a_hold_is_no_fix_triage_may_propose(e):
     fix, why = triage._check_fix({"tool": "update-hold", "args": ARGS}, {"host": "vps", "title": "x"}, e.tools,
                                  e.hosts, datetime.date.today())
     assert fix is None and why == "fix dropped: update-hold holds an update back, which fixes nothing"
+
+
+@pytest.mark.parametrize("key", ["release", "Release", " RELEASE "])
+def test_a_model_fix_that_lifts_a_hold_is_dropped_and_a_plain_retry_stays(e, key):
+    """update-retry's `release` is a person's one-off (`auto = false`): under triage's plain Retry label it would lift a
+    hold with one tap, against the hold's reason."""
+    case = {"host": "vps", "title": "daily update failed at node (update.service ended 'exit-code')"}
+    args = {"unit": "update.service", "steps": '["node"]'}
+    check = lambda a: triage._check_fix({"tool": "update-retry", "args": a}, case, e.tools, e.hosts,
+                                        datetime.date.today())
+    assert check(args)[0] == {"tool": "update-retry", "host": "vps", "args": {
+        "unit": "update.service", "steps": '["node"]', "release": ""}}
+    assert check({**args, key: ""})[0] is not None    # an empty one is no value
+    assert check({**args, key: "bot-core"}) == (None, "fix dropped: update-retry: a value for a parameter that only a "
+                                                       "person gives")
+
+
+LONG = "bot-" + "x" * 66    # 70 characters: each refusal's words pass FIX_REASON_MAX bytes (200) from 17 to 41
+
+
+@pytest.mark.parametrize("code", ["hold_not_in_inventory", "hold_exposed", "hold_cve"])
+def test_a_long_names_refusal_keeps_its_code_in_a_fix_codes_reason(e, code):
+    """A fix code's run that the door refuses ends its case line with the words' last bracket, the code, though the
+    reason is cut to 200 bytes: the words before it give way."""
+    if code != "hold_not_in_inventory":
+        flags = "running exposed:tcp/7771 exposed:tunnel/7771" if code == "hold_exposed" else "running"
+        e.store.inventory_apply("vps", INVENTORY + [("container", "docker", LONG, "sha256:9", flags)], True,
+                                e.clock.t + 1)
+    if code == "hold_cve":
+        cve_finding(e, hkengine.hold_cve_keys(LONG)[0])
+    words = refused(e, code, container=LONG)
+    assert len(words.encode()) > hkengine.FIX_REASON_MAX    # the cut has something to take
+    cid = e.finding_case(cve_finding(e, "cve:kev/container/other"), e.clock.t)
+    e.store.add_fix_code("kept", cid, "update-hold", "vps", {**ARGS, "container": LONG}, "Hold it", e.clock.t,
+                         e.clock.t + 3600, source="model")
+    e.run_fix("kept", e.clock.t)
+    wait_until(lambda: e.store.lines(cid)[-1]["text"].startswith("Hold it failed: not run: update-hold: "))
+    reason = e.store.lines(cid)[-1]["text"].split(" failed: ", 1)[1]
+    assert reason.endswith(" [%s]" % code) and len(reason.encode()) <= hkengine.FIX_REASON_MAX and holds(e) == []
 
 
 HELD = "warn [update-held:bot-core] bot-core not updated by the last run, held (night 1 of 7): copy the settings out"

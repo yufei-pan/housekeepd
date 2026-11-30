@@ -223,8 +223,13 @@ def fix_result(r, known=()):
 
 
 def _reason_cut(text, known):
-    """One line of `text`, cut to FIX_REASON_MAX bytes outside any span the door hides (scrub.cut)."""
-    return scrub.cut(one_line(text), FIX_REASON_MAX, known)
+    """One line of `text`, cut to FIX_REASON_MAX bytes outside any span the door hides (scrub.cut). A HoldRefused's
+    words end ` [<code>]`, and the code is what a reader acts on: the words before it give way, never the code."""
+    words = one_line(text)
+    tail = " [%s]" % text.code if isinstance(text, HoldRefused) else ""
+    if tail and words.endswith(tail):
+        return scrub.cut(words[:-len(tail)], FIX_REASON_MAX - len(tail), known) + tail
+    return scrub.cut(words, FIX_REASON_MAX, known)
 
 
 def _ruling(state, f, row):

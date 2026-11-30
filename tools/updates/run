@@ -9,11 +9,12 @@ through clean_step() uncut, and --detail shows the last 40 lines of a failed or 
 A failed run gets a Retry button (update-retry) carrying the raw step names exactly (hktool.steps_arg), or no button
 when they can't be carried exactly or hktool.retry_refusal says no. Each container update.service's last run held
 (`== held: <name> (<step>)`, hktool.held; README "Holding a container back") is a `warn` with its reason and night
-count from the hold file, and an Upgrade now button: update-retry for that step, releasing that container. A pending
-reboot's note gets a Reboot button (the `reboot` tool, on this host, with if_pending=true: it reboots only if a reboot
-is still pending), which only a person's tap runs. A read that gets no answer raises hktool.NoAnswer, and the card is
-then one line naming it, with exit 3; the read made only for a run's notes is the exception: card() prints the rest and
-exits 3. Only a unit's own Result that systemctl doesn't give fails the run (exit 1)."""
+count from the hold file, and an Upgrade now button where the Retry conditions allow one (retry_buttons): update-retry
+for that step, releasing that container. A pending reboot's note gets a Reboot button (the `reboot` tool, on this
+host, with if_pending=true: it reboots only if a reboot is still pending), which only a person's tap runs. A read
+that gets no answer raises hktool.NoAnswer, and the card is then one line naming it, with exit 3; the read made only
+for a run's notes is the exception: card() prints the rest and exits 3. Only a unit's own Result that systemctl
+doesn't give fails the run (exit 1)."""
 from collections import namedtuple
 import json
 import os
@@ -204,9 +205,10 @@ def boot_time_text(now, uptime):
 # -- judges ----------------------------------------------------------------------------------------------
 
 def held_text(name, holds, unread=""):
-    """The words of a held container's finding, from its line in the hold file (the last one, as the script reads them
-    all): `<name> not updated by the last run, held (night <n> of <N>): <reason>`. `holds` are the file's Holds and
-    `unread` why it could not be read ("" when it was). The reason is outside text: one printable line, never cut."""
+    """The words of a held container's finding, from its line in the hold file (the file's last line for the name:
+    update-hold keeps one line a name): `<name> not updated by the last run, held (night <n> of <N>): <reason>`. `holds`
+    are the file's Holds and `unread` why it could not be read ("" when it was). The reason is outside text: one
+    printable line, never cut."""
     mine = [h for h in holds if h.name == name]
     if unread:
         return "%s not updated by the last run, held (%s)" % (name, unread)

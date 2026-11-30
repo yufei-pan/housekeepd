@@ -320,11 +320,11 @@ class Watching(Fake):
         return super().__call__(argv, timeout)
 
 
-def upgrade(tmp_path, fake, release):
+def upgrade(tmp_path, fake, release, rules=None, updater=None, lock=None, unit_step=UPGRADE):
     out = io.StringIO()
-    rc = mod.main(UPGRADE + ["release=" + release], run=fake, out=out, now=NOW, only_file=fake.only,
-                  rules_file=str(tmp_path / "no-rules.txt"), reboot_updater=str(tmp_path / "no-updater"),
-                  hold_file=str(tmp_path / "hold"), hold_lock=str(tmp_path / "hold.lock"))
+    rc = mod.main(unit_step + ["release=" + release], run=fake, out=out, now=NOW, only_file=fake.only,
+                  rules_file=rules or str(tmp_path / "no-rules.txt"), reboot_updater=updater or str(tmp_path / "no-updater"),
+                  hold_file=str(tmp_path / "hold"), hold_lock=lock or str(tmp_path / "hold.lock"))
     return rc, out.getvalue()
 
 
@@ -351,11 +351,77 @@ def test_upgrade_now_while_the_unit_runs_releases_nothing(tmp_path):
     assert (tmp_path / "hold").read_text() == HELD % "bot-core"
 
 
-def test_a_hold_file_that_cant_be_written_starts_nothing(tmp_path):
+def test_a_hold_file_that_cant_be_read_starts_nothing(tmp_path):
     (tmp_path / "hold").mkdir()    # a folder where the file should be: it can't be read
-    fake = Watching(str(tmp_path / "only"), str(tmp_path / "x"))
+    fake = Watching(str(tmp_path / "only"), str(tmp_path / "hold"))
     rc, out = upgrade(tmp_path, fake, "bot-core")
     assert rc == 0 and fake.started() == [] and "fail [retry] could not release the hold on bot-core" in out
+
+
+def test_a_release_that_cant_be_written_starts_nothing_and_keeps_every_line(tmp_path):
+    """The write side (release_hold's lock, temp file and rename), apart from the read: the lock's folder is missing."""
+    (tmp_path / "hold").write_text(HELD % "bot-core" + HELD % "web")
+    fake = Watching(str(tmp_path / "only"), str(tmp_path / "hold"))
+    rc, out = upgrade(tmp_path, fake, "bot-core", lock=str(tmp_path / "no-folder" / "hold.lock"))
+    assert rc == 0 and fake.started() == [] and "fail [retry] could not release the hold on bot-core" in out
+    assert (tmp_path / "hold").read_text() == HELD % "bot-core" + HELD % "web" and not os.path.exists(fake.only)
+
+
+def test_a_refused_upgrade_now_keeps_the_hold(tmp_path):
+    """A site rule, a host whose update reboots it, a unit whose state systemctl did not give: each refusal comes
+    before the release, so the container stays held."""
+    (tmp_path / "hold").write_text(HELD % "bot-core")
+    rules = tmp_path / "rules.txt"
+    rules.write_text("skip vps update.service docker containers\n")
+    fake = Watching(str(tmp_path / "only"), str(tmp_path / "hold"))
+    rc, out = upgrade(tmp_path, fake, "bot-core", rules=str(rules))
+    assert rc == 0 and fake.calls == [] and "fail [retry] a site rule skips retries when docker containers fails" in out
+    assert (tmp_path / "hold").read_text() == HELD % "bot-core"
+    updater = tmp_path / "updater"
+    updater.write_text("#!/bin/sh\n")
+    updater.chmod(0o755)
+    fake = Watching(str(tmp_path / "only"), str(tmp_path / "hold"))
+    rc, out = upgrade(tmp_path, fake, "bot-core", updater=str(updater))
+    assert rc == 0 and fake.calls == [] and "fail [retry] this host's update ends with a reboot" in out
+    assert (tmp_path / "hold").read_text() == HELD % "bot-core"
+    fake = Watching(str(tmp_path / "only"), str(tmp_path / "hold"), show_rc=1)    # systemctl gives no state
+    rc, out = upgrade(tmp_path, fake, "bot-core")
+    assert rc == 0 and fake.started() == [] and "note [retry] systemctl did not answer" in out
+    assert (tmp_path / "hold").read_text() == HELD % "bot-core"
+
+
+@pytest.mark.parametrize("unit", ["apt-daily-upgrade.service", "dnf-automatic.service"])
+def test_release_goes_only_with_the_unit_that_reads_the_hold_file(tmp_path, unit, capsys):
+    """Only update.service's run obeys holds: with another unit the line would go and that run would update no
+    container. Exit 2, the file as it was, nothing started."""
+    (tmp_path / "hold").write_text(HELD % "bot-core")
+    fake = Watching(str(tmp_path / "only"), str(tmp_path / "hold"))
+    rc, out = upgrade(tmp_path, fake, "bot-core", unit_step=["unit=" + unit])
+    assert rc == 2 and out == "" and fake.calls == []
+    assert "release= goes only with unit=update.service" in capsys.readouterr().err
+    assert (tmp_path / "hold").read_text() == HELD % "bot-core"
+
+
+def test_release_with_update_service_in_any_case_is_still_taken(tmp_path):
+    (tmp_path / "hold").write_text(HELD % "bot-core")
+    fake = Watching(str(tmp_path / "only"), str(tmp_path / "hold"))
+    rc, out = upgrade(tmp_path, fake, "bot-core", unit_step=["unit= Update.Service ", UPGRADE[1]])
+    assert rc == 0 and "released the hold on bot-core" in out and not (tmp_path / "hold").exists()
+
+
+@pytest.mark.parametrize("silent", ["systemctl show update.service", "journalctl for update.service's log"])
+def test_a_read_with_no_answer_after_an_upgrade_now_still_says_it_released_the_hold(tmp_path, silent):
+    """The start's own exit decides the verdict, and the report still says the line was removed."""
+    (tmp_path / "hold").write_text(HELD % "bot-core" + HELD % "web")
+    fake = Watching(str(tmp_path / "only"), str(tmp_path / "hold"))
+    if silent.startswith("systemctl"):
+        fake.show_rc_after = 1
+    else:
+        fake.log_rc = 1
+    rc, out = upgrade(tmp_path, fake, "bot-core")
+    assert rc == 0 and len(fake.started()) == 1 and (tmp_path / "hold").read_text() == HELD % "web"
+    assert out.startswith("released the hold on bot-core\n") and "note [retry] systemctl start update.service exited 0, " \
+        "but %s gave no answer after it" % silent in out
 
 
 @pytest.mark.parametrize("release", ["bot,core", "bot core", "-x", "b"])
