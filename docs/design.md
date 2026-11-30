@@ -837,8 +837,12 @@ reports it in its journal) and is no hold anywhere.
   compose recreates the held one with its stack, while a container on its own reference keeps its id, restarted only
   when it depends on a recreated one); journalctl not answering (`no_answer` again, asked after the checks above);
   `update.service` started since the weigh began, read from systemd's own start line (`_PID=1`,
-  `SD_MESSAGE_UNIT_STARTING`) in the journal (`run_started`); and the 8th night in a row (`held_too_long`). A hold of a
-  container whose line is for the same night or the night before keeps its first night; anything else starts it again.
+  `SD_MESSAGE_UNIT_STARTING`) in the journal (`run_started`); the 8th night in a row (`held_too_long`); and a second
+  container the same night (`one_a_night`: another container's live line, by `hktool.live_hold`, is for this night;
+  checked under the hold file's lock after `held_too_long`, so two holds at once can't both pass; the user's pick of
+  2026-11-26, Q46, "hold one a night", its text: one container for one night; the R22 design's worst case,
+  that a steered look holds one non-exposed container a night, rests on it). A hold of a container whose line is for the
+  same night or the night before keeps its first night; anything else starts it again.
 - The door (`Engine._hold_door`, from `run_now`, for every caller and `by_hand` too, after the confirm): the inventory's
   open container row by that exact name on the host must exist (`hold_not_in_inventory`) and carry no `exposed:*` flag
   (`hold_exposed`), and no open finding of the CVE watch may have the container's group key on the known-exploited or
@@ -855,10 +859,13 @@ reports it in its journal) and is no hold anywhere.
   just before the hand-off and the start, so a running unit releases nothing; the run then obeys every other line.
   `release` goes only with `unit=update.service`, the one run that obeys the hold file (any other unit exits 2).
 - Who holds: the scout, through `hk hold` (`Engine.hold`, below), with the weigh's start the server's: when the
-  scout's daily look was due (`cases.weigh_due`: the latest `[scout] at` at or before the scout case opened), never the
-  turn's own start. So a hold covers the first update run after the look was due and ends when the next look is due,
-  and a look that began after that night's run had started (housekeepd down at `at`, a slot or a usage limit, a
-  person's `hk scout` after the run) has its holds refused `run_started`: none of them outlives the next look. Or a
+  scout's daily look was due (`cases.weigh_due`: that day's `[scout] at`, or the day before's when the case opened before
+  it), never the turn's own start. So a hold covers the first update run after the look was due and ends when the next
+  look is due, and a look that began after that night's run had started (housekeepd down past it, a slot or a usage
+  limit that long, a person's `hk scout` after the run) has its holds refused `run_started`: none of them outlives the
+  next look. A look that began late but before the run holds as usual. A person's `hk scout` begun just before `at` and
+  still on at `at` is that day's look (`maybe_scout` opens none), and its holds take the day before's time: refused, or
+  reaching no run, so that night goes unweighed (not an issue: it fails to tonight's behaviour, every container updates). Or a
   person, by hand (`hk run update-hold`, the Tools form), whose typed `weigh_start` is their own word. The script prints
   its `== held:` lines on every run that gets as far as its container step's place, a Retry of other steps included (its
   read of the file sits just before that step, which the card's read of a run's last lines still reaches), so the warn
@@ -1471,8 +1478,9 @@ terminal has no system prompt from us.
 other kind is a general turn. Its mode is `[agent] turn_mode`, as for every turn nobody typed, so in `auto` the same
 classifier guards it (it ran in `dontAsk` until 2026-11-07, beside a sealed web reader; see docs/lessons.md). Its `allow`
 is only `SCOUT_ALLOW` and each `[scout] reads` as `Read(//<path>)` and `Read(//<path>/**)`: no system paths, since
-`hk read` reaches every host, and none of the site's allow. `SCOUT_ALLOW` holds the read verbs and its two writes, `hk
-suggest` and `hk hold`, whose every check is the server's. Its `ask` and `deny` are every turn's and the site's, so a
+`hk read` reaches every host, and none of the site's allow. `SCOUT_ALLOW` holds `hk status`, `show`, `read`, `list`,
+`history` and `inventory` (with their short names) and its two writes, `hk suggest` and `hk hold`, whose every check is
+the server's; not the general allow's `hk settle`, which would close a note, and `hk dashboard` is no scout's. Its `ask` and `deny` are every turn's and the site's, so a
 write (`hk tell`, `hk run`) takes a tap and waits for the user, as anywhere; the site's other keys stay. A command outside
 `SCOUT_ALLOW` and the asks goes to the mode: the classifier in `auto`, a prompt in `default`. Rules are not the scout's
 reach, since some tools never ask (`ListAgents` and `SendMessage` ran in `dontAsk` with no denial and no prompt): its
@@ -1484,8 +1492,9 @@ whose words are written for a turn on one case, and `[scout] notes` replaces `[a
 follows as ever. `agent-scout.md` makes the weigh its first task (R22's design, the user's pick of 2026-11-26, Q46 "Tell
 always, hold one a night (Recommended)"): for each host its notes name as one whose run obeys holds, `hk read
 container-updates <host>`, each container set against upstream's notes and install file at the new revision, the
-container's mounts, the inventory and the CVE watch; go (nothing said), go and tell (a suggestion), or hold (`hk hold`)
-only where installing it that night would lose data or leave it down, never for a version number alone, never past a fix
+container's mounts, the inventory and the CVE watch; go (nothing said), go and tell (a suggestion), or hold (`hk hold`,
+one container a night at most, which `update-hold` enforces) only where installing it that night would lose data or
+leave it down, never for a version number alone, never past a fix
 of something exposed, never when it can't tell what the new version is, and with a hold the work to do first filed as a
 suggestion. The rules a hold must pass are the server's (`Engine.hold`, the door, update-hold), not the prompt's. The
 prompt's rule that nothing read here goes into a search or an address gains one exception, written in it: a public
@@ -3146,20 +3155,24 @@ wrong type is refused under the code of what it fills, and a `case` no row can h
 from stdin, which is how it keeps backticks, quotes and words a deny rule would match in an argument.
 
 `hk hold [--json] HOST CONTAINER (- | REASON...)` needs `HK_CASE` and posts `{case, host, container, reason}` to `POST
-/api/hold`, CLI token only (`cli_only` for a page caller), with a 150 s timeout (`HOLD_TIMEOUT_S`: update-hold's own 2
-minutes and half a minute more). Options end at HOST, and `-` after CONTAINER reads the reason from stdin, as for `hk
-suggest`. The route checks the fields' types (`bad_host`, `bad_container`, `bad_reason`) and starts `Engine.hold` on a
+/api/hold`, CLI token only (`cli_only` for a page caller), with a 180 s timeout (`HOLD_TIMEOUT_S`: the most one run of
+update-hold takes before housekeepd answers, 149 s with the runner's allowances past the tool's 2 minutes, and 30 s for
+the door, the store and the route; the scout's prompt asks for a Bash timeout above it). Options end at the reason's
+first word (`--` goes before a reason that starts with a dash), and `-` after CONTAINER reads the reason from stdin, as
+for `hk suggest`. The route checks the fields' types (`bad_host`, `bad_container`, `bad_reason`) and starts `Engine.hold` on a
 worker (`start_worker`, so a stop finishes its run's row), which refuses, each a `HoldRefused` whose words end
-` [<code>]`: a case that is no open scout case with a turn running (`no_scout_turn`; `cases.scout_turn_on`, `hk
-suggest`'s one test too), no `[scout] at` (`not_scheduled`: no look was due before a night's run), a reason with nothing
+` [<code>]`: a case that is no open scout case with a turn at work, running or waiting for a tap (`no_scout_turn`;
+`cases.scout_turn_on`, `hk suggest`'s one test too), no `[scout] at` (`not_scheduled`: no look was due before a night's run), a reason with nothing
 in it once it is one line (`bad_reason`). Otherwise it runs `update-hold` (`HOLD_TOOL`) through `run_now`, confirmed,
 never by hand, with the case on the run's row, with `container`, the reason made one line and redacted of the config's
 secrets and scrub's patterns, and `weigh_start` the look's due time (`weigh_due`); the length of a hold is no argument.
 The door's refusals come back as they are; the tool's `fail [hold:<code>]` line becomes a refusal with that code;
 an argument `resolve_args` or the tool refused (its exit 2) is `bad_argument`; a run that did not end well, or ended with
 no status line of the tool's, is `run_failed` (502): whether anything is held is then not known. Every other refusal is
-a 400, and a host the tool doesn't run on a 404 (`cannot_run`; 409 `tool_off` when it is off). The answer is 201 `{held,
-host, words}`, the tool's `ok [hold]` words. The CLI prints the words, or the refusal's words with exit 2 (1 for a 502).
+a 400, and a host the tool doesn't run on a 404 (`cannot_run`; 409 `tool_off` when it is off): those two and the route's
+own (`cli_only`, a field's type) carry the code only in the answer's `code`, their words ending as they are. The answer
+is 201 `{held, host, words}`, the tool's `ok [hold]` words. The CLI prints the words, or the refusal's words with exit 2
+(1 for a 502).
 
 `hk scout [--json]` posts to `/api/scout` and prints the case. It isn't in `READ_VERBS`, so it takes a tap under `HK_AGENT`, and
 since it is always bare, `ask_rules` also makes `Bash(*hk scout)`: the space in `Bash(*hk scout *)` may not match it.

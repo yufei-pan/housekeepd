@@ -175,8 +175,9 @@ OFF_NO_WHY = "turned off"    # the reason when nobody gave one: Tool.off is neve
 # known-exploited or exposed CVE finding (the user's pick of 2026-11-26, Q46: a hold never delays an exposed container
 # or a known-exploited fix). Each refusal names its code, in its words and in /api/run's `code`.
 HOLD_EXPOSED, HOLD_UNKNOWN, HOLD_CVE = "hold_exposed", "hold_not_in_inventory", "hold_cve"
-# `hk hold` (Engine.hold): the scout's hold runs this core tool, whose params are `container`, `reason` and
-# `weigh_start`; its own refusals are its status line's key, `hold:<code>`
+# `hk hold` (Engine.hold): the scout's hold runs this core tool, which takes `container`, `reason` and `weigh_start` from
+# the caller and `skip` from the tool's own default (a site's list of what its run leaves out); its own refusals are its
+# status line's key, `hold:<code>`
 HOLD_TOOL = "update-hold"
 HOLD_NO_TURN, HOLD_NO_AT, HOLD_BAD_REASON = "no_scout_turn", "not_scheduled", "bad_reason"
 HOLD_BAD_ARGUMENT, HOLD_RUN_FAILED = "bad_argument", "run_failed"
@@ -926,7 +927,7 @@ class Engine:
         - `no_scout_turn`: the case is no open scout case with a turn at work (`scout_turn_on`, hk suggest's test too);
         - `not_scheduled`: no `[scout] at`, so no weigh was due before a night's run;
         - `bad_reason`: a reason with nothing in it once it is one line;
-        - the door's (`hold_*`), and the tool's own (its `fail [hold:<code>]` line: `run_started`, `left_out`, ...);
+        - the door's (`hold_*`), and the tool's own (its `fail [hold:<code>]` line: `run_started`, `left_out`, `one_a_night`, ...);
         - `bad_argument`: an argument resolve_args or the tool refused (a ValueError, or the tool's exit 2);
         - `run_failed`: a run that did not end well, or ended with no status line of the tool's: whether anything is
           held is then not known.

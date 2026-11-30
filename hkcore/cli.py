@@ -66,9 +66,12 @@ SUGGEST_USAGE = ("Usage: hk suggest --key KEY --title TITLE [--host H]... [--aga
                  "BODY... | -   (with HK_CASE set)")
 SETTLE_USAGE = "Usage: hk settle [--json] [--] <answer>...   |   hk settle -   (with HK_CASE set)"
 HOLD_USAGE = "Usage: hk hold [--json] HOST CONTAINER REASON... | -   (with HK_CASE set)"
-HOLD_TIMEOUT_S = 150
-#   150 s: update-hold's own timeout (2m, the most its waits take) and half a minute more for the door and the route,
-#   so `hk hold` waits for the run's own end and never cuts a run that is still within its limit
+HOLD_TIMEOUT_S = 180
+#   180 s: the most one run of update-hold takes before housekeepd answers, and 31 s more. That is its tool.toml's
+#   timeout (2m = 120 s) and the runner's own allowances past it (runner.SSH_SETUP_S 25, DRAIN_S 2, and two 1 s joins
+#   of the readers: 149 s in all), then 30 s for the door, the store and the route. `hk hold` so hears a run that was
+#   killed at its limit, and never reports "not answering" (exit 3) for a hold that landed; the scout's prompt asks
+#   for a Bash timeout above it
 EXPECTED_USAGE = "Usage: hk expected HOST TOOL KEY [--undo] [--json]"
 TELL_USAGE = "Usage: hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] [--json] TEXT... | -"
 SAFE_USAGE = ("Usage: hk safe [list|ls] [--json]   |   hk safe pause|resume|remove ENTRY [--json]   |   "
@@ -1621,16 +1624,18 @@ The scout holds one container out of tonight's update with this, on a case runni
 installing it tonight unattended would lose data or leave it down. housekeepd decides the rest: the hold runs
 update-hold through the door every hold passes, its weigh's start is when the scout's daily look was due ([scout] at),
 never the turn's own start, and it ends when the next one is due. REASON is one line a phone shows: what would go wrong
-tonight, and what to do first. Options end at HOST; `-` alone after CONTAINER reads the reason from stdin, which is how
-it keeps quotes and words a rule would match in an argument:
+tonight, and what to do first. Options end at the reason's first word (put `--` before a reason that starts with a
+dash); `-` alone after CONTAINER reads the reason from stdin, which is how it keeps quotes and words a rule would match
+in an argument:
 
   hk hold web1 app-db - <<'EOF'
   The new image's install file mounts /data, which this container does not: copy it out and add the mount first.
   EOF
 
-Exit: 0 held, 2 refused with the reason and its code (an exposed container, one with an open known-exploited or
-exposed CVE, a run that already started since the look was due, too many nights in a row, ...), 1 the hold's run did
-not end well (whether it is held is not known), 3 housekeepd not answering."""
+Exit: 0 held, 2 refused, with the reason, which ends with its code in brackets (an exposed container, one with an open
+known-exploited or exposed CVE, a run that already started since the look was due, too many nights in a row, another
+container already held that night, ...) except for a host the tool doesn't run on or a tool turned off, 1 the hold's
+run did not end well (whether it is held is not known), 3 housekeepd not answering."""
 
 
 def cmd_hold(client, argv):

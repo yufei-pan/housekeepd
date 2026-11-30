@@ -2028,11 +2028,12 @@ entries go last, in the same commit as the change:
   skips the step hides the record. A writer that takes a name for such an instruction applies the receiver's own rule
   for the names it can know (dockcheck's label rule), never a looser one that sounds the same, and sets an end no
   further off than the receiver obeys. What only the receiver's own script leaves out (what its own step updates, or
-  what its own options always leave out) the writer can't know, so its `ok` for such a name is a known gap, and what
-  follows depends on the receiver: a container its own step updates (AIO's mastercontainer carries dockcheck's label,
+  what its own options always leave out) the core can't know, so R22c's `ok` for such a name was a known gap (closed in
+  R22d by the site telling the writer), and what followed depended on the receiver: a container its own step updates (AIO's mastercontainer carries dockcheck's label,
   so `update-hold` accepts it) has its line ignored, and the script says so; one its own `-e` already leaves out
-  prints `== held:` and changes nothing, and the card shows a hold whose button does nothing (R22d decides whether the
-  writer refuses those names). Every reader takes the same narrow rule for a line (here: fields, digits, Docker's own
+  prints `== held:` and changes nothing, and the card shows a hold whose button does nothing (R22d then took the site's
+  list as input and the writer refuses those names: the entry "A writer refuses what the receiver's own run leaves out"
+  below). Every reader takes the same narrow rule for a line (here: fields, digits, Docker's own
   name rule), and a line that fails it is no instruction anywhere: the site's script says where it ignored one, and a
   writer keeps it as it is.
 
@@ -2113,3 +2114,25 @@ entries go last, in the same commit as the change:
   site list the read of that receiver's run takes, through one reader, and refuses a name in it with a code of its own,
   rather than answer `ok` for an instruction that changes nothing. This is 2026-11-30's "told what that run leaves out",
   for the writer.
+
+## 2026-11-30 A bound the user set on what a model may change is the writer's, counted where the state is, under its lock
+- Changed: `update-hold` refuses a hold when another container already has a live line for the same night, with its own
+  code (`one_a_night`, its words naming the one held): `h.night == this night` and `hktool.live_hold` for every line but
+  the container's own, so a renewal of the container already held that night passes, and a hold by hand through `hk run
+  update-hold` meets the same refusal. The check is made under the hold file's lock, after `held_too_long`, in the
+  same hold of it as the read and the rewrite. The scout's prompt says "one container a night at most" and lists the
+  refusal.
+- Why we had to change: the user's pick was labelled "Tell always, hold one a night (Recommended)" and its text said
+  one container for one night (2026-11-26, Q46). The first build had no cap, on the design's table line "No
+  cap on holds a night" (RULES 11: no limit until there is a problem), while the design's own worst case, a page that
+  argues the scout into holding, said "at worst one non-exposed container a night". The final review (Fable, and three
+  Haiku slices) found the two disagreeing: a steered look could hold every non-exposed compose container that passes the
+  door (about eight on the one host that obeys holds), each up to 7 nights, with no tap.
+- Original design was wrong because: it filed the pick under "no number needed" because nothing had gone wrong yet. A
+  number the user gave is not a number the design must justify: it is the requirement, and the worst-case sentence of
+  the design rested on it. And a bound on a model's writes kept only in its prompt is text an outside page can argue
+  with.
+- Lesson: when the user's pick bounds how many of a thing a model may change in one run, the writer that owns the state
+  counts it, under the lock its writes take (two at once can't both pass), with a code of its own, counting what the
+  receiver would obey, passing a renewal of the one already counted, and naming it in the refusal so the caller can say
+  so; never the prompt alone, and never a table's "no cap until there is a problem" against the pick's own words.

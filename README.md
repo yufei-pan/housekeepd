@@ -705,7 +705,7 @@ holds a container with `hk hold`. Its first task is the weigh: for each host its
 holds, `hk read container-updates <host>`, each container listed set against upstream's notes and install file; it holds
 one only when installing it that night would lose data or leave it down, and files the work to do first as a
 suggestion (see "Holding a container back"). A public image's `source` and `revision` labels are the one thing read on
-a host it may put into an address, a fetch of that public repository. Anything else goes to the mode (the classifier in `auto`), and a write takes your tap, as on any turn. A word you type while the look is running (or waiting for a slot or a limit) joins it, under the same rules; a reply once it has ended is an ordinary turn in `typed_mode`. A `[scout] notes` file that can't be read stops only the scout (`hk scout` and `status.scout.why` say so), not your other turns. A look that failed with no `[scout] at` to retry it closes after 7 days idle. Its system prompt is `hkcore/agent-scout.md` and the `[scout] notes` file, in place of the
+a host it may put into an address, a fetch of that public repository. Anything else goes to the mode (the classifier in `auto`), and a write takes your tap, as on any turn. Its web reads (WebSearch, WebFetch) are in no allow list, so in `default` each waits for a tap, and a look that waits for one past the night's run holds nothing: the weigh wants `turn_mode = "auto"`. A word you type while the look is running (or waiting for a slot or a limit) joins it, under the same rules; a reply once it has ended is an ordinary turn in `typed_mode`. A `[scout] notes` file that can't be read stops only the scout (`hk scout` and `status.scout.why` say so), not your other turns. A look that failed with no `[scout] at` to retry it closes after 7 days idle. Its system prompt is `hkcore/agent-scout.md` and the `[scout] notes` file, in place of the
 agent's. Its first message says how many it may file today, and quotes what it already said (each dismissal with your
 reason, whatever its age), what its last seven runs ended with and what the inventory shows changed since. Until each
 host has a suggestion under the key `listeners:<host>`, it also asks for a review of that host's expected listeners still
@@ -805,12 +805,15 @@ other turn it takes a tap, and the server then refuses it. Exit 2 prints the ser
 "Holding a container back"), the same way: `HK_CASE` names its case, `-` reads the reason from stdin, only the scout's
 rules allow it, and the server decides the rest. It posts `{case, host, container, reason}` to `POST /api/hold` (CLI
 token only; a page caller gets 403, `cli_only`), which runs `update-hold` through the door every hold passes, as the
-turn's own run, and answers 201 `{held, host, words}`, the tool's words. A refusal is exit 2 with its words, which end
-with its code in brackets, also the answer's `code`: `no_scout_turn` (the case is no scout turn running),
-`not_scheduled` (no `[scout] at`: no look was due before a night's run), `bad_reason`, `bad_argument`, the door's
-`hold_exposed`, `hold_not_in_inventory` and `hold_cve`, and `update-hold`'s own (`run_started`, `left_out`,
-`not_compose`, `held_too_long`, ...); a host `update-hold` doesn't run on is `cannot_run`. A run that did not end well is
-exit 1 (502, `run_failed`): whether the container is held is then not known.
+turn's own run, and answers 201 `{held, host, words}`, the tool's words. A refusal is exit 2 with its words, and the
+answer's `code`. The engine's own words end with the code in brackets: `no_scout_turn` (the case is no scout turn at
+work, running or waiting for a tap), `not_scheduled` (no `[scout] at`: no look was due before a night's run),
+`bad_reason`, `bad_argument`, the door's `hold_exposed`, `hold_not_in_inventory` and `hold_cve`, and `update-hold`'s own
+(`run_started`, `left_out`, `not_compose`, `held_too_long`, `one_a_night`, ...). The route's own refusals carry the code
+only in `code`, their words ending as they are: `cli_only` (403, a page caller), a field of the wrong type
+(`bad_host`, `bad_container`, `bad_reason`), `cannot_run` (404, a host `update-hold` doesn't run on) and `tool_off`
+(409, `update-hold` is off). A run that did not end well is exit 1 (502, `run_failed`): whether the container is held is
+then not known.
 
 ## Events from other programs
 
@@ -1133,12 +1136,15 @@ itself. `update-hold` writes the line; the update script obeys it; the Updates c
 button. Who holds:
 - **The scout**, first thing in its daily look, with `hk hold <host> <container> <reason>` (see "hk and hwstat"): it
   weighs what `container-updates` lists against upstream's notes and install file, and holds only what would lose
-  data or leave the service down tonight. housekeepd fills the weigh's start: when that look was due (`[scout] at`,
-  that day's or, before it, the day before's), never when the turn began. So a hold covers the first update run after
-  the look was due and ends when the next look is due; once a run has started since the look was due, its holds are
-  refused `run_started`, so a look that began late (housekeepd down at `at`, a usage limit) or a person's `hk scout`
-  after that night's run holds nothing. For its holds to reach the night's run, `[scout] at` comes before the hour
-  that run starts.
+  data or leave the service down tonight, at most one container a night (the user's pick, 2026-11-26: "hold one a
+  night"). housekeepd fills the weigh's start: when that look was due (`[scout] at`, that day's or, before it, the
+  day before's), never when the turn began. So a hold covers the first update run after the look was due and ends when
+  the next look is due; once a run has started since the look was due, its holds are refused `run_started`, so a look
+  that began after that night's run started (housekeepd down past it, a usage limit that long) or a person's `hk scout`
+  after it holds nothing, while a look that began late but before the run holds as usual. A person's `hk scout` begun
+  shortly before `at` and still on at `at` is that day's look (none opens at `at`), and its holds take the day before's
+  time, so they are refused or reach no run: that night goes unweighed. For its holds to reach the night's run,
+  `[scout] at` comes before the hour that run starts.
 - **A person**, by hand: `hk run update-hold --host <host> container=<name> reason=<one line> weigh_start=<epoch
   seconds>`, or the page's Tools form, with the weigh's start the person's own word.
 
@@ -1191,7 +1197,12 @@ in order, and refuses with one line `fail [hold:<code>] <why>`, writing nothing:
 - `run_started`: `update.service` has started since the weigh began (systemd's own start line in the journal): that
   night's run is under way or done, and the next night is the next weigh's;
 - `held_too_long`: it was held the 7 nights before this one in a row (the most nights in a row: the user's pick,
-  2026-11-26): it updates tonight.
+  2026-11-26): it updates tonight;
+- `one_a_night`: another container has a live line for this night (checked under the hold file's lock, so two holds at
+  once can't both pass), and one container a night is the most held (the user's pick, 2026-11-26, "hold one a night":
+  one container for one night); the words name the one held, and this one updates tonight. A renewal of the
+  container already held that night passes; a hold by hand (`hk run update-hold`, the Tools form) meets the same
+  refusal.
 
 Otherwise it writes the line and prints `ok [hold] <name> is held out of the update until <time> (night <n> of 7)`.
 A hold of a container held the same night or the night before keeps that one's first night; a night with no hold for

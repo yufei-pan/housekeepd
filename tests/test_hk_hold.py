@@ -1,7 +1,8 @@
 """`hk hold` (docs/design.md, "hk and hwstat"; README "Holding a container back"): the scout's hold of one container out
 of tonight's update. housekeepd runs update-hold for it through run_now's door, as the scout turn's own run, with a
 weigh start of its own: when the scout's daily look was due (`[scout] at`), never the turn's own start, so a look that
-began late or by day can't hold past the night's run. Each refusal has a code; only a running scout turn holds."""
+began late or by day can't hold past the night's run. Each refusal has a code; only a scout turn at work holds (running,
+or waiting for the user's tap: `scout_turn_on`, `hk suggest`'s test too)."""
 import datetime
 import json
 from pathlib import Path
@@ -30,12 +31,12 @@ REASON = "its settings live in the container: copy them out first"
 SECRET = "gk-hold-test-secret-1"    # the config's triage key: a value the door redacts
 
 
-def engine_with(tmp_path, at=AT):
+def engine_with(tmp_path, at=AT, timezone="UTC"):
     folder = tmp_path / "tools"
     make_tools(folder)
     make_tool(folder, "update-hold", real_toml("update-hold"), RUN)    # the shipped tool.toml, a stand-in run
     e = make_engine(tmp_path, tools=load_tools(folder, [h.name for h in HOSTS]), scout=ScoutConfig(at=at),
-                    triage_key=SECRET)
+                    triage_key=SECRET, timezone=timezone)
     e.store.inventory_apply("vps", INVENTORY, True, e.clock.t)
     e.runner.script[("update-hold", "vps")] = OK
     return e
@@ -84,7 +85,7 @@ def at(zone, *when):
     (at(UTC, 2026, 11, 1, 0, 59), at(UTC, 2026, 10, 31, 1, 0)),    # before the day's time: yesterday's look
     (at(UTC, 2026, 11, 1, 23, 59), at(UTC, 2026, 11, 1, 1, 0)),
 ])
-def test_the_weighs_start_is_the_latest_time_the_look_was_due(opened, due):
+def test_the_weighs_start_is_the_time_the_look_was_due(opened, due):
     assert weigh_due(opened, AT, UTC) == due
 
 
@@ -97,6 +98,20 @@ def test_the_weighs_start_is_reckoned_in_the_configs_zone_across_a_clock_change(
 
 
 # -- Engine.hold ----------------------------------------------------------------------------------------------------
+
+def test_the_hold_reckons_the_weighs_start_in_the_engines_zone(tmp_path):
+    """A look opened at 09:00 Los Angeles time (17:00 UTC) on the day the clocks go back: that day's look was due at 01:00
+    PDT, 08:00 UTC. Reckoned in UTC, which is how every other test here runs, it was due at 01:00 UTC, seven hours
+    earlier."""
+    e = engine_with(tmp_path, timezone="America/Los_Angeles")
+    try:
+        e.hold(scout(e, at(PACIFIC, 2026, 11, 1, 9, 0)), "vps", "bot-core", REASON)
+        assert holds(e)[0]["weigh_start"] == "%d" % at(UTC, 2026, 11, 1, 8, 0)
+        assert weigh_due(at(PACIFIC, 2026, 11, 1, 9, 0), AT, UTC) != at(UTC, 2026, 11, 1, 8, 0)
+    finally:
+        e.close()
+        e.store.close()
+
 
 @pytest.mark.parametrize("opened", [DUE, DUE + 40, NOW, NOW + 6 * 3600])
 def test_a_hold_runs_update_hold_with_the_looks_due_time_never_the_turns_own_start(e, opened):
@@ -117,6 +132,13 @@ def test_the_reason_reaches_the_hold_file_as_one_line_redacted(e):
     reason = holds(e)[0]["reason"]
     assert SECRET not in reason and "\n" not in reason and "\t" not in reason and "\x1b" not in reason
     assert reason.startswith("first line second ") and reason.endswith(" [31m red")
+
+
+def test_a_scout_turn_waiting_for_a_tap_still_holds(e):
+    """`scout_turn_on` is a turn at work, running or waiting (a prompt open): the same test `hk suggest` takes. A hold
+    asked while the look waits on the user for another tool's tap is the look's own."""
+    assert e.hold(scout(e, state="waiting"), "vps", "bot-core", REASON) == HELD
+    assert len(holds(e)) == 1
 
 
 @pytest.mark.parametrize("state", ["idle", "", "queued", "limited"])
@@ -167,6 +189,8 @@ def test_the_doors_refusals_come_back_with_their_codes(e):
                  "would change nothing"),
     ("held_too_long", "bot-core was held 7 nights in a row (from 2026-10-25): it updates tonight, at most 7 nights in "
                       "a row"),
+    ("one_a_night", "web is already held for the night of 2026-11-01, and at most one container is held a night: "
+                    "bot-core updates tonight"),
 ])
 def test_the_tools_own_refusal_comes_back_with_its_code(e, code, words):
     e.runner.script[("update-hold", "vps")] = "```status\nfail [hold:%s] %s\n```\n" % (code, words)
@@ -278,6 +302,14 @@ def test_a_run_that_failed_is_a_502(srv):
     assert (status, answer["code"]) == (502, "run_failed")
 
 
+def test_a_tool_turned_off_is_a_409_tool_off_and_holds_nothing(srv):
+    case = scout(srv.engine)
+    srv.engine.set_tool_off("update-hold", "turned off for the test", "cli", srv.engine.clock.t)
+    status, answer = api_hold(srv, {"case": str(case), "host": "vps", "container": "bot-core", "reason": REASON})
+    assert (status, answer["code"]) == (409, "tool_off") and "update-hold is off" in answer["error"]
+    assert holds(srv.engine) == []
+
+
 def test_a_page_caller_is_refused(srv):
     from test_hk_web import post
     status, answer = post(srv, "/api/hold", {"case": scout(srv.engine), "host": "vps", "container": "bot-core",
@@ -303,6 +335,25 @@ def test_hk_hold_prints_a_refusal_with_its_code_and_exits_2(srv):
     assert code == 2 and out == "" and "dns on vps is exposed" in err and err.rstrip().endswith("[hold_exposed]")
 
 
+def test_hk_hold_exits_1_when_the_holds_run_did_not_end_well(srv):
+    """Whether anything is held is then not known: exit 1, no stdout, the 502's words with their code on stderr; 2 is
+    for a refusal, which says nothing was held."""
+    srv.engine.runner.script[("update-hold", "vps")] = result("update-hold", "vps", srv.engine.clock.t, "", exit=1,
+                                                              reason="exit 1: Traceback")
+    code, out, err = hk_hold(srv, ["vps", "bot-core", "a reason"], scout(srv.engine))
+    assert code == 1 and out == "" and "whether the container is held is not known" in err
+    assert err.rstrip().endswith("[run_failed]")
+
+
+def test_hk_hold_exits_2_for_a_tool_turned_off_and_for_a_host_it_does_not_run_on(srv):
+    case = scout(srv.engine)
+    code, out, err = hk_hold(srv, ["nowhere", "bot-core", "a reason"], case)
+    assert code == 2 and out == "" and "nowhere" in err
+    srv.engine.set_tool_off("update-hold", "turned off for the test", "cli", srv.engine.clock.t)
+    code, out, err = hk_hold(srv, ["vps", "bot-core", "a reason"], case)
+    assert code == 2 and out == "" and "update-hold is off" in err
+
+
 @pytest.mark.parametrize("argv, env_case, words", [
     (["vps", "bot-core"], "1", "the host, the container and the reason are needed"),
     (["vps"], "1", "the host, the container and the reason are needed"),
@@ -323,9 +374,11 @@ def test_hk_hold_help_says_how_and_exits_0(srv):
 
 
 def test_hk_hold_waits_longer_than_the_holds_run_may_take(monkeypatch):
-    """`hk hold` waits for the run's own end: its timeout is past update-hold's own (2m), where a GET's 15 s would cut
-    a run still within its limit and leave whether it held unknown."""
-    from hkcore import cli
+    """`hk hold` waits for the run's own end, however long the core lets it take: update-hold's timeout, the runner's
+    allowances past it (the ssh set-up, the readers' drain and their two 1 s joins) and some seconds for the door and the
+    route. A run killed at its limit then answers inside the wait, never as exit 3 "not answering" for a hold that
+    landed."""
+    from hkcore import cli, runner
     sent = []
 
     class Client:
@@ -336,4 +389,6 @@ def test_hk_hold_waits_longer_than_the_holds_run_may_take(monkeypatch):
     monkeypatch.setenv("HK_CASE", "5")
     assert cli.cmd_hold(Client(), ["vps", "bot-core", "why"]) == 0
     tool_s = load_tools(HK / "tools", ["vps"], "vps")["update-hold"].timeout    # seconds
-    assert sent == [("/api/hold", cli.HOLD_TIMEOUT_S)] and cli.HOLD_TIMEOUT_S > tool_s > cli.GET_TIMEOUT_S
+    longest_run = tool_s + runner.SSH_SETUP_S + runner.DRAIN_S + 2    # the 2: the readers' two 1 s joins
+    assert sent == [("/api/hold", cli.HOLD_TIMEOUT_S)]
+    assert cli.HOLD_TIMEOUT_S >= longest_run + 30 > longest_run > tool_s > cli.GET_TIMEOUT_S

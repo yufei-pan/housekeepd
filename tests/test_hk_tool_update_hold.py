@@ -197,6 +197,57 @@ def test_past_seven_nights_in_a_row_it_is_refused_and_the_old_line_stays(tmp_pat
     assert "(night 7 of 7)" in out
 
 
+def test_a_second_container_the_same_night_is_refused_naming_the_held_one(tmp_path):
+    """The user's pick, 2026-11-26 (Q46): "hold one a night", its text: one container, for one night. A hold of
+    another container for the night that has a live line is refused with its own code, writes nothing, and the first
+    container's line stays."""
+    first = line("web", NIGHT)
+    write(tmp_path, first)
+    rc, out = hold(tmp_path, Fake())
+    assert rc == 0 and lines(tmp_path) == [first]
+    assert out == ("```status\nfail [hold:one_a_night] web is already held for the night of %s, and at most one container "
+                   "is held a night: bot-core updates tonight\n```\n" % NIGHT)
+
+
+def test_a_renewal_of_the_container_held_that_night_passes_whoever_else_is_held(tmp_path):
+    write(tmp_path, line("bot-core", NIGHT, first=night(-1)))
+    rc, out = hold(tmp_path, Fake(), reason="a better reason")
+    assert rc == 0 and "(night 2 of 7)" in out
+    assert lines(tmp_path) == [line("bot-core", NIGHT, first=night(-1), reason="a better reason")]
+
+
+def test_only_a_live_line_for_this_night_counts_toward_the_one_a_night(tmp_path):
+    """A line for the night before is no hold for this one, though it can still be live (the night the clocks go forward
+    has 23 hours, so yesterday's line ends an hour after today's weigh begins); nor is one the script would ignore (ended,
+    or ending over a day ahead), nor one that does not read."""
+    before = line("web", night(-1), end=NOW + 3600)    # live now, for the night before
+    ended = line("bot-db", NIGHT, end=NOW)    # its end is not after now
+    far = line("scratch", NIGHT, end=NOW + DAY + 1)    # ends over a day ahead: the script ignores it
+    odd = "a line housekeepd did not write"
+    write(tmp_path, before, ended, far, odd)
+    rc, out = hold(tmp_path, Fake())
+    assert rc == 0 and "ok [hold] bot-core is held" in out, out
+    assert lines(tmp_path)[:-1] == [before, ended, far, odd] and lines(tmp_path)[-1].split("\t")[3] == "bot-core"
+
+
+def test_two_holds_of_two_containers_at_once_let_one_through(tmp_path):
+    """The check and the write are under the one lock, so two writers can't both see an empty night."""
+    import threading
+    results = []
+    barrier = threading.Barrier(2)
+
+    def one(name):
+        barrier.wait()
+        results.append(hold(tmp_path, Fake(), container=name)[1])
+    threads = [threading.Thread(target=one, args=(n,)) for n in ("bot-core", "web")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert sorted(("ok [hold]" in r, "one_a_night" in r) for r in results) == [(False, True), (True, False)]
+    assert len(lines(tmp_path)) == 1
+
+
 def test_a_night_with_no_hold_starts_the_count_again(tmp_path):
     write(tmp_path, line("bot-core", night(-2), first=night(-8), end=START - DAY))    # not held the night before
     rc, out = hold(tmp_path, Fake())
@@ -367,6 +418,15 @@ def test_a_skip_that_is_not_container_names_is_an_argument_error(tmp_path, skip,
     assert "skip= takes container names" in capsys.readouterr().err
 
 
-def test_skip_is_read_by_the_one_reader_container_updates_takes_too():
-    assert mod.hktool.skip_names is hktool.skip_names
-    assert load_run("container-updates").skip_names is hktool.skip_names
+def test_skip_is_read_by_the_one_reader_container_updates_takes_too(tmp_path, monkeypatch):
+    """update-hold calls hktool's `skip_names` (a spy sees the text it is given); container-updates holds that same
+    function, not a copy of it. Two tools given one site list must read it alike."""
+    seen, real = [], hktool.skip_names
+    assert load_run("container-updates").skip_names is real
+
+    def spy(text):
+        seen.append(text)
+        return real(text)
+    monkeypatch.setattr(hktool, "skip_names", spy)
+    rc, out = hold(tmp_path, Fake(), skip="web, bot-db")
+    assert rc == 0 and seen == ["web, bot-db"], out

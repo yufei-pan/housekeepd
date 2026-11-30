@@ -152,8 +152,9 @@ def scout_turn_on(case):
 
 
 def weigh_due(opened, at, zone):
-    """When the scheduled weigh a scout case opened at `opened` (epoch seconds) belongs to was due: the latest local
-    `at` at or before it, that day's or the day before's. A hold takes this as its weigh's start, never the turn's own
+    """When the scheduled weigh a scout case opened at `opened` (epoch seconds) belongs to was due: the local `at` of
+    its day, or of the day before when that is still ahead of it. In an hour a clock change repeats, `at` is its first
+    time, the one `maybe_scout` opens the day's look at. A hold takes this as its weigh's start, never the turn's own
     start: a scheduled turn that began late (housekeepd down at `at`, a slot or a limit) and a person's turn by day get
     the time the weigh was due, so a run that started since then refuses their holds (update-hold's `run_started`) and
     no hold of theirs reaches a later night, which the next weigh decides."""

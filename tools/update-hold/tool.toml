@@ -1,5 +1,5 @@
 title = "Hold a container back from tonight's update"
-description = "Keep one compose container out of tonight's daily update (the update script passes it to dockcheck's -e). The hold ends by itself 24 hours after the weigh that decided it began; the Updates card shows it with an Upgrade now button."
+description = "Keep one compose container out of tonight's daily update (the update script passes it to dockcheck's -e). At most one container is held a night. The hold ends by itself 24 hours after the weigh that decided it began; the Updates card shows it with an Upgrade now button."
 changes = true
 host = "any"
 timeout = "2m"    # its waits are 80 s at most (two docker questions, DOCKER_S 30 s each, and one journal read,
