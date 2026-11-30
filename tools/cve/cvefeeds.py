@@ -92,7 +92,7 @@ KERNEL_CANARY = ("CVE-2026-31431", "6.19.11")    # a kernel entry on the list wh
 #   the list name. Not so, and the list's naming or OSV's record shape changed: the kernel was not asked
 _RELEASE = re.compile(r"([0-9]+\.[0-9]+\.[0-9]+)(?![0-9.])(?!-rc)")    # ASCII digits: `\d` takes other scripts' too
 _KERNEL_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){0,3}")    # a 2.4 or 2.6 stable release has four numbers (OSV's
-#   record of CVE-2026-46303 has a first range from `2.6.32` and a fourth number to `2.6.33`, read 2026-11-28); a release since 3.0 has three
+#   record of CVE-2026-46303 has a first range from a four-number `2.6.32` release to `2.6.33`, read 2026-11-28); a release since 3.0 has three
 _KERNEL_EVENTS = ("introduced", "fixed", "last_affected")
 
 Hit = namedtuple("Hit", "group cve_ids severity package fixed")

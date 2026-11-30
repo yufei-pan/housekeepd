@@ -1670,8 +1670,8 @@ def test_entries_with_no_record_or_no_version_data_are_counted_and_named_not_jud
 
 
 def test_a_record_with_a_version_of_four_numbers_is_judged_and_not_counted_as_having_no_version_data(tool, host, fake):
-    """OSV's record of CVE-2026-46303 (not in the fixtures) has a first range from `2.6.32` and a fourth number to
-    `2.6.33` (read 2026-11-28); the fourth numbers here are made up, over 255, so the leak gate reads them as versions and not as addresses."""
+    """OSV's record of CVE-2026-46303 (not in the fixtures) has a first range from a four-number `2.6.32` release
+    to `2.6.33` (read 2026-11-28); the fourth numbers here are made up, over 255, so the leak gate reads them as versions and not as addresses."""
     pacman_host(host, release="6.19.10-arch1-1")
     kernel_list(fake, "CVE-2026-46300", KERNEL_CANARY)
     record = json.loads(json.dumps(kernel_records()[KERNEL_CANARY]))

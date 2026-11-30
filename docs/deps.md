@@ -113,7 +113,7 @@ rule, and a shape it doesn't know is "not answered", never "no vulnerabilities".
   but CVE-2024-1086) hold an `affected` entry of package `{"ecosystem": "Linux", "name": "Kernel"}` with one `ECOSYSTEM`
   range per stable branch, each exactly `[{"introduced": V}, {"fixed": V}]`, V `x.y` or `x.y.z` in plain numbers,
   or four of them for a 2.4 or 2.6 stable release (OSV's record of CVE-2026-46303, not one of the 37, has a first range
-  from `2.6.32` and a fourth number to `2.6.33`, read 2026-11-28; none of the 37 has one; `cvefeeds` reads one to four, compared as numbers)
+  from a four-number `2.6.32` release to `2.6.33`, read 2026-11-28; none of the 37 has one; `cvefeeds` reads one to four, compared as numbers)
   (CVE-2026-31431: `4.14.0..5.10.254` up to `6.19.0..6.19.12`; CVE-2026-53266 has two-part ones, `5.4.73..5.5`), and an
   `affected` entry with no package holding a GIT range of the stable tree's commits; a version in no range is not
   affected (a newer branch carries the fix from its start). The other 25: GIT ranges with `versions` of mainline tags

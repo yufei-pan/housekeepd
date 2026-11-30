@@ -568,8 +568,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   known-exploited list` gives the version, the open entries with their fixes, the others, and the not judged by reason.
   A record read that fails is `OSV did not answer`: the reading stops (`Run.ask`), what it judged before stands, and the
   card prints no count of the kernel's. KEV not answering reads no record. Only the list's own CVE IDs leave the host
-  for it. The tracker is asked of every installed package from the distribution's own repositories at its installed version
-  (one from another repository is counted Not asked), kernel packages too, with none marked as the running kernel: a tracker hit on a kernel package counts like any package's (`no service runs any`
+  for it. The tracker is asked of every installed package from the distribution's own repositories, or from no repository, at
+  its installed version (one from another repository is counted Not asked), kernel packages too, with none marked as the running kernel: a tracker hit on a kernel package counts like any package's (`no service runs any`
   unless something is seen running a file of it), so its known-exploited CVE pushes through the list, and through the tracker only if something is seen running a file
   of that package. This
   replaced R54's translation (`hkinv.replaced_kernel`, 2026-11-17), which turned the running release back into a

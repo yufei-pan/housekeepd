@@ -1364,8 +1364,8 @@ def test_a_shape_the_rule_does_not_know_leaves_the_record_not_judged(record):
 
 
 def test_a_version_of_four_numbers_in_a_record_is_judged_against_a_running_kernels_three():
-    """OSV's record of CVE-2026-46303 (not in the fixtures) has a first range from `2.6.32` and a fourth number to
-    `2.6.33` (read 2026-11-28); the fourth numbers here are made up, over 255, so the leak gate reads them as versions and not as addresses."""
+    """OSV's record of CVE-2026-46303 (not in the fixtures) has a first range from a four-number `2.6.32` release
+    to `2.6.33` (read 2026-11-28); the fourth numbers here are made up, over 255, so the leak gate reads them as versions and not as addresses."""
     record = kernel_entry_of(("6.1.0.300", "6.1.9"))    # an `introduced` of four numbers
     assert cvefeeds.kernel_verdict(record, "6.1.0") == (False, ())    # 6.1.0 has a 0 for its fourth number, below 300
     assert cvefeeds.kernel_verdict(record, "6.1.1") == (True, ("6.1.9",))
@@ -1466,7 +1466,8 @@ def test_a_last_affected_version_is_open_and_the_next_one_is_not():
     ([{"introduced": "2.6.32.300"}, {"fixed": "2.6.33"}], "2.6.32", False),    # a fourth number is above none
     ([{"introduced": "2.6.32.300"}, {"fixed": "2.6.33"}], "2.6.32.300", True),
     ([{"introduced": "2.6.32"}, {"fixed": "2.6.32.300"}], "2.6.32", True),
-    ([{"introduced": "2.6.32"}, {"fixed": "2.6.32.300"}], "2.6.32.300", False)])
+    ([{"introduced": "2.6.32"}, {"fixed": "2.6.32.300"}], "2.6.32.300", False),
+    ([{"introduced": "6.1.300.0"}, {"fixed": "6.1.301"}], "6.1.300", True)])    # three numbers are four with a 0
 def test_one_to_four_numbers_are_compared_as_numbers_with_zeros_added(events, version, is_open):
     assert cvefeeds.kernel_verdict(kernel_entry_of(events=events), version).open is is_open
 
