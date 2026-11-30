@@ -44,7 +44,7 @@ the tools it turned off, which removing it turns on again. A tool's `hosts` ther
 form and `hk list` read one answer and no client maps the word itself.
 
 The keys: `title`, `description`, `card` (false, true or `"per-host"`), `order`, `every`, `timeout`, `changes`,
-`host`, `user`, `run_on`, `auto`, `person_only`, `page_only`, `label`, `triage`, `needs_confirm`, `events`, `keep_detail` and `[params]`. `runs_per_case` is read as
+`host`, `user`, `run_on`, `auto`, `person_only`, `page_only`, `holds_container`, `label`, `triage`, `needs_confirm`, `events`, `keep_detail` and `[params]`. `runs_per_case` is read as
 nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 - `auto = true` (needs `changes = true`) lets an approved safe-list entry run the tool on its own; `label` is the
   words for its fix button, such as `"Restart {unit}"`, with each `{param}` filled from the button's arguments.
@@ -53,6 +53,12 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 - `page_only = true` (needs `changes = true` or `needs_confirm = true`, and never with `auto`): only the page starts it,
   never `hk run`: see Tools only the page starts, under Cases. `/api/tools` and `hk list --json` give it as `page_only`,
   and `hk list` says `page only` in place of changes or confirm.
+- `holds_container = "<param>"` (needs `changes = true`, and never with `auto`; a name that is no param of the tool makes
+  it broken): the tool holds back from its update the container that param names, so every run of it passes the hold's
+  door in `run_now` (Holding a container back, below), and triage never offers it as a fix.
+- A param's `auto = false` (default true): a run that gives it a value is a person's one-off, which the safe list never
+  offers as a rule (`safelist.one_off`), so an `auto` tool's other runs still earn offers. update-retry's `release`
+  is the one: an entry for it would undo every later hold of that container.
 - `host` is a name, a list, `"all"` or `"any"` (the caller picks). With no `host`, the tool runs on the host marked
   `local = true`. With no local host that is an error on the tool.
 - A tool with `changes = true` is never scheduled. It runs only from a tap, `hk run`, or a checked fix.
@@ -804,6 +810,39 @@ show until its lines leave the 400. A read made only for the notes that gives no
 read as usual, say so on stderr and exit 3, so no note closes for being missing; a read that a failed run's steps (and
 so its Retry) or a stale run's `--detail` log needs still makes the card one line, as above. `--detail` logs a failed or
 stale run's journal (its last 40 lines) only, as before.
+
+**Holding a container back** (`update-hold`, README "Holding a container back"; R22's design of 2026-11-22, the
+user's picks of 2026-11-26: Q46 "Tell always, hold one a night (Recommended)", Q47 "7 nights (Recommended)"). A hold
+is one line per container in `hktool.HOLD_FILE` on the host, which the site's update script reads in its container
+step and passes to dockcheck's `-e`; it ends 24 hours after the weigh that wrote it began (`HOLD_S`), when the next
+daily weigh begins. Only `update-hold` and update-retry's `release` write the file, through `hktool.rewrite_holds`
+under `hold_lock` (a flock in /run) and a temp file and a rename; `parse_hold` is the one reader, with the script's own
+rule (at least five tab-separated fields, an end of 1 to 12 digits, Docker's rule for a name), and a line it can't read
+is kept as it is on a rewrite (the script names it in its journal) and is no hold anywhere.
+- `update-hold` refuses, each with a code in its status line's key (`fail [hold:<code>]`): a weigh's start in the future
+  or a day old (`bad_start`); docker or journalctl not answering (`no_answer`); a name that is no running compose
+  container's (`not_compose`, naming those that are); an image reference another running compose container shares
+  (`shared_image`: measured with dockcheck v0.8.4, the other's pull moves the tag and compose recreates the held one
+  with its stack, while a container on its own reference keeps its id, restarted only when it depends on a recreated
+  one); `update.service` started since the weigh began, read from systemd's own start line (`_PID=1`,
+  `SD_MESSAGE_UNIT_STARTING`) in the journal (`run_started`); and the 8th night in a row (`held_too_long`). A hold of a
+  container whose line is for the same night or the night before keeps its first night; anything else starts it again.
+- The door (`Engine._hold_door`, from `run_now`, for every caller and `by_hand` too, after the confirm): the inventory's
+  open container row by that exact name on the host must exist (`hold_not_in_inventory`) and carry no `exposed:*` flag
+  (`hold_exposed`), and no open finding of the CVE watch may have the container's group key on the known-exploited or
+  exposed tier (`hold_cve`; `hold_cve_keys` builds `cve:<tier>/container/<name>` with tools/cve/run's carrier rule, a
+  test holds the two equal). `HoldRefused` is a ValueError with the code: `/api/run` answers 400 with it as `code`, a
+  fix code's run fails with the words (they end `[<code>]`). A CVE the first run's baseline hid (`known=hide`) opens no
+  finding, so it doesn't refuse; none is printed for a kept container on the fleet today (2026-11-30).
+- On the Updates card each `== held: <name> (<step>)` line of `update.service`'s last run (`hktool.held`, read with the
+  notes' read) is a `warn` keyed `update-held:<name>`, words from the hold file (`held_text`: the reason, `night n of
+  7`), read only when the run held something; an unreadable file or a missing line still shows the finding, saying so.
+  Its Upgrade now is `update-retry` for that step with `release=<name>`, withheld as Retry is (retry rules, a step that
+  can't be carried exactly). update-retry removes the line (`release_hold`) after its own checks and the unit's state,
+  just before the hand-off and the start, so a running unit releases nothing; the run then obeys every other line.
+- A hold is not R22d's weigh: who calls `update-hold` and with which weigh start is the caller's. A run that holds
+  nothing (a Retry of other steps) has no `== held:` line, so the warn closes after two such card runs although the hold
+  stands for the night.
 
 On a pacman host the pending-reboot check compares `uname -r` with the kernels installed, read from their folders in
 `/usr/lib/modules`; it asks no command. A kernel is a direct child folder there that holds `modules.order`: a file of
@@ -1898,7 +1937,8 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
 
 **The safe list** (`hkcore/safelist.py`). A fix that worked can become a rule housekeepd applies by itself:
 - **What qualifies.** The fix was the card's own button for its finding (source `card`, never the model's), on the
-  finding's own host, with a tool that says `auto = true`, and its result was `worked` (not `not confirmed`). It came
+  finding's own host, with a tool that says `auto = true`, giving no value to a param marked `auto = false` (an Upgrade
+  now's `release`), and its result was `worked` (not `not confirmed`). It came
   from a case's fix button, or from the home page's run of a finding's button (`/api/run` with `for: {tool, host,
   key}`, checked against the finding's current buttons; the run itself goes ahead either way).
 - **The rule** is five values compared exactly: the host, the card tool, the finding's key, the fix tool and the

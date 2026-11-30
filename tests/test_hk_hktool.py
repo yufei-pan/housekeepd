@@ -682,3 +682,82 @@ def test_unknown_cleans_its_key_as_status_does_and_needs_one():
     for key in (None, "", "  \n"):
         with pytest.raises(ValueError):
             Report().unknown(key, "x")
+
+
+# -- the hold file (README "Holding a container back") -----------------------------------------------------------------
+
+def hold_line(name="bot-core", end=2000000000, night="2031-06-10", first="2031-06-08", reason="copy the settings out"):
+    return "%d\t%s\t%s\t%s\t%s" % (end, night, first, name, reason)
+
+
+@pytest.mark.parametrize("line, why", [
+    ("2000000000\t2031-06-10\t2031-06-10\tbot-core", "a missing field"),
+    ("20000000ab\t2031-06-10\t2031-06-10\tbot-core\tr", "letters in the end"),
+    ("1234567890123\t2031-06-10\t2031-06-10\tbot-core\tr", "13 digits"),
+    ("2000000000\t2031-06-10\t2031-06-10\tbot,core\tr", "a comma in the name"),
+    ("2000000000\t2031-06-10\t2031-06-10\tbot core\tr", "a space in the name"),
+    ("2000000000\t2031-06-10\t2031-06-10\t-bot\tr", "a name that starts with a dash"),
+    ("2000000000\t2031-06-10\t2031-06-10\tb\tr", "a one-letter name, which Docker refuses"),
+    ("", "a blank line"),
+])
+def test_a_hold_line_the_script_would_not_read_is_none(line, why):
+    assert hktool.parse_hold(line) is None, why
+
+
+def test_a_hold_line_reads_its_fields_and_keeps_a_tab_in_the_reason():
+    h = hktool.parse_hold(hold_line(reason="a\tb"))
+    assert h == hktool.Hold(2000000000, "2031-06-10", "2031-06-08", "bot-core", "a\tb")
+    assert hktool.nights(h.first, h.night) == 3 and hktool.nights("x", h.night) is None
+
+
+def test_a_hold_is_live_before_its_end_and_at_most_24_hours_ahead():
+    h = hktool.parse_hold(hold_line(end=1000000))
+    assert hktool.live_hold(h, 1000000 - 1) and hktool.live_hold(h, 1000000 - 86400)
+    assert not hktool.live_hold(h, 1000000) and not hktool.live_hold(h, 1000000 - 86401)
+
+
+def test_rewrite_keeps_what_it_does_not_understand_and_writes_whole_lines(tmp_path):
+    path = str(tmp_path / "hold")
+    (tmp_path / "hold").write_text("an odd line\n\n" + hold_line("bot-db") + "\n" + hold_line() + "\n")
+    with hktool.hold_lock(str(tmp_path / "lock")):
+        hktool.rewrite_holds(path, lambda h: h.name != "bot-core",
+                             hktool.Hold(5, "2031-06-11", "2031-06-11", "web", "one\ttwo\nthree"))
+    assert (tmp_path / "hold").read_text() == ("an odd line\n" + hold_line("bot-db") + "\n"
+                                               "5\t2031-06-11\t2031-06-11\tweb\tone two three\n")
+    assert oct(os.stat(path).st_mode & 0o777) == "0o600"
+    assert [h.name for h in hktool.read_holds(path)] == ["bot-db", "web"]
+
+
+def test_release_removes_only_that_containers_lines_and_the_file_with_the_last(tmp_path):
+    path, lock = str(tmp_path / "hold"), str(tmp_path / "lock")
+    (tmp_path / "hold").write_text(hold_line() + "\n" + hold_line("web") + "\n" + hold_line() + "\n")
+    assert hktool.release_hold("bot-core", path, lock) is True
+    assert (tmp_path / "hold").read_text() == hold_line("web") + "\n"
+    assert hktool.release_hold("bot-core", path, lock) is False
+    assert hktool.release_hold("web", path, lock) is True and not os.path.exists(path)    # never an empty file
+    assert hktool.release_hold("web", path, lock) is False and hktool.read_holds(path) == []
+
+
+def test_an_unreadable_hold_file_raises(tmp_path):
+    (tmp_path / "hold").mkdir()
+    with pytest.raises(OSError):
+        hktool.read_holds(str(tmp_path / "hold"))
+
+
+def test_held_reads_the_scripts_lines_each_name_once():
+    journal = ("\x1b[1;34m==> docker containers\x1b[0m\n== held: bot-core (docker containers)\r\n"
+               "== hold ignored (ended: web)\n== held: bot-db (frp (all hosts))\n== held: bot-core (other)\n"
+               "  == held: indented (x)\n== held: bad,name (x)\n== held: no-step\n")
+    assert hktool.held(journal) == [("bot-core", "docker containers"), ("bot-db", "frp (all hosts)")]
+    assert hktool.held("") == [] and hktool.held(None) == []
+
+
+def test_a_held_line_and_an_ignored_one_are_no_failed_step():
+    assert hktool.update_steps("== held: bot-core (docker containers)\n== hold ignored (a missing field)\n"
+                               "== hold ignored (ends over 24 hours ahead: x)\n") == []
+
+
+@pytest.mark.parametrize("text, name", [("bot-core", "bot-core"), (" web.1 ", "web.1"), ("a,b", None), ("a b", None),
+                                        ("-a", None), ("x", None), ("", None), ("a\tb", None), ("ünï", None)])
+def test_container_name_is_dockers_own_rule(text, name):
+    assert hktool.container_name(text) == name

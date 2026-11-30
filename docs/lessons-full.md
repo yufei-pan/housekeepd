@@ -1949,3 +1949,54 @@ entries go last, in the same commit as the change:
   needed. When two sources could answer one question, let one answer it, the one that names the thing as it runs, so
   its key can't move and the other's gaps don't decide it. This bounds 2026-11-17 "One translation where no place
   shares a name": "no place" includes the sources not asked yet.
+
+## 2026-11-30 A hold is a line that ends by itself, and the run that obeys it says so with the step that did
+- Changed: a container can be kept out of one night's update. `update-hold` writes one line per container to a file on
+  the host (`/var/lib/housekeepd-update-hold`, five tab-separated fields: the end in epoch seconds, the night, the first
+  night of the run of holds, the name, the reason); the site's update script reads only the end and the name, passes
+  each live line's name to dockcheck's `-e`, and prints `== held: <name> (<step>)`; the Updates card shows that line as
+  a `warn` with an Upgrade now button that reruns `<step>` with the container released. All three are new contracts
+  between the core and a site's scripts (README "Holding a container back").
+- Why we had to change: nothing could say "not tonight" for one container; R22's design (2026-11-22) and the user's
+  picks of 2026-11-26 asked for exactly that, one non-exposed container for one night, at most 7 nights in a row.
+- Original design was wrong because: the design gave the script's line as `== held: <name>`. The card's button must
+  rerun the step that obeyed the hold, and the core knows no site's step names (a Retry carries the names a failed run
+  printed): so the line carries its step, as a failed run's lines carry theirs. And a writer that rewrites a shared
+  file must not drop the lines it can't read: the script names each in its journal (`== hold ignored (<why>)`), and an
+  edit that removed them would hide what a person wrote there.
+- Lesson: a one-off instruction to a program that also runs on a schedule carries its own end, and the receiver
+  ignores one whose end is further off than any writer of ours would set (2026-11-04's hand-off again, for a decision
+  that must outlive one run but not two nights); the run that obeys it says so in a fixed shape its watcher reads, and
+  that record names whatever the watcher's button must act on (the step), since the watcher can't know the receiver's
+  names. Every reader takes the same narrow rule for a line (here: fields, digits, Docker's own name rule), and a line
+  that fails it is no instruction anywhere, said where it was read and kept where it was written.
+
+## 2026-11-30 A rule every run of a tool must pass is a mark on the tool, read at the one door
+- Changed: `holds_container = "<param>"` in a tool.toml (needs `changes`, never `auto`) makes `Engine.run_now` refuse a
+  run, whoever asks and by hand too, for a container the inventory has no row for, marks exposed, or that carries an
+  open known-exploited or exposed CVE finding, each refusal with its code (`HoldRefused`, `/api/run`'s `code`). The same
+  mark keeps the tool off triage's fix list.
+- Why we had to change: a hold must never delay an exposed container or a known-exploited fix (the user's pick, Q46),
+  and a hold can reach the tool through `hk run`, a fix code and, later, the scout's own verb: a check inside one route
+  would need a second mark to close the others.
+- Original design was wrong because: nothing here was wrong before; the door already decided `person_only`,
+  `page_only` and the no-restart list per run, from the tool and the store as they are at that moment, and storing
+  nothing. A hold's rule joins it the same way rather than living in the verb that will call it.
+- Lesson: where a tool's every run must meet a rule, mark the tool, read the mark at the one door every run passes,
+  and decide from the records as they are at that run (the inventory's row, the open findings), never from what the
+  caller says; the refusal carries a code from its first version (2026-11-05 "A new refusal ... must not look like
+  the old ones"). Sharpens 2026-11-06 "A rule that must hold on every path goes at the door they all pass".
+
+## 2026-11-30 A person's one-off override is marked on its parameter, and never becomes a rule
+- Changed: a param may say `auto = false`. A run that gives it a value earns no safe-list offer
+  (`safelist.one_off`), while the tool's other runs still do. update-retry's new `release` (Upgrade now: remove one
+  container's hold, then rerun its step) is marked so.
+- Why we had to change: update-retry is `auto`, and its Retry should keep earning "Do this automatically next time";
+  but an approved rule for an Upgrade now would run every time the card showed that container held, and undo every
+  later hold.
+- Original design was wrong because: "may this run unattended" was a property of the tool (2026-11-04 "a fix tool says
+  whether it may run unattended"), as if every run of an `auto` tool were alike; one argument can turn a repair into
+  the overriding of a decision.
+- Lesson: where one argument changes what a run means (an override of a decision, not a repair), say so on that
+  argument, in the tool's own spec, and let the automatic path read it there: never by matching a button's label, its
+  key or a tool's name, and never by a flag each button must carry (a stored code would lose it).

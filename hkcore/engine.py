@@ -170,6 +170,31 @@ OFF_WHY_MAX = 200    # characters of the reason a tool is off
 OFF_NO_WHY = "turned off"    # the reason when nobody gave one: Tool.off is never empty while it's off
 
 
+# A hold (a tool whose tool.toml says `holds_container`) passes run_now's door only for a container that is not exposed
+# beyond loopback and the tailnet (the inventory's `exposed:*` flags), that the inventory knows, and that carries no open
+# known-exploited or exposed CVE finding (the user's pick of 2026-11-26, Q46: a hold never delays an exposed container
+# or a known-exploited fix). Each refusal names its code, in its words and in /api/run's `code`.
+HOLD_EXPOSED, HOLD_UNKNOWN, HOLD_CVE = "hold_exposed", "hold_not_in_inventory", "hold_cve"
+HOLD_TIERS = ("kev", "net")    # the CVE watch's two tiers that raise findings: known-exploited, and exposed with no login
+CVE_CARRIER = re.compile(r"[^A-Za-z0-9._+@-]")    # tools/cve/run's carrier(): anything past its set is `_`,
+CVE_CARRIER_MAX = 103    # cut at its GROUP_NAME_MAX (a test holds both equal to the tool's)
+
+
+def hold_cve_keys(name):
+    """The CVE watch's group keys for a container carrier, one per tier that raises findings:
+    `cve:<tier>/container/<name>`, the name cleaned and cut as tools/cve/run's carrier() does it."""
+    part = "container/" + CVE_CARRIER.sub("_", name)[:CVE_CARRIER_MAX]
+    return ["cve:%s/%s" % (tier, part) for tier in HOLD_TIERS]
+
+
+class HoldRefused(ValueError):
+    """run_now's door refused a hold: the words (NOT_RUN's) and the refusal's `code`."""
+
+    def __init__(self, code, words):
+        super().__init__(words)
+        self.code = code
+
+
 class Stopping(Exception):
     """Engine.start_worker once close() has returned: the daemon exits next, so nothing starts (503 `stopping`)."""
 
@@ -821,6 +846,9 @@ class Engine:
         Tools form. Otherwise ValueError(NOT_RUN % PAGE_ONLY), before its arguments are read, so `hk run`, a Claude
         turn, a fix code, a rule and triage never run it. For such a tool this replaces the `person_only` check: a
         detail view's button is neither `by_hand` nor a finding's. Leaving `page` out can only refuse.
+        A tool marked `holds_container` (a hold) runs, whoever asks, by hand too, only for a container the inventory
+        has a row for, not exposed, with no open known-exploited or exposed CVE finding (`_hold_door`): otherwise
+        HoldRefused, a ValueError(NOT_RUN) with the refusal's `code`.
         An unscheduled (manual) run, by hand or not: never touches findings or the card's latest output, except the
         scheduled run's twin: a detail run, with no arguments, of a tool that keeps its detail (`keep_detail`) runs
         exactly as its scheduled run does, so it is applied as one, and the card, its findings and the stored detail all
@@ -841,6 +869,8 @@ class Engine:
                 case is None and isinstance(finding, dict)
                 and self._button_fix(tool.name, host.name, raw_args, finding) is not None):
             raise ValueError(NOT_RUN % (toolspec.PERSON_ONLY % (tool.name, tool.name, host.name)))
+        if tool.holds_container:
+            self._hold_door(tool, host, args[tool.holds_container])
         key = (tool.name, host.name)
         twin = False
         if tool.keep_detail and detail and not raw_args:
@@ -857,6 +887,27 @@ class Engine:
         if tool.changes:
             self._mark_due(host.name)
         return r
+
+    def _hold_door(self, tool, host, name):
+        """HoldRefused unless the container `name` may be held on `host`: the inventory has an open container row by
+        that exact name with no `exposed:*` flag, and no open CVE finding has its known-exploited or exposed group key
+        (hold_cve_keys). Asked at each run, from the store as it is now; nothing is written."""
+        rows = [r for r in self.store.inventory_rows(host=host.name, kinds=("container",), words=(name,))["rows"]
+                if r["name"] == name]
+        if not rows:
+            raise HoldRefused(HOLD_UNKNOWN, NOT_RUN % (
+                "%s: the inventory has no container %s on %s, so whether it is exposed can't be told; a hold needs its "
+                "row, which the inventory's next run adds [%s]" % (tool.name, name, host.name, HOLD_UNKNOWN)))
+        exposed = sorted({f for r in rows for f in (r["flags"] or "").split() if f.startswith("exposed:")})
+        if exposed:
+            raise HoldRefused(HOLD_EXPOSED, NOT_RUN % (
+                "%s: %s on %s is exposed beyond loopback and the tailnet (%s), and an exposed container is never held "
+                "[%s]" % (tool.name, name, host.name, ", ".join(exposed), HOLD_EXPOSED)))
+        for key in hold_cve_keys(name):
+            if self.store.open_finding(CVE_TOOL, host.name, key) is not None:
+                raise HoldRefused(HOLD_CVE, NOT_RUN % (
+                    "%s: %s on %s has an open CVE finding (%s), and a hold never delays its fix [%s]"
+                    % (tool.name, name, host.name, key, HOLD_CVE)))
 
     def _mark_due(self, host_name, skip=None):
         """Every scheduled instance on the host is due now; one that is running starts again once it ends."""

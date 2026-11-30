@@ -77,6 +77,8 @@ class Param:
     default: object    # str | None
     choices: list = field(default_factory=list)
     description: str = ""
+    auto: bool = True    # false: a run that gives it a value is never the safe list's (no offer, so no rule): a
+    #   person's one-off override, such as update-retry's `release` of a held container
 
 
 @dataclass
@@ -107,6 +109,8 @@ class Tool:
     events: bool = False    # what it finds happened (a login) and stays in its window: no fix clears it, no Resolve check
     keep_detail: bool = False    # its scheduled runs pass --detail: the stored output is the detail view's, the card
     #   leaves out its `detail` blocks
+    holds_container: str = ""    # the param naming a container this tool holds back from its update: run_now's door
+    #   refuses an exposed container and one with an open known-exploited or exposed CVE finding (needs changes, never auto)
 
 
 class ToolOff(LookupError):
@@ -194,7 +198,11 @@ def _params(table, host_names, today):
         default = _default_text(spec.get("default"))
         if default == "" and ptype != "text":
             default = None    # an empty default on a typed param means "no default"
-        p = Param(name.lower(), ptype, default, choices, str(spec.get("description", "")))
+        try:
+            auto = parse_bool(spec.get("auto", True))
+        except ValueError as e:
+            raise _SpecError("param %s: auto: %s" % (name, e))
+        p = Param(name.lower(), ptype, default, choices, str(spec.get("description", "")), auto)
         if p.default:
             try:
                 _coerce(p, p.default, today)
@@ -269,7 +277,25 @@ def _fill(tool, data, host_names, today, local=None):
     tool.keep_detail = _flag(data, "keep_detail")
     if tool.keep_detail and tool.every is None:
         raise _SpecError("keep_detail needs a schedule (every, or a card): only a scheduled run keeps its detail")
+    tool.holds_container = _holds_container(data.get("holds_container"), tool)
     # `runs_per_case` (2026-11-07) is read as nothing: its one user, the scout's web reader, is gone
+
+
+def _holds_container(value, tool):
+    """`holds_container`: the name of one of the tool's params (any case), the container it holds back from its update;
+    absent is "". It needs `changes` (a scheduled run never passes run_now's door, where the mark is read) and can't
+    be `auto` (the safe list would hold with nobody's word)."""
+    if value is None:
+        return ""
+    name = value.strip().lower() if isinstance(value, str) else None
+    if not name or name not in tool.params:
+        raise _SpecError("holds_container must name one of the tool's params (%s), not %r"
+                         % (", ".join(tool.params) or "it has none", value))
+    if not tool.changes:
+        raise _SpecError("holds_container needs changes = true: a scheduled run never passes run_now's door")
+    if tool.auto:
+        raise _SpecError("holds_container can't have auto: the safe list would hold a container with nobody's word")
+    return name
 
 
 def _label(value, params):

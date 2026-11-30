@@ -1,0 +1,199 @@
+"""A hold's door (docs/design.md, "Holding a container back"): every run of a tool marked `holds_container` (the shipped
+update-hold) passes Engine.run_now, which refuses, with a code and before anything runs, a container the inventory
+marks exposed, one it has no row for, and one with an open known-exploited or exposed CVE finding: by hand, from
+`hk run` (/api/run) and from a fix code alike. A hold is no fix triage may propose, and Upgrade now (update-retry's
+`release`) never becomes a safe-list rule."""
+import datetime
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+
+import pytest
+
+from hk_testlib import HK, load_run, make_tool, unix_request, wait_until
+from hkcore import engine as hkengine
+from hkcore import triage
+from hkcore.toolspec import load_tools
+from test_hk_engine import HOSTS, RUN, feed, make_engine, make_tools, result
+
+ARGS = {"container": "bot-core", "reason": "copy the settings out first", "weigh_start": "1900000000"}
+INVENTORY = [("container", "docker", "bot-core", "sha256:1", "image:example/bot:latest running"),
+             ("container", "docker", "dns", "sha256:2", "running exposed:tcp/53 exposed:udp/53"),
+             ("container", "docker", "web", "sha256:3", "running exposed:tunnel/8443")]
+
+
+def real_toml(name):
+    return (HK / "tools" / name / "tool.toml").read_text()
+
+
+def engine_with(tmp_path):
+    folder = tmp_path / "tools"
+    make_tools(folder)
+    for name in ("update-hold", "update-retry"):
+        make_tool(folder, name, real_toml(name), RUN)    # the shipped tool.toml, a stand-in run
+    e = make_engine(tmp_path, tools=load_tools(folder, [h.name for h in HOSTS]))
+    e.store.inventory_apply("vps", INVENTORY, True, e.clock.t)
+    return e
+
+
+@pytest.fixture
+def e(tmp_path):
+    engine = engine_with(tmp_path)
+    yield engine
+    engine.close()
+    engine.store.close()
+
+
+def holds(e):
+    return [c for c in e.runner.calls if c[0] == "update-hold"]
+
+
+def cve_finding(e, key, host="vps"):
+    return e.store.upsert_finding("cve", host, key, key=key, level="fail", text="CVEs known exploited: x", now=e.clock.t,
+                                  seen_streak=1, missing_streak=0, expires=None, kind="security")
+
+
+def refused(e, code, **kw):
+    with pytest.raises(hkengine.HoldRefused) as caught:
+        e.run_now("update-hold", "vps", {**ARGS, **kw}, False, None, by_hand=True, confirm=True)
+    assert caught.value.code == code and str(caught.value).startswith("not run: update-hold: ")
+    assert str(caught.value).endswith("[%s]" % code)
+    return str(caught.value)
+
+
+def test_a_container_the_door_allows_runs(e):
+    e.run_now("update-hold", "vps", ARGS, False, None, by_hand=False, confirm=True)
+    assert [c[2]["container"] for c in holds(e)] == ["bot-core"]
+
+
+@pytest.mark.parametrize("name, flags", [("dns", "exposed:tcp/53, exposed:udp/53"), ("web", "exposed:tunnel/8443")])
+def test_an_exposed_container_is_refused_by_hand_too(e, name, flags):
+    words = refused(e, hkengine.HOLD_EXPOSED, container=name)
+    assert "%s on vps is exposed beyond loopback and the tailnet (%s)" % (name, flags) in words
+    assert holds(e) == []
+
+
+def test_a_container_the_inventory_has_no_row_for_is_refused(e):
+    assert "the inventory has no container bot on vps" in refused(e, hkengine.HOLD_UNKNOWN, container="bot")
+    e.store.inventory_apply("vps", [r for r in INVENTORY if r[2] != "bot-core"], True, e.clock.t + 60)    # gone since
+    refused(e, hkengine.HOLD_UNKNOWN)
+    assert holds(e) == []
+
+
+@pytest.mark.parametrize("tier", ["kev", "net"])
+def test_an_open_cve_finding_on_the_container_is_refused(e, tier):
+    fid = cve_finding(e, "cve:%s/container/bot-core" % tier)
+    assert "has an open CVE finding (cve:%s/container/bot-core)" % tier in refused(e, hkengine.HOLD_CVE)
+    e.store.close_finding(fid, e.clock.t)    # closed: the hold may go ahead
+    e.run_now("update-hold", "vps", ARGS, False, None, by_hand=True, confirm=True)
+    assert len(holds(e)) == 1
+
+
+@pytest.mark.parametrize("key, host", [("cve:kev/container/bot-core-2", "vps"), ("cve:kev/bot-core", "vps"),
+                                       ("cve:kev/program/bot-core", "vps"), ("cve:kev/container/bot-core", "hub")])
+def test_a_cve_finding_on_anything_else_does_not_refuse(e, key, host):
+    cve_finding(e, key, host)
+    e.run_now("update-hold", "vps", ARGS, False, None, by_hand=True, confirm=True)
+    assert len(holds(e)) == 1
+
+
+def test_a_fix_code_for_it_is_refused_at_the_same_door(e):
+    cid = e.finding_case(cve_finding(e, "cve:kev/container/bot-core"), e.clock.t)
+    e.store.add_fix_code("kept", cid, "update-hold", "vps", ARGS, "Hold bot-core", e.clock.t, e.clock.t + 3600,
+                         source="model")
+    e.run_fix("kept", e.clock.t)
+    wait_until(lambda: e.store.lines(cid)[-1]["text"].startswith(
+        "Hold bot-core failed: not run: update-hold: bot-core on vps has an open CVE finding"))
+    assert e.store.lines(cid)[-1]["text"].endswith("[hold_cve]") and holds(e) == []
+
+
+def test_the_door_asks_for_the_confirm_first(e):
+    with pytest.raises(PermissionError):
+        e.run_now("update-hold", "vps", {**ARGS, "container": "dns"}, False, None, by_hand=True)
+
+
+@pytest.mark.parametrize("name", ["bot-core", "web.1", "a" * 120, "x+y@z", "über"])
+def test_the_doors_cve_keys_are_the_cve_tools_own(name):
+    sys.path.insert(0, str(HK / "tools" / "cve"))    # its feeds module, as test_hk_tool_cve.py loads it
+    cve = load_run("cve")
+    assert hkengine.hold_cve_keys(name) == [cve.member_key(tier, cve.carrier(name, cve.CONTAINER), "X").rpartition(":")[0]
+                                            for tier in ("kev", "net")]
+    assert hkengine.CVE_CARRIER_MAX == cve.GROUP_NAME_MAX
+
+
+def test_a_hold_is_no_fix_triage_may_propose(e):
+    names = [t["name"] for t in triage.fix_tools(e.tools, "vps", e.hosts)]
+    assert "update-hold" not in names and "update-retry" in names
+    fix, why = triage._check_fix({"tool": "update-hold", "args": ARGS}, {"host": "vps", "title": "x"}, e.tools,
+                                 e.hosts, datetime.date.today())
+    assert fix is None and why == "fix dropped: update-hold holds an update back, which fixes nothing"
+
+
+HELD = "warn [update-held:bot-core] bot-core not updated by the last run, held (night 1 of 7): copy the settings out"
+FAILED = "warn [update:update.service] daily update failed at node (update.service ended 'exit-code', Sun 04:01 PST)"
+
+
+def button(label, args, key):
+    return "```action\n%s\n```\n" % json.dumps({"label": label, "tool": "update-retry", "args": args, "for": key})
+
+
+def test_upgrade_now_that_worked_earns_no_offer_and_a_retry_still_does(e):
+    upgrade = {"unit": "update.service", "steps": '["docker containers"]', "release": "bot-core"}
+    retry = {"unit": "update.service", "steps": '["node"]'}
+    extra = button("Upgrade now", upgrade, "update-held:bot-core") + button("Retry", retry, "update:update.service")
+    for _ in range(2):
+        feed(e, "updates", "vps", [HELD, FAILED], extra=extra)
+    e.runner.script[("update-retry", "vps")] = result("update-retry", "vps", e.clock.t,
+                                                      "```status\nok [retry] update.service ended success\n```\n")
+    r, offer = e.run_from_finding("update-retry", "vps", upgrade, False, None,
+                                  {"tool": "updates", "host": "vps", "key": "update-held:bot-core"}, confirm=True)
+    assert r.ok and offer is None    # an entry for it would undo every later hold of bot-core
+    r, offer = e.run_from_finding("update-retry", "vps", retry, False, None,
+                                  {"tool": "updates", "host": "vps", "key": "update:update.service"}, confirm=True)
+    assert r.ok and offer is not None and offer["label"] == "Run the update steps again (update.service)"
+    cid = e.finding_case(e.store.open_finding("updates", "vps", "update-held:bot-core")["id"], e.clock.t)
+    code = e.store.case_fix_code(cid, e.clock.t)
+    assert code is not None and json.loads(code["args"])["release"] == "bot-core"
+    n = len(e.notifier.calls)
+    e.run_fix(code["code"], e.clock.t)
+    wait_until(lambda: len(e.notifier.calls) > n)
+    assert e.notifier.calls[-1][0] == "fixresult" and e.notifier.extras[-1]["actions"] is None    # no offer's button
+    assert [o["label"] for o in e.safe.offers(e.clock.t)] == ["Run the update steps again (update.service)"]
+
+
+# -- /api/run: `hk run update-hold` -------------------------------------------------------------------------------
+
+@pytest.fixture
+def srv(tmp_path):
+    from test_hk_web import serve
+    engine = engine_with(tmp_path)
+    base = Path(tempfile.mkdtemp(prefix="hkh-", dir="/tmp"))
+    try:
+        ns, stop = serve(engine, base)
+        try:
+            yield ns
+        finally:
+            stop()
+    finally:
+        engine.close()
+        engine.store.close()
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def hk_run(srv, args):
+    """What `hk run update-hold --host vps ...` posts: the CLI token, a confirm, by hand."""
+    body = {"tool": "update-hold", "host": "vps", "args": args, "confirm": True, "by_hand": True}
+    status, _, answer = unix_request(srv.sock, "POST", "/api/run", json.dumps(body).encode(),
+                                     {"Authorization": "Bearer " + srv.token, "Content-Type": "application/json"})
+    return status, answer
+
+
+def test_hk_run_is_refused_with_the_code_and_runs_nothing(srv):
+    status, answer = hk_run(srv, {**ARGS, "container": "dns"})
+    assert status == 400 and json.loads(answer)["code"] == hkengine.HOLD_EXPOSED
+    assert json.loads(answer)["error"].startswith("not run: update-hold: dns on vps is exposed")
+    status, answer = hk_run(srv, ARGS)
+    assert status == 200 and json.loads(answer.splitlines()[-1])["done"]["exit"] == 0
+    assert [c[2]["container"] for c in srv.engine.runner.calls if c[0] == "update-hold"] == ["bot-core"]

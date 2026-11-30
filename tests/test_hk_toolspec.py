@@ -463,6 +463,43 @@ def test_person_only_needs_changes_and_refuses_auto(tmp_path):
     assert "person_only" in tools["junk"].error
 
 
+HOLD = 'title = "Hold"\nchanges = true\nhost = "any"\n'
+HOLD_PARAMS = '[params]\ncontainer = { type = "text" }\nreason = { type = "text" }\n'
+
+
+def test_holds_container_names_a_param_in_any_case_and_defaults_to_none(tmp_path):
+    make_tool(tmp_path, "hold", HOLD + 'holds_container = " Container "\n' + HOLD_PARAMS, RUN)
+    make_tool(tmp_path, "plain", HOLD + HOLD_PARAMS, RUN)
+    tools = load_tools(tmp_path, HOSTS)
+    assert (tools["hold"].holds_container, tools["hold"].error) == ("container", None)
+    assert tools["plain"].holds_container == ""
+
+
+@pytest.mark.parametrize("toml, error", [
+    (HOLD + 'holds_container = "name"\n' + HOLD_PARAMS, "holds_container must name one of the tool's params "
+                                                         "(container, reason), not 'name'"),
+    (HOLD + 'holds_container = true\n' + HOLD_PARAMS, "holds_container must name one of the tool's params"),
+    (HOLD + 'holds_container = ""\n' + HOLD_PARAMS, "holds_container must name one of the tool's params"),
+    ('title = "Hold"\nholds_container = "container"\n' + HOLD_PARAMS,
+     "holds_container needs changes = true: a scheduled run never passes run_now's door"),
+    (HOLD + 'auto = true\nholds_container = "container"\n' + HOLD_PARAMS,
+     "holds_container can't have auto: the safe list would hold a container with nobody's word"),
+])
+def test_a_holds_container_that_cant_be_obeyed_is_a_broken_tool(tmp_path, toml, error):
+    make_tool(tmp_path, "hold", toml, RUN)
+    assert load_tools(tmp_path, HOSTS)["hold"].error.startswith(error)
+
+
+def test_a_params_auto_defaults_to_true_and_a_bad_one_is_a_broken_tool(tmp_path):
+    make_tool(tmp_path, "retry", 'title = "R"\nchanges = true\nauto = true\n[params]\nunit = { type = "text" }\n'
+                                 'release = { type = "text", default = "", auto = "no" }\n', RUN)
+    make_tool(tmp_path, "junk", 'title = "J"\n[params]\nx = { type = "text", auto = "maybe" }\n', RUN)
+    tools = load_tools(tmp_path, HOSTS)
+    assert tools["retry"].error is None
+    assert (tools["retry"].params["unit"].auto, tools["retry"].params["release"].auto) == (True, False)
+    assert tools["junk"].error == "param x: auto: expected true or false"
+
+
 def test_label_naming_an_unknown_param_is_a_spec_error(tmp_path):
     make_tool(tmp_path, "t", 'title = "T"\nchanges = true\nlabel = "Restart {x}"\n[params]\nunit = {}\n', RUN)
     make_tool(tmp_path, "pos", 'title = "T"\nlabel = "Restart {}"\n', RUN)

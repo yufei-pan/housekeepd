@@ -62,6 +62,14 @@ def rule_words(host, card_label, finding_text, label, known=()):
     return "From now on, on %s: when the %s card finds `%s`, %s, at most once a day." % (host, card_label, text, label)
 
 
+def one_off(tool, args):
+    """Whether a run of `tool` with `args` gives a value to a param marked `auto = false`: a person's one-off override
+    (update-retry's `release` of a held container), which never becomes a rule: an entry for it would undo every later
+    hold. Keys in any case, as resolve_args reads them."""
+    given = {str(k).strip().lower(): v for k, v in args.items()}
+    return any(not p.auto and str(given.get(name) or "").strip() for name, p in tool.params.items())
+
+
 def _args_of(row):
     try:
         args = json.loads(row["args"] or "{}")
@@ -135,10 +143,11 @@ class SafeList:
 
     def offer_for_fix(self, fix, now):
         """The offer for a fix that worked, or None when it doesn't qualify: the fix was a card's own button for its
-        finding (source `card`), on the finding's own host, with a tool that says `auto = true`; and no active entry
-        has the rule. A paused entry's rule gets a "Resume auto-fix" offer. An offer still open for the same rule is
-        shown again instead of a new one. `fix` holds host, finding_tool, finding_key, finding_text, card, fix_tool,
-        fix_host, args, label, source, case_id and run_id. The answer carries the code (for the push button)."""
+        finding (source `card`), on the finding's own host, with a tool that says `auto = true`, giving no value to a
+        param marked `auto = false` (one_off); and no active entry has the rule. A paused entry's rule gets a "Resume
+        auto-fix" offer. An offer still open for the same rule is shown again instead of a new one. `fix` holds host,
+        finding_tool, finding_key, finding_text, card, fix_tool, fix_host, args, label, source, case_id and run_id. The
+        answer carries the code (for the push button)."""
         host, ftool, fkey = fix.get("host"), fix.get("finding_tool"), fix.get("finding_key")
         if fix.get("source") != "card" or not host or not ftool or not fkey or fix.get("fix_host") != host:
             return None
@@ -146,6 +155,8 @@ class SafeList:
         if tool is None or tool.error or tool.off or not tool.auto:
             return None
         args = {str(k): v for k, v in (fix.get("args") or {}).items()}
+        if one_off(tool, args):
+            return None
         rule = (host, ftool, fkey, tool.name, toolspec.canonical_args(args))
         with self._lock():
             entry = self.store.entry_for(*rule)

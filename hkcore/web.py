@@ -1471,8 +1471,8 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _Reply(409, str(value))
             if isinstance(value, LookupError):
                 raise _Reply(404, str(value))
-            if isinstance(value, ValueError):
-                raise _Reply(400, str(value))
+            if isinstance(value, ValueError):    # a refused argument, or a door's refusal (a hold's carries its code)
+                raise _Reply(400, str(value), code=getattr(value, "code", None))
             raise value
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson")

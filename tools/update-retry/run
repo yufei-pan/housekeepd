@@ -24,14 +24,20 @@ hktool.parse_steps); `steps` never reaches a shell.
 7. The new run's Result and failed steps, read as the Updates card reads them, make the status line.
 8. A read after the start that gives no answer (`systemctl show`, the new run's journal: hktool.NoAnswer) ends the
    reading, and the start's own exit decides: 124 the "still running" note, 0 a `note` (the run is not confirmed),
-   anything else a `fail` with systemctl's words. No step is named from a read that didn't answer."""
+   anything else a `fail` with systemctl's words. No step is named from a read that didn't answer.
+
+`release` (the Updates card's Upgrade now on a held container, README "Holding a container back"): a container's
+exact name, or "" for none. After step 2, just before the hand-off, its lines leave the hold file
+(hktool.release_hold), so the run that follows updates it; every other hold stays. A file that can't be read or
+written is a `fail`, and nothing starts. The param is marked `auto = false`: a run that sets it never becomes a
+safe-list rule, which would undo every later hold of that container."""
 import os
 import signal
 import sys
 import time
 
 import hktool
-from hktool import REBOOT_UPDATER, ONLY_FILE, RUNNING, Report, read_journal, run_cmd
+from hktool import HOLD_FILE, HOLD_LOCK, REBOOT_UPDATER, ONLY_FILE, RUNNING, Report, read_journal, run_cmd
 
 START_TIMEOUT = 85 * 60    # under the tool's 90m, so the result is still read and reported
 RETRY_LINE = "== retry of: "    # what the update script prints when it took the hand-off, then the steps joined by ", "
@@ -95,7 +101,7 @@ def remove(path):
 
 
 def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_file=None,
-         reboot_updater=REBOOT_UPDATER):
+         reboot_updater=REBOOT_UPDATER, hold_file=HOLD_FILE, hold_lock=HOLD_LOCK):
     argv = list(sys.argv[1:] if argv is None else argv)
     params = hktool.args(argv)
     units = {u.lower(): u for u in hktool.UPDATE_UNITS}
@@ -107,6 +113,11 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
         steps = hktool.parse_steps(params.get("steps", ""))
     except ValueError as e:
         sys.stderr.write("update-retry: %s\n" % e)
+        return 2
+    release = str(params.get("release", "")).strip()
+    if release and hktool.container_name(release) is None:
+        sys.stderr.write("update-retry: release= must be a container's exact name (a letter or digit, then letters, "
+                         "digits, _ . -), or empty\n")
         return 2
     report = Report()
     try:
@@ -131,6 +142,18 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
         report.status("fail", why, "retry")
         report.emit(out)
         return 0
+    if release:
+        try:
+            released = hktool.release_hold(release, hold_file, hold_lock)
+        except OSError as e:
+            report.status("fail", "could not release the hold on %s, so nothing was started: %s" % (release, e),
+                          "retry")
+            report.emit(out)
+            return 0
+        said = ("released the hold on %s" if released else "%s had no hold to release") % release
+        report.md(said)
+    else:
+        said = ""
     handoff = bool(steps) and unit not in hktool.WHOLE_UNITS
     try:
         if handoff:
@@ -148,6 +171,8 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
         return after_start(run, report, out, unit, steps, handoff, before, rc, err)
     except hktool.NoAnswer as e:    # the start's own exit decides, and nothing read after it is shown (8. above)
         report = Report()
+        if said:
+            report.md(said)
         if rc == 124:
             report.status("note", still_running(unit), "retry")
         elif rc == 0:
