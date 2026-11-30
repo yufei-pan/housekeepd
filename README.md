@@ -1015,8 +1015,8 @@ than the one they run: what a nightly run that updates them with dockcheck would
 asked (no card, no schedule) and prints no finding. It is the read a person or the scout uses to weigh an update
 before it runs.
 
-**What it prints.** A line saying how many containers have a newer image, then a log block for each, titled with its
-name, one value a line, each after a fixed word or two:
+**What it prints.** A line saying how many containers have a newer image, then two log blocks for each, titled with
+its name and with its name and `mounts`, one value a line, each after a fixed word or two:
 
     container app-web
     compose project app
@@ -1030,15 +1030,17 @@ name, one value a line, each after a fixed word or two:
     new version 2.4.0
     new revision 89abcdef0123456789abcdef0123456789abcdef
     new source https://github.com/example/web
+
     mount /srv/data
     mount /etc/web
 
 - `running` is the image the container runs now, `new` the one its image reference names in the registry today, read
   without a pull. `created` is the image's own time; `version`, `revision` and `source` are its OCI labels
   (`org.opencontainers.image.version`, `.revision`, `.source`), `(no label)` where the image has none.
-- `mount` is a mount's path inside the container, one a line, or `mount (none)`. A mount's host folder, the
-  container's environment and compose's own labels (which name the project's folder) are never read, so they can't be
-  printed.
+- `mount` is a mount's path inside the container, one a line, or `mount (none)`, in a block of their own: a terminal
+  shows a log block's last 20 lines, so a container with many mounts keeps its first block whole. A mount's host
+  folder, the container's environment and compose's own labels (which name the project's folder) are never read, so
+  they can't be printed.
 - Every value is the image author's or the container's text: what can't print becomes a space and a run of spaces one,
   nothing is cut, and it is printed in a log block, never as markdown.
 - With none: `No container has a newer image (dockcheck.sh -n).`

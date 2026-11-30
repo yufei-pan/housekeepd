@@ -879,7 +879,9 @@ no answer, or one whose JSON is not the array asked for, is that container's `no
 other containers stand. Every command shares one budget, `BUDGET_S` (50 s), 5 s under the tool's timeout (55 s, twice
 the slowest measured run: six containers to update), so a hung registry leaves `not read` lines rather than a run
 that times out with nothing printed; a read gets what is left, at most `READ_S` (10 s, dockcheck's own per-registry
-limit). The values go into one log block per container, each line a fixed word or two of ours and one value cleaned
+limit). The values go into two log blocks per container (what it is with its two images, then its mounts, so that a
+terminal, which shows a block's last `term.LOG_TAIL` lines, keeps the first whole), each line a fixed word or two of
+ours and one value cleaned
 by `hktool.clean_step` uncut: what can't print becomes a space, runs of spaces one, so no value can make a line, close
 a fence or open a block, and markdown carries only our own words and counts.
 

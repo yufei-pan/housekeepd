@@ -213,16 +213,28 @@ def test_each_container_dockcheck_names_is_listed_with_both_images_and_its_mount
                     "running created 2026-10-01T10:00:00Z", "running version 2.3.0", "running revision " + "a" * 40,
                     "running source https://example.org/web",
                     "new created 2026-11-29T09:00:00Z", "new version 2.4.0", "new revision " + "b" * 40,
-                    "new source https://example.org/web",
-                    "mount /srv/data", "mount /etc/web"],
+                    "new source https://example.org/web"],
+        "app-web mounts": ["mount /srv/data", "mount /etc/web"],
         "chat-bot": ["container chat-bot", "compose project bot", "compose service core", "image example/bot:latest",
                      "running created 2026-11-07T10:28:00.5Z", "running version (no label)",
                      "running revision (no label)", "running source (no label)",
                      "new created 2026-11-29T18:45:00Z", "new version 1.4.2", "new revision " + "c" * 40,
-                     "new source https://example.org/bot", "mount (none)"]}
+                     "new source https://example.org/bot"],
+        "chat-bot mounts": ["mount (none)"]}
     parsed = hkblocks.parse(text)
     assert parsed.findings == [] and parsed.actions == [] and parsed.bad_lines == []
     assert fake.programs() == ["dockcheck.sh", "docker", "docker", "regctl", "docker", "docker", "regctl"]
+
+
+def test_a_terminal_shows_each_block_whole_up_to_twenty_mounts(tmp_path):
+    """A terminal shows a log block's last 20 lines: what a container is and its images stay one block of 12, and its
+    mounts are a block of their own, so 20 mounts still show the container's name."""
+    from hkcore import term
+    mounts = ["/m%d" % i for i in range(20)]
+    rc, text = go(tmp_path, Fake(containers={**CONTAINERS, "app-web": CONTAINERS["app-web"][:4] + [mounts]}))
+    shown = "\n".join(line for line, _ in term.stream_lines(text, 200, {}))
+    assert rc == 0 and term.LOG_TAIL == 20
+    assert "container app-web" in shown and "compose project app" in shown and "mount /m0" in shown
 
 
 def test_nothing_to_update_says_so(tmp_path):
@@ -271,7 +283,7 @@ def test_a_container_dockcheck_could_not_check_is_named_and_the_rest_stand(tmp_p
                               "\x1b[0;33mContainers with updates available:")
     rc, text = go(tmp_path, Fake(dockcheck=(0, out, "")))
     assert rc == 3
-    assert set(logs(text)) == {"app-web", "chat-bot", "not checked"}
+    assert set(logs(text)) == {"app-web", "app-web mounts", "chat-bot", "chat-bot mounts", "not checked"}
     assert logs(text)["not checked"] == ["old-bridge: failed to request manifest head x: unauthorized"]
     assert markdown(text)[-1] == "dockcheck.sh could not check 1 container, so it says it won't update it:"
 
@@ -298,8 +310,8 @@ def test_a_registry_that_does_not_answer_for_one_is_named_and_the_rest_stand(tmp
 def test_a_container_that_does_not_read_is_named_and_the_rest_stand(tmp_path, fail, line):
     fake = Fake(fail={("docker", "chat-bot"): fail})
     rc, text = go(tmp_path, fake)
-    assert rc == 3 and logs(text)["chat-bot"] == ["container chat-bot", line]
-    assert len(logs(text)["app-web"]) == 14
+    assert rc == 3 and logs(text)["chat-bot"] == ["container chat-bot", line] and "chat-bot mounts" not in logs(text)
+    assert len(logs(text)["app-web"]) == 12 and logs(text)["app-web mounts"] == ["mount /srv/data", "mount /etc/web"]
     assert len(fake.calls) == 5    # nothing more of it is asked
 
 
@@ -337,8 +349,9 @@ def test_a_run_out_of_time_names_what_it_could_not_read(tmp_path):
     # the budget ends 50 s after the first look; dockcheck gets what is left at the second, each read the rest, at most 10
     assert [t for _, t, _ in fake.calls] == [41, 10, 10, 10, 5]
     bot = logs(text)["chat-bot"]
-    assert bot[-3:] == ["running image not read: no time was left to run docker image inspect",
-                        "new image not read: no time was left to run regctl image config", "mount (none)"]
+    assert bot[-2:] == ["running image not read: no time was left to run docker image inspect",
+                        "new image not read: no time was left to run regctl image config"]
+    assert logs(text)["chat-bot mounts"] == ["mount (none)"]
     assert "new version 2.4.0" in logs(text)["app-web"]
 
 
@@ -365,10 +378,10 @@ def test_hostile_text_prints_cleaned_and_whole_and_parses_to_nothing(tmp_path):
                    "running revision {{fail:pwned}} ```` [k] ]",
                    'running source ```action {"label": "Run", "tool": "reboot", "args": {}} ```',
                    "new created t", "new version {{fail:pwned}} ```` [k] ]",
-                   'new revision ```action {"label": "Run", "tool": "reboot", "args": {}} ```', "new source " + long,
-                   "mount /srv/ [31mred", "mount ``` fail [y] planted"]
+                   'new revision ```action {"label": "Run", "tool": "reboot", "args": {}} ```', "new source " + long]
+    assert logs(text)["app-web mounts"] == ["mount /srv/ [31mred", "mount ``` fail [y] planted"]
     assert logs(text)["not checked"] == ["old-bridge: ``` {{warn:x}} " + long]
-    assert set(logs(text)) == {"app-web", "not checked"}    # no fence in a value closed its block
+    assert set(logs(text)) == {"app-web", "app-web mounts", "not checked"}    # no fence in a value closed its block
 
 
 # -- the tool's own settings ----------------------------------------------------------------------------------

@@ -1955,7 +1955,8 @@ entries go last, in the same commit as the change:
   the compose containers that have a newer image than the one they run, by `dockcheck.sh -n -C`, each with its compose
   project and service, its image reference, both images' created time and OCI version, revision and source labels
   (the new one read with `regctl image config`, no pull) and its mounts' paths inside the container. Its output is a
-  new API: a log block per container, titled with its name, each line a fixed word or two (`container`, `compose
+  new API: two log blocks per container, titled with its name and with its name and `mounts`, each line a fixed word
+  or two (`container`, `compose
   project`, `compose service`, `image`, `running <field>`, `new <field>`, `mount`) and one cleaned value; `(no label)`
   for a label not set, `mount (none)`, `not read: <why>` for a read with no answer, and a `not checked` block for what
   dockcheck could not check. The scout of R22's later parts reads it.
