@@ -70,7 +70,7 @@ def test_journal_kernel_reads_the_kernel_transport(word):
     assert re.search(r"^`{3,}log kernel$", out, re.M) and log_body(out)[0].endswith("callbacks suppressed")
     rc, out = go(["unit=kernel", "grep=warn_alloc"], fake)
     assert rc == 0 and fake.calls[-1][-3:] == ["-n", "20000", "_TRANSPORT=kernel"]
-    assert re.search(r"^`{3,}log kernel, containing warn_alloc$", out, re.M)
+    assert re.search(r'^`{3,}log kernel, containing "warn_alloc"$', out, re.M)
 
 
 def test_journal_a_kernel_unit_with_a_suffix_is_still_a_unit():
@@ -111,11 +111,16 @@ def test_journal_grep_bar_is_either_or_of_plain_texts():
     assert rc == 0 and fake.calls[0][-2:] == ["-n", "20000"]
     assert log_body(out) == [lines[0], lines[1], lines[4]]    # each side in any case, lines kept in order
     assert out.startswith("3 lines from all units since ") and "plain text" not in out
-    assert re.search(r"^`{3,}log journal, containing webapp or zzzzqq$", out, re.M)
+    assert re.search(r'^`{3,}log journal, containing "webapp" or "zzzzqq"$', out, re.M)
     rc, out = go(["grep= webapp | | zzzzqq |"], fake)    # spaces round a side and empty sides are dropped
     assert log_body(out) == [lines[0], lines[1], lines[4]]
-    rc, out = go(["grep=|"], fake)    # nothing beside the bars: a search for the bar itself
-    assert log_body(out) == [lines[3]] and re.search(r"^`{3,}log journal, containing \|$", out, re.M)
+    rc, out = go(["grep=webapp\\|zzzzqq"], fake)    # grep's `\|` is the same bar, not a side ending in `\`
+    assert log_body(out) == [lines[0], lines[1], lines[4]] and "plain text" not in out
+    rc, out = go(["grep=|"], fake)    # bars alone: matched as they are
+    assert log_body(out) == [lines[3]] and re.search(r'^`{3,}log journal, containing "\|"$', out, re.M)
+    rc, out = go(["grep=webapp or zzzzqq"], fake)    # one text holding "or", told apart from two by the quotes
+    assert log_body(out) == ["(no lines)"]
+    assert re.search(r'^`{3,}log journal, containing "webapp or zzzzqq"$', out, re.M)
     rc, out = go(["grep=webapp.site|zzzzqq"], fake)    # each side is still plain text, and the answer says so
     assert log_body(out) == [lines[1]]
     assert out.splitlines()[0].endswith("; the search was matched as plain text, not as a pattern "

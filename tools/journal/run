@@ -21,6 +21,9 @@ GREP_MAX = 200         # characters
 GREP_OR = "|"
 #   either-or between plain texts: callers type `error|fail` by habit, and it read as one text with a bar in it and
 #   answered "0 lines", which looks like a quiet journal (2026-11-30)
+GREP_SPLIT = re.compile(r"\\?\|")
+#   grep's basic-pattern `\|` is the same habit: read as text, `error\|fail` kept only the `fail` lines, which read
+#   as either-or having worked
 PATTERN_CHARS = frozenset(".*+?()[]{}^$\\")
 #   a pattern's other characters: a search holding one says it was matched as plain text, for the same reason
 SINCE_MAX_S = 7 * 86400
@@ -62,9 +65,9 @@ def since_epoch(text, now):
 
 
 def grep_texts(grep):
-    """The texts a search keeps lines for: its parts between bars, each stripped, empty ones dropped. A search with no
-    text beside its bars is that text itself, so a search for a bar finds bars."""
-    return [t.strip() for t in grep.split(GREP_OR) if t.strip()] or ([grep] if grep else [])
+    """The texts a search keeps lines for: its parts between bars (`|`, or grep's `\\|`), each stripped, empty ones
+    dropped. A search of bars alone is matched as it is, so a search for a bar finds bars."""
+    return [t.strip() for t in GREP_SPLIT.split(grep) if t.strip()] or ([grep] if grep else [])
 
 
 def parse(argv, now):
@@ -135,7 +138,8 @@ def main(argv=None, run=run_cmd, out=None, now=None):
         head += ("; searched only the last %d lines, back to %s; name a unit or a shorter since to reach further"
                  % (asked, stamps[0]))
     report.md(head)
-    report.log(kept or ["(no lines)"], ("%s, containing %s" % (label, " or ".join(grep))) if grep else label)
+    texts = " or ".join('"%s"' % t for t in grep)    # quoted, so a text holding "or" reads as one text
+    report.log(kept or ["(no lines)"], ("%s, containing %s" % (label, texts)) if grep else label)
     report.emit(out)
     return 0
 
