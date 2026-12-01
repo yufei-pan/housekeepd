@@ -1680,6 +1680,86 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-22, chief's decision C196 (not the user's words; the user may reverse it): Q49's option A, a known
   limitation with a README line.
 
+### Only the compose containers of a host whose update script reads holds are weighed and can be held
+- Kind: known limitation.
+- What the operator sees: the scout weighs before the update run, and can hold, only the compose containers of a host
+  whose update script reads the hold file (see README "Holding a container back"). Every other update (every
+  distribution's packages, other hosts' containers and tools, npm and uv tools, AUR builds, release downloads, an
+  appliance's own updater) runs as it would without the weigh, and the scout reads it only after the fact.
+- Why: on the fleet this was built for, nothing measured there was harm a hold would have stopped: 1,556 distribution
+  package changes in 16 nights broke nothing known, no failed run in 22 days was a bad package, and the other harms
+  measured (a model server that changed its options, the update script's own steps) are answered by that step's test
+  and roll-back and by fixes in the script; each other update script would need a hold reader of its own.
+- Revisit when: a harmful upgrade of one of them is found that a reading before the run would have caught.
+- Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the
+  question.
+
+### An exposed container is never held
+- Kind: known limitation.
+- What the operator sees: a release of an exposed container that needs work before it starts is installed that night
+  like any other: its hold is refused (`hold_exposed`). Exposed is as the inventory counts it: a listener beyond
+  loopback and the tailnet, or a tunnel to it, as of the inventory's last whole read.
+- Why: an exposed service's security fixes must not wait. The user, 2026-10-22: "in this day and age, cve is popping
+  out left and right, I want all of my stuff updated asap. if something broke because of that then I will need to ask
+  agents for help then".
+- Revisit when: such a release breaks one.
+- Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the
+  question.
+
+### A release published after the weigh is installed that night unweighed
+- Kind: known limitation.
+- What the operator sees: a release published between the scout's look (`[scout] at`) and that night's update run is
+  installed that night without being weighed; the next night's look reads it only against the release after it. On
+  the fleet this was built for (the look at 01:00, the run at 03:00), one container's release was published about half
+  an hour before the run.
+- Why: the look's holds have to be written before the run starts, with room for a look that starts late.
+- Revisit when: a release published in that gap is seen to break a container.
+- Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the
+  question.
+
+### The weigh checks only a container's mount points against upstream's install file
+- Kind: known limitation.
+- What the operator sees: the weigh sets a container's mount points beside upstream's install file at the new
+  revision. Any other change upstream makes (to the environment, to the ports) is noticed only if the scout reads it in
+  upstream's notes or in what changed in the install file. If the container then won't start, the update step fails
+  only where the update script checks its containers after it, as on a night without the weigh.
+- Why: `container-updates` reads the mount points inside a container, never an environment value or a host path, so
+  no secret is read.
+- Revisit when: a container is found down after such a change its notes didn't name.
+- Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the
+  question.
+
+### The weigh is a model's judgment and misses things
+- Kind: known limitation.
+- What the operator sees: a change that neither upstream's notes nor its install file show (a renamed setting) passes
+  the weigh and installs that night. When the scout can't tell what the new version is (no labels, no notes), it
+  doesn't hold it.
+- Why: the weigh reads what upstream publishes; it doesn't run the new version.
+- Revisit when: a miss is found that a reading of what upstream publishes would have caught.
+- Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the
+  question.
+
+### A night whose scout look could not run, or held too late, goes unweighed
+- Kind: known limitation.
+- What the operator sees: when the scout's look opened but could not run or failed (a usage limit, a failed turn, an
+  open prompt; 3 of 16 looks measured from 2026-11-07 failed or came late), or its holds came after that night's update
+  run had started (refused, `run_started`), the containers it had not held install as they did before the weigh, and
+  only the scout's case shows it. Holds it wrote before then still stand.
+- Why: the update run doesn't wait for the look, so a failed or late look delays nothing.
+- Revisit when: a night goes unweighed and its updates break something the weigh would have held.
+- Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the
+  question.
+
+### Two running compose containers on one image reference can't be held
+- Kind: known limitation.
+- What the operator sees: a hold of a container that another running compose container shares its image reference
+  with is refused (`shared_image`): the other's pull would move the held one's tag too, and compose would recreate the
+  held one with its stack. Both update as tonight.
+- Why: holding both needs a hold that names several containers.
+- Revisit when: a stack on a host whose update script reads holds shares an image reference.
+- Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the
+  question.
+
 ### Some stops read as read-only on purpose, and some read-only set-ups read as a stop
 - Kind: known limitation.
 - What the operator sees: the host card reads a stop from a filesystem's own options in the mount table, and for the
