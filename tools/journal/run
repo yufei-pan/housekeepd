@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Recent journal lines (housekeepd evidence tool `journal`; Python 3.9; read-only). The triage model calls it, so every
 parameter is untrusted and checked before journalctl sees it: the unit as unit-restart checks it (never a leading
-dash), `since` becomes an @epoch the tool computes itself, `grep` is matched here as plain text and never reaches
-journalctl, and `lines` is at most 400. The unit `kernel` (or `k`, `dmesg`) reads the kernel's own lines, which
-belong to no unit. The lines go in one log block; the tool prints no status block."""
+dash), `since` becomes an @epoch the tool computes itself, `grep` is plain text matched here (a `|` between texts keeps
+lines holding either) and never reaches journalctl, and `lines` is at most 400. The unit `kernel` (or `k`, `dmesg`)
+reads the kernel's own lines, which belong to no unit. The lines go in one log block; the tool prints no status
+block."""
 import datetime
 import re
 import sys
@@ -17,6 +18,14 @@ MAX_LINES = 400
 GREP_READ = 20000      # lines journalctl gives when `grep` filters them here
 #   50 times MAX_LINES, so a grep finds its lines in a busy journal
 GREP_MAX = 200         # characters
+GREP_OR = "|"
+#   either-or between plain texts: callers type `error|fail` by habit, and it read as one text with a bar in it and
+#   answered "0 lines", which looks like a quiet journal (2026-11-30)
+GREP_SPLIT = re.compile(r"\\?\|")
+#   grep's basic-pattern `\|` is the same habit: read as text, `error\|fail` kept only the `fail` lines, which read
+#   as either-or having worked
+PATTERN_CHARS = frozenset(".*+?()[]{}^$\\")
+#   a pattern's other characters: a search holding one says it was matched as plain text, for the same reason
 SINCE_MAX_S = 7 * 86400
 #   a week, the triage design's line (a call)
 LINE_MAX = 1000        # characters per line shown
@@ -55,9 +64,15 @@ def since_epoch(text, now):
     return int(now - span)
 
 
+def grep_texts(grep):
+    """The texts a search keeps lines for: its parts between bars (`|`, or grep's `\\|`), each stripped, empty ones
+    dropped. A search of bars alone is matched as it is, so a search for a bar finds bars."""
+    return [t.strip() for t in GREP_SPLIT.split(grep) if t.strip()] or ([grep] if grep else [])
+
+
 def parse(argv, now):
-    """(the unit, KERNEL_MATCH for the kernel or None for all; since epoch; grep text; lines) from key=value
-    arguments; BadParam when one is wrong."""
+    """(the unit, KERNEL_MATCH for the kernel or None for all; since epoch; the texts to keep lines for, none for all
+    lines; lines) from key=value arguments; BadParam when one is wrong."""
     p = hktool.args(argv)
     raw_unit = p.get("unit", "").strip()
     unit = None
@@ -77,7 +92,7 @@ def parse(argv, now):
         raise BadParam("lines: a whole number from 1 to %d" % MAX_LINES)
     if lines < 1:
         raise BadParam("lines: a whole number from 1 to %d" % MAX_LINES)
-    return unit, since, grep.strip(), min(lines, MAX_LINES)
+    return unit, since, grep_texts(grep.strip()), min(lines, MAX_LINES)
 
 
 def clip(line):
@@ -109,19 +124,22 @@ def main(argv=None, run=run_cmd, out=None, now=None):
     asked = GREP_READ if grep else lines
     cut = len(stamps) >= asked    # journalctl gave all it was asked for: older lines may be there too
     if grep:
-        needle = grep.casefold()
-        kept = [l for l in kept if needle in l.casefold()]
+        needles = [t.casefold() for t in grep]
+        kept = [l for l in kept if any(n in l.casefold() for n in needles)]
     kept = [clip(l) for l in kept[-lines:]]
     report = Report()
     when = datetime.datetime.fromtimestamp(since).strftime("%Y-%m-%d %H:%M")
     label = "kernel" if kernel else unit or "journal"
     source = "the kernel" if kernel else "`%s`" % unit if unit else "all units"
     head = "%d lines from %s since %s" % (len(kept), source, when)
+    if any(c in PATTERN_CHARS for t in grep for c in t):
+        head += "; the search was matched as plain text, not as a pattern (only %s means either-or)" % GREP_OR
     if cut:    # a read cut by the cap says so, so "0 lines" never reads as "none since then"
         head += ("; searched only the last %d lines, back to %s; name a unit or a shorter since to reach further"
                  % (asked, stamps[0]))
     report.md(head)
-    report.log(kept or ["(no lines)"], ("%s, containing %s" % (label, grep)) if grep else label)
+    texts = " or ".join('"%s"' % t for t in grep)    # quoted, so a text holding "or" reads as one text
+    report.log(kept or ["(no lines)"], ("%s, containing %s" % (label, texts)) if grep else label)
     report.emit(out)
     return 0
 
