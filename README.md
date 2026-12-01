@@ -395,11 +395,12 @@ waiting there: only a Dismiss that closes an open case stops its turn. Dismiss c
 case and its evidence stay under Closed. Noise and Should have pushed only teach the model, so the note stays.
 
 A tool's note (a reboot pending, a stopped guest, an update run's note) has **Dismiss** too, on its row, on its case when
-it has one (a Look into it opened one), and with `hk dismiss --finding N` (hk status prints `[finding N]` after a note with
+that case takes it (a Look into it opened one), and with `hk dismiss --finding N` (hk status prints `[finding N]` after a note with
 no case) or `hk case <id> dismiss`. It takes the note off the page, its card (the line, and the card's and its host's
 colour), the count and the digest, with no push, for as long as the tool keeps reporting it in the same words and at the
-same level. When it reports it in other words or at another level (a newer kernel, a new count), it shows again as a new
-note; when it stops reporting it, the note goes after two runs without it, and a later report is a new note. The
+same level. When it reports it in other words or at another level (a newer kernel, a new count), it shows again (counted
+and coloured again, its age still from its first sighting); when it stops reporting it, the note goes after two runs
+without it, and a later report is a new note. The
 Dismiss is kept on the note's case (a `finding` case, or a detector's), closed as dismissed, under Closed, and no daily
 look sees the note among the host's open findings. The note's buttons go with it: a pending-reboot note's Reboot button
 is on its row, so a dismissed one has none until the note is new again (the Tools list and `hk run reboot --host H` still
@@ -571,7 +572,8 @@ notes at once (a finding's `cases` lists them; every case must be a capture of t
 answers `{"dismissed", "closed_already"}`, each a list of ids, with the fold's `host` and `title`; one case it refuses,
 or one that doesn't exist, is a 400 or 404 naming it, and nothing changes. `POST /api/findings/<id>/dismiss` takes
 `{reason?}`: the Dismiss of a note's row by its finding's `id` from the status (whose `dismiss` says which rows take it),
-through its case when it has one, else on a new `finding` case closed at once; it answers `{"case", "host", "text"}` (the
+through its case when that takes it (an open one, or a closed one that still stands for the note), else on a new
+`finding` case closed at once; it answers `{"case", "host", "text"}` (the
 note it set aside), with `already` and `closed` when it had been dismissed, a 400 (`no_dismiss`) for a finding no Dismiss
 takes, and a 404 for one unknown or closed.
 `POST /api/prompts/<id>` takes `{allow, message?, answers?}`, where `allow` must be a JSON `true` or `false`. From a page,
@@ -1025,7 +1027,7 @@ and shows each of its notes as a `note` finding: under Notes on the page and in 
 digest. A note is never under Needs you and makes no push of its own; the daily digest lists it. It closes after two
 runs of the card in a row that no longer print it (a run that exits 3 can't tell: it neither counts nor ends the row).
 Every note takes Dismiss (see Dismissing a note): it stays off the page and out of the digest while the script prints
-the same words, and a note in other words is a new one. A Retry starts a new run and the card reads that
+the same words; a note in other words shows again (its age still from its first sighting). A Retry starts a new run and the card reads that
 one, so the notes of the steps it didn't rerun leave the card and come back with the next nightly run
 (docs/limitations.md).
 

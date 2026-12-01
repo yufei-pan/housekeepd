@@ -2147,8 +2147,9 @@ entries go last, in the same commit as the change:
   (`findings.case_id`), and that link is the whole record: `CaseBook.note_dismissed` reads it, and `Engine._shown` (so the
   status, the verdict's count, the cards' colours, `hk`, the TUI, the digest and `fixable`), the card's markdown and the
   daily look's open findings leave the note out. `Engine._observe` lets go of the case when a run reports the row in other
-  words or at another level, so the note is new again (a detector's note opens no new case while it is dismissed); a
-  closed row keeps its link, which nothing reads, and a later report is a new row with no case. A note with no case gets
+  words or at another level, so the note shows again, its age still from its first sighting (a detector's note opens no
+  new case while it is dismissed); a closed note's row keeps its link, which nothing reads, and a later report is a new
+  row with no case. A note with no case gets
   the `finding` case a Look into it would open, closed at once (`Engine.dismiss_finding`), through a new route
   `POST /api/findings/<id>/dismiss` (`{reason?}`, answering `{case, host, text}` or `{case, host, text, already,
   closed}`, a 400 `no_dismiss` for a finding no Dismiss takes), a new `hk dismiss --finding N [reason...]`, and the
@@ -2169,5 +2170,5 @@ entries go last, in the same commit as the change:
   rule that reads the link, and the one place a row's words change to let go of it.
 - Lesson: to let a person set aside what a source keeps reporting, keep the dismissal on the link the record already
   has to the person's act (its case, closed as dismissed), not in a new field or list, and end it at the one place the
-  record changes (new words, a new level, the record closing), so a changed report is new by construction and no
-  matching of old text against new is needed.
+  record's words or level change, so a changed report is new by construction: the record's own words and level are the
+  only copy, and no second one is kept to compare against.

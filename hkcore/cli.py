@@ -1936,7 +1936,7 @@ from the first word on, everything is the text, dashes included (`hk ask why doe
 prints that case's conversation from its start, whole, with the prompts that wait, and follows it. --look also starts a
 turn, with no words, to find out what happened.
 
---finding N (12, '#12', finding/12 or the tag hk status shows, [finding 12], after a finding with no case) goes to that
+--finding N (12, '#12', finding/12 or the tag hk status shows, '[finding 12]', after a finding with no case) goes to that
 finding's case, opening one if it has none, and starts that same turn: it finds out why and changes nothing without
 asking. A case it opens closes when the finding clears, and doesn't push for opening. A finding that has closed is
 refused. Words after it are typed on that case, as with --case.
@@ -2061,8 +2061,8 @@ def _follow(client, cid, after, wait, as_json, asked):
     return _ask_exit(agent, asked) if wait else 0
 
 
-# one finding: `12`, `#12`, `finding/12`, `finding 12`, or its tag as hk status prints it (`[finding 12]`); as CASE_ID reads
-# a case
+# one finding: `12`, `#12`, `finding/12`, `finding 12`, or its tag as hk status prints it (`[finding 12]`); shaped as
+# CASE_ID, with the route's cap of 12 digits (web._ID_DIGITS), so an id the server would refuse is refused here
 FINDING_ID = re.compile(r"\s*\[?\s*(?:#|findings?[\s/#:]*)?(\d{1,12})\s*\]?\s*", re.I)
 
 

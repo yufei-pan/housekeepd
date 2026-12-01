@@ -803,9 +803,9 @@ engine's debounce: a run that exits 3 can't tell, so it neither counts nor ends 
 `NOTE`: with `hktool.ANSI` taken out, two spaces, `note`, one or more spaces and the text; nothing else in the journal
 is read for notes. Its text is cleaned as a step name is (`clean_step`, never cut), in order of first appearance, each
 once. The card never matches a note's words to say what kind it is: what it shows on its own (a pending reboot) the
-scripts print in another word (`  reboot   ...`), so the writer, not the reader, says what kind a line is. (The one match
+scripts print in another word (`  reboot   ...`), so the writer, not the reader, says what kind a line is. (The card's one match
 of a note's words is `Engine._card_text`'s, which drops the line of a note the user dismissed, as it drops a
-baseline-ruled security line: "Dismiss on a tool's note", under Cases.) Every note it prints takes Dismiss. The read keeps a run's newest 2000 lines,
+baseline-ruled security line: "Dismiss on a tool's note", under Cases.) Every note the update run prints takes Dismiss. The read keeps a run's newest 2000 lines,
 so a note is read only if it is among them: a script that prints its notes in a summary at the end of its run is always
 read, one that prints a note among its items is read while fewer than 2000 of its run's lines come after the note. With
 no run id the read is the unit's last 400 lines instead, which can hold an earlier run's summary too, and its notes then
@@ -2833,9 +2833,9 @@ next look it was dismissed. `Store.thin` keeps a case an open finding points at,
 so a newer kernel, a new count or a note turned warn is counted and coloured again, in the digest and on the page (its age
 runs from its first sighting: the row is the same); and a detector's note opens no new case while it is dismissed
 (`_observe` asks `note_dismissed` after that let-go, so other words open one). A row that closes (two runs without it)
-keeps its link, which nothing reads once the row is closed; a later report is a new row with no case. No new column, and
-nothing pushes: a `finding` case is decided `none` when it closes, and a detector's keeps the `digest` its deadline gave
-it. Not a warn or a fail (no Dismiss, as the pick says), a security finding (it pushes, and Expected or its clearing ends
+keeps its link, which nothing reads for a note once the row is closed; a later report is a new row with no case. No new column, and
+nothing pushes: a `finding` case is decided `none` when it closes, and a detector's is decided `digest` at its deadline,
+or `none` by a Dismiss that comes first. Not a warn or a fail (no Dismiss, as the pick says), a security finding (it pushes, and Expected or its clearing ends
 it), a hog (the model decides whether its case pushes, and its words name a percentage and a pid that change with the
 sample), or an event's note (its capture's Dismiss closes it, as above).
 

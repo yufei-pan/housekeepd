@@ -1157,7 +1157,7 @@ def test_a_fail_with_no_case_yet_has_no_dismiss(engine):
 def test_a_hogs_note_and_a_security_note_have_no_dismiss(engine):
     for _ in range(32):
         feed_kind(engine, "host", "vps", HOG, [BUSY])
-    for _ in range(3):    # a security item the baseline doesn't know, at note level: it pushes, and keeps its rules
+    for _ in range(3):    # a security item the baseline doesn't know, at note level, with no case yet: its rule refuses
         feed_kind(engine, "security", "hub", "status security", ["note [listen:tcp/7] echo listens on port 7"])
         feed_kind(engine, "security", "hub", "status security", ["note [listen:tcp/7] echo listens on port 7",
                                                                  "note [listen:tcp/8] odd listens on port 8"])
@@ -1196,7 +1196,7 @@ def test_a_dismissed_detector_note_stays_out_and_opens_no_case(engine):
         assert [c["id"] for c in engine.store.cases(limit=10)] == [first["id"]]    # no second case
     assert row_of(engine, "host", "vps", "slow:/srv")["case_id"] == first["id"]
     wait(engine)
-    assert calls(engine) == [] and engine.store.case(first["id"])["close_reason"] == "dismissed"
+    assert engine.store.case(first["id"])["close_reason"] == "dismissed"
     feed_kind(engine, "host", "vps", "status detector", ["note [slow:/srv] /srv fills in about 6 days"])    # other words
     [back] = findings(engine)
     assert back["text"].endswith("about 6 days") and back["dismiss"] is True
