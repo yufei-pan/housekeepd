@@ -1166,13 +1166,15 @@ def collect_ssd_health(ssds, run):
 
 
 def parse_failed(text):
-    out = []
+    """{unit: its LOAD column}, in order, from `systemctl list-units --failed --plain --no-legend` (UNIT LOAD ACTIVE
+    SUB DESCRIPTION). LOAD is `masked` for a unit masked on purpose and still marked failed."""
+    out = {}
     for line in text.splitlines():
         p = line.split()
         if p and p[0] in ("●", "*", "x"):
             p = p[1:]
         if p and re.fullmatch(r"[\w@:.\\-]+\.[a-z]+", p[0]):
-            out.append(p[0])
+            out[p[0]] = p[1] if len(p) > 1 else ""
     return out
 
 
@@ -1201,8 +1203,8 @@ def parse_show(text, units):
 
 
 def collect_units(core, run):
-    """(failed units, {unit: State} for the core units, tailscaled and update.service), one show call. Each is None
-    when systemctl did not answer."""
+    """({failed unit: its LOAD}, {unit: State} for the core units, tailscaled and update.service), one show call.
+    Each is None when systemctl did not answer."""
     rc, out, _ = run(["systemctl", "list-units", "--failed", "--plain", "--no-legend"], timeout=10)
     failed = parse_failed(out) if rc == 0 else None
     units = list(core) + [u for u in ("tailscaled.service", "update.service") if u not in core]
@@ -1346,7 +1348,8 @@ def judge_ssds(health):
 
 def judge_units(host_name, failed, states, core, containers=None):
     """Failed units, core units that are stopped, missing or crash-looping, tailscaled and core containers.
-    states: {unit: State (a plain (LoadState, ActiveState) tuple works too)}; containers: {name: True/False/None}."""
+    failed: {unit: its LOAD column (parse_failed)}; states: {unit: State (a plain (LoadState, ActiveState) tuple works
+    too)}; containers: {name: True/False/None}."""
     j = Judged()
     states = {u: State(*st) for u, st in states.items()}
     core = set(core)
@@ -1361,6 +1364,12 @@ def judge_units(host_name, failed, states, core, containers=None):
         if unit == "tailscaled.service" and ts_bad:
             continue    # reported once below, with the button
         key = "unit:" + unit
+        if failed[unit] == "masked":
+            # masked on purpose and still marked failed: systemctl refuses to start it, and a Restart would argue
+            # against the mask, so the finding names the way to clear the mark instead
+            j.add("fail" if unit in core_ids else "warn", key,
+                  "%s failed and is masked; systemctl reset-failed clears the mark" % cell(unit, 80))
+            continue
         j.add("fail" if unit in core_ids else "warn", key, "%s failed" % cell(unit, 80))
         if re.fullmatch(r"[A-Za-z0-9@._:\-]+", unit) and not unit.startswith("-"):
             j.restart_button(host_name, unit, key)
@@ -1702,7 +1711,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     judged = Judged()
     for j in (judge_stopped(d["stopped"]), judge_unread(unread), judge_fserrors(fserrors), judge_disks(usage),
               judge_inodes(inodes), judge_nvme(nvme_devs), judge_ssds(ssd),
-              judge_units(name, failed or [], states or {}, core, cont)):
+              judge_units(name, failed or {}, states or {}, core, cont)):
         judged.extend(j)
     apply(report, judged)
     for mount, u in sorted(unread.items()):    # its fill, inodes (and an XFS's stop) are not known: not gone
