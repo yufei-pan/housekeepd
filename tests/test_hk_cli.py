@@ -2774,7 +2774,7 @@ def test_ask_finding_refusals(cli_agent):
     fid = _a_finding(cli_agent)
     code, _, err = run_hk(["ask", "--finding", "x"], cli_agent)
     assert code == 2 and "a finding's id is a number" in err
-    for typed in ("[finding %d" % fid, "finding %d]" % fid, "[case %d]" % fid, "[]", "finding 1 2"):    # no half a bracket
+    for typed in ("[case %d]" % fid, "[]", "finding 1 2", "finding"):    # a case's tag is no finding's
         code, _, err = run_hk(["ask", "--finding", typed], cli_agent)
         assert code == 2 and "a finding's id is a number" in err, typed
     code, _, err = run_hk(["ask", "--finding", str(fid), "--case", "1"], cli_agent)

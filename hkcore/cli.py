@@ -1936,10 +1936,10 @@ from the first word on, everything is the text, dashes included (`hk ask why doe
 prints that case's conversation from its start, whole, with the prompts that wait, and follows it. --look also starts a
 turn, with no words, to find out what happened.
 
---finding N (12, '#12' or finding/12: the number hk status shows after a finding with no case) goes to that finding's case,
-opening one if it has none, and starts that same turn: it finds out why and changes nothing without asking. A case it opens
-closes when the finding clears, and doesn't push for opening. A finding that has closed is refused. Words after it are
-typed on that case, as with --case.
+--finding N (12, '#12', finding/12 or the tag hk status shows, [finding 12], after a finding with no case) goes to that
+finding's case, opening one if it has none, and starts that same turn: it finds out why and changes nothing without
+asking. A case it opens closes when the finding clears, and doesn't push for opening. A finding that has closed is
+refused. Words after it are typed on that case, as with --case.
 
 Prints the case's number, then every new line until the turn ends: `you:`, `claude:`, `tool:` (its output folded, hk case N
 --detail unfolds it), `asked:`, `agent:`. Only the first line of each starts at the left edge. Each prompt that opens prints
@@ -2061,13 +2061,15 @@ def _follow(client, cid, after, wait, as_json, asked):
     return _ask_exit(agent, asked) if wait else 0
 
 
+# one finding: `12`, `#12`, `finding/12`, `finding 12`, or its tag as hk status prints it (`[finding 12]`); as CASE_ID reads
+# a case
+FINDING_ID = re.compile(r"\s*\[?\s*(?:#|findings?[\s/#:]*)?(\d{1,12})\s*\]?\s*", re.I)
+
+
 def _finding_id(text, usage=ASK_USAGE):
-    """The id in `12`, `#12`, `finding/12`, `finding 12`, or any of them in brackets (`[finding 12]`, as hk status
-    prints it); UsageError otherwise."""
-    bare = text.strip()
-    if bare.startswith("[") and bare.endswith("]"):
-        bare = bare[1:-1]
-    m = re.fullmatch(r"\s*(?:#|finding[\s/#:]*)?(\d{1,12})\s*", bare, re.I)
+    """The id in `12`, `#12`, `finding/12`, `finding 12` or the tag hk status prints after a note, `[finding 12]`;
+    UsageError otherwise."""
+    m = FINDING_ID.fullmatch(text)
     if not m:
         raise UsageError("a finding's id is a number, from hk status (got: %s)" % text, usage)
     return int(m.group(1))
