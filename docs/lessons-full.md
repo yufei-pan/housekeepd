@@ -2114,3 +2114,26 @@ entries go last, in the same commit as the change:
   site list the read of that receiver's run takes, through one reader, and refuses a name in it with a code of its own,
   rather than answer `ok` for an instruction that changes nothing. This is 2026-11-30's "told what that run leaves out",
   for the writer.
+
+## 2026-12-01 A plain-text search takes the either-or its callers type, and says when it read a pattern as text
+- Changed: the `journal` tool's `grep` keeps lines that contain any of the texts between `|` bars (`error|fail`), each
+  side still plain text in any case, spaces round a side and empty sides dropped; a search with no text beside its bars
+  is the bar itself. When a side holds another of a pattern's characters (`. * + ? ( ) [ ] { } ^ $ \`), the answer's
+  first line says the search was matched as plain text, not as a pattern, and that only `|` means either-or. The log
+  block's title joins the sides with `or`. The tool's listing says "plain text" and gives the bar's meaning.
+- Why we had to change: the scout found that a word the journal held, joined by a bar to a made-up word, answered
+  "0 lines" where the word alone found 3, and that a search for three boot messages joined by bars found nothing on a
+  host that had booted that day. Six of its searches that day had used a bar and come back empty, and the answer
+  ("0 lines ... containing <word>|<made-up word>") looked the same as a quiet journal. `error|fail|timeout` is the first search an agent types, so any agent could report a quiet journal
+  that wasn't.
+- Original design was wrong because: it chose plain text so that what the triage model asks for stays data (2026-11-03
+  "what the model may ask for is data"), which is right, but it took "plain text" to need no word in the answer: the
+  callers are models and people who write grep's habits, and a search the tool read otherwise than meant answered with
+  an absence that said nothing of how it was read (RULES, APIs: an absence counts as evidence only when the source was
+  asked and answered).
+- Lesson: when a search is plain text but its callers write a pattern language by habit, take that language's one
+  common form whose old reading was rare and whose new answer holds every line the old one did (a bar between texts:
+  any line holding `a|b` holds `a`), keep every other character plain (`[UFW BLOCK]` is a real search, and a full
+  pattern would read it as a set), and say in the answer when a search holds a pattern's character, so an empty answer
+  to a misread search never looks like "nothing there". 2026-11-06 "An answer names what it covered", for how a search
+  was read.
