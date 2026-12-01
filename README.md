@@ -1190,7 +1190,8 @@ in order, and refuses with one line `fail [hold:<code>] <why>`, writing nothing:
   site's own run leaves out of dockcheck is `skip`'s, refused above: with it left empty, a hold of such a container is
   answered `ok [hold]` and changes nothing (the script ignores the line of one its own step updates; one its `-e`
   always leaves out shows a hold whose Upgrade now changes nothing);
-- `shared_image`: another running compose container uses the same image reference: its pull would move the held one's
+- `shared_image`: another running compose container uses the same image (its reference in Docker's full form, so
+  `nginx` and `docker.io/library/nginx:latest` are one): its pull would move the held one's
   tag too, and compose would recreate the held one with its stack;
 - `no_answer` again: journalctl did not answer (it is asked after the checks above, so a name that fails them is
   refused with their code);
