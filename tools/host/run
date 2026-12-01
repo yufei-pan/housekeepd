@@ -108,6 +108,13 @@ Action = namedtuple("Action", "label tool args for_key")
 NOT_RESTARTABLE = (".scope", ".slice", ".device")    # systemctl restart refuses these unit types
 
 
+def restartable(unit):
+    """A failed unit's name a Restart may carry: plain characters, never read as an option (`-.mount` is the root's
+    mount unit), and not a type systemctl refuses to restart."""
+    return (bool(re.fullmatch(r"[A-Za-z0-9@._:\-]+", unit)) and not unit.startswith("-")
+            and not unit.endswith(NOT_RESTARTABLE))
+
+
 class Judged:
     """What a judge decided: findings (level, key, text) and fix-button actions."""
 
@@ -1201,11 +1208,13 @@ def parse_show(text, units):
 
 
 def collect_units(core, run):
-    """(failed units, {unit: State} for the core units, tailscaled and update.service), one show call. Each is None
-    when systemctl did not answer."""
+    """(failed units, {unit: State} for the core units, tailscaled, update.service and the failed units a Restart
+    could be offered for), one show call. Each is None when systemctl did not answer. A failed unit's LoadState says
+    whether it is masked (judge_units offers no Restart then)."""
     rc, out, _ = run(["systemctl", "list-units", "--failed", "--plain", "--no-legend"], timeout=10)
     failed = parse_failed(out) if rc == 0 else None
-    units = list(core) + [u for u in ("tailscaled.service", "update.service") if u not in core]
+    asked = list(core) + ["tailscaled.service", "update.service"] + [u for u in failed or [] if restartable(u)]
+    units = list(dict.fromkeys(asked))    # once each, in order
     rc, out, _ = run(["systemctl", "show", "-p", "Id,LoadState,ActiveState,SubState,UnitFileState"] + units, timeout=10)
     return failed, (parse_show(out, units) if rc == 0 else None)
 
@@ -1361,8 +1370,15 @@ def judge_units(host_name, failed, states, core, containers=None):
         if unit == "tailscaled.service" and ts_bad:
             continue    # reported once below, with the button
         key = "unit:" + unit
+        st = states.get(unit)
+        if st and st.load == "masked":
+            # masked on purpose and still marked failed: systemctl refuses to start it, and a Restart would argue
+            # against the mask, so the finding names the way to clear the mark instead
+            j.add("fail" if unit in core_ids else "warn", key,
+                  "%s failed and is masked; systemctl reset-failed clears the mark" % cell(unit, 80))
+            continue
         j.add("fail" if unit in core_ids else "warn", key, "%s failed" % cell(unit, 80))
-        if re.fullmatch(r"[A-Za-z0-9@._:\-]+", unit) and not unit.startswith("-"):
+        if restartable(unit):
             j.restart_button(host_name, unit, key)
     for unit in sorted(core):
         st = states.get(unit)

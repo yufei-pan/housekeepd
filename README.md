@@ -449,7 +449,9 @@ installed tool that changes something, on the case's own host, with arguments th
 anywhere but `triage_url`.
 
 **Units whose restart is no fix.** A restart of a unit that stops the host (`reboot.target`, `systemd-suspend.service`,
-the reboot tool's own `housekeepd-reboot` and the like) is never offered. Your site can name more, in `unit-restart/no-fix.txt` in its tools folder, for example
+the reboot tool's own `housekeepd-reboot` and the like) is never offered. The host card offers no Restart for a failed
+unit that is masked either (systemctl won't start it, and someone masked it on purpose): its finding says it is masked
+and that `systemctl reset-failed` clears the mark. Your site can name more, in `unit-restart/no-fix.txt` in its tools folder, for example
 a unit that runs a whole nightly job when started, whose failed mark a restart would only trade for a new run. Every
 word on a line that is not a comment names a unit (`.service` may be left off, any case, several to a line), `#` starts
 a comment, and a template (`backup@.service`) names each of its instances. For a listed unit housekeepd offers no

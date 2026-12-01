@@ -2294,6 +2294,23 @@ def test_a_failed_scope_slice_or_device_gets_no_restart_button():
     assert [a.args["unit"] for a in r.actions] == ["logrotate.service"]
 
 
+def test_a_masked_failed_unit_gets_no_restart_button():
+    # masked on purpose (`systemctl mask --now`), it can stay marked failed; systemctl refuses to start a masked unit,
+    # and a Restart would argue against the mask
+    st = {"firmware-refresh.timer": host.State("masked", "failed", "failed", "masked"),
+          "llm.service": host.State("masked", "failed", "failed", "masked"),
+          "logrotate.service": host.State("loaded", "failed", "failed", "static")}
+    r = host.judge_units("gpu1", failed=["firmware-refresh.timer", "llm.service", "logrotate.service"], states=st,
+                         core=["llm.service"])
+    assert keys(r) == [("warn", "unit:firmware-refresh.timer"), ("fail", "unit:llm.service"),
+                       ("warn", "unit:logrotate.service")]    # still reported, at its usual level
+    text = {f.key: f.text for f in r.findings}
+    assert text["unit:firmware-refresh.timer"] == ("firmware-refresh.timer failed and is masked; systemctl "
+                                                   "reset-failed clears the mark")
+    assert text["unit:logrotate.service"] == "logrotate.service failed"
+    assert [a.args["unit"] for a in r.actions] == ["logrotate.service"]
+
+
 def test_update_units_are_left_to_the_updates_card():
     r = host.judge_units("gpu1", failed=["update.service", "apt-daily-upgrade.service", "dnf-automatic.service"],
                          states={}, core=["llm.service"])
@@ -2407,14 +2424,28 @@ def test_parse_failed():
 
 def test_collect_units_makes_one_show_call(tmp_path):
     calls = []
-    show = "Id=a.service\nLoadState=loaded\nActiveState=active\n\nId=tailscaled.service\nLoadState=loaded\nActiveState=active\n\nId=update.service\nLoadState=loaded\nActiveState=inactive\n"
-    run = fake_run({("systemctl", "list-units"): (0, "x.service loaded failed failed X\n", ""),
+    show = "Id=a.service\nLoadState=loaded\nActiveState=active\n\nId=tailscaled.service\nLoadState=loaded\nActiveState=active\n\nId=update.service\nLoadState=loaded\nActiveState=inactive\n\nId=x.service\nLoadState=masked\nActiveState=failed\n"
+    run = fake_run({("systemctl", "list-units"): (0, "x.service masked failed failed X\n", ""),
                     ("systemctl", "show"): (0, show, "")}, calls)
     failed, st = host.collect_units(["a.service"], run)
     assert failed == ["x.service"] and st["tailscaled.service"].active == "active"
+    assert st["x.service"].load == "masked"    # what judge_units reads to offer no Restart
     shows = [c for c in calls if c[:2] == ["systemctl", "show"]]
     assert len(shows) == 1 and shows[0][:4] == ["systemctl", "show", "-p", "Id,LoadState,ActiveState,SubState,UnitFileState"]
-    assert shows[0][4:] == ["a.service", "tailscaled.service", "update.service"]
+    assert shows[0][4:] == ["a.service", "tailscaled.service", "update.service", "x.service"]
+
+
+def test_collect_units_asks_only_the_failed_units_a_restart_could_carry():
+    # `-.mount` would read as an option to systemctl; a scope, a slice or a device gets no Restart anyway; a name
+    # asked already (a core unit, update.service) is asked once
+    calls = []
+    listed = ("-.mount loaded failed failed Root\nrun-r1.scope loaded failed failed S\nupdate.service loaded failed "
+              "failed U\na.service loaded failed failed A\nb@1.service loaded failed failed B\n")
+    run = fake_run({("systemctl", "list-units"): (0, listed, ""), ("systemctl", "show"): (0, "", "")}, calls)
+    failed, _ = host.collect_units(["a.service"], run)
+    assert failed == ["-.mount", "run-r1.scope", "update.service", "a.service", "b@1.service"]
+    shows = [c for c in calls if c[:2] == ["systemctl", "show"]]
+    assert shows[0][4:] == ["a.service", "tailscaled.service", "update.service", "b@1.service"]
 
 
 def test_container_only_a_real_answer_counts():
@@ -2896,9 +2927,12 @@ def test_a_failing_ssd_whose_smartctl_exits_124_is_still_failing():    # smartct
 def test_show_not_answering_leaves_failed_units_unjudged(tmp_path, monkeypatch):    # the re-review's probe
     monkeypatch.setenv("HK_HOST", "vps")    # core sshd.service is ssh.service there
     failed = (0, "ssh.service loaded failed failed OpenSSH\n", "")
-    units = host.load_hosts(HOSTS_TXT)["vps"]["core"] + ["tailscaled.service", "update.service"]
+    # systemctl show answers one block per name asked, in order, an alias and a repeat included (checked on a
+    # systemd host): the core units, tailscaled, update.service, then the failed ssh.service itself
+    units = host.load_hosts(HOSTS_TXT)["vps"]["core"] + ["tailscaled.service", "update.service", "ssh.service"]
     show = (0, "\n\n".join("Id=%s\nLoadState=loaded\nActiveState=%s\nSubState=%s" % (
-        ("ssh.service", "failed", "failed") if u == "sshd.service" else (u, "active", "running")) for u in units), "")
+        ("ssh.service", "failed", "failed") if u in ("sshd.service", "ssh.service") else (u, "active", "running"))
+        for u in units), "")
     out = io.StringIO()
     host.main([], root=tmp_path, run=fake_run({("systemctl", "list-units"): failed, ("systemctl", "show"): show}),
               interval=0, out=out)
