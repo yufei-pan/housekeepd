@@ -9,7 +9,7 @@ of the home page. The same program: `hwstat` is `hk dashboard` with hwstat's own
     hk read <tool> [host] [--detail [--fresh]] [key=value ...]    hk settle [--] <answer>...
     hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] TEXT... | -
     hk case <id> resolve|dismiss|noise|should-push|expected|accept|task [reason...]    hk expected HOST TOOL KEY [--undo]
-    hk resolve <id> [--json] [reason...]
+    hk resolve <id> [--json] [reason...]    hk dismiss --finding N [--json] [reason...]
     hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] [--json] BODY... | -
     hk hold [--json] HOST CONTAINER REASON... | -
     hk safe [--json]              hk safe pause|resume|remove ENTRY    hk safe approve OFFER
@@ -61,6 +61,7 @@ CASES_USAGE = ("Usage: hk cases [--open] [--json]   |   hk case <id> [--detail] 
 CASE_USAGE = ("Usage: hk case <id> [--detail] [--json]   |   hk case <id> noise|should-push|expected [--json]   |   "
               "hk case <id> resolve|dismiss|accept|task [--json] [reason...]")
 RESOLVE_USAGE = "Usage: hk resolve <id> [--json] [reason...]"
+DISMISS_USAGE = "Usage: hk dismiss --finding N [--json] [reason...]   (a case: hk case <id> dismiss)"
 SHOW_USAGE = "Usage: hk show [<id>] [--open] [--detail] [--json]   |   hk show --suggestions [--json]"
 SUGGEST_USAGE = ("Usage: hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] [--json] "
                  "BODY... | -   (with HK_CASE set)")
@@ -127,6 +128,10 @@ Commands:
                 hk resolve <id> [--json] [reason...]
               a case about a finding runs the finding's check now and closes only if it is gone (exit 1 when it is
               still there or the check could not tell); another case closes as resolved by you, never as dismissed
+  dismiss     a note with no case to name, by its finding (N from hk status, [finding N]); the reason is kept:
+                hk dismiss --finding N [--json] [reason...]
+              it leaves the page, the counts and the digest until its tool reports it in other words, at another
+              level, or stops
   show        the cases or one case, as cases and case show them; it never taps a case:
                 hk show [<id>] [--open] [--detail] [--json]
                 hk show --suggestions [--json]     the suggestions waiting, then the tasks
@@ -1417,6 +1422,41 @@ def dismiss_text(answer, ids, reason=""):
     return term.safe(line)
 
 
+def cmd_dismiss(client, argv):
+    """hk dismiss --finding N [reason...]: Dismiss on a note's own row, which may have no case to name (the page's Dismiss
+    on that row); every word after the options is the reason. A case is `hk case <id> dismiss`: a bare number is refused,
+    since a case's id and a finding's can be the same number."""
+    found, words = split_options(argv, DISMISS_USAGE, flags=("--json",), valued=("--finding",), words_from=0)
+    if found.get("--help"):
+        say(DISMISS_USAGE + "\n\nDismiss on a note, by its finding's number (hk status prints it, [finding N]): the note "
+            "leaves the page, the\ncounts and the digest, with no push, until its tool reports it in other words or at "
+            "another level, or stops\nreporting it (a later report is then a new note). A note of an event goes as it does "
+            "on its case. A warn,\na fail, a hog and a security item take no Dismiss. Every word after the options is the "
+            "reason, kept with\nthe case that records the Dismiss. Exit: 0 dismissed (now or before), 2 it takes no "
+            "Dismiss, no such finding or\na wrong command line, 3 housekeepd not answering.\n")
+        return 0
+    if "--finding" not in found:
+        raise UsageError("the note's finding is needed: --finding N, as hk status prints it (a case: hk case <id> "
+                         "dismiss)", DISMISS_USAGE)
+    fid = _finding_id(found["--finding"], DISMISS_USAGE)
+    reason = _utf8(" ".join(words))
+    answer = client.post_json("/api/findings/%d/dismiss" % fid, {"reason": reason} if reason else {})
+    say(json.dumps(answer) + "\n" if "--json" in found else finding_dismiss_text(answer, fid, reason) + "\n")
+    return 0
+
+
+def finding_dismiss_text(answer, fid, reason=""):
+    """The line for the server's answer to a Dismiss of finding `fid` (`hk tui` says it too): its host and the note's
+    words, so a number typed for the wrong note is seen at once. Safe text, no newline."""
+    host = " on %s" % answer["host"] if answer.get("host") else ""
+    words = ": %s" % answer["text"] if answer.get("text") else ""
+    if answer.get("already"):
+        kept = "; the reason wasn't kept" if reason else ""
+        return term.safe("finding %d%s: closed already (case %s: %s%s)%s" % (
+            fid, host, answer.get("case"), answer.get("closed") or "how isn't known", kept, words))
+    return term.safe("finding %d%s: dismissed (case %s)%s" % (fid, host, answer.get("case"), words))
+
+
 def _resolve(client, cid, reason, as_json):
     """Resolve, for hk resolve and hk case <id> resolve: exit 0 when the case closed (now or before), 1 when its check
     found the finding still there or could not tell. A check runs the finding's tool, so the wait is the tool's: the
@@ -1896,10 +1936,10 @@ from the first word on, everything is the text, dashes included (`hk ask why doe
 prints that case's conversation from its start, whole, with the prompts that wait, and follows it. --look also starts a
 turn, with no words, to find out what happened.
 
---finding N (12, '#12' or finding/12: the number hk status shows after a finding with no case) goes to that finding's case,
-opening one if it has none, and starts that same turn: it finds out why and changes nothing without asking. A case it opens
-closes when the finding clears, and doesn't push for opening. A finding that has closed is refused. Words after it are
-typed on that case, as with --case.
+--finding N (12, '#12', finding/12 or the tag hk status shows, '[finding 12]', after a finding with no case) goes to that
+finding's case, opening one if it has none, and starts that same turn: it finds out why and changes nothing without
+asking. A case it opens closes when the finding clears, and doesn't push for opening. A finding that has closed is
+refused. Words after it are typed on that case, as with --case.
 
 Prints the case's number, then every new line until the turn ends: `you:`, `claude:`, `tool:` (its output folded, hk case N
 --detail unfolds it), `asked:`, `agent:`. Only the first line of each starts at the left edge. Each prompt that opens prints
@@ -2021,11 +2061,17 @@ def _follow(client, cid, after, wait, as_json, asked):
     return _ask_exit(agent, asked) if wait else 0
 
 
-def _finding_id(text):
-    """The id in `12`, `#12` or `finding/12`; UsageError otherwise."""
-    m = re.fullmatch(r"\s*(?:#|finding[/#:]?)?(\d{1,12})\s*", text, re.I)
+# one finding: `12`, `#12`, `finding/12`, `finding 12`, or its tag as hk status prints it (`[finding 12]`); shaped as
+# CASE_ID, with the route's cap of 12 digits (web._ID_DIGITS), so an id the server would refuse is refused here
+FINDING_ID = re.compile(r"\s*\[?\s*(?:#|findings?[\s/#:]*)?(\d{1,12})\s*\]?\s*", re.I)
+
+
+def _finding_id(text, usage=ASK_USAGE):
+    """The id in `12`, `#12`, `finding/12`, `finding 12` or the tag hk status prints after a note, `[finding 12]`;
+    UsageError otherwise."""
+    m = FINDING_ID.fullmatch(text)
     if not m:
-        raise UsageError("a finding's id is a number, from hk status (got: %s)" % text, ASK_USAGE)
+        raise UsageError("a finding's id is a number, from hk status (got: %s)" % text, usage)
     return int(m.group(1))
 
 
@@ -2345,6 +2391,7 @@ def cmd_prompt(client, argv):
 # -- entry ------------------------------------------------------------------------------------------
 
 FREE_TEXT_OPTIONS = {"ask": ("--no-wait", "--json", "--look", "--case", "--finding", "-h", "--help"),
+                     "dismiss": ("--finding", "--json", "-h", "--help"),
                      "settle": ("--json", "-h", "--help"),    # what may stand before the words of these verbs
                      "suggest": ("--key", "--title", "--host", "--again", "--security", "--json", "-h", "--help"),
                      "hold": ("--json", "-h", "--help")}
@@ -2352,8 +2399,8 @@ SUGGEST_VALUED = ("--key", "--title", "--host", "--again")
 
 
 def take_globals(argv):
-    """(argv without --socket/--token-file, socket, token file). For `ask`, `settle`, `suggest` and `hold` they are taken only
-    before the words: from the first word on, everything is the text, so `hk ask what does --socket do` asks that, and
+    """(argv without --socket/--token-file, socket, token file). For `ask`, `settle`, `suggest`, `hold` and `dismiss` they are
+    taken only before the words: from the first word on, everything is the text, so `hk ask what does --socket do` asks that, and
     an option's value is no word. `hk prompt` does the same for a reason: it starts at the third word (after the id and
     the verb), unless that is `answer`, whose words take options anywhere. So does `hk case`, for a verb with a reason."""
     sock = os.environ.get("HK_SOCKET") or DEFAULT_SOCKET
@@ -2413,7 +2460,8 @@ COMMANDS = {"dashboard": "dashboard", "status": "status", "list": "list", "ls": 
             "safe": "safe", "safe-list": "safe", "safe_list": "safe", "safelist": "safe",
             "show": "show", "read": "read", "settle": "settle", "ask": "ask", "stop": "stop", "prompt": "prompt",
             "prompts": "prompt", "tool": "tool", "inventory": "inventory", "inv": "inventory", "suggest": "suggest",
-            "hold": "hold", "scout": "scout", "tui": "tui", **{word: "resolve" for word in RESOLVE_WORDS}}
+            "hold": "hold", "scout": "scout", "tui": "tui", "dismiss": "dismiss",
+            **{word: "resolve" for word in RESOLVE_WORDS}}
 AGENT_REFUSED = {"ask": "an agent doesn't type as the user: hk ask is the user's",
                  "prompt": "an agent answers no prompt, its own or another's: that is the user's",
                  "prompts": "an agent answers no prompt, so it has no use for their list: that is the user's",
@@ -2478,8 +2526,8 @@ def main(argv, prog="hk"):
                 "tell": cmd_tell, "notes": cmd_notes, "expected": cmd_expected,
                 "safe": cmd_safe, "show": cmd_show, "read": cmd_read, "settle": cmd_settle, "ask": cmd_ask,
                 "stop": cmd_stop, "prompt": cmd_prompt, "tool": cmd_tool, "inventory": cmd_inventory,
-                "suggest": cmd_suggest, "hold": cmd_hold, "scout": cmd_scout, "resolve": cmd_resolve}[command](client,
-                                                                                                         argv[1:])
+                "suggest": cmd_suggest, "hold": cmd_hold, "scout": cmd_scout, "resolve": cmd_resolve,
+                "dismiss": cmd_dismiss}[command](client, argv[1:])
     except UsageError as e:
         if e.message:
             say("%s: %s\n" % (prog, term.safe(e.message)), sys.stderr)

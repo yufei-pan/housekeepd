@@ -339,8 +339,8 @@ def _page_only(a):
 
 def finding_taps(f):
     """A finding's taps, as its row on the page has them (app.js findingEl): the fix buttons the server sent (but one of a
-    tool only the page runs: page_only_lines), Look into it where `look`, a note's Dismiss where `dismiss`; then Open
-    case N when it has one case."""
+    tool only the page runs: page_only_lines), Look into it where `look`, a note's Dismiss where `dismiss` (of its cases,
+    or of the finding itself when it has none); then Open case N when it has one case."""
     taps = [Tap(a["label"], "button", a) for a in f.get("actions") or []
             if isinstance(a, dict) and a.get("label") and a.get("tool") and not _page_only(a)]
     if f.get("look") is True:
@@ -349,6 +349,8 @@ def finding_taps(f):
     ids = [i for i in (many if isinstance(many, list) else [f.get("case")]) if _case_id(i)]
     if f.get("dismiss") is True and _case_id(f.get("case")) and ids:
         taps.append(Tap("Dismiss", "dismiss-note", ids))
+    elif f.get("dismiss") is True and not ids and _case_id(f.get("id")):
+        taps.append(Tap("Dismiss", "dismiss-finding", f["id"]))
     if len(set(ids)) == 1:
         taps.append(Tap("Open case %d" % ids[0], "open-case", ids[0]))
     return taps
@@ -842,7 +844,7 @@ class FindingView(ItemView):
         if self._cache[0] != at:    # its card's charts ask for their history: once per status and width
             own = finding_lines(self.f, app.status, width)
             if self.gone:
-                own = [("This finding is no longer open.", "yellow")] + own
+                own = [("This finding is no longer listed: it closed, or was dismissed.", "yellow")] + own
             self._cache = (at, (own, card_lines(self.f, app.status, width, app.history)))
         own, card = self._cache[1]
         head = [(term.safe("finding · %s · %s" % (self.f.get("host"), self.f.get("tool"))), "bold")]
@@ -863,6 +865,9 @@ class FindingView(ItemView):
         elif tap.kind == "dismiss-note":
             app.post(self, "/api/cases/%s/dismiss" % ",".join(map(str, tap.data)), {},
                      lambda app, answer: self._said(app, cli.dismiss_text(answer, tap.data)))
+        elif tap.kind == "dismiss-finding":
+            app.post(self, "/api/findings/%d/dismiss" % tap.data, {},
+                     lambda app, answer: self._said(app, cli.finding_dismiss_text(answer, tap.data)))
         elif tap.kind == "open-case":
             app.push(CaseView(tap.data))
 

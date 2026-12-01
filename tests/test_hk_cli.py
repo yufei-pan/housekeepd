@@ -2764,10 +2764,19 @@ def test_ask_finding_opens_its_case_and_prints_the_turn(cli_agent):
     assert "--resume" in cli_agent.fake.spawns()[1]["argv"]
 
 
+@pytest.mark.parametrize("typed", ["12", "#12", "finding/12", "finding 12", "Finding #12", " [finding 12] ", "[12]", "[#12]"])
+def test_a_findings_id_is_read_as_hk_status_prints_it(typed):
+    """hk ask --finding and hk dismiss --finding share the reading: what hk status shows after a note is `[finding 12]`."""
+    assert cli._finding_id(typed) == 12
+
+
 def test_ask_finding_refusals(cli_agent):
     fid = _a_finding(cli_agent)
     code, _, err = run_hk(["ask", "--finding", "x"], cli_agent)
     assert code == 2 and "a finding's id is a number" in err
+    for typed in ("[case %d]" % fid, "[]", "finding 1 2", "finding"):    # a case's tag is no finding's
+        code, _, err = run_hk(["ask", "--finding", typed], cli_agent)
+        assert code == 2 and "a finding's id is a number" in err, typed
     code, _, err = run_hk(["ask", "--finding", str(fid), "--case", "1"], cli_agent)
     assert code == 2 and "not both" in err
     code, _, err = run_hk(["ask", "--finding", "99999"], cli_agent)
@@ -2792,6 +2801,41 @@ def test_hk_status_numbers_what_can_be_looked_into_and_says_how(cli_agent):
     cli_agent.engine.finding_case(fid, time.time())
     code, out, _ = run_hk(["status"], cli_agent)
     assert "[finding" not in out and "hk ask --finding" not in out and "[case " in out
+
+
+def test_hk_dismiss_a_tools_note_by_its_finding(cli_agent):
+    """hk status names a tool's note with no case by its finding and says how to dismiss it; `hk dismiss --finding N`
+    takes it off until its tool says other words, keeping the reason; a second one is closed already; a warn, a bare
+    number and a missing finding are refused, and nothing opens for them."""
+    fid = _a_finding(cli_agent, level="note")
+    os.unlink(cli_agent.fake.path)    # the agent off: no Look into it, so the number is there for the Dismiss alone
+    code, out, _ = run_hk(["status"], cli_agent)
+    assert code == 0 and "[finding %d]" % fid in out and "hk dismiss --finding N" in out and "hk ask" not in out
+    code, out, err = run_hk(["dismiss", "--finding", "#%d" % fid, "kept", "on", "--purpose"], cli_agent)
+    [case] = cli_agent.store.cases()
+    assert (code, out, err) == (0, "finding %d on hub: dismissed (case %d): smbd.service failed\n" % (fid, case["id"]), "")
+    assert case["close_reason"] == "dismissed: kept on --purpose"    # every word after the options is the reason
+    code, out, _ = run_hk(["status"], cli_agent)
+    assert code == 0 and "smbd" not in out and "[finding" not in out
+    code, out, err = run_hk(["dismiss", "--finding=%d" % fid, "again"], cli_agent)
+    assert (code, out) == (0, "finding %d on hub: closed already (case %d: dismissed: kept on --purpose; the reason wasn't "
+                              "kept): smbd.service failed\n" % (fid, case["id"]))
+    for typed in ("[finding %d]" % fid, "finding %d" % fid, "finding/%d" % fid, "#%d" % fid):    # as hk status prints it
+        code, out, _ = run_hk(["dismiss", "--finding", typed], cli_agent)
+        assert code == 0 and out.startswith("finding %d on hub: closed already" % fid), typed
+    code, out, _ = run_hk(["dismiss", "--json", "--finding", str(fid)], cli_agent)
+    assert code == 0 and json.loads(out)["already"] is True
+    warn = cli_agent.store.upsert_finding("host", "hub", "unit:x", key="unit:x", level="warn", text="x failed",
+                                          now=time.time(), seen_streak=1, missing_streak=0, expires=None)
+    code, out, err = run_hk(["dismiss", "--finding", str(warn)], cli_agent)
+    assert code == 2 and out == "" and "a warn finding has no Dismiss" in err
+    for argv, why in ((["dismiss", str(fid)], "--finding N"), (["dismiss"], "--finding N"),
+                      (["dismiss", "--finding", "x"], "a finding's id is a number")):
+        code, out, err = run_hk(argv, cli_agent)
+        assert code == 2 and out == "" and why in err and "Usage: hk dismiss" in err, argv
+    code, _, err = run_hk(["dismiss", "--finding", "99999"], cli_agent)
+    assert code == 2 and "no finding 99999" in err
+    assert len(cli_agent.store.cases()) == 1
 
 
 def test_hk_status_doesnt_offer_it_with_the_agent_off(cli_agent):

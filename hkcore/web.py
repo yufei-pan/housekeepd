@@ -78,6 +78,7 @@ _SURROGATE = re.compile("[\ud800-\udfff]")
 _FIX = re.compile(r"/api/fix/([^/]+)")
 _CASE = re.compile(r"/api/cases/(\d+)(?:/([^/]+))?")
 _CASE_LIST = re.compile(r"/api/cases/(\d+(?:,\d+)+)/([^/]+)")    # a fold of notes: several cases, one Dismiss
+_FINDING = re.compile(r"/api/findings/(\d+)/([^/]+)")    # a note's row: its Dismiss, which needs no case to name
 _NOTES = re.compile(r"/api/notes/([^/]+)")
 _NOTES_ADD = re.compile(r"/api/notes/([^/]+)/(?i:append|add)")    # a new line, added at the store
 _SAFE_CODE = re.compile(r"/api/safe/([^/]+)")
@@ -650,8 +651,8 @@ class _Handler(BaseHTTPRequestHandler):
         raise _Reply(404, "not found")
 
     def _case_routes(self, method, path, query, who):
-        """The cases, the one-tap fix, host notes, Expected by item, and what a turn says through hk (tell, settle, the
-        scout's suggest and hold); None when `path` is none of them."""
+        """The cases, a note's Dismiss by its finding, the one-tap fix, host notes, Expected by item, and what a turn says
+        through hk (tell, settle, the scout's suggest and hold); None when `path` is none of them."""
         srv, now = self.server, self.server.clock()
         if m := _FIX.fullmatch(path):
             self._method(method, "POST")
@@ -689,6 +690,15 @@ class _Handler(BaseHTTPRequestHandler):
             req = self._object()
             self._run_code(who, req)
             self._json(200, self._dismiss_list([int(p) for p in parts], req, now))
+            return True
+        if m := _FINDING.fullmatch(path):
+            self._method(method, "POST")
+            if unquote(m.group(2)).strip().lower() != "dismiss":
+                raise _Reply(400, "unknown action %r: a finding takes dismiss" % unquote(m.group(2))[:40])
+            fid = self._id_of(m.group(1), "finding")
+            req = self._object()
+            self._run_code(who, req)
+            self._json(200, self._dismiss_finding(fid, req, now))
             return True
         if m := _CASE.fullmatch(path):
             if len(m.group(1)) > 12:    # no case has such an id (and int() refuses over 4300 digits)
@@ -1185,6 +1195,27 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Reply(e.status, str(e), code=e.code)
         except (LookupError, ValueError) as e:    # the case exists: what is left is the reason it cannot
             raise _Reply(400, str(e))
+
+    def _dismiss_finding(self, fid, req, now):
+        """Dismiss on a note's own row (Engine.dismiss_finding): {"ok", "case", "host", "text"}: the case that holds the
+        Dismiss and the note it set aside (a finding's number alone says nothing: `hk dismiss --finding` prints them), with
+        `already` and `closed` (how it closed) when the note had been dismissed already. 404 for no such finding or one
+        that has closed, 400 (`no_dismiss`) for one no Dismiss takes (a warn, a fail, a hog, a security item)."""
+        engine = self.server.engine
+        reason = req.get("reason")
+        if reason is not None and not isinstance(reason, str):
+            raise _Reply(400, "reason: expected text", code="bad_reason")
+        try:
+            cid, done = engine.dismiss_finding(fid, now, reason or "")
+        except LookupError as e:
+            raise _Reply(404, str(e))
+        except ValueError as e:
+            raise _Reply(400, str(e), code="no_dismiss")
+        row = engine.store.finding(fid)    # still open, still linked to the case: the Dismiss keeps it
+        said = {"ok": True, "case": cid, "host": row["host"], "text": row["text"]}
+        if done:
+            return said
+        return {**said, "already": True, "closed": engine.cases.shown(engine.cases.store.case(cid)["close_reason"] or "")}
 
     def _dismiss_list(self, ids, req, now):
         """Dismiss on several cases at once, a fold of event notes (Engine.dismiss_cases): {"ok", "dismissed": the ids this

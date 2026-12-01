@@ -504,6 +504,8 @@ def _age(seconds):
 NEED_SHOWN = 8    # warn and fail findings the dashboard lists before "+N more (hk status)"
 FINDING_HINT = "hk ask --finding N: Claude looks into finding N, and changes nothing without asking."
 NOTE_HINT = "hk case N dismiss: the note of case N goes, as Dismiss on the page (a fold's own command is under it)."
+FINDING_NOTE_HINT = ("hk dismiss --finding N: the note of finding N goes until its tool reports it in other words, at "
+                     "another level, or stops, as Dismiss on the page.")
 
 
 def _finding_text(f):
@@ -523,10 +525,17 @@ def _case_tag(f):
     return _case_ranges(ids) if ids else ""
 
 
+def _bare_note(f):
+    """A note the server says takes Dismiss and that has no case to name: `hk dismiss --finding` takes it."""
+    return f.get("dismiss") is True and not _ids(f)
+
+
 def _tagged(f, width, compact):
     """The finding's line, its case tag kept whole after a clipped text in `compact` (the dashboard). In full (hk status)
-    one the server says can be looked into has its number instead, for `hk ask --finding`."""
-    tag = _case_tag(f) or (" [finding %s]" % f.get("id") if f.get("look") is True and not compact else "")
+    one the server says can be looked into, or dismissed with no case to name, has its number instead, for `hk ask
+    --finding` and `hk dismiss --finding`."""
+    tag = _case_tag(f) or (" [finding %s]" % f.get("id") if (f.get("look") is True or _bare_note(f)) and not compact
+                           else "")
     text = safe(_finding_text(f))
     if compact and tag and vwidth(text) + len(tag) > width:
         return clip(text, max(1, width - len(tag))) + tag
@@ -846,7 +855,8 @@ def _head(status, host, width, compact=False, room=None):
     for c in listed:
         _emit(lines, _case_line(c), _case_style(c), width, indent="  ")
     hints = [h for h, shown in ((FINDING_HINT, any(f.get("look") is True for f in need + notes)),
-                                (NOTE_HINT, any(f.get("dismiss") is True for f in notes))) if shown]
+                                (NOTE_HINT, any(f.get("dismiss") is True and not _bare_note(f) for f in notes)),
+                                (FINDING_NOTE_HINT, any(_bare_note(f) for f in notes))) if shown]
     if hints:
         lines.append(("", None))
     for h in hints:

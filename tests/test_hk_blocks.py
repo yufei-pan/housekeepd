@@ -226,10 +226,13 @@ def _hide(*texts):
 
 def test_drop_status_lines_keeps_the_rest_as_written():
     text = ("Intro\n\n```status security known=hide\nwarn [a] alpha one\nwarn [b] beta two\n```\n"
-            "```status\nwarn [c] alpha plain\n```\n~~~log\nwarn [d] alpha in a log\n~~~\n")
+            "```status\nwarn [c] alpha plain\nnote [e] alpha note\n```\n~~~log\nwarn [d] alpha in a log\n~~~\n")
     out = blocks.drop_status_lines(text, _hide("alpha"))
     assert out == ("Intro\n\n```status security known=hide\nwarn [b] beta two\n```\n"
-                   "```status\nwarn [c] alpha plain\n```\n~~~log\nwarn [d] alpha in a log\n~~~\n")    # only security
+                   "~~~log\nwarn [d] alpha in a log\n~~~\n")    # every status block; a log is no finding
+    kinds = []
+    blocks.drop_status_lines(text, lambda f: kinds.append((f.key, f.kind)))    # each line carries its block's kind
+    assert kinds == [("a", "security"), ("b", "security"), ("c", ""), ("e", "")]
     assert blocks.drop_status_lines(text, lambda f: False) is text
 
 

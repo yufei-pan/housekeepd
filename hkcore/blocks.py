@@ -423,18 +423,17 @@ def group_face(head, members):
 
 
 def drop_status_lines(text, hidden):
-    """`text` without the lines of its `security` status blocks whose finding `hidden(finding)` is true for; a block
-    left with no line goes whole. A group block (`hidden` is asked of its members, never its head) shows as one line under
-    the group's key, as group_face says, in a fence without the word `group`; with no member left it goes whole. The rest
-    is as written. `text` itself when nothing is dropped."""
+    """`text` without the lines of its status blocks whose finding `hidden(finding)` is true for (the finding carries its
+    block's kind, so the caller rules each kind its own way); a block left with no line goes whole. A group block
+    (`hidden` is asked of its members, never its head) shows as one line under the group's key, as group_face says, in a
+    fence without the word `group`; with no member left it goes whole. The rest is as written. `text` itself when
+    nothing is dropped."""
     lines = _LINES.split(text)
     drop, swap = set(), {}
     for seg in segments(text):
         if seg.kind != "status":
             continue
         attrs = status_attrs(seg.info)
-        if attrs[0] != "security":
-            continue
         opened, last, end = seg.span
         body = range(opened + 1, last)
         group = _group_of(lines[opened + 1:last], attrs)
