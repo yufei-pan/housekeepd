@@ -1142,7 +1142,8 @@ button. Who holds:
   update run after the look was due and ends when the next look is due; once a run has started since the look was due,
   its holds are refused `run_started`, so a look that began after that night's run started (housekeepd down past it, a
   usage limit that long) or a person's `hk scout` after it holds nothing, while a look that began late but before the
-  run holds as usual. A person's `hk scout` begun shortly before `at` and still on at `at` is that day's look (none
+  run holds as usual as long as each hold is written before the run starts (each is checked when it is written).
+  A person's `hk scout` begun shortly before `at` and still on at `at` is that day's look (none
   opens at `at`), and its holds take the day before's time, so they are refused or reach no run: that night goes
   unweighed. For its holds to reach the night's run, `[scout] at` comes before the hour that run starts.
 - **A person**, by hand: `hk run update-hold --host <host> container=<name> reason=<one line> weigh_start=<epoch
@@ -1474,11 +1475,12 @@ Each is explained in `docs/limitations.md`.
 - A package update started by hand (pacman, apt or dnf in a shell) is not waited for: a Reboot tap cuts it.
 - Only the compose containers of a host whose update script reads holds are weighed before the update run and can be
   held; every other update runs unweighed, and the scout reads it after the fact.
-- An exposed container is never held, and a hold delays the container's security fixes that no CVE feed knows of.
+- An exposed container (as the inventory counts it) is never held.
 - A release published after the scout's look and before that night's update run is installed unweighed.
-- The weigh sees a change to a container's environment or ports only in upstream's notes; it is a model's judgment and
-  misses changes neither the notes nor the install file show; an image with no version labels is never held.
-- A night the scout didn't run, or ran late, goes unweighed, and only its case says so.
+- The weigh checks only a container's mount points against upstream's install file; any other change is noticed only
+  if the scout reads it. It is a model's judgment: a change neither the notes nor the install file show passes, and a
+  new version the scout can't place (no labels it can read, no notes) is not held.
+- A night whose scout look failed or ran late goes unweighed, and only its case says so.
 - Two running compose containers on one image reference can't be held (`shared_image`).
 
 ## More

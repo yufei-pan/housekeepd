@@ -1686,17 +1686,19 @@ change takes it. Reviewers read this first and don't raise these again.
   whose update script reads the hold file (see README "Holding a container back"). Every other update (every
   distribution's packages, other hosts' containers and tools, npm and uv tools, AUR builds, release downloads, an
   appliance's own updater) runs as it would without the weigh, and the scout reads it only after the fact.
-- Why: nothing measured there that a hold would have stopped (on the fleet this was built for, 1,556 package changes in
-  16 nights broke nothing known, and none of the 5 causes of a failed run in about 190 runs was a bad package); each
-  other update script would need a hold reader of its own.
+- Why: on the fleet this was built for, nothing measured there was harm a hold would have stopped: 1,556 distribution
+  package changes in 16 nights broke nothing known, no failed run in 22 days was a bad package, and the one other
+  update that did harm (a model server that changed its options) is answered by its own step's test and roll-back;
+  each other update script would need a hold reader of its own.
 - Revisit when: a harmful upgrade of one of them is found that a reading before the run would have caught.
 - Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the
   question.
 
 ### An exposed container is never held
 - Kind: known limitation.
-- What the operator sees: a release of a container exposed beyond loopback and the tailnet (a tunnel included) that
-  needs work before it starts is installed that night like any other: its hold is refused (`hold_exposed`).
+- What the operator sees: a release of an exposed container that needs work before it starts is installed that night
+  like any other: its hold is refused (`hold_exposed`). Exposed is as the inventory counts it: a listener beyond
+  loopback and the tailnet, or a tunnel to it, as of the inventory's last whole read.
 - Why: an exposed service's security fixes must not wait. The user, 2026-10-22: "in this day and age, cve is popping
   out left and right, I want all of my stuff updated asap. if something broke because of that then I will need to ask
   agents for help then".
@@ -1704,34 +1706,23 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the
   question.
 
-### A hold delays the container's security fixes that no CVE feed knows of
-- Kind: known limitation.
-- What the operator sees: while a container is held (one that is not exposed; at most 7 nights in a row), the security
-  fixes in its new release that no CVE feed lists wait with it. An open CVE finding on the known-exploited or exposed
-  tier refuses the hold (`hold_cve`).
-- Why: a fix no feed names can't be told apart from the rest of a release; the hold is what keeps the container's data
-  or service from being lost that night.
-- Revisit when: a hold is seen to have delayed a fix that mattered.
-- Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the
-  question.
-
 ### A release published after the weigh is installed that night unweighed
 - Kind: known limitation.
 - What the operator sees: a release published between the scout's look (`[scout] at`) and that night's update run is
   installed that night without being weighed; the next night's look reads it only against the release after it. On
-  the fleet this was built for (the look at 01:00, the run at 03:00), one container's release was published 34 minutes
-  before the run (the data loss came with the next night's release, which such a look could have held).
-- Why: the look has to end before the run, with room for one that starts late (3 of 16 looks measured from 2026-11-07
-  ran late or not at all).
+  the fleet this was built for (the look at 01:00, the run at 03:00), one container's release was published about half
+  an hour before the run.
+- Why: the look has to end before the run starts, with room for a look that starts late.
 - Revisit when: a release published in that gap is seen to break a container.
 - Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the
   question.
 
-### The weigh sees a change to a container's environment or ports only in upstream's notes
+### The weigh checks only a container's mount points against upstream's install file
 - Kind: known limitation.
-- What the operator sees: the weigh sets a container's mount points against upstream's install file. A change upstream
-  makes to the environment or the ports is seen only when its notes say so; if the container then won't start, the
-  update step fails, as it would without the weigh.
+- What the operator sees: the weigh sets a container's mount points beside upstream's install file at the new
+  revision. Any other change upstream makes (to the environment, to the ports) is noticed only if the scout reads it in
+  upstream's notes or in what changed in the install file. If the container then won't start, that shows as on a night
+  without the weigh (an update script that checks its containers after the step fails it).
 - Why: `container-updates` reads the mount points inside a container, never an environment value or a host path, so
   no secret is read.
 - Revisit when: a container is found down after such a change its notes didn't name.
@@ -1741,20 +1732,19 @@ change takes it. Reviewers read this first and don't raise these again.
 ### The weigh is a model's judgment and misses things
 - Kind: known limitation.
 - What the operator sees: a change that neither upstream's notes nor its install file show (a renamed setting) passes
-  the weigh and installs that night. An image with no version labels (some official images carry none) is never held,
-  since the scout can't tell what the new version is.
+  the weigh and installs that night. When the scout can't tell what the new version is (no version labels, or none
+  that could be read, and no notes), it doesn't hold it.
 - Why: the weigh reads what upstream publishes; it doesn't run the new version.
 - Revisit when: a miss is found that a reading of what upstream publishes would have caught.
 - Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the
   question.
 
-### A night the scout didn't run, or ran late, goes unweighed
+### A night whose scout look failed or ran late goes unweighed
 - Kind: known limitation.
-- What the operator sees: a night the scout's look could not run or began after the update run started (a usage
-  limit, a failed turn, an open prompt; 3 of 16 looks measured from 2026-11-07) is not weighed, and only the scout's
-  case says so: the updates install as they did before the weigh.
-- Why: the update run doesn't wait for the look, so a missed look delays nothing; telling it apart elsewhere would be a
-  check of its own for what the case already records.
+- What the operator sees: a night whose scout look failed or ran late (a usage limit, a failed turn, an open prompt; 3
+  of 16 looks measured from 2026-11-07) is not weighed, and only the scout's case says so: a hold written after that
+  night's update run started is refused (`run_started`), and the updates install as they did before the weigh.
+- Why: the update run doesn't wait for the look, so a failed or late look delays nothing.
 - Revisit when: a night goes unweighed and its updates break something the weigh would have held.
 - Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the
   question.
