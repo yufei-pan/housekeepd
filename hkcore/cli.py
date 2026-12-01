@@ -130,7 +130,8 @@ Commands:
               still there or the check could not tell); another case closes as resolved by you, never as dismissed
   dismiss     a note with no case to name, by its finding (N from hk status, [finding N]); the reason is kept:
                 hk dismiss --finding N [--json] [reason...]
-              it leaves the page, the counts and the digest until its tool reports it in other words or stops
+              it leaves the page, the counts and the digest until its tool reports it in other words, at another
+              level, or stops
   show        the cases or one case, as cases and case show them; it never taps a case:
                 hk show [<id>] [--open] [--detail] [--json]
                 hk show --suggestions [--json]     the suggestions waiting, then the tasks
@@ -1428,11 +1429,11 @@ def cmd_dismiss(client, argv):
     found, words = split_options(argv, DISMISS_USAGE, flags=("--json",), valued=("--finding",), words_from=0)
     if found.get("--help"):
         say(DISMISS_USAGE + "\n\nDismiss on a note, by its finding's number (hk status prints it, [finding N]): the note "
-            "leaves the page, the\ncounts and the digest, with no push, until its tool reports it in other words or stops "
-            "reporting it;\nthen it shows again as a new note. A note of an event goes as it does on its case. A warn, a "
-            "fail, a\nhog and a security item take no Dismiss. Every word after the options is the reason, kept with "
-            "the case\nthat records the Dismiss. Exit: 0 dismissed (now or before), 2 it takes no Dismiss, no such "
-            "finding or\na wrong command line, 3 housekeepd not answering.\n")
+            "leaves the page, the\ncounts and the digest, with no push, until its tool reports it in other words or at "
+            "another level, or stops\nreporting it (a later report is then a new note). A note of an event goes as it does "
+            "on its case. A warn,\na fail, a hog and a security item take no Dismiss. Every word after the options is the "
+            "reason, kept with\nthe case that records the Dismiss. Exit: 0 dismissed (now or before), 2 it takes no "
+            "Dismiss, no such finding or\na wrong command line, 3 housekeepd not answering.\n")
         return 0
     if "--finding" not in found:
         raise UsageError("the note's finding is needed: --finding N, as hk status prints it (a case: hk case <id> "
@@ -2396,8 +2397,8 @@ SUGGEST_VALUED = ("--key", "--title", "--host", "--again")
 
 
 def take_globals(argv):
-    """(argv without --socket/--token-file, socket, token file). For `ask`, `settle`, `suggest` and `hold` they are taken only
-    before the words: from the first word on, everything is the text, so `hk ask what does --socket do` asks that, and
+    """(argv without --socket/--token-file, socket, token file). For `ask`, `settle`, `suggest`, `hold` and `dismiss` they are
+    taken only before the words: from the first word on, everything is the text, so `hk ask what does --socket do` asks that, and
     an option's value is no word. `hk prompt` does the same for a reason: it starts at the third word (after the id and
     the verb), unless that is `answer`, whose words take options anywhere. So does `hk case`, for a verb with a reason."""
     sock = os.environ.get("HK_SOCKET") or DEFAULT_SOCKET

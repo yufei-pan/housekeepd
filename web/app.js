@@ -251,9 +251,10 @@ function lookTap(f) {
 // Dismiss on a note the server says takes it (`dismiss`): one tap, no confirm: the event, its case and its evidence
 // stay under Closed. It is a Dismiss of the note's case, or of every case of a fold (`cases`, the server's) in one request
 // (the server closes each note with its case), so the case page, hk and this row share one path; a tool's note with no
-// case is a Dismiss of the finding itself, which the server records on a case of its own. A note gone meanwhile (a
-// second tap, its day over) is an `already`, and the poll that follows at once takes the row away either way. Only what
-// goes wrong stays on the row.
+// case is a Dismiss of the finding itself, which the server records on a case of its own. A second tap, or an event
+// note whose day is over, is an `already`, and the poll that follows at once takes the row away. A tool's note with no
+// case whose row has closed meanwhile (its tool stopped reporting it) is a 404 that says it has closed: that stays on the
+// row, with the other things that go wrong, until the next poll takes the row away.
 function dismissTap(f) {
   const say = el("span", { class: "tap-say", role: "status" });
   const ids = (Array.isArray(f.cases) ? f.cases : [f.case]).map(caseId).filter(Boolean);

@@ -1801,9 +1801,10 @@ class CaseBook:
     def resolve_refused(self, case):
         """Why Resolve is refused for this case, or None when it takes it. With a check (check_of) it runs the check.
         Without one the user's word closes the case wherever Dismiss may close it (_dismiss_refused: not a finding's
-        case, which closes when its finding clears, and not a security case before it has pushed), so a fixed matter
-        reads `resolved by the user` and not `dismissed`. A tool, a scout and a suggestion have their own words to end,
-        and a daily look is triage's read of a host, not a problem."""
+        case, which closes when its finding clears, not even a tool's note's, which Dismiss closes but whose finding goes
+        on, and not a security case before it has pushed), so a fixed matter reads `resolved by the user` and not
+        `dismissed`. A tool, a scout and a suggestion have their own words to end, and a daily look is triage's read of a
+        host, not a problem."""
         if case["closed"] is not None:
             return "the case is closed"
         if case["kind"] in NO_RESOLVE:

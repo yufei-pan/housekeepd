@@ -1744,10 +1744,11 @@ class Engine:
 
     def dismiss_finding(self, finding_id, now, reason=""):
         """Dismiss on a note's own row, which needs no case to name: (the case id, True when this tap closed something).
-        A finding whose case takes Dismiss, or had closed by one, goes through that case (an event note, a tool's note
-        with an open case); a tool's note with none (cases.note_refused) gets the `finding` case a Look into it would open
-        (open_for_finding: decided, no triage, it never pushes), closed at once by the Dismiss. Either way the closed case
-        stays linked to the note, which then leaves the page, the counts and the digest until it goes
+        A finding whose case is open goes through that case, whose own rule answers (dismiss_cases: a refusal comes back as
+        its ValueError), as does one whose closed case still stands for the note (a second tap: `already`). A finding with
+        no case, or a closed one of another way, asks cases.note_refused, and a tool's note gets the `finding` case a Look
+        into it would open (open_for_finding: decided, no triage, it never pushes), closed at once by the Dismiss. Either
+        way the closed case stays linked to the note, which then leaves the page, the counts and the digest until it goes
         (CaseBook.note_dismissed). LookupError: no such finding, or it has closed. ValueError: no Dismiss takes it, why."""
         with self._lock:
             row = self.store.finding(finding_id)

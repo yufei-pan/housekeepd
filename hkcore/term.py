@@ -504,8 +504,8 @@ def _age(seconds):
 NEED_SHOWN = 8    # warn and fail findings the dashboard lists before "+N more (hk status)"
 FINDING_HINT = "hk ask --finding N: Claude looks into finding N, and changes nothing without asking."
 NOTE_HINT = "hk case N dismiss: the note of case N goes, as Dismiss on the page (a fold's own command is under it)."
-FINDING_NOTE_HINT = ("hk dismiss --finding N: the note of finding N goes until its tool reports it in other words or stops, "
-                     "as Dismiss on the page.")
+FINDING_NOTE_HINT = ("hk dismiss --finding N: the note of finding N goes until its tool reports it in other words, at "
+                     "another level, or stops, as Dismiss on the page.")
 
 
 def _finding_text(f):
