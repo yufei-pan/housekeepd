@@ -1732,19 +1732,19 @@ change takes it. Reviewers read this first and don't raise these again.
 ### The weigh is a model's judgment and misses things
 - Kind: known limitation.
 - What the operator sees: a change that neither upstream's notes nor its install file show (a renamed setting) passes
-  the weigh and installs that night. When the scout can't tell what the new version is (no labels, or none it could
-  read, and no notes), it doesn't hold it.
+  the weigh and installs that night. When the scout can't tell what the new version is (no labels, no notes), it
+  doesn't hold it.
 - Why: the weigh reads what upstream publishes; it doesn't run the new version.
 - Revisit when: a miss is found that a reading of what upstream publishes would have caught.
 - Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the
   question.
 
-### A night the scout could not run, or ran late, goes unweighed
+### A night whose scout look could not run, or held too late, goes unweighed
 - Kind: known limitation.
-- What the operator sees: when the scout's look could not run or failed (a usage limit, a failed turn, an open prompt;
-  3 of 16 looks measured from 2026-11-07 failed or came late), or its holds came after that night's update run had
-  started (refused, `run_started`), the containers it had not held install as they did before the weigh, and only the
-  scout's case says so. Holds it wrote before then still stand.
+- What the operator sees: when the scout's look opened but could not run or failed (a usage limit, a failed turn, an
+  open prompt; 3 of 16 looks measured from 2026-11-07 failed or came late), or its holds came after that night's update
+  run had started (refused, `run_started`), the containers it had not held install as they did before the weigh, and
+  only the scout's case shows it. Holds it wrote before then still stand.
 - Why: the update run doesn't wait for the look, so a failed or late look delays nothing.
 - Revisit when: a night goes unweighed and its updates break something the weigh would have held.
 - Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the

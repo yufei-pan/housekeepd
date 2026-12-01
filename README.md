@@ -1479,9 +1479,9 @@ Each is explained in `docs/limitations.md`.
 - A release published after the scout's look and before that night's update run is installed unweighed.
 - The weigh checks only a container's mount points against upstream's install file; any other change is noticed only
   if the scout reads it. It is a model's judgment: a change neither the notes nor the install file show passes, and a
-  new version the scout can't place (no labels, or none it can read, and no notes) is not held.
-- A night the scout could not run, or whose holds came after the update run started, goes unweighed for the containers
-  it had not held, and only its case says so.
+  new version the scout can't place (no labels, no notes) is not held.
+- A night whose scout look could not run, or held only after the update run started, goes unweighed for the containers
+  it had not held, and only the look's case shows it.
 - Two running compose containers on one image reference can't be held (`shared_image`).
 
 ## More
