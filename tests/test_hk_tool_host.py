@@ -2276,7 +2276,7 @@ def test_ssd_health_states():
 # -- units -----------------------------------------------------------------------------------------
 
 def test_failed_core_unit_is_fail_other_is_warn_with_restart_action():
-    r = host.judge_units("vps", failed=["logrotate.service", "frps.service"], states={}, core=host.load_hosts(HOSTS_TXT)["vps"]["core"])
+    r = host.judge_units("vps", failed={"logrotate.service": "loaded", "frps.service": "loaded"}, states={}, core=host.load_hosts(HOSTS_TXT)["vps"]["core"])
     assert ("warn", "unit:logrotate.service") in keys(r) and ("fail", "unit:frps.service") in keys(r)
     acts = {a.args["unit"]: a for a in r.actions}
     assert acts["logrotate.service"].args == {"host": "vps", "unit": "logrotate.service"}
@@ -2289,13 +2289,28 @@ def test_failed_core_unit_is_fail_other_is_warn_with_restart_action():
 def test_a_failed_scope_slice_or_device_gets_no_restart_button():
     # vm1's renderer leaves failed transient scopes behind; systemctl cannot restart them (2026-11-01 live page)
     failed = ["h3cap-t2v226-1793587750.scope", "user-1000.slice", "dev-sdz.device", "logrotate.service"]
-    r = host.judge_units("vm1", failed=failed, states={}, core=[])
+    r = host.judge_units("vm1", failed=dict.fromkeys(failed, "loaded"), states={}, core=[])
     assert {k for _, k in keys(r)} == {"unit:" + u for u in failed}    # every failure is still reported
     assert [a.args["unit"] for a in r.actions] == ["logrotate.service"]
 
 
+def test_a_masked_failed_unit_gets_no_restart_button():
+    # masked on purpose (`systemctl mask --now`), it can stay marked failed; systemctl refuses to start a masked unit,
+    # and a Restart would argue against the mask
+    failed = {"firmware-refresh.timer": "masked", "llm.service": "masked", "logrotate.service": "loaded"}
+    r = host.judge_units("gpu1", failed=failed, states={}, core=["llm.service"])
+    assert keys(r) == [("warn", "unit:firmware-refresh.timer"), ("fail", "unit:llm.service"),
+                       ("warn", "unit:logrotate.service")]    # still reported, at its usual level
+    text = {f.key: f.text for f in r.findings}
+    assert text["unit:firmware-refresh.timer"] == ("firmware-refresh.timer failed and is masked; systemctl "
+                                                   "reset-failed clears the mark")
+    assert text["unit:logrotate.service"] == "logrotate.service failed"
+    assert [a.args["unit"] for a in r.actions] == ["logrotate.service"]
+
+
 def test_update_units_are_left_to_the_updates_card():
-    r = host.judge_units("gpu1", failed=["update.service", "apt-daily-upgrade.service", "dnf-automatic.service"],
+    r = host.judge_units("gpu1", failed=dict.fromkeys(["update.service", "apt-daily-upgrade.service",
+                                                       "dnf-automatic.service"], "loaded"),
                          states={}, core=["llm.service"])
     assert r.findings == [] and r.actions == []
 
@@ -2327,7 +2342,7 @@ def test_a_core_unit_that_cannot_load_and_is_not_running_is_fail(load):    # I8
     r = host.judge_units("gpu1", [], st, ["frps.service", "llm.service"])
     assert keys(r) == [("fail", "core:frps.service")] and r.findings[0].text == "frps.service cannot start (%s)" % load
     failed = {"frps.service": host.State(load, "failed", "failed", "", "frps.service")}
-    assert keys(host.judge_units("gpu1", ["frps.service"], failed, ["frps.service"])) == [("fail", "unit:frps.service")]
+    assert keys(host.judge_units("gpu1", {"frps.service": "loaded"}, failed, ["frps.service"])) == [("fail", "unit:frps.service")]
 
 
 def test_core_unit_in_auto_restart_is_fail():
@@ -2344,13 +2359,13 @@ def test_auto_restart_queued_counts_too():
 
 def test_failed_core_unit_matches_through_its_alias():
     st = {"sshd.service": host.State("loaded", "failed", "failed", "enabled", "ssh.service")}
-    r = host.judge_units("vps", ["ssh.service"], st, ["sshd.service"])
+    r = host.judge_units("vps", {"ssh.service": "loaded"}, st, ["sshd.service"])
     assert keys(r) == [("fail", "unit:ssh.service")]
 
 
 def test_a_failed_core_unit_is_reported_once():
     st = {"llm.service": ("loaded", "failed")}
-    r = host.judge_units("gpu1", ["llm.service"], st, ["llm.service"])
+    r = host.judge_units("gpu1", {"llm.service": "loaded"}, st, ["llm.service"])
     assert keys(r) == [("fail", "unit:llm.service")]
 
 
@@ -2368,7 +2383,7 @@ def test_tailscaled_installed_but_disabled_is_left_alone():
 def test_tailscaled_down_is_fail_and_absent_is_fine():
     down = host.judge_units("vps", [], {"tailscaled.service": TS_INACTIVE}, [])
     assert keys(down) == [("fail", "tailscaled")] and down.findings[0].text == "tailscaled is inactive"
-    r = host.judge_units("vps", ["tailscaled.service"], {"tailscaled.service": host.State("loaded", "failed", "failed", "enabled")}, [])
+    r = host.judge_units("vps", {"tailscaled.service": "loaded"}, {"tailscaled.service": host.State("loaded", "failed", "failed", "enabled")}, [])
     assert keys(r) == [("fail", "tailscaled")]    # once, with the button
     assert r.actions[0].args == {"host": "vps", "unit": "tailscaled.service"} and r.actions[0].for_key == "tailscaled"
     for ok in ("active", "activating", "reloading"):
@@ -2402,7 +2417,9 @@ def test_parse_show_pairs_by_order_so_aliases_match():
 
 def test_parse_failed():
     text = "● a.service loaded failed failed A thing\nb.timer  loaded failed failed B\n\nnot a unit line here\n"
-    assert host.parse_failed(text) == ["a.service", "b.timer"]
+    assert host.parse_failed(text) == {"a.service": "loaded", "b.timer": "loaded"}
+    # a unit masked on purpose and still marked failed, as `systemctl --failed` lists it (seen on a systemd host)
+    assert host.parse_failed("x.timer masked failed failed x.timer\n") == {"x.timer": "masked"}
 
 
 def test_collect_units_makes_one_show_call(tmp_path):
@@ -2411,7 +2428,7 @@ def test_collect_units_makes_one_show_call(tmp_path):
     run = fake_run({("systemctl", "list-units"): (0, "x.service loaded failed failed X\n", ""),
                     ("systemctl", "show"): (0, show, "")}, calls)
     failed, st = host.collect_units(["a.service"], run)
-    assert failed == ["x.service"] and st["tailscaled.service"].active == "active"
+    assert failed == {"x.service": "loaded"} and st["tailscaled.service"].active == "active"
     shows = [c for c in calls if c[:2] == ["systemctl", "show"]]
     assert len(shows) == 1 and shows[0][:4] == ["systemctl", "show", "-p", "Id,LoadState,ActiveState,SubState,UnitFileState"]
     assert shows[0][4:] == ["a.service", "tailscaled.service", "update.service"]
