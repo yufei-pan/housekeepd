@@ -299,6 +299,21 @@ def test_a_findings_taps_are_its_rows_on_the_page():
         ("Dismiss", "dismiss-note", [22]), ("Open case 22", "open-case", 22)]
     fold = dict(capture, cases=[22, 27, 28])
     assert [(t.label, t.data) for t in tui.finding_taps(fold)] == [("Dismiss", [22, 27, 28])]    # one tap for the fold
+    bare = dict(note, dismiss=True)    # a tool's note with no case: its Dismiss names the finding, after Look into it
+    assert [(t.label, t.kind, t.data) for t in tui.finding_taps(bare)] == [
+        ("Look into it", "look", 13), ("Dismiss", "dismiss-finding", 13)]
+
+
+def test_a_tools_notes_dismiss_posts_its_finding_and_says_so():
+    st = status()
+    st["findings"][2]["dismiss"] = True
+    client = _Client(st)
+    app = _drive(client, [tui.FindingView(st["findings"][2])], [["2"], ["enter"]])    # [1] Look into it, [2] Dismiss
+    assert client.posts == [("/api/findings/13/dismiss", {})]
+    assert "finding 13: dismissed (case 23)" in texts(app.stack[-1].frame(app, 100, 30))
+    del client.st["findings"][2]    # the next status: the note has left it, though it is still open
+    app.status = client.st
+    assert "This finding is no longer listed: it closed, or was dismissed." in texts(app.stack[-1].frame(app, 100, 30))
 
 
 def test_a_button_of_a_tool_only_the_page_runs_is_drawn_so_and_is_no_tap(monkeypatch):

@@ -46,9 +46,9 @@ def book(store, notifier):
 
 
 def finding(store, level="fail", text="frps.service failed", tool="host", host="vps", ident="unit:frps.service",
-            now=NOW - 60):
+            now=NOW - 60, kind=""):
     fid = store.upsert_finding(tool, host, ident, key=ident, level=level, text=text, now=now, seen_streak=2,
-                               missing_streak=0, expires=None)
+                               missing_streak=0, expires=None, kind=kind)
     return store.finding(fid)
 
 
@@ -603,7 +603,7 @@ def test_refresh_actions_after_a_used_fix_offers_a_new_button_only(store, book, 
 
 
 def hog(store, book, title="sd-cli at 100% CPU"):
-    row = finding(store, level="note", text=title, ident="hog:cpu:sd-cli")
+    row = finding(store, level="note", text=title, ident="hog:cpu:sd-cli", kind="hog")    # as Engine._observe stores it
     return book.open_for_finding(row, "hog", NOW, card="vps")
 
 
@@ -666,10 +666,17 @@ def test_dismiss_closes_a_capture_or_note_and_never_a_findings_case(store, book,
     assert store.case(cid)["closed"] == NOW + 10
     rule, _ = open_fail(store, book, ident="unit:x.service")
     sec = book.open_for_finding(finding(store, level="warn", tool="security", ident="listen:tcp/4444",
-                                        text="nc listens"), "security", NOW)
-    for c in (rule, sec, hog(store, book)):
+                                        text="nc listens", kind="security"), "security", NOW)
+    sec_low = book.open_for_finding(finding(store, level="note", tool="security", ident="listen:tcp/7",
+                                            text="echo listens", kind="security"), "security", NOW)
+    for c in (rule, sec, sec_low, hog(store, book)):    # a hog's and a security item's note too: they may push
         with pytest.raises(ValueError, match="cannot be dismissed"):
             book.dismiss(c, NOW + 30)
+    tap = book.open_for_finding(finding(store, level="note", tool="updates", ident="reboot", text="reboot pending"),
+                                "finding", NOW)
+    book.dismiss(tap, NOW + 30)    # a tool's note: closed, and still its finding's (Engine.dismiss_finding)
+    assert store.case(tap)["close_reason"] == "dismissed"
+    assert store.open_finding("updates", "vps", "reboot")["case_id"] == tap
     sec_note = store.add_case(host="vps", source="inbox", kind="note", title="s", opened=NOW, urgent=1, security=1,
                               deadline=NOW + WAIT_S, triage="queued", priority=P_URGENT)
     look_sec = store.add_case(host="vps", source="look", kind="security", title="odd sudoers", opened=NOW, security=1,
@@ -678,7 +685,7 @@ def test_dismiss_closes_a_capture_or_note_and_never_a_findings_case(store, book,
         with pytest.raises(ValueError, match="pushes before"):
             book.dismiss(c, NOW + 30)
     book.tick(NOW + WAIT_S + 60)
-    assert sorted(c[0] for c in notifier.calls) == ["fail", "note", "security", "security"]    # every one pushed
+    assert sorted(c[0] for c in notifier.calls) == ["fail", "note", "security", "security", "security"]    # every one pushed
     for c in (sec_note, look_sec):    # decided: now it may go
         book.dismiss(c, NOW + WAIT_S + 70)
         assert store.case(c)["close_reason"] == "dismissed"

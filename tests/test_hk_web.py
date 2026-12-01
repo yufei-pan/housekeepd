@@ -1135,7 +1135,8 @@ def test_case_routes_need_the_user(srv):
     for headers in ({}, stranger, {"Authorization": "Bearer wrong"}):
         for path in ("/api/cases", "/api/cases/1", "/api/notes"):
             assert status_of(srv, "GET", path, headers) == 403, (path, headers)
-        for path in ("/api/fix/abc", "/api/cases/1/dismiss", "/api/cases/1/noise", "/api/notes/vps", "/api/expected"):
+        for path in ("/api/fix/abc", "/api/cases/1/dismiss", "/api/cases/1/noise", "/api/notes/vps", "/api/expected",
+                     "/api/findings/1/dismiss"):
             assert status_of(srv, "POST", path, {**headers, **JSON}, b"{}") == 403, (path, headers)
     assert not [c for c in srv.engine.calls if c[0] != "status"]
 
@@ -1339,6 +1340,37 @@ def test_a_notes_dismiss_via_api_after_its_capture_settled(tool_srv):
     assert not [f for f in st["findings"] if f["key"] == "event:%d" % eid] and st["verdict"]["notes"] == 0
     assert post(tool_srv, "/api/cases/%d/dismiss" % note["case"]) == \
         (200, {"ok": True, "already": True, "closed": "no verdict coming"})
+
+
+def test_a_tools_notes_dismiss_via_api_by_its_finding(tool_srv):
+    """A tool's note with no case: its row's Dismiss names the finding, the server records it on a case of its own, and
+    the note leaves the status until its tool says other words; a warn takes none, and the tap needs the run code."""
+    from test_hk_engine import REBOOT, WARN_UNIT, feed
+    feed(tool_srv.engine, "updates", "web1", [REBOOT])
+    [note] = [f for f in get(tool_srv, "/api/status")[1]["findings"] if f["key"] == "reboot"]
+    assert (note["dismiss"], note["case"]) == (True, None)
+    path = "/api/findings/%d/dismiss" % note["id"]
+    assert post(tool_srv, path, code=False)[0] == 403    # a page's tap carries the run code
+    status, body = post(tool_srv, path, {"reason": "after the trip"})
+    assert status == 200 and set(body) == {"ok", "case"}
+    assert tool_srv.store.case(body["case"])["close_reason"] == "dismissed: after the trip"
+    st = get(tool_srv, "/api/status")[1]
+    assert not [f for f in st["findings"] if f["key"] == "reboot"] and st["verdict"]["notes"] == 0
+    assert post(tool_srv, "/api/findings/%d/DISMISS" % note["id"]) == (
+        200, {"ok": True, "case": body["case"], "already": True, "closed": "dismissed: after the trip"})
+    feed(tool_srv.engine, "host", "vps", [WARN_UNIT])
+    [warn] = [f for f in get(tool_srv, "/api/status")[1]["findings"] if f["key"] == "unit:smbd"]
+    status, answer = post(tool_srv, "/api/findings/%d/dismiss" % warn["id"])
+    assert status == 400 and "a warn finding has no Dismiss" in answer["error"] and answer["code"] == "no_dismiss"
+    assert post(tool_srv, "/api/findings/%d/noise" % note["id"])[0] == 400
+    feed(tool_srv.engine, "updates", "vps", ["note [held] 3 updates held back"])    # a note with a case (Look into it)
+    held = tool_srv.store.open_finding("updates", "vps", "held")
+    cid = tool_srv.engine.finding_case(held["id"], tool_srv.engine.clock.t)
+    assert "dismiss" in get(tool_srv, "/api/cases/%d" % cid)[1]["taps"]    # the case page's and hk case's tap
+    assert post(tool_srv, "/api/cases/%d/dismiss" % cid) == (200, {"ok": True})
+    assert not [f for f in get(tool_srv, "/api/status")[1]["findings"] if f["key"] == "held"]
+    assert post(tool_srv, "/api/findings/99999/dismiss")[0] == 404
+    assert post(tool_srv, "/api/findings/%s/dismiss" % ("9" * 13))[0] == 404
 
 
 def test_a_folds_dismiss_via_api_takes_every_note_in_one_request(tool_srv):

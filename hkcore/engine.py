@@ -28,7 +28,7 @@ from hkcore.blocks import (LEVEL_ORDER, Walker, buttons_for, drop_detail, drop_s
                            parse, verdict_text)
 from hkcore.buttons import ButtonFilter
 from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S,
-                          UNREACHABLE, CaseBook, _reason, needs_you, scout_turn_on, weigh_due)
+                          UNREACHABLE, CaseBook, _reason, needs_you, note_refused, scout_turn_on, weigh_due)
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.inventory import InventoryFilter
@@ -354,10 +354,11 @@ def fold_notes(findings, zone, now):
     and its text ends with FOLD_MARK, how many and the first one's local time ("yesterday" before it when that was
     the day before today, its date when that was any other day: a note lives 24 h, but a night the clocks go forward
     holds two dates in 24 h), words that never go stale between polls. The verdict still counts each note. Every other
-    finding stays as it is. One fold, at the source, for the page, hk and the digest alike."""
+    finding stays as it is, a tool's note too (its Dismiss is its own row's). One fold, at the source, for the page, hk
+    and the digest alike."""
     out, at, first = [], {}, {}
     for f in findings:
-        if f["dismiss"] is not True:
+        if f["dismiss"] is not True or not f["key"].startswith("event:"):
             out.append(f)
             continue
         key = (f["tool"], f["host"], f["text"])
@@ -1235,6 +1236,9 @@ class Engine:
         seen = prev["seen_streak"] + 1 if prev and prev["level"] == level else 1
         fid = self.store.upsert_finding(tool, host, ident, key=key, level=level, text=text, now=now,
                                         seen_streak=seen, missing_streak=0, expires=expires, kind=kind, hold=hold)
+        if prev and (prev["text"] != text or prev["level"] != level) and self.cases.note_dismissed(prev):
+            # a dismissed note in other words, or at another level, is a new one: shown again, and counted
+            self.store.set_finding_case(fid, None)
         pushed = prev["pushed"] if prev else 0
         since = prev["first_seen"] if prev else now
         if prev and prev["case_id"] is not None:
@@ -1737,6 +1741,31 @@ class Engine:
         """Dismiss on one case: dismiss_cases([case_id]) is True when this tap closed something, the case or its note."""
         return bool(self.dismiss_cases([case_id], now, reason))
 
+    def dismiss_finding(self, finding_id, now, reason=""):
+        """Dismiss on a note's own row, which needs no case to name: (the case id, True when this tap closed something).
+        A finding whose case takes Dismiss, or had closed by one, goes through that case (an event note, a tool's note
+        with an open case); a tool's note with none (cases.note_refused) gets the `finding` case a Look into it would open
+        (open_for_finding: decided, no triage, it never pushes), closed at once by the Dismiss. Either way the closed case
+        stays linked to the note, which then leaves the page, the counts and the digest until it goes
+        (CaseBook.note_dismissed). LookupError: no such finding, or it has closed. ValueError: no Dismiss takes it, why."""
+        with self._lock:
+            row = self.store.finding(finding_id)
+            if row is None:
+                raise LookupError("no finding %d" % finding_id)
+            if row["closed"] is not None:
+                raise LookupError("finding %d has closed: there is nothing to dismiss now" % finding_id)
+            case = self.store.case(row["case_id"]) if row["case_id"] is not None else None
+            if case is not None and (case["closed"] is None or self.cases.dismiss_refused(case) is None):
+                cid = case["id"]    # dismiss_cases asks its own rule
+            else:
+                refused = note_refused(row)
+                if refused:
+                    raise ValueError(refused)
+                latest = {(row["tool"], row["host"]): self.store.latest(row["tool"], row["host"]) or {}}
+                cid = self.cases.open_for_finding(row, FINDING_CASE, now, card=self._card_title(row["tool"], row["host"]),
+                                                  actions=self._actions(row, latest, {}))
+        return cid, bool(self.dismiss_cases([cid], now, reason))
+
     def dismiss_cases(self, case_ids, now, reason=""):
         """Dismiss: each case closes, and whatever it is doing or waiting to do stops, so a closed case can't spawn later.
         A tool case with an open proposal is a Reject, and its parent is told, with the reason when there is one. A
@@ -1901,9 +1930,10 @@ class Engine:
         return True
 
     def _shown(self, opened, now):
-        """The open findings `opened` that the page lists: not expired, and not a hog still inside its hold. The one
-        rule, for status and for fixable."""
-        return [r for r in opened if (r["expires"] is None or r["expires"] > now) and not self._held(r, now)]
+        """The open findings `opened` that the page lists: not expired, not a hog still inside its hold, and not a note
+        the user dismissed (CaseBook.note_dismissed). The one rule, for status and for fixable."""
+        return [r for r in opened if (r["expires"] is None or r["expires"] > now) and not self._held(r, now)
+                and not self.cases.note_dismissed(r)]
 
     def fixable(self, host, now):
         """{finding id: its row} for `host`'s findings that the page lists (_shown) with at least one fix button
@@ -1920,6 +1950,7 @@ class Engine:
         opened = self.store.open_findings()
         rows = self._shown(opened, now)
         secure = {(r["tool"], r["host"], r["ident"]): r for r in opened if r["kind"] == "security"}
+        aside = {(r["tool"], r["host"], r["ident"]): r["text"] for r in opened if self.cases.note_dismissed(r)}
         latest = {(r["tool"], r["host"]): r for r in self.store.all_latest()}
         host_rank = {h.name: i for i, h in enumerate(self.hosts)}
 
@@ -1970,7 +2001,7 @@ class Engine:
             hosts = self._hosts_of(tool)
             groups = [[h] for h in hosts] if tool.card == "per-host" else [hosts]
             for group in groups:
-                sections = [self._section(tool, h, latest, worst, down, secure) for h in group]
+                sections = [self._section(tool, h, latest, worst, down, secure, aside) for h in group]
                 rank = max((worst.get((tool.name, h.name), 0) for h in group), default=0)
                 per_host = tool.card == "per-host"
                 cards.append({"id": "%s@%s" % (tool.name, group[0].name) if per_host else tool.name,
@@ -2001,8 +2032,12 @@ class Engine:
                                                agents=subagents.counts(self.agents_dir))}
 
     def _dismisses(self, row):
-        """True for an event note that Dismiss takes off: a Dismiss of its capture case (CaseBook.dismisses_note)."""
-        if row["case_id"] is None or row["level"] != "note":
+        """True for a note that Dismiss takes off: an event note, by a Dismiss of its capture case, and a tool's note
+        (cases.note_refused), by a Dismiss of its open case (CaseBook.dismisses_note), or, with no case, of the finding
+        itself (dismiss_finding)."""
+        if row["case_id"] is None:
+            return note_refused(row) is None
+        if row["level"] != "note":
             return False
         case = self.store.case(row["case_id"])
         return bool(case and self.cases.dismisses_note(case))
@@ -2014,10 +2049,11 @@ class Engine:
         case = self.store.case(row["case_id"])
         return bool(case and case["decided"] == "quiet")
 
-    def _section(self, tool, host, latest, worst, down, secure):
+    def _section(self, tool, host, latest, worst, down, secure, aside):
         row = latest.get((tool.name, host.name)) or {}
         grey = self._grey(tool, row, host.name in down)
-        return {"host": host.name, "run_id": row.get("run_id"), "markdown": self._card_text(tool, host, row, secure),
+        return {"host": host.name, "run_id": row.get("run_id"),
+                "markdown": self._card_text(tool, host, row, secure, aside),
                 "updated": row.get("updated"), "grey": grey,
                 "color": _color(worst.get((tool.name, host.name), 0), grey),
                 "detail_kept": _kept(tool, row)}
@@ -2032,17 +2068,21 @@ class Engine:
             return tool.error
         return row.get("grey_reason") if row.get("grey_since") else None
 
-    def _card_text(self, tool, host, row, secure):
-        """The card's markdown: the latest output less its `detail` blocks (the detail view's alone) and less the
+    def _card_text(self, tool, host, row, secure, aside):
+        """The card's markdown: the latest output less its `detail` blocks (the detail view's alone), less the
         security lines the baseline rules no finding (a known item of a `known=hide` tool, an expected one: _ruling),
-        so the page and hk draw no amber the verdict does not count. A line with no item yet (still on its debounce)
-        has no ruling and stays. `hk read` and the run keep the tool's whole output."""
+        and less the notes the user dismissed (`aside`, {(tool, host, ident): text} of CaseBook.note_dismissed, matched
+        on their words too), so the page and hk draw no colour the verdict does not count. A line with no item yet
+        (still on its debounce) has no ruling and stays. `hk read` and the run keep the tool's whole output."""
         text = drop_detail(row.get("output"))
-        if not text or "sec" not in text.lower():
+        mine = {ident: words for (t, h, ident), words in aside.items() if (t, h) == (tool.name, host.name)}
+        if not text or ("sec" not in text.lower() and not mine):
             return text
         taken = self.store.meta_get("baseline:%s:%s" % (tool.name, host.name)) is not None
 
         def hidden(f):
+            if f.kind != "security":
+                return f.level == "note" and mine.get(f.ident) == f.text
             if f.level == "ok" or _core_ident(f.ident):
                 return False
             item = self.store.item(tool.name, host.name, f.ident) if taken else None

@@ -317,11 +317,30 @@ def _claude_label(case):
     return "Claude looked" if looked else "for Claude Code"
 
 
-def _dismiss_refused(case, orphan=False, zone=None, verb="dismissed"):
+def note_refused(f):
+    """Why a person's Dismiss can't set open finding row `f` aside, or None when it can: a card's or a detector's `note`
+    (the user's pick of 2026-12-01, "Until it goes"). Not a warn or a fail; not a security item, which pushes and keeps
+    its rules (Expected, or it clears); not a hog, whose case the triage model may push; and not an event's note, which
+    its capture case's Dismiss closes (Engine.dismiss_cases). One rule for the case's taps, the status's `dismiss` and
+    Engine.dismiss_finding."""
+    if f["level"] != "note":
+        return "a %s finding has no Dismiss: it closes when its tool no longer reports it" % f["level"]
+    if f["kind"] == "security":
+        return "a security finding has no Dismiss: it closes when it clears, or by Expected on its case"
+    if f["kind"] == "hog":
+        return "a hog has no Dismiss: triage decides whether its case pushes, and it closes when the process calms down"
+    if f["ident"].startswith("event:"):
+        return "an event's note goes with its capture case's Dismiss"
+    return None
+
+
+def _dismiss_refused(case, orphan=False, zone=None, verb="dismissed", note=False):
     """Why Dismiss is refused for this case, or None when it may be dismissed. `orphan`: its finding closed because
-    its tool went off, so nothing will ever close the case but a tap. `zone` words the time a held case pushes. `verb`
-    words the tap in the reason: Resolve closes where Dismiss may (resolve_refused), so it asks the same question."""
-    if case["source"] == "finding" and not orphan:
+    its tool went off, so nothing will ever close the case but a tap. `note`: its finding is an open note a Dismiss sets
+    aside until it goes (CaseBook.tool_note), so the case closes and stays linked to it. `zone` words the time a held case
+    pushes. `verb` words the tap in the reason: Resolve closes where Dismiss may (resolve_refused), so it asks the same
+    question, with no `note`: its word would close a case whose finding goes on."""
+    if case["source"] == "finding" and not orphan and not note:
         return "a %s case closes when its finding clears; it cannot be dismissed" % case["kind"]
     if case["closed"] is not None:
         return "the case is closed"
@@ -1732,6 +1751,8 @@ class CaseBook:
         an accepted suggestion closes `done`, or `done: <reason>`, since it was wanted. ValueError for a finding's case (it closes when its
         finding clears) and for a security case not decided yet (it pushes first): a tap can never silence a rule fail
         or a security push. The reason is redacted before the cut, so no part of a secret survives it.
+        A finding's case whose finding is an open note (tool_note) closes the same way and stays linked to the note, which
+        that link sets aside until it goes (note_dismissed).
         A capture that has closed (it settles by itself once triage has decided) while its event note is still on the
         page takes Dismiss for the note: a `dismissed` line, True, and Engine.dismiss_case closes the note; how the case
         closed stands."""
@@ -1756,9 +1777,10 @@ class CaseBook:
     def dismiss_refused(self, case):
         """Why `dismiss` refuses this case, or None when it takes it (or answers that it had closed already): the one
         rule, so Engine.dismiss_cases can check every case of a list before it closes any."""
-        if case["closed"] is not None and (case["source"] != "finding" or self.event_note(case) is not None):
+        note = self.tool_note(case) is not None
+        if case["closed"] is not None and (case["source"] != "finding" or self.event_note(case) is not None or note):
             return None
-        return _dismiss_refused(case, self._off_orphan(case), self.zone)
+        return _dismiss_refused(case, self._off_orphan(case), self.zone, note=note)
 
     def check_of(self, case):
         """The check behind the case, which Resolve runs: (tool, finding) when the case's finding is open and its tool
@@ -2027,7 +2049,8 @@ class CaseBook:
         out += ["noise", "should-push"] if decides_push(case) else []
         if self.expectable_items(case):
             out.append("expected")
-        if case["kind"] != "tool" and (_dismiss_refused(case, self._off_orphan(case), self.zone) is None
+        note = self.tool_note(case) is not None
+        if case["kind"] != "tool" and (_dismiss_refused(case, self._off_orphan(case), self.zone, note=note) is None
                                        or (case["closed"] is not None and self.event_note(case) is not None)):
             out.append("dismiss")
         return out
@@ -2040,10 +2063,32 @@ class CaseBook:
         f = self.store.finding(case["finding_id"])
         return f if f is not None and f["closed"] is None else None
 
+    def tool_note(self, case):
+        """The open note a finding's case stands for, which its Dismiss sets aside until it goes (note_refused: a card's
+        or a detector's `note`, linked to this case), else None."""
+        if case["source"] != "finding" or case.get("finding_id") is None:
+            return None
+        f = self.store.finding(case["finding_id"])
+        if f is None or f["closed"] is not None or f["case_id"] != case["id"] or note_refused(f):
+            return None
+        return f
+
+    def note_dismissed(self, f):
+        """True for open finding row `f` when it is a note a person dismissed: its case, still linked, closed `dismissed`.
+        The page, the counts, the card, the digest and the daily look leave it out (Engine._shown, evidence_for) until
+        its tool stops reporting it (the row closes: a later one is new) or reports it in other words or at another level
+        (Engine._observe lets go of the case). Reads the store only, so Engine.fixable may ask it under any lock."""
+        if f["level"] != "note" or f["case_id"] is None:
+            return False
+        case = self.store.case(f["case_id"])
+        return bool(case and case["closed"] is not None and case["source"] == "finding"
+                    and (case["close_reason"] or "").startswith("dismissed"))
+
     def dismisses_note(self, case):
-        """The note's own Dismiss (the status's `dismiss`): the case is a capture whose note is open, and it takes Dismiss
-        (`taps`), the one rule for the note's row, the case page and `hk case <id> dismiss`."""
-        return self.event_note(case) is not None and "dismiss" in self.taps(case)
+        """The note's own Dismiss (the status's `dismiss`): the case is a capture whose note is open, or a finding's case
+        whose note Dismiss sets aside (tool_note), and it takes Dismiss (`taps`), the one rule for the note's row, the case
+        page and `hk case <id> dismiss`."""
+        return (self.event_note(case) is not None or self.tool_note(case) is not None) and "dismiss" in self.taps(case)
 
     def _why_missing(self, case):
         """Why the case has no why from the triage model, in a few words, for the case page (MODEL for its name)."""
@@ -2119,7 +2164,8 @@ class CaseBook:
             return case.get("evidence") or ""
         host = case["host"]
         with self._locked():
-            findings = [f for f in self.store.open_findings() if f["host"] == host]
+            # a note the user dismissed is left out, as the page leaves it out: a look shown it would raise it again
+            findings = [f for f in self.store.open_findings() if f["host"] == host and not self.note_dismissed(f)]
             fixable = self.fixable(host, now) if self.fixable is not None else {}
             last = self.store.last_closed_case(host, "look", "daily", "looked")    # the look before this one that read
             # the host (one that gave up or was dismissed closed nothing). A close lands after its look began, and

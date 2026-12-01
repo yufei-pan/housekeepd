@@ -392,9 +392,17 @@ dismissed and hk names the case that doesn't belong: a range typed across a fold
 note, and the push it was waiting for. Dismiss on its case takes it away too, and so does
 Resolve, while its case is open. A Claude turn you started on a capture that has closed goes on, and so does an Ask still
 waiting there: only a Dismiss that closes an open case stops its turn. Dismiss can't be taken back, but the event, its
-case and its evidence stay under Closed. Noise and Should have pushed only teach the model, so the note stays. A tool's note (a reboot pending, a
-stopped guest) has no Dismiss: it goes when its tool stops reporting it, and a dismissed one would come back at the next
-run.
+case and its evidence stay under Closed. Noise and Should have pushed only teach the model, so the note stays.
+
+A tool's note (a reboot pending, a stopped guest, an update run's note) has **Dismiss** too, on its row, on its case when
+it has one (a Look into it opened one), and with `hk dismiss --finding N` (hk status prints `[finding N]` after a note with
+no case) or `hk case <id> dismiss`. It takes the note off the page, its card (the line, and the card's and its host's
+colour), the count and the digest, with no push, for as long as the tool keeps reporting it in the same words. Once the
+tool stops reporting it, or reports it in other words or at another level (a newer kernel, a new count), it shows again
+as a new note. The Dismiss is kept on a `finding` case closed as dismissed, under Closed; the next daily look reads it
+among the host's recent cases as "not a problem", and no look sees the note among the host's open findings. Warn and fail
+findings have no Dismiss, and neither does a hog (the model decides whether its case pushes) or a security finding
+(Expected, or it clears).
 
 **Expected.** On a security case, **Expected** (or `hk case <id> expected`) marks its item fine from then on. On a
 group it marks all of them, and a later new one still alerts.
@@ -557,7 +565,12 @@ kept), except a capture whose note is still open, where it takes the note off (a
 line), and Accept with the agent off is a 503 (`agent_off`). `POST /api/cases/<id>,<id>,.../dismiss` dismisses a fold of
 notes at once (a finding's `cases` lists them; every case must be a capture of the first one's source, host and title) and
 answers `{"dismissed", "closed_already"}`, each a list of ids, with the fold's `host` and `title`; one case it refuses,
-or one that doesn't exist, is a 400 or 404 naming it, and nothing changes. `POST /api/prompts/<id>` takes `{allow, message?, answers?}`, where `allow` must be a JSON `true` or `false`. From a page,
+or one that doesn't exist, is a 400 or 404 naming it, and nothing changes. `POST /api/findings/<id>/dismiss` takes
+`{reason?}`: the Dismiss of a note's row by its finding's `id` from the status (whose `dismiss` says which rows take it),
+through its case when it has one, else on a new `finding` case closed at once; it answers `{"case"}`, with `already` and
+`closed` when it had been dismissed, a 400 (`no_dismiss`) for a finding no Dismiss takes, and a 404 for one unknown or
+closed.
+`POST /api/prompts/<id>` takes `{allow, message?, answers?}`, where `allow` must be a JSON `true` or `false`. From a page,
 each of these carries the run code. A push's buttons use one-time codes and need none: `POST /api/ask/<code>` and
 `POST /api/prompt/<code>/allow|deny`, which ignore their body. With the agent off an ask is a 503 with the reason.
 `GET /api/cases/<id>` shows the open prompts whole, in the redacted form every caller gets. A command the redaction
@@ -743,6 +756,8 @@ marked seeded and not reviewed.
                              off, even once the case has closed; hk case 12-13,15-21 dismiss takes a fold of
                              notes at once (one fold: hk status prints its command under its row); an id is also
                              #12, case 12 or the tag hk prints, [case 12]
+    hk dismiss --finding N [reason...]   Dismiss on a note with no case to name (N: hk status's [finding N]); it
+                             stays away until its tool reports it in other words or stops
     hk resolve <id> [reason] you or Claude fixed it (also: resolved, fixed): a finding's case runs its check now and
                              closes only if the finding is gone (exit 1 if still there or the check can't tell);
                              another case closes as resolved by you, never as dismissed
@@ -1005,7 +1020,8 @@ line is a **note**. The Updates card reads `update.service`'s last run on every 
 and shows each of its notes as a `note` finding: under Notes on the page and in `hk`, and among the notes in the
 digest. A note is never under Needs you and makes no push of its own; the daily digest lists it. It closes after two
 runs of the card in a row that no longer print it (a run that exits 3 can't tell: it neither counts nor ends the row).
-An update note has no Dismiss: it stays while the script prints it. A Retry starts a new run and the card reads that
+One you leave so on purpose takes Dismiss (see Dismissing a note): it stays off the page and out of the digest while the
+script prints the same words, and a note in other words is a new one. A Retry starts a new run and the card reads that
 one, so the notes of the steps it didn't rerun leave the card and come back with the next nightly run
 (docs/limitations.md).
 

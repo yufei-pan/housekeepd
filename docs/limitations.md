@@ -1655,18 +1655,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a false push from it.
 - Approved: 2026-11-22, chief's decision C186 (not the user's words; the user may reverse it).
 
-### A note from the update run can't be dismissed
-- Kind: known limitation.
-- What the operator sees: a note the update run printed (a decision a site's update script made by its own rules,
-  such as `.pacnew` files left to merge or a new major version it did not install) has no Dismiss. It keeps the
-  Updates card blue rather than green and shows among the notes of every daily digest until the script stops printing
-  it, even when the operator leaves it so on purpose.
-- Why: a Dismiss would need state kept per note for a line that never pushes and is never under Needs you; the note
-  closes by itself about 20 minutes after the script stops printing it (two of the card's 10-minute runs).
-- Revisit when: a note the operator keeps on purpose is seen for days.
-- Approved: 2026-11-22, chief's decision C195 (not the user's words; the user may reverse it): Q48's option A, a known
-  limitation with a README line.
-
 ### After a Retry, the notes of the steps it didn't rerun are gone until the next nightly run
 - Kind: known limitation.
 - What the operator sees: the Updates card reads `update.service`'s last run, and a Retry reruns only the failed

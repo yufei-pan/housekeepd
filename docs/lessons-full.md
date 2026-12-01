@@ -2140,3 +2140,33 @@ entries go last, in the same commit as the change:
   real search, and a full pattern would read it as a set), and say in the answer how the search was read (each text
   quoted, and a note when one holds a pattern's character), so an empty answer to a misread search never looks like
   "nothing there". 2026-11-06 "An answer names what it covered", for how a search was read.
+
+## 2026-12-01 A dismissal of what a source keeps reporting is the link the record already has, and ends when the words change
+- Changed: an open `note` of a card or a detector takes Dismiss (`cases.note_refused`, the one rule; not a warn or a
+  fail, a hog, a security item or an event's note). Its case closes `dismissed` and stays linked to the finding
+  (`findings.case_id`), and that link is the whole record: `CaseBook.note_dismissed` reads it, and `Engine._shown` (so the
+  status, the verdict's count, the cards' colours, `hk`, the TUI, the digest and `fixable`), the card's markdown and the
+  daily look's open findings leave the note out. `Engine._observe` lets go of the case when a run reports the row in other
+  words or at another level, so the note is new again; a row that closes takes its link with it. A note with no case gets
+  the `finding` case a Look into it would open, closed at once (`Engine.dismiss_finding`), through a new route
+  `POST /api/findings/<id>/dismiss` (`{reason?}`, answering `{case}` or `{case, already, closed}`, a 400 `no_dismiss`
+  for a finding no Dismiss takes), a new `hk dismiss --finding N [reason...]`, and the page's and the TUI's row. The
+  status's `dismiss` is now true for such notes too, and a finding's case that `_dismiss_refused` refused for a note
+  takes Dismiss. `drop_status_lines` asks about every status block, not only security ones, and `fold_notes` folds event
+  notes only.
+- Why we had to change: the user, 2026-12-01, on an Updates-card note left stale by a reboot ("yeah.. maybe notes should
+  also have a dismiss button?"), then their pick "Until it goes": Dismiss hides a note from the card, the host's colour
+  and the digest while the tool reports the same text, and a note that stops or changes shows again as new. A note a site
+  kept on purpose (a new major version its update script leaves alone) had been on the Updates card and in every digest
+  for days, which was the known limitation's own revisit trigger.
+- Original design was wrong because: the limitation ("A note from the update run can't be dismissed", chief's decision
+  C195) held that a Dismiss "would need state kept per note", and the README that "a dismissed one would come back at
+  the next run". Both took a Dismiss to be a close of the finding row. The row stays
+  open while the tool reports it, its case link already survives the case closing (a hog kept quiet keeps its link, and
+  `Store.thin` already keeps a case an open finding points at), so the dismissal needed no state of its own: only the
+  rule that reads the link, and the one place a row's words change to let go of it.
+- Lesson: to let a person set aside what a source keeps reporting, keep the dismissal on the link the record already
+  has to the person's act (its case, closed as dismissed), not in a new field or list, and end it at the one place the
+  record changes (new words, a new level, the record closing), so a changed report is new by construction and no
+  matching of old text against new is needed. A case id and a finding id can be the same number: the command that takes
+  a finding names the noun (`--finding N`), and a bare number is refused (2026-11-04, "keeps the noun the user typed").

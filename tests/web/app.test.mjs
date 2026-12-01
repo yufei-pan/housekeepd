@@ -2850,7 +2850,7 @@ test("a note the server marks dismiss has Dismiss on its row: one tap, no confir
   await poll();
   await settle();
   assert.deepEqual(buttons(rowOf("disk stall")).map((b) => b.textContent), ["Dismiss"]);
-  assert.deepEqual(buttons(rowOf("a kept reboot")), []);    // a tool's note: no Dismiss, it would come back
+  assert.deepEqual(buttons(rowOf("a kept reboot")), []);    // a note the server says takes no Dismiss: none
   const confirms = [];
   const realConfirm = window.confirm;
   window.confirm = (q) => (confirms.push(q), true);
@@ -2867,6 +2867,24 @@ test("a note the server marks dismiss has Dismiss on its row: one tap, no confir
   assert.deepEqual(sent, [["/api/cases/410/dismiss", { code: "code-9" }]]);
   assert.equal(rowOf("disk stall"), undefined);
   assert.ok(rowOf("a kept reboot"));
+  assert.equal(window.location.hash, "");    // it stays on the home page
+}));
+
+test("a tool's note with no case has Dismiss on its row, after Look into it: a Dismiss of its finding", () => withQueues(async () => {
+  const note = { ...NOTE, id: 31, case: null, cases: [], look: true, dismiss: true, text: "a kept reboot" };
+  const rowOf = () => all().find((e) => e.className.startsWith?.("finding") && e.textContent.includes("a kept reboot"));
+  statuses.push({ ...status(T, [note]), run_code: "code-9" });
+  window.location.hash = "";
+  await poll();
+  await settle();
+  assert.deepEqual(buttons(rowOf()).map((b) => b.textContent), ["Look into it", "Dismiss"]);
+  sent.length = 0;
+  answers.push({ status: 200, body: { ok: true, case: 77 } });
+  statuses.push({ ...status(T, []), run_code: "code-9" });    // the poll after the tap: the note has gone
+  named(rowOf(), "Dismiss").click();
+  await settle();
+  assert.deepEqual(sent, [["/api/findings/31/dismiss", { code: "code-9" }]]);
+  assert.equal(rowOf(), undefined);
   assert.equal(window.location.hash, "");    // it stays on the home page
 }));
 

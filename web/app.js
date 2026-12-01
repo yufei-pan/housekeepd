@@ -248,16 +248,18 @@ function lookTap(f) {
   }), say];
 }
 
-// Dismiss on an event note the server says takes it (`dismiss`): one tap, no confirm: the event, its case and its evidence
+// Dismiss on a note the server says takes it (`dismiss`): one tap, no confirm: the event, its case and its evidence
 // stay under Closed. It is a Dismiss of the note's case, or of every case of a fold (`cases`, the server's) in one request
-// (the server closes each note with its case), so the case page, hk and this row share one path; a note gone meanwhile (a
+// (the server closes each note with its case), so the case page, hk and this row share one path; a tool's note with no
+// case is a Dismiss of the finding itself, which the server records on a case of its own. A note gone meanwhile (a
 // second tap, its day over) is an `already`, and the poll that follows at once takes the row away either way. Only what
 // goes wrong stays on the row.
 function dismissTap(f) {
   const say = el("span", { class: "tap-say", role: "status" });
   const ids = (Array.isArray(f.cases) ? f.cases : [f.case]).map(caseId).filter(Boolean);
+  const path = ids.length ? `/api/cases/${ids.join(",")}/dismiss` : `/api/findings/${caseId(f.id)}/dismiss`;
   return [tapButton("Dismiss", "tap small", say, async () => {
-    const r = await postJSON(`/api/cases/${ids.join(",")}/dismiss`);
+    const r = await postJSON(path);
     if (r.ok) {
       say.textContent = "";
       poll();
@@ -276,7 +278,7 @@ function findingEl(f, now) {
   const text = f.text;
   const taps = actions.map((a) => actionButton(a, f));
   if (f.look === true) taps.push(...lookTap(f));
-  if (f.dismiss === true && cid) taps.push(...dismissTap(f));
+  if (f.dismiss === true && (cid || caseId(f.id))) taps.push(...dismissTap(f));
   return el("li", { class: `finding lvl-${f.level}${f.quiet ? " quiet" : ""}` },
     dotEl(f.level, f.quiet),
     el("span", { class: "ftext" }, f.host ? el("span", { class: "fhost" }, f.host) : null,

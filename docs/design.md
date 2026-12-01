@@ -1313,7 +1313,8 @@ finding, note, look, review, ask, tool, scout, suggestion).
 
 **A tap on a finding.** `Engine.finding_case` is where Look into it on a finding goes: under the engine's lock, the case the
 finding has (open or closed), else a new one of kind `finding` (`open_for_finding`), so two taps reach one case. A `finding`
-case has source `finding`, so it closes when its finding does and can't be dismissed. It is decided (`none`) from the start
+case has source `finding`, so it closes when its finding does and can't be dismissed, unless its finding is a note (Dismiss
+on a tool's note, below). It is decided (`none`) from the start
 with triage off, so `tick` never decides it, it never pushes, and it says no verdict is missing. Its colour is its
 finding's, and it is linked to the finding, so `Engine.status` counts the finding once. `finding_changed` leaves it alone. It
 holds no other case off: `open_for_finding` closes it (`a rule case follows`) when a rule, security or hog case is due, and
@@ -2248,8 +2249,8 @@ case only while that line stayed word for word the same, and the local model set
 open ("<host> is healthy ...": 4 of the 7 security cases looks opened from 2026-11-05 to 11-14, each pushed).
 A finding the page lists with at least one fix button carries its number in the evidence as well, at any level (`- note
 updates, finding 5862: reboot pending (kernel 6.1.1 -> 6.1.2)`): `Engine.fixable` answers it from the page's own rules,
-the rows `status` shows (not an expired finding, not a hog still inside its hold) that have a button by
-`Engine._actions` (less a tool that is off and a restart the site's list refuses), so the look and the page read the
+the rows `status` shows (not an expired finding, not a hog still inside its hold, not a note the user dismissed) that
+have a button by `Engine._actions` (less a tool that is off and a restart the site's list refuses), so the look and the page read the
 same rows and the same buttons (`_shown`, `_actions`; the page also folds repeated dismissable event notes into one row,
 which `fixable` does not: it reads the rows before the fold, a folded note has an open capture case, which the case link
 below answers first, and no tool prints a button for an event note today); every other finding's line is as it was, and
@@ -2798,8 +2799,8 @@ out of the case's locks, for each case this tap closed while it was open. So a D
 interrupts it and voids its prompts, and one that closes a `queued` or `limited` case cancels it, so a case a Dismiss
 closes can't spawn later. A Dismiss on a case that had closed already (the note of a settled capture) leaves its turn,
 or an Ask held or queued there, alone: an Ask on a closed capture is a look the user asked for, and dismissing the note
-says "I've seen it", not "cancel my question". A finding's case refuses Dismiss and its turn goes on, and a finding that clears closes the
-case and leaves its turn running.
+says "I've seen it", not "cancel my question". A finding's case refuses Dismiss (but a tool's note's, below) and its turn
+goes on, and a finding that clears closes the case and leaves its turn running.
 
 An event's note (its finding, kept `EVENT_KEEP_S`) and its capture case end apart: the case settles by itself once triage
 has decided, minutes in, while the note stays for the day. A person's end of the case takes the note too: `dismiss_case`
@@ -2811,10 +2812,39 @@ finding is `CaseBook.dismisses_note`: the page's Dismiss on the note posts `/api
 names the case (`hk case <id> dismiss`), so the note, the case page and `hk` take one path. Two taps: the second finds
 case and note closed (`already`); a note that expired meanwhile closed its case with it, so it is `already` too. Noise and
 Should have pushed close nothing, and the case closing by itself (settled, no verdict coming) leaves the note: the note is
-the day's record of what happened. A tool's `note` finding has no Dismiss: it closes when its tool stops printing it, and
-a closed one would open again at the next run.
+the day's record of what happened.
 
-A fold: `engine.fold_notes` makes the notes that take Dismiss and read the same (tool, host and the text as shown, which
+**Dismiss on a tool's note** (the user's pick of 2026-12-01, "Until it goes", which reverses a known limitation chief had
+decided, "A note from the update run can't be dismissed"): an open `note` of a card or a detector (`cases.note_refused`,
+the one rule) takes Dismiss, and it holds for as long as the tool reports the note in the same words. The state is the link
+the store already has: Dismiss closes the note's case `dismissed` and leaves `findings.case_id` pointing at it, and
+`CaseBook.note_dismissed(f)` reads "an open note whose linked `finding`-source case closed with a reason starting
+`dismissed`". `Engine._shown` leaves such a note out, so the status (its findings, the verdict's note count, each card's
+and section's colour, and so `hk`, the TUI and the digest) and `fixable` (the look's numbered findings) don't see it;
+`_card_text` drops its line from the card's markdown (matched on its ident and words, as a baseline-ruled security line is
+dropped: `drop_status_lines` now asks about every status block, the finding carrying its block's kind); and the daily
+look's evidence leaves it out of the host's open findings, while its closed case, among the host's recent cases, tells the
+next look it was dismissed. `Store.thin` keeps a case an open finding points at, so the record lasts as long as the note.
+`Engine._observe` lets go of the case (`case_id` to NULL) when a run reports the row in other words or at another level,
+so a newer kernel, a new count or a note turned warn shows again as new; a row that closes (two runs without it) takes its
+link with it, and a later report is a new row with no case. No new column, and nothing pushes: the case is decided
+`none` when it closes. Not a warn or a fail (no Dismiss, as the pick says), a security finding (it pushes, and Expected or
+its clearing ends it), a hog (the model decides whether its case pushes, and its words name a percentage and a pid that
+change with the sample), or an event's note (its capture's Dismiss closes it, as above).
+
+A note's case, when it has one open (a Look into it, a detector's), takes Dismiss on the case page, in `hk case <id>
+dismiss` and on its row (`CaseBook.tool_note`, which `_dismiss_refused`'s `note` lets through; Resolve passes no `note`:
+its word would close a case whose finding goes on). A second Dismiss of it answers `already`. A note with no case has a
+Dismiss on its row too, which names the finding: `Engine.dismiss_finding` (`POST /api/findings/<id>/dismiss`, `hk dismiss
+--finding N`, the page's and the TUI's row) goes through the finding's case when it has one that takes Dismiss or was
+dismissed, and otherwise opens the `finding` case a Look into it would (`open_for_finding`: decided, no triage, never
+pushes) and dismisses it at once, so every Dismiss of a note is on record under Closed. The status's `dismiss` on a row is
+`Engine._dismisses`: `note_refused` for a row with no case, `CaseBook.dismisses_note` for one with a case; the page posts the
+case route when the row has `cases`, else the finding route, and `hk status` prints ` [finding N]` and one line naming
+`hk dismiss --finding N` for a note with no case. A dismissed note can't be shown again before it changes or goes: Dismiss
+has no Undo, here as for a capture's note.
+
+A fold: `engine.fold_notes` makes the event notes that take Dismiss and read the same (tool, host and the text as shown, which
 holds what became of each push) one row at the first one's place, its text ending ` ×N since 14:05` (the first note's
 local time, `yesterday` before it when that was the day before today and its date (`2026-03-07 23:30`) for any other day,
 since a night the clocks go forward holds two dates in a note's 24 h: words that never go stale between polls), its `since` the
@@ -3187,6 +3217,10 @@ in `READ_VERBS`, so `ask_rules` asks for each of its words.
 and the `hk case` ask rule. With the id first and one of these verbs second, every later word is the reason (`take_globals`
 and `split_options` both stop there), so `hk case 5 dismiss not since 2025` holds no second id. Only Resolve and Dismiss keep a
 reason: `hk` says so on stderr for Accept and Make it a task.
+`hk dismiss --finding N [reason...]` posts to `/api/findings/<N>/dismiss` `{reason?}` (Dismiss on a tool's note, above);
+every word after the options is the reason (`FREE_TEXT_OPTIONS`), and a bare number is refused: a case's id and a
+finding's can be the same number, so the noun is typed (`hk case <id> dismiss` for a case). It isn't in `READ_VERBS`, so
+`ask_rules` asks for it.
 
 `hk ask` posts to `/api/ask` (`--finding N` as `{finding, look: true}`, or with the words; `hk status` shows ` [finding N]`
 and one line saying how, for a finding marked `look`), then polls `GET /api/cases/<id>?after=<line id>` every second, each
@@ -3316,7 +3350,8 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   the host and the tool's description from `/api/tools`, else the tool, host and arguments; `confirm_words`); a button
   of a tool only the page runs (`page_only`, which `cli.know_page_only` reads at the start) is drawn as `hk` draws it,
   "[label] (only on the page)", and is no tap. Look into it posts `/api/ask` `{finding}` and opens the case; a note's
-  Dismiss posts `/api/cases/<ids>/dismiss` `{}`; a case's taps are its `taps`, in the server's order and the page's
+  Dismiss posts `/api/cases/<ids>/dismiss` `{}`, or `/api/findings/<id>/dismiss` `{}` for a note with no case (said with
+  `cli.finding_dismiss_text`); a case's taps are its `taps`, in the server's order and the page's
   labels, posting `/api/cases/<id>/<verb>` `{}` (Expected after one confirm in `expected_words`; a Dismiss of what the
   scout filed with an optional `reason`; Resolve with no timeout, as `hk resolve`), and the server's answer is said in
   `hk`'s own words (`cli.tap_text`, `resolve_text`, `dismiss_text`, `run_end`: the text `hk case`, `hk resolve` and `hk

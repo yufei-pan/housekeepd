@@ -2794,6 +2794,38 @@ def test_hk_status_numbers_what_can_be_looked_into_and_says_how(cli_agent):
     assert "[finding" not in out and "hk ask --finding" not in out and "[case " in out
 
 
+def test_hk_dismiss_a_tools_note_by_its_finding(cli_agent):
+    """hk status names a tool's note with no case by its finding and says how to dismiss it; `hk dismiss --finding N`
+    takes it off until its tool says other words, keeping the reason; a second one is closed already; a warn, a bare
+    number and a missing finding are refused, and nothing opens for them."""
+    fid = _a_finding(cli_agent, level="note")
+    os.unlink(cli_agent.fake.path)    # the agent off: no Look into it, so the number is there for the Dismiss alone
+    code, out, _ = run_hk(["status"], cli_agent)
+    assert code == 0 and "[finding %d]" % fid in out and "hk dismiss --finding N" in out and "hk ask" not in out
+    code, out, err = run_hk(["dismiss", "--finding", "#%d" % fid, "kept", "on", "--purpose"], cli_agent)
+    [case] = cli_agent.store.cases()
+    assert (code, out, err) == (0, "finding %d: dismissed (case %d)\n" % (fid, case["id"]), "")
+    assert case["close_reason"] == "dismissed: kept on --purpose"    # every word after the options is the reason
+    code, out, _ = run_hk(["status"], cli_agent)
+    assert code == 0 and "smbd" not in out and "[finding" not in out
+    code, out, err = run_hk(["dismiss", "--finding=%d" % fid, "again"], cli_agent)
+    assert (code, out) == (0, "finding %d: closed already (case %d: dismissed: kept on --purpose): the reason wasn't kept\n"
+                           % (fid, case["id"]))
+    code, out, _ = run_hk(["dismiss", "--json", "--finding", str(fid)], cli_agent)
+    assert code == 0 and json.loads(out)["already"] is True
+    warn = cli_agent.store.upsert_finding("host", "hub", "unit:x", key="unit:x", level="warn", text="x failed",
+                                          now=time.time(), seen_streak=1, missing_streak=0, expires=None)
+    code, out, err = run_hk(["dismiss", "--finding", str(warn)], cli_agent)
+    assert code == 2 and out == "" and "a warn finding has no Dismiss" in err
+    for argv, why in ((["dismiss", str(fid)], "--finding N"), (["dismiss"], "--finding N"),
+                      (["dismiss", "--finding", "x"], "a finding's id is a number")):
+        code, out, err = run_hk(argv, cli_agent)
+        assert code == 2 and out == "" and why in err and "Usage: hk dismiss" in err, argv
+    code, _, err = run_hk(["dismiss", "--finding", "99999"], cli_agent)
+    assert code == 2 and "no finding 99999" in err
+    assert len(cli_agent.store.cases()) == 1
+
+
 def test_hk_status_doesnt_offer_it_with_the_agent_off(cli_agent):
     _a_finding(cli_agent)
     os.unlink(cli_agent.fake.path)
