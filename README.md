@@ -449,9 +449,7 @@ installed tool that changes something, on the case's own host, with arguments th
 anywhere but `triage_url`.
 
 **Units whose restart is no fix.** A restart of a unit that stops the host (`reboot.target`, `systemd-suspend.service`,
-the reboot tool's own `housekeepd-reboot` and the like) is never offered. The host card offers no Restart for a failed
-unit that is masked either (systemctl won't start it, and someone masked it on purpose): its finding says it is masked
-and that `systemctl reset-failed` clears the mark. Your site can name more, in `unit-restart/no-fix.txt` in its tools folder, for example
+the reboot tool's own `housekeepd-reboot` and the like) is never offered. Your site can name more, in `unit-restart/no-fix.txt` in its tools folder, for example
 a unit that runs a whole nightly job when started, whose failed mark a restart would only trade for a new run. Every
 word on a line that is not a comment names a unit (`.service` may be left off, any case, several to a line), `#` starts
 a comment, and a template (`backup@.service`) names each of its instances. For a listed unit housekeepd offers no
@@ -467,7 +465,9 @@ matches no unit is never noticed. When you edit the list, a Restart that was alr
 once, and the cards follow at their next run (about a minute). A case that already held a Restart for a unit when
 you listed it offers Resolve only, and no other fix, while it is listed
 ([docs/limitations.md](docs/limitations.md)). The whole rule is in [docs/design.md](docs/design.md), "Units whose
-restart is no fix". The list is about `unit-restart` only, and the core ships none.
+restart is no fix". The list is about `unit-restart` only, and the core ships none. Apart from the list, the host card
+offers no Restart for a failed unit that is masked (systemctl won't start it, and someone masked it on purpose): its
+finding says it is masked and that `systemctl reset-failed` clears the mark.
 
 Every triage thinks at `xhigh` and has 600 s and at most 8 tool runs. Each request asks for at most 32768 tokens,
 thinking included. A reply stopped at that limit fails the triage, and the case's timeline says `triage failed: reply
