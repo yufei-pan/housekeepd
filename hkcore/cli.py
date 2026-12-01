@@ -1445,12 +1445,15 @@ def cmd_dismiss(client, argv):
 
 
 def finding_dismiss_text(answer, fid, reason=""):
-    """The line for the server's answer to a Dismiss of finding `fid` (`hk tui` says it too). Safe text, no newline."""
+    """The line for the server's answer to a Dismiss of finding `fid` (`hk tui` says it too): its host and the note's
+    words, so a number typed for the wrong note is seen at once. Safe text, no newline."""
+    host = " on %s" % answer["host"] if answer.get("host") else ""
+    words = ": %s" % answer["text"] if answer.get("text") else ""
     if answer.get("already"):
-        kept = ": the reason wasn't kept" if reason else ""
-        return term.safe("finding %d: closed already (case %s: %s)%s" % (fid, answer.get("case"),
-                                                                        answer.get("closed") or "how isn't known", kept))
-    return "finding %d: dismissed (case %s)" % (fid, answer.get("case"))
+        kept = "; the reason wasn't kept" if reason else ""
+        return term.safe("finding %d%s: closed already (case %s: %s%s)%s" % (
+            fid, host, answer.get("case"), answer.get("closed") or "how isn't known", kept, words))
+    return term.safe("finding %d%s: dismissed (case %s)%s" % (fid, host, answer.get("case"), words))
 
 
 def _resolve(client, cid, reason, as_json):
@@ -2058,8 +2061,12 @@ def _follow(client, cid, after, wait, as_json, asked):
 
 
 def _finding_id(text, usage=ASK_USAGE):
-    """The id in `12`, `#12` or `finding/12`; UsageError otherwise."""
-    m = re.fullmatch(r"\s*(?:#|finding[/#:]?)?(\d{1,12})\s*", text, re.I)
+    """The id in `12`, `#12`, `finding/12`, `finding 12`, or any of them in brackets (`[finding 12]`, as hk status
+    prints it); UsageError otherwise."""
+    bare = text.strip()
+    if bare.startswith("[") and bare.endswith("]"):
+        bare = bare[1:-1]
+    m = re.fullmatch(r"\s*(?:#|finding[\s/#:]*)?(\d{1,12})\s*", bare, re.I)
     if not m:
         raise UsageError("a finding's id is a number, from hk status (got: %s)" % text, usage)
     return int(m.group(1))

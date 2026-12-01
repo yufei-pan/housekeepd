@@ -980,58 +980,60 @@ def test_two_dismiss_taps_racing_close_the_case_and_the_note_once(engine):
 # -- Dismiss on a tool's note: until it goes (the user's pick of 2026-12-01, "Until it goes") -----------------------------
 
 REBOOT = "note [reboot] reboot pending (kernel 6.1.1 -> 6.1.2)"
+REBOOT_FIX = '```action\n{"label": "Reboot", "tool": "unit-restart", "args": {"unit": "x"}, "for": "reboot"}\n```\n'
+EVERYWHERE = ["findings", "count", "card", "section", "markdown", "digest", "look", "fixable"]
 
 
 def _shown_in(engine, words, tool="updates", host="web1"):
-    """Where the note with `words` still shows, of what the page, hk and the digest read: the findings, the verdict's
-    count, the card's and its section's colour and markdown, the digest, and the daily look's open findings (its closed
-    cases show the Dismiss: the look reads it as "not a problem"), and the findings the look numbers."""
+    """Where the note with `words` on `host` still shows, of what the page, hk and the digest read: the findings, the
+    verdict's count, the card's and its section's colour and markdown, the digest, the daily look's open findings (its
+    closed cases show the Dismiss: the look reads it as "not a problem"), and the findings the look numbers. The count
+    and the card's colour are the fleet's: another host's note still counts and colours the card."""
     s = engine.status(engine.clock.t)
     look = engine.store.add_case(host=host, source="look", kind="look", title="look", ident="daily",
                                  opened=engine.clock.t, triage="queued")
     evidence = engine.cases.evidence_for(engine.store.case(look), engine.clock.t)
     engine.store.update_case(look, closed=engine.clock.t, close_reason="test")
+    open_part = evidence.split("Open findings on %s:\n" % host)[1].split("\n\n")[0]    # not its closed cases below
     sec = next(x for c in s["cards"] if c["tool"] == tool for x in c["sections"] if x["host"] == host)
-    shown = {"findings": any(words in f["text"] for f in s["findings"]), "count": s["verdict"]["notes"] != 0,
-             "card": card(engine, tool)["color"] != "green", "section": sec["color"] != "green",
-             "markdown": words in sec["markdown"], "digest": words in digest_text(s, {}, 0, PAGE)[1],
-             "look": "Open findings on %s:\n(none)" % host not in evidence,
-             "fixable": engine.fixable(host, engine.clock.t) != {}}
+    shown = {"findings": any(f["host"] == host and words in f["text"] for f in s["findings"]),
+             "count": s["verdict"]["notes"] != 0, "card": card(engine, tool)["color"] == "blue",
+             "section": sec["color"] == "blue", "markdown": words in sec["markdown"],
+             "digest": any("note %s: " % host in ln and words in ln for ln in digest_text(s, {}, 0, PAGE)[1].splitlines()),
+             "look": words in open_part, "fixable": engine.fixable(host, engine.clock.t) != {}}
     return [where for where, seen in shown.items() if seen]
 
 
 def test_a_tools_note_takes_dismiss_and_stays_out_while_its_tool_says_the_same(engine):
-    feed(engine, "updates", "web1", [REBOOT], extra='```action\n{"label": "Reboot", "tool": "unit-restart", '
-                                                    '"args": {"unit": "x"}, "for": "reboot"}\n```\n')
+    feed(engine, "updates", "web1", [REBOOT], extra=REBOOT_FIX)
     row = row_of(engine, "updates", "web1", "reboot")
     [note] = findings(engine)
     assert (note["dismiss"], note["case"], note["cases"]) == (True, None, [])    # no case: the row's own Dismiss
-    assert _shown_in(engine, "reboot pending") == ["findings", "count", "card", "section", "markdown", "digest", "look",
-                                                   "fixable"]    # fixable: its Reboot button, which the look numbers
+    assert _shown_in(engine, "reboot pending") == EVERYWHERE    # fixable: its Reboot button, which the look numbers
     cid, done = engine.dismiss_finding(row["id"], engine.clock.t, "after the trip")
     case = engine.store.case(cid)
     assert done is True and (case["kind"], case["source"], case["close_reason"], case["decided"]) == (
         "finding", "finding", "dismissed: after the trip", "none")
     assert row_of(engine, "updates", "web1", "reboot")["case_id"] == cid    # still linked: the record of the Dismiss
     for _ in range(3):    # the tool says the same, run after run
+        feed(engine, "updates", "web1", [REBOOT], extra=REBOOT_FIX)
         assert _shown_in(engine, "reboot pending") == []
-        feed(engine, "updates", "web1", [REBOOT])
     assert row_of(engine, "updates", "web1", "reboot")["id"] == row["id"] and calls(engine) == []
     assert engine.dismiss_finding(row["id"], engine.clock.t) == (cid, False)    # a second tap: dismissed already
     assert engine.store.case(cid)["close_reason"] == "dismissed: after the trip"
 
 
 def test_a_dismissed_note_in_other_words_is_new_again(engine):
-    feed(engine, "updates", "web1", [REBOOT])
+    feed(engine, "updates", "web1", [REBOOT], extra=REBOOT_FIX)
     cid, _ = engine.dismiss_finding(row_of(engine, "updates", "web1", "reboot")["id"], engine.clock.t)
-    feed(engine, "updates", "web1", ["note [reboot] reboot pending (kernel 6.1.1 -> 6.1.3)"])    # a newer kernel
+    assert _shown_in(engine, "reboot pending") == []
+    feed(engine, "updates", "web1", ["note [reboot] reboot pending (kernel 6.1.1 -> 6.1.3)"], extra=REBOOT_FIX)    # newer
     [note] = findings(engine)
     assert note["text"] == "reboot pending (kernel 6.1.1 -> 6.1.3)" and note["case"] is None and note["dismiss"] is True
-    assert engine.status(engine.clock.t)["verdict"]["notes"] == 1 and card(engine, "updates")["color"] == "blue"
-    assert "6.1.3" in digest_text(engine.status(engine.clock.t), {}, 0, PAGE)[1]
+    assert _shown_in(engine, "6.1.3") == EVERYWHERE    # new: counted, coloured, drawn, in the digest and the look
     assert engine.store.case(cid)["closed"] is not None    # the old Dismiss stays on record, let go of
-    feed(engine, "updates", "web1", [REBOOT])    # back to the words it had: still new, nothing holds it now
-    assert len(findings(engine)) == 1
+    feed(engine, "updates", "web1", [REBOOT], extra=REBOOT_FIX)    # back to the words it had: still new, nothing holds it
+    assert len(findings(engine)) == 1 and _shown_in(engine, "6.1.1 -> 6.1.2") == EVERYWHERE
 
 
 def test_a_dismissed_note_that_turns_warn_counts_as_a_warn(engine):
@@ -1045,19 +1047,69 @@ def test_a_dismissed_note_that_turns_warn_counts_as_a_warn(engine):
 
 def test_a_dismissed_note_that_goes_and_comes_back_is_new(engine):
     feed(engine, "updates", "web1", [REBOOT])
-    engine.dismiss_finding(row_of(engine, "updates", "web1", "reboot")["id"], engine.clock.t)
+    fid = row_of(engine, "updates", "web1", "reboot")["id"]
+    cid, _ = engine.dismiss_finding(fid, engine.clock.t)
     feed(engine, "updates", "web1", [])
-    assert findings(engine) == []    # one run without it: still open, still dismissed
+    assert findings(engine) == []    # one run without it: the row is still open, still linked, still dismissed
+    assert (row_of(engine, "updates", "web1", "reboot")["id"], row_of(engine, "updates", "web1", "reboot")["case_id"]) == (
+        fid, cid)
+    feed(engine, "updates", "web1", [REBOOT])    # the same words after the one missed run: still hidden
+    assert findings(engine) == [] and row_of(engine, "updates", "web1", "reboot")["case_id"] == cid
     feed(engine, "updates", "web1", [])
-    assert open_rows(engine) == []    # two: it has gone
+    feed(engine, "updates", "web1", [])
+    assert open_rows(engine) == []    # two runs without it: it has gone
     feed(engine, "updates", "web1", [REBOOT])
     [note] = findings(engine)
     assert note["case"] is None and engine.status(engine.clock.t)["verdict"]["notes"] == 1
 
 
+def test_a_dismissed_note_stays_dismissed_over_a_restart(tmp_path):
+    a = make_engine(tmp_path)
+    feed(a, "updates", "web1", [REBOOT], extra=REBOOT_FIX)
+    a.dismiss_finding(row_of(a, "updates", "web1", "reboot")["id"], a.clock.t)
+    a.close()
+    a.store.close()
+    b = make_engine(tmp_path, store=Store(tmp_path / "history.sqlite"))    # nothing is in memory: the store's link is it
+    b.clock.t = a.clock.t
+    try:
+        assert _shown_in(b, "reboot pending") == []
+        feed(b, "updates", "web1", [REBOOT], extra=REBOOT_FIX)
+        assert _shown_in(b, "reboot pending") == []
+        feed(b, "updates", "web1", ["note [reboot] reboot pending (kernel 6.1.1 -> 6.1.3)"], extra=REBOOT_FIX)
+        assert _shown_in(b, "6.1.3") == EVERYWHERE
+    finally:
+        b.close()
+        b.store.close()
+
+
+def test_a_dismissed_note_hides_on_its_own_host_only(engine):
+    """Two hosts, one note in the same words: the Dismiss is of one row, so the other host still shows it everywhere."""
+    for host in ("web1", "vps"):
+        feed(engine, "updates", host, [REBOOT], extra=REBOOT_FIX)
+    engine.dismiss_finding(row_of(engine, "updates", "web1", "reboot")["id"], engine.clock.t)
+    for _ in range(2):    # also while both tools say the same, run after run
+        assert _shown_in(engine, "reboot pending", host="vps") == EVERYWHERE
+        assert _shown_in(engine, "reboot pending", host="web1") == ["count", "card"]    # the fleet's: vps still counts
+        assert engine.status(engine.clock.t)["verdict"]["notes"] == 1
+        for host in ("web1", "vps"):
+            feed(engine, "updates", host, [REBOOT], extra=REBOOT_FIX)
+
+
+def test_two_tool_notes_with_the_same_words_stay_two_rows_each_with_dismiss(engine):
+    """No fold: a fold's row names several cases, and a tool's notes have none (an event's notes fold, fold_notes)."""
+    feed(engine, "updates", "web1", ["note [a] 2 updates held back", "note [b] 2 updates held back"])
+    rows = [f for f in findings(engine) if f["level"] == "note"]
+    assert [(f["key"], f["text"], f["dismiss"], f["cases"]) for f in rows] == [
+        ("a", "2 updates held back", True, []), ("b", "2 updates held back", True, [])]
+    engine.dismiss_finding(rows[0]["id"], engine.clock.t)
+    assert [f["key"] for f in findings(engine) if f["level"] == "note"] == ["b"]    # one row went, the other stays
+    engine.dismiss_finding(rows[1]["id"], engine.clock.t)
+    assert findings(engine) == []
+
+
 def test_a_notes_open_case_takes_dismiss_and_a_warns_never(engine):
-    """A note's case (a Look into it, here) takes Dismiss on the case page, hk and its row; a warn's, a hog's and a
-    security finding's keep none, and the finding route refuses them."""
+    """A note's case (a Look into it, here) takes Dismiss on the case page, hk and its row; a warn's keeps none (a hog's
+    and a security finding's: the next test), and the finding route refuses it."""
     feed(engine, "updates", "web1", [REBOOT])
     fid = row_of(engine, "updates", "web1", "reboot")["id"]
     cid = engine.finding_case(fid, engine.clock.t)
@@ -1078,8 +1130,28 @@ def test_a_notes_open_case_takes_dismiss_and_a_warns_never(engine):
         f for f in findings(engine) if f["key"] == "unit:smbd")["dismiss"] is False
     with pytest.raises(ValueError, match="cannot be dismissed"):
         engine.dismiss_case(wcase["id"], engine.clock.t)
-    with pytest.raises(LookupError):
+    with pytest.raises(LookupError, match="no finding"):
         engine.dismiss_finding(10 ** 6, engine.clock.t)
+
+
+def test_a_finding_that_has_closed_takes_no_dismiss(engine):
+    feed(engine, "updates", "web1", [REBOOT])
+    fid = row_of(engine, "updates", "web1", "reboot")["id"]
+    feed(engine, "updates", "web1", [])
+    feed(engine, "updates", "web1", [])
+    assert open_rows(engine) == []
+    with pytest.raises(LookupError, match="has closed"):    # the route's 404: not "no finding", it was there
+        engine.dismiss_finding(fid, engine.clock.t)
+    assert engine.store.cases(limit=10) == []    # and no case opened for it
+
+
+def test_a_fail_with_no_case_yet_has_no_dismiss(engine):
+    feed(engine, "host", "vps", [FRPS])    # one sighting: its rule case opens at the second
+    [f] = [f for f in findings(engine) if f["key"] == "unit:frps.service"]
+    assert (f["level"], f["case"], f["dismiss"]) == ("fail", None, False)
+    with pytest.raises(ValueError, match="a fail finding has no Dismiss"):
+        engine.dismiss_finding(f["id"], engine.clock.t)
+    assert engine.store.cases(limit=10) == []
 
 
 def test_a_hogs_note_and_a_security_note_have_no_dismiss(engine):
@@ -1089,15 +1161,68 @@ def test_a_hogs_note_and_a_security_note_have_no_dismiss(engine):
         feed_kind(engine, "security", "hub", "status security", ["note [listen:tcp/7] echo listens on port 7"])
         feed_kind(engine, "security", "hub", "status security", ["note [listen:tcp/7] echo listens on port 7",
                                                                  "note [listen:tcp/8] odd listens on port 8"])
-    notes = [f for f in findings(engine) if f["level"] == "note"]
-    assert {f["key"] for f in notes} >= {"hog:cpu:sd-cli", "listen:tcp/8"}
-    for f in notes:
-        if f["key"] in ("hog:cpu:sd-cli", "listen:tcp/8"):
-            assert f["dismiss"] is False
-            with pytest.raises(ValueError, match="has no Dismiss|cannot be dismissed|pushes before"):
-                engine.dismiss_finding(f["id"], engine.clock.t)
-            if f["case"] is not None:
-                assert "dismiss" not in engine.cases.taps(engine.store.case(f["case"]))
+    notes = {f["key"]: f for f in findings(engine) if f["level"] == "note"}
+    assert set(notes) >= {"hog:cpu:sd-cli", "listen:tcp/8"}
+    hog, sec = notes["hog:cpu:sd-cli"], notes["listen:tcp/8"]
+    assert (hog["dismiss"], sec["dismiss"]) == (False, False) and (hog["case"] is None, sec["case"] is None) == (False, True)
+    with pytest.raises(ValueError, match="a hog case closes when its finding clears; it cannot be dismissed"):
+        engine.dismiss_finding(hog["id"], engine.clock.t)    # the hog's own case: the triage model's, which may push
+    assert "dismiss" not in engine.cases.taps(engine.store.case(hog["case"]))
+    engine.store.set_finding_case(hog["id"], None)    # with no case at all, the finding's own words refuse it
+    assert next(g for g in findings(engine) if g["key"] == "hog:cpu:sd-cli")["dismiss"] is False
+    with pytest.raises(ValueError, match="a hog has no Dismiss"):
+        engine.dismiss_finding(hog["id"], engine.clock.t)
+    with pytest.raises(ValueError, match="a security finding has no Dismiss"):
+        engine.dismiss_finding(sec["id"], engine.clock.t)
+    assert [c["kind"] for c in engine.store.cases(limit=10)] == ["hog"]    # no case opened for a refused tap
+
+
+def test_a_dismissed_detector_note_stays_out_and_opens_no_case(engine):
+    """A detector's note has a case from its second sighting. Its Dismiss closes that case; the next runs say the same
+    words and must not open another (the note would be back, queued for the model, at every run). Other words are new."""
+    slow = "note [slow:/srv] /srv fills in about 9 days"
+    for _ in range(3):
+        feed_kind(engine, "host", "vps", "status detector", [slow])
+    fid = row_of(engine, "host", "vps", "slow:/srv")["id"]
+    [first] = engine.store.cases(limit=10)
+    assert first["kind"] == "detector" and first["closed"] is None
+    [note] = findings(engine)
+    assert (note["dismiss"], note["cases"]) == (True, [first["id"]])
+    assert engine.dismiss_finding(fid, engine.clock.t) == (first["id"], True)
+    assert findings(engine) == []
+    for _ in range(3):    # the same words, run after run
+        feed_kind(engine, "host", "vps", "status detector", [slow])
+        assert findings(engine) == [] and engine.status(engine.clock.t)["verdict"]["notes"] == 0
+        assert [c["id"] for c in engine.store.cases(limit=10)] == [first["id"]]    # no second case
+    assert row_of(engine, "host", "vps", "slow:/srv")["case_id"] == first["id"]
+    wait(engine)
+    assert calls(engine) == [] and engine.store.case(first["id"])["close_reason"] == "dismissed"
+    feed_kind(engine, "host", "vps", "status detector", ["note [slow:/srv] /srv fills in about 6 days"])    # other words
+    [back] = findings(engine)
+    assert back["text"].endswith("about 6 days") and back["dismiss"] is True
+    [second] = [c for c in engine.store.cases(limit=10) if c["id"] != first["id"]]
+    assert (second["kind"], second["closed"], back["cases"]) == ("detector", None, [second["id"]])
+
+
+def test_a_rule_case_holding_an_autofix_push_takes_no_dismiss_once_its_finding_is_a_note(engine):
+    """An auto-fix that failed leaves its rule case undecided: it pushes whatever became of the finding. The finding
+    dropping to note must not let a Dismiss close that case before the push."""
+    fail_twice(engine, "vps", FRPS, then_wait=False)
+    row = row_of(engine, "host", "vps", "unit:frps.service")
+    [rule] = engine.store.cases(limit=10)
+    assert rule["kind"] == "rule" and rule["decided"] is None
+    engine.store.update_case(rule["id"], autofix="auto-fix failed: Restart frps.service (exit 1). Auto-fix paused.")
+    feed(engine, "host", "vps", ["note [unit:frps.service] frps.service is not running"])    # reported at note now
+    assert engine.store.case(rule["id"])["closed"] is None    # kept open for its push (finding_changed)
+    [f] = [f for f in findings(engine) if f["key"] == "unit:frps.service"]
+    assert (f["level"], f["cases"], f["dismiss"]) == ("note", [rule["id"]], False)
+    assert "dismiss" not in engine.cases.taps(engine.store.case(rule["id"]))
+    with pytest.raises(ValueError, match="cannot be dismissed"):
+        engine.dismiss_finding(row["id"], engine.clock.t)
+    with pytest.raises(ValueError, match="cannot be dismissed"):
+        engine.dismiss_case(rule["id"], engine.clock.t)
+    wait(engine)
+    assert kinds(engine) == ["fail"] and engine.store.case(rule["id"])["decided"] == "push"    # and it pushed
 
 
 def test_a_notes_dismiss_leaves_a_turn_on_its_settled_capture(engine):

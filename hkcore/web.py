@@ -1197,7 +1197,8 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Reply(400, str(e))
 
     def _dismiss_finding(self, fid, req, now):
-        """Dismiss on a note's own row (Engine.dismiss_finding): {"ok", "case"}: the case that holds the Dismiss, with
+        """Dismiss on a note's own row (Engine.dismiss_finding): {"ok", "case", "host", "text"}: the case that holds the
+        Dismiss and the note it set aside (a finding's number alone says nothing: `hk dismiss --finding` prints them), with
         `already` and `closed` (how it closed) when the note had been dismissed already. 404 for no such finding or one
         that has closed, 400 (`no_dismiss`) for one no Dismiss takes (a warn, a fail, a hog, a security item)."""
         engine = self.server.engine
@@ -1210,10 +1211,11 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Reply(404, str(e))
         except ValueError as e:
             raise _Reply(400, str(e), code="no_dismiss")
+        row = engine.store.finding(fid)    # still open, still linked to the case: the Dismiss keeps it
+        said = {"ok": True, "case": cid, "host": row["host"], "text": row["text"]}
         if done:
-            return {"ok": True, "case": cid}
-        return {"ok": True, "case": cid, "already": True,
-                "closed": engine.cases.shown(engine.cases.store.case(cid)["close_reason"] or "")}
+            return said
+        return {**said, "already": True, "closed": engine.cases.shown(engine.cases.store.case(cid)["close_reason"] or "")}
 
     def _dismiss_list(self, ids, req, now):
         """Dismiss on several cases at once, a fold of event notes (Engine.dismiss_cases): {"ok", "dismissed": the ids this

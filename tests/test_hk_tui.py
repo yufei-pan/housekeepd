@@ -310,7 +310,7 @@ def test_a_tools_notes_dismiss_posts_its_finding_and_says_so():
     client = _Client(st)
     app = _drive(client, [tui.FindingView(st["findings"][2])], [["2"], ["enter"]])    # [1] Look into it, [2] Dismiss
     assert client.posts == [("/api/findings/13/dismiss", {})]
-    assert "finding 13: dismissed (case 23)" in texts(app.stack[-1].frame(app, 100, 30))
+    assert "finding 13 on hub: dismissed (case 23): reboot pending" in texts(app.stack[-1].frame(app, 100, 30))
     del client.st["findings"][2]    # the next status: the note has left it, though it is still open
     app.status = client.st
     assert "This finding is no longer listed: it closed, or was dismissed." in texts(app.stack[-1].frame(app, 100, 30))
@@ -828,6 +828,8 @@ class _Client:
     def post_json(self, path, body, timeout=None):
         with self.lock:
             self.posts.append((path, body))
+        if path.startswith("/api/findings/"):    # a note's Dismiss answers with the note it set aside
+            return {"ok": True, "case": 23, "host": "hub", "text": "reboot pending"}
         return {"ok": True, "case": 23}
 
     def stream_run(self, request):

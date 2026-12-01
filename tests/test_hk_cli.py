@@ -2764,10 +2764,19 @@ def test_ask_finding_opens_its_case_and_prints_the_turn(cli_agent):
     assert "--resume" in cli_agent.fake.spawns()[1]["argv"]
 
 
+@pytest.mark.parametrize("typed", ["12", "#12", "finding/12", "finding 12", "Finding #12", " [finding 12] ", "[12]", "[#12]"])
+def test_a_findings_id_is_read_as_hk_status_prints_it(typed):
+    """hk ask --finding and hk dismiss --finding share the reading: what hk status shows after a note is `[finding 12]`."""
+    assert cli._finding_id(typed) == 12
+
+
 def test_ask_finding_refusals(cli_agent):
     fid = _a_finding(cli_agent)
     code, _, err = run_hk(["ask", "--finding", "x"], cli_agent)
     assert code == 2 and "a finding's id is a number" in err
+    for typed in ("[finding %d" % fid, "finding %d]" % fid, "[case %d]" % fid, "[]", "finding 1 2"):    # no half a bracket
+        code, _, err = run_hk(["ask", "--finding", typed], cli_agent)
+        assert code == 2 and "a finding's id is a number" in err, typed
     code, _, err = run_hk(["ask", "--finding", str(fid), "--case", "1"], cli_agent)
     assert code == 2 and "not both" in err
     code, _, err = run_hk(["ask", "--finding", "99999"], cli_agent)
@@ -2804,13 +2813,16 @@ def test_hk_dismiss_a_tools_note_by_its_finding(cli_agent):
     assert code == 0 and "[finding %d]" % fid in out and "hk dismiss --finding N" in out and "hk ask" not in out
     code, out, err = run_hk(["dismiss", "--finding", "#%d" % fid, "kept", "on", "--purpose"], cli_agent)
     [case] = cli_agent.store.cases()
-    assert (code, out, err) == (0, "finding %d: dismissed (case %d)\n" % (fid, case["id"]), "")
+    assert (code, out, err) == (0, "finding %d on hub: dismissed (case %d): smbd.service failed\n" % (fid, case["id"]), "")
     assert case["close_reason"] == "dismissed: kept on --purpose"    # every word after the options is the reason
     code, out, _ = run_hk(["status"], cli_agent)
     assert code == 0 and "smbd" not in out and "[finding" not in out
     code, out, err = run_hk(["dismiss", "--finding=%d" % fid, "again"], cli_agent)
-    assert (code, out) == (0, "finding %d: closed already (case %d: dismissed: kept on --purpose): the reason wasn't kept\n"
-                           % (fid, case["id"]))
+    assert (code, out) == (0, "finding %d on hub: closed already (case %d: dismissed: kept on --purpose; the reason wasn't "
+                              "kept): smbd.service failed\n" % (fid, case["id"]))
+    for typed in ("[finding %d]" % fid, "finding %d" % fid, "finding/%d" % fid, "#%d" % fid):    # as hk status prints it
+        code, out, _ = run_hk(["dismiss", "--finding", typed], cli_agent)
+        assert code == 0 and out.startswith("finding %d on hub: closed already" % fid), typed
     code, out, _ = run_hk(["dismiss", "--json", "--finding", str(fid)], cli_agent)
     assert code == 0 and json.loads(out)["already"] is True
     warn = cli_agent.store.upsert_finding("host", "hub", "unit:x", key="unit:x", level="warn", text="x failed",

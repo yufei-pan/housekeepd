@@ -1258,7 +1258,8 @@ class Engine:
         elif level == "fail":
             case_kind = "rule" if passed and not pushed else None
         elif kind == "detector":
-            case_kind = "detector" if passed else None
+            # not for a note its person dismissed (read after the let-go above, so words that changed still open one)
+            case_kind = "detector" if passed and not self.cases.note_dismissed(self.store.finding(fid)) else None
         if case_kind:
             # the case pushes (or not) within WAIT_S (cases.py); open_for_finding finds the open one
             row = self.store.finding(fid)

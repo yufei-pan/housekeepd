@@ -2065,8 +2065,10 @@ class CaseBook:
 
     def tool_note(self, case):
         """The open note a finding's case stands for, which its Dismiss sets aside until it goes (note_refused: a card's
-        or a detector's `note`, linked to this case), else None."""
-        if case["source"] != "finding" or case.get("finding_id") is None:
+        or a detector's `note`, linked to this case), else None. Only a case of a kind that never pushes (a tap's
+        `finding` case, a detector's): a rule case that holds an auto-fix failure's push stays at `fail`'s rules after its
+        finding dropped to note, and no Dismiss may close it before it pushed."""
+        if case["source"] != "finding" or case["kind"] not in (FINDING_CASE, "detector") or case.get("finding_id") is None:
             return None
         f = self.store.finding(case["finding_id"])
         if f is None or f["closed"] is not None or f["case_id"] != case["id"] or note_refused(f):
