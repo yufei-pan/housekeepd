@@ -18,7 +18,8 @@ what a caller acts on (README). In the order they are checked:
   is what dockcheck updates, one with a non-empty `com.docker.compose.project.working_dir` label. A container with
   only the project label (Nextcloud AIO's, its mastercontainer excepted: that one has both) is none, and a hold of it
   would hold nothing;
-- shared_image: another running compose container uses the same image reference: dockcheck's pull for that one would
+- shared_image: another running compose container uses the same image (its reference in Docker's full form, so
+  `nginx` and `docker.io/library/nginx:latest` are one): dockcheck's pull for that one would
   move this one's tag too, and compose would recreate this one with its stack (measured with dockcheck v0.8.4);
 - no_answer, again: journalctl gave no answer, so whether update.service has started could not be checked (read after
   the checks above);
@@ -61,13 +62,24 @@ def refuse(out, code, words):
 
 
 def image_key(ref):
-    """An image reference as written, for comparing two: `:latest` added to one with neither tag nor digest, the form
-    a compose file most often leaves out. The same image written with and without its registry's name is not matched
-    (a stack that writes one image two ways)."""
+    """An image reference in Docker's full form, for comparing two, as `docker pull` reads it: `docker.io` (which
+    `index.docker.io` also names) where no registry is written, `library/` before one of its official images' names,
+    and `:latest` on one with neither tag nor digest. So `nginx:1.27` and `docker.io/library/nginx:1.27` are one image,
+    as they are to dockcheck's pull: a pull for one moves the other's tag. The first part names a registry only when it
+    holds a `.` or a `:`, or is `localhost` (Docker's own rule)."""
     r = ref.strip()
-    if "@" not in r and ":" not in r.rsplit("/", 1)[-1]:
-        r += ":latest"
-    return r
+    first, slash, rest = r.partition("/")
+    if slash and ("." in first or ":" in first or first == "localhost"):
+        registry, path = first, rest
+    else:
+        registry, path = "docker.io", r
+    if registry == "index.docker.io":
+        registry = "docker.io"
+    if registry == "docker.io" and "/" not in path:
+        path = "library/" + path
+    if "@" not in path and ":" not in path.rsplit("/", 1)[-1]:
+        path += ":latest"
+    return registry + "/" + path
 
 
 def compose_containers(run):
