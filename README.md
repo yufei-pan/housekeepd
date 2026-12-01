@@ -1472,6 +1472,14 @@ Each is explained in `docs/limitations.md`.
 - A Reboot tapped while a daily update runs waits for the update with no limit: a hung update holds it (`systemctl stop
   housekeepd-reboot.timer housekeepd-reboot.service` on the host drops it).
 - A package update started by hand (pacman, apt or dnf in a shell) is not waited for: a Reboot tap cuts it.
+- Only the compose containers of a host whose update script reads holds are weighed before the update run and can be
+  held; every other update runs unweighed, and the scout reads it after the fact.
+- An exposed container is never held, and a hold delays the container's security fixes that no CVE feed knows of.
+- A release published after the scout's look and before that night's update run is installed unweighed.
+- The weigh sees a change to a container's environment or ports only in upstream's notes; it is a model's judgment and
+  misses changes neither the notes nor the install file show; an image with no version labels is never held.
+- A night the scout didn't run, or ran late, goes unweighed, and only its case says so.
+- Two running compose containers on one image reference can't be held (`shared_image`).
 
 ## More
 
