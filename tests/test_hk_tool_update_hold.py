@@ -227,6 +227,8 @@ def test_a_container_sharing_its_image_reference_is_refused(tmp_path, image, oth
 @pytest.mark.parametrize("image, other", [("nginx:1.27", "docker.io/library/nginx:1.27"),
                                           ("nginx", "index.docker.io/library/nginx:latest"),
                                           ("library/nginx", "nginx:latest"),
+                                          ("nginx:1.27", "docker.io/nginx:1.27"),
+                                          ("index.docker.io/nginx", "nginx"),
                                           ("example/bot", "docker.io/example/bot:latest")])
 def test_one_image_written_two_ways_is_shared(tmp_path, image, other):
     """Docker reads a reference with no registry as Docker Hub's, and a one-part name there as an official image: a
@@ -238,6 +240,7 @@ def test_one_image_written_two_ways_is_shared(tmp_path, image, other):
 
 @pytest.mark.parametrize("image, other", [("localhost/bot", "bot"), ("registry.example:5000/bot", "bot"),
                                           ("registry.example/library/bot", "bot"),
+                                          ("Registry/bot", "docker.io/Registry/bot"),
                                           ("ghcr.io/example/bot", "example/bot")])
 def test_the_same_name_on_another_registry_is_not_shared(tmp_path, image, other):
     rc, out = hold(tmp_path, Fake({"bot-core": image, "bot-worker": other}))

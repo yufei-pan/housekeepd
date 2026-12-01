@@ -65,11 +65,11 @@ def image_key(ref):
     """An image reference in Docker's full form, for comparing two, as `docker pull` reads it: `docker.io` (which
     `index.docker.io` also names) where no registry is written, `library/` before one of its official images' names,
     and `:latest` on one with neither tag nor digest. So `nginx:1.27` and `docker.io/library/nginx:1.27` are one image,
-    as they are to dockcheck's pull: a pull for one moves the other's tag. The first part names a registry only when it
-    holds a `.` or a `:`, or is `localhost` (Docker's own rule)."""
+    as they are to dockcheck's pull: a pull for one moves the other's tag. The first part names a registry when it
+    holds a `.`, a `:` or a capital letter, or is `localhost` (Docker's own rule)."""
     r = ref.strip()
     first, slash, rest = r.partition("/")
-    if slash and ("." in first or ":" in first or first == "localhost"):
+    if slash and ("." in first or ":" in first or first == "localhost" or first != first.lower()):
         registry, path = first, rest
     else:
         registry, path = "docker.io", r
