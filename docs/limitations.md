@@ -1698,8 +1698,8 @@ change takes it. Reviewers read this first and don't raise these again.
   like any other: its hold is refused (`hold_exposed`). Exposed is as the inventory counts it: a listener beyond
   loopback and the tailnet, or a tunnel to it, as of the inventory's last whole read. A container that only a reverse
   proxy on its host reaches (the proxy listens beyond loopback and the tailnet, the container itself doesn't) is not
-  counted exposed while the inventory knows where every tunnel leads, so it can be held (while it doesn't, a tunnel's
-  config unread or no tunnel-programs list, every container with an address of its own counts exposed).
+  counted exposed while the inventory knows where every tunnel leads, so it can be held (while it doesn't, for example a
+  tunnel's config unread or no tunnel-programs list, every container with an address of its own counts exposed).
 - Why: an exposed service's security fixes must not wait. The user, 2026-10-22: "in this day and age, cve is popping
   out left and right, I want all of my stuff updated asap. if something broke because of that then I will need to ask
   agents for help then".
