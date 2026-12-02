@@ -1668,6 +1668,16 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-22, chief's decision C196 (not the user's words; the user may reverse it): Q49's option A, a known
   limitation with a README line.
 
+### A note's Dismiss can't be taken back
+- Kind: known limitation.
+- What the operator sees: there is no Undo. A tool's note dismissed by mistake (one tap, no confirm) stays off the
+  page, its card and its host's colour, the count, `hk`, the TUI and the digest (its case stays under Closed), and its
+  buttons go with it (a pending-reboot note's Reboot; the Tools list and `hk run reboot --host H` still reboot), until
+  its tool reports it in other words or at another level, or stops reporting it for two runs and then reports it again.
+- Why: no Dismiss in housekeepd has an Undo; one would be a tap and a state of its own.
+- Revisit when: a note dismissed by mistake is needed back.
+- Approved: 2026-12-02, chief's decision C393 (not the user's words; the user may reverse it).
+
 ### Only the compose containers of a host whose update script reads holds are weighed and can be held
 - Kind: known limitation.
 - What the operator sees: the scout weighs before the update run, and can hold, only the compose containers of a host
@@ -1686,13 +1696,31 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: a release of an exposed container that needs work before it starts is installed that night
   like any other: its hold is refused (`hold_exposed`). Exposed is as the inventory counts it: a listener beyond
-  loopback and the tailnet, or a tunnel to it, as of the inventory's last whole read.
+  loopback and the tailnet, or a tunnel to it, as of the inventory's last whole read. A container that only a reverse
+  proxy on its host reaches (the proxy listens beyond loopback and the tailnet, the container itself doesn't) is not
+  counted exposed while the inventory knows where every tunnel leads, so it can be held (while it doesn't, for example a
+  tunnel's config unread or no tunnel-programs list, every container with an address of its own counts exposed).
 - Why: an exposed service's security fixes must not wait. The user, 2026-10-22: "in this day and age, cve is popping
   out left and right, I want all of my stuff updated asap. if something broke because of that then I will need to ask
   agents for help then".
-- Revisit when: such a release breaks one.
+- Revisit when: such a release breaks one, or a container reached only through a proxy is held.
 - Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the
-  question.
+  question; the sentence on a container behind a proxy: 2026-12-02, chief's decision C392 (not the user's words; the
+  user may reverse it).
+
+### A hold delays the held container's security fixes too
+- Kind: known limitation.
+- What the operator sees: a held container keeps its old image for the nights it is held (at most 7 in a row), and so
+  waits for every security fix the new image carries: a fix for a CVE that no feed knows of, and a fix for a CVE a
+  feed lists that is not known to be exploited. Of its CVE findings, only an open known-exploited or exposed one
+  refuses its hold (`hold_cve`).
+- Why: a hold is for a release that would lose data or leave the container down tonight; the user's pick of
+  2026-11-26 refuses a hold on a container with an open known-exploited or exposed CVE finding, and on an exposed
+  container.
+- Revisit when: a held container is found open to a CVE whose fix it waited for.
+- Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", for the fixes no CVE feed
+  knows of; the fixes for listed CVEs not known to be exploited: 2026-12-02, chief's decision C390 (not the user's
+  words; the user may reverse it).
 
 ### A release published after the weigh is installed that night unweighed
 - Kind: known limitation.
@@ -1732,11 +1760,13 @@ change takes it. Reviewers read this first and don't raise these again.
 - What the operator sees: when the scout's look opened but could not run or failed (a usage limit, a failed turn, an
   open prompt; 3 of 16 looks measured from 2026-11-07 failed or came late), or its holds came after that night's update
   run had started (refused, `run_started`), the containers it had not held install as they did before the weigh, and
-  only the scout's case shows it. Holds it wrote before then still stand.
+  only the scout's case shows it. Holds it wrote before then still stand. A night with no look at all (the agent off,
+  or the scout's notes file unreadable, from `[scout] at` to the end of that day) opens no case: the page's scout
+  line says why it isn't looking, but nothing says that night went unweighed.
 - Why: the update run doesn't wait for the look, so a failed or late look delays nothing.
 - Revisit when: a night goes unweighed and its updates break something the weigh would have held.
 - Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the
-  question.
+  question; the night with no look: 2026-12-02, chief's decision C391 (not the user's words; the user may reverse it).
 
 ### Two running compose containers on one image reference can't be held
 - Kind: known limitation.

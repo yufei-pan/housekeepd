@@ -1486,6 +1486,8 @@ Each is explained in `docs/limitations.md`.
   what's said in it.
 - The scout can raise a dismissed idea again under a new key and other words; dismiss it with "duplicate", and it
   reads that.
+- A note's Dismiss can't be taken back: a note dismissed by mistake stays hidden until its tool reports it in other
+  words or at another level, or stops reporting it for two runs and then reports it again.
 - The scout reads the web as every turn can, so planted text could steer it as it could any turn in `auto`: only the
   model and the classifier stand in the way (see Known limits).
 - A session's `shell` link opens its zellij session on whatever tab zellij last showed, not the session's own tab:
@@ -1498,13 +1500,17 @@ Each is explained in `docs/limitations.md`.
 - A package update started by hand (pacman, apt or dnf in a shell) is not waited for: a Reboot tap cuts it.
 - Only the compose containers of a host whose update script reads holds are weighed before the update run and can be
   held; every other update runs unweighed, and the scout reads it after the fact.
-- An exposed container (as the inventory counts it) is never held.
+- An exposed container (as the inventory counts it) is never held; one that only a reverse proxy on its host reaches is
+  not counted exposed (while the inventory knows where every tunnel leads), and can be.
+- A held container waits for every security fix its new image carries, at most 7 nights in a row: of its CVE
+  findings, only an open known-exploited or exposed one refuses its hold.
 - A release published after the scout's look and before that night's update run is installed unweighed.
 - The weigh checks only a container's mount points against upstream's install file; any other change is noticed only
   if the scout reads it. It is a model's judgment: a change neither the notes nor the install file show passes, and a
   new version the scout can't place (no labels, no notes) is not held.
 - A night whose scout look could not run, or held only after the update run started, goes unweighed for the containers
-  it had not held, and only the look's case shows it.
+  it had not held, and only the look's case shows it; a night with no look at all (the agent off, the scout's notes
+  unreadable) has no case, and the page's scout line says why it isn't looking.
 - Two running compose containers on one image reference can't be held (`shared_image`).
 
 ## More
