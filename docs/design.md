@@ -347,9 +347,10 @@ it doesn't know:
   `NetworkSettings.Networks.*.IPAddress` and `GlobalIPv6Address`, and the same pair at the top of `NetworkSettings`,
   which podman and an older docker give, read for every engine; `Ctr.addresses`) is `exposed:tunnel/<port>` too, for the
   whole container, as a published port is: frp on the host reaches it with no port published, and what listens inside is
-  in the container's own namespace, which isn't read (`hkinv.container_flags`, one function for the CVE watch and the
-  inventory). A target written as a name is never placed at a container, nor is an address this host holds (the Security
-  card says "nothing listens there now" for it, so no two cards name two owners). While a tunnel's targets aren't known
+  in the container's own namespace, which isn't read for these words (`hkinv.container_flags`, one function for the CVE
+  watch and the inventory; the CVE watch then counts those of the container's processes that listen there, below). A
+  target written as a name is never placed at a container, nor is an address this host holds (the Security card says
+  "nothing listens there now" for it, so no two cards name two owners). While a tunnel's targets aren't known
   (for any reason, below, or no tunnel-programs list) every listener counts as exposed, and so does every running
   container with an address of its own: `exposed:tunnel/*`, whatever it listens on and publishes. A container on another's
   network (`NetworkMode` `container:<id or name>`: `--network container:<x>`, compose's `network_mode: service:<x>`, a
@@ -652,11 +653,16 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   sit side by side (kernels).
 - `cve:net/<carrier>:<CVE>`, the same shape: rated high (a CVSS vector remote, no login, no user, high impact; tracker
   `Critical` or `High`; dnf `Critical` or `Important`) on a program exposed as the inventory's flags say
-  (`hkinv.read_exposure`). A container counts the programs in it, each looked up in its own file lists, never the whole
-  image; a container a tunnel target reaches at its own bridge address counts as exposed through the tunnel
+  (`hkinv.read_exposure`). A container counts the programs in it that listen, as the host does, each looked up in its
+  own file lists, never the whole image; one beside them that listens on nothing (a cron daemon) isn't exposed (the
+  user's pick, 2026-12-02, "Count only listeners"). On the host's network each is exposed by its own listeners; on a
+  network of its own, each process that listens in the container's network namespace (`hkinv.listens`) is exposed
+  through all of the container's published ports and tunnel targets, since which leads to which listener isn't read.
+  A container a tunnel target reaches at its own bridge address counts as exposed through the tunnel
   (`tunnel/<port>`, and `tunnel/*` while
   the targets aren't known), as the inventory flags it (`hkinv.container_flags`), and one whose process isn't seen is
-  `Exposure not known`. A record with no
+  `Exposure not known`; so is one reached from outside with no process on its network (its own, or those of the
+  containers sharing it) found listening: the listener a sandboxed child, or reads that failed. A record with no
   vector on an exposed program reads its `CVE-` alias, once a run; what is still unrated is `<program>: N unrated`, an
   `Unknown` tracker group with no fix `N undecided`, neither clear.
 - **Debian's `unimportant`** (`cvefeeds.is_unimportant`, the urgency OSV's record carries from Debian's tracker) keeps a

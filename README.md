@@ -1431,8 +1431,9 @@ Each is explained in `docs/limitations.md`.
   sandboxed child is judged by nothing for the CVE watch: a known-exploited CVE only it loads stays on the card
   under "no service runs it", with no push. An exposed listener of one in the host's network namespace reads
   "Exposure not known"; one in a network namespace of its own (an LXC or nspawn container with its own address) is not
-  seen at all. A kept bridge container's listeners are not read either: its published ports and tunnel targets count
-  as the exposure of the container's own programs, never of its sandboxed child. A chroot into a folder of the host's
+  seen at all. A kept bridge container's sandboxed child is not one of its processes either: its published ports and
+  tunnel targets count as the exposure of those of the container's own programs that listen, never of the child, and
+  with none of them found listening the container reads "Exposure not known". A chroot into a folder of the host's
   own tree that holds a system of its own counts as the host's, but the tree's own packages are never judged. A
   process in the host's mount namespace (a packaged browser's sandboxed children) is the host's whatever its root,
   and one that chroots itself into a folder of the host's own tree (avahi) is the host's in any mount namespace while

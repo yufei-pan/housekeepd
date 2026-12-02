@@ -866,7 +866,9 @@ def test_a_tunnel_program_in_pid_1s_mount_namespace_off_its_root_is_still_in_a_r
         % hkinv.TUNNEL_OWN_ROOT in r.text
 
 
-def container_with_programs(host, fake, name="svc", network="bridge", ports=None, pid=70):
+def container_with_programs(host, fake, name="svc", network="bridge", ports=None, pid=70, listens=True):
+    """A kept running container `name` whose main process `pid` runs webd (CVE A, high), which listens in the
+    container's own network namespace unless `listens` is False; libidle (CVE B, high) is in its image, run by none."""
     root = host.container_root(name)
     (root / "var/lib/dpkg/status").write_text(
         "Package: webd\nStatus: install ok installed\nVersion: 2.0-1\n\n"
@@ -876,12 +878,39 @@ def container_with_programs(host, fake, name="svc", network="bridge", ports=None
     (root / "var/lib/dpkg/info/libidle.list").write_text("/usr/lib/libidle.so\n")
     docker(host, [ctr(name, pid=pid, network=network, ports=ports)])
     host.proc(pid, "/usr/sbin/webd", root=root)
+    if listens:
+        listen_inside(host, pid)
     for package, version in (("webd", "2.0-1"), ("libidle", "3.0-1")):
         hit(fake, record("DEBIAN-" + (A if package == "webd" else B), eco="Debian:12", name=package, vector=HIGH),
             name=package, version=version, eco="Debian:12")
 
 
+def listen_inside(host, pid, inode=4430):
+    """`pid` holding a listening TCP socket in its own network namespace, as `hkinv.listens` reads it."""
+    write_fds(host, pid, ["socket:[%d]" % inode])
+    write_socket(host, pid, inode, port=443)
+
+
+def program_in(host, fake, root, pid, exe, package, argv=None, cve=C):
+    """Process `pid` of the container at `root` running `exe`, which `package` (1.0-1, with a high-rated remote CVE
+    `cve`) lists. It listens on nothing unless the test says so (`listen_inside`)."""
+    with (root / "var/lib/dpkg/status").open("a") as f:
+        f.write("Package: %s\nStatus: install ok installed\nVersion: 1.0-1\n\n" % package)
+    (root / "var/lib/dpkg/info").mkdir(exist_ok=True)
+    (root / ("var/lib/dpkg/info/%s.list" % package)).write_text(exe + "\n")
+    host.proc(pid, exe, argv=argv, root=root)
+    hit(fake, record("DEBIAN-" + cve, eco="Debian:12", name=package, vector=HIGH), name=package, version="1.0-1",
+        eco="Debian:12")
+
+
+def cron_beside(host, fake, pid=71):
+    """A cron daemon in the container `svc` (container_with_programs) beside its server: busybox, whose package has a
+    high-rated remote CVE (C); it listens on nothing."""
+    program_in(host, fake, host.root / "containers/svc", pid, "/bin/busybox", "busybox", argv=["/usr/sbin/crond", "-f"])
+
+
 PUBLISHED = {"443/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8443"}]}
+DNS = {"53/tcp": [{"HostIp": "0.0.0.0", "HostPort": "53"}], "53/udp": [{"HostIp": "0.0.0.0", "HostPort": "53"}]}
 
 
 def test_a_container_programs_enter_net_and_its_image_does_not(tool, host, fake):
@@ -895,6 +924,63 @@ def test_a_host_network_container_programs_enter_net(tool, host, fake):
     container_with_programs(host, fake, network="host")
     host.ss = listener("0.0.0.0", 9443, "webd", 70)
     assert "webd (exposed tcp/9443)" in go(tool, host, fake).findings[net_key("container/svc")].text
+
+
+@pytest.mark.parametrize("owned", [True, False], ids=["its package", "no package"])
+def test_a_bridge_container_counts_as_exposed_only_its_programs_that_listen(tool, host, fake, owned):
+    """A DNS container's shape (the user's pick, 2026-12-02, "Count only listeners"): its server listens on the
+    published port and its cron daemon (busybox) beside it on nothing, so busybox's package stays out of `net`. The
+    server's package enters it; a server no package lists is named, as before."""
+    container_with_programs(host, fake, ports=DNS)
+    cron_beside(host, fake)
+    if not owned:
+        (host.root / "containers/svc/var/lib/dpkg/info/webd.list").write_text("/usr/sbin/other\n")
+    r = go(tool, host, fake)
+    assert r.rc == 0 and not r.of("net", C) and not r.of("net", B) and "Exposure not known" not in r
+    if owned:
+        assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed tcp/53, udp/53) in container svc")
+    else:
+        assert not r.of("net", A) and "programs of svc" in r
+
+
+def test_a_host_network_container_counts_as_exposed_only_its_programs_that_listen(tool, host, fake):
+    container_with_programs(host, fake, network="host", listens=False)
+    cron_beside(host, fake)
+    host.ss = listener("0.0.0.0", 9443, "webd", 70)
+    r = go(tool, host, fake)
+    assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed tcp/9443) in container svc")
+    assert not r.of("net", C) and "Exposure not known" not in r
+
+
+@pytest.mark.parametrize("way", ["a published port", "a tunnel target"])
+def test_a_bridge_container_reached_with_no_process_found_listening_is_exposure_not_known(tool, host, fake,
+                                                                                          monkeypatch, way):
+    """What listens may be a sandboxed child (not one of its processes), or the reads failed: no process found listening
+    is no answer, so the card says so rather than counting nothing exposed."""
+    container_with_programs(host, fake, ports=PUBLISHED if way == "a published port" else None, listens=False)
+    if way == "a tunnel target":
+        tunnel_to_bridge(host, monkeypatch)
+    r = go(tool, host, fake)
+    assert r.rc == 0 and "Exposure not known: svc" in r and not r.of("net", A)
+
+
+@pytest.mark.parametrize("listening", ["the app", "the owner"])
+def test_a_listener_on_a_containers_network_is_counted_where_it_runs(tool, host, fake, listening):
+    """A VPN container publishes the port of the app on its network (`network_mode: service:<vpn>`). The one whose
+    process listens is exposed, the other isn't, and neither is unknown: the listener was found on the network they
+    share."""
+    container_with_programs(host, fake, network="container:" + ctr_id("vpn-gw"), listens=listening == "the app")
+    program_in(host, fake, host.container_root("vpn-gw"), 80, "/usr/sbin/vpnd", "vpnd")
+    if listening == "the owner":
+        listen_inside(host, 80)
+    item = json.loads(host.answers[("docker", "inspect")][1]) + [ctr("vpn-gw", pid=80, ports=PUBLISHED)]
+    host.answers[("docker", "inspect")] = (0, json.dumps(item), "")
+    r = go(tool, host, fake)
+    assert r.rc == 0 and "Exposure not known" not in r
+    if listening == "the app":
+        assert r.of("net", A) == {net_key("container/svc")} and not r.of("net", C)
+    else:
+        assert r.of("net", C) == {net_key("container/vpn-gw", C)} and not r.of("net", A)
 
 
 def test_a_container_whose_file_lists_do_not_read_is_not_asked_for_its_programs(tool, host, fake):

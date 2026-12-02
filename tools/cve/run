@@ -584,23 +584,33 @@ def owned_exposure(r, host_procs, owned, by_pid, kernel, scripts):
 
 # -- containers ------------------------------------------------------------------------------------------------------
 
-def container_exposure(c, members, by_pid, targets, ips):
-    """What reaches container `c` from outside: on the host's network, its processes' listeners; on one of its own, its
-    published ports and a tunnel target at its own address (hkinv.container_flags, the inventory's words too)."""
+def container_exposure(c, members, by_pid, targets, ips, proc):
+    """(exposed, reached): the processes of container `c` that something outside reaches, each with how, and whether
+    anything outside reaches the container. A process that listens on nothing is not exposed, whatever runs beside it,
+    as on the host. On the host's network each process is reached through its own listeners. On one of its own, the
+    container is reached through its published ports and a tunnel target at its own address (hkinv.container_flags,
+    the inventory's words too), and which of them leads to which listener isn't read: each of its processes that listens
+    in the container's network namespace (`hkinv.listens`) counts as reached through all of them."""
     if c.network.lower() == "host":
-        return {w for p in members for w in how_of(by_pid.get(p.pid, ()))}
-    return how_of(hkinv.container_flags(c, targets, ips))
+        exposed = [(p, how_of(by_pid.get(p.pid, ()))) for p in members]
+        exposed = [(p, how) for p, how in exposed if how]
+        return exposed, bool(exposed)
+    how = how_of(hkinv.container_flags(c, targets, ips))
+    return [(p, how) for p in members if how and hkinv.listens(p.pid, proc)], bool(how)
 
 
 def container_subjects(r, ctrs, procs, host_key, by_pid, targets, ips, taken):
     """Each kept running container's OS packages, from its own database: one patched in place differs from its image.
     Containers holding the same package at the same version share its subject, so OSV is asked once. Those of the
     programs it exposes enter the `net` test; the rest of the image doesn't. Returns the running containers whose
-    exposure can't be told."""
+    exposure can't be told: also one reached from outside where no process on its network was found listening (the
+    listener a sandboxed child, which is none of its processes, or reads that failed). Its network is shared with the
+    containers on it (`Ctr.shares`), so a listener in one of them is found for all."""
     known = {p.pid: p for p in procs}
     throwaway = sum(c.throwaway for c in ctrs)
     stopped = sum(not c.throwaway and not c.pid for c in ctrs)
     unknown, no_list, no_feed = [], [], []
+    quiet, heard = [], set()    # reached with no listener found; the networks (engine, owner) one was found on
     for c in ctrs:
         if not c.pid or c.throwaway:
             continue
@@ -625,9 +635,13 @@ def container_subjects(r, ctrs, procs, host_key, by_pid, targets, ips, taken):
         r.members[c.name] = None if twice else (c.pid, members)
         if c.network.lower() == "host":
             taken.update(p.pid for p in members)
-        how = container_exposure(c, members, by_pid, targets, ips)
-        if how:
-            container_programs(r, c, ecosystem, members, how)
+        exposed, reached = container_exposure(c, members, by_pid, targets, ips, r.proc)
+        if exposed:
+            heard.add((c.engine, c.shares or c.name))
+            container_programs(r, c, ecosystem, exposed)
+        elif reached:
+            quiet.append(c)
+    unknown += [c.name for c in quiet if (c.engine, c.shares or c.name) not in heard]
     if throwaway:
         r.named.append(plural(throwaway, "throwaway container"))
     if stopped:
@@ -638,15 +652,17 @@ def container_subjects(r, ctrs, procs, host_key, by_pid, targets, ips, taken):
     return unknown
 
 
-def container_programs(r, c, ecosystem, members, how):
+def container_programs(r, c, ecosystem, exposed):
+    """Each exposed process's program (`container_exposure`), on the subject of the image's package that lists it."""
     root = at(r.root, "/proc/%d/root" % c.pid)
-    exes = sorted({p.exe for p in members})
+    exes = sorted({p.exe for p, _ in exposed})
     owners, ok = hkinv.container_file_owners(root, exes)
     if not ok or set(exes) - set(owners):    # a program no package of the image lists is as little asked
         r.named.append("programs of " + c.name)
-    for exe, (source, version) in owners.items():
-        if source != "linux":
-            r.subject(ecosystem, source, version).expose(os.path.basename(exe), how, c.name)
+    for p, how in exposed:
+        if p.exe in owners and owners[p.exe][0] != "linux":
+            source, version = owners[p.exe]
+            r.subject(ecosystem, source, version).expose(os.path.basename(p.exe), how, c.name)
 
 
 # -- OSV -------------------------------------------------------------------------------------------------------------
