@@ -175,16 +175,20 @@ isn't known: all three cards say "The tunnel-programs list (_lib/tunnel-programs
 tunnel here is looked at and a tunnel may publish any listener (an empty list says none runs)", `security` raises one
 finding, `tunnel:no-list`, and `cve` and `inventory` count every listener as exposed through a tunnel, as for targets
 that aren't known; the runs stay whole. No target is read then, so a `tunnel:<address>/<port>` finding still open closes
-after two runs, while frp may still publish it (see Known limits). A container on a bridge of its own counts as exposed
-through a tunnel whose target is its own address (`tunnel/<port>`), or any tunnel while the targets aren't known
-(`tunnel/*`), on the inventory and the CVE watch, and the Security card's words name it ("the address of container
-<name>"). A container on another's network (`--network container:<x>`, compose's `network_mode: service:<x>`, a podman
-pod's members, an app behind a VPN container) counts as exposed wherever its owner does, on the owner's published ports
-and address; the Security card's words name the owner. When a config file or an included one changed after its tunnel
-program started, the Security card, the CVE watch and the inventory each say "Tunnel config changed since the tunnel
-started, so what runs may differ (a restart clears this line, a reload doesn't)", naming the program and its command
-line, with no finding and no push; the file's change time counts, so a `chmod` or a `touch` shows it too (see Known
-limits).
+after two runs, while frp may still publish it (see Known limits). A container on a bridge of its own is reached through
+a tunnel whose target is its own address (`tunnel/<port>`), or any tunnel while the targets aren't known (`tunnel/*`),
+as through a published port: the inventory flags it exposed so, and the Security card's words name it ("the address of
+container <name>"). A container on another's network (`--network container:<x>`, compose's `network_mode: service:<x>`,
+a podman pod's members, an app behind a VPN container) is reached wherever its owner is, on the owner's published ports
+and address; the Security card's words name the owner. The CVE watch counts as exposed only those of a reached
+container's programs that listen in its network namespace (an interpreter's script too); one beside them that listens on
+nothing (a cron daemon) isn't. With nothing on that network found listening (its own processes, or those of the
+containers sharing it), the CVE card says `Exposure not known: <name>`, with no push: nothing may listen there yet, the
+kernel may hold the socket, the listener may be a sandboxed child, or the reads failed. When a config file or an
+included one changed after its tunnel program started, the Security card, the CVE watch and the inventory each say
+"Tunnel config changed since the tunnel started, so what runs may differ (a restart clears this line, a reload
+doesn't)", naming the program and its command line, with no finding and no push; the file's change time counts, so a
+`chmod` or a `touch` shows it too (see Known limits).
 `security` reviews each target a tunnel's config names as published to the internet, one finding per
 address and port whether or not something listens there, on this machine or another: key
 `tunnel:<address>/<port>`, covered by a list line `tunnel 127.0.0.1:6543` (`tunnel 6543` for any address; a `tcp` line
@@ -1431,13 +1435,14 @@ Each is explained in `docs/limitations.md`.
   sandboxed child is judged by nothing for the CVE watch: a known-exploited CVE only it loads stays on the card
   under "no service runs it", with no push. An exposed listener of one in the host's network namespace reads
   "Exposure not known"; one in a network namespace of its own (an LXC or nspawn container with its own address) is not
-  seen at all. A kept bridge container's sandboxed child is not one of its processes either: its published ports and
-  tunnel targets count as the exposure of those of the container's own programs that listen, never of the child, and
-  with none of them found listening the container reads "Exposure not known". A chroot into a folder of the host's
-  own tree that holds a system of its own counts as the host's, but the tree's own packages are never judged. A
-  process in the host's mount namespace (a packaged browser's sandboxed children) is the host's whatever its root,
-  and one that chroots itself into a folder of the host's own tree (avahi) is the host's in any mount namespace while
-  that folder stands.
+  seen at all. A kept bridge container's sandboxed child is not one of its processes either, and its listener isn't
+  read: the container's published ports and tunnel targets count as the exposure of the container's own programs that
+  listen, never of the child. Where the child's is the only listener on the container's network, the container reads
+  "Exposure not known"; beside another listener found on that network, nothing says so. A chroot into a folder of the
+  host's own tree that holds a system of its own counts as the host's, but the tree's own packages are never judged. A
+  process in the host's mount namespace (a packaged browser's sandboxed children) is the host's whatever its root, and
+  one that chroots itself into a folder of the host's own tree (avahi) is the host's in any mount namespace while that
+  folder stands.
 - A run whose output passes the 1 MiB output cap is cut off: what it printed counts, and nothing closes for being
   missing until a whole run (not in `docs/limitations.md`: `docs/design.md`, "Closing", explains it).
 - A known CVE that goes and later comes back stays silent.

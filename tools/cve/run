@@ -603,9 +603,11 @@ def container_subjects(r, ctrs, procs, host_key, by_pid, targets, ips, taken):
     """Each kept running container's OS packages, from its own database: one patched in place differs from its image.
     Containers holding the same package at the same version share its subject, so OSV is asked once. Those of the
     programs it exposes enter the `net` test; the rest of the image doesn't. Returns the running containers whose
-    exposure can't be told: also one reached from outside where no process on its network was found listening (the
-    listener a sandboxed child, which is none of its processes, or reads that failed). Its network is shared with the
-    containers on it (`Ctr.shares`), so a listener in one of them is found for all."""
+    exposure can't be told: also one reached from outside where no process on its network was found listening, which
+    tells nothing. Nothing may listen there (a service not up yet, a worker reached only because a tunnel's targets
+    aren't known), the kernel may hold the socket (WireGuard), the listener may be a sandboxed child (none of its
+    processes), or the reads failed. Its network is shared with the containers on it (`Ctr.shares`), so a listener in
+    one of them is found for all."""
     known = {p.pid: p for p in procs}
     throwaway = sum(c.throwaway for c in ctrs)
     stopped = sum(not c.throwaway and not c.pid for c in ctrs)
@@ -653,16 +655,20 @@ def container_subjects(r, ctrs, procs, host_key, by_pid, targets, ips, taken):
 
 
 def container_programs(r, c, ecosystem, exposed):
-    """Each exposed process's program (`container_exposure`), on the subject of the image's package that lists it."""
+    """Each exposed process's program (`container_exposure`) and, when that is an interpreter's script, the script too,
+    on the subject of the image's package that lists each: both owners are credited, as on the host (`owned_exposure`).
+    Both paths are as the container sees them (its exe link, its command line), so its own file lists are asked. A
+    program no package lists is named; a script none lists (the image's own code) isn't, as on the host."""
     root = at(r.root, "/proc/%d/root" % c.pid)
-    exes = sorted({p.exe for p, _ in exposed})
-    owners, ok = hkinv.container_file_owners(root, exes)
-    if not ok or set(exes) - set(owners):    # a program no package of the image lists is as little asked
+    paths = [(path, how) for p, how in exposed for path in (p.exe, hkinv.script_path(p.exe, p.argv)) if path]
+    exes = {p.exe for p, _ in exposed}
+    owners, ok = hkinv.container_file_owners(root, sorted({path for path, _ in paths}))
+    if not ok or exes - set(owners):    # a program no package of the image lists is as little asked
         r.named.append("programs of " + c.name)
-    for p, how in exposed:
-        if p.exe in owners and owners[p.exe][0] != "linux":
-            source, version = owners[p.exe]
-            r.subject(ecosystem, source, version).expose(os.path.basename(p.exe), how, c.name)
+    for path, how in paths:
+        if path in owners and owners[path][0] != "linux":
+            source, version = owners[path]
+            r.subject(ecosystem, source, version).expose(os.path.basename(path), how, c.name)
 
 
 # -- OSV -------------------------------------------------------------------------------------------------------------

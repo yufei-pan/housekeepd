@@ -360,8 +360,8 @@ it doesn't know:
   names that one, so the readers that work from `Ctr` see its owner's (a loop, or an owner gone or stopped, leaves it
   with none). `container_at` over the whole list names the owner, not one on its network, so the Security card's words
   name the owner; asked of the sharer alone (`container_flags` works one container at a time) it holds the address too,
-  and counts it, as it should. What listens
-  inside isn't read, so it counts as exposed on all of its owner's ports, as any bridge container does. When
+  and counts it, as it should. For these words what listens inside isn't read, so it counts as exposed on all of its
+  owner's ports, as any bridge container does (the CVE watch then counts those of its processes that listen, below). When
   those can't be matched the card says `Exposure not known: <names>`. So it does for an exposed
   listener no row took the flag of (a process in a root and a mount namespace of its own that is neither a folder of the
   host's tree nor a kept container's, such as a bwrap sandbox's, or a socket the kernel holds:
@@ -653,18 +653,21 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   sit side by side (kernels).
 - `cve:net/<carrier>:<CVE>`, the same shape: rated high (a CVSS vector remote, no login, no user, high impact; tracker
   `Critical` or `High`; dnf `Critical` or `Important`) on a program exposed as the inventory's flags say
-  (`hkinv.read_exposure`). A container counts the programs in it that listen, as the host does, each looked up in its
-  own file lists, never the whole image; one beside them that listens on nothing (a cron daemon) isn't exposed (the
-  user's pick, 2026-12-02, "Count only listeners"). On the host's network each is exposed by its own listeners; on a
-  network of its own, each process that listens in the container's network namespace (`hkinv.listens`) is exposed
-  through all of the container's published ports and tunnel targets, since which leads to which listener isn't read.
-  A container a tunnel target reaches at its own bridge address counts as exposed through the tunnel
-  (`tunnel/<port>`, and `tunnel/*` while
-  the targets aren't known), as the inventory flags it (`hkinv.container_flags`), and one whose process isn't seen is
+  (`hkinv.read_exposure`). A container counts the programs in it that listen, each looked up in its own file lists,
+  never the whole image, and an interpreter's script too, as on the host (`owned_exposure`); one beside them that
+  listens on nothing (a cron daemon) isn't exposed (the user's pick, 2026-12-02, "Count only listeners"). On the host's
+  network each is exposed by its own listeners, as the host's programs are; on a network of its own, each process that
+  holds a listening socket in the container's network namespace (`hkinv.listens`: any address and port, loopback
+  included, where a host's listener on loopback or the tailnet counts only through a tunnel) is exposed through all of
+  the container's published ports and tunnel targets, since which leads to which listener isn't read. A tunnel target at
+  a container's own bridge address reaches it as a published port does (`tunnel/<port>`, and `tunnel/*` while the
+  targets aren't known), as the inventory flags it (`hkinv.container_flags`). A container whose process isn't seen is
   `Exposure not known`; so is one reached from outside with no process on its network (its own, or those of the
-  containers sharing it) found listening: the listener a sandboxed child, or reads that failed. A record with no
-  vector on an exposed program reads its `CVE-` alias, once a run; what is still unrated is `<program>: N unrated`, an
-  `Unknown` tracker group with no fix `N undecided`, neither clear.
+  containers sharing it) found listening, which tells nothing: nothing may listen there (a service not up yet, a worker
+  reached only because a tunnel's targets aren't known), the kernel may hold the socket (WireGuard), the listener may be
+  a sandboxed child, or the reads failed. A record with no vector on an exposed program reads its `CVE-` alias, once a
+  run; what is still unrated is `<program>: N unrated`, an `Unknown` tracker group with no fix `N undecided`, neither
+  clear.
 - **Debian's `unimportant`** (`cvefeeds.is_unimportant`, the urgency OSV's record carries from Debian's tracker) keeps a
   hit off `net`. Debian uses it for code not built into the binary package, for non-issues in practice, and for
   packages outside security support, so it is not "not affected": it is Debian's rating. On the known-exploited tier

@@ -28,7 +28,7 @@ DEBIAN = "Debian:13"
 UBUNTU = "Ubuntu:24.04:LTS"
 HIGH = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
 LOW = "CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:L/I:N/A:N"
-A, B, C = "CVE-2026-1001", "CVE-2026-1002", "CVE-2026-1003"
+A, B, C, D = "CVE-2026-1001", "CVE-2026-1002", "CVE-2026-1003", "CVE-2026-1004"
 RELEASE = "6.12.1-amd64"
 NEVER_RAN = "6.12.1-1"
 
@@ -891,16 +891,21 @@ def listen_inside(host, pid, inode=4430):
     write_socket(host, pid, inode, port=443)
 
 
-def program_in(host, fake, root, pid, exe, package, argv=None, cve=C):
-    """Process `pid` of the container at `root` running `exe`, which `package` (1.0-1, with a high-rated remote CVE
-    `cve`) lists. It listens on nothing unless the test says so (`listen_inside`)."""
+def package_in(fake, root, package, path, cve=C):
+    """`package` 1.0-1 in the container at `root`, listing `path`, with a high-rated remote CVE `cve`."""
     with (root / "var/lib/dpkg/status").open("a") as f:
         f.write("Package: %s\nStatus: install ok installed\nVersion: 1.0-1\n\n" % package)
     (root / "var/lib/dpkg/info").mkdir(exist_ok=True)
-    (root / ("var/lib/dpkg/info/%s.list" % package)).write_text(exe + "\n")
-    host.proc(pid, exe, argv=argv, root=root)
+    (root / ("var/lib/dpkg/info/%s.list" % package)).write_text(path + "\n")
     hit(fake, record("DEBIAN-" + cve, eco="Debian:12", name=package, vector=HIGH), name=package, version="1.0-1",
         eco="Debian:12")
+
+
+def program_in(host, fake, root, pid, exe, package, argv=None, cve=C):
+    """Process `pid` of the container at `root` running `exe`, which `package` lists (`package_in`). It listens on
+    nothing unless the test says so (`listen_inside`)."""
+    package_in(fake, root, package, exe, cve)
+    host.proc(pid, exe, argv=argv, root=root)
 
 
 def cron_beside(host, fake, pid=71):
@@ -928,9 +933,9 @@ def test_a_host_network_container_programs_enter_net(tool, host, fake):
 
 @pytest.mark.parametrize("owned", [True, False], ids=["its package", "no package"])
 def test_a_bridge_container_counts_as_exposed_only_its_programs_that_listen(tool, host, fake, owned):
-    """A DNS container's shape (the user's pick, 2026-12-02, "Count only listeners"): its server listens on the
-    published port and its cron daemon (busybox) beside it on nothing, so busybox's package stays out of `net`. The
-    server's package enters it; a server no package lists is named, as before."""
+    """A DNS container's shape (the user's pick, 2026-12-02, "Count only listeners"): its server listens in the
+    container's network namespace and its cron daemon (busybox) beside it on nothing, so busybox's package stays out of
+    `net`. The server's package enters it; a server no package lists is named, as before."""
     container_with_programs(host, fake, ports=DNS)
     cron_beside(host, fake)
     if not owned:
@@ -944,7 +949,7 @@ def test_a_bridge_container_counts_as_exposed_only_its_programs_that_listen(tool
 
 
 def test_a_host_network_container_counts_as_exposed_only_its_programs_that_listen(tool, host, fake):
-    container_with_programs(host, fake, network="host", listens=False)
+    container_with_programs(host, fake, network="host")
     cron_beside(host, fake)
     host.ss = listener("0.0.0.0", 9443, "webd", 70)
     r = go(tool, host, fake)
@@ -955,8 +960,9 @@ def test_a_host_network_container_counts_as_exposed_only_its_programs_that_liste
 @pytest.mark.parametrize("way", ["a published port", "a tunnel target"])
 def test_a_bridge_container_reached_with_no_process_found_listening_is_exposure_not_known(tool, host, fake,
                                                                                           monkeypatch, way):
-    """What listens may be a sandboxed child (not one of its processes), or the reads failed: no process found listening
-    is no answer, so the card says so rather than counting nothing exposed."""
+    """No process found listening is no answer: nothing may listen there (a service not up yet), or the kernel holds
+    the socket, or the listener is a sandboxed child (none of its processes), or the reads failed. So the card says so
+    rather than counting nothing exposed."""
     container_with_programs(host, fake, ports=PUBLISHED if way == "a published port" else None, listens=False)
     if way == "a tunnel target":
         tunnel_to_bridge(host, monkeypatch)
@@ -981,6 +987,28 @@ def test_a_listener_on_a_containers_network_is_counted_where_it_runs(tool, host,
         assert r.of("net", A) == {net_key("container/svc")} and not r.of("net", C)
     else:
         assert r.of("net", C) == {net_key("container/vpn-gw", C)} and not r.of("net", A)
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["its package", "no package"])
+def test_a_bridge_containers_listening_script_exposes_the_scripts_package_too(tool, host, fake, listed):
+    """A daemon that is a script (`python3 -u /usr/bin/appd`) listening in the container's network namespace: the
+    interpreter's package and the script's are both exposed, as on the host (`owned_exposure`), the script by the path
+    its command line gives inside the container, looked up in the container's own file lists. A script no package lists
+    (the image's own code) is named no more than on the host."""
+    container_with_programs(host, fake, ports=PUBLISHED, listens=False)
+    root = host.root / "containers/svc"
+    program_in(host, fake, root, 72, "/usr/bin/python3.11", "python3.11", argv=["python3", "-u", "/usr/bin/appd"])
+    listen_inside(host, 72)
+    if listed:
+        package_in(fake, root, "appd", "/usr/bin/appd", cve=D)
+    r = go(tool, host, fake)
+    assert r.rc == 0 and "programs of svc" not in r and "Exposure not known" not in r
+    assert "python3.11 (exposed tcp/8443)" in r.findings[net_key("container/svc", C)].text
+    if listed:
+        assert r.of("net", D) == {net_key("container/svc", D)}
+        assert "appd (exposed tcp/8443)" in r.findings[net_key("container/svc", D)].text
+    else:
+        assert not r.of("net", D)
 
 
 def test_a_container_whose_file_lists_do_not_read_is_not_asked_for_its_programs(tool, host, fake):
