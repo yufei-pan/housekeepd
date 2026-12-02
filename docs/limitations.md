@@ -1674,8 +1674,7 @@ change takes it. Reviewers read this first and don't raise these again.
   page, its card and its host's colour, the count, `hk`, the TUI and the digest (its case stays under Closed), and its
   buttons go with it (a pending-reboot note's Reboot; the Tools list and `hk run reboot --host H` still reboot), until
   its tool reports it in other words or at another level, or stops reporting it for two runs and then reports it again.
-- Why: no Dismiss in housekeepd has an Undo (of an event's note, README "Dismissing a note": "Dismiss can't be taken
-  back"); one would be a tap and a state of its own.
+- Why: no Dismiss in housekeepd has an Undo; one would be a tap and a state of its own.
 - Revisit when: a note dismissed by mistake is needed back.
 - Approved: 2026-12-02, chief's decision C393 (not the user's words; the user may reverse it).
 
@@ -1699,8 +1698,8 @@ change takes it. Reviewers read this first and don't raise these again.
   like any other: its hold is refused (`hold_exposed`). Exposed is as the inventory counts it: a listener beyond
   loopback and the tailnet, or a tunnel to it, as of the inventory's last whole read. A container that only a reverse
   proxy on its host reaches (the proxy listens beyond loopback and the tailnet, the container itself doesn't) is not
-  counted exposed while every tunnel's targets are known, so it can be held (while one isn't, every container with an
-  address of its own counts exposed).
+  counted exposed while the inventory knows where every tunnel leads, so it can be held (while it doesn't, a tunnel's
+  config unread or no tunnel-programs list, every container with an address of its own counts exposed).
 - Why: an exposed service's security fixes must not wait. The user, 2026-10-22: "in this day and age, cve is popping
   out left and right, I want all of my stuff updated asap. if something broke because of that then I will need to ask
   agents for help then".
@@ -1713,7 +1712,7 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: a held container keeps its old image for the nights it is held (at most 7 in a row), and so
   waits for every security fix the new image carries: a fix for a CVE that no feed knows of, and a fix for a CVE a
-  feed lists that is not known to be exploited. Only an open known-exploited or exposed CVE finding for the container
+  feed lists that is not known to be exploited. Of its CVE findings, only an open known-exploited or exposed one
   refuses its hold (`hold_cve`).
 - Why: a hold is for a release that would lose data or leave the container down tonight; the user's pick of
   2026-11-26 refuses a hold on a container with an open known-exploited or exposed CVE finding, and on an exposed
