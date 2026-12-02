@@ -1670,12 +1670,12 @@ change takes it. Reviewers read this first and don't raise these again.
 
 ### A note's Dismiss can't be taken back
 - Kind: known limitation.
-- What the operator sees: a tool's note dismissed by mistake (one tap, no confirm) stays off the page, its card and its
-  host's colour, the count, `hk`, the TUI and the digest, and its buttons go with it (a pending-reboot note's Reboot;
-  the Tools list and `hk run reboot --host H` still reboot), until its tool reports it in other words or at another
-  level, or stops reporting it and reports it again later.
-- Why: every Dismiss in housekeepd is final (README, "Dismissing a note": "Dismiss can't be taken back"); an Undo
-  would be a tap and a state of its own.
+- What the operator sees: there is no Undo. A tool's note dismissed by mistake (one tap, no confirm) stays off the
+  page, its card and its host's colour, the count, `hk`, the TUI and the digest (its case stays under Closed), and its
+  buttons go with it (a pending-reboot note's Reboot; the Tools list and `hk run reboot --host H` still reboot), until
+  its tool reports it in other words or at another level, or stops reporting it for two runs and then reports it again.
+- Why: no Dismiss in housekeepd has an Undo (of an event's note, README "Dismissing a note": "Dismiss can't be taken
+  back"); one would be a tap and a state of its own.
 - Revisit when: a note dismissed by mistake is needed back.
 - Approved: 2026-12-02, chief's decision C393 (not the user's words; the user may reverse it).
 
@@ -1699,7 +1699,8 @@ change takes it. Reviewers read this first and don't raise these again.
   like any other: its hold is refused (`hold_exposed`). Exposed is as the inventory counts it: a listener beyond
   loopback and the tailnet, or a tunnel to it, as of the inventory's last whole read. A container that only a reverse
   proxy on its host reaches (the proxy listens beyond loopback and the tailnet, the container itself doesn't) is not
-  counted exposed, so it can be held.
+  counted exposed while every tunnel's targets are known, so it can be held (while one isn't, every container with an
+  address of its own counts exposed).
 - Why: an exposed service's security fixes must not wait. The user, 2026-10-22: "in this day and age, cve is popping
   out left and right, I want all of my stuff updated asap. if something broke because of that then I will need to ask
   agents for help then".
@@ -1711,11 +1712,12 @@ change takes it. Reviewers read this first and don't raise these again.
 ### A hold delays the held container's security fixes too
 - Kind: known limitation.
 - What the operator sees: a held container keeps its old image for the nights it is held (at most 7 in a row), and so
-  waits for every fix the new image carries: a fix for a CVE that no feed knows of, and a fix for a CVE a feed lists
-  that is not known to be exploited. Only an open known-exploited or exposed CVE finding for the container refuses its
-  hold (`hold_cve`).
+  waits for every security fix the new image carries: a fix for a CVE that no feed knows of, and a fix for a CVE a
+  feed lists that is not known to be exploited. Only an open known-exploited or exposed CVE finding for the container
+  refuses its hold (`hold_cve`).
 - Why: a hold is for a release that would lose data or leave the container down tonight; the user's pick of
-  2026-11-26 kept known-exploited fixes out of its reach, and an exposed container is never held.
+  2026-11-26 refuses a hold on a container with an open known-exploited or exposed CVE finding, and on an exposed
+  container.
 - Revisit when: a held container is found open to a CVE whose fix it waited for.
 - Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", for the fixes no CVE feed
   knows of; the fixes for listed CVEs not known to be exploited: 2026-12-02, chief's decision C390 (not the user's
@@ -1760,8 +1762,8 @@ change takes it. Reviewers read this first and don't raise these again.
   open prompt; 3 of 16 looks measured from 2026-11-07 failed or came late), or its holds came after that night's update
   run had started (refused, `run_started`), the containers it had not held install as they did before the weigh, and
   only the scout's case shows it. Holds it wrote before then still stand. A night with no look at all (the agent off,
-  or the scout's notes file unreadable, from `[scout] at` to the end of that day) opens no case: the scout's
-  status (`hk scout`, the page) says why it isn't looking, but nothing says that night went unweighed.
+  or the scout's notes file unreadable, from `[scout] at` to the end of that day) opens no case: the page's scout
+  line says why it isn't looking, but nothing says that night went unweighed.
 - Why: the update run doesn't wait for the look, so a failed or late look delays nothing.
 - Revisit when: a night goes unweighed and its updates break something the weigh would have held.
 - Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the
