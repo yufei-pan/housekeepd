@@ -1488,6 +1488,7 @@ Each is explained in `docs/limitations.md`.
   reads that.
 - A note's Dismiss can't be taken back: a note dismissed by mistake stays hidden until its tool reports it in other
   words or at another level, or stops reporting it for two runs and then reports it again.
+- A hog's note has no Dismiss: it goes by itself once the process calms down.
 - The scout reads the web as every turn can, so planted text could steer it as it could any turn in `auto`: only the
   model and the classifier stand in the way (see Known limits).
 - A session's `shell` link opens its zellij session on whatever tab zellij last showed, not the session's own tab:
@@ -1503,7 +1504,8 @@ Each is explained in `docs/limitations.md`.
 - An exposed container (as the inventory counts it) is never held; one that only a reverse proxy on its host reaches is
   not counted exposed (while the inventory knows where every tunnel leads), and can be.
 - A held container waits for every security fix its new image carries, at most 7 nights in a row: of its CVE
-  findings, only an open known-exploited or exposed one refuses its hold.
+  findings, only an open known-exploited or exposed one refuses its hold. One that opens, or an exposure that
+  appears, after the hold is written doesn't end it: that night's run leaves the container as it is.
 - A release published after the scout's look and before that night's update run is installed unweighed.
 - The weigh checks only a container's mount points against upstream's install file; any other change is noticed only
   if the scout reads it. It is a model's judgment: a change neither the notes nor the install file show passes, and a
