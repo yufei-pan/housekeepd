@@ -102,10 +102,12 @@ def values_of(text):
     found = []
     for run in _RUN.findall(_ESCAPED_BREAK.sub("\n", text)):    # 1. anything key-shaped, anywhere
         if scrub.key_shaped(run):
-            # and its `/`-parts, but not a part that is an SSH key-type header's base64 and under PIECE_MIN characters
-            # more, which is public (R101: about 1 OpenSSH P-256 private key in 600 has a `/` right before its private
-            # line's copy of the blob's fixed start and another 1 to 7 characters past it, and that part hid the first
-            # 54 to 60 characters of other P-256 public keys whole: 54 of 1 in 16)
+            # and its `/`-parts, but not one that is an SSH key-type header's base64 and under PIECE_MIN characters
+            # more: a header starts a key's public blob, so such a part is public (in a key file, of the file header's
+            # copy of the blob or the private section's), and stored, it hid other keys' public lines whole (R101: an
+            # OpenSSH P-256 private key has a `/` right before its private section's copy of the blob 1 time in 64, and
+            # another 1 to 7 characters past the blob's fixed start 1 time in 10, so about 1 key in 600; that part hid
+            # the first 54 characters of 1 in 16 other P-256 public keys, and 64 times fewer for each character more)
             found += [run] + [part for part in run.split("/")
                               if scrub.key_shaped(part) and scrub.ssh_head(part) + scrub.PIECE_MIN <= len(part)]
     for m in _NAME_VALUE.finditer(text):    # 2. what a name that marks a secret gives

@@ -44,13 +44,12 @@ body class and cut branch, stay for web.py's stream hold only (the stream's rewr
 was dropped). The copies match but for
 one difference, on purpose: claude-scrub's key gap (key_gap) also crosses its own `[REDACTED:label]` whole, so its
 hourly scrub can repair a block an older version of it split; housekeepd never writes that marker (its own markers are
-set aside instead, _hidden), so this copy leaves that alternative out. A second, until claude-scrub takes the same
-change: R101 (2026-12-04) made each SSH key-type header its blob's whole fixed start (SSH_HEADER_REST) and counts a
-tail piece's own start as a value's start is counted (_piece_spans). Changes both repos made together, so they are
+set aside instead, _hidden), so this copy leaves that alternative out. Changes both repos made together, so they are
 not differences: a JSON escape (`\n`, `\r`, `\t`) taken as the edge for every rule that refuses a letter or digit before
 its match (S13, R33), any run of backslashes before a password value's quote (S78: JSON inside JSON), a head piece
-counted past a vendor's public header (S75, S95, S111), and a token rule's whole match as key-shaped, asked first (S96,
-S97, S110). Terminal codes (ANSI: CSI, charset
+counted past a vendor's public header (S75, S95, S111), a token rule's whole match as key-shaped, asked first (S96,
+S97, S110), and each SSH key-type header as its blob's whole fixed start (SSH_HEADER_REST), public at a tail piece's
+own start too (_piece_spans, R101). Terminal codes (ANSI: CSI, charset
 designators, OSC, raw, JSON-escaped, spelled out or in caret form) are read two ways besides the text as it is, as in
 claude-scrub: each code one space on the lines that hold one (S19, R44), and the text with its codes out (S48, S79,
 S90, S98, S104, S107: the strip pass). How the rules are applied is housekeepd's own: the union of every rule's hits (_hidden),
@@ -764,20 +763,23 @@ def _pem_value(v):
 # of its private section's `ssh-rsa`. And an OpenSSH P-256 key's 4th body line holds, from its 3rd character, its
 # private section's copy of the blob on a `.pub` line's alignment: stored up to a `/` one character past the fixed start
 # (1 key in 64), its tail piece hid the first 54 characters of 1 in 16 other P-256 public keys while a header was its
-# name alone (R101). Such a start or end counts from PIECE_MIN (8) characters: a shorter header part can't make a piece
-# alone, so it never hides other keys' public material, and counted, a chance match would let a cut show up to 6 more
-# characters: a line starts with 1, 2 or 3 characters that end a header's base64 by chance on 22%, 1.1% and 0.01% of
-# lines, and with more only where a P-256 key's 6th body line starts with its point's last 4 bits and its scalar's
-# length, 6 characters on 17 of 400 keys (over every body line of 200 keys of each of 23 types, R63's probe run again
-# for R101 on 2026-12-04; the 2-character figure over 25 types, 2.5-4.3% of OpenSSH RSA lines, 1.4% of RSA-512's and
-# 0-0.6% of the rest). A real header split by the wrap is 12 to 47 characters at the end of an OpenSSH line, 12 to 40
-# at its start, or 6 at the start of a P-521 key's 6th body line (its point's length and form byte, so not counted).
+# name alone and a tail piece's own start was not counted (R101). Such a start or end counts from PIECE_MIN (8)
+# characters: a shorter header part can't make a piece alone, so it never hides other keys' public material, and
+# counted, a chance match would let a cut show up to 6 more characters: a line starts with 1, 2 or 3 characters that end
+# a header's base64 by chance on 22%, 1.1% and 0.01% of lines, and with more only where a P-256 key's 6th body line
+# starts with its point's last 4 bits and its scalar's length, 6 characters on 10 of 200 keys: 2 of the 16 values of
+# those bits, with a 32-byte scalar, 1 key in 16 (over every body line of 200 keys of each of 23 types, R63's probe run
+# again for R101 on 2026-12-04; the 2-character figure over 25 types, 2.5-4.3% of OpenSSH RSA lines, 1.4% of RSA-512's
+# and 0-0.6% of the rest). A real header split by the wrap is 12 to 47 characters at the end of an OpenSSH line, 12 to
+# 40 at its start, or 6 at the start of a P-521 key's 6th body line (its point's length and form byte, so not counted).
 SSH_HEADER_NAMES = (b"ssh-rsa", b"ssh-dss", b"ssh-ed25519", b"ssh-ed448", b"ecdsa-sha2-nistp256", b"ecdsa-sha2-nistp384",
                     b"ecdsa-sha2-nistp521", b"sk-ssh-ed25519@openssh.com", b"sk-ecdsa-sha2-nistp256@openssh.com")
 # What every key of the type has right after its name (R101): for ECDSA the curve's string, then the point's length and
-# form byte (RFC 5656 3.1; uncompressed, 0x04 then x and y of 32, 48 or 66 bytes: 65, 97 or 133 in all; OpenSSH reads
-# no other form, get_ec), for EdDSA the key's length (RFC 8709 4: 32 bytes for Ed25519, 57 for Ed448); the -sk types'
-# blobs start the same (PROTOCOL.u2f). RSA's exponent and DSA's p come next and can differ, so those names stand alone.
+# form byte, uncompressed: 0x04 then x and y of 32, 48 or 66 bytes, 65, 97 or 133 in all (RFC 5656 3.1 allows a
+# compressed point too, but OpenSSH reads no other form: get_ec in its sshbuf-getput-crypto.c; a compressed key from
+# another program counts no header where a value or a piece starts, the safe side); for EdDSA the key's length (RFC
+# 8709 4: 32 bytes for Ed25519, 57 for Ed448); the -sk types' blobs start the same (PROTOCOL.u2f). RSA's exponent and
+# DSA's p come next and can differ, so those names stand alone.
 SSH_HEADER_REST = {
     b"ssh-ed25519": b"\0\0\0\x20", b"sk-ssh-ed25519@openssh.com": b"\0\0\0\x20", b"ssh-ed448": b"\0\0\0\x39",
     b"ecdsa-sha2-nistp256": b"\0\0\0\x08nistp256\0\0\0\x41\x04",
@@ -794,9 +796,12 @@ SSH_HEADER_B64 = tuple(sorted({
 
 
 def ssh_head(v):
-    """The length of v's longest start that ends a key-type header's base64 (SSH_HEADER_B64), from PIECE_MIN; else 0."""
-    return max((n for h in SSH_HEADER_B64 for n in range(PIECE_MIN, min(len(h), len(v)) + 1) if h.endswith(v[:n])),
-               default=0)
+    """The length of v's longest start that ends a key-type header's base64 (SSH_HEADER_B64), from PIECE_MIN; else 0.
+    Only a header that holds v's first PIECE_MIN characters can end such a start, so only those are tried: asked of
+    every tail piece a text holds and of every `/`-part of a secret file (R101), trying each header at every length
+    made a `cat` of 308 throwaway key files take 1.8 s, not 1.0 s, and their values_of 0.39 s, not 0.14 s."""
+    return max((n for h in SSH_HEADER_B64 if v[:PIECE_MIN] in h for n in range(PIECE_MIN, min(len(h), len(v)) + 1)
+                if h.endswith(v[:n])), default=0)
 
 
 def ssh_tail(v):

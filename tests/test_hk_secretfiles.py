@@ -1051,11 +1051,36 @@ def test_a_p256_private_line_hides_nothing_of_other_p256_public_keys(key_sets, m
             part = ob[:53 + past]
             values = values_of("\n".join(lines[:k] + [line[:1] + "/" + part + "/" + line[56 + past:]] + lines[k + 1:]))
             assert (part in values) is (past == 8), past
-            for text in (t.replace(blob, ob) for t in texts) if past < 8 else ():
-                assert ob in text and _hidden_by(monkeypatch, values, text) == [], (past, text[:40])
+            if past < 8:
+                for text in (t.replace(blob, ob) for t in texts):
+                    assert ob in text and _hidden_by(monkeypatch, values, text) == [], (past, text[:40])
     # a tail piece that starts with the fixed prefix counts from PIECE_MIN characters past it, as a head piece does
     for past, hidden in (("Ab3dEfGh", True), ("Ab3dEfG", False)):
         assert bool(_hidden_by(monkeypatch, ["Zq9" + fixed + past], "cut: " + fixed + past)) is hidden, past
+
+
+def test_each_ssh_key_types_fixed_start_is_its_header_on_real_keys(key_sets):
+    """SSH_HEADER_REST's bytes for each key type ssh-keygen makes, against real `.pub` blobs, with each header built
+    here from the formats (RFC 5656 3.1, RFC 8709 4), not from scrub: a wrong byte gives a header no real key starts
+    with, and a key of that type then counts none of its start as public, so its stored lines hide other keys' public
+    starts again (R63, R101). A `.pub` line's alignment leaves out the last byte's low bits (a wrong Ed25519 length
+    of 33 passed there), so the header is also looked for in SSH_HEADER_B64 at all three alignments: in one, its last
+    byte is whole."""
+    _putty, sets = key_sets
+    s = struct.Struct(">I")
+    heads = {kind: s.pack(19) + b"ecdsa-sha2-" + curve + s.pack(8) + curve + s.pack(length) + b"\x04"
+             for kind, curve, length in (("ecdsa256", b"nistp256", 65), ("ecdsa384", b"nistp384", 97),
+                                         ("ecdsa521", b"nistp521", 133))}
+    heads["ed25519"] = s.pack(11) + b"ssh-" b"ed25519" + s.pack(32)
+    heads["rsa3072"] = s.pack(7) + b"ssh-" b"rsa"    # name only: the exponent comes next
+    for kind, head in heads.items():
+        fixed = base64.b64encode(head).decode()[:len(head) * 8 // 6]    # the characters its own bytes decide
+        for keys in sets:
+            blob = keys[kind + ".pub"].split()[1]
+            assert blob.startswith(fixed) and scrub.ssh_head(blob) == len(fixed), (kind, scrub.ssh_head(blob))
+        for k in range(3):    # after k bytes, its whole characters, 6 bits each
+            e = base64.b64encode(bytes(k) + head).decode()
+            assert e[-(-8 * k // 6):(8 * k + 8 * len(head)) // 6] in scrub.SSH_HEADER_B64, (kind, k)
 
 
 def test_ssh_header_parts_count_from_eight_characters():
