@@ -731,9 +731,11 @@ def _list_text(root, rec):
 
 
 def container_file_owners(root, paths):
-    """({path: (source, source_version)}, ok) for those of `paths` a package in the container lists. A path no package
-    lists gives no entry. `ok` is False when the answer isn't whole: the database couldn't be read, a package's .list
-    couldn't, or the .list files together were over LIST_BUDGET bytes; "nobody owns it" then says nothing.
+    """({path: (source, source_version)}, ok) for those of `paths` a package in the container lists as a file, as
+    `files_only` reads a list: a dpkg list's folder with anything of the package under it is the parent of another line,
+    and `/.` its root (apk lists files only). A path no package lists as a file gives no entry. `ok` is False when the
+    answer isn't whole: the database couldn't be read, a package's .list couldn't, or the .list files together were
+    over LIST_BUDGET bytes; "nobody owns it" then says nothing.
     Each package's text is passed over once, whatever the number of paths, and the lines found are a set."""
     wanted = {}
     for path in paths:
@@ -756,7 +758,15 @@ def container_file_owners(root, paths):
             budget -= len(text)
             if budget < 0:
                 return owners, False
-            found = {spelled[m.group()] for m in _LIST_LINE.finditer(text) if m.group() in spelled}
+            lines, folders = set(), {"/."}
+            for m in _LIST_LINE.finditer(text):
+                line = m.group()
+                parent = line.rpartition("/")[0]
+                if line in spelled:
+                    lines.add(line)
+                if parent in spelled:    # only the folders asked about are kept
+                    folders.add(parent)
+            found = {spelled[line] for line in lines - folders}
         for merged in found:
             for path in wanted.pop(merged, ()):
                 owners[path] = (rec.source, rec.version)

@@ -577,6 +577,17 @@ def test_owners_match_the_path_as_a_whole_line(tmp_path):
     assert hkinv.container_file_owners(root, ["/usr/bin/bash"]) == ({}, True)
 
 
+def test_owners_leave_a_packages_folders_out(tmp_path):
+    """A folder with anything of the package under it is the parent of another line, whichever comes first, and gives
+    no owner, as `files_only` reads a list: `perl -I /dir /usr/bin/x` reads /dir as the script. A folder listed with
+    nothing under it can't be told from a file, so it stays."""
+    root = dpkg_root(tmp_path, {"bash": "/.\n/usr\n/usr/share\n/usr/share/bash/x.pl\n/usr/share/bash\n/etc/skel\n",
+                                "mawk": "/lib\n/lib/mawk\n/lib/mawk/m.so\n", "libc6:amd64": "", "libc-bin": ""})
+    assert hkinv.container_file_owners(root, ["/usr/share/bash", "/usr/share/bash/x.pl", "/etc/skel", "/.",
+                                              "/usr/lib/mawk"]) == ({
+        "/usr/share/bash/x.pl": ("bash", "5.2.15-2"), "/etc/skel": ("bash", "5.2.15-2")}, True)
+
+
 def test_a_hostile_database_gives_no_owner_and_no_hang(tmp_path):
     root = tmp_path / "fifo"
     fifo(root, "var/lib/dpkg/status")
