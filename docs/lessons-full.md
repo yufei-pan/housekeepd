@@ -2172,3 +2172,24 @@ entries go last, in the same commit as the change:
   has to the person's act (its case, closed as dismissed), not in a new field or list, and end it at the one place the
   record's words or level change, so a changed report is new by construction: the record's own words and level are the
   only copy, and no second one is kept to compare against.
+
+## 2026-12-04 A record keeps both ends of a mapping its source gives
+- Changed: each entry of `hkinv.Ctr.ports` is `(proto, host address, host port, container port)`, the container port
+  read by `_ports` from the binding's key (`443/tcp`), 0 where the key spells none. `hkinv.listens` returns the
+  listeners it finds, `[(tcp or udp, port, bound to loopback alone)]`, where it returned a bool (its two callers take it
+  as true or false, as before). `hkinv.container_flags` takes an optional `socks`, one process's listeners, and then
+  gives only the words of the ways in that lead to one of them (`_reaches`: a published port by its container port and
+  protocol, a tunnel target at the container's address by its port; a listener bound to loopback alone is reached by
+  neither; where it can't be told, every one). The CVE watch's `container_exposure` counts each process of a container
+  on a network of its own through those alone; the inventory's words stay the whole container's.
+- Why we had to change: on a bridge, each listening process of a container counted as exposed through every published
+  port and tunnel target of the container, a false label and a push for a program listening on a port no way in leads
+  to, or on loopback alone ("lighttpd (exposed tcp/53)" where only the DNS server listens on 53): R97's Q81 (b), built
+  as R98 on chief's decision C434 (2026-12-04).
+- Original design was wrong because: `_ports` kept only what its first reader needed, the host side of each binding
+  (to judge a published port as a listener on the host), and dropped the container port, the other end of the same
+  mapping in the same answer. The next question, which way in leads to which listener, had nothing to read, and the
+  watch counted every listener through every way in.
+- Lesson: when a source gives both ends of a mapping (a published port's host side and its container side), keep both
+  in the record from its first version, even where the first reader needs one: the other end costs nothing to keep,
+  and it is the only way to answer where the mapping leads.

@@ -589,25 +589,32 @@ def container_exposure(c, members, by_pid, targets, ips, proc):
     anything outside reaches the container. A process that listens on nothing is not exposed, whatever runs beside it,
     as on the host. On the host's network each process is reached through its own listeners. On one of its own, the
     container is reached through its published ports and a tunnel target at its own address (hkinv.container_flags,
-    the inventory's words too), and which of them leads to which listener isn't read: each of its processes that listens
-    in the container's network namespace (`hkinv.listens`) counts as reached through all of them."""
+    the inventory's words too), and each of its processes through those of them that lead to one of its listeners in
+    the container's network namespace (`hkinv.listens`): a published port's container port, a tunnel target's port, and
+    while a tunnel's targets aren't known every listener; where that can't be told, all of them (`hkinv._reaches`)."""
     if c.network.lower() == "host":
         exposed = [(p, how_of(by_pid.get(p.pid, ()))) for p in members]
         exposed = [(p, how) for p, how in exposed if how]
         return exposed, bool(exposed)
-    how = how_of(hkinv.container_flags(c, targets, ips))
-    return [(p, how) for p in members if how and hkinv.listens(p.pid, proc)], bool(how)
+    reached = hkinv.container_flags(c, targets, ips)
+    exposed = []
+    for p in members if reached else ():
+        socks = hkinv.listens(p.pid, proc)
+        how = how_of(hkinv.container_flags(c, targets, ips, socks)) if socks else None
+        if how:
+            exposed.append((p, how))
+    return exposed, bool(reached)
 
 
 def container_subjects(r, ctrs, procs, host_key, by_pid, targets, ips, taken):
     """Each kept running container's OS packages, from its own database: one patched in place differs from its image.
     Containers holding the same package at the same version share its subject, so OSV is asked once. Those of the
     programs it exposes enter the `net` test; the rest of the image doesn't. Returns the running containers whose
-    exposure can't be told: also one reached from outside where no process on its network was found listening, which
-    tells nothing. Nothing may listen there (a service not up yet, a worker reached only because a tunnel's targets
-    aren't known), the kernel may hold the socket (WireGuard), the listener may be a sandboxed child (none of its
-    processes), or the reads failed. Its network is shared with the containers on it (`Ctr.shares`), so a listener in
-    one of them is found for all."""
+    exposure can't be told: also one reached from outside where no process on its network was found listening where a
+    way in leads (`container_exposure`), which tells nothing. Nothing may listen there (a service not up yet, a worker
+    reached only because a tunnel's targets aren't known), the kernel may hold the socket (WireGuard), the listener may
+    be a sandboxed child (none of its processes), or the reads failed. Its network is shared with the containers on it
+    (`Ctr.shares`), so a listener in one of them is found for all."""
     known = {p.pid: p for p in procs}
     throwaway = sum(c.throwaway for c in ctrs)
     stopped = sum(not c.throwaway and not c.pid for c in ctrs)
