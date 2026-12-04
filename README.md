@@ -182,11 +182,16 @@ card's words name it ("the address of container <name>"). A container on another
 compose's `network_mode: service:<x>`, a podman pod's members, an app behind a VPN container) is reached wherever its
 owner is, on the owner's published ports and address; for a tunnel target at the owner's address the Security card's
 words name the owner. The CVE watch counts as exposed only those of a reached container's programs that listen in its
-network namespace (an interpreter's script too, where a package of the image lists it);
-one beside them that listens on nothing (a cron daemon) isn't. With nothing on that network found listening (its own
-processes, or those of the containers sharing it), the CVE card says `Exposure not known: <name>`, with no push: nothing
-may listen there (a worker reached only because a tunnel's targets aren't known, a service not up yet), the kernel may
-hold the socket (WireGuard), the listener may be a sandboxed child, or the reads failed. When a config file or an
+network namespace where a way in leads (an interpreter's script too, where a package of the image lists it), each
+through those ways alone: a published port leads to a listener on its container port and protocol, a tunnel target at
+the container's address to one on its port, and neither to a listener bound to loopback alone, while a tunnel whose
+targets aren't known reaches every one; where which leads where can't be told (a user-mode network such as podman's
+pasta, an sctp port), every way in counts. One beside them that listens on nothing (a cron daemon), or only where no way
+in leads (a backend that a proxy beside it hands requests to), isn't. With nothing on that network found listening where
+a way in leads (its own processes, or those of the containers sharing it), the CVE card says `Exposure not known:
+<name>`, with no push: nothing may listen there (a worker reached only because a tunnel's targets aren't known, a
+service not up yet), the kernel may hold the socket (WireGuard), the listener may be a sandboxed child, the reads
+failed, or its processes listen only where no way in leads. When a config file or an
 included one changed after its tunnel program started, the Security card, the CVE watch and the inventory each say
 "Tunnel config changed since the tunnel started, so what runs may differ (a restart clears this line, a reload
 doesn't)", naming the program and its command line, with no finding and no push; the file's change time counts, so a

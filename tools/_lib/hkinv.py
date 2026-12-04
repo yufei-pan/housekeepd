@@ -2242,8 +2242,9 @@ def container_flags(c, targets, ips, socks=None):
     return flags
 
 
-USER_MODE = ("pasta", "slirp4netns")    # podman's user-mode networks (rootless): their forwarding may deliver to the
-#   namespace's loopback (pasta's --host-lo-to-ns-lo, once its default, pasta(1))
+USER_MODE = ("pasta", "slirp4netns")    # podman's user-mode networks (pasta, rootless only in current podman, and the
+#   older slirp4netns): their forwarding may deliver to the namespace's loopback (pasta(1)'s --host-lo-to-ns-lo, once its
+#   default)
 
 
 def _reaches(c, socks, proto, port):
