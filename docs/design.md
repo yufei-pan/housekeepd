@@ -2511,7 +2511,9 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
      Stored, public material would hide the same public text wherever it shows.
   1. *Shape, anywhere.* Every run of `[A-Za-z0-9+/_-]+=*` that passes `scrub.key_shaped` is a value (runs split at `=`
      but keep trailing padding; `\n`, `\r` and `\t` escapes become line breaks first, so a PEM in JSON works), and so
-     is each key-shaped `/`-part of a run, so a webhook token cut inside its URL is still caught.
+     is each key-shaped `/`-part of a run, so a webhook token cut inside its URL is still caught; but not a part that is
+     an SSH key-type header's base64 (`scrub.ssh_head`) and under 8 characters more, which is public (R101: an OpenSSH
+     P-256 private line's part of that shape hid the start of other P-256 public keys whole).
   2. *A name.* The value after a name that matches `scrub.KEYWORD` or the password family (`password`, `passwd`,
      `passphrase`, `passcode` anywhere in the name; `pass`, `pwd`, `pw`, `pin` as whole parts) counts at 8 characters or
      more: the quoted string, the rest of the line, or the part before the first `,` or `}`. Each pair is found by a
@@ -2567,7 +2569,10 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   characters of the body before it too. An SSH key type's header in base64 (`AAAAB3NzaC1yc2` for `ssh-rsa`, at each of
   base64's three byte alignments: `scrub.SSH_HEADER_B64`) is public at either end, where a stored value starts or ends
   in 8 or more of its characters: ssh-keygen's RSA-3072 key has a line ending in its private section's `ssh-rsa`, which
-  hid 14 characters of every other RSA-3072 public key. A header not listed counts as secret, the safe side. A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
+  hid 14 characters of every other RSA-3072 public key. A header is the blob's whole fixed start (for ECDSA also the
+  curve's name and the point's length and form byte, for EdDSA the key's length), and it is public at a tail piece's
+  own start too: an OpenSSH P-256 key's private section copies its blob on a `.pub` line's alignment, and the part of
+  that line stored up to a `/` hid the first 54 characters of other P-256 public keys (R101). A header not listed counts as secret, the safe side. A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
 - **Known values in any encoding.** A known value matches in each way a writer encodes its characters: every value in
   one trie pattern (claude-scrub's known-value matcher, copied: `_token_rx`, `_encodings`, `_trie_rx`), each ASCII
   letter or digit as itself and every other character also behind any run of backslashes, as a short escape

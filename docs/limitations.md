@@ -1351,14 +1351,16 @@ change takes it. Reviewers read this first and don't raise these again.
   by the `/`-separated parts of a line, which are stored as values of their own), `fold -w 16` its middle rows (251 of
   921 rows), and a character-level word diff (`git diff --word-diff-regex=.`) of a rotated token shows most of it. A
   head or a tail of 8 or more characters of a key-shaped value (a token rule's whole match, or 16 or more characters of
-  `A-Za-z0-9+/_=.~-` with a run of 12 or more letters and digits holding a letter and a digit) is hidden; of any other
-  value (a password with a symbol, a value under 16 characters) it may show.
+  `A-Za-z0-9+/_=.~-` with a run of 12 or more letters and digits holding a letter and a digit) is hidden, not counting
+  an SSH key-type header's base64 (public: the same in every key of the type) at the value's start or end or a tail's
+  own start; of any other value (a password with a symbol, a value under 16 characters) it may show.
 - Why: a middle piece has neither of the value's ends, so no rule can tell it from other text; matching every
   substring of every value would hide ordinary text.
 - Revisit when: a middle piece of a stored value shows in practice.
 - Approved: 2026-11-08, the maintainer picked "Accept (Recommended)". The key-file examples corrected 2026-11-15 to what
   the code does: some of a key file's slices are hidden by the `/`-separated parts of its lines; and the same day, a
-  head or a tail is hidden only of a key-shaped value.
+  head or a tail is hidden only of a key-shaped value. The SSH key-type header added 2026-12-04, to what the code does
+  (claude-scrub's R63 for a value's ends, R101 for a tail's own start).
 
 ### A cut of a random stored token with no 12-character letter and digit run shows
 - Kind: known limitation.
