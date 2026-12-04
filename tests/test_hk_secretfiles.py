@@ -1007,9 +1007,60 @@ def test_an_rsa_3072_private_line_hides_nothing_of_other_public_keys(key_sets, m
             assert header in text and _hidden_by(monkeypatch, values, text) == [], text[:40]
 
 
+def test_a_p256_private_line_hides_nothing_of_other_p256_public_keys(key_sets, monkeypatch):
+    """An OpenSSH P-256 private key's private section copies its public blob from byte 159, on the base64 alignment
+    of a `.pub` line: its 4th body line holds, from its 3rd character, the blob's 53 fixed characters (the name's and
+    the curve's strings, the point's length and the 0x04 form byte), then a character with 4 bits of the point (1 of
+    16). When the blob's 55th character is `/` (1 in 64), values_of stores the part before it, and its tail piece hid
+    the first 54 characters of every other P-256 public key with that 54th character (R101: the flaky folder test).
+    When the line's 2nd character is `/`, the part starts with the fixed prefix, and its head piece hid another key's
+    blob cut there; with another `/` 1 to 7 characters past the prefix, the part hid another key's start whole. All
+    three are forced here, on real keys: the fixed prefix is public in the piece test, at a piece's own start too, and
+    a `/`-part of it and under 8 characters more is no value."""
+    _putty, sets = key_sets
+    s = struct.Struct(">I")
+    head = s.pack(19) + b"ecdsa-sha2-" b"nistp256" + s.pack(8) + b"nistp256" + s.pack(65) + b"\x04"
+    fixed = base64.b64encode(head).decode()[:len(head) * 8 // 6]    # the characters its own bytes decide, 6 bits each
+    key = sets[0]["ecdsa256"]
+    lines = key.split("\n")
+    k = next(i for i, x in enumerate(lines) if fixed in x)
+    assert (k, lines[k].index(fixed)) == (4, 2)    # the 4th body line (after BEGIN), from its 3rd character
+    for other in sets[1:4]:
+        pub = other["ecdsa256.pub"]
+        blob = pub.split()[1]
+        texts = (pub, 'from="10.0.0.0/8",no-agent-forwarding ' + pub, "host.example " + " ".join(pub.split()[:2]))
+        assert blob.startswith(fixed)
+        # the point's first character as the other key's, and no `/` in the two checkint characters before the copy
+        line = lines[k][:2].replace("/", "Q") + lines[k][2:55] + blob[53] + lines[k][56:]
+        end = "\n".join(lines[:k] + [line[:56] + "/" + line[57:]] + lines[k + 1:])    # the blob's 55th is `/`
+        values = values_of(end)
+        assert line[:56] in values and line[:56].endswith(blob[:54]), line[:56]
+        for text in texts:
+            assert _hidden_by(monkeypatch, values, text) == [], text[:40]
+        # its 2nd character is `/`, and no other within 8 characters past the fixed prefix
+        start = line[:1] + "/" + line[2:55] + line[55:63].replace("/", "Q") + line[63:]
+        values = values_of("\n".join(lines[:k] + [start] + lines[k + 1:]))
+        assert start[2:].split("/")[0] in values and start[2:].startswith(blob[:54])
+        for text in texts + (blob[:54] + "...", blob[:40] + "..."):
+            assert _hidden_by(monkeypatch, values, text) == [], text[:40]
+        # and another `/` 1 to 7 characters past it, the characters before it the other key's (with no `/` among them,
+        # in both): the part is the fixed prefix and under 8 characters, public, so it is no value (at 8, those would be
+        # the key's own point)
+        ob = blob[:54] + blob[54:61].replace("/", "Q") + blob[61:]
+        for past in range(1, 9):
+            part = ob[:53 + past]
+            values = values_of("\n".join(lines[:k] + [line[:1] + "/" + part + "/" + line[56 + past:]] + lines[k + 1:]))
+            assert (part in values) is (past == 8), past
+            for text in (t.replace(blob, ob) for t in texts) if past < 8 else ():
+                assert ob in text and _hidden_by(monkeypatch, values, text) == [], (past, text[:40])
+    # a tail piece that starts with the fixed prefix counts from PIECE_MIN characters past it, as a head piece does
+    for past, hidden in (("Ab3dEfGh", True), ("Ab3dEfG", False)):
+        assert bool(_hidden_by(monkeypatch, ["Zq9" + fixed + past], "cut: " + fixed + past)) is hidden, past
+
+
 def test_ssh_header_parts_count_from_eight_characters():
     """A start or end of a value that is part of a key-type header's base64 counts from PIECE_MIN (8): a shorter part
-    can't make a piece alone, and counted, a chance match would let a cut show 1 to 3 more characters."""
+    can't make a piece alone, and counted, a chance match would let a cut show up to 6 more characters."""
     assert len(scrub.SSH_HEADER_B64) == 3 * len(scrub.SSH_HEADER_NAMES)    # each name at its three byte alignments
     for h in scrub.SSH_HEADER_B64:
         assert (scrub.ssh_head(h[-7:] + "x" * 20), scrub.ssh_head(h[-8:] + "x" * 20)) == (0, 8), h

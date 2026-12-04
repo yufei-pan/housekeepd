@@ -44,7 +44,9 @@ body class and cut branch, stay for web.py's stream hold only (the stream's rewr
 was dropped). The copies match but for
 one difference, on purpose: claude-scrub's key gap (key_gap) also crosses its own `[REDACTED:label]` whole, so its
 hourly scrub can repair a block an older version of it split; housekeepd never writes that marker (its own markers are
-set aside instead, _hidden), so this copy leaves that alternative out. Changes both repos made together, so they are
+set aside instead, _hidden), so this copy leaves that alternative out. A second, until claude-scrub takes the same
+change: R101 (2026-12-04) made each SSH key-type header its blob's whole fixed start (SSH_HEADER_REST) and counts a
+tail piece's own start as a value's start is counted (_piece_spans). Changes both repos made together, so they are
 not differences: a JSON escape (`\n`, `\r`, `\t`) taken as the edge for every rule that refuses a letter or digit before
 its match (S13, R33), any run of backslashes before a password value's quote (S78: JSON inside JSON), a head piece
 counted past a vendor's public header (S75, S95, S111), and a token rule's whole match as key-shaped, asked first (S96,
@@ -753,25 +755,42 @@ def _pem_value(v):
     return re.search(PEM_HEAD, v) is not None and any(re.search(p, v) for n, p in TOKEN_RULES if n == "private-key")
 
 
-# An SSH key's blob starts with its key type: a 4-byte length, then the name (RFC 4251's string). That header's base64
-# is the same in every key of the type, so it is public too (claude-scrub's R63): a head piece must run PIECE_MIN past
-# the longest start of the value that ends one (ssh_head), and a tail piece PIECE_MIN before the longest end that starts
-# one (ssh_tail). Without it, ssh-keygen's default RSA key (3072 bits), stored line by line, hid 14 characters of every
-# other RSA-3072 public key: its 9th body line ends `...AAAAB3NzaC1yc2`, the start of its private section's `ssh-rsa`.
-# Such a start or end counts from PIECE_MIN (8) characters: a shorter header part can't make a piece alone, so it never
-# hides other keys' public material, and counted, a chance match would let a cut show 1 to 3 more characters: a line
-# starts with 1, 2 or 3 characters that end a header's base64 by chance on 30%, 1.15% and under 0.1% of lines, and
-# never with more (over every body line of 200 keys of each of 23 types; the 2-character figure over 25 types, 2.7-4.5%
-# of OpenSSH RSA lines and 0.1-0.6% of the rest). A real header split by the wrap is 12 to 25 characters at the end of
-# an OpenSSH line, or 18 at its start.
+# An SSH key's blob starts with its key type: a 4-byte length, then the name (RFC 4251's string), then for most types
+# bytes that every key of the type has (SSH_HEADER_REST). That header's base64 is the same in every key of the type, so
+# it is public too (claude-scrub's R63): a head piece must run PIECE_MIN past the longest start of the value that ends
+# one (ssh_head), and a tail piece PIECE_MIN before the longest end that starts one (ssh_tail) and past the longest
+# start of its own that ends one (R101, _piece_spans). Without it, ssh-keygen's default RSA key (3072 bits), stored line
+# by line, hid 14 characters of every other RSA-3072 public key: its 9th body line ends `...AAAAB3NzaC1yc2`, the start
+# of its private section's `ssh-rsa`. And an OpenSSH P-256 key's 4th body line holds, from its 3rd character, its
+# private section's copy of the blob on a `.pub` line's alignment: stored up to a `/` one character past the fixed start
+# (1 key in 64), its tail piece hid the first 54 characters of 1 in 16 other P-256 public keys while a header was its
+# name alone (R101). Such a start or end counts from PIECE_MIN (8) characters: a shorter header part can't make a piece
+# alone, so it never hides other keys' public material, and counted, a chance match would let a cut show up to 6 more
+# characters: a line starts with 1, 2 or 3 characters that end a header's base64 by chance on 22%, 1.1% and 0.01% of
+# lines, and with more only where a P-256 key's 6th body line starts with its point's last 4 bits and its scalar's
+# length, 6 characters on 17 of 400 keys (over every body line of 200 keys of each of 23 types, R63's probe run again
+# for R101 on 2026-12-04; the 2-character figure over 25 types, 2.5-4.3% of OpenSSH RSA lines, 1.4% of RSA-512's and
+# 0-0.6% of the rest). A real header split by the wrap is 12 to 47 characters at the end of an OpenSSH line, 12 to 40
+# at its start, or 6 at the start of a P-521 key's 6th body line (its point's length and form byte, so not counted).
 SSH_HEADER_NAMES = (b"ssh-rsa", b"ssh-dss", b"ssh-ed25519", b"ssh-ed448", b"ecdsa-sha2-nistp256", b"ecdsa-sha2-nistp384",
                     b"ecdsa-sha2-nistp521", b"sk-ssh-ed25519@openssh.com", b"sk-ecdsa-sha2-nistp256@openssh.com")
+# What every key of the type has right after its name (R101): for ECDSA the curve's string, then the point's length and
+# form byte (RFC 5656 3.1; uncompressed, 0x04 then x and y of 32, 48 or 66 bytes: 65, 97 or 133 in all; OpenSSH reads
+# no other form, get_ec), for EdDSA the key's length (RFC 8709 4: 32 bytes for Ed25519, 57 for Ed448); the -sk types'
+# blobs start the same (PROTOCOL.u2f). RSA's exponent and DSA's p come next and can differ, so those names stand alone.
+SSH_HEADER_REST = {
+    b"ssh-ed25519": b"\0\0\0\x20", b"sk-ssh-ed25519@openssh.com": b"\0\0\0\x20", b"ssh-ed448": b"\0\0\0\x39",
+    b"ecdsa-sha2-nistp256": b"\0\0\0\x08nistp256\0\0\0\x41\x04",
+    b"sk-ecdsa-sha2-nistp256@openssh.com": b"\0\0\0\x08nistp256\0\0\0\x41\x04",
+    b"ecdsa-sha2-nistp384": b"\0\0\0\x08nistp384\0\0\0\x61\x04",
+    b"ecdsa-sha2-nistp521": b"\0\0\0\x08nistp521\0\0\0\x85\x04"}
 # Each header at the three byte alignments base64 can put it at (3 bytes are 4 characters), kept to the characters its
 # own bytes decide: a character holds 6 bits, so after k bytes the header's whole characters run from index ceil(8k / 6)
 # to floor((8k + 8 * its length) / 6).
 SSH_HEADER_B64 = tuple(sorted({
     binascii.b2a_base64(bytes(k) + h, newline=False).decode()[-(-8 * k // 6):(8 * k + 8 * len(h)) // 6]
-    for h in (len(n).to_bytes(4, "big") + n for n in SSH_HEADER_NAMES) for k in range(3)}))
+    for h in (len(n).to_bytes(4, "big") + n + SSH_HEADER_REST.get(n, b"") for n in SSH_HEADER_NAMES)
+    for k in range(3)}))
 
 
 def ssh_head(v):
@@ -1183,7 +1202,8 @@ def _piece_spans(s, pieces):
     for m in _overlapping(tails, s):
         for v in by_tail.get(m.group()) or [v for v in values if _anchor(v[-PIECE_MIN:]).fullmatch(m.group())]:
             start, n = _grow_back(s, m.start(), v, PIECE_MIN)
-            if public_tail(v) + PIECE_MIN <= n < len(v):
+            # a tail piece's own start is public as a value's start is when it ends an SSH key-type header (R101)
+            if public_tail(v) + ssh_head(v[-n:]) + PIECE_MIN <= n < len(v):
                 start = _after_remnant(s, start, v[-n - 1])
                 if start == 0 or not _TOKEN_CHAR.match(s[start - 1]) or _JSON_BREAK.fullmatch(s, max(0, start - 2), start):
                     spans.append((start, m.end()))
