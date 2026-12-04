@@ -389,14 +389,15 @@ def test_a_listener_is_read_with_its_port_and_whether_only_loopback_reaches_it(t
 
 @pytest.mark.skipif(sys.byteorder != "little", reason="the lines of a little-endian kernel (x86, arm64)")
 @pytest.mark.parametrize("table, local, want", [
-    ("tcp", "0100007F:01BB", ("tcp", 443, True)), ("tcp", "0B00007F:A1B3", ("tcp", 41395, True)),
+    ("tcp", "0100007F:1538", ("tcp", 5432, True)), ("tcp", "0B00007F:A217", ("tcp", 41495, True)),
     ("tcp", "00000000:0035", ("tcp", 53, False)), ("udp", "0200A8C0:0035", ("udp", 53, False)),
-    ("tcp6", "00000000000000000000000001000000:1F90", ("tcp", 8080, True)),
+    ("tcp6", "00000000000000000000000001000000:1538", ("tcp", 5432, True)),
     ("tcp6", "00000000000000000000000000000000:0050", ("tcp", 80, False)),
     ("tcp6", "0000000000000000FFFF00000100007F:0050", ("tcp", 80, True))])
 def test_a_listeners_address_is_read_as_a_little_endian_kernel_prints_it(tool, host, table, local, want):
-    """Lines as a real kernel wrote them (127.0.0.11 is docker's resolver in a container), so the test's own writer
-    (`kernel_address`) is not the only judge of the reader."""
+    """Five local addresses as an x86 kernel wrote them in containers' namespaces (127.0.0.11 is docker's resolver
+    there), and two in the kernel's format that no capture held (a private address, an IPv4-mapped loopback), so the
+    test's own writer (`kernel_address`) is not the only judge of the reader."""
     host.proc(80, "/usr/bin/server")
     listen_inside(host, 80, table=table, local=local)
     assert hkinv.listens(80, str(host.root / "proc")) == [want]
