@@ -356,32 +356,30 @@ it doesn't know:
   in the container's own namespace, which isn't read for these words (`hkinv.container_flags`, one function for the CVE
   watch and the inventory; the CVE watch then counts each of the container's processes through those of its ways in that
   lead to where it listens there, below). A target written as a name is never placed at a container, nor is an address
-  this host holds (the Security card says
-  "nothing listens there now" for it, so no two cards name two owners). While a tunnel's targets aren't known
-  (for any reason, below, or no tunnel-programs list) every listener counts as exposed, and so does every running
-  container with an address (its own, or its owner's when it shares that network): `exposed:tunnel/*`, whatever it
-  listens on and publishes. A container on another's network (`NetworkMode` `container:<id or name>`: `--network
-  container:<x>`, compose's `network_mode: service:<x>`, a podman pod's members, which name the pod's infra container by
-  its full id, an app behind a VPN container) has no port or address of its own: `hkinv.containers` gives it the
-  network, ports and addresses of the running container of the same engine that owns it (a chain followed to its end),
-  and `Ctr.shares` names that one, so the readers that work from `Ctr` see its owner's (a loop, or an owner gone or
-  stopped, leaves it with none). `container_at` over the whole list names the owner, not one on its network, so the
-  Security card's words name the owner; asked of the sharer alone (`container_flags` works one container at a time) it
-  holds the address too, and counts it, as it should. For these words what listens inside isn't read, so it counts as
-  exposed on all of its owner's ports, as any bridge container does (the CVE watch then counts each of its processes
-  through those of them that lead to where it listens, below). When those can't be matched the card says `Exposure not
-  known: <names>`. So it does for an exposed listener no row took the flag of (a process in a root and a mount namespace
-  of its own that is neither a
-  folder of the host's tree nor a kept container's, such as a bwrap sandbox's, or a socket the kernel holds:
-  `name:port`), and for a tunnel program whose targets aren't known, whatever the reason (by program name): it names no
-  config or more than the one config flag, it runs off the host's root, or a config the reader doesn't fully read (a
-  store, YAML, JSON or INI, a template, a key from a newer frp, a plugin with no `localAddr`). While that lasts, every
-  listener on the host is flagged `exposed:tunnel/<port>`, as the CVE watch counts it (`hkinv.read_exposure` gives both
-  tools `EVERY_LISTENER`; the user's pick of 2026-11-11, "Every listener exposed (Recommended)"), and the real flags
-  come back when the config reads again; nothing is stored for it. The run stays whole: a state that can last is a
-  finding, not exit 3 (the core's 2026-11-01 lesson). The card's count leaves out throwaway containers, which come and
-  go. When the package list didn't answer, the processes it would have given rows to aren't named: the card already says
-  `Not answered: packages`.
+  this host holds (the Security card says "nothing listens there now" for it, so no two cards name two owners). While a
+  tunnel's targets aren't known (for any reason, below, or no tunnel-programs list) every listener counts as exposed,
+  and so does every running container with an address (its own, or its owner's when it shares that network):
+  `exposed:tunnel/*`, whatever it listens on and publishes. A container on another's network (`NetworkMode`
+  `container:<id or name>`: `--network container:<x>`, compose's `network_mode: service:<x>`, a podman pod's members,
+  which name the pod's infra container by its full id, an app behind a VPN container) has no port or address of its own:
+  `hkinv.containers` gives it the network, ports and addresses of the running container of the same engine that owns it
+  (a chain followed to its end), and `Ctr.shares` names that one, so the readers that work from `Ctr` see its owner's (a
+  loop, or an owner gone or stopped, leaves it with none). `container_at` over the whole list names the owner, not one
+  on its network, so the Security card's words name the owner; asked of the sharer alone (`container_flags` works one
+  container at a time) it holds the address too, and counts it, as it should. For these words what listens inside isn't
+  read, so it counts as exposed on all of its owner's ports, as any bridge container does (the CVE watch then counts
+  each of its processes through those of them that lead to where it listens, below). When those can't be matched the
+  card says `Exposure not known: <names>`. So it does for an exposed listener no row took the flag of (a process in a
+  root and a mount namespace of its own that is neither a folder of the host's tree nor a kept container's, such as a
+  bwrap sandbox's, or a socket the kernel holds: `name:port`), and for a tunnel program whose targets aren't known,
+  whatever the reason (by program name): it names no config or more than the one config flag, it runs off the host's
+  root, or a config the reader doesn't fully read (a store, YAML, JSON or INI, a template, a key from a newer frp, a
+  plugin with no `localAddr`). While that lasts, every listener on the host is flagged `exposed:tunnel/<port>`, as the
+  CVE watch counts it (`hkinv.read_exposure` gives both tools `EVERY_LISTENER`; the user's pick of 2026-11-11, "Every
+  listener exposed (Recommended)"), and the real flags come back when the config reads again; nothing is stored for it.
+  The run stays whole: a state that can last is a finding, not exit 3 (the core's 2026-11-01 lesson). The card's count
+  leaves out throwaway containers, which come and go. When the package list didn't answer, the processes it would have
+  given rows to aren't named: the card already says `Not answered: packages`.
 - `_lib/tunnel-programs.txt`: the core ships it with one line, `frpc` (the one program the reader understands; the user's
   pick of 2026-11-12, "Core ships frpc; missing = unknown (Recommended)"), and a site may replace it with its own list. A
   list with no name in it (comments only, or empty) is the site saying no tunnel runs. A list that is missing or can't be
@@ -661,38 +659,42 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   sit side by side (kernels).
 - `cve:net/<carrier>:<CVE>`, the same shape: rated high (a CVSS vector remote, no login, no user, high impact; tracker
   `Critical` or `High`; dnf `Critical` or `Important`) on a program exposed as the inventory's flags say
-  (`hkinv.read_exposure`). A container counts the programs in it that listen where a way in leads, each looked up in its
-  own file lists, never the whole image, and an interpreter's script too, as on the host (`owned_exposure`); one beside
-  them that listens on nothing (a cron daemon) isn't exposed (the user's pick, 2026-12-02, "Count only listeners"), and
-  nor is one that listens only where no way in leads (on loopback alone, or on a port that no published port or tunnel
-  target leads to: a backend that a proxy beside it hands requests to), as on the host. On the host's network each is
-  exposed by its own listeners, as the host's programs are. On a network of its own or on another's (its owner's ports
-  and addresses), each process is exposed through those of the ways `hkinv.container_flags` finds the container reached
-  that lead to one of its listening sockets in the container's network namespace (`hkinv.listens`: TCP's and unconnected
-  UDP's, each by its port and whether it is bound to loopback alone, read from the namespace's /proc/<pid>/net tables):
-  a published port leads to a listener on its container port and protocol (`Ctr.ports` keeps both ends of each binding),
-  and a tunnel target at the container's address to one on the target's port, of either protocol (the tunnel match
-  doesn't read which); neither reaches a listener bound to loopback alone. Docker's NAT and its proxy (`docker-proxy ...
-  -container-ip <its address> -container-port <port>`, seen on the hosts this was built for), podman's bridge (netavark
-  forwards to the container's address; its user-mode pasta runs rootless only, and the watch asks root's engine) and frp
-  (it dials that address) all deliver to the container's own address. The words are those ways in alone, a published
-  port's by its host port as before (`tcp/8443` for a listener on a container's published 443). Where which way leads to
-  which listener can't be told, every way in counts, as before (`hkinv._reaches`): a binding whose container port
-  doesn't read, a protocol whose listeners aren't read (sctp), and a listener whose address doesn't read. A tunnel
-  target at a container's own bridge address reaches it as a published port does
-  (`tunnel/<port>`), and while the targets aren't known every container with an address (its own, or its owner's when it
-  shares that network) is reached (`tunnel/*`), as the inventory flags it, and through it every listener inside,
-  loopback ones too: such a tunnel may run in the container's own network namespace (a listed tunnel program in any
-  container leaves the targets not known, `hkinv.read_tunnels`). A kept, running container reached from outside (on the
-  host's network, or as `container_flags` finds it) whose process isn't seen is `Exposure not known` (a throwaway or
-  stopped one is only counted on the card); so is a container reached from outside (on a network of its own, or on
-  another's) with no process on its network (its own, or those of the kept containers sharing it; a throwaway one's are
-  not read) found listening where one of its ways in leads, which tells nothing: nothing may listen there (a service not
-  up yet, a worker reached only because a tunnel's targets aren't known), the kernel may hold the socket (WireGuard),
-  the listener may be a sandboxed child, or the reads failed. So a reached container whose processes all listen where no
-  way in leads (on loopback alone, or on ports no way in leads to) reads `Exposure not known` too. A record with no
-  vector on an exposed program reads its `CVE-` alias, once a run; what is still unrated is `<program>: N unrated`, an
-  `Unknown` tracker group with no fix `N undecided`, neither clear.
+  (`hkinv.read_exposure`). A process counts where something outside reaches it, as on the host. A container counts the
+  programs in it that listen where a way in leads, each looked up in its own file lists, never the whole image, and an
+  interpreter's script too, as on the host (`owned_exposure`); one beside them that listens on nothing (a cron daemon)
+  isn't exposed (the user's pick, 2026-12-02, "Count only listeners"), and nor is one that listens only where no way in
+  leads (on loopback alone, or on a port that no published port or tunnel target leads to): something outside reaches it
+  only through another program, such as a proxy beside it that hands it requests, the way it reaches a host service on
+  loopback behind a local proxy, which doesn't count either. On the host's network each is exposed by its own listeners,
+  as the host's programs are. On a network of its own or on another's (its owner's ports and addresses), each process is
+  exposed through those of the ways `hkinv.container_flags` finds the container reached that lead to one of its
+  listening sockets in the container's network namespace (`hkinv.listens`: TCP's and unconnected UDP's, each by its port
+  and whether it is bound to loopback alone, read from the namespace's /proc/<pid>/net tables): a published port leads
+  to a listener on its container port and protocol (`Ctr.ports` keeps both ends of each binding), and a tunnel target at
+  the container's address to one on the target's port, of either protocol (the tunnel match doesn't read which); neither
+  reaches a listener bound to loopback alone, and both reach one bound to any other address on that port (the address
+  isn't compared with the container's: where it is another, an over-count, toward a push). Docker's NAT and its proxy
+  (`docker-proxy ... -container-ip <its address> -container-port <port>`, seen on the hosts this was built for),
+  podman's bridge (netavark forwards to the container's address; its user-mode pasta runs rootless only, and the watch
+  asks root's engine) and frp (it dials that address) all deliver to the container's own address. The words are those
+  ways in alone, a published port's by its host port as before (`tcp/8443` for a listener on the container's port 443
+  published as host port 8443). Where which way leads to which listener can't be told, every way in counts, as before
+  (`hkinv._reaches`): a binding whose container port doesn't read, a protocol whose listeners aren't read (sctp), and a
+  listener whose address doesn't read. A tunnel target at a container's own bridge address reaches it as a published
+  port does (`tunnel/<port>`), and while the targets aren't known every container with an address (its own, or its
+  owner's when it shares that network) is reached (`tunnel/*`), as the inventory flags it, and through it every listener
+  inside, loopback ones too: such a tunnel may run in the container's own network namespace (a listed tunnel program in
+  any container leaves the targets not known, `hkinv.read_tunnels`). A tunnel program not on the tunnel-programs list
+  (`_lib/tunnel-programs.txt`, above) is not seen in a container, as on the host. A kept, running container reached from
+  outside (on the host's network, or as `container_flags` finds it) whose process isn't seen is `Exposure not known` (a
+  throwaway or stopped one is only counted on the card); so is a container reached from outside (on a network of its
+  own, or on another's) with no process on its network (its own, or those of the kept containers sharing it; a throwaway
+  one's are not read) found listening where one of its ways in leads, which tells nothing: nothing may listen there (a
+  service not up yet, a worker reached only because a tunnel's targets aren't known), the kernel may hold the socket
+  (WireGuard), the listener may be a sandboxed child, or the reads failed. So a reached container whose processes all
+  listen where no way in leads (on loopback alone, or on ports no way in leads to) reads `Exposure not known` too. A
+  record with no vector on an exposed program reads its `CVE-` alias, once a run; what is still unrated is `<program>: N
+  unrated`, an `Unknown` tracker group with no fix `N undecided`, neither clear.
 - **Debian's `unimportant`** (`cvefeeds.is_unimportant`, the urgency OSV's record carries from Debian's tracker) keeps a
   hit off `net`. Debian uses it for code not built into the binary package, for non-issues in practice, and for
   packages outside security support, so it is not "not affected": it is Debian's rating. On the known-exploited tier
