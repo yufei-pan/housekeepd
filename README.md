@@ -1456,6 +1456,12 @@ Each is explained in `docs/limitations.md`.
   missing until a whole run (not in `docs/limitations.md`: `docs/design.md`, "Closing", explains it).
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
+- A program that a listener hands requests to without listening itself (an app server behind a Unix socket, a CGI
+  helper) doesn't count as exposed, so a high-rated remote CVE in its source package doesn't push for it alone; a
+  known-exploited one still does when it runs as a service.
+- The CVE watch reads an interpreter's script from its command line by one rule for every interpreter: a value given as
+  its own word after a flag the watch doesn't list (`perl -I /dir`, `php -d k=v`) is read as the script, which can count
+  a folder's package as exposed, and a module (`-m`) or a script named by a relative path counts no script.
 - A kept container is one that isn't started with `--rm` and has a restart policy other than `no` (or none), or that a
   unit runs (a `PODMAN_SYSTEMD_UNIT` label); the CVE watch skips every other container as throwaway, and the card counts
   them.
