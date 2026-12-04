@@ -5762,6 +5762,19 @@ def test_the_daily_look_leaves_out_a_look_false_tools_findings_and_the_cases_ope
     assert "reboot pending (kernel 6.1.1 -> 6.1.2)" in evidence
 
 
+def test_the_daily_look_leaves_out_a_broken_tools_findings_and_a_case_whose_finding_is_gone(engine):
+    """A broken tool's `look` may not have been read (its file doesn't parse, or the value is bad), and a case whose
+    finding row was pruned can't tell its tool: both stay out of the daily look, failing closed."""
+    feed(engine, "host", "vps", [WARN_UNIT])
+    engine.tools["host"].error = "tool.toml: not valid TOML"    # as _load_one leaves a tool whose file doesn't parse
+    engine.store.add_case(host="vps", source="finding", kind="rule", ident="host/unit:gone", finding_id=987654,
+                          title="a pruned finding's case", opened=engine.clock.t, triage="off")
+    feed(engine, "updates", "vps", [REBOOT])
+    evidence = _look_evidence(engine, "vps")
+    assert "smbd.service failed" not in evidence and "a pruned finding's case" not in evidence
+    assert "reboot pending (kernel 6.1.1 -> 6.1.2)" in evidence
+
+
 # -- "I could not look at this key": an `unknown [<key>]` line (R83) ---------------------------------------------------
 
 DISK_FAIL = "fail [disk:/srv/fuse] /srv/fuse at 96% (1 GiB free)"

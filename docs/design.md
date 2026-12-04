@@ -69,6 +69,8 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
   cases opened on them (each case whose finding is the tool's), since a look's item marked security opens a security
   case, which pushes. For a card whose findings must never push, whatever the model makes of them. Nothing else reads
   it, so such a tool is `triage = false` too: triage's verdict on another case it ran the tool for carries its words.
+  The look also leaves out a broken tool's findings (its `look` may not have been read) and a case whose finding row is
+  gone (pruned 30 days after it closed: its tool can't be told).
 - `needs_confirm = true` makes `run_now` refuse a run without `confirm`, with the 409 a `changes` tool gets, and a page
   run takes its one confirm and the run code (`Engine.tool_needs_code`). It isn't `changes`: `_mark_due` and `fix_tools`
   read `changes` alone, so a run refreshes no card and the tool is never offered as a fix.
