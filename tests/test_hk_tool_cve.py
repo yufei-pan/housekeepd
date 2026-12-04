@@ -1301,12 +1301,14 @@ def test_a_listener_on_an_owners_network_is_exposed_only_through_the_ports_that_
 
 
 def test_a_container_reached_where_nothing_listens_is_exposure_not_known_whatever_listens_elsewhere(tool, host, fake):
-    """Its server listens on loopback alone, which the published port doesn't reach: no process is exposed, and what
-    the port leads to can't be told (a sandboxed child, a service not up yet), so the card says so."""
+    """Its server listens on loopback alone, which the published port doesn't reach, and admind beside it on a port
+    no way in leads to: no process is exposed, and what the port leads to can't be told (a sandboxed child, a service
+    not up yet), so the card says so."""
     container_with_programs(host, fake, ports=PUBLISHED, listens=False)
     listen_inside(host, 70, 443, addr="127.0.0.1")
+    admind_beside(host, fake, port=9000)
     r = go(tool, host, fake)
-    assert r.rc == 0 and "Exposure not known: svc" in r and not r.of("net", A)
+    assert r.rc == 0 and "Exposure not known: svc" in r and not r.of("net", A) and not r.of("net", C)
 
 
 def test_exposure_that_cannot_be_told_is_counted_not_clear(tool, host, fake):
