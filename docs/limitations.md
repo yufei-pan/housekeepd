@@ -1681,11 +1681,12 @@ change takes it. Reviewers read this first and don't raise these again.
 ### A hog's note has no Dismiss
 - Kind: known limitation.
 - What the operator sees: a note about a process using a lot of CPU or memory (a hog, such as a process at 174% of a
-  core) has Look into it and no Dismiss; it goes by itself once the process calms down.
+  core) has no Dismiss, on its row or on its hog case. Its row links to that case, whose page has Look into it while
+  the agent is on and Claude hasn't started on it. It goes by itself once the process calms down.
 - Why: a hog's words carry the sample's share and the process id, so a Dismiss kept while its words stay the same
-  would last one run; and a hog's case can push (the local model decides), so the reason a note's Dismiss is safe,
-  that a note never pushes, doesn't hold for it.
-- Revisit when: a hog that is known and left so stays on the card for days.
+  would last one run; and a hog's case can push (the local model may push it), so the reason a note's Dismiss is safe,
+  that a tool's note never pushes, doesn't hold for it.
+- Revisit when: a hog the operator knows about stays on the card for days.
 - Approved: 2026-12-02, the user (through chief): Q78, "Accept it (Recommended)".
 
 ### Only the compose containers of a host whose update script reads holds are weighed and can be held
@@ -1736,11 +1737,12 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: a hold's door (`hold_exposed`, `hold_cve`) is asked only when the hold is written. If, after
   that and before that night's update run, the CVE watch opens a known-exploited or exposed finding for the held
-  container, or the inventory starts counting it exposed (a new tunnel or published port), the hold stands: that
-  night's run leaves the container on its old image, and the next night's look can't hold it again, so it updates a
+  container, or the inventory starts counting it exposed (a new tunnel or published port), the hold stands: nothing
+  releases it by itself (the Updates card's Upgrade now does, by hand). That night's run leaves the container on its
+  old image, and while that finding or exposure stands the next night's look can't hold it again, so it updates a
   night late. On the fleet this was built for, that is the two hours between the 01:00 look and the 03:00 run.
-- Why: a hold covers one night and the next is refused; ending it early needs a part that watches every finding and
-  inventory read for held containers.
+- Why: a hold is checked once, when it is written, and covers one night; ending it early needs a part that watches
+  every finding and inventory read for held containers.
 - Revisit when: a held container is seen to wait a night for a fix this way.
 - Approved: 2026-12-02, the user (through chief): Q80, "Accept it (Recommended)".
 

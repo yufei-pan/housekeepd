@@ -1504,8 +1504,10 @@ Each is explained in `docs/limitations.md`.
 - An exposed container (as the inventory counts it) is never held; one that only a reverse proxy on its host reaches is
   not counted exposed (while the inventory knows where every tunnel leads), and can be.
 - A held container waits for every security fix its new image carries, at most 7 nights in a row: of its CVE
-  findings, only an open known-exploited or exposed one refuses its hold. One that opens, or an exposure that
-  appears, after the hold is written doesn't end it: that night's run leaves the container as it is.
+  findings, only an open known-exploited or exposed one refuses its hold.
+- A CVE finding that opens, or an exposure that appears, after a hold is written doesn't end that night's hold (only
+  Upgrade now does): the container stays on its old image that night, and while the finding or exposure stands the
+  next night's hold is refused, so it updates a night late.
 - A release published after the scout's look and before that night's update run is installed unweighed.
 - The weigh checks only a container's mount points against upstream's install file; any other change is noticed only
   if the scout reads it. It is a model's judgment: a change neither the notes nor the install file show passes, and a
