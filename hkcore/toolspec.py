@@ -113,6 +113,7 @@ class Tool:
     layer: str = "repo"    # "repo" (paths.tools) or "agent" (paths.agent_tools)
     off: str = ""    # why it's turned off; "" means it's on
     triage: bool = True    # false: off triage's belt, and its known items get no Security review
+    look: bool = True    # false: the daily look's evidence leaves out its findings and the cases opened on them
     needs_confirm: bool = False    # a run takes a confirm, as a `changes` tool's does, though it changes nothing
     events: bool = False    # what it finds happened (a login) and stays in its window: no fix clears it, no Resolve check
     keep_detail: bool = False    # its scheduled runs pass --detail: the stored output is the detail view's, the card
@@ -239,6 +240,7 @@ def _run_on(value, local):
 
 def _fill(tool, data, host_names, today, local=None):
     """Set the tool's fields from tool.toml, one by one, so a later error leaves the earlier ones in place."""
+    tool.look = _flag(data, "look", True)    # first: a tool a later key breaks keeps its findings out of a look still
     tool.title = str(data.get("title", tool.name))
     tool.description = str(data.get("description", ""))
     tool.card = _card(data.get("card", False))

@@ -5735,6 +5735,27 @@ def test_the_daily_look_reads_how_a_case_closed(engine):
     assert "- ask, closed (dismissed): x" in evidence
 
 
+def _look_evidence(engine, host):
+    look = engine.store.add_case(host=host, source="look", kind="look", title="look", ident="daily",
+                                 opened=engine.clock.t, triage="queued")
+    evidence = engine.cases.evidence_for(engine.store.case(look), engine.clock.t)
+    engine.store.update_case(look, closed=engine.clock.t, close_reason="test")
+    return evidence
+
+
+@pytest.mark.parametrize("look", [True, False])
+def test_the_daily_look_leaves_out_a_look_false_tools_findings_and_the_cases_opened_on_them(engine, look):
+    """A tool with `look = false` (a card whose findings must never push, since a look's security item does): its open
+    findings and the case a tap opened on one aren't in the daily look's evidence; another tool's still are."""
+    engine.tools["host"].look = look
+    feed(engine, "host", "vps", [WARN_UNIT])
+    engine.finding_case(row_of(engine, "host", "vps", "unit:smbd")["id"], engine.clock.t)    # a tap's Look into it
+    feed(engine, "updates", "vps", [REBOOT])
+    evidence = _look_evidence(engine, "vps")
+    assert ("smbd.service failed" in evidence) == look    # neither its finding's line nor its case's title
+    assert "reboot pending (kernel 6.1.1 -> 6.1.2)" in evidence
+
+
 # -- "I could not look at this key": an `unknown [<key>]` line (R83) ---------------------------------------------------
 
 DISK_FAIL = "fail [disk:/srv/fuse] /srv/fuse at 96% (1 GiB free)"

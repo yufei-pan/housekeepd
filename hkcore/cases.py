@@ -2154,6 +2154,11 @@ class CaseBook:
     def host_note(self, host):
         return self.store.host_note(host)
 
+    def _looked_at(self, tool):
+        """Whether the daily look reads `tool`'s findings and the cases opened on them: not for a tool with `look =
+        false` (a card whose findings the local model must not judge there, since a look's security item pushes)."""
+        return getattr(self.tools.get(tool), "look", True)
+
     def evidence_for(self, case, now):
         """The evidence the triage model gets: a daily look's is read now (the open items the looks raised, the items
         they closed, the host's open findings, and its cases of the last 24 h or since the last look that read it (closed
@@ -2168,7 +2173,8 @@ class CaseBook:
         host = case["host"]
         with self._locked():
             # a note the user dismissed is left out, as the page leaves it out: a look shown it would raise it again
-            findings = [f for f in self.store.open_findings() if f["host"] == host and not self.note_dismissed(f)]
+            findings = [f for f in self.store.open_findings() if f["host"] == host and not self.note_dismissed(f)
+                        and self._looked_at(f["tool"])]
             fixable = self.fixable(host, now) if self.fixable is not None else {}
             last = self.store.last_closed_case(host, "look", "daily", "looked")    # the look before this one that read
             # the host (one that gave up or was dismissed closed nothing). A close lands after its look began, and
@@ -2178,7 +2184,8 @@ class CaseBook:
             for c in self.store.cases(open_only=True, limit=1000000):    # an old one still open: it is seen too
                 rows.setdefault(c["id"], c)
             recent = sorted((c for c in rows.values() if c["host"] == host and c["id"] != case["id"]
-                             and (c["source"] != "scout" or (c["kind"] == "security" and c["decided"] is not None))),
+                             and (c["source"] != "scout" or (c["kind"] == "security" and c["decided"] is not None))
+                             and (c["source"] != "finding" or self._looked_at((c["ident"] or "").partition("/")[0]))),
                             key=lambda c: (c["opened"], c["id"]), reverse=True)
 
         def line(c):

@@ -752,6 +752,20 @@ def test_new_keys_default_to_what_tools_do_today(tmp_path):
     t = load_tools(tmp_path, HOSTS)["plain"]
     assert (t.triage, t.needs_confirm, t.error) == (True, False, None)
     assert inventory({"plain": t})[0]["needs_confirm"] is False
+    assert t.look is True    # the daily look reads a tool's findings unless it says look = false
+
+
+def test_look_false_is_read(tmp_path):
+    make_tool(tmp_path, "quiet", 'title = "Q"\nlook = false\n', RUN)
+    t = load_tools(tmp_path, HOSTS)["quiet"]
+    assert (t.look, t.triage, t.error) == (False, True, None)
+
+
+def test_look_false_holds_on_a_tool_a_later_key_breaks(tmp_path):
+    """A broken tool keeps its open findings, so its look = false must hold too: it is read before any other key."""
+    make_tool(tmp_path, "quiet", 'title = "Q"\nlook = false\norder = "2"\n', RUN)
+    t = load_tools(tmp_path, HOSTS)["quiet"]
+    assert t.look is False and "order" in t.error
 
 
 def test_new_keys_are_read(tmp_path):
@@ -770,7 +784,7 @@ def test_needs_confirm_with_a_card_or_every_is_a_broken_tool_that_says_why(tmp_p
     assert belt({"t": t}) == []    # a broken tool is not on triage's belt, where a confirm can never be given
 
 
-@pytest.mark.parametrize("line", ['needs_confirm = "maybe"', 'triage = 3'])
+@pytest.mark.parametrize("line", ['needs_confirm = "maybe"', 'triage = 3', 'look = "maybe"'])
 def test_a_bad_key_makes_a_broken_tool_naming_it(tmp_path, line):
     make_tool(tmp_path, "t", 'title = "T"\n%s\n' % line, RUN)
     assert line.split(" ")[0] in load_tools(tmp_path, HOSTS)["t"].error

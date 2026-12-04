@@ -44,7 +44,7 @@ the tools it turned off, which removing it turns on again. A tool's `hosts` ther
 form and `hk list` read one answer and no client maps the word itself.
 
 The keys: `title`, `description`, `card` (false, true or `"per-host"`), `order`, `every`, `timeout`, `changes`,
-`host`, `user`, `run_on`, `auto`, `person_only`, `page_only`, `holds_container`, `label`, `triage`, `needs_confirm`, `events`, `keep_detail` and `[params]`. `runs_per_case` is read as
+`host`, `user`, `run_on`, `auto`, `person_only`, `page_only`, `holds_container`, `label`, `triage`, `look`, `needs_confirm`, `events`, `keep_detail` and `[params]`. `runs_per_case` is read as
 nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 - `auto = true` (needs `changes = true`) lets an approved safe-list entry run the tool on its own; `label` is the
   words for its fix button, such as `"Restart {unit}"`, with each `{param}` filled from the button's arguments.
@@ -65,6 +65,12 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 - A tool with `changes = true` is never scheduled. It runs only from a tap, `hk run`, or a checked fix.
 - `triage = false` (default true) takes a tool off triage's belt, and `maybe_look` queues no Security review for its
   known items. Nothing else reads it.
+- `look = false` (default true): the daily look's evidence (`evidence_for`) leaves out the tool's open findings and the
+  cases opened on them by a tap (source `finding`, ident `<tool>/...`), since a look's item marked security opens a
+  security case, which pushes. It keeps the look from turning a finding that pushes nothing into a push; a finding that
+  pushes by itself (a fail, a security item, a failed auto-fix) pushes whatever the key says. `look` is read before
+  every other key, so a tool a later key breaks keeps it. Nothing else reads it, so such a tool is `triage = false` too:
+  triage's verdict on another case it ran the tool for carries its words.
 - `needs_confirm = true` makes `run_now` refuse a run without `confirm`, with the 409 a `changes` tool gets, and a page
   run takes its one confirm and the run code (`Engine.tool_needs_code`). It isn't `changes`: `_mark_due` and `fix_tools`
   read `changes` alone, so a run refreshes no card and the tool is never offered as a fix.
@@ -83,7 +89,7 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
   than the wait; `inventory`, whose `--detail` prints a table instead of its `inventory` block (a scheduled detail run
   would stop its rows), and whose live detail takes 0.4 to 7 s; and the 60 s to 10 min cards, whose live detail takes
   under 2 s.
-- A bad value in any of the four (`triage`, `needs_confirm`, `events`, `keep_detail`) makes a broken tool naming the key, and so does `needs_confirm` with a card or an
+- A bad value in any of the five (`triage`, `look`, `needs_confirm`, `events`, `keep_detail`) makes a broken tool naming the key, and so does `needs_confirm` with a card or an
   `every`: a confirm can't be scheduled, and a card tool goes on triage's belt, which can't give one.
 - A tool on the local host gets `HK_AGENT_COMMAND` (the `[agent] command`) and `HK_AGENT_PATH` (the `[agent] path` folders joined by `:`) when they are set; a remote host never does.
 - `/api/self` gives `tools_loaded`, every tool the engine holds (broken and off ones included: the start log's `started:
