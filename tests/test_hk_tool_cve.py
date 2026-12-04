@@ -1065,7 +1065,7 @@ def test_a_container_a_tunnel_reaches_whose_processes_are_not_seen_is_exposure_n
 
 
 @pytest.mark.parametrize("published, unknown", [("0.0.0.0", True), ("127.0.0.1", False)])
-def test_a_container_published_only_on_loopback_whose_processes_are_not_seen_is_not_exposure_not_known(
+def test_a_container_whose_processes_are_not_seen_is_exposure_not_known_only_when_published_beyond_loopback(
         tool, host, fake, published, unknown):
     """Its process unseen, a container is "Exposure not known" only when something outside reaches it: a port published
     on loopback reaches nothing outside, as on the host (`container_flags`)."""
