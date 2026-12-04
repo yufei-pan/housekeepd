@@ -28,7 +28,7 @@ DEBIAN = "Debian:13"
 UBUNTU = "Ubuntu:24.04:LTS"
 HIGH = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
 LOW = "CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:L/I:N/A:N"
-A, B, C, D = "CVE-2026-1001", "CVE-2026-1002", "CVE-2026-1003", "CVE-2026-1004"
+A, B, C, D, E = "CVE-2026-1001", "CVE-2026-1002", "CVE-2026-1003", "CVE-2026-1004", "CVE-2026-1005"
 RELEASE = "6.12.1-amd64"
 NEVER_RAN = "6.12.1-1"
 
@@ -993,16 +993,18 @@ def test_a_listener_on_a_containers_network_is_counted_where_it_runs(tool, host,
 def test_a_bridge_containers_listening_script_exposes_the_scripts_package_too(tool, host, fake, listed):
     """A daemon that is a script (`python3 -u /usr/bin/appd`) listening in the container's network namespace: the
     interpreter's package and the script's are both exposed, as on the host (`owned_exposure`), the script by the path
-    its command line gives inside the container, looked up in the container's own file lists. A script no package lists
-    (the image's own code) is named no more than on the host."""
+    its command line gives inside the container, looked up in the container's own file lists. A script beside it that
+    listens on nothing (jobd) exposes nothing. A script no package lists (the image's own code) is named no more than on
+    the host, and credits no package for a file beside it (appd's package lists appd-ctl alone)."""
     container_with_programs(host, fake, ports=PUBLISHED, listens=False)
     root = host.root / "containers/svc"
     program_in(host, fake, root, 72, "/usr/bin/python3.11", "python3.11", argv=["python3", "-u", "/usr/bin/appd"])
     listen_inside(host, 72)
-    if listed:
-        package_in(fake, root, "appd", "/usr/bin/appd", cve=D)
+    host.proc(73, "/usr/bin/python3.11", argv=["python3", "/usr/bin/jobd"], root=root)
+    package_in(fake, root, "jobd", "/usr/bin/jobd", cve=E)
+    package_in(fake, root, "appd", "/usr/bin/appd" if listed else "/usr/bin/appd-ctl", cve=D)
     r = go(tool, host, fake)
-    assert r.rc == 0 and "programs of svc" not in r and "Exposure not known" not in r
+    assert r.rc == 0 and "programs of svc" not in r and "Exposure not known" not in r and not r.of("net", E)
     assert "python3.11 (exposed tcp/8443)" in r.findings[net_key("container/svc", C)].text
     if listed:
         assert r.of("net", D) == {net_key("container/svc", D)}
