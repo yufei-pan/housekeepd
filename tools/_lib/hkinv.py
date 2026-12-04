@@ -2200,14 +2200,14 @@ def read_tunnels(host_procs, other_procs, run, root, silent, programs):
 
 def container_flags(c, targets, ips):
     """The exposed:* words of a container on a network of its own (a bridge), or on another's (its owner's ports and
-    addresses, `Ctr.shares`): each published port's, as a listener's
-    (`sock_flags`), and `exposed:tunnel/<port>` for each tunnel target at one of its own addresses (`container_at`),
-    which frp on this host reaches without any port published. What listens inside isn't read here (its sockets are in
-    its own namespace), so the target counts for the whole container, as a published port does; the CVE watch then
-    counts only the container's processes that listen (`listens`). A target named by a host name is never placed at a
-    container (`dialled`). While a tunnel's targets aren't known (EVERY_LISTENER), a running container with an address
-    (its own, or its owner's when it shares that network) is reached by it as every listener on the host is:
-    `exposed:tunnel/*`, whatever it listens on."""
+    addresses, `Ctr.shares`): each published port's, as a listener's (`sock_flags`), and `exposed:tunnel/<port>` for
+    each tunnel target at one of its own addresses (`container_at`), which frp on this host reaches without any port
+    published. What listens inside isn't read here (its sockets are in the container's network namespace, its owner's
+    for a sharer), so the target counts for the whole container, as a published port does; the CVE watch then counts
+    only the container's processes that listen (`listens`). A target named by a host name is never placed at a container
+    (`dialled`). While a tunnel's targets aren't known (EVERY_LISTENER), a running container with an address (its own,
+    or its owner's when it shares that network) is reached by it as every listener on the host is: `exposed:tunnel/*`,
+    whatever it listens on."""
     flags = []
     for proto, addr, port in c.ports:
         if port:

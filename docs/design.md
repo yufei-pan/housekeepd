@@ -656,17 +656,18 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   (`hkinv.read_exposure`). A container counts the programs in it that listen, each looked up in its own file lists,
   never the whole image, and an interpreter's script too, as on the host (`owned_exposure`); one beside them that
   listens on nothing (a cron daemon) isn't exposed (the user's pick, 2026-12-02, "Count only listeners"). On the host's
-  network each is exposed by its own listeners, as the host's programs are; on a network of its own, each process that
-  holds a listening socket in the container's network namespace (`hkinv.listens`: any address and port, loopback
-  included, where a host's listener on loopback or the tailnet counts only through a tunnel) is exposed through all of
-  the container's ports published beyond loopback and the tailnet and its tunnel targets, since which leads to which
+  network each is exposed by its own listeners, as the host's programs are; on a network of its own or on another's (its
+  owner's ports and addresses), each process that holds a listening socket in the container's network namespace
+  (`hkinv.listens`: any address and port, loopback included, where a host's listener on loopback or the tailnet counts
+  only through a tunnel) is exposed through every way `hkinv.container_flags` finds the container reached (a published
+  port, as a host's listener on that port would count, and a tunnel target at its address), since which leads to which
   listener isn't read. A tunnel target at a container's own bridge address reaches it as a published port does
   (`tunnel/<port>`), and while the targets aren't known every container with an address (its own, or its owner's when it
-  shares that network) is reached (`tunnel/*`), as the inventory flags it (`hkinv.container_flags`). A container reached
-  from outside (on the host's network, or by a port published beyond loopback and the tailnet, or by a tunnel) whose
-  process isn't seen is `Exposure not known`; so is a container reached from outside (on a network of its own, or on
-  another's) with no process on its network (its own, or those of the containers sharing it) found listening, which
-  tells nothing: nothing may listen there (a service not up yet, a worker reached only because a tunnel's targets aren't
+  shares that network) is reached (`tunnel/*`), as the inventory flags it. A container reached from outside (on the
+  host's network, or as `container_flags` finds it) whose process isn't seen is `Exposure not known`; so is a container
+  reached from outside (on a network of its own, or on another's) with no process on its network (its own, or those of
+  the kept containers sharing it; a throwaway one's are not read) found listening, which tells nothing: nothing may
+  listen there (a service not up yet, a worker reached only because a tunnel's targets aren't
   known), the kernel may hold the socket (WireGuard), the listener may be a sandboxed child, or the reads failed. A
   record with no vector on an exposed program reads its `CVE-` alias, once a run; what is still unrated is `<program>: N
   unrated`, an `Unknown` tracker group with no fix `N undecided`, neither clear.
