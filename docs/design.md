@@ -661,10 +661,11 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   included, where a host's listener on loopback or the tailnet counts only through a tunnel) is exposed through all of
   the container's published ports and tunnel targets, since which leads to which listener isn't read. A tunnel target at
   a container's own bridge address reaches it as a published port does (`tunnel/<port>`), and while the targets aren't
-  known every container with an address of its own is reached (`tunnel/*`), as the inventory flags it
-  (`hkinv.container_flags`). A container reached from outside (on the host's network, or by a published port or a
-  tunnel) whose process isn't seen is `Exposure not known`; so is one reached from outside with no process on its
-  network (its own, or those of the containers sharing it) found listening, which tells nothing: nothing may listen
+  known every container with an address (its own, or its owner's when it shares that network) is reached
+  (`tunnel/*`), as the inventory flags it (`hkinv.container_flags`). A container reached from outside (on the host's
+  network, or by a port published beyond loopback or a tunnel) whose process isn't seen is `Exposure not known`; so is
+  a container on a network of its own, reached from outside, with no process on that network (its own, or those of
+  the containers sharing it) found listening, which tells nothing: nothing may listen
   there (a service not up yet, a worker reached only because a tunnel's targets aren't known), the kernel may hold the
   socket (WireGuard), the listener may be a sandboxed child, or the reads failed. A record with no vector on an exposed
   program reads its `CVE-` alias, once a run; what is still unrated is `<program>: N unrated`, an `Unknown` tracker

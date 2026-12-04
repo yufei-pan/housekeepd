@@ -180,8 +180,9 @@ a tunnel whose target is its own address (`tunnel/<port>`), or any tunnel while 
 as through a published port, and the inventory flags it exposed so; for a tunnel target at its own address the Security
 card's words name it ("the address of container <name>"). A container on another's network (`--network container:<x>`,
 compose's `network_mode: service:<x>`, a podman pod's members, an app behind a VPN container) is reached wherever its
-owner is, on the owner's published ports and address; the Security card's words name the owner. The CVE watch counts as
-exposed only those of a reached container's programs that listen in its network namespace (an interpreter's script too);
+owner is, on the owner's published ports and address; for a tunnel target at the owner's address the Security card's
+words name the owner. The CVE watch counts as exposed only those of a reached container's programs that listen in its
+network namespace (an interpreter's script too, where a package of the image lists it);
 one beside them that listens on nothing (a cron daemon) isn't. With nothing on that network found listening (its own
 processes, or those of the containers sharing it), the CVE card says `Exposure not known: <name>`, with no push: nothing
 may listen there (a worker reached only because a tunnel's targets aren't known, a service not up yet), the kernel may

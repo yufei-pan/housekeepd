@@ -2205,7 +2205,8 @@ def container_flags(c, targets, ips):
     its own namespace), so the target counts for the whole container, as a published port does; the CVE watch then
     counts only the container's processes that listen (`listens`). A target named by a host name is never placed at a
     container (`dialled`). While a tunnel's targets aren't known (EVERY_LISTENER), a running container with an address
-    of its own is reached by it as every listener on the host is: `exposed:tunnel/*`, whatever it listens on."""
+    (its own, or its owner's when it shares that network) is reached by it as every listener on the host is:
+    `exposed:tunnel/*`, whatever it listens on."""
     flags = []
     for proto, addr, port in c.ports:
         if port:
