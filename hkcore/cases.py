@@ -2156,19 +2156,8 @@ class CaseBook:
 
     def _looked_at(self, tool):
         """Whether the daily look reads `tool`'s findings and the cases opened on them: not for a tool with `look =
-        false` (a card whose findings the local model must not judge there, since a look's security item pushes), nor
-        for a broken tool, whose `look` may not have been read (its file doesn't parse, or the value is bad)."""
-        t = self.tools.get(tool)
-        return t is None or (t.look and not t.error)
-
-    def _case_looked_at(self, c):
-        """A case opened on a finding (a rule, security, hog, detector or tapped case, a failed auto-fix's alert, an
-        event's note) is judged by its finding's tool, and left out once that row is gone (pruned 30 days after it
-        closed), since its tool can't be told then; a case with no finding is read."""
-        if c["finding_id"] is None:
-            return True
-        row = self.store.finding(c["finding_id"])
-        return row is not None and self._looked_at(row["tool"])
+        false` (a card whose findings the local model must not judge there, since a look's security item pushes)."""
+        return getattr(self.tools.get(tool), "look", True)
 
     def evidence_for(self, case, now):
         """The evidence the triage model gets: a daily look's is read now (the open items the looks raised, the items
@@ -2196,7 +2185,7 @@ class CaseBook:
                 rows.setdefault(c["id"], c)
             recent = sorted((c for c in rows.values() if c["host"] == host and c["id"] != case["id"]
                              and (c["source"] != "scout" or (c["kind"] == "security" and c["decided"] is not None))
-                             and self._case_looked_at(c)),
+                             and (c["source"] != "finding" or self._looked_at((c["ident"] or "").partition("/")[0]))),
                             key=lambda c: (c["opened"], c["id"]), reverse=True)
 
         def line(c):
