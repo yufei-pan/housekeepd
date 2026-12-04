@@ -402,6 +402,14 @@ def test_a_listeners_address_is_read_as_a_little_endian_kernel_prints_it(tool, h
     assert hkinv.listens(80, str(host.root / "proc")) == [want]
 
 
+def test_each_of_a_processs_listeners_is_read_with_its_own_port_and_loopback(tool, host):
+    host.proc(80, "/usr/bin/server")
+    listen_inside(host, 80, 80, addr="127.0.0.1")
+    listen_inside(host, 80, 443)
+    listen_inside(host, 80, 9000)
+    assert hkinv.listens(80, str(host.root / "proc")) == [("tcp", 80, True), ("tcp", 443, False), ("tcp", 9000, False)]
+
+
 @pytest.mark.parametrize("local", ["ZZZZZZZZ:01BB", "0100007F", "0100007F:1BB", "0100007f:01BB", "00000000000000000000000001000000"])
 def test_a_listener_whose_address_does_not_read_has_no_port(tool, host, local):
     host.proc(80, "/usr/bin/server")
@@ -1217,6 +1225,19 @@ def test_a_containers_process_is_exposed_through_the_published_ports_that_lead_t
         assert r.findings[net_key("container/svc", C)].text.endswith(": admind (exposed %s) in container svc" % how)
     else:
         assert not r.of("net", C)
+    assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed tcp/8443) in container svc")
+    assert r.rc == 0 and "Exposure not known" not in r
+
+
+def test_a_process_listening_on_several_ports_is_exposed_through_the_ways_in_that_lead_to_each(tool, host, fake):
+    """Each listener is matched on its own: webd on loopback 80 is not reached through 8080, on 443 it is through 8443,
+    and on 9000 no published port leads to it."""
+    container_with_programs(host, fake, ports=dict(PUBLISHED, **{"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]}),
+                            listens=False)
+    listen_inside(host, 70, 80, addr="127.0.0.1")
+    listen_inside(host, 70, 443)
+    listen_inside(host, 70, 9000)
+    r = go(tool, host, fake)
     assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed tcp/8443) in container svc")
     assert r.rc == 0 and "Exposure not known" not in r
 
