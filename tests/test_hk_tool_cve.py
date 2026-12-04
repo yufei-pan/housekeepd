@@ -1064,6 +1064,16 @@ def test_a_container_a_tunnel_reaches_whose_processes_are_not_seen_is_exposure_n
     assert "Exposure not known: svc" in go(tool, host, fake)
 
 
+@pytest.mark.parametrize("published, unknown", [("0.0.0.0", True), ("127.0.0.1", False)])
+def test_a_container_published_only_on_loopback_whose_processes_are_not_seen_is_not_exposure_not_known(
+        tool, host, fake, published, unknown):
+    """Its process unseen, a container is "Exposure not known" only when something outside reaches it: a port published
+    on loopback reaches nothing outside, as on the host (`container_flags`)."""
+    container_with_programs(host, fake, ports={"443/tcp": [{"HostIp": published, "HostPort": "9443"}]})
+    (host.root / "proc/70/exe").unlink()    # its root reads, its process isn't listed
+    assert ("Exposure not known: svc" in go(tool, host, fake)) == unknown
+
+
 def test_with_no_tunnel_programs_list_every_listener_counts_as_exposed_the_card_says_so_and_the_run_stays_whole(
         tool, host, fake, monkeypatch):
     """The user's pick (2026-11-12), "Core ships frpc; missing = unknown": a missing list is 'targets not known', so a

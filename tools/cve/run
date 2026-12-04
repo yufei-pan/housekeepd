@@ -630,7 +630,7 @@ def container_subjects(r, ctrs, procs, host_key, by_pid, targets, ips, taken):
         twice = c.name in r.members    # docker's and podman's: the name can't say whose processes load what
         if main is None or main.root_key == host_key:
             r.members[c.name] = None
-            if c.network.lower() == "host" or c.ports or hkinv.container_flags(c, targets, ips):
+            if c.network.lower() == "host" or hkinv.container_flags(c, targets, ips):  # loopback: nothing outside
                 unknown.append(c.name)
             continue
         members = [p for p in procs if p.root_key == main.root_key]
