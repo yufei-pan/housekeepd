@@ -641,6 +641,48 @@ change takes it. Reviewers read this first and don't raise these again.
   namespace of its own (an LXC or nspawn container with its own address) is not seen at all. Revisit when a fleet
   host first runs such a container."
 
+### A program reached only through a listener doesn't count as exposed
+- Kind: known limitation.
+- What the operator sees: the CVE watch counts a program as exposed only where the program listens itself, on the host
+  and in a container alike. A program that a listener hands requests to without listening itself, such as an app
+  server behind a Unix socket (php-fpm, gunicorn or puma behind a web server, on the host or in the same container) or
+  a CGI helper, is not counted as exposed: a high-rated remote CVE in its package raises no `cve:net` finding and no
+  push for it (one does when another program of the same source package listens itself: CVEs are matched by source
+  package). A known-exploited CVE in it still pushes when it runs as a service as the watch runs (every 6 hours); a CGI
+  helper runs only while it serves a request, so a run seldom sees it (not measured), and one started from a terminal
+  doesn't count (see "A known-exploited CVE in a program run from a terminal doesn't push").
+- Why: which program a listener hands its requests to is written in the listener's config (its upstreams, its
+  handlers), which the watch doesn't read. Counting every program that listens on a Unix socket would bring back part
+  of the over-count that the listener rule removed, such as a supervisor's control socket.
+- Revisit when: such a program's remote CVE is seen unpushed.
+- Approved: 2026-12-04, chief's decision (not the user's words; the user may reverse it), on the user's pick of
+  2026-12-02, "Count only listeners (Recommended)", whose text said: "A program reached only through the listener (a
+  CGI helper, say) would stop counting as exposed, the same as on the host."
+
+### Some interpreter command lines credit the wrong script as exposed, or none
+- Kind: known limitation.
+- What the operator sees: when an exposed process is an interpreter running a script, the CVE watch counts the
+  script's package as exposed beside the interpreter's, on the host and in a container alike. It reads the script from
+  the command line by one rule for every interpreter: the first argument that is not a flag, where only `-W`, `-X`,
+  `-cp`, `-classpath`, `--class-path`, `-r` and `--require` take the next word as their value. So:
+  - another flag that takes a value as its own word (`perl -I /dir`, `java --add-opens x`, `bash -o pipefail`, `php -d
+    k=v`) makes that value the script. The real script's package is not counted as exposed, so a high-rated remote CVE
+    in it raises no `cve:net` finding. Where the value is a folder that packages list, the first package the host's
+    package manager names for it is counted as exposed instead (in a Debian or Ubuntu container, the first its own dpkg
+    lists name; in an Alpine container no folder is credited, as the watch reads only apk's file lines): a false label,
+    which can push.
+  - a module (`python3 -m appd`) or a script named by a relative path counts no script.
+- Why: reading these right takes a table of value flags per interpreter (python and node can run a folder, perl and
+  ruby can't), a module looked up through the interpreter's module path, and a relative script through the process's
+  working folder, on the host and in containers. Measured on one host on 2026-12-04, counted by hand from the processes'
+  command lines: 7 of its 28 listening interpreter processes name no script the watch can credit (5 modules run with
+  `-m`, `php -S <address> <script>`, and a server whose command line is rewritten as its title; three more run inline
+  code with `-c`, which names no script). Each runs the interpreter's own code (`-m http.server`) or code that no OS
+  package holds (a virtual environment, an app's own folder), so no package's exposure was missed there.
+- Revisit when: a listener in one of these shapes runs a script or module that a package lists, or a script's remote CVE
+  goes unpushed, or a folder's package is labelled exposed.
+- Approved: 2026-12-04, chief's decision (not the user's words; the user may reverse it).
+
 ### Two readers of a container's package database
 - Kind: deferred.
 - What the operator sees: nothing. `hkinv.container_file_owners` (which package lists a deleted file) and
