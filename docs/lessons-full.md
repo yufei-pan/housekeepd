@@ -2181,11 +2181,12 @@ entries go last, in the same commit as the change:
   gives only the words of the ways in that lead to one of them (`_reaches`: a published port by its container port and
   protocol, a tunnel target at the container's address by its port; a listener bound to loopback alone is reached by
   neither; where it can't be told, every one). The CVE watch's `container_exposure` counts each process of a container
-  on a network of its own through those alone; the inventory's words stay the whole container's.
+  on any network but the host's (its own, or another container's it shares) through those alone; the inventory's words
+  stay the whole container's.
 - Why we had to change: on a bridge, each listening process of a container counted as exposed through every published
-  port and tunnel target of the container, a false label and a push for a program listening on a port no way in leads
-  to, or on loopback alone ("lighttpd (exposed tcp/53)" where only the DNS server listens on 53): R97's Q81 (b), built
-  as R98 on chief's decision C434 (2026-12-04).
+  port and tunnel target of the container: a false label for a program listening on a port no way in leads to, or on
+  loopback alone ("lighttpd (exposed tcp/53)" where only the DNS server listens on 53), and a push when its package has
+  a high-rated remote CVE: R97's Q81 (b), built as R98 on chief's decision C434 (2026-12-04).
 - Original design was wrong because: `_ports` kept only what its first reader needed, the host side of each binding
   (to judge a published port as a listener on the host), and dropped the container port, the other end of the same
   mapping in the same answer. The next question, which way in leads to which listener, had nothing to read, and the
