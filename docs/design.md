@@ -653,9 +653,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   sit side by side (kernels).
 - `cve:net/<carrier>:<CVE>`, the same shape: rated high (a CVSS vector remote, no login, no user, high impact; tracker
   `Critical` or `High`; dnf `Critical` or `Important`) on a program exposed as the inventory's flags say
-  (`hkinv.read_exposure`). A container counts the programs in it that listen, each looked up in its own file lists
-  (as a file: a folder the command line names, `perl -I /dir`, runs nothing), never the whole image, and an
-  interpreter's script too, as on the host (`owned_exposure`); one beside them that
+  (`hkinv.read_exposure`). A container counts the programs in it that listen, each looked up in its own file lists,
+  never the whole image, and an interpreter's script too, as on the host (`owned_exposure`); one beside them that
   listens on nothing (a cron daemon) isn't exposed (the user's pick, 2026-12-02, "Count only listeners"). On the host's
   network each is exposed by its own listeners, as the host's programs are; on a network of its own, each process that
   holds a listening socket in the container's network namespace (`hkinv.listens`: any address and port, loopback

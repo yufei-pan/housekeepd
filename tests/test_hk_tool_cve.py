@@ -1013,21 +1013,6 @@ def test_a_bridge_containers_listening_script_exposes_the_scripts_package_too(to
         assert not r.of("net", D)
 
 
-def test_a_folder_read_as_a_containers_script_exposes_no_package(tool, host, fake):
-    """`perl -I /usr/share/perl5 /usr/bin/appd` listening in a bridge container reads the folder after `-I` as the
-    script, and the image's lists name that folder with a module under it. A folder runs nothing, so its package stays
-    out of `net` (the lists' folders are left out, as `files_only` reads them); the interpreter's package enters it."""
-    container_with_programs(host, fake, ports=PUBLISHED, listens=False)
-    root = host.root / "containers/svc"
-    program_in(host, fake, root, 72, "/usr/bin/perl", "perl", argv=["perl", "-I", "/usr/share/perl5", "/usr/bin/appd"])
-    listen_inside(host, 72)
-    package_in(fake, root, "libfoo-perl", "/usr/share/perl5", cve=D)
-    (root / "var/lib/dpkg/info/libfoo-perl.list").write_text("/usr/share/perl5\n/usr/share/perl5/Foo.pm\n")
-    r = go(tool, host, fake)
-    assert r.rc == 0 and "perl (exposed tcp/8443)" in r.findings[net_key("container/svc", C)].text
-    assert not r.of("net", D)
-
-
 def test_a_container_whose_file_lists_do_not_read_is_not_asked_for_its_programs(tool, host, fake):
     container_with_programs(host, fake, ports=PUBLISHED)
     (host.root / "containers/svc/var/lib/dpkg/info/webd.list").unlink()

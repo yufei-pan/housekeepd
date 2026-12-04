@@ -657,9 +657,8 @@ def container_subjects(r, ctrs, procs, host_key, by_pid, targets, ips, taken):
 def container_programs(r, c, ecosystem, exposed):
     """Each exposed process's program (`container_exposure`) and, when that is an interpreter's script, the script too,
     on the subject of the image's package that lists each: both owners are credited, as on the host (`owned_exposure`).
-    Both paths are as the container sees them (its exe link, its command line), so its own file lists are asked, for
-    files only: a folder runs nothing (`perl -I /dir x` reads /dir as the script). A program no package lists is named;
-    a script none lists (the image's own code) isn't, as on the host."""
+    Both paths are as the container sees them (its exe link, its command line), so its own file lists are asked. A
+    program no package lists is named; a script none lists (the image's own code) isn't, as on the host."""
     root = at(r.root, "/proc/%d/root" % c.pid)
     paths = [(path, how) for p, how in exposed for path in (p.exe, hkinv.script_path(p.exe, p.argv)) if path]
     exes = {p.exe for p, _ in exposed}
