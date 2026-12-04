@@ -1068,7 +1068,8 @@ def test_a_container_a_tunnel_reaches_whose_processes_are_not_seen_is_exposure_n
 def test_a_container_whose_processes_are_not_seen_is_exposure_not_known_when_published_beyond_loopback(
         tool, host, fake, published, unknown):
     """Its process unseen, a container is "Exposure not known" only when something outside reaches it: a port published
-    on loopback reaches nothing outside unless a tunnel names it, as on the host (`container_flags`)."""
+    on loopback reaches nothing outside unless a tunnel names its port or its address, as on the host
+    (`container_flags`)."""
     container_with_programs(host, fake, ports={"443/tcp": [{"HostIp": published, "HostPort": "9443"}]})
     (host.root / "proc/70/exe").unlink()    # its root reads, its process isn't listed
     assert ("Exposure not known: svc" in go(tool, host, fake)) == unknown

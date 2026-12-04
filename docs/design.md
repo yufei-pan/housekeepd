@@ -663,14 +663,15 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   port, as a host's listener on that port would count, and a tunnel target at its address), since which leads to which
   listener isn't read. A tunnel target at a container's own bridge address reaches it as a published port does
   (`tunnel/<port>`), and while the targets aren't known every container with an address (its own, or its owner's when it
-  shares that network) is reached (`tunnel/*`), as the inventory flags it. A container reached from outside (on the
-  host's network, or as `container_flags` finds it) whose process isn't seen is `Exposure not known`; so is a container
-  reached from outside (on a network of its own, or on another's) with no process on its network (its own, or those of
-  the kept containers sharing it; a throwaway one's are not read) found listening, which tells nothing: nothing may
-  listen there (a service not up yet, a worker reached only because a tunnel's targets aren't
-  known), the kernel may hold the socket (WireGuard), the listener may be a sandboxed child, or the reads failed. A
-  record with no vector on an exposed program reads its `CVE-` alias, once a run; what is still unrated is `<program>: N
-  unrated`, an `Unknown` tracker group with no fix `N undecided`, neither clear.
+  shares that network) is reached (`tunnel/*`), as the inventory flags it. A kept, running container reached from
+  outside (on the host's network, or as `container_flags` finds it) whose process isn't seen is `Exposure not known` (a
+  throwaway or stopped one is only counted on the card); so is a container reached from outside (on a network of its
+  own, or on another's) with no process on its network (its own, or those of the kept containers sharing it; a throwaway
+  one's are not read) found listening, which tells nothing: nothing may listen there (a service not up yet, a worker
+  reached only because a tunnel's targets aren't known), the kernel may hold the socket (WireGuard), the listener may be
+  a sandboxed child, or the reads failed. A record with no vector on an exposed program reads its `CVE-` alias, once a
+  run; what is still unrated is `<program>: N unrated`, an `Unknown` tracker group with no fix `N undecided`, neither
+  clear.
 - **Debian's `unimportant`** (`cvefeeds.is_unimportant`, the urgency OSV's record carries from Debian's tracker) keeps a
   hit off `net`. Debian uses it for code not built into the binary package, for non-issues in practice, and for
   packages outside security support, so it is not "not affected": it is Debian's rating. On the known-exploited tier

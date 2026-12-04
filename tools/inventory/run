@@ -22,9 +22,10 @@ aren't known, every listener here is flagged as exposed through it, as the CVE w
 a card line names the program (`Exposure not known`), and the run stays whole; its real flags come back when its config
 reads. A container on a bridge (its own, or its owner's when it shares that network) is exposed as hkinv.container_flags
 finds it reached: a published port, as a listener here on that port would be, a tunnel whose target is its own address,
-or any tunnel while the targets aren't known. With no tunnel-programs list (missing or unreadable) the targets aren't
-known either: every listener is flagged so, and a card line says why (hkinv.TUNNEL_NO_LIST). A tunnel whose config
-changed since it started has a card line too, as on the Security card (hkinv.changed_line): words only.
+or, while the targets aren't known, any tunnel (for a container with an address or a published port). With no
+tunnel-programs list (missing or unreadable) the targets aren't known either: every listener is flagged so, and a card
+line says why (hkinv.TUNNEL_NO_LIST). A tunnel whose config changed since it started has a card line too, as on the
+Security card (hkinv.changed_line): words only.
 
 Exit 3 when a source didn't answer, and a card line says which, so what it would have listed doesn't go gone. Without
 off-limits.txt the run fails. `root` prefixes every path read, for a test's temp tree."""
