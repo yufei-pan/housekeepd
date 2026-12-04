@@ -5746,13 +5746,19 @@ def _look_evidence(engine, host):
 @pytest.mark.parametrize("look", [True, False])
 def test_the_daily_look_leaves_out_a_look_false_tools_findings_and_the_cases_opened_on_them(engine, look):
     """A tool with `look = false` (a card whose findings must never push, since a look's security item does): its open
-    findings and the case a tap opened on one aren't in the daily look's evidence; another tool's still are."""
+    findings and the cases opened on one (a tap's, a failed auto-fix's alert) aren't in the daily look's evidence;
+    another tool's still are."""
     engine.tools["host"].look = look
     feed(engine, "host", "vps", [WARN_UNIT])
-    engine.finding_case(row_of(engine, "host", "vps", "unit:smbd")["id"], engine.clock.t)    # a tap's Look into it
+    fid = row_of(engine, "host", "vps", "unit:smbd")["id"]
+    engine.finding_case(fid, engine.clock.t)    # a tap's Look into it
+    engine.store.add_case(host="vps", source="safe", kind="autofix", ident="unit-restart/smbd", finding_id=fid,
+                          title="auto-fix failed: smbd.service failed is still there", opened=engine.clock.t,
+                          triage="off")
     feed(engine, "updates", "vps", [REBOOT])
     evidence = _look_evidence(engine, "vps")
-    assert ("smbd.service failed" in evidence) == look    # neither its finding's line nor its case's title
+    assert ("smbd.service failed" in evidence) == look    # neither its finding's line nor its cases' titles
+    assert ("auto-fix failed" in evidence) == look
     assert "reboot pending (kernel 6.1.1 -> 6.1.2)" in evidence
 
 

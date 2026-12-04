@@ -66,8 +66,9 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 - `triage = false` (default true) takes a tool off triage's belt, and `maybe_look` queues no Security review for its
   known items. Nothing else reads it.
 - `look = false` (default true): the daily look's evidence (`evidence_for`) leaves out the tool's open findings and the
-  cases opened on them (source `finding`, ident `<tool>/...`), since a look's item marked security opens a security case,
-  which pushes. For a card whose findings must never push, whatever the model makes of them. Nothing else reads it.
+  cases opened on them (each case whose finding is the tool's), since a look's item marked security opens a security
+  case, which pushes. For a card whose findings must never push, whatever the model makes of them. Nothing else reads
+  it, so such a tool is `triage = false` too: triage's verdict on another case it ran the tool for carries its words.
 - `needs_confirm = true` makes `run_now` refuse a run without `confirm`, with the 409 a `changes` tool gets, and a page
   run takes its one confirm and the run code (`Engine.tool_needs_code`). It isn't `changes`: `_mark_due` and `fix_tools`
   read `changes` alone, so a run refreshes no card and the tool is never offered as a fix.

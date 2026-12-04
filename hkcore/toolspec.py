@@ -240,6 +240,7 @@ def _run_on(value, local):
 
 def _fill(tool, data, host_names, today, local=None):
     """Set the tool's fields from tool.toml, one by one, so a later error leaves the earlier ones in place."""
+    tool.look = _flag(data, "look", True)    # first: a tool a later key breaks keeps its findings out of a look still
     tool.title = str(data.get("title", tool.name))
     tool.description = str(data.get("description", ""))
     tool.card = _card(data.get("card", False))
@@ -272,7 +273,6 @@ def _fill(tool, data, host_names, today, local=None):
         raise _SpecError("person_only can't have auto: the safe list would run it with no person")
     tool.label = _label(data.get("label", ""), tool.params)
     tool.triage = _flag(data, "triage", True)
-    tool.look = _flag(data, "look", True)
     tool.needs_confirm = _flag(data, "needs_confirm")
     if tool.needs_confirm and (tool.card or "every" in data):
         raise _SpecError("needs_confirm can't have a card or every: a confirm can't be scheduled")

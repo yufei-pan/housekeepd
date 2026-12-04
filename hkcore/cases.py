@@ -2159,6 +2159,12 @@ class CaseBook:
         false` (a card whose findings the local model must not judge there, since a look's security item pushes)."""
         return getattr(self.tools.get(tool), "look", True)
 
+    def _case_looked_at(self, c):
+        """A case opened on a finding (a rule, hog, detector or tapped case, a failed auto-fix's alert) is judged by its
+        finding's tool; the rest are read."""
+        row = self.store.finding(c["finding_id"]) if c["finding_id"] is not None else None
+        return row is None or self._looked_at(row["tool"])
+
     def evidence_for(self, case, now):
         """The evidence the triage model gets: a daily look's is read now (the open items the looks raised, the items
         they closed, the host's open findings, and its cases of the last 24 h or since the last look that read it (closed
@@ -2185,7 +2191,7 @@ class CaseBook:
                 rows.setdefault(c["id"], c)
             recent = sorted((c for c in rows.values() if c["host"] == host and c["id"] != case["id"]
                              and (c["source"] != "scout" or (c["kind"] == "security" and c["decided"] is not None))
-                             and (c["source"] != "finding" or self._looked_at((c["ident"] or "").partition("/")[0]))),
+                             and self._case_looked_at(c)),
                             key=lambda c: (c["opened"], c["id"]), reverse=True)
 
         def line(c):
