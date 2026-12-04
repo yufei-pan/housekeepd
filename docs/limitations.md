@@ -600,9 +600,10 @@ change takes it. Reviewers read this first and don't raise these again.
     stays on the card under "no service runs it" (`--detail` names the container's package), with no push, as "A
     known-exploited CVE in a container's library pushes only while it is live" says. On a container's host network
     an exposed listener of the child reads "Exposure not known"; on a bridge the child's listener isn't read at all:
-    the container's published ports and tunnel targets count as exposure of its own programs that listen, never of
-    the child. Where the child's is the only listener on the network of a container that a published port or a tunnel
-    reaches, the container reads "Exposure not known"; beside another listener found on that network, nothing says so.
+    the container's published ports and tunnel targets count as exposure of its own programs that listen where a way in
+    leads, never of the child. Where the child's is the only listener a way in leads to on the network of a container
+    that a published port or a tunnel reaches, the container reads "Exposure not known"; beside another listener a way
+    in leads to, nothing says so.
   - A program chrooted into a folder of the host's tree that holds a system of its own (a debootstrap-style tree)
     counts as the host's: its programs are named under "Not asked" by path (a Go binary is asked by its build
     info), but the tree's own package database and libraries are never judged.

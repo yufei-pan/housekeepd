@@ -1445,12 +1445,12 @@ Each is explained in `docs/limitations.md`.
   "Exposure not known"; one in a network namespace of its own (an LXC or nspawn container with its own address) is not
   seen at all. A kept bridge container's sandboxed child is not one of its processes either, and its listener isn't
   read: the container's published ports and tunnel targets count as the exposure of the container's own programs that
-  listen, never of the child. Where the child's is the only listener on the network of a container that a published port
-  or a tunnel reaches, the container reads "Exposure not known"; beside another listener found on that network, nothing
-  says so. A chroot into a folder of the host's own tree that holds a system of its own counts as the host's, but the
-  tree's own packages are never judged. A process in the host's mount namespace (a packaged browser's sandboxed
-  children) is the host's whatever its root, and one that chroots itself into a folder of the host's own tree (avahi) is
-  the host's in any mount namespace while that folder stands.
+  listen where a way in leads, never of the child. Where the child's is the only listener a way in leads to on the
+  network of a container that a published port or a tunnel reaches, the container reads "Exposure not known"; beside
+  another listener a way in leads to, nothing says so. A chroot into a folder of the host's own tree that holds a system
+  of its own counts as the host's, but the tree's own packages are never judged. A process in the host's mount namespace
+  (a packaged browser's sandboxed children) is the host's whatever its root, and one that chroots itself into a folder
+  of the host's own tree (avahi) is the host's in any mount namespace while that folder stands.
 - A run whose output passes the 1 MiB output cap is cut off: what it printed counts, and nothing closes for being
   missing until a whole run (not in `docs/limitations.md`: `docs/design.md`, "Closing", explains it).
 - A known CVE that goes and later comes back stays silent.
