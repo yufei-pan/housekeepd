@@ -752,6 +752,13 @@ def test_new_keys_default_to_what_tools_do_today(tmp_path):
     t = load_tools(tmp_path, HOSTS)["plain"]
     assert (t.triage, t.needs_confirm, t.error) == (True, False, None)
     assert inventory({"plain": t})[0]["needs_confirm"] is False
+    assert t.look is True    # the daily look reads a tool's findings unless it says look = false
+
+
+def test_look_false_is_read(tmp_path):
+    make_tool(tmp_path, "quiet", 'title = "Q"\nlook = false\n', RUN)
+    t = load_tools(tmp_path, HOSTS)["quiet"]
+    assert (t.look, t.triage, t.error) == (False, True, None)
 
 
 def test_new_keys_are_read(tmp_path):

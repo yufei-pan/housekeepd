@@ -113,6 +113,7 @@ class Tool:
     layer: str = "repo"    # "repo" (paths.tools) or "agent" (paths.agent_tools)
     off: str = ""    # why it's turned off; "" means it's on
     triage: bool = True    # false: off triage's belt, and its known items get no Security review
+    look: bool = True    # false: the daily look's evidence leaves out its findings and the cases opened on them
     needs_confirm: bool = False    # a run takes a confirm, as a `changes` tool's does, though it changes nothing
     events: bool = False    # what it finds happened (a login) and stays in its window: no fix clears it, no Resolve check
     keep_detail: bool = False    # its scheduled runs pass --detail: the stored output is the detail view's, the card
@@ -271,6 +272,7 @@ def _fill(tool, data, host_names, today, local=None):
         raise _SpecError("person_only can't have auto: the safe list would run it with no person")
     tool.label = _label(data.get("label", ""), tool.params)
     tool.triage = _flag(data, "triage", True)
+    tool.look = _flag(data, "look", True)
     tool.needs_confirm = _flag(data, "needs_confirm")
     if tool.needs_confirm and (tool.card or "every" in data):
         raise _SpecError("needs_confirm can't have a card or every: a confirm can't be scheduled")

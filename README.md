@@ -865,6 +865,8 @@ A tool is a folder in a tools folder: `tool.toml` and an executable `run`. Copy 
     # changes = true      # it changes something: never scheduled, only run on a tap or by hk run
     # needs_confirm = true   # it changes nothing, but a run takes a confirm as above: a page run asks once, hk read refuses; it can have no card or every
     # triage = false      # off triage's belt, and its known items get no Security review
+    # look = false        # the daily look leaves out its findings and the cases opened on them (a look's security
+    #                     # item pushes: for a card whose findings must never push)
     # keep_detail = true  # scheduled runs pass --detail and keep it: a tap on the card shows it at once (print the
     #                     # --detail part with Report.detail, which the card leaves out); needs a schedule
     # run_on = "local"    # each host's instance runs on the hub (for tools that read housekeepd's history)
