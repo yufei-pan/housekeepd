@@ -2229,7 +2229,7 @@ def container_flags(c, targets, ips, socks=None):
     reach one of those (`_reaches`), which the CVE watch counts it exposed through; `tunnel/*` reaches every one."""
     flags = []
     for proto, addr, port, inner in c.ports:
-        if port and _reaches(c, socks, proto, inner):
+        if port and _reaches(socks, proto, inner):
             flags += [f for f in sock_flags(Sock(proto, addr or "*", "", port, [], ()), targets, ips) if f not in flags]
     if EVERY_LISTENER in targets:
         if c.addresses:
@@ -2237,23 +2237,18 @@ def container_flags(c, targets, ips, socks=None):
         return flags
     for ip, port in sorted(targets, key=lambda t: (t[1], t[0])):
         flag = "exposed:tunnel/%d" % port
-        if flag not in flags and _reaches(c, socks, "", port) and container_at([c], ip, ips) is not None:
+        if flag not in flags and _reaches(socks, "", port) and container_at([c], ip, ips) is not None:
             flags.append(flag)
     return flags
 
 
-USER_MODE = ("pasta", "slirp4netns")    # podman's user-mode networks (pasta, rootless only in current podman, and the
-#   older slirp4netns): their forwarding may deliver to the namespace's loopback (pasta(1)'s --host-lo-to-ns-lo, once its
-#   default)
-
-
-def _reaches(c, socks, proto, port):
-    """Whether a way into container `c` at its own address and `port` (a published port's container port by its
+def _reaches(socks, proto, port):
+    """Whether a way into a container at its own address and `port` (a published port's container port by its
     `proto`; a tunnel target's by either, "") reaches one of `socks` (`listens`), or None, every listener. Docker's NAT
     and its proxy, podman's bridge and frp all deliver to the container's address, so a listener bound to a loopback
     address alone isn't reached. Where that can't be told, it is: a container port that didn't read (0), a protocol
-    whose listeners aren't read (sctp), a listener whose port didn't read, and a user-mode network (USER_MODE)."""
-    if socks is None or not port or proto not in ("", "tcp", "udp") or c.network.lower().partition(":")[0] in USER_MODE:
+    whose listeners aren't read (sctp), and a listener whose port didn't read."""
+    if socks is None or not port or proto not in ("", "tcp", "udp"):
         return True
     return any(p is None or (p == port and proto in ("", kind) and not loopback) for kind, p, loopback in socks)
 

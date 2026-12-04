@@ -1235,15 +1235,6 @@ def test_a_published_port_whose_listener_cant_be_told_leads_to_every_listener(to
     assert r.findings[net_key("container/svc", C)].text.endswith(": admind (exposed %s) in container svc" % how)
 
 
-def test_a_user_mode_network_leads_every_published_port_to_every_listener(tool, host, fake):
-    """pasta may deliver a published port to the namespace's loopback (--host-lo-to-ns-lo), so on it which port leads
-    to which listener can't be told: every listener counts through every way in, as before."""
-    container_with_programs(host, fake, network="pasta", ports=PUBLISHED)
-    admind_beside(host, fake, port=80, addr="127.0.0.1")
-    r = go(tool, host, fake)
-    assert r.findings[net_key("container/svc", C)].text.endswith(": admind (exposed tcp/8443) in container svc")
-
-
 @pytest.mark.parametrize("where, exposed", [(dict(port=443), True), (dict(port=443, table="udp"), True),
                                             (dict(port=9000), False), (dict(port=443, addr="127.0.0.1"), False)],
                          ids=["its port", "its port, udp", "another port", "loopback"])

@@ -674,13 +674,12 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   and a tunnel target at the container's address to one on the target's port, of either protocol (the tunnel match
   doesn't read which); neither reaches a listener bound to loopback alone. Docker's NAT and its proxy (`docker-proxy ...
   -container-ip <its address> -container-port <port>`, seen on the hosts this was built for), podman's bridge (netavark
-  forwards to the container's address) and frp (it dials that address) all deliver to the container's own address. The
-  words are those ways in alone, a published port's by its host port as before (`tcp/8443` for a listener on a
-  container's published 443). Where which way leads to which listener can't be told, every way in counts, as before
-  (`hkinv._reaches`): a binding whose container port doesn't read, a protocol whose listeners aren't read (sctp), a
-  listener whose address doesn't read, and a user-mode network (podman's pasta, which current podman runs rootless only,
-  or the older slirp4netns), whose forwarding may deliver to the namespace's loopback (pasta(1)'s `--host-lo-to-ns-lo`,
-  once its default). A tunnel target at a container's own bridge address reaches it as a published port does
+  forwards to the container's address; its user-mode pasta runs rootless only, and the watch asks root's engine) and frp
+  (it dials that address) all deliver to the container's own address. The words are those ways in alone, a published
+  port's by its host port as before (`tcp/8443` for a listener on a container's published 443). Where which way leads to
+  which listener can't be told, every way in counts, as before (`hkinv._reaches`): a binding whose container port
+  doesn't read, a protocol whose listeners aren't read (sctp), and a listener whose address doesn't read. A tunnel
+  target at a container's own bridge address reaches it as a published port does
   (`tunnel/<port>`), and while the targets aren't known every container with an address (its own, or its owner's when it
   shares that network) is reached (`tunnel/*`), as the inventory flags it, and through it every listener inside,
   loopback ones too: such a tunnel may run in the container's own network namespace (a listed tunnel program in any
