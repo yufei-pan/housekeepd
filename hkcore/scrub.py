@@ -761,7 +761,7 @@ def _pem_value(v):
 # start of its own that ends one (R101, _piece_spans). Without it, ssh-keygen's default RSA key (3072 bits), stored line
 # by line, hid 14 characters of every other RSA-3072 public key: its 9th body line ends `...AAAAB3NzaC1yc2`, the start
 # of its private section's `ssh-rsa`. And an OpenSSH P-256 key's 4th body line holds, from its 3rd character, its
-# private section's copy of the blob on a `.pub` line's alignment: stored up to a `/` one character past the fixed start
+# private section's copy of the blob on a `.pub` line's alignment: stored up to a `/` at the blob's 55th character
 # (1 key in 64), its tail piece hid the first 54 characters of 1 in 16 other P-256 public keys while a header was its
 # name alone and a tail piece's own start was not counted (R101). Such a start or end counts from PIECE_MIN (8)
 # characters: a shorter header part can't make a piece alone, so it never hides other keys' public material, and
@@ -770,8 +770,9 @@ def _pem_value(v):
 # starts with its point's last 4 bits and its scalar's length, 6 characters on 10 of 200 keys: 2 of the 16 values of
 # those bits, with a 32-byte scalar, 1 key in 16 (over every body line of 200 keys of each of 23 types, R63's probe run
 # again for R101 on 2026-12-04; the 2-character figure over 25 types, 2.5-4.3% of OpenSSH RSA lines, 1.4% of RSA-512's
-# and 0-0.6% of the rest). A real header split by the wrap is 12 to 47 characters at the end of an OpenSSH line, 12 to
-# 40 at its start, or 6 at the start of a P-521 key's 6th body line (its point's length and form byte, so not counted).
+# and 0-0.6% of the rest). A real header split by the wrap is 12 to 47 characters at the end of an OpenSSH line, or 4
+# to 6 at the end of an RSA-3072 or P-521 key's line, and 12 to 40 at its start, or 6 at the start of a P-521 key's 6th
+# body line (its point's length and form byte); one under PIECE_MIN is not counted.
 SSH_HEADER_NAMES = (b"ssh-rsa", b"ssh-dss", b"ssh-ed25519", b"ssh-ed448", b"ecdsa-sha2-nistp256", b"ecdsa-sha2-nistp384",
                     b"ecdsa-sha2-nistp521", b"sk-ssh-ed25519@openssh.com", b"sk-ecdsa-sha2-nistp256@openssh.com")
 # What every key of the type has right after its name (R101): for ECDSA the curve's string, then the point's length and
