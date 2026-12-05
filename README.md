@@ -1515,8 +1515,8 @@ Each is explained in `docs/limitations.md`.
 - A session's `shell` link opens its zellij session on whatever tab zellij last showed, not the session's own tab:
   sessions that are tabs of one zellij session share one link.
 - The public tests don't check a test fixture for real addresses. The maintainer's private leak gate does, before a push
-  from the maintainer's machine; a checkout without that gate (another machine, an outside contributor) could commit a
-  real capture with every test green.
+  from the maintainer's machine while its hook is installed there; a checkout without that gate (another machine, an
+  outside contributor) could commit a real capture with every test green.
 - A Reboot tapped while a daily update runs waits for the update with no limit: a hung update holds it (`systemctl stop
   housekeepd-reboot.timer housekeepd-reboot.service` on the host drops it).
 - A package update started by hand (pacman, apt or dnf in a shell) is not waited for: a Reboot tap cuts it.
