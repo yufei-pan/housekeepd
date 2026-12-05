@@ -2247,7 +2247,7 @@ def _reaches(socks, proto, port):
     `proto`; a tunnel target's by either, "") reaches one of `socks` (`listens`), or None, every listener. Docker's NAT
     and its proxy, podman's bridge and frp all deliver to the container's address, so a listener bound to a loopback
     address alone isn't reached. Where that can't be told, it is: a container port that didn't read (0), a protocol
-    whose listeners aren't read (sctp), and a listener whose port didn't read."""
+    whose listeners aren't read (sctp), and a listener whose address didn't read."""
     if socks is None or not port or proto not in ("", "tcp", "udp"):
         return True
     return any(p is None or (p == port and proto in ("", kind) and not loopback) for kind, p, loopback in socks)

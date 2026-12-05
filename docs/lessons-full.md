@@ -2176,13 +2176,13 @@ entries go last, in the same commit as the change:
 ## 2026-12-04 A record keeps both ends of a mapping its source gives
 - Changed: each entry of `hkinv.Ctr.ports` is `(proto, host address, host port, container port)`, the container port
   read by `_ports` from the binding's key (`443/tcp`), 0 where the key spells none. `hkinv.listens` returns the
-  listeners it finds, `[(tcp or udp, port, bound to loopback alone)]`, where it returned a bool (its two callers take it
-  as true or false, as before). `hkinv.container_flags` takes an optional `socks`, one process's listeners, and then
-  gives only the words of the ways in that lead to one of them (`_reaches`: a published port by its container port and
-  protocol, a tunnel target at the container's address by its port; a listener bound to loopback alone is reached by
-  neither; where it can't be told, every one). The CVE watch's `container_exposure` counts each process of a container
-  on any network but the host's (its own, or another container's it shares) through those alone; the inventory's words
-  stay the whole container's.
+  listeners it finds, `[(tcp or udp, port, bound to loopback alone)]`, where it returned a bool (its caller in
+  `container_runs` takes it as true or false, as before; `container_exposure` passes the list on).
+  `hkinv.container_flags` takes an optional `socks`, one process's listeners, and then gives only the words of the ways
+  in that lead to one of them (`_reaches`: a published port by its container port and protocol, a tunnel target at the
+  container's address by its port; a listener bound to loopback alone is reached by neither; where it can't be told,
+  every one). The CVE watch's `container_exposure` counts each process of a container on any network but the host's (its
+  own, or another container's it shares) through those alone; the inventory's words stay the whole container's.
 - Why we had to change: on a bridge, each listening process of a container counted as exposed through every published
   port and tunnel target of the container: a false label for a program listening on a port no way in leads to, or on
   loopback alone ("lighttpd (exposed tcp/53)" where only the DNS server listens on 53), and a push when its package has
