@@ -2208,7 +2208,48 @@ def test_read_nvme_json_via_run_cmd(tmp_path):
     devs = host.collect_nvme(tmp_path, run)
     assert devs[0]["ctrl"] == "nvme0" and devs[0]["temp"] == pytest.approx(41.85) and devs[0]["model"] == "NV1000"
     assert devs[0]["smart"]["percent_used"] == 3
+    assert devs[0]["serial"] == ""    # no serial file: empty, and so no written-bytes metric
     assert calls == [["nvme", "smart-log", "/dev/nvme0", "-o", "json"]]
+    (tmp_path / "sys/class/nvme/nvme0/serial").write_text("  2337E8A1B2C3        \n")    # padded, as sysfs gives it
+    assert host.collect_nvme(tmp_path, run)[0]["serial"] == "2337E8A1B2C3"
+
+
+def test_written_name_follows_the_drive_not_the_controller():
+    name = host.written_name("CT2000T700SSD3", "2337E8A1B2C3")
+    assert re.fullmatch(r"CT2000T700SSD3-[0-9a-f]{8}", name), name
+    assert host.written_name("CT2000T700SSD3", "2337E8A1B2C3") == name    # the same on every run and host
+    assert host.written_name("CT2000T700SSD3", "2337E8A1B2C4") != name    # another drive of the model: its own name
+    assert host.written_name("Sabrent Rocket 4.0 1TB", "S1").startswith("Sabrent_Rocket_4_0_1TB-")
+    assert host.written_name("??", "S1").startswith("nvme-")    # nothing of the model left: a slug all the same
+    assert host.written_name("NV1", "") is None and host.written_name("NV1", None) is None
+    long_model = "WD PC SN5000S SDEQTSJ-1T00-1002 WITH A VERY LONG NAME"
+    long_name = "nvme_written_bytes." + host.written_name(long_model, "S1")
+    assert len(long_name) == 64    # the whole name fits where Report.metric cuts one, its hash kept
+
+
+def test_nvme_written_reads_whole_counts_only():
+    assert host.nvme_written({"data_units_written": 81228534}) == 81228534 * 512000
+    assert host.nvme_written({"data_units_written": "81228534"}) == 81228534 * 512000    # a 128-bit count as text
+    assert host.nvme_written({"data_units_written": 81228534.0}) == 81228534 * 512000
+    assert host.nvme_written({"data_units_written": 0}) == 0
+    for bad in (True, -1, 1.5, "", "1e9", "x", "１２", None, [1]):
+        assert host.nvme_written({"data_units_written": bad}) is None, bad
+    assert host.nvme_written({}) is None and host.nvme_written(None) is None and host.nvme_written([]) is None
+
+
+def test_main_writes_each_drives_lifetime_writes(tmp_path, monkeypatch):
+    root = build_root(tmp_path)
+    write(root / "sys/class/nvme/nvme0/serial", "S1\n")
+    smart = {"critical_warning": 0, "percent_used": 2, "media_errors": 0, "data_units_written": 1000}
+    table = {**RUN_TABLE, ("nvme", "smart-log", "/dev/nvme0"): (0, json.dumps(smart), "")}
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    host.main([], root=root, run=fake_run(table), interval=0, out=out)
+    metrics = dict(l.split() for l in parse_output(out.getvalue())["metrics"][0].splitlines())
+    assert metrics["nvme_written_bytes." + host.written_name("NV1", "S1")] == "512000000"
+    bare = io.StringIO()    # the fixture's own drive has no serial file and no count: no such metric
+    host.main([], root=build_root(tmp_path / "bare"), run=fake_run(RUN_TABLE), interval=0, out=bare)
+    assert not any(l.startswith("nvme_written_bytes.") for l in parse_output(bare.getvalue())["metrics"][0].splitlines())
 
 
 def test_nvme_mounts_name_the_filesystem_each_controller_holds():

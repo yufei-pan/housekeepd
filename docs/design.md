@@ -241,6 +241,16 @@ one keeps it, the kept name's series goes on with the keeper's fill:
   Where those sit below the keeper's own fill, its series steps up, and for up to 6 h `disk-trend` can print a false
   "fills in about N h" for the keeper where it is at 80% or more.
 
+**An NVMe drive's lifetime writes.** The host card writes `nvme_written_bytes.<name>` for each NVMe controller whose
+SMART log (`nvme smart-log`, read every run for the health columns) holds a Data Units Written count that reads as a
+whole number of 0 or more (a JSON number, or a string of ASCII digits), times 512,000 (one data unit is 1,000 units of
+512 bytes). It is the drive's own counter, kept across boots, so a reader takes the bytes written in any span as the
+difference of two samples. The name (`written_name`) follows the drive, never the controller's number, which a boot may
+give another drive: the model's slug (as a mount's, cut so the whole name fits in 64), a `-`, and 8 hex digits of the
+SHA-256 of the model and the serial (sysfs `serial`). One series is so one drive's counter, and the slug tells a reader
+which model's rating applies. A controller whose serial reads empty has no name and no metric; the core reads nothing
+from these. Two of one host's names share a hash with odds about n² / 2³³ (about 1 in 134 million at 8 drives).
+
 **The inventory** (`tools/inventory`, its readers in `hkinv.py`). Rows of `inventory.KINDS`, read without running anything
 it doesn't know:
 - A host process is one whose `/proc/<pid>/root` is pid 1's by `(st_dev, st_ino)`. A mount namespace of its own doesn't

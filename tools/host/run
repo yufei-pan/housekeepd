@@ -1092,8 +1092,9 @@ def metric_name(mount):
 
 
 def collect_nvme(root, run):
-    """[{"ctrl", "model", "temp", "smart", "timed_out"}] for each controller; smart is {} when it cannot be read, and
-    timed_out says the read timed out (an answer that may still come: the run is incomplete)."""
+    """[{"ctrl", "model", "serial", "temp", "smart", "timed_out"}] for each controller; serial is "" when it cannot be
+    read, smart is {} when it cannot be read, and timed_out says the read timed out (an answer that may still come: the
+    run is incomplete)."""
     devs = []
     for ctrl in sorted(glob.glob(str(root / "sys/class/nvme/nvme*"))):
         name = os.path.basename(ctrl)
@@ -1105,8 +1106,8 @@ def collect_nvme(root, run):
             if raw is not None:
                 temp = raw / 1000.0
                 break
-        devs.append({"ctrl": name, "model": read_text(ctrl + "/model") or "?", "temp": temp, "smart": {},
-                     "timed_out": False})
+        devs.append({"ctrl": name, "model": read_text(ctrl + "/model") or "?",
+                     "serial": read_text(ctrl + "/serial") or "", "temp": temp, "smart": {}, "timed_out": False})
 
     def smart(dev):
         rc, out, _ = run(["nvme", "smart-log", "/dev/" + dev["ctrl"], "-o", "json"], timeout=DISK_READ_S)
@@ -1320,6 +1321,43 @@ def nvme_values(smart):
             return None
         out.append(int(v))
     return tuple(out)
+
+
+# One NVMe data unit: 1000 units of 512 bytes (the NVMe base specification, SMART / Health Information log, Data Units
+# Written).
+NVME_DATA_UNIT = 512000
+# A drive's written-bytes metric name, the part after `nvme_written_bytes.` (19 characters): the model's slug, cut so the
+# whole name fits the 64 where Report.metric cuts one, a `-` and HASH_HEX hex digits. The names that meet are one
+# host's drives (the store keeps them apart by host), so two share a hash with odds about n² / 2³³: about 1 in 134
+# million at 8 drives, the most any host has (2026-12-05).
+WRITTEN_SLUG_MAX = 64 - len("nvme_written_bytes.") - 1 - HASH_HEX
+
+
+def written_name(model, serial):
+    """The name of a drive's `nvme_written_bytes.` metric: the model's slug (each run of characters other than ASCII
+    letters and digits one `_`, the ends trimmed, cut to WRITTEN_SLUG_MAX; `nvme` when nothing is left), a `-`, and
+    HASH_HEX hex digits of the SHA-256 of the model and the serial. It follows the drive, never its controller's number,
+    which a boot may give another drive, so one series is one drive's counter; the slug says which model it is, for a
+    reader that rates the drive. None when the serial is empty: that drive has no name of its own, and no metric."""
+    if not serial:
+        return None
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", model or "").strip("_")[:WRITTEN_SLUG_MAX] or "nvme"
+    digest = hashlib.sha256(("%s\0%s" % (model or "", serial)).encode("utf-8")).hexdigest()[:HASH_HEX]
+    return slug + "-" + digest
+
+
+def nvme_written(smart):
+    """The bytes the host has written to the drive in its life (Data Units Written times NVME_DATA_UNIT), or None when
+    the log holds no count that reads as a whole number of 0 or more. A JSON number or a string of ASCII digits is read,
+    so a tool that prints a 128-bit count as text is read too."""
+    v = smart.get("data_units_written") if isinstance(smart, dict) else None
+    if isinstance(v, str) and re.fullmatch(r"[0-9]+", v.strip()):
+        v = int(v.strip())
+    elif isinstance(v, float) and v.is_integer():
+        v = int(v)
+    if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+        return None
+    return v * NVME_DATA_UNIT
 
 
 def judge_nvme(devs):
@@ -1745,6 +1783,11 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     for dev in nvme_devs:
         if dev["temp"] is not None:
             report.metric("nvme_temp_c." + dev["ctrl"], round(dev["temp"], 2))
+        # the drive's lifetime writes, under a name that follows the drive (written_name), for a reader that judges how
+        # fast a drive is being worn: none when the drive's serial or count can't be read
+        name, written = written_name(dev["model"], dev.get("serial")), nvme_written(dev.get("smart"))
+        if name and written is not None:
+            report.metric("nvme_written_bytes." + name, written)
     report.emit(out)
     return hktool.INCOMPLETE if silent else 0
 
