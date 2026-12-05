@@ -721,7 +721,7 @@ def test_a_forged_digit_in_a_socket_or_a_binding_is_no_crash_and_no_port():
     got = hkinv.parse_ss('tcp LISTEN 0 128 0.0.0.0:80 0.0.0.0:* users:(("x",pid=\u0665,fd=3))\n')
     assert got[0].names == ["kernel"] and got[0].pids == []    # not the pid 5 that int would read
     assert hkinv._ports({"80/tcp": [{"HostPort": "\u00b2", "HostIp": ""}, {"HostPort": "81", "HostIp": ""}]}) == \
-        [("tcp", "", 0), ("tcp", "", 81)]
+        [("tcp", "", 0, 80), ("tcp", "", 81, 80)]
 
 
 class NoSearch(str):
@@ -775,7 +775,7 @@ def test_each_engines_fields_map():
     assert ok and len(got) == 4
     assert got["shop-web"] == Ctr(
         "docker", "shop-web", "example/shop:lts", "sha256:" + "8bfae45f" * 8, "2026-10-21", "always", False,
-        [("tcp", "", 8000), ("tcp", "127.0.0.1", 9443), ("udp", "", 41535)], "shop_default", 2661043, False)
+        [("tcp", "", 8000, 8000), ("tcp", "127.0.0.1", 9443, 9443), ("udp", "", 41535, 53)], "shop_default", 2661043, False)
     assert got["test_run_a"].built == "2026-09-30"    # the image's date, not the container's
 
     ctrs, ok = hkinv.containers(engine_run("podman"), "podman")
@@ -785,7 +785,7 @@ def test_each_engines_fields_map():
         "podman", "model-server", "registry.example/tools/runtime:latest", "sha256:" + "9d22aa11" * 8, "2026-11-04", "no", True,
         [], "host", 42401, False)
     assert got["scratch"].built == "2026-10-30"    # as written, with its numeric offset
-    assert got["scratch"].ports == [("tcp", "", 18080)] and got["scratch"].pid == 0
+    assert got["scratch"].ports == [("tcp", "", 18080, 8080)] and got["scratch"].pid == 0
 
 
 def test_an_engine_asks_its_own_image_store_by_the_images_id():
@@ -798,7 +798,7 @@ def test_an_engine_asks_its_own_image_store_by_the_images_id():
 
 def test_a_port_with_no_host_number_is_still_a_published_port():
     got = by_ctr(hkinv.containers(engine_run("docker"))[0])
-    assert got["kept_on_failure"].ports == [("tcp", "", 0)]
+    assert got["kept_on_failure"].ports == [("tcp", "", 0, 5000)]
 
 
 def test_containers_flags_throwaway():
@@ -936,11 +936,11 @@ def test_a_running_containers_ports_are_the_ones_it_really_publishes():
     """docker run -P and -p 80 have nothing (or a blank host port) in PortBindings, and the real number once it runs."""
     base = json.loads(fixture("docker-inspect.json"))[0]
     live = {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "32768"}], "443/tcp": None}
-    assert one_ctr(running(base, live)).ports == [("tcp", "", 32768)]
+    assert one_ctr(running(base, live)).ports == [("tcp", "", 32768, 80)]
     asked = {"80/tcp": [{"HostIp": "", "HostPort": ""}]}
-    assert one_ctr(running(base, live, asked)).ports == [("tcp", "", 32768)]
+    assert one_ctr(running(base, live, asked)).ports == [("tcp", "", 32768, 80)]
     assert one_ctr(running(base, {"80/tcp": None}, asked)).ports == []    # it says nothing is published
-    assert one_ctr(running(base, {}, asked)).ports == [("tcp", "", 0)]    # it says nothing: what was asked
+    assert one_ctr(running(base, {}, asked)).ports == [("tcp", "", 0, 80)]    # it says nothing: what was asked
 
 
 def test_any_address_is_one_entry_per_port_however_the_engine_spells_it():
@@ -950,14 +950,14 @@ def test_any_address_is_one_entry_per_port_however_the_engine_spells_it():
     live = {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}, {"HostIp": "::", "HostPort": "8080"}],
             "53/udp": [{"HostIp": "", "HostPort": "41535"}, {"HostIp": "127.0.0.1", "HostPort": "41535"},
                        {"HostIp": "0.0.0.0", "HostPort": "41535"}]}
-    assert one_ctr(running(base, live)).ports == [("tcp", "", 8080), ("udp", "", 41535), ("udp", "127.0.0.1", 41535)]
+    assert one_ctr(running(base, live)).ports == [("tcp", "", 8080, 80), ("udp", "", 41535, 53), ("udp", "127.0.0.1", 41535, 53)]
 
 
 def test_a_stopped_containers_ports_are_the_ones_it_was_asked_for():
     base = json.loads(fixture("docker-inspect.json"))[0]
     asked = {"80/tcp": [{"HostIp": "", "HostPort": "8080"}]}
     stale = {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "9999"}]}
-    assert one_ctr(running(base, stale, asked, status=False)).ports == [("tcp", "", 8080)]
+    assert one_ctr(running(base, stale, asked, status=False)).ports == [("tcp", "", 8080, 80)]
 
 
 def test_nulls_and_odd_shapes_in_an_inspect_are_empty_fields():

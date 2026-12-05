@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import time
 
 import hktool
@@ -30,8 +31,8 @@ OsInfo = namedtuple("OsInfo", "id version_id like pretty codename", defaults=(""
 #   only ever compared with a tracker's release names, so it is kept as written
 # origin: the repository's name; "" in no repository; None when the host didn't say (always, for rpm)
 Pkg = namedtuple("Pkg", "name version source source_version origin")
-# ports: (proto, host address, host port) each, no repeats: "" is any address (the engine's 0.0.0.0, :: and unset), and
-# 0 a port the engine picks; addresses: a running one's own addresses on the engine's networks (a bridge's), as `_ip`
+# ports: (proto, host address, host port, container port) each, no repeats: "" is any address (the engine's 0.0.0.0, ::
+# and unset), a host port 0 one the engine picks, a container port 0 one its key doesn't spell; addresses: a running one's own addresses on the engine's networks (a bridge's), as `_ip`
 # spells them, () for none; shares: the name of the container whose network it is on (`--network container:<x>`), whose
 # network, ports and addresses it then holds as its own, "" for none (containers, _shared)
 Ctr = namedtuple("Ctr", "engine name image digest built restart auto_remove ports network pid throwaway addresses shares",
@@ -837,10 +838,10 @@ def _built(run, command, ids):
 def _ports(bindings):
     ports = []
     for key, hosts in _dict(bindings).items():
-        proto = key.partition("/")[2]
+        inner, _, proto = key.partition("/")
         for h in hosts if isinstance(hosts, list) else ():
             port, addr = _str(_dict(h).get("HostPort")), _str(_dict(h).get("HostIp"))
-            entry = (proto or "tcp", "" if addr in WILDCARDS else addr, _port(port) or 0)
+            entry = (proto or "tcp", "" if addr in WILDCARDS else addr, _port(port) or 0, _port(inner) or 0)
             if entry not in ports:
                 ports.append(entry)
     return ports
@@ -1601,16 +1602,34 @@ SOCKETS_LIMIT = 16 << 20
 
 
 def listens(pid, proc="/proc"):
-    """Whether a process holds a listening TCP or an unconnected UDP socket, which `ss -l` lists too, in its own network
+    """The listening TCP and unconnected UDP sockets a process holds, which `ss -l` lists too, in its own network
     namespace, which a container's is and `ss` on the host doesn't see: /proc/<pid>/net lists that namespace's sockets,
-    its fds name its own. One that calls out over TCP or connected UDP doesn't listen."""
+    its fds name its own. [(`tcp` or `udp`, port, bound to a loopback address)] each, [] for none; a port None for one
+    whose address doesn't read. One that calls out over TCP or connected UDP doesn't listen."""
     inodes = {t[8:-1] for _, t in _fd_targets(pid, proc) if t.startswith("socket:[")}
+    found = []
     for name, state in _LISTENING.items() if inodes else ():
         for line in _text(_proc_text("%s/%s/net/%s" % (proc, pid, name), SOCKETS_LIMIT)).splitlines()[1:]:
             f = line.split()
             if len(f) > 9 and f[3] == state and f[9] in inodes:
-                return True
-    return False
+                found.append((name[:3],) + _local_address(f[1]))
+    return found
+
+
+_LOCAL = re.compile(r"([0-9A-F]{8}|[0-9A-F]{32}):([0-9A-F]{4})")
+
+
+def _local_address(text):
+    """(port, loopback) of a /proc/net table's local address, (None, False) for one that doesn't read. The kernel prints
+    the address 32 bits at a time in the host's byte order, so the words are turned back into bytes in that order."""
+    m = _LOCAL.fullmatch(text)
+    if not m:
+        return None, False
+    words = m.group(1)
+    ip = ipaddress.ip_address(b"".join(int(words[i:i + 8], 16).to_bytes(4, sys.byteorder) for i in range(0, len(words), 8)))
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return int(m.group(2), 16), ip.is_loopback
 
 
 def cut_path(path):
@@ -2198,19 +2217,19 @@ def read_tunnels(host_procs, other_procs, run, root, silent, programs):
     return Tunnels(targets, ips, sorted(set(unknown)), changed, True)
 
 
-def container_flags(c, targets, ips):
+def container_flags(c, targets, ips, socks=None):
     """The exposed:* words of a container on a network of its own (a bridge), or on another's (its owner's ports and
     addresses, `Ctr.shares`): each published port's, as a listener's (`sock_flags`), and `exposed:tunnel/<port>` for
     each tunnel target at one of its own addresses (`container_at`), which frp on this host reaches without any port
-    published. What listens inside isn't read here (its sockets are in the container's network namespace, its owner's
-    for a sharer), so the target counts for the whole container, as a published port does; the CVE watch then counts
-    only the container's processes that listen (`listens`). A target named by a host name is never placed at a container
-    (`dialled`). While a tunnel's targets aren't known (EVERY_LISTENER), a running container with an address (its own,
-    or its owner's when it shares that network) is reached by it as every listener on the host is: `exposed:tunnel/*`,
-    whatever it listens on."""
+    published. A target named by a host name is never placed at a container (`dialled`). While a tunnel's targets aren't
+    known (EVERY_LISTENER), a running container with an address (its own, or its owner's when it shares that network)
+    is reached by it as every listener on the host is: `exposed:tunnel/*`, whatever it listens on.
+    Without `socks` these are the words of the whole container (the inventory's). With them, a process's listeners in
+    the container's network namespace, its owner's for a sharer (`listens`), they are the words of the ways in that
+    reach one of those (`_reaches`), which the CVE watch counts it exposed through; `tunnel/*` reaches every one."""
     flags = []
-    for proto, addr, port in c.ports:
-        if port:
+    for proto, addr, port, inner in c.ports:
+        if port and _reaches(socks, proto, inner):
             flags += [f for f in sock_flags(Sock(proto, addr or "*", "", port, [], ()), targets, ips) if f not in flags]
     if EVERY_LISTENER in targets:
         if c.addresses:
@@ -2218,9 +2237,20 @@ def container_flags(c, targets, ips):
         return flags
     for ip, port in sorted(targets, key=lambda t: (t[1], t[0])):
         flag = "exposed:tunnel/%d" % port
-        if flag not in flags and container_at([c], ip, ips) is not None:
+        if flag not in flags and _reaches(socks, "", port) and container_at([c], ip, ips) is not None:
             flags.append(flag)
     return flags
+
+
+def _reaches(socks, proto, port):
+    """Whether a way into a container at its own address and `port` (a published port's container port by its
+    `proto`; a tunnel target's by either, "") reaches one of `socks` (`listens`), or None, every listener. Docker's NAT
+    and its proxy, podman's bridge and frp all deliver to the container's address, so a listener bound to a loopback
+    address alone isn't reached. Where that can't be told, it is: a container port that didn't read (0), a protocol
+    whose listeners aren't read (sctp), and a listener whose address didn't read."""
+    if socks is None or not port or proto not in ("", "tcp", "udp"):
+        return True
+    return any(p is None or (p == port and proto in ("", kind) and not loopback) for kind, p, loopback in socks)
 
 
 def container_at(ctrs, ip, ips):

@@ -1,6 +1,8 @@
 """The CVE tool (tools/cve/run): what it asks, how it judges, what it prints. A made-up host under a temp root, its
 programs' answers faked, the feeds on loopback (FakeFeeds). No test reaches a real feed, /proc or program."""
 import io
+import ipaddress
+import itertools
 import json
 import os
 import re
@@ -61,9 +63,10 @@ def write_maps(world, pid, paths):
 def write_fds(world, pid, targets):
     """/proc/<pid>/fd, each of `targets` a descriptor's link: a path, or `socket:[inode]` and the like."""
     base = world.root / "proc" / str(pid) / "fd"
-    base.mkdir()
+    base.mkdir(exist_ok=True)
+    held = len(os.listdir(str(base)))
     for n, target in enumerate(targets):
-        os.symlink(target, str(base / str(n + 3)))
+        os.symlink(target, str(base / str(held + n + 3)))
 
 
 def write_tty(world, pid, tty):
@@ -71,16 +74,24 @@ def write_tty(world, pid, tty):
     (world.root / "proc" / str(pid) / "stat").write_text("%d (x) S 1 1 1 %d %s\n" % (pid, tty, " ".join(["1"] * 15)))
 
 
-def write_socket(world, pid, inode, table="tcp", state="0A", port=5432):
+def kernel_address(text):
+    """An address as /proc/net prints it on this host: 32 bits at a time, each in the host's byte order."""
+    raw = ipaddress.ip_address(text).packed
+    return "".join("%08X" % int.from_bytes(raw[i:i + 4], sys.byteorder) for i in range(0, len(raw), 4))
+
+
+def write_socket(world, pid, inode, table="tcp", state="0A", port=5432, addr=None, local=None):
     """A socket in /proc/<pid>/net/<table>, the table of the process's own network namespace: `0A` TCP's LISTEN, `01`
-    ESTABLISHED (UDP's for a connected socket), `07` an unconnected UDP socket."""
+    ESTABLISHED (UDP's for a connected socket), `07` an unconnected UDP socket. Bound to `addr`, any address of the
+    table's IP version unless named; `local` is the whole local address field as written (one that doesn't read)."""
     net = world.root / "proc" / str(pid) / "net"
     net.mkdir(exist_ok=True)
+    local = local or "%s:%04X" % (kernel_address(addr or ("::" if table.endswith("6") else "0.0.0.0")), port)
     with (net / table).open("a") as f:
         if not f.tell():
             f.write("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n")
-        f.write("   0: 00000000:%04X 00000000:0000 %s 00000000:00000000 00:00000000 00000000   999        0 %d 1\n"
-                % (port, state, inode))
+        f.write("   0: %s 00000000:0000 %s 00000000:00000000 00:00000000 00000000   999        0 %d 1\n"
+                % (local, state, inode))
 
 
 class Host(World):
@@ -350,7 +361,7 @@ def test_a_listener_is_a_listening_tcp_or_unconnected_udp_socket_of_its_own(tool
     assert not hkinv.listens(80, proc)    # no table read
     write_socket(host, 80, 12)    # a pipe's inode number is no socket's
     write_socket(host, 80, 11, table, state)
-    assert hkinv.listens(80, proc) == listens
+    assert bool(hkinv.listens(80, proc)) == listens
 
 
 def test_a_listener_is_read_from_the_processs_own_namespace(tool, host):
@@ -363,6 +374,48 @@ def test_a_listener_is_read_from_the_processs_own_namespace(tool, host):
     assert not hkinv.listens(80, proc)
     write_socket(host, 80, 11)
     assert hkinv.listens(80, proc)
+
+
+@pytest.mark.parametrize("table, addr, want", [
+    ("tcp", "0.0.0.0", ("tcp", 443, False)), ("tcp", "198.51.100.5", ("tcp", 443, False)),
+    ("tcp", "127.0.0.1", ("tcp", 443, True)), ("tcp", "127.0.0.11", ("tcp", 443, True)),
+    ("tcp6", "::", ("tcp", 443, False)), ("tcp6", "::1", ("tcp", 443, True)), ("tcp6", "::ffff:127.0.0.1", ("tcp", 443, True)),
+    ("udp", "0.0.0.0", ("udp", 443, False)), ("udp6", "2001:db8::5", ("udp", 443, False)), ("udp6", "::1", ("udp", 443, True))])
+def test_a_listener_is_read_with_its_port_and_whether_only_loopback_reaches_it(tool, host, table, addr, want):
+    host.proc(80, "/usr/bin/server")
+    listen_inside(host, 80, table=table, addr=addr)
+    assert hkinv.listens(80, str(host.root / "proc")) == [want]
+
+
+@pytest.mark.skipif(sys.byteorder != "little", reason="the lines of a little-endian kernel (x86, arm64)")
+@pytest.mark.parametrize("table, local, want", [
+    ("tcp", "0100007F:1538", ("tcp", 5432, True)), ("tcp", "0B00007F:A217", ("tcp", 41495, True)),
+    ("tcp", "00000000:0035", ("tcp", 53, False)), ("udp", "0200A8C0:0035", ("udp", 53, False)),
+    ("tcp6", "00000000000000000000000001000000:1538", ("tcp", 5432, True)),
+    ("tcp6", "00000000000000000000000000000000:0050", ("tcp", 80, False)),
+    ("tcp6", "0000000000000000FFFF00000100007F:0050", ("tcp", 80, True))])
+def test_a_listeners_address_is_read_as_a_little_endian_kernel_prints_it(tool, host, table, local, want):
+    """Five local addresses as an x86 kernel wrote them in containers' namespaces (127.0.0.11 is docker's resolver
+    there), and two in the kernel's format that no capture held (a private address, an IPv4-mapped loopback), so the
+    test's own writer (`kernel_address`) is not the only judge of the reader."""
+    host.proc(80, "/usr/bin/server")
+    listen_inside(host, 80, table=table, local=local)
+    assert hkinv.listens(80, str(host.root / "proc")) == [want]
+
+
+def test_each_of_a_processs_listeners_is_read_with_its_own_port_and_loopback(tool, host):
+    host.proc(80, "/usr/bin/server")
+    listen_inside(host, 80, 80, addr="127.0.0.1")
+    listen_inside(host, 80, 443)
+    listen_inside(host, 80, 9000)
+    assert hkinv.listens(80, str(host.root / "proc")) == [("tcp", 80, True), ("tcp", 443, False), ("tcp", 9000, False)]
+
+
+@pytest.mark.parametrize("local", ["ZZZZZZZZ:01BB", "0100007F", "0100007F:1BB", "0100007f:01BB", "00000000000000000000000001000000"])
+def test_a_listener_whose_address_does_not_read_has_no_port(tool, host, local):
+    host.proc(80, "/usr/bin/server")
+    listen_inside(host, 80, local=local)
+    assert hkinv.listens(80, str(host.root / "proc")) == [("tcp", None, False)]
 
 
 def test_a_folder_held_open_is_not_a_file_of_its_package(tool, host, fake):
@@ -885,10 +938,15 @@ def container_with_programs(host, fake, name="svc", network="bridge", ports=None
             name=package, version=version, eco="Debian:12")
 
 
-def listen_inside(host, pid, inode=4430):
-    """`pid` holding a listening TCP socket in its own network namespace, as `hkinv.listens` reads it."""
+INODES = itertools.count(4430)
+
+
+def listen_inside(host, pid, port=443, table="tcp", addr=None, local=None):
+    """`pid` holding a listening socket in its own network namespace, as `hkinv.listens` reads it: TCP's, or an
+    unconnected UDP one for a `udp` table; on any address unless `addr` names one (`write_socket`). One socket a call."""
+    inode = next(INODES)
     write_fds(host, pid, ["socket:[%d]" % inode])
-    write_socket(host, pid, inode, port=443)
+    write_socket(host, pid, inode, table, "07" if table.startswith("udp") else "0A", port, addr, local)
 
 
 def package_in(fake, root, package, path, cve=C):
@@ -933,10 +991,13 @@ def test_a_host_network_container_programs_enter_net(tool, host, fake):
 
 @pytest.mark.parametrize("owned", [True, False], ids=["its package", "no package"])
 def test_a_bridge_container_counts_as_exposed_only_its_programs_that_listen(tool, host, fake, owned):
-    """A DNS container's shape (the user's pick, 2026-12-02, "Count only listeners"): its server listens in the
-    container's network namespace and its cron daemon (busybox) beside it on nothing, so busybox's package stays out of
-    `net`. The server's package enters it; a server no package lists is named, as before."""
-    container_with_programs(host, fake, ports=DNS)
+    """A DNS container's shape (the user's pick, 2026-12-02, "Count only listeners"): its server listens on the
+    published port, TCP and UDP, in the container's network namespace and its cron daemon (busybox) beside it on
+    nothing, so busybox's package stays out of `net`. The server's package enters it; a server no package lists is
+    named, as before."""
+    container_with_programs(host, fake, ports=DNS, listens=False)
+    listen_inside(host, 70, 53)
+    listen_inside(host, 70, 53, "udp")
     cron_beside(host, fake)
     if not owned:
         (host.root / "containers/svc/var/lib/dpkg/info/webd.list").write_text("/usr/sbin/other\n")
@@ -1039,8 +1100,9 @@ def bridged_address(host):
     host.answers[("docker", "inspect")] = (0, json.dumps(item), "")
 
 
-def tunnel_to_bridge(host, monkeypatch, port=80):
-    """A tunnel whose target is the bridge address of the container `svc` (198.51.100.5), which publishes no port."""
+def tunnel_to_bridge(host, monkeypatch, port=443):
+    """A tunnel whose target is the bridge address of the container `svc` (198.51.100.5), which publishes no port, on
+    `port`: by default the one its server listens on (`container_with_programs`)."""
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
     host.put("etc/t.toml", '[[proxies]]\nlocalIP = "198.51.100.5"\nlocalPort = %d\n' % port)
     host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
@@ -1053,7 +1115,7 @@ def test_a_tunnel_target_at_a_containers_bridge_address_puts_its_programs_in_net
     assert not go(tool, host, fake).of("net", A)    # no port published, no tunnel: not exposed
     tunnel_to_bridge(host, monkeypatch)
     r = go(tool, host, fake)
-    assert r.rc == 0 and "webd (exposed tunnel/80)" in r.findings[net_key("container/svc")].text
+    assert r.rc == 0 and "webd (exposed tunnel/443)" in r.findings[net_key("container/svc")].text
     assert not r.of("net", B)    # the image's other packages stay out, as for a published port
 
 
@@ -1130,6 +1192,123 @@ def test_while_a_tunnels_targets_are_not_known_a_bridge_containers_programs_are_
     assert not r.of("net", B)    # the image's other packages stay out, as for a published port
     (host.root / "proc/70/exe").unlink()    # its root reads, its process isn't listed
     assert "Exposure not known: svc" in go(tool, host, fake)
+
+
+# -- which way into a container leads to which listener ----------------------------------------------------------------
+
+WAYS_IN = {"443/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8443"}], "80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}],
+           "53/udp": [{"HostIp": "0.0.0.0", "HostPort": "53"}]}
+
+
+def admind_beside(host, fake, **where):
+    """admind (its package's CVE C high) in the container `svc` (container_with_programs) beside its server, listening
+    as `where` says (`listen_inside`)."""
+    program_in(host, fake, host.root / "containers/svc", 71, "/usr/sbin/admind", "admind")
+    listen_inside(host, 71, **where)
+
+
+@pytest.mark.parametrize("where, how", [
+    (dict(port=80), "tcp/8080"), (dict(port=53, table="udp"), "udp/53"), (dict(port=80, table="tcp6", addr="::"), "tcp/8080"),
+    (dict(port=9000), None), (dict(port=80, addr="127.0.0.1"), None), (dict(port=80, table="tcp6", addr="::1"), None),
+    (dict(port=53), None), (dict(port=80, table="udp"), None),
+    (dict(local="ZZZZZZZZ:0050"), "tcp/8080, tcp/8443, udp/53")],
+    ids=["a published port", "udp", "IPv6 on ::", "an unpublished port", "loopback", "IPv6 loopback",
+         "tcp on a udp port", "udp on a tcp port", "an address that doesn't read"])
+def test_a_containers_process_is_exposed_through_the_published_ports_that_lead_to_its_listener(tool, host, fake, where,
+                                                                                                how):
+    """Docker's NAT and its proxy, and podman's bridge, deliver a published port to the container's own address on its
+    container port: webd on 443 is reached through 8443 alone, and admind through the port it listens on, never on
+    loopback alone. A listener whose port doesn't read counts through every way in, as before."""
+    container_with_programs(host, fake, ports=WAYS_IN)
+    admind_beside(host, fake, **where)
+    r = go(tool, host, fake)
+    if how:
+        assert r.findings[net_key("container/svc", C)].text.endswith(": admind (exposed %s) in container svc" % how)
+    else:
+        assert not r.of("net", C)
+    assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed tcp/8443) in container svc")
+    assert r.rc == 0 and "Exposure not known" not in r
+
+
+def test_a_process_listening_on_several_ports_is_exposed_through_the_ways_in_that_lead_to_each(tool, host, fake):
+    """Each listener is matched on its own: webd on loopback 80 is not reached through 8080, on 443 it is through 8443,
+    and on 9000 no published port leads to it."""
+    container_with_programs(host, fake, ports=dict(PUBLISHED, **{"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]}),
+                            listens=False)
+    listen_inside(host, 70, 80, addr="127.0.0.1")
+    listen_inside(host, 70, 443)
+    listen_inside(host, 70, 9000)
+    r = go(tool, host, fake)
+    assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed tcp/8443) in container svc")
+    assert r.rc == 0 and "Exposure not known" not in r
+
+
+@pytest.mark.parametrize("bindings, how", [
+    ({"web/tcp": [{"HostIp": "0.0.0.0", "HostPort": "9000"}]}, "tcp/9000"),
+    ({"9/sctp": [{"HostIp": "0.0.0.0", "HostPort": "9"}]}, "sctp/9")], ids=["no container port", "sctp"])
+def test_a_published_port_whose_listener_cant_be_told_leads_to_every_listener(tool, host, fake, bindings, how):
+    """A binding whose container port doesn't read, or whose protocol's listeners aren't read, counts for every listener
+    in the container, loopback ones too, as before: which it leads to can't be told."""
+    container_with_programs(host, fake, ports=dict(PUBLISHED, **bindings))
+    admind_beside(host, fake, port=80, addr="127.0.0.1")
+    r = go(tool, host, fake)
+    both = ", ".join(sorted([how, "tcp/8443"]))
+    assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed %s) in container svc" % both)
+    assert r.findings[net_key("container/svc", C)].text.endswith(": admind (exposed %s) in container svc" % how)
+
+
+@pytest.mark.parametrize("where, exposed", [(dict(port=443), True), (dict(port=443, table="udp"), True),
+                                            (dict(port=9000), False), (dict(port=443, addr="127.0.0.1"), False)],
+                         ids=["its port", "its port, udp", "another port", "loopback"])
+def test_a_tunnel_target_at_a_containers_address_leads_to_the_listeners_on_its_port(tool, host, fake, monkeypatch,
+                                                                                    where, exposed):
+    """frp dials the container's address on the target's port, either protocol (the tunnel match doesn't read which):
+    webd on 443 is reached, and admind as it listens."""
+    container_with_programs(host, fake)
+    tunnel_to_bridge(host, monkeypatch, port=443)
+    admind_beside(host, fake, **where)
+    r = go(tool, host, fake)
+    assert "webd (exposed tunnel/443)" in r.findings[net_key("container/svc")].text
+    assert (net_key("container/svc", C) in r.findings) == exposed
+    if exposed:
+        assert "admind (exposed tunnel/443)" in r.findings[net_key("container/svc", C)].text
+
+
+def test_while_a_tunnels_targets_are_not_known_a_containers_loopback_listener_is_exposed_through_it(tool, host, fake,
+                                                                                                    monkeypatch):
+    """Such a tunnel may run in the container's own network namespace (a listed tunnel program in a container makes
+    the targets not known, hkinv.read_tunnels), where it reaches loopback: every listener counts through `tunnel/*`."""
+    container_with_programs(host, fake, ports=PUBLISHED)
+    bridged_address(host)
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: None)
+    admind_beside(host, fake, port=80, addr="127.0.0.1")
+    r = go(tool, host, fake)
+    assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed tcp/8443, tunnel/*) in container svc")
+    assert r.findings[net_key("container/svc", C)].text.endswith(": admind (exposed tunnel/*) in container svc")
+
+
+def test_a_listener_on_an_owners_network_is_exposed_only_through_the_ports_that_lead_to_it(tool, host, fake):
+    """A VPN container publishes the port of the app on its network; its own client listens on its tunnel's UDP port,
+    which no published port leads to, so the client is not exposed and the app is."""
+    container_with_programs(host, fake, network="container:" + ctr_id("vpn-gw"))
+    program_in(host, fake, host.container_root("vpn-gw"), 80, "/usr/sbin/vpnd", "vpnd")
+    listen_inside(host, 80, 51820, "udp")
+    item = json.loads(host.answers[("docker", "inspect")][1]) + [ctr("vpn-gw", pid=80, ports=PUBLISHED)]
+    host.answers[("docker", "inspect")] = (0, json.dumps(item), "")
+    r = go(tool, host, fake)
+    assert r.rc == 0 and "Exposure not known" not in r and not r.of("net", C)
+    assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed tcp/8443) in container svc")
+
+
+def test_a_container_reached_where_nothing_listens_is_exposure_not_known_whatever_listens_elsewhere(tool, host, fake):
+    """Its server listens on loopback alone, which the published port doesn't reach, and admind beside it on a port
+    no way in leads to: no process is exposed, and what the port leads to can't be told (a sandboxed child, a service
+    not up yet), so the card says so."""
+    container_with_programs(host, fake, ports=PUBLISHED, listens=False)
+    listen_inside(host, 70, 443, addr="127.0.0.1")
+    admind_beside(host, fake, port=9000)
+    r = go(tool, host, fake)
+    assert r.rc == 0 and "Exposure not known: svc" in r and not r.of("net", A) and not r.of("net", C)
 
 
 def test_exposure_that_cannot_be_told_is_counted_not_clear(tool, host, fake):
