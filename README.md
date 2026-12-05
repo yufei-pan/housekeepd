@@ -1457,7 +1457,8 @@ Each is explained in `docs/limitations.md`.
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
 - A program that a listener hands requests to without listening itself (an app server behind a Unix socket, a CGI
-  helper) doesn't count as exposed, so a high-rated remote CVE in its source package doesn't push for it alone; a
+  helper), or that listens only where no way in leads (a TCP backend behind a reverse proxy) while a tunnel's targets
+  are known, doesn't count as exposed, so a high-rated remote CVE in its source package doesn't push for it alone; a
   known-exploited one still does when it runs as a service.
 - The CVE watch reads an interpreter's script from its command line by one rule for every interpreter: a value given as
   its own word after a flag the watch doesn't list (`perl -I /dir`, `php -d k=v`) is read as the script, which can count
