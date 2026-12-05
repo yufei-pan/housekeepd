@@ -1545,7 +1545,8 @@ change takes it. Reviewers read this first and don't raise these again.
   maintainer's private leak gate does, over every file and all history, on every push from the maintainer's machine and
   as the acceptance step of each build. Someone working on the public repo where that gate isn't installed (another
   machine, an outside contributor) could commit a real capture and no test would go red. A push from the maintainer's
-  machine would still be blocked.
+  machine would still be blocked while the hook is installed and executable there (each checked push prints a
+  `pre-push: the leak gate passed` line).
 - Why: the check was a second address finder, in the tests: it took a review finding in each of two rounds, and it can't
   share code with the gate (the gate must judge the tree it scans by its own copy). Nobody asked for it; the plan that
   split the public repo out added it.
