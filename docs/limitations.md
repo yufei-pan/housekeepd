@@ -644,21 +644,29 @@ change takes it. Reviewers read this first and don't raise these again.
 
 ### A program reached only through a listener doesn't count as exposed
 - Kind: known limitation.
-- What the operator sees: the CVE watch counts a program as exposed only where the program listens itself, on the host
-  and in a container alike. A program that a listener hands requests to without listening itself, such as an app
-  server behind a Unix socket (php-fpm, gunicorn or puma behind a web server, on the host or in the same container) or
-  a CGI helper, is not counted as exposed: a high-rated remote CVE in its package raises no `cve:net` finding and no
-  push for it (one does when another program of the same source package listens itself: CVEs are matched by source
-  package). A known-exploited CVE in it still pushes when it runs as a service as the watch runs (every 6 hours); a CGI
-  helper runs only while it serves a request, so a run seldom sees it (not measured), and one started from a terminal
-  doesn't count (see "A known-exploited CVE in a program run from a terminal doesn't push").
-- Why: which program a listener hands its requests to is written in the listener's config (its upstreams, its
-  handlers), which the watch doesn't read. Counting every program that listens on a Unix socket would bring back part
-  of the over-count that the listener rule removed, such as a supervisor's control socket.
+- What the operator sees: the CVE watch counts a program as exposed only where something outside reaches the place it
+  listens itself, or may (through a tunnel whose targets aren't known), on the host and in a container alike. A program
+  that a listener hands requests to without listening itself, such as an app server behind a Unix socket (php-fpm,
+  gunicorn or puma behind a web server, on the host or in the same container) or a CGI helper, is not counted as
+  exposed, nor is one that listens only where no way in leads, such as a TCP backend behind a reverse proxy in its
+  container or another (on the host: on loopback alone, and no tunnel's target leads to its port; in a container: on
+  loopback alone, or on a port (of its protocol) that no published port or tunnel target leads to; both only while a
+  tunnel's targets are known): a high-rated remote CVE in its package raises no `cve:net` finding and no push for it
+  (one does when another program of the same source package listens itself: CVEs are matched by source package). A
+  known-exploited CVE in it still pushes when it runs as a service as the watch runs (every 6 hours); a CGI helper runs
+  only while it serves a request, so a run seldom sees it (not measured), and one started from a terminal that listens
+  on no TCP or UDP port doesn't count (see "A known-exploited CVE in a program run from a terminal doesn't push").
+- Why: which program a listener hands its requests to is written in the listener's config (its upstreams, its handlers),
+  which the watch doesn't read. The watch's ways in are the published ports and the tunnel targets, so a container's
+  port that neither publishes nor tunnels to is reached only through such a program, as far as the watch can tell; a way
+  in it doesn't read (a VPN client's forwarded port, say) is not counted. Counting every program that listens on a Unix
+  socket would bring back part of the over-count that the listener rule removed, such as a supervisor's control socket.
 - Revisit when: such a program's remote CVE is seen unpushed.
 - Approved: 2026-12-04, chief's decision (not the user's words; the user may reverse it), on the user's pick of
-  2026-12-02, "Count only listeners (Recommended)", whose text said: "A program reached only through the listener (a
-  CGI helper, say) would stop counting as exposed, the same as on the host."
+  2026-12-02, "Count only listeners (Recommended)", whose text said: "A program reached only through the listener (a CGI
+  helper, say) would stop counting as exposed, the same as on the host." Widened the same day to a program that listens
+  only where no way in leads (a TCP backend behind a reverse proxy): chief's decision (not the user's words; the user
+  may reverse it, "count proxied backends as exposed"), recording the shape of that pick's "the same as on the host".
 
 ### Some interpreter command lines credit the wrong script as exposed, or none
 - Kind: known limitation.
