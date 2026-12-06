@@ -16,8 +16,8 @@ package (by its source name; pacman's tracker names no source, so its package na
 Go binary, a uv, npm or cargo tool: `program/<name>`), or a kept container (`container/<name>`):
 - `cve:kev/<carrier>:<CVE>`: on CISA's known-exploited list, and a service or a kept running container's process runs,
   maps or has open a file of it, or one of its files is setuid;
-- `cve:net/<carrier>:<CVE>`: remote, no login, high impact, on a program exposed beyond loopback and the tailnet, or by a
-  tunnel.
+- `cve:net/<carrier>:<CVE>`: remote, no login, high impact, on a program exposed beyond loopback and the tailnet, by a
+  tunnel, or through a VPN interface in its container's network.
 Each tier prints one `group` block per carrier, `cve:kev/<carrier>` and `cve:net/<carrier>`, the start of its members'
 keys: a carrier's CVEs in a tier are one finding, one case and one push, and each keeps its own key. A carrier's group
 closes when it is fixed, whatever else carries its CVEs, and a new carrier of an old CVE is new. Everything else is a
@@ -588,19 +588,21 @@ def container_exposure(c, members, by_pid, targets, ips, proc):
     """(exposed, reached): the processes of container `c` that something outside reaches, each with how, and whether
     anything outside reaches the container. A process that listens on nothing is not exposed, whatever runs beside it,
     as on the host. On the host's network each process is reached through its own listeners. On one of its own, the
-    container is reached through its published ports and a tunnel target at its own address (hkinv.container_flags,
-    the inventory's words too), and each of its processes through those of them that lead to one of its listeners in
-    the container's network namespace (`hkinv.listens`): a published port's container port, a tunnel target's port, and
-    while a tunnel's targets aren't known every listener; where that can't be told, all of them (`hkinv._reaches`)."""
+    container is reached through its published ports, a tunnel target at its own address and a VPN interface in its
+    network (`hkinv.has_vpn`; hkinv.container_flags, the inventory's words too), and each of its processes through
+    those of them that lead to one of its listeners in the container's network namespace (`hkinv.listens`): a
+    published port's container port, a tunnel target's port, while a tunnel's targets aren't known every listener, and
+    a VPN every one not bound to loopback alone; where that can't be told, all of them (`hkinv._reaches`)."""
     if c.network.lower() == "host":
         exposed = [(p, how_of(by_pid.get(p.pid, ()))) for p in members]
         exposed = [(p, how) for p, how in exposed if how]
         return exposed, bool(exposed)
-    reached = hkinv.container_flags(c, targets, ips)
+    vpn = hkinv.has_vpn(c.pid, proc)
+    reached = hkinv.container_flags(c, targets, ips, vpn=vpn)
     exposed = []
     for p in members if reached else ():
         socks = hkinv.listens(p.pid, proc)
-        how = how_of(hkinv.container_flags(c, targets, ips, socks)) if socks else None
+        how = how_of(hkinv.container_flags(c, targets, ips, socks, vpn)) if socks else None
         if how:
             exposed.append((p, how))
     return exposed, bool(reached)
@@ -637,7 +639,7 @@ def container_subjects(r, ctrs, procs, host_key, by_pid, targets, ips, taken):
         twice = c.name in r.members    # docker's and podman's: the name can't say whose processes load what
         if main is None or main.root_key == host_key:
             r.members[c.name] = None
-            if c.network.lower() == "host" or hkinv.container_flags(c, targets, ips):  # loopback: nothing outside
+            if c.network.lower() == "host" or hkinv.container_flags(c, targets, ips, vpn=hkinv.has_vpn(c.pid, r.proc)):
                 unknown.append(c.name)
             continue
         members = [p for p in procs if p.root_key == main.root_key]

@@ -4,9 +4,11 @@ the socket and process readers the Security card shares.
 
 Nothing here runs a program it doesn't know, and nothing read from a container decides anything: its text is a name
 passed on as data. A path in a container is read only through read_contained, since a kernel walk would restart an
-absolute link at our root, the host's. A host path goes through go_info, version_file, file_hash or folder_names, which
-also keep to the host's off-limits list; a run without that list fails, as every tool's does (hktool.off_limits). Those
-take a `root`, the host's own by default, that a test points at a temp tree: the path they name and judge stays the host's.
+absolute link at our root, the host's; has_vpn's read of a container's sysfs is the one exception, through the same
+walker but crossing mounts, since that sysfs is a mount read_contained doesn't enter. A host path goes through go_info,
+version_file, file_hash or folder_names, which also keep to the host's off-limits list; a run without that list fails,
+as every tool's does (hktool.off_limits). Those take a `root`, the host's own by default, that a test points at a temp
+tree: the path they name and judge stays the host's.
 
 `ok` in a return says the source answered; an empty list with ok true is an answer, and with ok false it says nothing."""
 from collections import namedtuple
@@ -1616,6 +1618,47 @@ def listens(pid, proc="/proc"):
     return found
 
 
+IFF_TUN = 0x0001    # tun_flags' bit for a tun, not a tap (include/uapi/linux/if_tun.h)
+VPN_DEVTYPES = {"DEVTYPE=wireguard", "DEVTYPE=ovpn"}
+#   a WireGuard device's `uevent` line and that of OpenVPN's in-tree data-channel device: the driver core prints a
+#   device type's name so (drivers/base/core.c), `wireguard` (drivers/net/wireguard/device.c) and `ovpn`
+#   (drivers/net/ovpn/main.c, OVPN_FAMILY_NAME); neither device has tun_flags
+SYSFS_LIMIT = 1 << 16
+#   a sysfs attribute is one page at most, and stat gives each the page's size: 64 KiB is Linux's largest page (arm64)
+_TUN_FLAGS = re.compile(r"0x[0-9a-f]{1,8}")    # the kernel prints tun_flags as "0x%x" (drivers/net/tun.c)
+
+
+def has_vpn(pid, proc="/proc"):
+    """Whether the network namespace of `pid` (a container's) has a VPN interface: a tun, a WireGuard device, or
+    OpenVPN's in-tree data-channel device (`ovpn`). Its interfaces are the kernel's list of that namespace,
+    /proc/<pid>/net/dev, read as `listens` reads its sockets, and each one's kind is told by what the kernel says of it
+    in the sysfs the engine mounts at the container's /sys in that namespace: only the tun driver's devices have
+    `tun_flags`, which alone decide for them (IFF_TUN set for a tun; a tap has IFF_TAP and is no VPN), and the others'
+    `uevent` names their type (VPN_DEVTYPES). That sysfs is a mount of its own, which read_contained doesn't enter, so
+    it is read with `_read` crossing mounts: the walker still keeps every step inside the container's root. A listed
+    interface where neither reads (no `tun_flags`, and no `uevent`) counts as a VPN, as a listener whose address doesn't
+    read reaches every way in (`_reaches`): can't tell, so it counts. A host's /sys bound over a container's own shows
+    the host's devices, so each listed interface the host has no entry for counts too, which labels a container with no
+    VPN in it. A list that can't be read (the process gone) is no VPN: every other read of the container fails then
+    too. The tailnet's interface is left out by its name (TAILNET_IFACES, as `beyond` leaves it out on the host): it
+    leads from the tailnet alone."""
+    root = "%s/%s/root" % (proc, pid)
+    for line in _text(_proc_text("%s/%s/net/dev" % (proc, pid))).splitlines()[2:]:
+        name = line.partition(":")[0].strip()
+        if name in TAILNET_IFACES:
+            continue
+        flags = _read(root, "sys/class/net/%s/tun_flags" % name, SYSFS_LIMIT)
+        if flags is not None:
+            flags = _text(flags).strip()
+            if _TUN_FLAGS.fullmatch(flags) and int(flags, 16) & IFF_TUN:
+                return True
+            continue
+        uevent = _read(root, "sys/class/net/%s/uevent" % name, SYSFS_LIMIT)
+        if uevent is None or not VPN_DEVTYPES.isdisjoint(_text(uevent).split()):
+            return True
+    return False
+
+
 _LOCAL = re.compile(r"([0-9A-F]{8}|[0-9A-F]{32}):([0-9A-F]{4})")
 
 
@@ -2217,20 +2260,26 @@ def read_tunnels(host_procs, other_procs, run, root, silent, programs):
     return Tunnels(targets, ips, sorted(set(unknown)), changed, True)
 
 
-def container_flags(c, targets, ips, socks=None):
+def container_flags(c, targets, ips, socks=None, vpn=False):
     """The exposed:* words of a container on a network of its own (a bridge), or on another's (its owner's ports and
     addresses, `Ctr.shares`): each published port's, as a listener's (`sock_flags`), and `exposed:tunnel/<port>` for
     each tunnel target at one of its own addresses (`container_at`), which frp on this host reaches without any port
     published. A target named by a host name is never placed at a container (`dialled`). While a tunnel's targets aren't
     known (EVERY_LISTENER), a running container with an address (its own, or its owner's when it shares that network)
-    is reached by it as every listener on the host is: `exposed:tunnel/*`, whatever it listens on.
+    is reached by it as every listener on the host is: `exposed:tunnel/*`, whatever it listens on. With `vpn` (its
+    network has a VPN interface, `has_vpn`), whatever the VPN forwards reaches every listener there beyond loopback,
+    since which port it forwards, if any, isn't read (the user's pick, 2026-12-05): `exposed:vpn/*`, one word, as the
+    dozens of unconnected UDP sockets a program may hold, on ports that change every run, would otherwise each be one.
     Without `socks` these are the words of the whole container (the inventory's). With them, a process's listeners in
     the container's network namespace, its owner's for a sharer (`listens`), they are the words of the ways in that
-    reach one of those (`_reaches`), which the CVE watch counts it exposed through; `tunnel/*` reaches every one."""
+    reach one of those (`_reaches`), which the CVE watch counts it exposed through; `tunnel/*` reaches every one, and
+    `vpn/*` every one not bound to loopback alone."""
     flags = []
     for proto, addr, port, inner in c.ports:
         if port and _reaches(socks, proto, inner):
             flags += [f for f in sock_flags(Sock(proto, addr or "*", "", port, [], ()), targets, ips) if f not in flags]
+    if vpn and (socks is None or any(not loopback for _, _, loopback in socks)):
+        flags.append("exposed:vpn/*")
     if EVERY_LISTENER in targets:
         if c.addresses:
             flags = [f for f in flags if not f.startswith("exposed:tunnel/")] + ["exposed:tunnel/*"]
