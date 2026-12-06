@@ -1376,7 +1376,7 @@ class AgentRunner:
     def person_allowed(self, case_id):
         """Whether the case's live process runs a call a person allowed on its prompt, from the Allow until that call's
         result, its turn's end or the process's end: `/api/run` then takes any run that names the case as by hand, not
-        matched to the command. The rule and what it does not follow: docs/design.md, "A turn's run a person allowed"."""
+        matched to the command. The rule, and what it does not follow: design.md, "A turn's run a person allowed"."""
         with self._lock:
             proc = self._procs.get(case_id)
             return proc is not None and bool(proc.allowed)
