@@ -27,7 +27,8 @@ DEFAULT_TIMEOUT = 30.0
 DEFAULT_ORDER = 1000
 CONFIRM_REQUIRED = "confirm required"    # a run that takes `confirm`, without it; `hk read` knows these words
 # Why a `person_only` tool did not run (Engine.run_now's door), filled with the tool's name twice and the host's name
-PERSON_ONLY = "%s runs only when a person asks: its button on an open finding, the Tools list, or hk run %s --host %s"
+PERSON_ONLY = ("%s runs only when a person asks: its button on an open finding, the Tools list, or hk run %s --host %s "
+               "(typed, or a Claude turn's command a person allowed on its prompt)")
 # Why a `page_only` tool did not run (Engine.run_now's door), filled with the tool's name
 PAGE_ONLY = "%s runs only from the page (a tap or the Tools form there)"
 HOSTS_TOOL = "hosts"    # the core's own findings about whole hosts: a tool can't take the name (they share the key)

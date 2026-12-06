@@ -995,12 +995,16 @@ class Fake:
         return task
 
     def do_ask(self, step):
-        """"description" is sent only when given: Bash and Read requests had one, a question or plan none."""
+        """"description" is sent only when given: Bash and Read requests had one, a question or plan none. "until" is a
+        file the call, once allowed, runs until (60 s at most), as `tool`'s does: a command that takes a while after its
+        Allow. An interrupt while it runs is not played (a test of one uses a `tool` step)."""
         ask = step["ask"]
         extra = {k: ask[k] for k in ("agent_id", "requires_user_interaction", "description") if k in ask}
         id, allowed = self.prompt(ask["tool"], ask.get("input", {}), ask.get("parent"), ask.get("withdraw", False),
                                   **extra)
         if allowed is not None:
+            if step.get("until"):
+                self.run_until(step["until"], time.monotonic() + 60)
             self.tool_result(id, step.get("output", ""), False if ask["tool"] == "Bash" else None, ask.get("parent"))
 
     def do_question(self, step):

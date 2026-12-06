@@ -2002,12 +2002,13 @@ sections point to it.
 - **Asked where a run starts:** `Engine.run_now`, the door of every run but a card's own (its scheduled run and the
   Resolve check's, which take no arguments and restart nothing). It raises `ValueError("not run: unit-restart <unit>
   <why>")` unless the run is `by_hand`, a required keyword, so no caller can skip the question. `/api/run` takes
-  `by_hand` as a boolean (absent is false); only `hk run` and the page's Tools form send it, and the server never takes
-  a run that names a case as by hand (`hk` sends a Claude turn's case from `HK_CASE`). What each caller answers:
+  `by_hand` as a boolean (absent is false); only `hk run` and the page's Tools form send it, and the server takes a run
+  that names a case (`hk` sends a Claude turn's case from `HK_CASE`) as by hand only while the call that runs it is one
+  a person allowed on its prompt ("A turn's run a person allowed", below). What each caller answers:
   - a finding's button, or a button in a detail view: 400 with the words, nothing runs, no offer follows;
   - a fix code's tap: 202, the code is used, and the case's timeline and the result push say `Restart <unit> failed:
     not run: ...` (`run_fix` has no check of its own: one place decides what runs);
-  - a Claude turn's `hk run`: 400, exit 2, with the words;
+  - a Claude turn's `hk run`: 400, exit 2, with the words, unless a person allowed the call that runs it;
   - an auto-run: `could not run`, and its rule pauses with the words. A rule starts only from a button in its card's
     run text, which the filter has already cleared, so this needs the list to change during that run, or a button
     `parse()` reads and the filter does not (no shipped tool prints one).
@@ -2034,8 +2035,8 @@ sections point to it.
 - The list is about `unit-restart` only: a tool that starts its own unit (the updates' Retry) follows its own rules.
 
 **Tools only a person starts.** A tool whose tool.toml says `person_only = true` (the shipped `reboot`) is kept off
-every automatic path. It runs only when asked by hand (`hk run <tool> --host <host>`, the Tools list) or by a tap on its
-button on an open finding. Each check below reads the mark from the tool it found by name, in any case, at each ask,
+every automatic path. It runs only when asked by hand (`hk run <tool> --host <host>`, typed or in a Claude turn's command
+a person allowed on its prompt; the Tools list) or by a tap on its button on an open finding. Each check below reads the mark from the tool it found by name, in any case, at each ask,
 and stores its answer nowhere.
 - **At load** (`toolspec`): it needs `changes = true` (a card's scheduled run never passes the door, so the mark would
   mean nothing there), and `auto` beside it makes a broken tool. So the safe list, which runs only `auto` tools, can
@@ -2057,7 +2058,8 @@ and stores its answer nowhere.
   What each caller gets:
   - the finding's button on the home page: it runs, after its one confirm, with no offer;
   - `hk run` and the page's Tools form (`by_hand`): it runs;
-  - a Claude turn's `hk run` (it names its case), by hand or not: 400, exit 2, with the words;
+  - a Claude turn's `hk run` (it names its case): it runs while the call that runs it is one a person allowed on its
+    prompt; otherwise 400, exit 2, with the words;
   - a fix code's tap (a code can't be made for it; one kept from before the mark): 202, the code is used, and the
     case's timeline and the result push say `<label> failed: not run: …`;
   - an auto-run: none can exist, since the tool can't be `auto`.
@@ -2066,9 +2068,23 @@ and stores its answer nowhere.
   included, is by hand.
 
   What the rule guards: triage's fixes, the safe list, a case's fix codes, a push's one-tap actions, and the `hk run` of
-  a housekeepd turn (it names its case). What it does not: it is no wall against a root process. A Claude turn runs as
-  root, and with the user's approval of its command it can reboot a host, as it could already with `ssh` or `systemctl
-  reboot`. The rule keeps the automatic paths off the tool; it does not claim a person is behind every `by_hand` run.
+  a housekeepd turn that no person allowed. What it does not: it is no wall against a root process. A Claude turn runs
+  as root, and with a person's Allow on its command it reboots a host through `hk run`, as it could with `ssh` or
+  `systemctl reboot`. The rule keeps the automatic paths off the tool; it does not claim a person is behind every
+  `by_hand` run.
+
+**A turn's run a person allowed.** Every `hk run` of a Claude turn takes a tap: the core's ask rules give each word of
+`hk` that isn't a read a prompt, in every mode (`agentrules.ask_rules`). An Allow on that prompt is the person's word on
+the command they read, as their own `hk run` is, so while the call runs, `/api/run` takes a run that names its case as
+by hand (`Agent.person_allowed`), and both doors that ask `by_hand` let it through: a `person_only` tool, and a unit on
+the site's no-restart list. The runner keeps the tool_use id of each call a person allowed (an Allow on the page, a
+push or a typed `hk prompt`; a question's pick or a plan's approval is no command), in `_settle`, before Claude Code
+hears the answer, so the call's `hk run` can't come first; the call counts from then until its result (`proc.tools`).
+Not followed, so refused as before, with the words: a subagent's call (its events aren't read), a background command
+(its result comes when it starts, before its `hk run` reaches the server), and a run from inside a command no prompt
+asked about (a script). A command that runs `hk run` while another call a person allowed is running gets through too,
+in the same turn: the rule keeps the automatic paths off, and a turn that hides a run in a script can reboot with `ssh`
+anyway.
 
 **Tools only the page starts.** A tool whose tool.toml says `page_only = true` goes further: it runs only for a request
 the page made, so no `hk run` reaches it, the one typed in the user's own terminal included. It is for a tool whose run

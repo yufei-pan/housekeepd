@@ -766,7 +766,8 @@ def cmd_run(client, argv):
         return 0
     tool, host, args, detail, raw, _ = parsed
     # typed at a prompt: the user's own word, so a unit on the site's no-restart list runs too (`by_hand`); a Claude
-    # turn's run also names its case (`_stream_tool`), and the server never takes that as by hand
+    # turn's run also names its case (`_stream_tool`), and the server takes that as by hand only while the call that
+    # runs it is one a person allowed on its prompt
     payload = {"tool": tool, "args": args, "detail": detail, "confirm": True, "by_hand": True}
     return _stream_tool(client, payload, host, raw)
 

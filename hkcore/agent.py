@@ -421,6 +421,9 @@ class _Process:
         self.live_text = ""
         self.subagents = {}    # task id -> its description
         self.prompted = set()    # tool_use ids that had a prompt: a denial of one is ours, not a block
+        # tool_use ids a person allowed on their prompt (`_settle`): while one runs, a run its case asks for is that
+        # person's own word (`person_allowed`)
+        self.allowed = set()
         self.blocked = set()    # tool_use ids with a block's line
         self.stop_at = None    # when this process began to be stopped
         self.termed = False
@@ -1351,6 +1354,9 @@ class AgentRunner:
         if row is None:
             raise PromptGone(PROMPT_GONE)
         proc = asked["proc"]
+        if state == "allowed" and row["kind"] == "tool":    # before the CLI hears it: the call's `hk run` comes at once
+            with self._lock:
+                proc.allowed.add(asked["tool_use_id"])
         try:
             if state == "denied":
                 with self._lock:
@@ -1363,6 +1369,16 @@ class AgentRunner:
         with self._lock:
             self._arm_close(proc)
         return row
+
+    def person_allowed(self, case_id):
+        """Whether the case's live turn is running a call a person allowed on its prompt (an Allow on the page, a push or
+        a typed `hk prompt`; a question's pick or a plan's approval is no command): from the Allow until the call's
+        result. `/api/run` then takes a run that names the case as that person's own word, as a typed `hk run` is: they
+        saw the command and allowed it. Only the main agent's calls count, as only theirs are followed (`proc.tools`): a
+        subagent's call, or a background command (its result comes when it starts), is not."""
+        with self._lock:
+            proc = self._procs.get(case_id)
+            return proc is not None and any(id in proc.tools for id in proc.allowed)
 
     def _prompt_over(self, id, asked, outcome):
         """Memory forgets it, its `asked` line, a push still queued is withdrawn, and the case goes back to `running` when
