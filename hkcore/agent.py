@@ -421,8 +421,9 @@ class _Process:
         self.live_text = ""
         self.subagents = {}    # task id -> its description
         self.prompted = set()    # tool_use ids that had a prompt: a denial of one is ours, not a block
-        # tool_use ids a person allowed on their prompt (`_settle`), until that call's result at any depth (`_on_event`)
-        # or the turn's end (`_tools_end`): while one is here, a run its case asks for is that person's own word
+        # tool_use ids a person allowed on their prompt (`_settle`), until that call's result at any depth (`_on_event`),
+        # the turn's end (`_tools_end`) or the process's end (`_finish`): while one is here, a run its case asks for is
+        # that person's own word
         # (`person_allowed`)
         self.allowed = set()
         self.blocked = set()    # tool_use ids with a block's line
@@ -1374,8 +1375,8 @@ class AgentRunner:
 
     def person_allowed(self, case_id):
         """Whether the case's live process runs a call a person allowed on its prompt, from the Allow until that call's
-        result or its turn's end: `/api/run` then takes a run that names the case as that person's own word. The rule
-        and what it does not follow: docs/design.md, "A turn's run a person allowed"."""
+        result, its turn's end or the process's end: `/api/run` then takes any run that names the case as by hand, not
+        matched to the command. The rule and what it does not follow: docs/design.md, "A turn's run a person allowed"."""
         with self._lock:
             proc = self._procs.get(case_id)
             return proc is not None and bool(proc.allowed)
@@ -2109,6 +2110,8 @@ class AgentRunner:
         code = proc.popen.wait()
         proc.stderr_reader.join(STDERR_WAIT_S)
         self._drop_stdin(proc)    # from here no one flushes this outbox, and a message still reaches it until below
+        with self._lock:    # its calls ended with it: no person's Allow outlives the process, a daemon's stop included
+            proc.allowed.clear()
         if self._daemon_stopping(proc, code):
             self._hold_words(proc, True)
             with self._lock:    # where a Stop writes its own word. After the words, which read the row's state. A write

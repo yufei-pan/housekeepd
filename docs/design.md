@@ -2069,16 +2069,16 @@ below reads the mark from the tool it found by name, in any case, at each ask, a
   As with the no-restart list, any other `hk run`, one typed in a Claude Code session in the user's own terminal
   included, is by hand.
 
-  What the rule guards: triage's fixes, the safe list, a case's fix codes, a push's one-tap actions, and the `hk run` of
+  What the rule guards: triage's fixes, the safe list, a case's fix codes, a push's one-tap fix actions, and the `hk run` of
   a housekeepd turn while no command a person allowed runs. What it does not: it is no wall against a root process. A
   Claude turn runs as root, and with a person's Allow on its command it reboots a host through `hk run`, as it could
   with `ssh` or `systemctl reboot`. The rule keeps the automatic paths off the tool; it does not claim a person is
   behind every `by_hand` run.
 
 **A turn's run a person allowed.** A Claude turn's `hk run` (it names its case) is by hand while a command a person
-allowed on its prompt in that turn runs: from the Allow until that call's result, or its turn's end. Every `hk run` of a
-turn gets a prompt in the modes that ask (`agentrules.ask_rules`); in `dontAsk` it is refused with no prompt, so nothing
-is allowed. An Allow is the person's word on the command they read, as their own `hk run` is, so while that call runs
+allowed on its prompt in that turn runs: from the Allow until that call's result, its turn's end or its process's end.
+Every `hk run` of a turn gets a prompt in the modes that ask (`agentrules.ask_rules`); in `dontAsk` it is refused with no
+prompt, so nothing is allowed. An Allow is the person's word on the command they read, as their own `hk run` is, so while that call runs
 `/api/run` takes a run that names its case as by hand (`AgentRunner.person_allowed`), and both doors that ask `by_hand`
 let it through: a `person_only` tool, and a restart the no-restart rule refuses (a unit on the site's list, a unit that
 stops or isolates the host, and any unit while the list can't be read).
@@ -2086,14 +2086,16 @@ stops or isolates the host, and any unit while the list can't be read).
   a subagent's. A question's pick or a plan's approval is no command.
 - How: `_settle` keeps the allowed call's tool_use id before Claude Code hears the answer, so the call's `hk run` can't
   come first. The id goes at that call's result, read at any depth (of a subagent's events, that is all that is read),
-  and at the turn's result or the process's end (`_tools_end`).
+  and at the turn's result (`_tools_end`) or the process's end (`_finish`, a daemon's stop included).
 - Not followed, so refused as before, with the words: a command still running after its call's result (a background
   command, whose result comes when it starts, or one Claude Code moves to the background when it outlasts its
   timeout), or after its turn's result.
 - The run is not matched to the command: any run that names the case while an allowed call runs is by hand, from that
   command, from inside it or from another call beside it. A command a person allowed runs whatever it holds (a script's
-  `systemctl reboot` as well as its `hk run reboot`), so a door inside it would add nothing; a run hidden beside it is
-  the approved "The agent runs as root, and its rules narrow it without walling it in" (docs/limitations.md).
+  `systemctl reboot` as well as its `hk run reboot`), so a door inside it would add nothing; a run hidden beside it (a
+  verb no ask rule matches, such as a quoted `hk "run"`) is the approved "The agent runs as root, and its rules narrow it
+  without walling it in" (docs/limitations.md), by which a turn could already reach the door as by hand with no Allow at
+  all, by dropping `HK_CASE` the same way, or reboot with `ssh`.
 
 **Tools only the page starts.** A tool whose tool.toml says `page_only = true` goes further: it runs only for a request
 the page made, so no `hk run` reaches it, the one typed in the user's own terminal included. It is for a tool whose run

@@ -2200,7 +2200,7 @@ entries go last, in the same commit as the change:
   a command a person allowed on its prompt in that turn runs (`AgentRunner.person_allowed`; docs/design.md, "A turn's
   run a person allowed": the runner keeps the tool_use id of each call, the main agent's or a subagent's, allowed from
   the page, a push, `hk tui` or a typed `hk prompt`, in `_settle`, before Claude Code hears the answer, until that
-  call's result or its turn's end). So `Engine.run_now`'s two doors that ask `by_hand`, a `person_only` tool (the
+  call's result, its turn's end or its process's end). So `Engine.run_now`'s two doors that ask `by_hand`, a `person_only` tool (the
   reboot) and a restart the no-restart rule refuses, let it through. Before, a run that named a case was never by hand.
   A question's pick or a plan's approval is no command and counts for nothing; a command still running after its
   call's result (a background command) or its turn's result is not followed and is refused as before. The
