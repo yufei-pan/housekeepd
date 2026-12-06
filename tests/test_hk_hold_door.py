@@ -17,6 +17,8 @@ from hkcore import engine as hkengine
 from hkcore import triage
 from hkcore.toolspec import load_tools
 from test_hk_engine import HOSTS, RUN, feed, make_engine, make_tools, result
+from test_hk_tool_inventory import World, ctr, docker
+import hkinv
 
 ARGS = {"container": "bot-core", "reason": "copy the settings out first", "weigh_start": "1900000000"}
 INVENTORY = [("container", "docker", "bot-core", "sha256:1", "image:example/bot:latest running"),
@@ -56,9 +58,9 @@ def cve_finding(e, key, host="vps"):
                                   seen_streak=1, missing_streak=0, expires=None, kind="security")
 
 
-def refused(e, code, **kw):
+def refused(e, code, host="vps", **kw):
     with pytest.raises(hkengine.HoldRefused) as caught:
-        e.run_now("update-hold", "vps", {**ARGS, **kw}, False, None, by_hand=True, confirm=True)
+        e.run_now("update-hold", host, {**ARGS, **kw}, False, None, by_hand=True, confirm=True)
     assert caught.value.code == code and str(caught.value).startswith("not run: update-hold: ")
     assert str(caught.value).endswith("[%s]" % code)
     return str(caught.value)
@@ -79,8 +81,22 @@ def test_a_container_the_door_allows_runs(e):
                                          ("crowded", "exposed:+7")])
 def test_an_exposed_container_is_refused_by_hand_too(e, name, flags):
     words = refused(e, hkengine.HOLD_EXPOSED, container=name)
-    assert "%s on vps is exposed beyond loopback and the tailnet (%s)" % (name, flags) in words
+    assert "%s on vps is exposed (%s)" % (name, flags) in words
     assert holds(e) == []
+
+
+def test_a_container_whose_network_has_a_vpn_is_never_held(e, tmp_path, monkeypatch):
+    """The inventory tool flags it `exposed:vpn/*` (the user's pick, 2026-12-05: "count it as exposed"), so its rows
+    make the door refuse a hold of it, as of any exposed container."""
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: [])    # the run's tar has the list; not here
+    world = World(tmp_path / "host")
+    root = world.container_root("box")
+    world.proc(70, "/usr/bin/appd", root=root)
+    world.interfaces(70, root, {"lo": "ether", "eth0": "ether", "tun0": "tun"})
+    docker(world, [ctr("box", pid=70)])
+    e.store.inventory_apply("web1", list(world.go(load_run("inventory")).rows.values()), True, e.clock.t + 60)
+    words = refused(e, hkengine.HOLD_EXPOSED, host="web1", container="box")
+    assert "box on web1 is exposed (exposed:vpn/*)" in words
 
 
 def test_a_container_the_inventory_has_no_row_for_is_refused(e):

@@ -171,9 +171,10 @@ OFF_NO_WHY = "turned off"    # the reason when nobody gave one: Tool.off is neve
 
 
 # A hold (a tool whose tool.toml says `holds_container`) passes run_now's door only for a container that is not exposed
-# beyond loopback and the tailnet (the inventory's `exposed:*` flags), that the inventory knows, and that carries no open
-# known-exploited or exposed CVE finding (the user's pick of 2026-11-26, Q46: a hold never delays an exposed container
-# or a known-exploited fix). Each refusal names its code, in its words and in /api/run's `code`.
+# (the inventory's `exposed:*` flags: beyond loopback and the tailnet, a tunnel, a VPN in its network), that the
+# inventory knows, and that carries no open known-exploited or exposed CVE finding (the user's pick of 2026-11-26, Q46:
+# a hold never delays an exposed container or a known-exploited fix). Each refusal names its code, in its words and in
+# /api/run's `code`.
 HOLD_EXPOSED, HOLD_UNKNOWN, HOLD_CVE = "hold_exposed", "hold_not_in_inventory", "hold_cve"
 # `hk hold` (Engine.hold): the scout's hold runs this core tool, which takes `container`, `reason` and `weigh_start` from
 # the caller and `skip` from the tool's own default (a site's list of what its run leaves out); its own refusals are its
@@ -913,7 +914,7 @@ class Engine:
         exposed = sorted({f for r in rows for f in (r["flags"] or "").split() if f.startswith("exposed:")})
         if exposed:
             raise HoldRefused(HOLD_EXPOSED, NOT_RUN % (
-                "%s: %s on %s is exposed beyond loopback and the tailnet (%s), and an exposed container is never held "
+                "%s: %s on %s is exposed (%s), and an exposed container is never held "
                 "[%s]" % (tool.name, name, host.name, ", ".join(exposed), HOLD_EXPOSED)))
         for key in hold_cve_keys(name):
             if self.store.open_finding(CVE_TOOL, host.name, key) is not None:

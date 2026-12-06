@@ -16,10 +16,12 @@ import time
 
 import pytest
 
-from hk_testlib import HK, KERNEL_CANARY, FakeFeeds, kernel_entries, kernel_records, load_run, py39
+from hk_testlib import HK, KERNEL_CANARY, FakeFeeds, kernel_entries, kernel_records, load_run, make_tool, py39
 import hkinv
 from hkinv import OsInfo
 from hkcore import blocks
+from hkcore.toolspec import load_tools
+from test_hk_engine import HOSTS as ENGINE_HOSTS, RUN as ENGINE_RUN, SIX_H, calls, feed, make_engine, wait
 from test_hk_hkinv import go_binary
 from test_hk_tool_inventory import World, ctr, ctr_id, docker, listener, uv_tool
 
@@ -1309,6 +1311,124 @@ def test_a_container_reached_where_nothing_listens_is_exposure_not_known_whateve
     admind_beside(host, fake, port=9000)
     r = go(tool, host, fake)
     assert r.rc == 0 and "Exposure not known: svc" in r and not r.of("net", A) and not r.of("net", C)
+
+
+VPN = {"lo": "ether", "eth0": "ether", "tun0": "tun"}    # an OpenVPN client's container (World.interfaces)
+
+
+@pytest.mark.parametrize("kind, exposed", [("tun", True), ("wireguard", True), ("ovpn", True), ("tap", False),
+                                           ("tailnet", False)])
+def test_a_containers_listener_behind_a_vpn_interface_is_exposed_through_it(tool, host, fake, kind, exposed):
+    """The user's pick, 2026-12-05 ("count it as exposed"): a VPN client's forwarded port leads into the container's
+    network from the internet, and which port it forwards isn't read, so every listener there beyond loopback counts,
+    as `vpn/*`, with no port published. A tap or the tailnet's interface is no such way in."""
+    container_with_programs(host, fake)
+    name = "tailscale0" if kind == "tailnet" else "vpn0"
+    host.interfaces(70, host.root / "containers/svc", {"lo": "ether", "eth0": "ether", name: kind})
+    r = go(tool, host, fake)
+    assert r.rc == 0 and "Exposure not known" not in r and not r.of("net", B)
+    if exposed:
+        assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed vpn/*) in container svc")
+    else:
+        assert not r.of("net", A)
+
+
+def test_behind_a_vpn_a_loopback_listener_is_not_exposed_and_one_beyond_it_is(tool, host, fake):
+    """webd listens on loopback alone, which the VPN's interface doesn't reach; admind on all addresses, TCP and UDP,
+    which it does. The published port still leads to 443 alone."""
+    container_with_programs(host, fake, ports=PUBLISHED, listens=False)
+    listen_inside(host, 70, 443, addr="127.0.0.1")
+    admind_beside(host, fake, port=41234)
+    listen_inside(host, 71, 41234, "udp")
+    host.interfaces(70, host.root / "containers/svc", VPN)
+    r = go(tool, host, fake)
+    assert r.findings[net_key("container/svc", C)].text.endswith(": admind (exposed vpn/*) in container svc")
+    assert r.rc == 0 and not r.of("net", A) and "Exposure not known" not in r
+
+
+@pytest.mark.parametrize("table, addr, exposed", [("tcp6", "::", True), ("udp6", "::", True), ("tcp6", "::1", False),
+                                                  ("udp6", "::1", False)])
+def test_behind_a_vpn_an_ipv6_listener_on_every_address_counts_and_one_on_loopback_doesnt(tool, host, fake, table,
+                                                                                          addr, exposed):
+    """On `::`, every address, the VPN's interface reaches it; on `::1` alone, loopback, it doesn't, and with nothing
+    else listening the container reads `Exposure not known`."""
+    container_with_programs(host, fake, listens=False)
+    listen_inside(host, 70, 41234, table, addr)
+    host.interfaces(70, host.root / "containers/svc", VPN)
+    r = go(tool, host, fake)
+    assert r.rc == 0 and bool(r.of("net", A)) is exposed and ("Exposure not known: svc" in r) is not exposed
+    if exposed:
+        assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed vpn/*) in container svc")
+
+
+@pytest.mark.parametrize("how", ["not seen", "on the host's root"])
+def test_a_vpn_containers_unseen_process_is_exposure_not_known(tool, host, fake, how):
+    """A container whose main process isn't seen, or runs on the host's root, has no processes of its own to judge:
+    one a VPN interface reaches, publishing nothing, reads `Exposure not known`, as one a published port reaches. The
+    host's own processes are not its: a host daemon's listener counts nothing for it."""
+    container_with_programs(host, fake)
+    root = host.root / "containers/svc"
+    if how == "not seen":
+        (host.root / "proc/70/exe").unlink()    # its root reads, its process isn't listed
+    else:
+        shutil.rmtree(str(host.root / "proc/70"))
+        host.proc(70, "/usr/sbin/webd")
+        host.put("var/lib/dpkg/status", "Package: webd\nStatus: install ok installed\nVersion: 2.0-1\n\n")
+        listen_inside(host, 1, 22)    # a host daemon on that root, beyond loopback
+        root = host.root
+    host.interfaces(70, root, VPN)
+    assert "Exposure not known: svc" in go(tool, host, fake)
+
+
+def test_an_app_on_a_vpn_containers_network_is_exposed_through_the_vpn(tool, host, fake):
+    """An app behind a VPN container (`network_mode: service:<vpn>`), publishing nothing: its listener counts through
+    the VPN, and so does the VPN client's own socket beyond loopback (every listener there, as the user's pick says)."""
+    container_with_programs(host, fake, network="container:" + ctr_id("vpn-gw"))
+    gateway = host.container_root("vpn-gw")
+    program_in(host, fake, gateway, 80, "/usr/sbin/vpnd", "vpnd")
+    listen_inside(host, 80, 41194, "udp")
+    item = json.loads(host.answers[("docker", "inspect")][1]) + [ctr("vpn-gw", pid=80)]
+    host.answers[("docker", "inspect")] = (0, json.dumps(item), "")
+    host.interfaces(80, gateway, VPN)
+    host.interfaces(70, host.root / "containers/svc", VPN)    # the same network: the kernel shows it to both
+    r = go(tool, host, fake)
+    assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed vpn/*) in container svc")
+    assert r.findings[net_key("container/vpn-gw", C)].text.endswith(": vpnd (exposed vpn/*) in container vpn-gw")
+    assert r.rc == 0 and "Exposure not known" not in r
+
+
+def test_a_host_network_containers_vpn_interface_is_the_hosts_and_changes_nothing(tool, host, fake):
+    container_with_programs(host, fake, network="host")
+    host.interfaces(70, host.root / "containers/svc", VPN)
+    host.ss = listener("0.0.0.0", 9443, "webd", 70)
+    assert go(tool, host, fake).findings[net_key("container/svc")].text.endswith(
+        ": webd (exposed tcp/9443) in container svc")
+
+
+@pytest.fixture
+def watch(tmp_path):
+    """The real Engine with the shipped CVE watch's tool.toml (a stand-in run: each run's output is fed to it), in a
+    folder of its own beside the host's."""
+    folder = tmp_path / "engine"
+    make_tool(folder / "tools", "cve", (HK / "tools/cve/tool.toml").read_text(), ENGINE_RUN)
+    e = make_engine(folder, tools=load_tools(folder / "tools", [h.name for h in ENGINE_HOSTS]))
+    yield e
+    e.close()
+    e.store.close()
+
+
+def test_a_high_rated_remote_cve_behind_a_vpn_pushes_as_exposed(tool, host, fake, watch):
+    """Through the real Engine, as for any `net` item: the first whole run is the silent baseline, and the VPN's
+    interface turning up makes webd's CVE a new exposed item, which pushes."""
+    container_with_programs(host, fake)
+    first = go(tool, host, fake)
+    assert first.rc == 0 and not first.of("net", A)
+    feed(watch, "cve", "hub", [], extra=first.text, step=SIX_H)
+    host.interfaces(70, host.root / "containers/svc", VPN)
+    feed(watch, "cve", "hub", [], extra=go(tool, host, fake).text, step=SIX_H)
+    wait(watch)
+    [(kind, text)] = [c[:2] for c in calls(watch)]
+    assert kind == "security" and text.startswith("hub: %s remote, no login, high impact: webd (exposed vpn/*)" % A)
 
 
 def test_exposure_that_cannot_be_told_is_counted_not_clear(tool, host, fake):

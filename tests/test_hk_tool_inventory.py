@@ -111,6 +111,31 @@ class World:
             (root / "etc/os-release").write_text("ID=debian\nVERSION_ID=12\n")
         return root
 
+    def interfaces(self, pid, root, kinds, listed=None):
+        """The network interfaces of `pid`'s namespace as the kernel shows them, `kinds` {name: kind}: their names in
+        /proc/<pid>/net/dev (or only those `listed`), and in the sysfs at `root`/sys, as the engine mounts it in that
+        namespace, each one's folder linked from class/net as the kernel links it. A `tun` and a `tap` have the tun
+        driver's `tun_flags` (as a real host printed them: an OpenVPN client's tun, a VM's tap, Tailscale's tun as
+        `tailnet`), and `wireguard`, `ovpn` (OpenVPN's in-tree data-channel device) and `bridge` name their type in
+        their `uevent`; an `ether` (a veth) has neither."""
+        (self.root / "proc" / str(pid) / "net").mkdir(exist_ok=True)
+        (self.root / "proc" / str(pid) / "net" / "dev").write_text(
+            "Inter-|   Receive                                                |  Transmit\n"
+            " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls "
+            "carrier compressed\n"
+            + "".join("%6s: %7d %7d %4d %4d %4d %5d %10d %9d %8d %7d %4d %4d %4d %5d %7d %10d\n" % ((name,) + (0,) * 16)
+                      for name in (kinds if listed is None else listed)))    # shaped like net/core/net-procfs.c's
+        (root / "sys/class/net").mkdir(parents=True, exist_ok=True)
+        for n, (name, kind) in enumerate(kinds.items()):
+            folder = root / "sys/devices/virtual/net" / name
+            folder.mkdir(parents=True)
+            os.symlink("../../devices/virtual/net/" + name, str(root / "sys/class/net" / name))
+            devtype = "DEVTYPE=%s\n" % kind if kind in ("wireguard", "ovpn", "bridge") else ""
+            (folder / "uevent").write_text("%sINTERFACE=%s\nIFINDEX=%d\n" % (devtype, name, n + 1))
+            flags = {"tun": "0x3001", "tap": "0x7002", "tailnet": "0x5101"}.get(kind)
+            if flags:
+                (folder / "tun_flags").write_text(flags + "\n")
+
     def __call__(self, argv, timeout=10, errors="replace"):
         assert timeout, "every run call has a timeout: %r" % (argv,)
         self.calls.append(list(argv))
@@ -1805,6 +1830,137 @@ def test_exposed_flags():
                               {"127.0.0.1", "::1", "100.64.0.1"})
     assert got == {1: ["exposed:tcp/80"], 3: ["exposed:tunnel/41700"], 4: ["exposed:tunnel/41700"],
                    6: ["exposed:tunnel/41702"]}
+
+
+# -- a VPN interface in a container's network ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("kind, vpn", [("tun", True), ("wireguard", True), ("ovpn", True), ("tap", False),
+                                       ("ether", False), ("bridge", False)])
+def test_a_tun_a_wireguard_or_an_ovpn_device_in_a_containers_network_is_a_vpn(world, kind, vpn):
+    """Told by what the kernel says of the device: `tun_flags` with IFF_TUN, or a `uevent` naming its type
+    (DEVTYPE=wireguard, or DEVTYPE=ovpn for OpenVPN's in-tree data-channel device, which has no `tun_flags`); another
+    type (DEVTYPE=bridge) is none. The name here says nothing; the tailnet's is left out by its name (below)."""
+    root = world.container_root("box")
+    world.proc(70, "/usr/sbin/vpnd", root=root)
+    world.interfaces(70, root, {"lo": "ether", "eth0": "ether", "wg-or-tun": kind})
+    assert hkinv.has_vpn(70, str(world.root / "proc")) is vpn
+
+
+def test_the_tailnets_interface_is_no_vpn_as_on_the_host(world):
+    """Left out by its name, `tailscale0`, as the host's rule leaves it out (`beyond`): it leads from the tailnet
+    alone."""
+    root = world.container_root("box")
+    world.proc(70, "/usr/sbin/tailscaled", root=root)
+    world.interfaces(70, root, {"lo": "ether", "eth0": "ether", "tailscale0": "tailnet"})
+    assert not hkinv.has_vpn(70, str(world.root / "proc"))
+
+
+@pytest.mark.parametrize("how", ["no entry", "no uevent", "no sysfs"])
+def test_an_interface_whose_kind_cant_be_read_counts_as_a_vpn(world, how):
+    """Can't tell, so it counts, as a listener whose address doesn't read reaches every way in: an interface the
+    kernel lists with no entry in the container's /sys (a host /sys bound over its own shows the host's devices, which
+    may lack it), or with neither `tun_flags` nor a `uevent` that reads; and so a container with no /sys to read at
+    all, its loopback too."""
+    root = world.container_root("box")
+    world.proc(70, "/usr/sbin/app", root=root)
+    if how == "no entry":
+        world.interfaces(70, root, {"lo": "ether", "eth0": "ether"}, listed=["lo", "eth0", "eth1"])
+    elif how == "no uevent":
+        world.interfaces(70, root, {"lo": "ether", "eth0": "ether", "eth1": "ether"})
+        (root / "sys/devices/virtual/net/eth1/uevent").unlink()
+    else:
+        world.interfaces(70, root, {}, listed=["lo"])
+        shutil.rmtree(str(root / "sys"))
+    assert hkinv.has_vpn(70, str(world.root / "proc"))
+
+
+@pytest.mark.parametrize("kind, vpn", [("tun", True), ("tap", False)])
+def test_a_tun_driver_devices_tun_flags_decide_when_they_read(world, kind, vpn):
+    """Its `tun_flags` read, so they decide: a tap whose `uevent` doesn't read is still no VPN, a tun still one."""
+    root = world.container_root("box")
+    world.proc(70, "/usr/sbin/app", root=root)
+    world.interfaces(70, root, {"lo": "ether", "eth0": "ether", "dev0": kind})
+    (root / "sys/devices/virtual/net/dev0/uevent").unlink()
+    assert hkinv.has_vpn(70, str(world.root / "proc")) is vpn
+
+
+@pytest.mark.parametrize("how", ["the tailnet's", "the list"])
+def test_an_unread_tailnet_interface_or_interface_list_is_no_vpn(world, how):
+    """The tailnet's interface is left out by its name, read or not; and with no interface list (the process gone,
+    when every other read of the container fails too) nothing is said to be there."""
+    root = world.container_root("box")
+    world.proc(70, "/usr/sbin/app", root=root)
+    if how == "the tailnet's":
+        world.interfaces(70, root, {"lo": "ether", "eth0": "ether"}, listed=["lo", "eth0", "tailscale0"])
+    else:
+        world.interfaces(70, root, {"lo": "ether", "eth0": "ether", "tun0": "tun"})
+        (world.root / "proc/70/net/dev").unlink()
+    assert not hkinv.has_vpn(70, str(world.root / "proc"))
+
+
+def test_a_device_only_the_containers_sys_shows_is_no_interface_of_its_network(world):
+    """The names are the kernel's list of the namespace: a /sys that isn't the namespace's own (the host's, bound in)
+    may show a tun the network doesn't have."""
+    root = world.container_root("box")
+    world.proc(70, "/usr/sbin/app", root=root)
+    world.interfaces(70, root, {"lo": "ether", "eth0": "ether", "tun0": "tun"}, listed=["lo", "eth0"])
+    assert not hkinv.has_vpn(70, str(world.root / "proc"))
+
+
+@pytest.mark.parametrize("text", ["0x3001\n", "0X3001", "1001", "0x", "tun", "0x1 0x1"])
+def test_tun_flags_are_read_only_as_the_kernel_prints_them(world, text):
+    root = world.container_root("box")
+    world.proc(70, "/usr/sbin/vpnd", root=root)
+    world.interfaces(70, root, {"tun0": "tun"})
+    (root / "sys/devices/virtual/net/tun0/tun_flags").write_text(text)
+    assert hkinv.has_vpn(70, str(world.root / "proc")) is (text == "0x3001\n")
+
+
+def test_a_vpn_reaches_every_listener_in_the_network_but_loopback_ones(world):
+    """The user's pick, 2026-12-05 ("count it as exposed"): which port the VPN forwards isn't read, so every listener
+    beyond loopback counts, under one word, `vpn/*`, the whole container's too. Its other ways in stay as they were."""
+    docker(world, [bridge_ctr(ports=PUBLISHED_80)])
+    [c] = hkinv.containers(world)[0]
+    for sock in (("udp", 41234, False), ("tcp", 41235, False)):
+        assert hkinv.container_flags(c, set(), set(), [sock], vpn=True) == ["exposed:vpn/*"], sock
+    assert hkinv.container_flags(c, set(), set(), [("tcp", 41234, True), ("udp", 80, True)], vpn=True) == []
+    assert hkinv.container_flags(c, set(), set(), [("tcp", None, False)], vpn=True) == \
+        ["exposed:tcp/8080", "exposed:vpn/*"]    # an address that doesn't read: every way in reaches it
+    socks = [("tcp", 41234, False), ("udp", 41234, False), ("tcp", 80, False), ("tcp", 8080, True)]
+    assert hkinv.container_flags(c, set(), set(), socks, vpn=True) == ["exposed:tcp/8080", "exposed:vpn/*"]
+    assert hkinv.container_flags(c, set(), set(), socks) == ["exposed:tcp/8080"]
+    assert hkinv.container_flags(c, set(), set(), vpn=True) == ["exposed:tcp/8080", "exposed:vpn/*"]
+    assert hkinv.container_flags(c, {hkinv.EVERY_LISTENER}, set(), vpn=True) == \
+        ["exposed:tcp/8080", "exposed:vpn/*", "exposed:tunnel/*"]
+
+
+def test_the_inventory_flags_a_container_whose_network_has_a_vpn_and_those_on_its_network(tool, world):
+    """`vpn-gw` runs a VPN client; `app-behind` is on its network (its owner's interfaces, so its own /proc shows them)."""
+    for name, pid in (("vpn-gw", 80), ("app-behind", 81)):
+        root = world.container_root(name)
+        world.proc(pid, "/usr/sbin/" + name, root=root)
+        world.interfaces(pid, root, {"lo": "ether", "eth0": "ether", "tun0": "tun"})
+    world.proc(82, "/usr/sbin/plain", root=world.container_root("plain"))
+    world.interfaces(82, world.root / "containers/plain", {"lo": "ether", "eth0": "ether"})
+    shared_pair(world)
+    item = json.loads(world.answers[("docker", "inspect")][1]) + [bridge_ctr("plain", pid=82)]
+    world.answers[("docker", "inspect")] = (0, json.dumps(item), "")
+    r = world.go(tool)
+    assert r.rc == 0
+    assert {"exposed:tcp/8443", "exposed:vpn/*"} <= set(r.flags("container", "docker", "vpn-gw"))
+    assert "exposed:vpn/*" in r.flags("container", "docker", "app-behind")
+    assert not [f for f in r.flags("container", "docker", "plain") if f.startswith("exposed:")]
+
+
+def test_a_host_network_containers_vpn_is_the_hosts(tool, world):
+    """On the host's network the host's own rule decides, by each listener: no `vpn` word."""
+    root = world.container_root("hostnet")
+    world.proc(70, "/usr/sbin/webd", root=root)
+    world.interfaces(70, root, {"lo": "ether", "eth0": "ether", "tun0": "tun"})
+    world.ss = listener("0.0.0.0", 41443, "webd", 70)
+    docker(world, [ctr("hostnet", pid=70, network="host")])
+    flags = world.go(tool).flags("container", "docker", "hostnet")
+    assert "exposed:tcp/41443" in flags and not [f for f in flags if f.startswith("exposed:vpn")]
 
 
 # -- one unit, several programs -------------------------------------------------------------------------------------
