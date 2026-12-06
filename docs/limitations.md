@@ -600,10 +600,10 @@ change takes it. Reviewers read this first and don't raise these again.
     stays on the card under "no service runs it" (`--detail` names the container's package), with no push, as "A
     known-exploited CVE in a container's library pushes only while it is live" says. On a container's host network
     an exposed listener of the child reads "Exposure not known"; on a bridge the child's listener isn't read at all:
-    the container's published ports and tunnel targets count as exposure of its own programs that listen where a way in
-    leads, never of the child. Where the child's is the only listener a way in leads to on the network of a container
-    that a published port or a tunnel reaches, the container reads "Exposure not known"; beside another listener found
-    where a way in leads, nothing says so.
+    the container's ways in (its published ports, tunnel targets and a VPN interface in its network) count as exposure
+    of its own programs that listen where a way in leads, never of the child. Where the child's is the only listener a
+    way in leads to on the network of a container that a published port, a tunnel or a VPN reaches, the container reads
+    "Exposure not known"; beside another listener found where a way in leads, nothing says so.
   - A program chrooted into a folder of the host's tree that holds a system of its own (a debootstrap-style tree)
     counts as the host's: its programs are named under "Not asked" by path (a Go binary is asked by its build
     info), but the tree's own package database and libraries are never judged.
@@ -640,33 +640,49 @@ change takes it. Reviewers read this first and don't raise these again.
   network; an LXC or nspawn container with its own address is not seen at all; no fleet host has one.", the user
   picked "Add it to the limitation (Recommended)": "Correct the entry and its README line: a listener in a network
   namespace of its own (an LXC or nspawn container with its own address) is not seen at all. Revisit when a fleet
-  host first runs such a container."
+  host first runs such a container." The entry's VPN words (a VPN interface in a container's network among its ways in):
+  the user's answer of 2026-12-05, "count it as exposed.", on the option "count every listener beyond loopback in a
+  container whose network has a VPN interface (tun or wg) as exposed, named `vpn` (a few lines; a false label wherever
+  no port is forwarded)." OpenVPN's in-tree `ovpn` device and an interface whose kind can't be read counting as a VPN,
+  and the tailnet's `tailscale0` left out by its name: calls made when this was written, 2026-12-05 (not the user's
+  words; the user may reverse them).
 
 ### A program reached only through a listener doesn't count as exposed
 - Kind: known limitation.
 - What the operator sees: the CVE watch counts a program as exposed only where something outside reaches the place it
-  listens itself, or may (through a tunnel whose targets aren't known), on the host and in a container alike. A program
-  that a listener hands requests to without listening itself, such as an app server behind a Unix socket (php-fpm,
-  gunicorn or puma behind a web server, on the host or in the same container) or a CGI helper, is not counted as
-  exposed, nor is one that listens only where no way in leads, such as a TCP backend behind a reverse proxy in its
-  container or another (on the host: on loopback alone, and no tunnel's target leads to its port; in a container: on
-  loopback alone, or on a port (of its protocol) that no published port or tunnel target leads to; both only while a
-  tunnel's targets are known): a high-rated remote CVE in its package raises no `cve:net` finding and no push for it
-  (one does when another program of the same source package listens itself: CVEs are matched by source package). A
-  known-exploited CVE in it still pushes when it runs as a service as the watch runs (every 6 hours); a CGI helper runs
-  only while it serves a request, so a run seldom sees it (not measured), and one started from a terminal that listens
-  on no TCP or UDP port doesn't count (see "A known-exploited CVE in a program run from a terminal doesn't push").
+  listens itself, or may (through a tunnel whose targets aren't known, or a VPN interface in its container's network),
+  on the host and in a container alike. A program that a listener hands requests to without listening itself, such as an
+  app server behind a Unix socket (php-fpm, gunicorn or puma behind a web server, on the host or in the same container)
+  or a CGI helper, is not counted as exposed, nor is one that listens only where no way in leads, such as a TCP backend
+  behind a reverse proxy in its container or another (on the host: on loopback alone, and no tunnel's target leads to
+  its port; in a container: on loopback alone, or, with no VPN interface in its network, on a port (of its protocol)
+  that no published port or tunnel target leads to; both only while a tunnel's targets are known): a high-rated remote
+  CVE in its package raises no `cve:net` finding and no push for it (one does when another program of the same source
+  package listens itself: CVEs are matched by source package). A known-exploited CVE in it still pushes when it runs as
+  a service as the watch runs (every 6 hours); a CGI helper runs only while it serves a request, so a run seldom sees it
+  (not measured), and one started from a terminal that listens on no TCP or UDP port doesn't count (see "A
+  known-exploited CVE in a program run from a terminal doesn't push").
 - Why: which program a listener hands its requests to is written in the listener's config (its upstreams, its handlers),
-  which the watch doesn't read. The watch's ways in are the published ports and the tunnel targets, so a container's
-  port that neither publishes nor tunnels to is reached only through such a program, as far as the watch can tell; a way
-  in it doesn't read (a VPN client's forwarded port, say) is not counted. Counting every program that listens on a Unix
-  socket would bring back part of the over-count that the listener rule removed, such as a supervisor's control socket.
+  which the watch doesn't read. The watch's ways in are the published ports, the tunnel targets and a VPN interface in
+  the container's network, so a container's port that neither publishes nor tunnels to is reached only through such a
+  program, as far as the watch can tell, unless a VPN interface is there: a VPN client's forwarded port is a way in
+  whose port the watch doesn't read, so in such a network every listener beyond loopback counts (`vpn/*`, the user's
+  answer of 2026-12-05). A way in it doesn't read (IPsec with no interface of its own, say) is not counted, nor is a VPN
+  on a tap device (its `tun_flags` read as a tap; the option says tun or wg). Counting every program that listens on a
+  Unix socket would bring back part of the over-count that the listener rule removed, such as a
+  supervisor's control socket.
 - Revisit when: such a program's remote CVE is seen unpushed.
 - Approved: 2026-12-04, chief's decision (not the user's words; the user may reverse it), on the user's pick of
   2026-12-02, "Count only listeners (Recommended)", whose text said: "A program reached only through the listener (a CGI
   helper, say) would stop counting as exposed, the same as on the host." Widened the same day to a program that listens
   only where no way in leads (a TCP backend behind a reverse proxy): chief's decision (not the user's words; the user
   may reverse it, "count proxied backends as exposed"), recording the shape of that pick's "the same as on the host".
+  The entry's VPN words: the user's answer of 2026-12-05, "count it as exposed.", on the option "count every listener
+  beyond loopback in a container whose network has a VPN interface (tun or wg) as exposed, named `vpn` (a few lines; a
+  false label wherever no port is forwarded)." A VPN interface became one of the watch's ways in, which counts more
+  programs as exposed, never fewer. OpenVPN's in-tree `ovpn` device and an interface whose kind can't be read counting
+  as a VPN, and the tailnet's `tailscale0` left out by its name: calls made when this was written, 2026-12-05 (not the
+  user's words; the user may reverse them).
 
 ### Some interpreter command lines credit the wrong script as exposed, or none
 - Kind: known limitation.
@@ -1763,17 +1779,23 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: a release of an exposed container that needs work before it starts is installed that night
   like any other: its hold is refused (`hold_exposed`). Exposed is as the inventory counts it: a listener beyond
-  loopback and the tailnet, or a tunnel to it, as of the inventory's last whole read. A container that only a reverse
-  proxy on its host reaches (the proxy listens beyond loopback and the tailnet, the container itself doesn't) is not
-  counted exposed while the inventory knows where every tunnel leads, so it can be held (while it doesn't, for example a
-  tunnel's config unread or no tunnel-programs list, every container with an address of its own counts exposed).
+  loopback and the tailnet, a tunnel to it, or a VPN interface in its network (`exposed:vpn/*`, whether or not the VPN
+  forwards a port or anything in it listens), as of the inventory's last whole read. A container with no VPN interface
+  in its network that only a reverse proxy on its host reaches (the proxy listens beyond loopback and the tailnet, the
+  container itself doesn't) is not counted exposed while the inventory knows where every tunnel leads, so it can be held
+  (while it doesn't, for example a tunnel's config unread or no tunnel-programs list, every container with an address of
+  its own counts exposed).
 - Why: an exposed service's security fixes must not wait. The user, 2026-10-22: "in this day and age, cve is popping
   out left and right, I want all of my stuff updated asap. if something broke because of that then I will need to ask
   agents for help then".
 - Revisit when: such a release breaks one, or a container reached only through a proxy is held.
 - Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the
   question; the sentence on a container behind a proxy: 2026-12-02, chief's decision C392 (not the user's words; the
-  user may reverse it).
+  user may reverse it); a VPN interface in its network counting as exposed: the reading made when this was written,
+  2026-12-05 (not the user's words on holds; the user may reverse it) of the 2026-12-01 approval with the user's answer
+  of 2026-12-05 on a VPN container's listeners, "count it as exposed.", on the option "count every listener beyond
+  loopback in a container whose network has a VPN interface (tun or wg) as exposed, named `vpn` (a few lines; a false
+  label wherever no port is forwarded)."
 
 ### A hold delays the held container's security fixes too
 - Kind: known limitation.
@@ -1793,14 +1815,17 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: a hold's door (`hold_exposed`, `hold_cve`) is asked only when the hold is written. If, after
   that and before that night's update run, the CVE watch opens a known-exploited or exposed finding for the held
-  container, or the inventory starts counting it exposed (a new tunnel or published port), the hold stands: nothing
-  releases it by itself (the Updates card's Upgrade now does, by hand). That night's run leaves the container on its
-  old image, and while that finding or exposure stands the next night's look can't hold it again, so it updates a
-  night late. On the fleet this was built for, that is the two hours between the 01:00 look and the 03:00 run.
+  container, or the inventory starts counting it exposed (a new tunnel, published port or VPN interface), the hold
+  stands: nothing releases it by itself (the Updates card's Upgrade now does, by hand). That night's run leaves the
+  container on its old image, and while that finding or exposure stands the next night's look can't hold it again, so it
+  updates a night late. On the fleet this was built for, that is the two hours between the 01:00 look and the 03:00 run.
 - Why: a hold is checked once, when it is written, and covers one night; ending it early needs a part that watches
   every finding and inventory read for held containers.
 - Revisit when: a held container is seen to wait a night for a fix this way.
-- Approved: 2026-12-02, the user (through chief): Q80, "Accept it (Recommended)".
+- Approved: 2026-12-02, the user (through chief): Q80, "Accept it (Recommended)". A VPN interface among the exposures
+  that can appear: the reading made when this was written, 2026-12-05 (not the user's words on holds; the user may
+  reverse it) of that approval with the user's answer of 2026-12-05 on a VPN container's listeners, "count it as
+  exposed."
 
 ### A release published after the weigh is installed that night unweighed
 - Kind: known limitation.

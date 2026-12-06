@@ -288,9 +288,11 @@ it doesn't know:
 - Tools: npm, snap and flatpak are asked; uv's receipts and each home's `.cargo/.crates2.json` are read through the walker
   (cargo is never run: it is not on a service's PATH, and it would be a program out of a home run as root). A cargo file
   that doesn't parse is a source that didn't answer.
-- `exposed:<proto>/<port>` is the Security card's `beyond`. `exposed:tunnel/<port>` is a listener at a target named by a
-  running tunnel's config, when the target's address is this host's: the site names the programs in
-  `_lib/tunnel-programs.txt`, and `hkinv._config_targets` reads a config by frp 0.72.0's own steps, keeping only each
+- `exposed:<proto>/<port>` is the Security card's `beyond`. `exposed:vpn/*` is that of a running container, not on the
+  host's network, whose network has a VPN interface, and of those on its network (below, "A container's `exposed:*`").
+  `exposed:tunnel/<port>` is a listener
+  at a target named by a running tunnel's config, when the target's address is this host's: the site names the programs
+  in `_lib/tunnel-programs.txt`, and `hkinv._config_targets` reads a config by frp 0.72.0's own steps, keeping only each
   service's target and `includes`, since those files hold tokens. What it does not understand is unknown, never
   harmless: an earlier design looked for the forms it knew and took every other line as harmless, and each review found
   another form (a store, `includes` in YAML, a quoted `"includes"`, other-case names) that hid a published service
@@ -358,15 +360,16 @@ it doesn't know:
   config file and nothing else (`-c x`, `-c=x`, `--config x` or `--config=x`; `_config_file`), since a second flag, a
   subcommand or `--config-dir` may change what frp runs (`--config-dir d` runs the files of `d` and ignores `-c`:
   `cmd/frpc/sub/root.go`); anything else is "started with options the reader doesn't read".
-- A container's `exposed:*` are a running one's published ports, or on the host's network the listeners of the processes
-  sharing its root. On a network of its own (a bridge) a tunnel target at one of its own addresses (`docker inspect`'s
-  `NetworkSettings.Networks.*.IPAddress` and `GlobalIPv6Address`, and the same pair at the top of `NetworkSettings`,
-  which podman and an older docker give, read for every engine; `Ctr.addresses`) is `exposed:tunnel/<port>` too, for the
-  whole container, as a published port is: frp on the host reaches it with no port published, and what listens inside is
-  in the container's own namespace, which isn't read for these words (`hkinv.container_flags`, one function for the CVE
-  watch and the inventory; the CVE watch then counts each of the container's processes through those of its ways in that
-  lead to where it listens there, below). A target written as a name is never placed at a container, nor is an address
-  this host holds (the Security card says "nothing listens there now" for it, so no two cards name two owners). While a
+- A container's `exposed:*` are a running one's published ports and a VPN interface in its network (`exposed:vpn/*`,
+  below), or on the host's network the listeners of the processes sharing its root. On a network of its own (a bridge) a
+  tunnel target at one of its own addresses (`docker inspect`'s `NetworkSettings.Networks.*.IPAddress` and
+  `GlobalIPv6Address`, and the same pair at the top of `NetworkSettings`, which podman and an older docker give, read
+  for every engine; `Ctr.addresses`) is `exposed:tunnel/<port>` too, for the whole container, as a published port is:
+  frp on the host reaches it with no port published, and what listens inside is in the container's own namespace, which
+  isn't read for these words (`hkinv.container_flags`, one function for the CVE watch and the inventory; the CVE watch
+  then counts each of the container's processes through those of its ways in that lead to where it listens there,
+  below). A target written as a name is never placed at a container, nor is an address this host holds (the Security
+  card says "nothing listens there now" for it, so no two cards name two owners). While a
   tunnel's targets aren't known (for any reason, below, or no tunnel-programs list) every listener counts as exposed,
   and so does every running container with an address (its own, or its owner's when it shares that network):
   `exposed:tunnel/*`, whatever it listens on and publishes. A container on another's network (`NetworkMode`
@@ -378,18 +381,45 @@ it doesn't know:
   on its network, so the Security card's words name the owner; asked of the sharer alone (`container_flags` works one
   container at a time) it holds the address too, and counts it, as it should. For these words what listens inside isn't
   read, so it counts as exposed on all of its owner's ports, as any bridge container does (the CVE watch then counts
-  each of its processes through those of them that lead to where it listens, below). When those can't be matched the
-  card says `Exposure not known: <names>`. So it does for an exposed listener no row took the flag of (a process in a
-  root and a mount namespace of its own that is neither a folder of the host's tree nor a kept container's, such as a
-  bwrap sandbox's, or a socket the kernel holds: `name:port`), and for a tunnel program whose targets aren't known,
-  whatever the reason (by program name): it names no config or more than the one config flag, it runs off the host's
-  root, or a config the reader doesn't fully read (a store, YAML, JSON or INI, a template, a key from a newer frp, a
-  plugin with no `localAddr`). While that lasts, every listener on the host is flagged `exposed:tunnel/<port>`, as the
-  CVE watch counts it (`hkinv.read_exposure` gives both tools `EVERY_LISTENER`; the user's pick of 2026-11-11, "Every
-  listener exposed (Recommended)"), and the real flags come back when the config reads again; nothing is stored for it.
-  The run stays whole: a state that can last is a finding, not exit 3 (the core's 2026-11-01 lesson). The card's count
-  leaves out throwaway containers, which come and go. When the package list didn't answer, the processes it would have
-  given rows to aren't named: the card already says `Not answered: packages`.
+  each of its processes through those of them that lead to where it listens, below). A running container on a network of
+  its own that has a VPN interface (a tun, a WireGuard device, or OpenVPN's in-tree data-channel offload device, `ovpn`)
+  is `exposed:vpn/*` whatever listens there, and so are the containers on its network: a VPN client's forwarded port
+  reaches its network from the internet, and which port it forwards, if any, isn't read, so it counts as reaching every
+  listener there beyond loopback (the user's answer of 2026-12-05, "count it as exposed.", on the option "count every
+  listener beyond loopback in a container whose network has a VPN interface (tun or wg) as exposed, named `vpn` (a few
+  lines; a false label wherever no port is forwarded)."). So the label is false wherever no port is forwarded, as the
+  option says. The word built is `vpn/*`, one for the whole network, as `tunnel/*` is, not one per port (why: below).
+  The option says tun or wg. Counting the `ovpn` device and an interface whose kind can't be read, and leaving out the
+  tailnet's `tailscale0`, are calls made when this was written, 2026-12-05, not the user's words; the user may reverse
+  them. `hkinv.has_vpn` reads the namespace's interfaces from the kernel's list, `/proc/<pid>/net/dev` (the way
+  `listens` reads its sockets), and tells each one's kind by what the kernel says of it in what the container's `/sys`
+  shows in that namespace (the sysfs its engine mounts there, normally; the mount isn't checked), read through the
+  walker, which crosses whatever mount is there (`read_contained` doesn't enter one): only the tun driver's devices have
+  `tun_flags`, which alone decide for them: a tun has IFF_TUN set (a tap, IFF_TAP, a VM's usually, is not counted: the
+  option says tun or wg); a WireGuard device's `uevent` says `DEVTYPE=wireguard` (`drivers/net/wireguard/device.c`), and
+  that of the `ovpn` device, which has no `tun_flags`, `DEVTYPE=ovpn` (`drivers/net/ovpn/main.c`). A listed interface
+  with neither `tun_flags` nor a `uevent` that reads counts as a VPN: can't tell, so it counts, as a listener whose
+  address doesn't read reaches every way in. A name the sysfs shows and the kernel's list doesn't is not read. A host's
+  `/sys` bound over a container's own (a monitoring container's, say) shows the host's devices, so a listed interface
+  the host has no entry for (a bridge container's `eth0`, on a host whose NIC has another name) has neither to read and
+  counts, as above: that labels a container with no VPN in it. So does one with no sysfs at its `/sys` at all: its `lo`
+  reads neither way. A list that can't be read (the process gone) is no VPN: every other read of the container fails
+  then too. The tailnet's interface is left out by its name, `tailscale0`: it leads from the tailnet alone. A listener
+  bound to a tailnet address in a VPN container still counts, as every one beyond loopback does (on the host, `beyond`
+  leaves such a listener out). A running VPN container is therefore never held (`hold_exposed`, below). On the host's
+  network the host's rule decides, as before. When a container's processes can't be matched the card says `Exposure not
+  known: <names>`. So it does for an exposed listener no row took the flag of (a process in a root and a mount namespace
+  of its
+  own that is neither a folder of the host's tree nor a kept container's, such as a bwrap sandbox's, or a socket the
+  kernel holds: `name:port`), and for a tunnel program whose targets aren't known, whatever the reason (by program
+  name): it names no config or more than the one config flag, it runs off the host's root, or a config the reader
+  doesn't fully read (a store, YAML, JSON or INI, a template, a key from a newer frp, a plugin with no `localAddr`).
+  While that lasts, every listener on the host is flagged `exposed:tunnel/<port>`, as the CVE watch counts it
+  (`hkinv.read_exposure` gives both tools `EVERY_LISTENER`; the user's pick of 2026-11-11, "Every listener exposed
+  (Recommended)"), and the real flags come back when the config reads again; nothing is stored for it. The run stays
+  whole: a state that can last is a finding, not exit 3 (the core's 2026-11-01 lesson). The card's count leaves out
+  throwaway containers, which come and go. When the package list didn't answer, the processes it would have given rows
+  to aren't named: the card already says `Not answered: packages`.
 - `_lib/tunnel-programs.txt`: the core ships it with one line, `frpc` (the one program the reader understands; the user's
   pick of 2026-11-12, "Core ships frpc; missing = unknown (Recommended)"), and a site may replace it with its own list. A
   list with no name in it (comments only, or empty) is the site saying no tunnel runs. A list that is missing or can't be
@@ -673,39 +703,47 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   container counts the programs in it that listen where a way in leads, each looked up in its own file lists, never the
   whole image, and an interpreter's script too, as on the host (`owned_exposure`); one beside them that listens on
   nothing (a cron daemon) isn't exposed (the user's pick, 2026-12-02, "Count only listeners"), and while a tunnel's
-  targets are known, nor is one that listens only where no way in leads (on loopback alone, or on a port that no
-  published port or tunnel target leads to): something outside reaches it only through another program, such as a proxy
-  beside it that hands it requests. A host service on loopback behind a local proxy doesn't count either. On the host's
-  network each is exposed by its own listeners, as the host's programs are. On a network of its own or on another's (its
-  owner's ports and addresses), each process is exposed through those of the ways `hkinv.container_flags` finds the
-  container reached that lead to one of its listening sockets in the container's network namespace (`hkinv.listens`:
-  TCP's and unconnected UDP's, each by its port and whether it is bound to loopback alone, read from the namespace's
-  /proc/<pid>/net tables): a published port leads to a listener on its container port and protocol (`Ctr.ports` keeps
-  both ends of each binding), and a tunnel target at the container's address to one on the target's port, of either
-  protocol (the tunnel match doesn't read which); neither reaches a listener bound to loopback alone, and both reach one
-  bound to any address but loopback alone on that port (the address isn't compared with the container's: where it is
-  another, an over-count, toward a push). Docker's NAT and its proxy (`docker-proxy ... -container-ip <its address>
-  -container-port <port>`, seen on the hosts this was built for), podman's bridge (netavark forwards to the container's
-  address) and frp (it dials that address) all deliver to the container's own address. The watch reads root's engine
-  only, so a rootless engine's containers are not read. The words are those ways in alone, a published port's by its
-  host port as before (`tcp/8443` for a listener on the container's port 443 published as host port 8443). Where which
-  way leads to which listener can't be told, every way in counts, as before (`hkinv._reaches`): a binding whose
-  container port doesn't read, a protocol whose listeners aren't read (sctp), and a listener whose address doesn't read.
-  A tunnel target at a container's own bridge address reaches it as a published port does (`tunnel/<port>`), and while
-  the targets aren't known every container with an address (its own, or its owner's when it shares that network) is
-  reached (`tunnel/*`), as the inventory flags it, and through it every listener inside, loopback ones too: such a
-  tunnel may run in the container's own network namespace (a listed tunnel program in any container leaves the targets
-  not known, `hkinv.read_tunnels`). A tunnel program not on the tunnel-programs list (`_lib/tunnel-programs.txt`, above)
-  is not seen in a container, as on the host. A kept, running container reached from outside (on the host's network, or
-  as `container_flags` finds it) whose process isn't seen is `Exposure not known` (a throwaway or stopped one is only
-  counted on the card); so is a container reached from outside (on a network of its own, or on another's) with no
-  process on its network (its own, or those of the kept containers sharing it; a throwaway one's are not read) found
-  listening where one of its ways in leads, which tells nothing: nothing may listen there (a service not up yet, a
-  worker reached only because a tunnel's targets aren't known), the kernel may hold the socket (WireGuard), the listener
-  may be a sandboxed child, or the reads failed. So a reached container whose processes all listen where no way in leads
-  (on loopback alone, or on ports no way in leads to) reads `Exposure not known` too. A record with no vector on an
-  exposed program reads its `CVE-` alias, once a run; what is still unrated is `<program>: N unrated`, an `Unknown`
-  tracker group with no fix `N undecided`, neither clear.
+  targets are known, nor is one that listens only where no way in leads (on loopback alone, or, with no VPN interface in
+  its network, on a port that no published port or tunnel target leads to): something outside reaches it only through
+  another program, such as a proxy beside it that hands it requests. A host service on loopback behind a local proxy
+  doesn't count either. On the host's network each is exposed by its own listeners, as the host's programs are. On a
+  network of its own or on another's (its owner's ports and addresses), each process is exposed through those of the
+  ways `hkinv.container_flags` finds the container reached that lead to one of its listening sockets in the container's
+  network namespace (`hkinv.listens`: TCP's and unconnected UDP's, each by its port and whether it is bound to loopback
+  alone, read from the namespace's /proc/<pid>/net tables): a published port leads to a listener on its container port
+  and protocol (`Ctr.ports` keeps both ends of each binding), and a tunnel target at the container's address to one on
+  the target's port, of either protocol (the tunnel match doesn't read which); neither reaches a listener bound to
+  loopback alone, and both reach one bound to any address but loopback alone on that port (the address isn't compared
+  with the container's: where it is another, an over-count, toward a push). Docker's NAT and its proxy (`docker-proxy
+  ... -container-ip <its address> -container-port <port>`, seen on the hosts this was built for), podman's bridge
+  (netavark forwards to the container's address) and frp (it dials that address) all deliver to the container's own
+  address. The watch reads root's engine only, so a rootless engine's containers are not read. The words are those ways
+  in alone, a published port's by its host port as before (`tcp/8443` for a listener on the container's port 443
+  published as host port 8443). Where which way leads to which listener can't be told, every way in counts, as before
+  (`hkinv._reaches`): a binding whose container port doesn't read, a protocol whose listeners aren't read (sctp), and a
+  listener whose address doesn't read. A tunnel target at a container's own bridge address reaches it as a published
+  port does (`tunnel/<port>`), and while the targets aren't known every container with an address (its own, or its
+  owner's when it shares that network) is reached (`tunnel/*`), as the inventory flags it, and through it every listener
+  inside, loopback ones too: such a tunnel may run in the container's own network namespace (a listed tunnel program in
+  any container leaves the targets not known, `hkinv.read_tunnels`). A tunnel program not on the tunnel-programs list
+  (`_lib/tunnel-programs.txt`, above) is not seen in a container, as on the host. A VPN interface in a container's
+  network (`hkinv.has_vpn`, above) leads to every listener there not bound to loopback alone, under one word, `vpn/*`:
+  which port the VPN forwards, if any, isn't read, so the word is false wherever none is forwarded (the user's pick of
+  2026-12-05, above). The inventory sets it on a running VPN container whatever listens there; the CVE watch counts a
+  process through it only where it listens beyond loopback, the VPN client's own listeners included (its connected
+  sockets, its tunnel to its server say, are no listeners). One word for all, not one per port: a program may hold
+  dozens of unconnected UDP sockets on ports that may change from run to run (about 90 in one container's snapshot), and
+  a word per port would name them all in its push. A kept, running container reached from outside (on the host's
+  network, or as `container_flags` finds it)
+  whose process isn't seen is `Exposure not known` (a throwaway or stopped one is only counted on the card); so is a
+  container reached from outside (on a network of its own, or on another's) with no process on its network (its own, or
+  those of the kept containers sharing it; a throwaway one's are not read) found listening where one of its ways in
+  leads, which tells nothing: nothing may listen there (a service not up yet, a worker reached only because a tunnel's
+  targets aren't known), the kernel may hold the socket (WireGuard), the listener may be a sandboxed child, or the reads
+  failed. So a reached container whose processes all listen where no way in leads (on loopback alone, or on ports no way
+  in leads to) reads `Exposure not known` too. A record with no vector on an exposed program reads its `CVE-` alias,
+  once a run; what is still unrated is `<program>: N unrated`, an `Unknown` tracker group with no fix `N undecided`,
+  neither clear.
 - **Debian's `unimportant`** (`cvefeeds.is_unimportant`, the urgency OSV's record carries from Debian's tracker) keeps a
   hit off `net`. Debian uses it for code not built into the binary package, for non-issues in practice, and for
   packages outside security support, so it is not "not affected": it is Debian's rating. On the known-exploited tier
@@ -895,12 +933,13 @@ reports it in its journal) and is no hold anywhere.
   reason and Upgrade now, up to 7 nights in a row.
 - The door (`Engine._hold_door`, from `run_now`, for every caller and `by_hand` too, after the confirm): the inventory's
   open container row by that exact name on the host must exist (`hold_not_in_inventory`) and carry no `exposed:*` flag
-  (`hold_exposed`), and no open finding of the CVE watch may have the container's group key on the known-exploited or
-  exposed tier (`hold_cve`; `hold_cve_keys` builds `cve:<tier>/container/<name>` with tools/cve/run's carrier rule, a
-  test holds the two equal). `HoldRefused` is a ValueError with the code: `/api/run` answers 400 with it as `code`, a
-  fix code's run fails with the words (they end `[<code>]`, which the 200-byte cut of a fix's reason never reaches: the
-  words before it give way). A CVE the first run's baseline hid (`known=hide`) opens no
-  finding, so it doesn't refuse; none is printed for a kept container on the fleet today (2026-11-30).
+  (`hold_exposed`; one whose network has a VPN interface carries `exposed:vpn/*`, so it is never held), and no open
+  finding of the CVE watch may have the container's group key on the known-exploited or exposed tier (`hold_cve`;
+  `hold_cve_keys` builds `cve:<tier>/container/<name>` with tools/cve/run's carrier rule, a test holds the two equal).
+  `HoldRefused` is a ValueError with the code: `/api/run` answers 400 with it as `code`, a fix code's run fails with the
+  words (they end `[<code>]`, which the 200-byte cut of a fix's reason never reaches: the words before it give way). A
+  CVE the first run's baseline hid (`known=hide`) opens no finding, so it doesn't refuse; none is printed for a kept
+  container on the fleet today (2026-11-30).
 - On the Updates card each `== held: <name> (<step>)` line of `update.service`'s last run (`hktool.held`, read with the
   notes' read) is a `warn` keyed `update-held:<name>`, words from the hold file (`held_text`: the reason, `night n of
   7`), read only when the run held something; an unreadable file or a missing line still shows the finding, saying so.

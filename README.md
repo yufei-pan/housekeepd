@@ -180,22 +180,33 @@ a tunnel whose target is its own address (`tunnel/<port>`), or any tunnel while 
 as through a published port, and the inventory flags it exposed so; for a tunnel target at its own address the Security
 card's words name it ("the address of container <name>"). A container on another's network (`--network container:<x>`,
 compose's `network_mode: service:<x>`, a podman pod's members, an app behind a VPN container) is reached wherever its
-owner is, on the owner's published ports and address; for a tunnel target at the owner's address the Security card's
-words name the owner. The CVE watch counts as exposed only those of a reached container's programs that listen in its
-network namespace where a way in leads (an interpreter's script too, where a package of the image lists it), each
-through those ways alone: a published port leads to a listener on its container port and protocol, a tunnel target at
-the container's address to one on its port, and neither to a listener bound to loopback alone, while a tunnel whose
-targets aren't known reaches every one; where which leads where can't be told (an sctp port, or a container port or
-listener address that doesn't read), every way in counts. One
-beside them that listens on nothing (a cron daemon), or only where no way in leads (a backend that a proxy beside it
-hands requests to), isn't. With nothing on that network found listening where a way in leads (its own processes, or
-those of the containers sharing it), the CVE card says `Exposure not known: <name>`, with no push: nothing may listen
-there (a worker reached only because a tunnel's targets aren't known, a service not up yet), the kernel may hold the
-socket (WireGuard), the listener may be a sandboxed child, the reads failed, or its processes listen only where no way
-in leads. When a config file or an included one changed after its tunnel program started, the Security card, the CVE
-watch and the inventory each say "Tunnel config changed since the tunnel started, so what runs may differ (a restart
-clears this line, a reload doesn't)", naming the program and its command line, with no finding and no push; the file's
-change time counts, so a `chmod` or a `touch` shows it too (see Known limits).
+owner is, on the owner's published ports and address and through a VPN interface in the owner's network; for a tunnel
+target at the owner's address the Security card's words name the owner. The CVE watch counts as exposed only those of a
+reached container's programs that listen in its network namespace where a way in leads (an interpreter's script too,
+where a package of the image lists it), each through those ways alone: a published port leads to a listener on its
+container port and protocol, a tunnel target at the container's address to one on its port, and neither to a listener
+bound to loopback alone, while a tunnel whose targets aren't known reaches every one, and a VPN interface reaches every
+one not bound to loopback alone (below); where which leads where can't be told (an sctp port, or a container port or
+listener address that doesn't read), every way in counts. One beside them that listens on nothing (a cron daemon), or
+only where no way in leads (a backend that a proxy beside it hands requests to), isn't. A running container whose
+network has a VPN interface counts every listener there not bound to loopback alone as exposed through the VPN, its own
+and those of the containers on its network, under one word, `vpn/*`, and the inventory flags those containers
+`exposed:vpn/*` whether or not anything in them listens beyond loopback: which port the VPN forwards isn't read, so the
+label is false wherever it forwards none (the user's pick, 2026-12-05). An interface is a VPN when the kernel says so: a
+tun (by its `tun_flags`), a WireGuard device or OpenVPN's in-tree `ovpn` device (by its `uevent`'s `DEVTYPE`); an
+interface whose kind can't be read at all counts too. A tap is not one, and the tailnet's interface is left out by its
+name, `tailscale0`, as on the host; unlike the host's rule, a listener on a tailnet address counts in such a container.
+The `ovpn` device, the unreadable kind and the tailnet's interface name (`tailscale0`) go beyond the option's words
+(`docs/limitations.md`). A container on the host's network is judged by the host's rule, as before. With nothing on a
+reached container's network found listening where a way in leads (its own processes, or those of the containers sharing
+it), the CVE card says `Exposure not known: <name>`, with no push: nothing may listen there (a worker reached only
+because a tunnel's targets aren't known, a service not up yet), the kernel may hold the socket (WireGuard), the listener
+may be a sandboxed child, the reads failed, or its processes listen only where no way in leads. When a config file or an
+included one
+changed after its tunnel program started, the Security card, the CVE watch and the inventory each say "Tunnel config
+changed since the tunnel started, so what runs may differ (a restart clears this line, a reload doesn't)", naming the
+program and its command line, with no finding and no push; the file's change time counts, so a `chmod` or a `touch`
+shows it too (see Known limits).
 `security` reviews each target a tunnel's config names as published to the internet, one finding per
 address and port whether or not something listens there, on this machine or another: key
 `tunnel:<address>/<port>`, covered by a list line `tunnel 127.0.0.1:6543` (`tunnel 6543` for any address; a `tcp` line
@@ -1245,7 +1256,8 @@ dropped; every other container's line, one housekeepd can't read included, is ke
 refuses (`/api/run` answers 400 with the words and a `code`; `hk run` exits 2) a container:
 - `hold_not_in_inventory`: the inventory has no container of that name on the host, so whether it is exposed can't be
   told;
-- `hold_exposed`: the inventory marks it exposed beyond loopback and the tailnet (`exposed:*`), a tunnel included;
+- `hold_exposed`: the inventory marks it exposed (`exposed:*`): beyond loopback and the tailnet, a tunnel included, or
+  through a VPN interface in its network (`exposed:vpn/*`);
 - `hold_cve`: it has an open CVE finding on the known-exploited or exposed tier (`cve:kev/container/<name>`,
   `cve:net/container/<name>`): a hold never delays that fix.
 
@@ -1444,22 +1456,24 @@ Each is explained in `docs/limitations.md`.
   is judged by nothing for the CVE watch: a known-exploited CVE only it loads stays on the card under "no service runs
   it", with no push. An exposed listener of one in the host's network namespace reads "Exposure not known"; one in a
   network namespace of its own (an LXC or nspawn container with its own address) is not seen at all. A kept bridge
-  container's sandboxed child is not one of its processes either, and its listener isn't read: the container's published
-  ports and tunnel targets count as the exposure of the container's own programs that listen where a way in leads, never
-  of the child. Where the child's is the only listener a way in leads to on the network of a container that a published
-  port or a tunnel reaches, the container reads "Exposure not known"; beside another listener found where a way in
-  leads, nothing says so. A chroot into a folder of the host's own tree that holds a system of its own counts as the
-  host's, but the tree's own packages are never judged. A process in the host's mount namespace (a packaged browser's
-  sandboxed children) is the host's whatever its root, and one that chroots itself into a folder of the host's own tree
-  (avahi) is the host's in any mount namespace while that folder stands.
+  container's sandboxed child is not one of its processes either, and its listener isn't read: the container's ways in
+  (published ports, tunnel targets, a VPN interface in its network) count as the exposure of the container's own
+  programs that listen where a way in leads, never of the child. Where the child's is the only listener a way in leads
+  to on the network of a container that a published port, a tunnel or a VPN reaches, the container reads "Exposure not
+  known"; beside another listener found where a way in leads, nothing says so. A chroot into a folder of the host's own
+  tree that holds a system of its own counts as the host's, but the tree's own packages are never judged. A process in
+  the host's mount namespace (a packaged browser's sandboxed children) is the host's whatever its root, and one that
+  chroots itself into a folder of the host's own tree (avahi) is the host's in any mount namespace while that folder
+  stands.
 - A run whose output passes the 1 MiB output cap is cut off: what it printed counts, and nothing closes for being
   missing until a whole run (not in `docs/limitations.md`: `docs/design.md`, "Closing", explains it).
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
 - A program that a listener hands requests to without listening itself (an app server behind a Unix socket, a CGI
-  helper), or that listens only where no way in leads (a TCP backend behind a reverse proxy) while a tunnel's targets
-  are known, doesn't count as exposed, so a high-rated remote CVE in its source package doesn't push for it alone; a
-  known-exploited one still does when it runs as a service.
+  helper), or that listens only where no way in leads (a TCP backend behind a reverse proxy, on the host or in a
+  container with no VPN interface in its network) while a tunnel's targets are known, doesn't count as exposed, so a
+  high-rated remote CVE in its source package doesn't push for it alone; a known-exploited one still does when it runs
+  as a service.
 - The CVE watch reads an interpreter's script from its command line by one rule for every interpreter: a value given as
   its own word after a flag the watch doesn't list (`perl -I /dir`, `php -d k=v`) is read as the script, which can count
   a folder's package as exposed, and a module (`-m`) or a script named by a relative path counts no script.
@@ -1523,8 +1537,10 @@ Each is explained in `docs/limitations.md`.
 - A package update started by hand (pacman, apt or dnf in a shell) is not waited for: a Reboot tap cuts it.
 - Only the compose containers of a host whose update script reads holds are weighed before the update run and can be
   held; every other update runs unweighed, and the scout reads it after the fact.
-- An exposed container (as the inventory counts it) is never held; one that only a reverse proxy on its host reaches is
-  not counted exposed (while the inventory knows where every tunnel leads), and can be.
+- An exposed container (as the inventory counts it) is never held: one whose network has a VPN interface counts as
+  exposed (`vpn/*`), whether or not the VPN forwards a port or anything in it listens; one with no VPN interface in its
+  network that only a reverse proxy on its host reaches is not counted exposed (while the inventory knows where every
+  tunnel leads), and can be.
 - A held container waits for every security fix its new image carries, at most 7 nights in a row: of its CVE
   findings, only an open known-exploited or exposed one refuses its hold.
 - A CVE finding that opens, or an exposure that appears, after a hold is written doesn't end that night's hold (only
