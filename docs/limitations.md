@@ -644,8 +644,8 @@ change takes it. Reviewers read this first and don't raise these again.
   the user's answer of 2026-12-05, "count it as exposed.", on the option "count every listener beyond loopback in a
   container whose network has a VPN interface (tun or wg) as exposed, named `vpn` (a few lines; a false label wherever
   no port is forwarded)." OpenVPN's in-tree `ovpn` device and an interface whose kind can't be read counting as a VPN,
-  and the tailnet's `tailscale0` left out by its name: calls made when this was written, 2026-12-05 (not the user's
-  words; the user may reverse them).
+  and the tailnet's `tailscale0` left out by its name: chief's decision, 2026-12-05 (not the user's words; the user
+  may reverse it).
 
 ### A program reached only through a listener doesn't count as exposed
 - Kind: known limitation.
@@ -681,8 +681,30 @@ change takes it. Reviewers read this first and don't raise these again.
   beyond loopback in a container whose network has a VPN interface (tun or wg) as exposed, named `vpn` (a few lines; a
   false label wherever no port is forwarded)." A VPN interface became one of the watch's ways in, which counts more
   programs as exposed, never fewer. OpenVPN's in-tree `ovpn` device and an interface whose kind can't be read counting
-  as a VPN, and the tailnet's `tailscale0` left out by its name: calls made when this was written, 2026-12-05 (not the
-  user's words; the user may reverse them).
+  as a VPN, and the tailnet's `tailscale0` left out by its name: chief's decision, 2026-12-05 (not the user's words; the
+  user may reverse it).
+
+### A container whose interfaces' kind can't be read counts as behind a VPN
+- Kind: known limitation.
+- What the operator sees: a running container on a network of its own with an interface whose kind can't be read
+  (neither its `tun_flags` nor its `uevent` reads in what the container's `/sys` shows) counts as having a VPN
+  interface: the inventory flags it, and the containers on its network, `exposed:vpn/*`, its hold is refused
+  (`hold_exposed`), and the CVE watch counts its listeners beyond loopback as exposed through the VPN, so a high-rated
+  remote CVE in one of them raises a `cve:net` finding, which can push. With no VPN in it, the label is false, and the
+  refusal and those findings rest on it. It happens where the container has no sysfs at its `/sys` (its `lo` reads
+  neither way), or where the host's `/sys` is bound over its own (a monitoring container that binds `/sys:/sys`, say)
+  and the host has no interface of one of its names (a bridge container's `eth0`, on a host whose network card has
+  another name).
+- Why: no `/proc` file gives an interface's kind, and the host's own `/sys` shows only its own namespace's devices;
+  asking the container's namespace itself in every case takes netlink after entering it, or a program run there, a much
+  larger part. Read as no VPN instead, such an interface would hide a real VPN without a word; counted, it errs toward
+  exposure, as the user's answer did, which accepted a false label wherever no port is forwarded. None on the fleet this
+  was built for (read 2026-12-05: every running container's interfaces read).
+- Revisit when: such a container is seen (`exposed:vpn/*` or a refused hold on a container with no VPN in it).
+- Approved: 2026-12-05, chief's decision (not the user's words; the user may reverse it), with the user's answer of
+  2026-12-05 on a VPN container's listeners, "count it as exposed.", on the option "count every listener beyond loopback
+  in a container whose network has a VPN interface (tun or wg) as exposed, named `vpn` (a few lines; a false label
+  wherever no port is forwarded)."
 
 ### Some interpreter command lines credit the wrong script as exposed, or none
 - Kind: known limitation.
@@ -1791,11 +1813,11 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: such a release breaks one, or a container reached only through a proxy is held.
 - Approved: 2026-12-01, the user (through chief): Q70, "Approve all eight (Recommended)", this entry named in the
   question; the sentence on a container behind a proxy: 2026-12-02, chief's decision C392 (not the user's words; the
-  user may reverse it); a VPN interface in its network counting as exposed: the reading made when this was written,
-  2026-12-05 (not the user's words on holds; the user may reverse it) of the 2026-12-01 approval with the user's answer
-  of 2026-12-05 on a VPN container's listeners, "count it as exposed.", on the option "count every listener beyond
-  loopback in a container whose network has a VPN interface (tun or wg) as exposed, named `vpn` (a few lines; a false
-  label wherever no port is forwarded)."
+  user may reverse it); a VPN interface in its network counting as exposed, whether or not the VPN forwards a port or
+  anything in it listens: chief's decision, 2026-12-05 (not the user's words on holds; the user may reverse it), reading
+  the 2026-12-01 approval with the user's answer of 2026-12-05 on a VPN container's listeners, "count it as exposed.",
+  on the option "count every listener beyond loopback in a container whose network has a VPN interface (tun or wg) as
+  exposed, named `vpn` (a few lines; a false label wherever no port is forwarded)."
 
 ### A hold delays the held container's security fixes too
 - Kind: known limitation.
@@ -1823,9 +1845,9 @@ change takes it. Reviewers read this first and don't raise these again.
   every finding and inventory read for held containers.
 - Revisit when: a held container is seen to wait a night for a fix this way.
 - Approved: 2026-12-02, the user (through chief): Q80, "Accept it (Recommended)". A VPN interface among the exposures
-  that can appear: the reading made when this was written, 2026-12-05 (not the user's words on holds; the user may
-  reverse it) of that approval with the user's answer of 2026-12-05 on a VPN container's listeners, "count it as
-  exposed."
+  that can appear: chief's decision, 2026-12-05, the same reading as for "An exposed container is never held" (not the
+  user's words on holds; the user may reverse it), reading that approval with the user's answer of 2026-12-05 on a VPN
+  container's listeners, "count it as exposed."
 
 ### A release published after the weigh is installed that night unweighed
 - Kind: known limitation.

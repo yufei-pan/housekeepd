@@ -196,8 +196,9 @@ label is false wherever it forwards none (the user's pick, 2026-12-05). An inter
 tun (by its `tun_flags`), a WireGuard device or OpenVPN's in-tree `ovpn` device (by its `uevent`'s `DEVTYPE`); an
 interface whose kind can't be read at all counts too. A tap is not one, and the tailnet's interface is left out by its
 name, `tailscale0`, as on the host; unlike the host's rule, a listener on a tailnet address counts in such a container.
-The `ovpn` device, the unreadable kind and the tailnet's interface name (`tailscale0`) go beyond the option's words
-(`docs/limitations.md`). A container on the host's network is judged by the host's rule, as before. With nothing on a
+The `ovpn` device, the unreadable kind and the tailnet's interface name (`tailscale0`) go beyond the option's words:
+chief's decision, 2026-12-05 (`docs/limitations.md`). A container on the host's network is judged by the host's rule,
+as before. With nothing on a
 reached container's network found listening where a way in leads (its own processes, or those of the containers sharing
 it), the CVE card says `Exposure not known: <name>`, with no push: nothing may listen there (a worker reached only
 because a tunnel's targets aren't known, a service not up yet), the kernel may hold the socket (WireGuard), the listener
@@ -1474,6 +1475,9 @@ Each is explained in `docs/limitations.md`.
   container with no VPN interface in its network) while a tunnel's targets are known, doesn't count as exposed, so a
   high-rated remote CVE in its source package doesn't push for it alone; a known-exploited one still does when it runs
   as a service.
+- A container whose interfaces' kind can't be read (no sysfs at its `/sys`, or the host's `/sys` bound over its own on a
+  host that lacks one of its interface names) counts as behind a VPN: `exposed:vpn/*` with no VPN in it, its hold
+  refused, and its listeners beyond loopback exposed for the CVE watch, so a high-rated remote CVE in one can push.
 - The CVE watch reads an interpreter's script from its command line by one rule for every interpreter: a value given as
   its own word after a flag the watch doesn't list (`perl -I /dir`, `php -d k=v`) is read as the script, which can count
   a folder's package as exposed, and a module (`-m`) or a script named by a relative path counts no script.
