@@ -1474,6 +1474,9 @@ Each is explained in `docs/limitations.md`.
   container with no VPN interface in its network) while a tunnel's targets are known, doesn't count as exposed, so a
   high-rated remote CVE in its source package doesn't push for it alone; a known-exploited one still does when it runs
   as a service.
+- A container whose interfaces' kind can't be read (no sysfs at its `/sys`, or the host's `/sys` bound over its own on a
+  host that lacks one of its interface names) counts as behind a VPN: `exposed:vpn/*` with no VPN in it, its hold
+  refused, and its listeners beyond loopback exposed for the CVE watch, so a high-rated remote CVE in one can push.
 - The CVE watch reads an interpreter's script from its command line by one rule for every interpreter: a value given as
   its own word after a flag the watch doesn't list (`perl -I /dir`, `php -d k=v`) is read as the script, which can count
   a folder's package as exposed, and a module (`-m`) or a script named by a relative path counts no script.

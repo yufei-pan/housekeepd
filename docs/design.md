@@ -390,8 +390,9 @@ it doesn't know:
   lines; a false label wherever no port is forwarded)."). So the label is false wherever no port is forwarded, as the
   option says. The word built is `vpn/*`, one for the whole network, as `tunnel/*` is, not one per port (why: below).
   The option says tun or wg. Counting the `ovpn` device and an interface whose kind can't be read, and leaving out the
-  tailnet's `tailscale0`, are calls made when this was written, 2026-12-05, not the user's words; the user may reverse
-  them. `hkinv.has_vpn` reads the namespace's interfaces from the kernel's list, `/proc/<pid>/net/dev` (the way
+  tailnet's `tailscale0`, go beyond the option's words (approved 2026-12-05, `docs/limitations.md`); the user may
+  reverse them.
+  `hkinv.has_vpn` reads the namespace's interfaces from the kernel's list, `/proc/<pid>/net/dev` (the way
   `listens` reads its sockets), and tells each one's kind by what the kernel says of it in what the container's `/sys`
   shows in that namespace (the sysfs its engine mounts there, normally; the mount isn't checked), read through the
   walker, which crosses whatever mount is there (`read_contained` doesn't enter one): only the tun driver's devices have
@@ -403,7 +404,8 @@ it doesn't know:
   `/sys` bound over a container's own (a monitoring container's, say) shows the host's devices, so a listed interface
   the host has no entry for (a bridge container's `eth0`, on a host whose NIC has another name) has neither to read and
   counts, as above: that labels a container with no VPN in it. So does one with no sysfs at its `/sys` at all: its `lo`
-  reads neither way. A list that can't be read (the process gone) is no VPN: every other read of the container fails
+  reads neither way (both a known limitation, `docs/limitations.md`). A list that can't be read (the process gone) is no
+  VPN: every other read of the container fails
   then too. The tailnet's interface is left out by its name, `tailscale0`: it leads from the tailnet alone. A listener
   bound to a tailnet address in a VPN container still counts, as every one beyond loopback does (on the host, `beyond`
   leaves such a listener out). A running VPN container is therefore never held (`hold_exposed`, below). On the host's
