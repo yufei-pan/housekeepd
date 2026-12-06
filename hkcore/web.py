@@ -1509,8 +1509,7 @@ class _Handler(BaseHTTPRequestHandler):
                 if finding is None:
                     # a run that names its case is a Claude turn's (hk sends HK_CASE): by hand only while the call that
                     # runs it is one a person allowed on its prompt, so their word, as a typed `hk run` is
-                    agent = self.server.engine.agent
-                    by_hand = flags["by_hand"] and (case is None or agent is not None and agent.person_allowed(case))
+                    by_hand = flags["by_hand"] and (case is None or self.server.engine.agent.person_allowed(case))
                     r = self.server.engine.run_now(tool.strip(), (host or "").strip() or None, args, flags["detail"],
                                                    out, by_hand=by_hand, confirm=flags["confirm"], case=case, page=page)
                     offer = None
