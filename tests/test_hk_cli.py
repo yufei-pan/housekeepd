@@ -2869,8 +2869,9 @@ def test_a_turns_hk_run_is_by_hand_while_a_call_a_person_allowed_in_its_case_run
 
 def test_a_turns_hk_run_of_a_restart_the_door_refuses_exits_2_with_its_words_and_runs_nothing(srv):
     """Pick 4: a Claude turn's `hk run unit-restart` of a unit on the site's list. The turn names its case, and no call
-    a person allowed runs, so the server doesn't take the run as by hand and the door (Engine.run_now) refuses it: a 400 that hk turns into exit 2
-    and the door's words, which is what Claude reads and tells the user. (The door itself: test_hk_buttons.py.)"""
+    a person allowed runs, so the server doesn't take the run as by hand and the door (Engine.run_now) refuses it: a
+    400 that hk turns into exit 2 and the door's words, which is what Claude reads and tells the user. (The door
+    itself: test_hk_buttons.py.)"""
     words = ("not run: unit-restart night.service is on your site's list of units whose restart is no fix "
              "(unit-restart/no-fix.txt)")
     srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True, error=ValueError(words))

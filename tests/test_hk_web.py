@@ -2076,17 +2076,92 @@ def test_a_turns_run_a_person_allowed_is_by_hand_until_the_calls_result(turn_srv
     turn_ends(srv, cid)
 
 
-def test_a_questions_pick_and_a_call_no_prompt_asked_about_let_no_turns_run_by(turn_srv):
-    """A question's pick is no command, and a call that took no prompt (a script the turn runs) is one no person read:
-    a run that names the case while it runs is refused, as a turn's always was before R103."""
+def running(srv, cid, text):
+    """The call labelled `text` that case `cid`'s process runs, with no result read (or its line kept back), or None."""
+    with srv.engine.agent._lock:
+        proc = srv.engine.agent._procs.get(cid)
+        return next((dict(t) for t in (proc.tools.values() if proc else ()) if t["text"] == text), None)
+
+
+def test_a_subagents_run_a_person_allowed_is_by_hand_until_that_calls_result(turn_srv):
+    """A subagent's `hk run` takes its own prompt, and an Allow on it is the person's word as on the main agent's: a run
+    that names the case is by hand from the Allow until that call's result, which the stream carries under the
+    subagent's Agent call, while that Agent call goes on."""
+    srv = turn_srv
+    done, after = srv.base / "done", srv.base / "after"
+    agent_call = {"type": "tool_use", "id": "toolu_agent", "name": "Agent", "input": {"description": "reboot it"}}
+    agent_result = {"type": "tool_result", "tool_use_id": "toolu_agent", "content": "rebooted"}
+    cid, prompt = ask_and_wait_prompt(srv, [
+        {"event": {"type": "assistant", "parent_tool_use_id": None, "message": {"content": [agent_call]}}},
+        {"task": {"id": "task_a7", "tool_use_id": "toolu_agent", "description": "reboot it"}},
+        {"ask": {"tool": "Bash", "input": {"command": "hk run reboot --host vps"}, "agent_id": "task_a7",
+                 "parent": "toolu_agent"}, "until": str(done)},
+        {"wait_file": str(after)},
+        {"event": {"type": "user", "parent_tool_use_id": None, "message": {"content": [agent_result]}}}, GOOD_END])
+    assert prompt["subagent"] == "reboot it"
+    assert turn_run(srv, TURN_REBOOT, cid) == 400    # still asked
+    assert page_post(srv, "/api/prompts/%d" % prompt["id"], {"allow": True})[0] == 200
+    assert wait_until(lambda: control_responses(srv))[0]["behavior"] == "allow"
+    assert turn_run(srv, TURN_REBOOT, cid) == 200 and turn_run(srv, TURN_RESTART, cid) == 200
+    assert doors(srv) == ["reboot", "unit-restart"]
+    done.touch()    # the subagent's call's result
+    wait_until(lambda: not srv.engine.agent.person_allowed(cid))
+    assert running(srv, cid, "Agent: reboot it")    # its Agent call goes on
+    assert turn_run(srv, TURN_REBOOT, cid) == 400 and turn_run(srv, TURN_RESTART, cid) == 400
+    assert doors(srv) == ["reboot", "unit-restart"]
+    after.touch()
+    turn_ends(srv, cid)
+
+
+def test_an_allowed_calls_result_that_reads_as_a_denial_ends_its_allow(turn_srv):
+    """A failed result in a deny rule's words has its call's line kept back until the turn's result (`_on_user`); the
+    person's Allow of that call ends at the result all the same."""
+    srv = turn_srv
+    done, after = srv.base / "done", srv.base / "after"
+    denial = "<tool_use_error>The command is denied by your permission settings.</tool_use_error>"
+    cid, prompt = ask_and_wait_prompt(srv, [{"ask": {"tool": "Bash", "input": {"command": "hk run reboot --host vps"}},
+                                             "until": str(done), "is_error": True, "output": denial},
+                                            {"wait_file": str(after)}, GOOD_END])
+    assert page_post(srv, "/api/prompts/%d" % prompt["id"], {"allow": True})[0] == 200
+    wait_until(lambda: control_responses(srv))
+    assert turn_run(srv, TURN_REBOOT, cid) == 200
+    done.touch()
+    wait_until(lambda: (running(srv, cid, "Bash: hk run reboot --host vps") or {}).get("output") == denial)
+    assert turn_run(srv, TURN_REBOOT, cid) == 400 and turn_run(srv, TURN_RESTART, cid) == 400
+    assert doors(srv) == ["reboot"]
+    after.touch()
+    turn_ends(srv, cid)
+
+
+SCRIPT = {"tool": "Bash", "input": {"command": "sh ./fix.sh"}}    # a call no prompt asks about
+
+
+@pytest.mark.parametrize("answer", ["question", "plan", "denied", "none"])
+def test_a_questions_pick_a_plans_approval_a_denial_or_an_unasked_call_lets_no_turns_run_by(turn_srv, answer):
+    """A question's pick and a plan's approval are no command, a denied call ran nothing, and a call that took no prompt
+    (a script the turn runs) is one no person read. While a call runs (a question or a plan held open after its answer;
+    after a denial, the next call), a run that names the case is refused, as a turn's always was before R103."""
     srv = turn_srv
     done = srv.base / "done"
-    cid, prompt = ask_and_wait_prompt(srv, [{"question": ONE_QUESTION},
-                                            {"tool": "Bash", "input": {"command": "sh ./fix.sh"}, "until": str(done)},
-                                            GOOD_END])
-    assert page_post(srv, "/api/prompts/%d" % prompt["id"], {"allow": True, "answers": {"Which color?": "Red"}}) \
-        == (200, {"ok": True})
-    wait_until(lambda: any(t["text"] == "Bash: sh ./fix.sh" for t in srv.engine.agent._procs[cid].tools.values()))
+    hold = {"until": str(done)}
+    # the steps, the answer to the prompt they open (None: they open none), and the call that runs meanwhile
+    steps, body, held = {
+        "question": ([{"question": ONE_QUESTION, **hold}], {"allow": True, "answers": {"Which color?": "Red"}},
+                     "AskUserQuestion"),
+        "plan": ([{"plan": "# reboot it", **hold}], {"allow": True}, "ExitPlanMode"),
+        "denied": ([{"ask": {"tool": "Bash", "input": {"command": "hk run reboot --host vps"}}}, {**SCRIPT, **hold}],
+                   {"allow": False}, "Bash: sh ./fix.sh"),
+        "none": ([{**SCRIPT, **hold}], None, "Bash: sh ./fix.sh")}[answer]
+    if body is None:
+        srv.play(steps + [GOOD_END])
+        status, said = call(srv, "POST", "/api/ask", {"text": "look at it"})
+        assert status == 202, said
+        cid = said["case"]
+    else:
+        cid, prompt = ask_and_wait_prompt(srv, steps + [GOOD_END])
+        assert page_post(srv, "/api/prompts/%d" % prompt["id"], body) == (200, {"ok": True})
+        assert wait_until(lambda: control_responses(srv))[0]["behavior"] == ("allow" if body["allow"] else "deny")
+    wait_until(lambda: running(srv, cid, held))
     assert turn_run(srv, TURN_REBOOT, cid) == 400 and turn_run(srv, TURN_RESTART, cid) == 400
     assert doors(srv) == []
     done.touch()

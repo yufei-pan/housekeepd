@@ -847,8 +847,8 @@ class Engine:
         the Tools form. A restart that triage.refused_restart names (asked here, now) runs only `by_hand`: otherwise
         ValueError(NOT_RUN), whatever stored button, code, offer or rule asked for it and whenever that was made.
         `by_hand` has no default, so a new caller has to say it: True only for the user's own word, which only `hk run`
-        and the Tools form send (`/api/run`'s `by_hand`; a Claude turn's `hk run` counts only while the call that runs
-        it is one a person allowed on its prompt, `Agent.person_allowed`), never a button, a code or a rule.
+        and the Tools form send (`/api/run`'s `by_hand`; a Claude turn's `hk run` counts only while a command a person
+        allowed on its prompt in that turn runs, `AgentRunner.person_allowed`), never a button, a code or a rule.
         A `person_only` tool (a reboot) runs only `by_hand`, or for a tap on its button, which the door checks itself
         (it keeps the automatic paths off the tool; it is no wall against a root process): `finding` ({tool, host, key},
         run_from_finding's) is open, this very run (tool, host, canonical arguments) is one of its card's current buttons

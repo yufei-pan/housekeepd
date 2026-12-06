@@ -1507,8 +1507,8 @@ class _Handler(BaseHTTPRequestHandler):
                 out = lambda text: items.put(("out", text))
                 page = who == "page"    # the page's login on a page device: only then does a `page_only` tool run
                 if finding is None:
-                    # a run that names its case is a Claude turn's (hk sends HK_CASE): by hand only while the call that
-                    # runs it is one a person allowed on its prompt, so their word, as a typed `hk run` is
+                    # a run that names its case is a Claude turn's (hk sends HK_CASE): by hand only while a command a
+                    # person allowed on its prompt in that turn runs (docs/design.md, "A turn's run a person allowed")
                     by_hand = flags["by_hand"] and (case is None or self.server.engine.agent.person_allowed(case))
                     r = self.server.engine.run_now(tool.strip(), (host or "").strip() or None, args, flags["detail"],
                                                    out, by_hand=by_hand, confirm=flags["confirm"], case=case, page=page)

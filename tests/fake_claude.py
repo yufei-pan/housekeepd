@@ -117,6 +117,7 @@ What it plays that no log showed:
   (p11's and p24's ran 0.13 to 0.21 s and had none, which fits a timer that starts at the allow);
 - a `task_notification` `stopped` for a call an interrupt cuts after its `task_started`: no interrupt in the logs cut
   there (p13's and p14's came sooner, with neither frame);
+- a question's pick or a plan's approval whose result waits for the step's `until` file: no probe held one;
 - a withdrawn `ask` (`"withdraw": true`) whose call then runs, as if the CLI allowed it by itself in the meantime: the
   prompt, its `control_cancel_request`, then the call's own result. The only logged withdrawal (p29 a and b, under an
   interrupt) cut its call: the rejection's result came 3 ms after the cancel;
@@ -173,8 +174,8 @@ What the logs show that it doesn't play:
 - the turn's text in the result stdin's end gives a turn the steps left open (p22): empty here (a good result's words
   are unread);
 - an allowed `ask`'s run: the real CLI runs the call after the allow (p11, p24: 0.13 to 0.21 s from the allow to the
-  result), and here the result goes out at the answer. No time runs, so no interrupt or SIGTERM can cut an allowed
-  prompted call, and no frame comes;
+  result), and here the result goes out at the answer, or when the step's `until` file exists. No interrupt or SIGTERM
+  is played on an allowed prompted call (a test of one uses a `tool` step), and no frame comes;
 - a background task's `task_updated` frame just before its `task_notification`, that notification's `summary` and
   `output_file` (empty here), the `origin` on its own turn's `result` and the `queued_turn_count` (0) on every real
   `result` (p01 to p03 of the R71 probe), and the real `tool_use_id` of a `stopped` notice (its task's launching call:
@@ -997,7 +998,8 @@ class Fake:
     def do_ask(self, step):
         """"description" is sent only when given: Bash and Read requests had one, a question or plan none. "until" is a
         file the call, once allowed, runs until (60 s at most), as `tool`'s does: a command that takes a while after its
-        Allow. An interrupt while it runs is not played (a test of one uses a `tool` step)."""
+        Allow. An interrupt while it runs is not played (a test of one uses a `tool` step). "is_error" is its result's,
+        as `tool`'s."""
         ask = step["ask"]
         extra = {k: ask[k] for k in ("agent_id", "requires_user_interaction", "description") if k in ask}
         id, allowed = self.prompt(ask["tool"], ask.get("input", {}), ask.get("parent"), ask.get("withdraw", False),
@@ -1005,20 +1007,29 @@ class Fake:
         if allowed is not None:
             if step.get("until"):
                 self.run_until(step["until"], time.monotonic() + 60)
-            self.tool_result(id, step.get("output", ""), False if ask["tool"] == "Bash" else None, ask.get("parent"))
+            is_error = step.get("is_error", False if ask["tool"] == "Bash" else None)
+            self.tool_result(id, step.get("output", ""), is_error, ask.get("parent"))
 
     def do_question(self, step):
+        """"until" is a file the call, once answered, holds its result until (60 s at most), as `ask`'s does. No probe
+        covers a held answer: a test's way to keep the call open after the pick."""
         id, allowed = self.prompt("AskUserQuestion", {"questions": step["question"]}, requires_user_interaction=True)
         if allowed is not None:
+            if step.get("until"):
+                self.run_until(step["until"], time.monotonic() + 60)
             answers = allowed.get("answers")
             self.tool_result(id, 'Your questions have been answered: %s. You can now continue with these answers in mind.'
                              % ", ".join('"%s"="%s"' % pair for pair in answers.items())
                              if answers else "The user did not answer the questions.")
 
     def do_plan(self, step):
+        """"until" is a file the call, once approved, holds its result until (60 s at most), as `ask`'s does. No probe
+        covers a held answer: a test's way to keep the call open after the approval."""
         input = {"plan": step["plan"], "planFilePath": os.path.join(os.getcwd(), "plan.md")}
         id, allowed = self.prompt("ExitPlanMode", input, requires_user_interaction=True)
         if allowed is not None:
+            if step.get("until"):
+                self.run_until(step["until"], time.monotonic() + 60)
             self.set_mode("default")
             self.system("status", status=None, permissionMode="default")
             self.tool_result(id, "User has approved your plan. You can now start coding.")
