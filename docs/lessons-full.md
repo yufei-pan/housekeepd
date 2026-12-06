@@ -2194,3 +2194,24 @@ entries go last, in the same commit as the change:
 - Lesson: when a source gives both ends of a mapping (a published port's host side and its container side), keep both
   in the record from its first version, even where the first reader needs one: the other end costs nothing to keep,
   and it is the only way to answer where the mapping leads.
+
+## 2026-12-06 A turn's run a person allowed on its prompt is their own word
+- Changed: `/api/run` takes a run that names a case (a Claude turn's `hk run`; `hk` sends `HK_CASE`) as by hand while
+  a command a person allowed on its prompt in that turn runs (`AgentRunner.person_allowed`; docs/design.md, "A turn's
+  run a person allowed": the runner keeps the tool_use id of each call, the main agent's or a subagent's, allowed from
+  the page, a push, `hk tui` or a typed `hk prompt`, in `_settle`, before Claude Code hears the answer, until that
+  call's result, its turn's end or its process's end). So `Engine.run_now`'s two doors that ask `by_hand`, a `person_only` tool (the
+  reboot) and a restart the no-restart rule refuses, let it through. Before, a run that named a case was never by hand.
+  A question's pick or a plan's approval is no command and counts for nothing; a command still running after its
+  call's result (a background command) or its turn's result is not followed and is refused as before. The
+  `person_only` refusal names the turn's way too.
+- Why we had to change: a case's turn ran `hk run reboot --host <host> if_pending=true` for a security fix the user had
+  agreed to; the core's ask rule gave the command a prompt, the user allowed it on the page, and the door refused it.
+  The user (2026-12-06): "this is unintended. when I clicked approve for you to do that, you should be able to."
+- Original design was wrong because: it judged the caller by its class (a run that names a case is a Claude turn's, so
+  never a person's) and so never read the approval the daemon already held for that very run. A turn's `hk run` takes
+  a prompt the daemon draws and a person answers, in every mode that asks; the rule meant to keep the automatic paths
+  off the tool also kept off the one path where a person had read the command and said yes.
+- Lesson: before a door refuses a whole class of caller, look for an approval some of its requests already carry, from
+  a control the program drew itself, and let the door read that approval while the act it was given for runs, rather
+  than the caller's class.

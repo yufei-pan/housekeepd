@@ -2851,16 +2851,27 @@ def test_hk_run_sends_the_case_from_hk_case(srv):
                       ({"HK_CASE": "-1"}, None), ({"HK_CASE": "1.5"}, None)):
         for verb in ("run", "read"):    # every hk run of a tool sends the case
             assert run_hk([verb, "t"], srv, env=env)[0] == 0, (verb, env)
-            # a run that names its case (a turn's, digits in HK_CASE) is never by hand; any other HK_CASE names no case, so
-            # `hk run` is by hand
+            # a run that names its case (a turn's, digits in HK_CASE) is by hand only while a call a person allowed runs
+            # (none here); any other HK_CASE names no case, so `hk run` is by hand
             assert srv.engine.by_hand[-1] is (verb == "run" and want is None), (verb, env)
             assert srv.engine.run_cases[-1] == want, (verb, env)
 
 
+def test_a_turns_hk_run_is_by_hand_while_a_call_a_person_allowed_in_its_case_runs(srv):
+    """R103: the server asks the agent whether the case's turn runs a call a person allowed on its prompt."""
+    srv.engine.runs["t"] = FakeRun(lines=["x\n"])
+    srv.engine.agent.allowed.add(7)
+    for verb, env, want in (("run", {"HK_CASE": "7"}, True), ("run", {"HK_CASE": "8"}, False),
+                            ("read", {"HK_CASE": "7"}, False)):    # `hk read` never says by hand
+        assert run_hk([verb, "t"], srv, env=env)[0] == 0, (verb, env)
+        assert srv.engine.by_hand[-1] is want and srv.engine.run_cases[-1] == int(env["HK_CASE"]), (verb, env)
+
+
 def test_a_turns_hk_run_of_a_restart_the_door_refuses_exits_2_with_its_words_and_runs_nothing(srv):
-    """Pick 4: a Claude turn's `hk run unit-restart` of a unit on the site's list. The turn names its case, so the
-    server never takes the run as by hand and the door (Engine.run_now) refuses it: a 400 that hk turns into exit 2
-    and the door's words, which is what Claude reads and tells the user. (The door itself: test_hk_buttons.py.)"""
+    """Pick 4: a Claude turn's `hk run unit-restart` of a unit on the site's list. The turn names its case, and no call
+    a person allowed runs, so the server doesn't take the run as by hand and the door (Engine.run_now) refuses it: a
+    400 that hk turns into exit 2 and the door's words, which is what Claude reads and tells the user. (The door
+    itself: test_hk_buttons.py.)"""
     words = ("not run: unit-restart night.service is on your site's list of units whose restart is no fix "
              "(unit-restart/no-fix.txt)")
     srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True, error=ValueError(words))

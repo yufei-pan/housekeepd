@@ -358,7 +358,8 @@ button: when the button changes, an older push's button answers "this fix has ch
 new one. A second push says whether the fix worked, failed, or is not confirmed (it exited 0 but said `note` or
 `warn`, such as "still restarting", or its output was cut off). With `fix_buttons = "view"` the button opens the
 case instead, where the fix runs after one confirm. A tool marked `person_only` (the shipped `reboot`) is never a
-case's fix, a push's button or an auto-fix: only its button on the finding, the Tools list or `hk run` start it. One
+case's fix, a push's button or an auto-fix: only its button on the finding, the Tools list or `hk run` start it (a
+Claude turn's `hk run` too, while a command you allowed on its prompt in that turn runs). One
 marked `page_only` (for a tool that records your own word, such as an answer to a question) runs only from the page:
 a tap on its button, after the one confirm, or the Tools form. `hk run` and `hk read` are refused: `hk: not run: <tool>
 runs only from the page (a tap or the Tools form there)`, exit 2. That keeps out the CLI token (every `hk` on the host,
@@ -488,9 +489,10 @@ word on a line that is not a comment names a unit (`.service` may be left off, a
 a comment, and a template (`backup@.service`) names each of its instances. For a listed unit housekeepd offers no
 `Restart <unit>`: the host card shows one dim line, `button dropped: unit-restart <unit> is on your site's list ...`,
 where its button stood, a restart the model proposes is not offered, and the case offers Resolve only. Only your own
-hand restarts a listed unit: `hk run unit-restart` (any that is not a Claude turn's), or unit-restart in the page's
-Tools list. Everything else that could start one (a button, a fix code on an older push, an approved auto-restart, a
-Claude turn's `hk run`, which exits 2) answers `not run: unit-restart <unit> is on your site's list ...`. housekeepd
+hand restarts a listed unit: `hk run unit-restart` (typed, or a Claude turn's while a command you allowed on its
+prompt in that turn runs), or unit-restart in the page's Tools list. Everything else that could start one (a button, a
+fix code on an older push, an approved auto-restart, a Claude turn's `hk run` at any other time, which exits 2)
+answers `not run: unit-restart <unit> is on your site's list ...`. housekeepd
 does not see a turn's own `systemctl restart`: the agent's notes (`[agent] notes`) are where to ask a turn never to
 restart such a unit. A word that can't be a unit name (`nightly-backup.servise`), or a list that can't be read, turns
 every Restart off until it is fixed, and each card's dim line names the line and the word; a well-formed name that

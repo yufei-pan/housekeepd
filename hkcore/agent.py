@@ -421,6 +421,11 @@ class _Process:
         self.live_text = ""
         self.subagents = {}    # task id -> its description
         self.prompted = set()    # tool_use ids that had a prompt: a denial of one is ours, not a block
+        # tool_use ids a person allowed on their prompt (`_settle`), until that call's result at any depth (`_on_event`),
+        # the turn's end (`_tools_end`) or the process's end (`_finish`): while one is here, a run its case asks for is
+        # that person's own word
+        # (`person_allowed`)
+        self.allowed = set()
         self.blocked = set()    # tool_use ids with a block's line
         self.stop_at = None    # when this process began to be stopped
         self.termed = False
@@ -1351,6 +1356,10 @@ class AgentRunner:
         if row is None:
             raise PromptGone(PROMPT_GONE)
         proc = asked["proc"]
+        # before the CLI hears it: the call's `hk run` comes at once. A request with no id has no result to end it
+        if state == "allowed" and row["kind"] == "tool" and asked["tool_use_id"] is not None:
+            with self._lock:
+                proc.allowed.add(asked["tool_use_id"])
         try:
             if state == "denied":
                 with self._lock:
@@ -1363,6 +1372,14 @@ class AgentRunner:
         with self._lock:
             self._arm_close(proc)
         return row
+
+    def person_allowed(self, case_id):
+        """Whether the case's live process runs a call a person allowed on its prompt, from the Allow until that call's
+        result, its turn's end or the process's end: `/api/run` then takes any run that names the case as by hand, not
+        matched to the command. The rule, and what it does not follow: design.md, "A turn's run a person allowed"."""
+        with self._lock:
+            proc = self._procs.get(case_id)
+            return proc is not None and bool(proc.allowed)
 
     def _prompt_over(self, id, asked, outcome):
         """Memory forgets it, its `asked` line, a push still queued is withdrawn, and the case goes back to `running` when
@@ -1802,7 +1819,8 @@ class AgentRunner:
 
     def _on_event(self, proc, event):
         """Only what is listed here is read, by `.get`; the stream is full of other things. A subagent's events aren't
-        the conversation: its parent's Agent tool line and result are. A stop skips every handler but a `user` event's,
+        the conversation: its parent's Agent tool line and result are; of its own only a call's result is read, which
+        ends a person's Allow of that call (`person_allowed`). A stop skips every handler but a `user` event's,
         so what the process's end needs is done ahead of that check: the words a frame proves taken leave `unseen`, and
         an `init` clears `over` (once a turn begins, the last result is not the process's last word) and `task_ended`
         (the note of a task's end holds until the next turn begins, whichever turn that is)."""
@@ -1822,6 +1840,12 @@ class AgentRunner:
                    "user": self._on_user, "result": self._on_result, "control_request": self._on_control,
                    "control_cancel_request": self._on_cancel, "control_response": self._on_answer,
                    "rate_limit_event": self._on_rate_limit}.get(kind) if isinstance(kind, str) else None
+        if kind == "user":    # a call's result, the main agent's or a subagent's, ends a person's Allow of that call
+            ended = {b["tool_use_id"] for b in _blocks(event)
+                     if b.get("type") == "tool_result" and isinstance(b.get("tool_use_id"), str)}
+            if ended:
+                with self._lock:
+                    proc.allowed -= ended
         if handler is None or event.get("parent_tool_use_id"):
             return
         # before the stop check: a process that took its words at a stop need not be given them again. A `result`
@@ -1957,10 +1981,12 @@ class AgentRunner:
             self._say(proc, "claude-tool", tool["text"], output, cut=True)
 
     def _tools_end(self, proc):
-        """A tool with no result by the turn's end still gets its line. So does one whose line was kept back."""
+        """A tool with no result by the turn's end still gets its line. So does one whose line was kept back. A person's
+        Allow of a call ends here too."""
         with self._lock:
             tools = list(proc.tools.values())
             proc.tools = {}
+            proc.allowed.clear()
         for tool in tools:
             self._say(proc, "claude-tool", tool["text"], tool.get("output", NO_OUTPUT))
 
@@ -2084,6 +2110,8 @@ class AgentRunner:
         code = proc.popen.wait()
         proc.stderr_reader.join(STDERR_WAIT_S)
         self._drop_stdin(proc)    # from here no one flushes this outbox, and a message still reaches it until below
+        with self._lock:    # its calls ended with it: no person's Allow outlives the process, a daemon's stop included
+            proc.allowed.clear()
         if self._daemon_stopping(proc, code):
             self._hold_words(proc, True)
             with self._lock:    # where a Stop writes its own word. After the words, which read the row's state. A write
