@@ -390,7 +390,8 @@ it doesn't know:
   lines; a false label wherever no port is forwarded)."). So the label is false wherever no port is forwarded, as the
   option says. The word built is `vpn/*`, one for the whole network, as `tunnel/*` is, not one per port (why: below).
   The option says tun or wg. Counting the `ovpn` device and an interface whose kind can't be read, and leaving out the
-  tailnet's `tailscale0`, are chief's decision of 2026-12-05, not the user's words; the user may reverse it.
+  tailnet's `tailscale0`, go beyond the option's words (approved 2026-12-05, `docs/limitations.md`); the user may
+  reverse them.
   `hkinv.has_vpn` reads the namespace's interfaces from the kernel's list, `/proc/<pid>/net/dev` (the way
   `listens` reads its sockets), and tells each one's kind by what the kernel says of it in what the container's `/sys`
   shows in that namespace (the sysfs its engine mounts there, normally; the mount isn't checked), read through the

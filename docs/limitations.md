@@ -698,8 +698,9 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: no `/proc` file gives an interface's kind, and the host's own `/sys` shows only its own namespace's devices;
   asking the container's namespace itself in every case takes netlink after entering it, or a program run there, a much
   larger part. Read as no VPN instead, such an interface would hide a real VPN without a word; counted, it errs toward
-  exposure, as the user's answer did, which accepted a false label wherever no port is forwarded. None on the fleet this
-  was built for (read 2026-12-05: every running container's interfaces read).
+  exposure, the direction of the user's answer, which accepted a false label on a VPN container that forwards no port (a
+  container with no VPN in it is outside that answer). None on the fleet this was built for (read 2026-12-05: every
+  running container's interfaces read).
 - Revisit when: such a container is seen (`exposed:vpn/*` or a refused hold on a container with no VPN in it).
 - Approved: 2026-12-05, chief's decision (not the user's words; the user may reverse it), with the user's answer of
   2026-12-05 on a VPN container's listeners, "count it as exposed.", on the option "count every listener beyond loopback
