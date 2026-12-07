@@ -1107,9 +1107,10 @@ def test_two_tool_notes_with_the_same_words_stay_two_rows_each_with_dismiss(engi
     assert findings(engine) == []
 
 
-def test_a_notes_open_case_takes_dismiss_and_a_warns_never(engine):
-    """A note's case (a Look into it, here) takes Dismiss on the case page, hk and its row; a warn's keeps none (a hog's
-    and a security finding's: the next test), and the finding route refuses it."""
+def test_a_notes_open_case_takes_dismiss_and_a_warns_row_never(engine):
+    """A note's case (a Look into it, here) takes Dismiss on the case page, hk and its row; a warn's row keeps none,
+    also while a person's look at it is open (that look takes Dismiss on its case: the own look tests), and the finding
+    route refuses it (a hog's and a security finding's: the next test)."""
     feed(engine, "updates", "web1", [REBOOT])
     fid = row_of(engine, "updates", "web1", "reboot")["id"]
     cid = engine.finding_case(fid, engine.clock.t)
@@ -1126,10 +1127,10 @@ def test_a_notes_open_case_takes_dismiss_and_a_warns_never(engine):
     with pytest.raises(ValueError, match="a warn finding has no Dismiss"):
         engine.dismiss_finding(warn["id"], engine.clock.t)
     wcase = engine.store.case(engine.finding_case(warn["id"], engine.clock.t))
-    assert "dismiss" not in engine.cases.taps(wcase) and next(
-        f for f in findings(engine) if f["key"] == "unit:smbd")["dismiss"] is False
-    with pytest.raises(ValueError, match="cannot be dismissed"):
-        engine.dismiss_case(wcase["id"], engine.clock.t)
+    assert next(f for f in findings(engine) if f["key"] == "unit:smbd")["dismiss"] is False
+    with pytest.raises(ValueError, match="a warn finding has no Dismiss"):    # its look's case takes it; the row, none
+        engine.dismiss_finding(warn["id"], engine.clock.t)
+    assert engine.store.case(wcase["id"])["closed"] is None
     with pytest.raises(LookupError, match="no finding"):
         engine.dismiss_finding(10 ** 6, engine.clock.t)
 
@@ -4823,7 +4824,7 @@ def test_a_tap_on_a_warn_with_no_case_opens_one_that_doesnt_push_or_count_twice(
     assert after["findings"][0]["case"] == cid and [c["id"] for c in after["open_cases"] if c["needs_you"]] == []
     assert engine.cases.brief(case)["level"] == "warn"    # the colour of its finding
     assert engine.cases.detail(cid, engine.clock.t)["no_verdict"] is None    # triage never sees it: nothing is missing
-    assert "dismiss" not in engine.cases.taps(case)    # it closes when its finding clears
+    assert "dismiss" in engine.cases.taps(case)    # a person's own look: their word closes it, the finding stays
     wait(engine)
     assert calls(engine) == [] and engine.store.case(cid)["closed"] is None
     digest = engine.cases.digest_parts(0, engine.clock.t)
@@ -5346,7 +5347,7 @@ def _finding_case(engine, host="vps", line=WARN_UNIT):
 def test_resolve_on_a_findings_case_runs_its_check_now_and_closes_when_it_is_gone(engine):
     cid = _finding_case(engine)
     case = engine.store.case(cid)
-    assert engine.cases.taps(case) == ["resolve"]    # no Dismiss: only its finding, or a check of it, closes it
+    assert engine.cases.taps(case) == ["resolve", "dismiss"]    # a person's own look: Dismiss closes it too
     assert engine.cases.detail(cid, engine.clock.t)["resolve_check"] == {"tool": "host", "host": "vps"}
     fid = case["finding_id"]
     engine.runner.script[("host", "vps")] = status_block([])    # the user fixed it: the next run doesn't print it
@@ -5367,15 +5368,16 @@ def test_resolve_on_a_findings_case_runs_its_check_now_and_closes_when_it_is_gon
 
 
 def test_resolve_when_the_check_still_shows_it_keeps_the_case_open_and_says_what(engine):
-    cid = _finding_case(engine)
-    engine.runner.script[("host", "vps")] = status_block(["fail [unit:smbd] smbd.service failed again"])
-    answer = engine.resolve_case(cid, engine.clock.t)
-    assert answer == {"check": "still", "words": "host on vps still shows it: fail smbd.service failed again",
+    fail_twice(engine, "vps", FRPS)
+    [case] = engine.store.cases(limit=10)
+    engine.runner.script[("host", "vps")] = status_block(["fail [unit:frps.service] frps.service failed again"])
+    answer = engine.resolve_case(case["id"], engine.clock.t)
+    assert answer == {"check": "still", "words": "host on vps still shows it: fail frps.service failed again",
                       "closed": None, "run": answer["run"]}
-    assert engine.store.case(cid)["closed"] is None
-    assert engine.store.finding(engine.store.case(cid)["finding_id"])["closed"] is None
-    assert [ln["text"] for ln in engine.store.lines(cid) if ln["kind"] == "check"] == [
-        "the user's check: host on vps still shows it: fail smbd.service failed again"]
+    assert engine.store.case(case["id"])["closed"] is None
+    assert engine.store.finding(case["finding_id"])["closed"] is None
+    assert [ln["text"] for ln in engine.store.lines(case["id"]) if ln["kind"] == "check"] == [
+        "the user's check: host on vps still shows it: fail frps.service failed again"]
 
 
 @pytest.mark.parametrize("how, words", [
@@ -5385,12 +5387,124 @@ def test_resolve_when_the_check_still_shows_it_keeps_the_case_open_and_says_what
     (dict(exit=1, reason="exit 1"), "exit 1"),
     (dict(truncated=True), "its output was cut off")])
 def test_resolve_when_the_check_cant_tell_leaves_the_case_open(engine, how, words):
-    cid = _finding_case(engine)
+    fail_twice(engine, "vps", FRPS)
+    [case] = engine.store.cases(limit=10)
     engine.runner.script[("host", "vps")] = result("host", "vps", engine.clock.t, status_block([]), **how)
-    answer = engine.resolve_case(cid, engine.clock.t)
+    answer = engine.resolve_case(case["id"], engine.clock.t)
     assert (answer["check"], answer["words"], answer["closed"]) == ("unknown", "host on vps could not tell: " + words, None)
-    assert engine.store.case(cid)["closed"] is None
+    assert engine.store.case(case["id"])["closed"] is None
+    assert engine.store.finding(case["finding_id"])["closed"] is None
+
+
+# -- a person's own look (Look into it on a warn or a fail) closes on their word ---------------------------------------
+
+STAYS = "; the finding stays on its card until host stops reporting it"
+
+
+def test_resolve_on_a_persons_own_look_that_the_check_still_shows_closes_it_by_their_word(engine):
+    """The user, on a look they had opened at a warn that stays for a day: "cannot resolve..". The check runs as ever
+    and its line says what it found; then the case closes by the person's word, and the finding stays on its card."""
+    cid = _finding_case(engine)
+    fid = engine.store.case(cid)["finding_id"]
+    before = engine.status(engine.clock.t)["verdict"]
+    engine.runner.script[("host", "vps")] = status_block([WARN_UNIT])
+    answer = engine.resolve_case(cid, engine.clock.t, "it goes by itself")
+    assert answer == {"check": "still", "words": "host on vps still shows it: warn smbd.service failed" + STAYS,
+                      "closed": "resolved by the user: it goes by itself", "run": answer["run"]}
+    assert [c[:2] for c in engine.runner.calls] == [("host", "vps")]    # the check ran, as for any case
+    lines = engine.store.lines(cid)
+    order = [ln["kind"] for ln in lines]
+    assert order.index("check") < order.index("resolved") < order.index("closed")
+    assert [ln["text"] for ln in lines if ln["kind"] in ("check", "resolved")] == [
+        "the user's check: host on vps still shows it: warn smbd.service failed; the user said: it goes by itself",
+        "by the user"]
+    assert engine.store.case(cid)["close_reason"] == "resolved by the user: it goes by itself"
+    f = engine.store.finding(fid)
+    assert f["closed"] is None and f["case_id"] is None    # it stays, and let go of the closed look
+    [row] = [x for x in findings(engine) if x["key"] == "unit:smbd"]
+    assert (row["level"], row["case"], row["dismiss"]) == ("warn", None, False)
+    assert engine.status(engine.clock.t)["verdict"] == before and calls(engine) == []    # counted as before; no push
+    assert engine.resolve_case(cid, engine.clock.t) == {"already": True,
+                                                        "closed": "resolved by the user: it goes by itself"}
+
+
+def test_resolve_on_a_persons_own_look_whose_check_cant_tell_closes_it_by_their_word(engine):
+    cid = _finding_case(engine)
+    engine.runner.script[("host", "vps")] = result("host", "vps", engine.clock.t, status_block([]), exit=None,
+                                                   timed_out=True)
+    answer = engine.resolve_case(cid, engine.clock.t)
+    assert (answer["check"], answer["words"], answer["closed"]) == (
+        "unknown", "host on vps could not tell: it timed out" + STAYS, "resolved by the user")
     assert engine.store.finding(engine.store.case(cid)["finding_id"])["closed"] is None
+
+
+def test_resolve_on_a_persons_own_look_nothing_can_check_closes_it_by_their_word(engine):
+    cid = _finding_case(engine)
+    engine.tools["host"].off = "testing"    # its tool is off, its finding still open: nothing to run
+    case = engine.store.case(cid)
+    assert engine.cases.taps(case) == ["resolve", "dismiss"]
+    detail = engine.cases.detail(cid, engine.clock.t)
+    assert (detail["resolve_check"], detail["resolve_why"]) == (None, None)
+    assert engine.resolve_case(cid, engine.clock.t, "seen it") == {"closed": "resolved by the user: seen it"}
+    assert engine.runner.calls == [] and calls(engine) == []
+    f = engine.store.finding(case["finding_id"])
+    assert f["closed"] is None and f["case_id"] is None
+
+
+def test_resolve_on_a_notes_own_look_that_the_check_still_shows_keeps_it_open(engine):
+    """Unchanged for a note's case: its word would close a case whose note goes on (Dismiss sets the note aside)."""
+    feed(engine, "updates", "web1", [REBOOT])
+    cid = engine.finding_case(row_of(engine, "updates", "web1", "reboot")["id"], engine.clock.t)
+    engine.runner.script[("updates", "web1")] = status_block([REBOOT])
+    answer = engine.resolve_case(cid, engine.clock.t)
+    assert (answer["check"], answer["closed"]) == ("still", None) and "stays on its card" not in answer["words"]
+    assert engine.store.case(cid)["closed"] is None
+    engine.tools["updates"].off = "testing"    # nothing can check it: the word is refused while the note shows
+    assert "resolve" not in engine.cases.taps(engine.store.case(cid))
+    with pytest.raises(ValueError, match="closes when its finding clears"):
+        engine.resolve_case(cid, engine.clock.t)
+
+
+def test_dismiss_on_a_persons_own_look_at_a_warn_closes_it_and_the_warn_stays(engine):
+    """Closing a look a person opened hides nothing: the warn stays on the status and its card, counted, with no Dismiss
+    of its own; the finding lets go of the closed case, so a later Look into it opens a new one."""
+    cid = _finding_case(engine)
+    before = engine.status(engine.clock.t)
+    assert engine.dismiss_case(cid, engine.clock.t, "known, it goes tomorrow") is True
+    case = engine.store.case(cid)
+    assert (case["close_reason"], case["decided"]) == ("dismissed: known, it goes tomorrow", "none")
+    after = engine.status(engine.clock.t)
+    [row] = [f for f in after["findings"] if f["key"] == "unit:smbd"]
+    assert (row["level"], row["text"], row["case"], row["dismiss"]) == ("warn", "smbd.service failed", None, False)
+    assert after["verdict"] == before["verdict"]
+    sec = next(x for c in after["cards"] if c["tool"] == "host" for x in c["sections"] if x["host"] == "vps")
+    assert "smbd.service failed" in sec["markdown"] and sec["color"] == "amber"    # on its card, its colour too
+    assert engine.dismiss_case(cid, engine.clock.t) is False    # a second tap: closed already
+    assert engine.cases.taps(engine.store.case(cid)) == []
+    new = engine.finding_case(row["id"], engine.clock.t)
+    assert new != cid and engine.store.case(new)["closed"] is None and "dismiss" in engine.cases.taps(
+        engine.store.case(new))
+    wait(engine)
+    assert calls(engine) == []
+
+
+def test_a_closed_own_look_at_a_warn_that_turns_fail_lets_its_rule_case_open_and_push(engine):
+    cid = _finding_case(engine)
+    engine.dismiss_case(cid, engine.clock.t)
+    fail_twice(engine, "vps", "fail [unit:smbd] smbd.service failed")
+    [rule] = [c for c in engine.store.cases(limit=10) if c["kind"] == "rule"]
+    assert rule["closed"] is None and row_of(engine, "host", "vps", "unit:smbd")["case_id"] == rule["id"]
+    assert kinds(engine) == ["fail"]
+
+
+def test_a_note_that_a_closed_own_looks_warn_turns_into_still_shows(engine):
+    """The closed look let go of its finding, so the note it turns into is not read as one a person dismissed."""
+    cid = _finding_case(engine)
+    engine.dismiss_case(cid, engine.clock.t)
+    feed(engine, "host", "vps", ["note [unit:smbd] smbd.service failed"])
+    [row] = [f for f in findings(engine) if f["key"] == "unit:smbd"]
+    assert (row["level"], row["case"], row["dismiss"]) == ("note", None, True)
+    assert engine.status(engine.clock.t)["verdict"]["notes"] == 1
 
 
 def test_resolve_on_an_incomplete_run_that_prints_it_says_still_there(engine):
@@ -5409,13 +5523,14 @@ def test_resolve_on_a_cut_off_run_that_prints_it_says_still_there(engine):
 @pytest.mark.parametrize("exit", [0, 3], ids=["whole", "incomplete"])
 def test_resolve_while_housekeepd_stops_could_not_tell_whatever_the_check_printed(engine, exit):
     """apply applies nothing then, so the check's read moved nothing: it says so, even when it printed the finding."""
-    cid = _finding_case(engine)
-    engine.runner.script[("host", "vps")] = result("host", "vps", engine.clock.t, status_block([WARN_UNIT]), exit=exit)
+    fail_twice(engine, "vps", FRPS)
+    [case] = engine.store.cases(limit=10)
+    engine.runner.script[("host", "vps")] = result("host", "vps", engine.clock.t, status_block([FRPS]), exit=exit)
     engine.begin_stop()
-    answer = engine.resolve_case(cid, engine.clock.t)
+    answer = engine.resolve_case(case["id"], engine.clock.t)
     assert (answer["check"], answer["words"], answer["closed"]) == (
         "unknown", "host on vps could not tell: housekeepd is stopping", None)
-    assert engine.store.case(cid)["closed"] is None
+    assert engine.store.case(case["id"])["closed"] is None
 
 
 def test_resolve_on_a_pushed_fail_closes_it_the_usual_way_with_its_resolved_push(engine):
@@ -5613,11 +5728,12 @@ def test_resolve_after_a_newer_clean_run_whose_answer_was_not_kept_could_not_tel
 def test_resolve_on_a_check_that_failed_but_printed_it_could_not_tell(engine, how):
     """Only an ok or incomplete run is applied, so only one of those can say the finding is still there: the output of
     a check that failed, timed out or never reached the host is not read."""
-    cid = _finding_case(engine)
-    engine.runner.script[("host", "vps")] = result("host", "vps", engine.clock.t, status_block([WARN_UNIT]), **how)
-    answer = engine.resolve_case(cid, engine.clock.t)
+    fail_twice(engine, "vps", FRPS)
+    [case] = engine.store.cases(limit=10)
+    engine.runner.script[("host", "vps")] = result("host", "vps", engine.clock.t, status_block([FRPS]), **how)
+    answer = engine.resolve_case(case["id"], engine.clock.t)
     assert (answer["check"], answer["closed"]) == ("unknown", None) and "could not tell" in answer["words"]
-    assert engine.store.case(cid)["closed"] is None
+    assert engine.store.case(case["id"])["closed"] is None
 
 
 def test_resolve_by_word_closes_a_capture_as_resolved_never_as_dismissed(engine):
@@ -5702,9 +5818,10 @@ def test_the_login_reason_names_expected_only_when_the_case_has_it(engine):
 
 
 def test_a_finding_case_nothing_can_check_has_no_resolve_and_says_why(engine):
-    cid = _finding_case(engine)
+    fail_twice(engine, "vps", FRPS)
+    [case] = engine.store.cases(limit=10)
+    cid = case["id"]
     engine.tools["host"].off = "testing"    # the tool is off, its finding still open: nothing to run
-    case = engine.store.case(cid)
     assert "resolve" not in engine.cases.taps(case)
     assert "closes when its finding clears" in engine.cases.resolve_refused(case)
     assert "closes when its finding clears" in engine.cases.detail(cid, engine.clock.t)["resolve_why"]

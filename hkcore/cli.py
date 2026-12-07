@@ -1460,8 +1460,9 @@ def finding_dismiss_text(answer, fid, reason=""):
 
 def _resolve(client, cid, reason, as_json):
     """Resolve, for hk resolve and hk case <id> resolve: exit 0 when the case closed (now or before), 1 when its check
-    found the finding still there or could not tell. A check runs the finding's tool, so the wait is the tool's: the
-    server ends it at the tool's timeout, and hk waits for that answer as hk run does."""
+    found the finding still there or could not tell (a person's own look closes all the same, and the line says so). A
+    check runs the finding's tool, so the wait is the tool's: the server ends it at the tool's timeout, and hk waits for
+    that answer as hk run does."""
     answer = client.post_json("/api/cases/%d/resolve" % cid, {"reason": reason} if reason else {}, timeout=None)
     say(json.dumps(answer) + "\n" if as_json else resolve_text(answer, cid, reason) + "\n")
     return 0 if answer.get("already") or answer.get("check") in (None, "fixed") else 1
@@ -1486,11 +1487,13 @@ def cmd_resolve(client, argv):
     if found.get("--help"):
         say(RESOLVE_USAGE + "\n\nYou or Claude fixed the case. On a case about a finding (a failing check, a security item, "
             "a hog),\nit runs that finding's tool on its host now, as its scheduled run would, and closes the case only if "
-            "the\nfinding is gone; otherwise the case stays open and hk says what is still there. On a case with no "
-            "finding\n(a note, a capture, an ask, a security note once it has pushed), it closes it as resolved by you: never "
-            "as dismissed,\nwhich means it was not a problem. Every word after the id is the reason, kept with the "
-            "case.\nExit: 0 closed, 1 still there or the check could not tell, 2 the case takes no Resolve or a wrong "
-            "command\nline, 3 housekeepd not answering.\n")
+            "the\nfinding is gone; otherwise the case stays open and hk says what is still there. A case you opened "
+            "with Look\ninto it on a warn or a fail closes all the same, as resolved by you, and the finding stays on "
+            "its card. On a\ncase with no finding (a note, a capture, an ask, a security note once it has pushed), it "
+            "closes it as\nresolved by you: never as dismissed, which means it was not a problem. Every word after the "
+            "id is the reason,\nkept with the case.\nExit: 0 closed, 1 still there or the check could not tell (a look "
+            "you opened closes all the same),\n2 the case takes no Resolve or a wrong command line, 3 housekeepd not "
+            "answering.\n")
         return 0
     if not positional:
         raise UsageError("a case id is needed", RESOLVE_USAGE)

@@ -1364,6 +1364,12 @@ def test_a_tools_notes_dismiss_via_api_by_its_finding(tool_srv):
     [warn] = [f for f in get(tool_srv, "/api/status")[1]["findings"] if f["key"] == "unit:smbd"]
     status, answer = post(tool_srv, "/api/findings/%d/dismiss" % warn["id"])
     assert status == 400 and "a warn finding has no Dismiss" in answer["error"] and answer["code"] == "no_dismiss"
+    look = tool_srv.engine.finding_case(warn["id"], tool_srv.engine.clock.t)    # a person's own look at the warn
+    status, answer = post(tool_srv, "/api/findings/%d/dismiss" % warn["id"])
+    assert (status, answer["code"]) == (400, "no_dismiss")    # its row still takes none
+    assert "dismiss" in get(tool_srv, "/api/cases/%d" % look)[1]["taps"]    # its case does: the page's, hk case's
+    assert post(tool_srv, "/api/cases/%d/dismiss" % look) == (200, {"ok": True})
+    assert [f["case"] for f in get(tool_srv, "/api/status")[1]["findings"] if f["key"] == "unit:smbd"] == [None]
     feed(tool_srv.engine, "host", "vps", [FRPS])    # a fail with no case yet: no Dismiss either
     [fail] = [f for f in get(tool_srv, "/api/status")[1]["findings"] if f["key"] == "unit:frps.service"]
     status, answer = post(tool_srv, "/api/findings/%d/dismiss" % fail["id"])

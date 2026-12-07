@@ -399,6 +399,7 @@ STILL = "disk on hub still shows it: warn 2 sectors reallocated"    # the words 
 NOTE = {"ok": True, "note": "smbd restarts are noise\x1b[2J"}
 FOLD = {"ok": True, "host": "hub", "title": "Call Trace"}
 HOW = "case 7: closed already (how isn't known)"
+STAYS = "; the finding stays on its card until disk stops reporting it"    # a person's own look closed after its check
 
 
 @pytest.mark.parametrize("call,answer,code,out,err", [
@@ -420,6 +421,8 @@ HOW = "case 7: closed already (how isn't known)"
     ("resolve", {"ok": True, "check": "fixed", "words": "gone", "closed": "fixed"}, 0,
      "case 7: fixed: gone (closed: fixed)", ""),
     ("resolve", {"ok": True, "check": "still", "words": STILL}, 1, "case 7: still there: " + STILL, ""),
+    ("resolve", {"ok": True, "check": "still", "words": STILL + STAYS, "closed": "resolved by the user"}, 1,
+     "case 7: still there: " + STILL + STAYS + " (closed: resolved by the user)", ""),    # a person's own look
     ("resolve", {"ok": True, "check": "unknown", "words": ""}, 1, "case 7: not known: ", ""),
     ("fold", dict(FOLD, dismissed=[4, 5], closed_already=[]), 0, "2 notes dismissed: hub: Call Trace", ""),
     ("fold", dict(FOLD, dismissed=[4], closed_already=[5, 7]), 0,

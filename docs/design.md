@@ -1404,8 +1404,9 @@ finding, note, look, review, ask, tool, scout, suggestion).
 
 **A tap on a finding.** `Engine.finding_case` is where Look into it on a finding goes: under the engine's lock, the case the
 finding has (open or closed), else a new one of kind `finding` (`open_for_finding`), so two taps reach one case. A `finding`
-case has source `finding`, so it closes when its finding does and can't be dismissed, unless its finding is a tool's note
-that `cases.note_refused` takes (Dismiss on a tool's note, below). It is decided (`none`) from the start
+case has source `finding`, so it closes when its finding does; while its finding is a warn or a fail it is the person's
+own look, which their Dismiss or Resolve also closes (below, "A person's own look closes on their word"), and while it
+is a tool's note that `cases.note_refused` takes, Dismiss sets the note aside (Dismiss on a tool's note, below). It is decided (`none`) from the start
 with triage off, so `tick` never decides it, it never pushes, and it says no verdict is missing. Its colour is its
 finding's, and it is linked to the finding, so `Engine.status` counts the finding once. `finding_changed` leaves it alone. It
 holds no other case off: `open_for_finding` closes it (`a rule case follows`) when a rule, security or hog case is due, and
@@ -1419,14 +1420,14 @@ finding has no case) is the one answer the page and `hk` show.
 changing nothing, on that host, not `events`) is checked; `detail` names the check in `resolve_check` (`{tool, host}`, or
 None). Without a check Resolve closes by the user's word wherever Dismiss may close the case (`_dismiss_refused`, asked
 with the verb `resolved` and with no `note`, so a tool's note's finding case is the exception: its word would close a case
-whose finding goes on): `capture`, `note`, `ask`, a look's attention item, `review` and `autofix` once its finding is
+whose note goes on): a person's own look at a warn or a fail (`own`, below), `capture`, `note`, `ask`, a look's attention item, `review` and `autofix` once its finding is
 closed; a security note, a security case from a look or the scout, and a security case whose tool is off (Dismiss's
 orphan), once they have pushed, so a fixed security matter reads `resolved by the user` and not `dismissed`, which the
 daily look and the scout read as "not a problem". The daily look closes an attention item too, but never a security one
 (below). Kinds: `rule`, `detector`, `hog`, `finding` and `security` from a finding
 are checked while their finding is open and its tool can run. What the word never closes: a finding's case, which closes
-when its finding clears (so `events`, such as logins, and a tool that can't run now give none), and a security case before
-it has pushed (it pushes first, as for Dismiss). `tool` (Approve or Reject), `scout`, `suggestion` (Accept, task, Dismiss:
+when its finding clears (so `events`, such as logins, and a tool that can't run now give none), but a person's own look,
+and a security case before it has pushed (it pushes first, as for Dismiss). `tool` (Approve or Reject), `scout`, `suggestion` (Accept, task, Dismiss:
 their own words, which the scout reads) and the daily look itself (`look`, ident `daily`) have none. A case with no
 Resolve that might be expected to have one says why: `detail`'s `resolve_why` is the refusal's own words and the page draws
 them dim where Resolve would be (not for the kinds that have their own words to end).
@@ -1435,6 +1436,30 @@ By word (`CaseBook.resolve`): a `resolved` line `by the user[: <reason>]`, the c
 close reason `resolved by the user` or `resolved by the user: <reason>` (`RESOLVED_BY_USER`), never `dismissed`. The
 reason is redacted and cut as Dismiss's (`_reason`, 500 characters). `Engine.resolve_case` then stops the case's turn,
 as `dismiss_case` does, so a closed case can't spawn later.
+
+**A person's own look closes on their word** (the user, 2026-12-06, on a look they had opened by Look into it at a warn
+that stays up for a day after its last flag: "cannot resolve.."; their pick "Ask housekeepd to fix it (Recommended)").
+`CaseBook.own_look(case)` is the one rule: a `finding` case (only a tap opens one), linked to its open finding
+(`findings.case_id` is the case's id) at `warn` or `fail`. `_dismiss_refused` takes it as `own`, so `taps`,
+`dismiss_refused` and `resolve_refused` agree, and with them the case page, `hk case <id>`, `hk tui` and the API.
+Dismiss closes it `dismissed` (with the reason, as any Dismiss), and Resolve with no check closes it by the word. Resolve
+with a check runs it exactly as for any case; when the case is still open after it (`still`, or `unknown`), it closes by
+the word as well (`CaseBook.resolve`, after the `check` line, which keeps the reason; the close reason
+`resolved by the user[: <reason>]`), its turn stops out of the locks as with no check, and the answer's words end `; the
+finding stays on its card until <tool> stops reporting it` (the answer keeps `check`; `closed` says it closed: the page
+shows the words in amber, then `Closed: resolved by the user.`; `hk` prints `(closed: resolved by the user)` and exits 1,
+since the finding is still there). Closing it hides nothing: the finding is no note, so `note_dismissed` never reads it,
+and it stays on its card and in the count, with no Dismiss on its row (`Engine._dismisses`; `dismiss_finding` refuses a
+warn's or a fail's row first, by `note_refused`, whatever its case takes). `Engine._observe` opens a rule case for a
+`fail` that has passed the debounce whatever case the row links, and `open_for_finding` looks only at open cases, so a
+rule, security, hog or detector case opens and pushes as it would have. At the close the finding lets go of the case
+(`CaseBook._let_go`: `case_id` to NULL): a later Look into it opens a new case, and a note the finding later drops to
+shows and counts, where a link kept to a case closed `dismissed` would read as a dismissed note. The closed case keeps
+its timeline and conversation under Closed, where a reply still reaches Claude (the page's reply box and `hk ask --case
+N` take a closed case); a second Dismiss answers `already` (`dismiss_refused` answers so for every closed `finding`
+case, which only a dismissed note's row still names). A note's case keeps its own rules (Dismiss sets the note aside, and
+Resolve's word stays refused while the note goes on), and so do a hog's, a security item's and an event's notes, which
+take no Dismiss.
 
 **The daily look closes what it found gone.** An attention item closes by a person's tap or by a later daily look. The
 look's evidence opens with each open attention item on its host, with its id (`- look, open, id <n>: <title>`; a
@@ -1496,7 +1521,8 @@ its case closes as when its finding clears, `cleared before the push` or `resolv
 waived there: it keeps automatic watching from a flap, and here a person says it is fixed and asked for this run. Each
 check adds a `check` line, `the user's check: <words>`, with the run's whole output (a run's own output cap bounds it) and its run id,
 before any close line it causes; a reason goes on that line and after the close reason (`resolved: <reason>`). The
-answer is `{check, words, closed, run}`. The daily look's evidence says how each closed case closed (`closed (<reason>)`),
+answer is `{check, words, closed, run}`. A person's own look that the check left open closes by their word then (above,
+"A person's own look closes on their word"). The daily look's evidence says how each closed case closed (`closed (<reason>)`),
 so a fixed case never reads like a dismissed one; `hk case` and the page show `close_reason` already.
 
 **Scouts and suggestions.** A `scout` case is one turn of the daily scout (`[scout]`, off until `at` is set), and a
@@ -2922,8 +2948,9 @@ out of the case's locks, for each case this tap closed while it was open. So a D
 interrupts it and voids its prompts, and one that closes a `queued` or `limited` case cancels it, so a case a Dismiss
 closes can't spawn later. A Dismiss on a case that had closed already (the note of a settled capture) leaves its turn,
 or an Ask held or queued there, alone: an Ask on a closed capture is a look the user asked for, and dismissing the note
-says "I've seen it", not "cancel my question". A finding's case refuses Dismiss (but a tool's note's, below) and its turn
-goes on, and a finding that clears closes the case and leaves its turn running.
+says "I've seen it", not "cancel my question". A finding's case refuses Dismiss (but a tool's note's, below, and a
+person's own look, whose Dismiss closes it and stops its turn) and its turn goes on, and a finding that clears closes the
+case and leaves its turn running.
 
 An event's note (its finding, kept `EVENT_KEEP_S`) and its capture case end apart: the case settles by itself once triage
 has decided, minutes in, while the note stays for the day. A person's end of the case takes the note too: `dismiss_case`
@@ -2965,8 +2992,9 @@ its word would close a case whose finding goes on). Only a case of a kind that n
 that holds an auto-fix failure's push stays at a fail's rules after its finding dropped to note, and no Dismiss may close
 it before the push. A second Dismiss of a note's case answers `already`. A note with no case has a Dismiss on its row too,
 which names the finding: `Engine.dismiss_finding` (`POST /api/findings/<id>/dismiss`, `hk dismiss --finding N`, the
-page's and the TUI's row; its answer names the note's host and words, which `hk dismiss` prints). It goes through the
-finding's case when that is open (`dismiss_cases` asks the case's own rule, and its refusal comes back) or is a closed one
+page's and the TUI's row; its answer names the note's host and words, which `hk dismiss` prints). A warn's or a fail's
+row is refused first (`note_refused`), whatever its case takes, as the status's `dismiss` says: a person's own look at it
+is dismissed on the case, and the finding stays. It goes through the finding's case when that is open (`dismiss_cases` asks the case's own rule, and its refusal comes back) or is a closed one
 that still stands for the note (a second Dismiss answers `already`); with no case, or any other closed one, it asks
 `note_refused` and then opens the `finding` case a Look into it would (`open_for_finding`: decided, no triage, never
 pushes) and dismisses it at once, so every Dismiss of a note is on record under Closed. The status's `dismiss` on a row
@@ -3245,7 +3273,8 @@ at work stays disabled when the case is opened again. A case with no Resolve
 says why in a dim line where it would be (`resolve_why`: a login case; it names Expected only when the case has
 that tap, `expectable_items`). Resolve reads `Resolve: check now` when `resolve_check` names a check, says `Checking…` and `Running
 <tool> on <host>…` while the request runs, then the server's `words` (amber when the check found it still there or could
-not tell, kept through the redraw by `view.sayTone`). While a check runs `view.checking` is set, so a redraw (a poll,
+not tell, kept through the redraw by `view.sayTone`; on a person's own look the case has closed all the same, and
+`Closed: <how>.` follows). While a check runs `view.checking` is set, so a redraw (a poll,
 coming back to the page) draws the button at work (`Checking…`, disabled) and a second tap starts nothing; the answer
 redraws the case with its words. The fix button, Allow and Approve keep their amber edge: they run
 something on a host.
@@ -3342,7 +3371,8 @@ since it is always bare, `ask_rules` also makes `Bash(*hk scout)`: the space in 
 `hk resolve <id> [reason...]` (also `resolved`, `fixed`) and `hk case <id> resolve [reason...]` post to
 `/api/cases/<id>/resolve` with no timeout of their own, as `hk run` waits for its stream: the server ends a check at the
 tool's timeout. Every word after the id is the reason (`take_globals` and `split_options` stop there). Exit 0 when the case
-closed, now or before; 1 when the check found it still there or could not tell; 2 when the case takes no Resolve. It isn't
+closed, now or before; 1 when the check found it still there or could not tell (a person's own look closes all the same,
+and the line ends `(closed: resolved by the user)`); 2 when the case takes no Resolve. It isn't
 in `READ_VERBS`, so `ask_rules` asks for each of its words.
 `hk case <id> accept|task|dismiss [reason...]` post to `/api/cases/<id>/<verb>` `{reason?}`, under the run code from a page
 and the `hk case` ask rule. With the id first and one of these verbs second, every later word is the reason (`take_globals`
