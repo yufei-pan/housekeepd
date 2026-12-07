@@ -800,8 +800,9 @@ def test_a_bounded_gap_counts_each_hit_as_one_character():
 
 def test_mysql_p_as_the_first_argument_is_hidden():
     """claude-scrub's change of 2026-12-07 to `short-flag`, copied: mysql's `-p` as the command's first argument is
-    hidden; a later placeholder `-p` on the line no longer hides a first value; find's print and prune primaries after
-    a path or name ending in mysql are no value. The flag is split in this file's text, so no rule reads it as one."""
+    hidden; a later `-p` on the line whose value starts `$ { < * [` no longer hides a first value (a later word
+    placeholder such as `-pxxxx` still does); find's print and prune primaries after a path or name ending in mysql are
+    no value. The flag is split in this file's text, so no rule reads it as one."""
     import time
     p = "-" "p"
     pw, short = "Zq7" "Kx2mW9aP", "hunt" "erx"    # made up; the second under 8 characters, letters only
@@ -809,7 +810,7 @@ def test_mysql_p_as_the_first_argument_is_hidden():
              "mysqladmin " + p + "{} status", "mysql\t" + p + "{} db", "/usr/bin/mysql " + p + "{} -h db",
              "mysql " + p + "'{}' db", "mysql " + p + '"{}" db', "x\\nmysql " + p + "{} db",
              '{{"command": "mysql ' + p + '{} -e \\"show tables\\""}}', "cd x && mysqldump " + p + "{} db",
-             # a later placeholder `-p` on the line, whose match not_placeholder dropped, hid the first value
+             # a later `-p$X` or `-p<x>` on the line, whose match not_placeholder dropped, hid the first value
              "mysql " + p + "{} app   # or mysql " + p + "$MYSQL_PWD app",
              "Run `mysqldump " + p + "{} app > a.sql` then `mysql -u app " + p + "<password> app < a.sql`.",
              "mysql " + p + "{} -u root " + p + '"$MYSQL_PWD" db')
@@ -822,7 +823,8 @@ def test_mysql_p_as_the_first_argument_is_hidden():
     for text in ("mysql " + p, "mysql " + p + " db", "mysqldump " + p + " -u root db", "mysql " + p + "\t-h db",
                  "mysql " + p + "$PW db", "mysql " + p + '"$PW" db', "mysql " + p + "${PW}",
                  "mysql " + p + "$(cat pw) db", "mysql " + p + "xxxx", "mysql " + p + "<password>",
-                 "mysql " + p + "PASSWORD", "mysql " + p + "ab1 db", "mysql-shell " + p + pw, "x.mysql " + p + pw,
+                 "mysql " + p + "PASSWORD", "mysql " + p + "********", "mysql " + p + "…", "mysql " + p + "\n" + pw,
+                 "mysql " + p + "ab1 db", "mysql-shell " + p + pw, "x.mysql " + p + pw,
                  "mysql -P3306 -h db", "find /var/lib/mysql " + p + "rint", "find / -name mysql " + p + "rint0",
                  "find /var/lib/mysql " + p + "rune", "find / -name mysql " + p + "rintf '%p\\n'",
                  "find /var/lib/mysql " + p + "rune -o -name x " + p + "rint"):
