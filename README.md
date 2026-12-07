@@ -308,21 +308,24 @@ copy reads. A value under 8 characters in
 those files is left alone. A path that doesn't exist (yet) doesn't stop the start: the housekeepd card goes amber
 and names it, and nothing in it is redacted until it is back.
 
-**Talking to Claude from the page.** The **Ask Claude** box at the top of the home page opens a new case with your
-words and takes you to it. A case page has a reply box from the start (words that say what to do start the
-conversation), with **Look into it** (no words needed) beside it until there is one (not on a suggestion: Accept starts it there). Each finding with no case of its own
-(a failed unit, a pending reboot) has **Look into it** too, on its row: one tap opens a case about it and takes you there,
-with a turn that finds out why and changes nothing without asking. That case doesn't push, closes when the finding
-clears, and steps aside if the finding later opens its own rule, security or hog case, which pushes as ever. A finding
-that has a case links to it, as always. Claude's text arrives as it is
-written, and the page follows it only while you are at the bottom: scroll up to read and it stays put. The tool it is
-running shows as `Running: <command> (3 min)`, and each finished tool is a folded line with its output on the timeline.
-While a turn has shown nothing yet (Claude is thinking), the page and `hk ask` say `Claude is working…`.
-**Stop** ends the turn, or what is queued or waiting out a limit; the case shows the limit in the server's words, and so
-does the ask box. The line `In a terminal: …` is the command that resumes the conversation. With the agent off, the
-home page's box and a case page's conversation part show only the reason why. The page asks for what is new every 1.5 s
-during a turn (every 15 s out of limit), and what you are typing, where the cursor is and how far you have scrolled all
-stay.
+**Talking to Claude from the page.** The **Ask Claude** box at the top of the home page opens a new case with your words
+and takes you to it. A case page has a reply box from the start (words that say what to do start the conversation), with
+**Look into it** (no words needed) beside it until there is one (not on a suggestion: Accept starts it there). Each
+finding with no case of its own (a failed unit, a pending reboot) has **Look into it** too, on its row: one tap opens a
+case about it and takes you there, with a turn that finds out why and changes nothing without asking. That case doesn't
+push, closes when the finding clears, and steps aside if the finding later opens its own rule, security or hog case,
+which pushes as ever. On a warn or a fail it is your own look (not on a finding of kind `detector`, such as
+disk-trend's: that look is kept as the detector's case, which closes when the finding clears), so you can also close it
+yourself, with **Dismiss** or **Resolve** (see Resolve): the finding stays on its card and in the count until its tool
+stops reporting it, and a later Look into it opens a new case. A finding that has a case links to it, as always.
+Claude's text arrives as it is written, and the page follows it only while you are at the bottom: scroll up to read and
+it stays put. The tool it is running shows as `Running: <command> (3 min)`, and each finished tool is a folded line with
+its output on the timeline. While a turn has shown nothing yet (Claude is thinking), the page and `hk ask` say `Claude
+is working…`. **Stop** ends the turn, or what is queued or waiting out a limit; the case shows the limit in the server's
+words, and so does the ask box. The line `In a terminal: …` is the command that resumes the conversation. With the agent
+off, the home page's box and a case page's conversation part show only the reason why. The page asks for what is new
+every 1.5 s during a turn (every 15 s out of limit), and what you are typing, where the cursor is and how far you have
+scrolled all stay.
 
 **Answering Claude on the page.** A prompt on a case page shows the whole command that would run, never cut, wrapped to
 the screen, with a mark when part of it looks like a secret and a push would hide it. It says where it runs: the
@@ -417,53 +420,58 @@ Resolve, while its case is open. A Claude turn you started on a capture that has
 waiting there: only a Dismiss that closes an open case stops its turn. Dismiss can't be taken back, but the event, its
 case and its evidence stay under Closed. Noise and Should have pushed only teach the model, so the note stays.
 
-A tool's note (a reboot pending, a stopped guest, an update run's note) has **Dismiss** too, on its row, on its case when
-that case takes it (a Look into it opened one), and with `hk dismiss --finding N` (hk status prints `[finding N]` after a note with
-no case) or `hk case <id> dismiss`. It takes the note off the page, its card (the line, and the card's and its host's
-colour), the count and the digest, with no push, for as long as the tool keeps reporting it in the same words and at the
-same level. When it reports it in other words or at another level (a newer kernel, a new count), it shows again (counted
-and coloured again, its age still from its first sighting); when it stops reporting it, the note goes after two runs
-without it, and a later report is a new note. The
-Dismiss is kept on the note's case (a `finding` case, or a detector's), closed as dismissed, under Closed, and no daily
-look sees the note among the host's open findings. The note's buttons go with it: a pending-reboot note's Reboot button
-is on its row, so a dismissed one has none until the note is new again (the Tools list and `hk run reboot --host H` still
-reboot). Warn and fail findings have no Dismiss, and neither does a hog (the model decides whether its case pushes) or a
-security finding (Expected, or it clears).
+A tool's note (a reboot pending, a stopped guest, an update run's note) has **Dismiss** too, on its row, on its case
+when that case takes it (a Look into it opened one), and with `hk dismiss --finding N` (hk status prints `[finding N]`
+after a note with no case) or `hk case <id> dismiss`. It takes the note off the page, its card (the line, and the card's
+and its host's colour), the count and the digest, with no push, for as long as the tool keeps reporting it in the same
+words and at the same level. When it reports it in other words or at another level (a newer kernel, a new count), it
+shows again (counted and coloured again, its age still from its first sighting); when it stops reporting it, the note
+goes after two runs without it, and a later report is a new note. The Dismiss is kept on the note's case (a `finding`
+case, or a detector's), closed as dismissed, under Closed, and no daily look sees the note among the host's open
+findings. The note's buttons go with it: a pending-reboot note's Reboot button is on its row, so a dismissed one has
+none until the note is new again (the Tools list and `hk run reboot --host H` still reboot). Warn and fail findings have
+no Dismiss, and neither does a hog (the model decides whether its case pushes) or a security finding (Expected, or it
+clears); a look you opened at a warn or a fail (not one of kind `detector`) takes Dismiss on its case, and the finding
+stays.
 
 **Expected.** On a security case, **Expected** (or `hk case <id> expected`) marks its item fine from then on. On a
 group it marks all of them, and a later new one still alerts.
 
 **Resolve.** When you or Claude fixed what a case is about, tap **Resolve** (or `hk resolve <id> [reason]`). On a case
 about a finding (a failing check, a security item, a hog) it runs that finding's check on its host now, and the case
-closes only if the finding is gone; otherwise it stays open and says what is still there. Any other case it takes (a note,
-a capture, a conversation, what a daily look raised) closes as `resolved by the user`, never as dismissed: Dismiss means
-"not a problem", and the daily look and the scout read the difference. That includes a security matter nothing checks (a
-security note, one from a look) once it has pushed. A login case has no Resolve: a login happened, and no fix clears it
-(Expected says it was fine; the page says so where Resolve would be). A finding that still shows when you tap Resolve
-stays open and says so, even if its case moved on meanwhile. On the page the main action, Resolve (or a suggestion's
-Accept), is filled and comes last; Expected and Dismiss sit before it, and Noise and Should have pushed, which close
-nothing, stand apart under "Tell <model>:". On a phone (600 px wide or less) Resolve is in a bar along the case's bottom
-edge, full width, on screen wherever you have scrolled to, with the line where the taps' words appear; the other taps stay
-at the end of the case. The bar is 69 px high with no words and grows with them, up to 4 lines of words (147 px): a longer
-answer scrolls inside the bar, and a check's whole answer is also in the case's timeline. A tap that closes the case
-(Resolve does) leaves the bar with just its answer, in view. An open case with Resolve shows the words of any tap (Look
-into it, Noise's Done., a fix's Started) in the bar, above Resolve; a case with no Resolve has no bar, and its taps' words
-are the last line of the case. While a text field in the case has focus (the reply box, a
-reason), the bar is hidden, so the box and its Send get its room; it comes back when the field loses focus. On a phone Send
-stands at the right of its box, on the box's row (the case's reply box and the home page's ask box alike), because the
-browser scrolls the focused box into view above the keyboard and takes what is on its row along; under the box it was cut off
-at the panel's edge. Nothing of the home page is drawn behind an open case on a phone, and what is behind it has the panel's colour. The best
-explanation of what the phone showed (an iPhone whose controls are iOS 26's: the compact address pill, the floating form
-controls) is that Safari draws the document below the visible area, under its translucent keyboard controls, address pill
-and status bar, while a fixed box (the panel, its backdrop) stops at the visible edge, so no size given to the panel
-covers that band, and a page drawn behind it showed there, with its own buttons and fields. `100dvh` equalled the visible
-height on the phone, so the panel needs nothing more. Checked on that iPhone on 2026-11-12 (the exact iOS version wasn't
-recorded), with the keyboard up: the band under the panel was plain, and the box and Send were in view on one row, the bar
-hidden. Not recorded on the phone: the bar's return when the keyboard closes, and a tap on Send with the keyboard up. The
-rest is measured in Chromium and WebKit (Playwright, 390 and 430 px wide and at the heights Safari's toolbar leaves; a
-desktop browser has no keyboard and no iOS glass, so a shorter window stands in for the keyboard). On a desktop Resolve is on its own row at the right, under the other taps, and
-the page stays, dimmed, around the panel. A case whose Claude
-turn is going or waits on you opens scrolled to its end, the prompt and the reply box in view.
+closes only if the finding is gone; otherwise it stays open and says what is still there. A case you opened yourself
+with Look into it on a warn or a fail (not one of kind `detector`) closes as any when its check finds the finding gone;
+when the check finds it still there or can't tell, it closes all the same, as resolved by you, and the answer says the
+finding stays on its card until its tool stops reporting it; when nothing can check it, it closes at once, as resolved
+by you. Any other case it takes (a note, a capture, a conversation, what a daily look raised) closes as `resolved by the
+user`, never as dismissed: Dismiss means "not a problem", and the daily look and the scout read the difference. That
+includes a security matter nothing checks (a security note, one from a look) once it has pushed. A login's security case
+has no Resolve: a login happened, and no fix clears it (Expected says it was fine; the page says so where Resolve would
+be). A finding that still shows when you tap Resolve stays open and says so, even if its case moved on meanwhile. On the
+page the main action, Resolve (or a suggestion's Accept), is filled and comes last; Expected and Dismiss sit before it,
+and Noise and Should have pushed, which close nothing, stand apart under "Tell <model>:". On a phone (600 px wide or
+less) Resolve is in a bar along the case's bottom edge, full width, on screen wherever you have scrolled to, with the
+line where the taps' words appear; the other taps stay at the end of the case. The bar is 69 px high with no words and
+grows with them, up to 4 lines of words (147 px): a longer answer scrolls inside the bar, and a check's whole answer is
+also in the case's timeline. A tap that closes the case (Resolve does) leaves the bar with just its answer, in view. An
+open case with Resolve shows the words of any tap (Look into it, Noise's Done., a fix's Started) in the bar, above
+Resolve; a case with no Resolve has no bar, and its taps' words are the last line of the case. While a text field in the
+case has focus (the reply box, a reason), the bar is hidden, so the box and its Send get its room; it comes back when
+the field loses focus. On a phone Send stands at the right of its box, on the box's row (the case's reply box and the
+home page's ask box alike), because the browser scrolls the focused box into view above the keyboard and takes what is
+on its row along; under the box it was cut off at the panel's edge. Nothing of the home page is drawn behind an open
+case on a phone, and what is behind it has the panel's colour. The best explanation of what the phone showed (an iPhone
+whose controls are iOS 26's: the compact address pill, the floating form controls) is that Safari draws the document
+below the visible area, under its translucent keyboard controls, address pill and status bar, while a fixed box (the
+panel, its backdrop) stops at the visible edge, so no size given to the panel covers that band, and a page drawn behind
+it showed there, with its own buttons and fields. `100dvh` equalled the visible height on the phone, so the panel needs
+nothing more. Checked on that iPhone on 2026-11-12 (the exact iOS version wasn't recorded), with the keyboard up: the
+band under the panel was plain, and the box and Send were in view on one row, the bar hidden. Not recorded on the phone:
+the bar's return when the keyboard closes, and a tap on Send with the keyboard up. The rest is measured in Chromium and
+WebKit (Playwright, 390 and 430 px wide and at the heights Safari's toolbar leaves; a desktop browser has no keyboard
+and no iOS glass, so a shorter window stands in for the keyboard). On a desktop Resolve is on its own row at the right,
+under the other taps, and the page stays, dimmed, around the panel. A case whose Claude turn is going or waits on you
+opens scrolled to its end, the prompt and the reply box in view.
 
 ## Triage
 
@@ -789,7 +797,8 @@ marked seeded and not reviewed.
     hk dismiss --finding N [reason...]   Dismiss on a note with no case to name (N: hk status's [finding N]); it
                              stays away until its tool reports it in other words, at another level, or stops
     hk resolve <id> [reason] you or Claude fixed it (also: resolved, fixed): a finding's case runs its check now and
-                             closes only if the finding is gone (exit 1 if still there or the check can't tell);
+                             closes only if the finding is gone (exit 1 if still there or the check can't tell),
+                             but a look you opened at a warn or a fail closes all the same (not kind `detector`);
                              another case closes as resolved by you, never as dismissed
     hk show [<id>]           the same as hk cases and hk case <id>, and it never taps a case
     hk show --suggestions    the suggestions waiting, then the tasks

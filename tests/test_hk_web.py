@@ -1383,6 +1383,22 @@ def test_a_tools_notes_dismiss_via_api_by_its_finding(tool_srv):
     assert post(tool_srv, "/api/findings/%s/dismiss" % ("9" * 13))[0] == 404
 
 
+def test_a_persons_own_look_at_a_warn_dismisses_via_api_on_its_case_and_never_on_its_row(tool_srv):
+    """A person's look at a warn takes Dismiss on its case, the page's and hk case's tap; the warn's row still takes
+    none while that look is open, and the warn stays on the status, let go of the closed look."""
+    from test_hk_engine import WARN_UNIT, feed
+    feed(tool_srv.engine, "host", "vps", [WARN_UNIT])
+    [warn] = [f for f in get(tool_srv, "/api/status")[1]["findings"] if f["key"] == "unit:smbd"]
+    look = tool_srv.engine.finding_case(warn["id"], tool_srv.engine.clock.t)
+    status, answer = post(tool_srv, "/api/findings/%d/dismiss" % warn["id"])
+    assert (status, answer["code"]) == (400, "no_dismiss") and "a warn finding has no Dismiss" in answer["error"]
+    assert "dismiss" in get(tool_srv, "/api/cases/%d" % look)[1]["taps"]
+    assert post(tool_srv, "/api/cases/%d/dismiss" % look) == (200, {"ok": True})
+    assert tool_srv.store.case(look)["close_reason"] == "dismissed"
+    assert [(f["level"], f["case"]) for f in get(tool_srv, "/api/status")[1]["findings"] if f["key"] == "unit:smbd"] \
+        == [("warn", None)]
+
+
 def test_a_folds_dismiss_via_api_takes_every_note_in_one_request(tool_srv):
     now = time.time()
     for _ in range(3):

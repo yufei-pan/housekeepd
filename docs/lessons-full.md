@@ -2215,3 +2215,33 @@ entries go last, in the same commit as the change:
 - Lesson: before a door refuses a whole class of caller, look for an approval some of its requests already carry, from
   a control the program drew itself, and let the door read that approval while the act it was given for runs, rather
   than the caller's class.
+
+## 2026-12-06 A person's own look closes on their word
+- Changed: a `finding` case that a person's Look into it opened on a warn or a fail, while it is still linked to that
+  open finding (`CaseBook.own_look`, the one rule `_dismiss_refused` reads as `own`, so `taps`, `dismiss_refused` and
+  `resolve_refused` agree), takes Dismiss (`dismissed`, with the reason) and Resolve's word. Resolve with no check closes
+  it `resolved by the user`; Resolve with a check runs it as before, and when the case is still open after it (`still`
+  or `unknown`) it closes by the word all the same (`CaseBook.resolve`, after the check's line), its turn stops, and the
+  answer's words end `; the finding stays on its card until <tool> stops reporting it`. At that close the finding lets
+  go of the case (`findings.case_id` to NULL), so a later Look into it opens a new case. A warn's or a fail's own row
+  still takes no Dismiss: `Engine.dismiss_finding` (`POST /api/findings/<id>/dismiss`, `hk dismiss --finding N`) now
+  refuses such a row first, by `note_refused`, whatever its case takes, as the status's `dismiss` already said, so its
+  refusal for a fail with a rule case reads "a fail finding has no Dismiss" where the rule case's own words came back.
+  A second Dismiss of a closed `finding` case answers `already`. Notes, and the rule, security, hog and detector cases,
+  keep their rules, and so does a look at a detector's finding: at a detector's warn the look is kept as the detector's
+  case from its next sighting, so closed before that, it would come back as a detector case with no Dismiss.
+- Why we had to change: the user, 2026-12-06, on a look they had opened by tapping Look into it on a warn that stays up
+  for a day after its last flag, after their Resolve ran the check and the check said the tool still showed the warn:
+  "cannot resolve.."; then their pick "Ask housekeepd to fix it (Recommended)". The case could close only when the warn
+  cleared, 24 h after its last flag (later if it was flagged again), and Dismiss was refused too.
+- Original design was wrong because: the rule that a finding's case closes only when its finding clears exists so that
+  no tap can silence a push (a rule fail, a security item, a hog the model may push). It was keyed on the case's source
+  (`finding`), which a tap's own case shares with the cases that push, though a tap's case never pushes, and closing it
+  hides nothing: the finding stays on its card, and a case that would push still opens (`Engine._observe` opens the rule
+  case whatever case the row links, and `open_for_finding` looks only at open cases). Keeping the link after the close,
+  as a dismissed note does, would have been read by the rule written for that note: a warn that later dropped to a note
+  would have been hidden as dismissed, which nobody asked for.
+- Lesson: key a refusal on what the refused act would hide or silence, not on a class that the harmful and the harmless
+  share: a guard keyed on the class refuses the harmless member forever, here the one case a person opened themselves.
+  And at a close, let go of a link that nothing needs afterwards: a link left in place is read by every rule that reads
+  links, including ones written for another kind of close.

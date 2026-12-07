@@ -1751,13 +1751,17 @@ class Engine:
         no case, or a closed one of another way, asks cases.note_refused, and a tool's note gets the `finding` case a Look
         into it would open (open_for_finding: decided, no triage, it never pushes), closed at once by the Dismiss. Either
         way the closed case stays linked to the note, which then leaves the page, the counts and the digest until it goes
-        (CaseBook.note_dismissed). LookupError: no such finding, or it has closed. ValueError: no Dismiss takes it, why."""
+        (CaseBook.note_dismissed). A warn's or a fail's row has none, as the status's `dismiss` says (_dismisses),
+        whatever its case takes: a person's own look at it is dismissed on the case, and the finding stays.
+        LookupError: no such finding, or it has closed. ValueError: no Dismiss takes it, why."""
         with self._lock:
             row = self.store.finding(finding_id)
             if row is None:
                 raise LookupError("no finding %d" % finding_id)
             if row["closed"] is not None:
                 raise LookupError("finding %d has closed: there is nothing to dismiss now" % finding_id)
+            if row["level"] != "note":
+                raise ValueError(note_refused(row))
             case = self.store.case(row["case_id"]) if row["case_id"] is not None else None
             if case is not None and (case["closed"] is None or self.cases.dismiss_refused(case) is None):
                 cid = case["id"]    # dismiss_cases asks its own rule
@@ -1777,8 +1781,9 @@ class Engine:
         note's own Dismiss, and a fold's (several notes on one row), is this one. Returns the ids this tap closed
         something on (the case or its note), in the order given; the others had closed already, and the reason went
         nowhere for them.
-        Every case is looked up and checked first (LookupError, ValueError naming it: a finding's case, a security case
-        before its push, and in a list of several one that is not a note of the first one's fold, by _fold_of), so a list
+        Every case is looked up and checked first (LookupError, ValueError naming it: a finding's case, unless it is a
+        tool's note's or a person's own look, which Dismiss takes; a security case before its push; and in a list of
+        several, one that is not a note of the first one's fold, by _fold_of), so a list
         that holds one it refuses changes nothing. The checks and the closes are under the
         engine's lock, so two taps close each case and note once. A turn stops only on a case this tap closed: one that
         had closed already keeps its turn (a look on a settled capture is what its Ask Claude is for). The stop and the
@@ -1856,7 +1861,9 @@ class Engine:
         run was applied while the check ran, that run read the host later, so it is judged as the check would be: its
         output is what is read, with the answer _apply_ok kept for it (`_unsure`; none kept reads as can't tell), and a
         finding it doesn't print closes on that one read unless it can't tell. Each check adds a `check` line with the
-        run's whole output. The reason goes on that line and after the close reason."""
+        run's whole output. The reason goes on that line and after the close reason. A person's own look
+        (CaseBook.own_look) that the check left open, `still` or `unknown`, then closes by their word (CaseBook.resolve:
+        `resolved by the user`), its turn stops as with no check, and the words say the finding stays on its card."""
         with self._lock:
             case = self.cases._case(case_id)
             if case["closed"] is not None:
@@ -1912,10 +1919,17 @@ class Engine:
             if gone and not self._close(row, now):    # its Resolved push could not be queued: the next run tries again
                 words += "; the case closes at its next run (its Resolved push could not be queued)"
             case = self.store.case(case_id)
+            word = state != "fixed" and case["closed"] is None and self.cases.own_look(case) is not None
+            if word:    # a person's own look the check left open closes by their word; its finding stays on its card
+                self.cases.resolve(case_id, now)    # its reason is on the check line, and joins the close reason below
+                words += "; the finding stays on its card until %s stops reporting it" % tool.name
+                case = self.store.case(case_id)
             if why and case["closed"] is not None and case["closed"] >= now:    # it closed in this check: the reason too
                 self.store.update_case(case_id, close_reason="%s: %s" % (case["close_reason"], why))
                 case = self.store.case(case_id)
             closed = self.cases.shown(case["close_reason"]) if case["closed"] is not None else None
+        if word:
+            self.agent.stop_turn(case_id, "resolved", now)    # out of the locks, as with no check: it writes to it
         return {"check": state, "words": words, "closed": closed, "run": run_id}
 
     def accept_case(self, case_id, now):

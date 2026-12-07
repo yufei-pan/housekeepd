@@ -2004,8 +2004,8 @@ function caseEls(c, now, message, view) {
 
 // Resolve: the user's "I fixed it". With a check behind the case (the server's `resolve_check`) it runs that check now,
 // which takes the tool's time, so the button says it is checking; the answer's words are the server's. Without one it
-// closes the case as resolved by the user. A check that finds it still there, or can't tell, keeps the case open and
-// says so in amber.
+// closes the case as resolved by the user. A check that finds it still there, or can't tell, says so in amber: it keeps
+// the case open, or, on a person's own look (`closed` in the answer), closes it by their word all the same.
 // The check can take about a minute and a redraw (a poll, coming back to the page) builds the button again, so the
 // case's view says it is at work (`view.checking`) and the new button draws as working, not as a tap to make twice.
 function resolveTap(c, say, view) {

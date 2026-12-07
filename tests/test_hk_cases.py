@@ -693,6 +693,40 @@ def test_dismiss_closes_a_capture_or_note_and_never_a_findings_case(store, book,
         book.dismiss(10 ** 6, NOW)
 
 
+def test_a_persons_own_look_at_a_warn_or_fail_takes_dismiss_and_lets_go_of_its_finding(store, book, notifier):
+    """CaseBook.own_look, the one rule Dismiss and Resolve's word read: a `finding` case (a tap's), linked to its open
+    finding at warn or fail. Not a note's case (tool_note's rules), not a rule case, not one its finding let go of."""
+    for level in ("warn", "fail"):
+        row = finding(store, level=level, text="smbd.service failed", ident="unit:smbd-%s" % level)
+        look = book.open_for_finding(row, "finding", NOW)
+        case = store.case(look)
+        assert book.own_look(case)["id"] == row["id"]
+        assert book.taps(case) == ["resolve", "dismiss"]    # no tools here: Resolve is the word
+        assert book.dismiss_refused(case) is None and book.resolve_refused(case) is None
+        assert book.dismiss(look, NOW + 10, "seen it") is True
+        assert store.case(look)["close_reason"] == "dismissed: seen it"
+        assert store.finding(row["id"])["closed"] is None and store.finding(row["id"])["case_id"] is None    # let go
+        assert book.dismiss(look, NOW + 20) is False and book.taps(store.case(look)) == []    # again: closed already
+    word = finding(store, level="warn", text="nginx restarts", ident="unit:nginx")
+    look = book.open_for_finding(word, "finding", NOW)
+    assert book.resolve(look, NOW + 10) is True and store.case(look)["close_reason"] == "resolved by the user"
+    assert store.finding(word["id"])["case_id"] is None
+    note = book.open_for_finding(finding(store, level="note", tool="updates", ident="reboot", text="reboot pending"),
+                                 "finding", NOW)
+    assert book.own_look(store.case(note)) is None and book.tool_note(store.case(note)) is not None
+    with pytest.raises(ValueError, match="closes when its finding clears"):    # a note's case: its word stays refused
+        book.resolve(note, NOW + 10)
+    rule, _ = open_fail(store, book, ident="unit:x.service")
+    assert book.own_look(store.case(rule)) is None
+    with pytest.raises(ValueError, match="cannot be dismissed"):
+        book.dismiss(rule, NOW + 10)
+    loose = finding(store, level="warn", text="x", ident="unit:loose")
+    other = book.open_for_finding(loose, "finding", NOW)
+    store.set_finding_case(loose["id"], None)    # the finding no longer names it
+    assert book.own_look(store.case(other)) is None
+    assert notifier.calls == []
+
+
 def test_briefs_and_detail(store, book):
     cid, _ = open_fail(store, book)
     book.verdict(cid, Verdict(["stale lock", "second line"]), None, NOW + 5)
