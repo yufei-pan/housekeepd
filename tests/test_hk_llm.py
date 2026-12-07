@@ -55,12 +55,10 @@ def test_http_error_and_unreachable_reasons(fake_llm):
     with pytest.raises(LLMError) as e:
         LLM(fake_llm.url, KEY, "m", timeout=5).chat([], effort="low")
     assert e.value.reason == "http 500"
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    with pytest.raises(LLMError) as e:
-        LLM("http://127.0.0.1:%d/v1" % port, KEY, "m", timeout=5).chat([], effort="low")
+    with socket.socket() as s:    # bound, not listening: it refuses connects and holds the port from parallel tests
+        s.bind(("127.0.0.1", 0))
+        with pytest.raises(LLMError) as e:
+            LLM("http://127.0.0.1:%d/v1" % s.getsockname()[1], KEY, "m", timeout=5).chat([], effort="low")
     assert e.value.reason == "unreachable"
 
 

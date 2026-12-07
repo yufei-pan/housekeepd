@@ -54,13 +54,6 @@ def listener():
     return s
 
 
-def closed_address():
-    s = listener()
-    address = "127.0.0.1:%d" % s.getsockname()[1]
-    s.close()
-    return address
-
-
 def address(s):
     return "127.0.0.1:%d" % s.getsockname()[1]
 
@@ -72,6 +65,7 @@ class Env:
         self.py = py39()
         if self.py is None:
             pytest.skip("no Python 3.9 (uv python find 3.9)")
+        self.held = []
         self.health = Health()
         self.ntfy = FakeNtfy().start()
         self.internet = listener()
@@ -106,6 +100,15 @@ class Env:
         for _ in range(n):
             self.run()
 
+    def closed_address(self):
+        """An address that refuses every connect: a socket bound there but not listening, held until close(). A port
+        freed at once was taken by a parallel test's listener (21 of 3000 runs of one test under `-n 32`), so a check
+        meant to find nothing found it answering."""
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        self.held.append(s)
+        return address(s)
+
     def saved(self):
         return json.loads(self.state.read_text())
 
@@ -118,6 +121,8 @@ class Env:
         self.ntfy.stop()
         self.internet.close()
         self.host.close()
+        for s in self.held:
+            s.close()
 
 
 @pytest.fixture
@@ -168,14 +173,14 @@ def test_ok_false_with_200_is_stuck_too(env):
 
 def test_network_offline_and_host_down_wording(env):
     env.health.mode = "broken"
-    gone = closed_address()
+    gone = env.closed_address()
     env.write_conf(site={"host": gone})
     env.run_n(3)
     assert env.titles() == [HOST_DOWN % gone]
     env.ntfy.posts.clear()
     env.state.unlink()
-    offline = closed_address()
-    env.write_conf(site={"host": closed_address(), "internet": offline})    # the network wins when both fail
+    offline = env.closed_address()
+    env.write_conf(site={"host": env.closed_address(), "internet": offline})    # the network wins when both fail
     env.run_n(3)
     assert env.titles() == [OFFLINE % offline]
 
@@ -275,9 +280,9 @@ def test_config_tolerance(tmp_path, capsys):
 
 
 def test_this_host_offline_is_not_counted_and_never_pushes(env):
-    dead = closed_address()
+    dead = env.closed_address()
     env.health.mode = "broken"
-    env.write_conf(site={"internet": dead}, ntfy_url="http://%s/t" % closed_address())
+    env.write_conf(site={"internet": dead}, ntfy_url="http://%s/t" % env.closed_address())
     env.run_n(5)
     assert env.stderr.count("this host is offline; not counted") == 5
     assert env.saved() == FRESH
@@ -290,7 +295,7 @@ def test_this_host_offline_is_not_counted_and_never_pushes(env):
 
 def test_network_offline_while_ntfy_answers_is_pushed(env):
     env.health.mode = "broken"
-    gone = closed_address()
+    gone = env.closed_address()
     env.write_conf(site={"internet": gone})
     env.run_n(3)
     assert env.titles() == [OFFLINE % gone]
@@ -322,7 +327,7 @@ def test_flap_during_ntfy_failure_does_not_queue_a_second_down(env):
     env.health.mode = "broken"
     env.run_n(3)    # "down" delivered
     env.health.mode = "ok"
-    env.write_conf(ntfy_url="http://%s/t" % closed_address())
+    env.write_conf(ntfy_url="http://%s/t" % env.closed_address())
     env.run()    # back is queued but cannot be sent
     assert env.saved()["pending"]["title"].startswith("hub: housekeepd is back")
     env.health.mode = "broken"
@@ -519,7 +524,7 @@ def test_a_missing_conf_file_is_skipped(env, tmp_path):
 
 
 def test_home_is_read_as_internet(env):
-    gone = closed_address()
+    gone = env.closed_address()
     env.write_conf(site={"internet": None, "home": gone})
     module = load_module()
     assert module.load_config([str(env.site), str(env.conf)])["internet"] == gone
@@ -527,7 +532,7 @@ def test_home_is_read_as_internet(env):
     env.run_n(3)
     assert env.titles() == [OFFLINE % gone]
     # internet wins over home in the same file; a later file's home wins over an earlier file's internet
-    env.write_conf(site={"home": closed_address()})
+    env.write_conf(site={"home": env.closed_address()})
     assert module.load_config([str(env.site), str(env.conf)])["internet"] == address(env.internet)
     env.write_conf(home=gone)
     assert module.load_config([str(env.site), str(env.conf)])["internet"] == gone
