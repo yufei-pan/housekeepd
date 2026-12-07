@@ -456,10 +456,19 @@ VALUE_RULES = [  # (name, pattern, check); group 1 is the secret
     ('bearer-token', r'''(?i:bearer|basic)(?:[ \t+]|%20)++((?:[A-Za-z0-9_\-.~+/]|%(?!20)[0-9A-Fa-f]{2}){16,}+=*)''',
      mixed),
     ('sshpass', r'''sshpass[ \t]+-p[ \t]*(?:\\*["'])?([^\s"'\\`…]{4,})''', not_placeholder),
-    # The command as a word (not "*/mysql'" in a find), and the flag before any | ; & that ends it.
-    ('short-flag', r'''(?:(?<![\w.\-])|(?<=\\[nrt]))(?:(?:mysql|mariadb|mysqldump|mysqladmin)[ \t][^\n|;&]{0,200}?[ \t]-p(?=[^\s-])|'''
+    # The command as a word (not "*/mysql'" in a find), and the flag before any | ; & that ends it. mysql's `-p` may be
+    # the first argument (claude-scrub's change of 2026-12-07): the options before it are optional and tried first, so
+    # a command the rule took before is taken the same way; only when no later `-p` on the line matches is the first one
+    # tried. A value whose first character is a placeholder's (`$ { < * [`) is refused in the regex as well as by
+    # not_placeholder, which still decides: a match dropped after the regex had used up its text hid an earlier value
+    # (a first `-p` value, then a later `-p$PW` on the same line); a later word placeholder (`-pxxxx`) still hides it.
+    # `-p` before find's print and prune primaries as whole words (`rint`, `rint0`, `rintf`, `rune`) is no value, so
+    # a find after a path or name ending in mysql is no false hit, and a password of those letters is shown; one going
+    # on with a letter, a digit or `_` is a value.
+    ('short-flag', r'''(?:(?<![\w.\-])|(?<=\\[nrt]))(?:(?:mysql|mariadb|mysqldump|mysqladmin)[ \t]'''
+                   r'''(?:[^\n|;&]{0,200}?[ \t])?-p(?=[^\s-])(?!(?:rint[f0]?|rune)\b)|'''
                    r'''(?:docker|podman)[ \t]+login[ \t][^\n|;&]{0,200}?(?<=[ \t])-p[ \t]+|'''
-                   r'''redis-cli[ \t][^\n|;&]{0,200}?(?<=[ \t])-a[ \t]+)(?:\\*["'])?([^\s"'\\`…]{4,})''',
+                   r'''redis-cli[ \t][^\n|;&]{0,200}?(?<=[ \t])-a[ \t]+)(?:\\*["'])?(?![${<*\[])([^\s"'\\`…]{4,})''',
      not_placeholder),
     ('curl-user', r'''curl[^\n]{0,300}?(?:[ \t]-u|--user)[ \t]+(?:\\*["'])?[^\s:"'\\/]+:([^\s"'\\@]{4,})''',
      not_placeholder),

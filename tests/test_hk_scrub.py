@@ -798,6 +798,52 @@ def test_a_bounded_gap_counts_each_hit_as_one_character():
         assert len(text) > 250 and pw not in redact(text, known), text[:20]
 
 
+def test_mysql_p_as_the_first_argument_is_hidden():
+    """claude-scrub's change of 2026-12-07 to `short-flag`, copied: mysql's `-p` as the command's first argument is
+    hidden; a later `-p` on the line whose value starts `$ { < * [` no longer hides a first value (a later word
+    placeholder such as `-pxxxx` still does); find's print and prune primaries after a path or name ending in mysql are
+    no value. The flag is split in this file's text, so no rule reads it as one."""
+    import time
+    p = "-" "p"
+    pw, short = "Zq7" "Kx2mW9aP", "hunt" "erx"    # made up; the second under 8 characters, letters only
+    first = ("mysql " + p + "{} db", "mysqldump " + p + "{} db > d.sql", "mariadb " + p + "{}",
+             "mysqladmin " + p + "{} status", "mysql\t" + p + "{} db", "/usr/bin/mysql " + p + "{} -h db",
+             "mysql " + p + "'{}' db", "mysql " + p + '"{}" db', "x\\nmysql " + p + "{} db",
+             '{{"command": "mysql ' + p + '{} -e \\"show tables\\""}}', "cd x && mysqldump " + p + "{} db",
+             # a later `-p$X` or `-p<x>` on the line, whose match not_placeholder dropped, hid the first value
+             "mysql " + p + "{} app   # or mysql " + p + "$MYSQL_PWD app",
+             "Run `mysqldump " + p + "{} app > a.sql` then `mysql -u app " + p + "<password> app < a.sql`.",
+             "mysql " + p + "{} -u root " + p + '"$MYSQL_PWD" db')
+    for shape in first:
+        for value in (pw, short):
+            out = redact(shape.format(value))
+            assert value not in out and "[redacted]" in out, shape
+    # Left as before: `-p` alone or before a blank (mysql then asks); a placeholder; under 4 characters; a longer word
+    # holding the command's name; `-P` (the port). And find's primaries after a path or name ending in mysql.
+    for text in ("mysql " + p, "mysql " + p + " db", "mysqldump " + p + " -u root db", "mysql " + p + "\t-h db",
+                 "mysql " + p + "$PW db", "mysql " + p + '"$PW" db', "mysql " + p + "${PW}",
+                 "mysql " + p + "$(cat pw) db", "mysql " + p + "xxxx", "mysql " + p + "<password>",
+                 "mysql " + p + "PASSWORD", "mysql " + p + "********", "mysql " + p + "…", "mysql " + p + "\n" + pw,
+                 "mysql " + p + "ab1 db", "mysql-shell " + p + pw, "x.mysql " + p + pw,
+                 "mysql -P3306 -h db", "find /var/lib/mysql " + p + "rint", "find / -name mysql " + p + "rint0",
+                 "find /var/lib/mysql " + p + "rune", "find / -name mysql " + p + "rintf '%p\\n'",
+                 "find /var/lib/mysql " + p + "rune -o -name x " + p + "rint"):
+        assert redact(text) == text, text
+    # A value that starts as a find primary does but goes on with a letter, a digit or `_` is a value.
+    for text, value in (("mysql " + p + "rint" "Abc12", "rint" "Abc12"),
+                        ("mysqldump " + p + "rune" "_x7 db", "rune" "_x7")):
+        assert value not in redact(text), text
+    # Linear time: the options part is tried first, then the flag right after the command word, one more try per
+    # command word. claude-scrub measured 0.19 to 1.16 s of CPU for this rule alone on such 100k-unit lines (in Docker,
+    # 2026-12-07, at load ~10 with 24 copies at once); 10 s is 8.6x the slowest, and a gap with no bound is minutes.
+    rx = next(re.compile(pattern) for name, pattern, _ in scrub.VALUE_RULES if name == "short-flag")
+    for unit in ("mysql ", "mysql " + p + " ", "mysql " + p + "ab1 ", "mariadb mysql mysqladmin ",
+                 "mysql -u r " + p + "$PASS ", "find /var/lib/mysql " + p + "rune "):
+        start = time.process_time()
+        assert not any(True for _ in rx.finditer(unit * 100_000)), unit
+        assert time.process_time() - start < 10, unit
+
+
 def test_a_token_right_after_a_colour_code_is_hidden_in_redact_the_view_and_the_stream():
     """R44 (claude-scrub's S19): a colour code's last letter (`m`, `K`) glued to a token failed the token's
     `(?<![A-Za-z0-9])`. Each ANSI CSI sequence, raw or JSON-escaped, is one space to the rules, positions mapped back,
