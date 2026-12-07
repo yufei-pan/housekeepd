@@ -314,8 +314,9 @@ conversation), with **Look into it** (no words needed) beside it until there is 
 (a failed unit, a pending reboot) has **Look into it** too, on its row: one tap opens a case about it and takes you there,
 with a turn that finds out why and changes nothing without asking. That case doesn't push, closes when the finding
 clears, and steps aside if the finding later opens its own rule, security or hog case, which pushes as ever. On a warn
-or a fail it is your own look, so you can also close it yourself, with **Dismiss** or **Resolve** (see Resolve): the
-finding stays on its card and in the count until its tool stops reporting it, and a later Look into it opens a new case.
+or a fail it is your own look (not on a detector's, where it becomes the detector's case, which closes when the finding
+clears), so you can also close it yourself, with **Dismiss** or **Resolve** (see Resolve): the finding stays on its card
+and in the count until its tool stops reporting it, and a later Look into it opens a new case.
 A finding that has a case links to it, as always. Claude's text arrives as it is
 written, and the page follows it only while you are at the bottom: scroll up to read and it stays put. The tool it is
 running shows as `Running: <command> (3 min)`, and each finished tool is a folded line with its output on the timeline.
@@ -430,8 +431,8 @@ Dismiss is kept on the note's case (a `finding` case, or a detector's), closed a
 look sees the note among the host's open findings. The note's buttons go with it: a pending-reboot note's Reboot button
 is on its row, so a dismissed one has none until the note is new again (the Tools list and `hk run reboot --host H` still
 reboot). Warn and fail findings have no Dismiss, and neither does a hog (the model decides whether its case pushes) or a
-security finding (Expected, or it clears); a look you opened at a warn or a fail takes Dismiss on its case, and the
-finding stays.
+security finding (Expected, or it clears); a look you opened at a warn or a fail (not a detector's) takes Dismiss on its
+case, and the finding stays.
 
 **Expected.** On a security case, **Expected** (or `hk case <id> expected`) marks its item fine from then on. On a
 group it marks all of them, and a later new one still alerts.
@@ -439,13 +440,13 @@ group it marks all of them, and a later new one still alerts.
 **Resolve.** When you or Claude fixed what a case is about, tap **Resolve** (or `hk resolve <id> [reason]`). On a case
 about a finding (a failing check, a security item, a hog) it runs that finding's check on its host now, and the case
 closes only if the finding is gone; otherwise it stays open and says what is still there. A case you opened yourself
-with Look into it on a warn or a fail closes all the same, as resolved by you, after its check (or at once, when nothing
-can check it), and says the finding stays on its card until its tool stops reporting it. Any other case it takes (a note,
-a capture, a conversation, what a daily look raised) closes as `resolved by the user`, never as dismissed: Dismiss means
-"not a problem", and the daily look and the scout read the difference. That includes a security matter nothing checks (a
-security note, one from a look) once it has pushed. A login case has no Resolve: a login happened, and no fix clears it
-(Expected says it was fine; the page says so where Resolve would be). A finding that still shows when you tap Resolve
-stays open and says so, even if its case moved on meanwhile. On the page the main action, Resolve (or a suggestion's
+with Look into it on a warn or a fail (not a detector's) closes all the same, as resolved by you: after its check, whose
+answer then says the finding stays on its card until its tool stops reporting it, or at once when nothing can check it.
+Any other case it takes (a note, a capture, a conversation, what a daily look raised) closes as `resolved by the user`,
+never as dismissed: Dismiss means "not a problem", and the daily look and the scout read the difference. That includes a
+security matter nothing checks (a security note, one from a look) once it has pushed. A login's security case has no
+Resolve: a login happened, and no fix clears it (Expected says it was fine; the page says so where Resolve would be). A
+finding that still shows when you tap Resolve stays open and says so, even if its case moved on meanwhile. On the page the main action, Resolve (or a suggestion's
 Accept), is filled and comes last; Expected and Dismiss sit before it, and Noise and Should have pushed, which close
 nothing, stand apart under "Tell <model>:". On a phone (600 px wide or less) Resolve is in a bar along the case's bottom
 edge, full width, on screen wherever you have scrolled to, with the line where the taps' words appear; the other taps stay
@@ -794,7 +795,8 @@ marked seeded and not reviewed.
     hk dismiss --finding N [reason...]   Dismiss on a note with no case to name (N: hk status's [finding N]); it
                              stays away until its tool reports it in other words, at another level, or stops
     hk resolve <id> [reason] you or Claude fixed it (also: resolved, fixed): a finding's case runs its check now and
-                             closes only if the finding is gone (exit 1 if still there or the check can't tell);
+                             closes only if the finding is gone (exit 1 if still there or the check can't tell),
+                             but a look you opened at a warn or a fail closes all the same (not a detector's);
                              another case closes as resolved by you, never as dismissed
     hk show [<id>]           the same as hk cases and hk case <id>, and it never taps a case
     hk show --suggestions    the suggestions waiting, then the tasks

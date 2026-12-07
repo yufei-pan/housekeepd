@@ -2228,11 +2228,12 @@ entries go last, in the same commit as the change:
   refuses such a row first, by `note_refused`, whatever its case takes, as the status's `dismiss` already said, so its
   refusal for a fail with a rule case reads "a fail finding has no Dismiss" where the rule case's own words came back.
   A second Dismiss of a closed `finding` case answers `already`. Notes, and the rule, security, hog and detector cases,
-  keep their rules.
+  keep their rules, and so does a look at a detector's finding, which becomes the detector's case at its next sighting:
+  closed before that, it would come back as a detector case with no Dismiss.
 - Why we had to change: the user, 2026-12-06, on a look they had opened by tapping Look into it on a warn that stays up
   for a day after its last flag, after their Resolve ran the check and the check said the tool still showed the warn:
   "cannot resolve.."; then their pick "Ask housekeepd to fix it (Recommended)". The case could close only when the warn
-  cleared, a day later at the earliest, and Dismiss was refused too.
+  cleared, 24 h after its last flag (later if it was flagged again), and Dismiss was refused too.
 - Original design was wrong because: the rule that a finding's case closes only when its finding clears exists so that
   no tap can silence a push (a rule fail, a security item, a hog the model may push). It was keyed on the case's source
   (`finding`), which a tap's own case shares with the cases that push, though a tap's case never pushes, and closing it

@@ -127,7 +127,8 @@ Commands:
   resolve     you or Claude fixed it (also: resolved, fixed); every word after the id is the reason:
                 hk resolve <id> [--json] [reason...]
               a case about a finding runs the finding's check now and closes only if it is gone (exit 1 when it is
-              still there or the check could not tell); another case closes as resolved by you, never as dismissed
+              still there or the check could not tell), but a look you opened at a warn or a fail closes all the
+              same (not a detector's); another case closes as resolved by you, never as dismissed
   dismiss     a note with no case to name, by its finding (N from hk status, [finding N]); the reason is kept:
                 hk dismiss --finding N [--json] [reason...]
               it leaves the page, the counts and the digest until its tool reports it in other words, at another
@@ -1459,10 +1460,10 @@ def finding_dismiss_text(answer, fid, reason=""):
 
 
 def _resolve(client, cid, reason, as_json):
-    """Resolve, for hk resolve and hk case <id> resolve: exit 0 when the case closed (now or before), 1 when its check
-    found the finding still there or could not tell (a person's own look closes all the same, and the line says so). A
-    check runs the finding's tool, so the wait is the tool's: the server ends it at the tool's timeout, and hk waits for
-    that answer as hk run does."""
+    """Resolve, for hk resolve and hk case <id> resolve: exit 0 when the case closed with no check or after a check that
+    found the finding gone, or had closed before; 1 when its check found the finding still there or could not tell,
+    also when a person's own look closed all the same (the line says so). A check runs the finding's tool, so the wait
+    is the tool's: the server ends it at the tool's timeout, and hk waits for that answer as hk run does."""
     answer = client.post_json("/api/cases/%d/resolve" % cid, {"reason": reason} if reason else {}, timeout=None)
     say(json.dumps(answer) + "\n" if as_json else resolve_text(answer, cid, reason) + "\n")
     return 0 if answer.get("already") or answer.get("check") in (None, "fixed") else 1
@@ -1488,12 +1489,13 @@ def cmd_resolve(client, argv):
         say(RESOLVE_USAGE + "\n\nYou or Claude fixed the case. On a case about a finding (a failing check, a security item, "
             "a hog),\nit runs that finding's tool on its host now, as its scheduled run would, and closes the case only if "
             "the\nfinding is gone; otherwise the case stays open and hk says what is still there. A case you opened "
-            "with Look\ninto it on a warn or a fail closes all the same, as resolved by you, and the finding stays on "
-            "its card. On a\ncase with no finding (a note, a capture, an ask, a security note once it has pushed), it "
-            "closes it as\nresolved by you: never as dismissed, which means it was not a problem. Every word after the "
-            "id is the reason,\nkept with the case.\nExit: 0 closed, 1 still there or the check could not tell (a look "
-            "you opened closes all the same),\n2 the case takes no Resolve or a wrong command line, 3 housekeepd not "
-            "answering.\n")
+            "with Look\ninto it on a warn or a fail (not a detector's) closes all the same, as resolved by you, and "
+            "the finding stays\non its card. On a case with no finding (a note, a capture, an ask, a security note "
+            "once it has pushed), it\ncloses it as resolved by you: never as dismissed, which means it was not a "
+            "problem. Every word after the id\nis the reason, kept with the case.\nExit: 0 closed (with no check, or "
+            "after one that found the finding gone) or closed before, 1 still there\nor the check could not tell, "
+            "also when a look you opened closed all the same, 2 the case takes no Resolve\nor a wrong command line, "
+            "3 housekeepd not answering.\n")
         return 0
     if not positional:
         raise UsageError("a case id is needed", RESOLVE_USAGE)
@@ -1942,8 +1944,9 @@ turn, with no words, to find out what happened.
 
 --finding N (12, '#12', finding/12 or the tag hk status shows, '[finding 12]', after a finding with no case) goes to that
 finding's case, opening one if it has none, and starts that same turn: it finds out why and changes nothing without
-asking. A case it opens closes when the finding clears, and doesn't push for opening. A finding that has closed is
-refused. Words after it are typed on that case, as with --case.
+asking. A case it opens closes when the finding clears, or, on a warn or a fail (not a detector's), when you Dismiss
+or Resolve it, and doesn't push for opening. A finding that has closed is refused. Words after it are typed on that
+case, as with --case.
 
 Prints the case's number, then every new line until the turn ends: `you:`, `claude:`, `tool:` (its output folded, hk case N
 --detail unfolds it), `asked:`, `agent:`. Only the first line of each starts at the left edge. Each prompt that opens prints

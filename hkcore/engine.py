@@ -1781,9 +1781,9 @@ class Engine:
         note's own Dismiss, and a fold's (several notes on one row), is this one. Returns the ids this tap closed
         something on (the case or its note), in the order given; the others had closed already, and the reason went
         nowhere for them.
-        Every case is looked up and checked first (LookupError, ValueError naming it: a finding's case but a tool's
-        note's or a person's own look, a security case before its push, and in a list of several one that is not a note
-        of the first one's fold, by _fold_of), so a list
+        Every case is looked up and checked first (LookupError, ValueError naming it: a finding's case, unless it is a
+        tool's note's or a person's own look, which Dismiss takes; a security case before its push; and in a list of
+        several, one that is not a note of the first one's fold, by _fold_of), so a list
         that holds one it refuses changes nothing. The checks and the closes are under the
         engine's lock, so two taps close each case and note once. A turn stops only on a case this tap closed: one that
         had closed already keeps its turn (a look on a settled capture is what its Ask Claude is for). The stop and the
