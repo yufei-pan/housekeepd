@@ -5533,9 +5533,10 @@ def test_resolve_stops_the_turn_of_an_own_look_it_closes_by_the_word_and_not_of_
 
 
 def test_a_look_at_a_detectors_warn_is_no_own_look_and_keeps_its_rules(engine):
-    """A detector's look becomes its detector case at the next sighting (open_for_finding keeps it), which closes when
-    its finding clears: closed by a Dismiss before that, the look would come back as a detector case with no Dismiss.
-    So it takes neither Dismiss nor Resolve's word, as before, and a check that still shows it leaves it open."""
+    """A look at a detector's warn is kept as the detector's case at its next sighting (open_for_finding), which closes
+    when its finding clears: closed by a Dismiss before that, the look would come back as a detector case with no
+    Dismiss.
+    So it takes neither Dismiss nor Resolve's word, as on master, and a check that still shows it leaves it open."""
     det = "warn [disk:/] / 85% full, full in about 9 h"
     feed_kind(engine, "host", "vps", "status detector", [det])    # its first sighting: no case yet
     cid = engine.finding_case(row_of(engine, "host", "vps", "disk:/")["id"], engine.clock.t)

@@ -1794,8 +1794,8 @@ class CaseBook:
     def own_look(self, case):
         """The open warn or fail a person's own look is about, else None: a `finding` case, which only a tap opens
         (Engine.finding_case), still linked to its open finding, which is not a note (a note's case is tool_note's) and
-        not a detector's (open_for_finding keeps a look at it as the detector's case, which closes when its finding
-        clears: a look closed before that would come back as a detector case, with no Dismiss).
+        not of kind `detector` (open_for_finding keeps a look at a detector's warn as the detector's case, which
+        closes when its finding clears: a look closed before that would come back as a detector case, with no Dismiss).
         Dismiss and Resolve's word close it (_dismiss_refused's `own`): that hides nothing, since the finding stays on
         its card, counted, and the rule or security case it would open still opens and pushes (Engine._observe,
         open_for_finding). The one rule for the case page, `hk`, the TUI and the API."""

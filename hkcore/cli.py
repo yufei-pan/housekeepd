@@ -128,7 +128,7 @@ Commands:
                 hk resolve <id> [--json] [reason...]
               a case about a finding runs the finding's check now and closes only if it is gone (exit 1 when it is
               still there or the check could not tell), but a look you opened at a warn or a fail closes all the
-              same (not a detector's); another case closes as resolved by you, never as dismissed
+              same (not kind `detector`); another case closes as resolved by you, never as dismissed
   dismiss     a note with no case to name, by its finding (N from hk status, [finding N]); the reason is kept:
                 hk dismiss --finding N [--json] [reason...]
               it leaves the page, the counts and the digest until its tool reports it in other words, at another
@@ -1489,7 +1489,7 @@ def cmd_resolve(client, argv):
         say(RESOLVE_USAGE + "\n\nYou or Claude fixed the case. On a case about a finding (a failing check, a security item, "
             "a hog),\nit runs that finding's tool on its host now, as its scheduled run would, and closes the case only if "
             "the\nfinding is gone; otherwise the case stays open and hk says what is still there. A case you opened "
-            "with Look\ninto it on a warn or a fail (not a detector's) closes all the same, as resolved by you, and "
+            "with Look\ninto it on a warn or a fail (not kind `detector`) closes all the same, as resolved by you, and "
             "the finding stays\non its card. On a case with no finding (a note, a capture, an ask, a security note "
             "once it has pushed), it\ncloses it as resolved by you: never as dismissed, which means it was not a "
             "problem. Every word after the id\nis the reason, kept with the case.\nExit: 0 closed (with no check, or "
@@ -1942,11 +1942,11 @@ from the first word on, everything is the text, dashes included (`hk ask why doe
 prints that case's conversation from its start, whole, with the prompts that wait, and follows it. --look also starts a
 turn, with no words, to find out what happened.
 
---finding N (12, '#12', finding/12 or the tag hk status shows, '[finding 12]', after a finding with no case) goes to that
-finding's case, opening one if it has none, and starts that same turn: it finds out why and changes nothing without
-asking. A case it opens closes when the finding clears, or, on a warn or a fail (not a detector's), when you Dismiss
-or Resolve it, and doesn't push for opening. A finding that has closed is refused. Words after it are typed on that
-case, as with --case.
+--finding N (12, '#12', finding/12 or the tag hk status shows, '[finding 12]', after a finding with no case) goes to
+that finding's case, opening one if it has none, and starts that same turn: it finds out why and changes nothing without
+asking. A case it opens closes when the finding clears, or, on a warn or a fail (not kind `detector`), when you Dismiss
+or Resolve it, or, on a tool's note, when you Dismiss it, and doesn't push for opening. A finding that has closed is
+refused. Words after it are typed on that case, as with --case.
 
 Prints the case's number, then every new line until the turn ends: `you:`, `claude:`, `tool:` (its output folded, hk case N
 --detail unfolds it), `asked:`, `agent:`. Only the first line of each starts at the left edge. Each prompt that opens prints
