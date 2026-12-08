@@ -1784,6 +1784,35 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a hog the operator knows about stays on the card for days.
 - Approved: 2026-12-02, the user (through chief): Q78, "Accept it (Recommended)".
 
+### A look opened at a detector's warn has no Dismiss, and Resolve's word is refused while the warn shows
+- Kind: known limitation.
+- What the operator sees: a look opened with Look into it at a warn or a fail is the operator's own and closes on their
+  Dismiss or Resolve, except at a finding of kind `detector` (of the shipped tools, only disk-trend's "fills in about N
+  h"). There the look becomes the detector's own case at the detector's next sighting, and that case closes only when
+  its finding clears or a Resolve's check finds it gone: it has no Dismiss, and Resolve's word is refused while the warn
+  shows. disk-trend judges a 6-hour slope, so after a clean-up its check may still find the warn for hours (not
+  measured).
+- Why: a detector's case opens by itself and never pushes. Keeping it closed while the same warn shows would need the
+  detector's rule to remember that a person closed it (state per finding, as a dismissed note keeps), and closing only
+  the look would bring a new detector case at the next sighting, again with no Dismiss.
+- Revisit when: such a case is seen to bother the operator.
+- Approved: 2026-12-08, chief's decision (not the user's words; the user may reverse it).
+
+### A Claude turn's `hk run` is refused once the command the operator allowed goes on in the background
+- Kind: known limitation.
+- What the operator sees: a Claude turn's `hk run` of a `person_only` tool (the shipped `reboot`), or of a restart the
+  no-restart rule refuses, runs when it comes from a command the operator allowed on that turn's prompt, while that
+  command runs (design.md, "A turn's run a person allowed"). It is still refused, with the door's words, when the
+  allowed command goes on after Claude Code has finished its call: a command started in the background, one Claude
+  Code moves to the background when it outlasts its timeout (2 minutes by default; not probed), or one still running
+  after its turn has ended (a helper agent's command, when the helper works on in the background past the end of the
+  main turn). The turn reads the refusal and can run the `hk run` again in the foreground, which asks the operator
+  again.
+- Why: following a command past its call's result needs its start and end tracked, more state for a rare shape: a
+  reboot's `hk run` takes seconds.
+- Revisit when: such a refusal is seen.
+- Approved: 2026-12-08, the user (through chief): "Known limitation (Recommended)".
+
 ### Only the compose containers of a host whose update script reads holds are weighed and can be held
 - Kind: known limitation.
 - What the operator sees: the scout weighs before the update run, and can hold, only the compose containers of a host

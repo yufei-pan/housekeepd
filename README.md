@@ -1539,6 +1539,11 @@ Each is explained in `docs/limitations.md`.
 - A note's Dismiss can't be taken back: a note dismissed by mistake stays hidden until its tool reports it in other
   words or at another level, or stops reporting it for two runs and then reports it again.
 - A hog's note has no Dismiss: it goes by itself once the process calms down.
+- A look opened at a detector's warn (disk-trend's "fills in about N h") becomes the detector's case: it has no
+  Dismiss, and Resolve's word is refused while the warn shows.
+- A Claude turn's `hk run` of a `person_only` tool or a refused restart is refused once the command you allowed goes on
+  in the background (started there, moved there after its timeout, or still running after its turn): the turn can run
+  it again in the foreground, which asks you again.
 - The scout reads the web as every turn can, so planted text could steer it as it could any turn in `auto`: only the
   model and the classifier stand in the way (see Known limits).
 - A session's `shell` link opens its zellij session on whatever tab zellij last showed, not the session's own tab:
