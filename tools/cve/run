@@ -7,8 +7,14 @@ through its own answer from cache; a host with `pacman` through the tracker and 
 OS packages, running Go binaries, and uv, npm and cargo tools through OSV. Of the kernel's packages only the running
 one is asked, on a dpkg host. On a pacman host the running kernel is judged by the known-exploited list's own kernel
 entries, each by OSV's record of it, against the upstream version `uname -r` starts with (the tracker asks of installed
-packages, the kernel's among them, like any other). A package from a repository no feed covers is not asked, and the
-card says so.
+packages, the kernel's among them, like any other). A package from a repository no feed covers is not asked: the card's
+`Asked N of M` leaves it out and --detail names it.
+
+The card is one summary line, the findings, and two lines where they apply: `Not answered: ...` and `Known exploited,
+Debian rates it unimportant: ...`. Every other line goes first in --detail ("About this run", or a section that holds
+it whole: replaced files, Not asked), and the summary counts each thing the watch could not tell (the user's pick,
+2026-12-08, "One line per finding": the info lines move to the detail, the summary keeps a count). The tool keeps its
+detail, so a tap on the card shows them at once.
 
 What prints as a finding, `known=hide again=warn`, so the first whole run is a silent baseline and an item that closed
 and came back shows amber, with no new push, one per CVE and thing that carries it, the carrier: what you fix, a host
@@ -25,11 +31,11 @@ count on the card and a line per package in --detail; `rows=all` prints every ID
 
 On an Ubuntu host, a hit that would print as one of those is asked of Ubuntu's own record for this release, so the IDs
 of those CVEs go from the host to ubuntu.com: Ubuntu saying `not-affected`, or `released` at or below the installed
-version (by the host's dpkg), takes it off both tiers; `needs-triage` takes it off `net` alone, and the card says it
+version (by the host's dpkg), takes it off both tiers; `needs-triage` takes it off `net` alone, and --detail says it
 waits on Ubuntu. Debian rating a hit `unimportant` (in OSV's record) takes it off `net`; a known-exploited one still
 pushes, and the card says Debian rates it unimportant. An Ubuntu answer that doesn't settle the hit (no such package or
 release entry, a word or shape we don't know, or a word that says the flaw stands: needed, pending, deferred, ignored)
-changes nothing, and the card says why. ubuntu.com not answering is a source
+changes nothing, and --detail says why (the summary counts a status not read). ubuntu.com not answering is a source
 not answered: the hits it was to be asked about print nothing that run.
 
 Exit 3, with the note `cve:not-asked`, when anything didn't answer, ubuntu.com included: an absence counts only when it
@@ -64,7 +70,7 @@ DNF_STALE_S = 3 * 86400
 #   dnf's cache refreshes daily; three days old is a cache that stopped
 RECENT_DAYS = 14
 #   a fortnight of KEV entries, the scout design's line (a call)
-LINE_MAX = 8    # what one card line lists before it sums the rest
+LINE_MAX = 8    # what one line lists before it sums the rest
 NAME_MAX = 60
 ORIGINS_NOT_READ = "package origins not read"    # the split of packages by repository failed: every package went to the question
 UNCAPPED = 1 << 16    # a cell's limit when nothing is to be cut
@@ -89,7 +95,7 @@ UBUNTU_CLEARS = ("not-affected",)    # Ubuntu's word for "not in this release": 
 UBUNTU_NO_PACKAGE = "DNE"    # no such package in this release: a hit on one is a mismatch to see, so it pushes
 UBUNTU_WAITS = "needs-triage"    # Ubuntu hasn't looked: off the `net` tier, still on the known-exploited one
 UBUNTU_OPEN = ("needed", "pending", "deferred", "ignored")    # Ubuntu's words for a flaw in this release that stands: the hit
-#   pushes as it did, and the card names the word
+#   pushes as it did, and --detail names the word
 
 
 Finding = namedtuple("Finding", "level key text kind group", defaults=(None,))
@@ -175,8 +181,7 @@ class Facts:
     packages: int = 0
     asked: int = 0
     no_repository: int = 0
-    not_asked: list = dataclasses.field(default_factory=list)    # the card's line, capped
-    not_asked_all: list = dataclasses.field(default_factory=list)    # every label and name, for --detail
+    not_asked: list = dataclasses.field(default_factory=list)    # every label and name, for --detail
     not_answered: list = dataclasses.field(default_factory=list)
     unrated: dict = dataclasses.field(default_factory=dict)
     undecided: int = 0
@@ -186,7 +191,9 @@ class Facts:
     tunnels_unknown: list = dataclasses.field(default_factory=list)    # [(tunnel program, why its targets aren't known)]
     tunnels_listed: bool = True    # False: no tunnel-programs list, so no tunnel was looked at and every listener counts as
     #   exposed through one (hkinv.TUNNEL_NO_LIST)
-    tunnels_changed: str = ""    # the card's line for a tunnel whose config changed since it started, or "" (hkinv.changed_line)
+    tunnels_changed: str = ""    # --detail's line for a tunnel whose config changed since it started, or ""
+    #   (hkinv.changed_line)
+    tunnels_changed_count: int = 0    # the tunnel programs that line names, for the summary
     kernel: Optional[Kernel] = None    # set on a pacman host whose kernel's records were all read
     lists_unread: list = dataclasses.field(default_factory=list)    # kept containers counted as having all they hold live
     packages_unread: list = dataclasses.field(default_factory=list)    # host packages counted live: their file lists not read
@@ -367,7 +374,7 @@ def dnf_subjects(r, pkgs):
     """A host with dnf: its own answer, from its cache alone. What it lists is what it has an update for, so each has a
     fix. A cache too old to trust is no answer: taken as one, the first run would be an empty baseline. Nor is a cache
     in which no repository holds an updateinfo file: that is dnf's canary. A package from a repository whose cache has
-    none can't have a notice, so it is not asked, and the card names the repository; one from a repository with no
+    none can't have a notice, so it is not asked, and --detail names the repository; one from a repository with no
     cache folder (the install media, a removed repository) is the distribution's, and `@commandline` is no repository."""
     keys = sum(p.name == "gpg-pubkey" for p in pkgs)    # a signing key rpm lists, not a package
     pkgs = [p for p in pkgs if p.name != "gpg-pubkey"]
@@ -859,11 +866,10 @@ def judge_running(r, kev, served, maps):
     """Whether a service runs something of each host package hit by the list: a file of it among what `served`
     processes run (exe or script), map or hold open, or a setuid or setgid one (`runs`); else whether every package of
     it is architecture-independent, or one of its files is script code (`hkinv.holds_script`), which counts held at all
-    (`held`), as in `container_runs`; else, when its file list
-    didn't read whole, it counts as live (`untold`, named on the card), as a kept container's does: no exit 3, since the
-    fallback pushes. The file test comes first, and reads what part of the list did come back, so what is seen running
-    is called running. Read only for those: it costs a question each, and the served processes' open files are read
-    only then."""
+    (`held`), as in `container_runs`; else, when its file list didn't read whole, it counts as live (`untold`, counted on
+    the card and named in --detail), as a kept container's does: no exit 3, since the fallback pushes. The file test
+    comes first, and reads what part of the list did come back, so what is seen running is called running. Read only for
+    those: it costs a question each, and the served processes' open files are read only then."""
     hits = [s for s in r.subjects.values() if s.packages and not s.runs and any(k in kev for k in s.vulns)]
     if not hits:
         return
@@ -967,21 +973,13 @@ def replaced_programs(host_procs, maps):
 
 
 def not_asked_lines(r):
-    """(the card's list, every label and name): counted labels, most first, then labels, then programs by path. A cap on
-    the card cuts only the counted tail and the paths, so the labels all print."""
-    counted = [plural(n, one, many) for (one, many), n in r.counted.most_common()]
+    """--detail's Not asked, every label and name: counted labels, most first, then labels, then programs by path, then
+    the kinds of thing never asked."""
     labels = sorted(set(r.named))
     if r.no_feed:
         labels.append("no feed for the OS of: " + ", ".join(sorted(set(r.no_feed))))
-    paths = sorted(set(r.paths))
-    full = counted + labels + paths + r.tails
-    line = counted[:LINE_MAX]
-    if counted[LINE_MAX:]:
-        line.append("%d others" % sum(n for _, n in r.counted.most_common()[LINE_MAX:]))
-    line += labels + paths[:LINE_MAX]
-    if paths[LINE_MAX:]:
-        line.append("%d more" % len(paths[LINE_MAX:]))
-    return line + r.tails, full
+    counted = [plural(n, one, many) for (one, many), n in r.counted.most_common()]
+    return counted + labels + sorted(set(r.paths)) + r.tails
 
 
 def gather(os_info, feeds, run, root="/", expected=()):
@@ -1025,6 +1023,7 @@ def gather(os_info, feeds, run, root="/", expected=()):
     #   tunnel, and the run is whole (the user's pick, 2026-11-11, "One finding, whole runs")
     facts.tunnels_listed = tunnels.listed
     facts.tunnels_changed = hkinv.changed_line(tunnels)    # words only: the exposure above rests on the config it read
+    facts.tunnels_changed_count = len(tunnels.changed)
     silent += unseen
     by_pid = hkinv.exposed_flags(socks, targets, ips)
     listening = {pid for sock in socks for pid in sock.pids}
@@ -1073,7 +1072,7 @@ def gather(os_info, feeds, run, root="/", expected=()):
     facts.subjects = list(r.subjects.values())
     facts.lists_unread = sorted(set(r.lists_unread))
     facts.packages_unread = sorted(r.packages_unread)
-    facts.not_asked, facts.not_asked_all = not_asked_lines(r)
+    facts.not_asked = not_asked_lines(r)
     for source in silent:
         facts.miss(source)
     return facts
@@ -1272,11 +1271,11 @@ def ubuntu_rows(facts):
     return rows
 
 
-def ubuntu_lines(facts):
-    """The card's lines of what Ubuntu's own status did, each by CVE and package (a kept container on another release
-    may still push the same CVE): what it cleared, what waits on its triage, what it couldn't settle and why: a read that
-    failed, or a word that says the flaw stands (UBUNTU_OPEN)."""
-    cleared, waits, unread = set(), set(), {}
+def ubuntu_said(facts):
+    """(cleared, waits, unread, stands): `CVE (package)` of each hit by what Ubuntu's own status did: cleared it, holds
+    an exposed hit rated high in its triage, couldn't be read ({why: names}), or says the flaw stands ({word: names},
+    UBUNTU_OPEN). One sorting for --detail's lines and the summary's counts."""
+    cleared, waits, unread, stands = set(), set(), {}, {}
     for s in facts.subjects:
         for key, v in s.vulns.items():
             name = "%s (%s)" % (key, s.name)
@@ -1287,7 +1286,18 @@ def ubuntu_lines(facts):
             elif v.ubuntu == UBUNTU_WAITS and s.exposed and v.rating == "high" and not v.unimportant:
                 waits.add(name)
             elif v.ubuntu in UBUNTU_OPEN:
-                unread.setdefault("Ubuntu says %s" % v.ubuntu, set()).add(name)
+                stands.setdefault(v.ubuntu, set()).add(name)
+    return cleared, waits, unread, stands
+
+
+def ubuntu_lines(facts):
+    """--detail's lines of what Ubuntu's own status did, each by CVE and package (a kept container on another release
+    may still push the same CVE): what it cleared, what waits on its triage, what it couldn't settle and why: a read that
+    failed, or a word that says the flaw stands (UBUNTU_OPEN)."""
+    cleared, waits, whys, stands = ubuntu_said(facts)
+    unread = {why: set(names) for why, names in whys.items()}
+    for word, names in stands.items():
+        unread.setdefault("Ubuntu says %s" % word, set()).update(names)
     lines = []
     if cleared:
         lines.append("Ubuntu says not affected or fixed in this release: " + names_of(cleared))
@@ -1354,7 +1364,44 @@ def head_line(facts, kev, listed, live, net, tapped):
     words.append("%s, %d read, %d with a fix" % (plural(len(known), "known CVE"), len(read), len(fixes)))
     if tapped:
         words.append("%d expected" % tapped)
-    return "; ".join(words)
+    return "; ".join(words + could_not_tell(facts))
+
+
+def could_not_tell(facts):
+    """The summary's count of each thing the watch could not tell, only where there is one, each named in --detail's
+    About this run: the line for it moved there (the user's pick, 2026-12-08, "the summary keeps a count wherever the
+    watch could not tell"). `Asked N of M` already counts the packages not asked; what the watch did tell (packages no
+    repository has, replaced files, what Ubuntu cleared or says stands) has no count. A hit in Ubuntu's triage is one
+    Ubuntu could not tell yet, and the user's pick of 2026-11-11 has it stay on the card: it is counted."""
+    k, words = facts.kernel, []
+    if k and k.no_ranges + k.no_record:
+        words.append(plural(len(k.no_ranges + k.no_record), "kernel CVE") + " not judged")
+    if facts.unrated:
+        words.append("%d unrated" % sum(facts.unrated.values()))
+    if facts.undecided:
+        words.append("%d undecided" % facts.undecided)
+    if facts.advisories:
+        words.append("1 advisory names no CVE" if len(facts.advisories) == 1
+                     else "%d advisories name no CVE" % len(facts.advisories))
+    _, waits, unread, _ = ubuntu_said(facts)
+    if waits:
+        words.append("%d waiting on Ubuntu's triage" % len(waits))
+    unread = set().union(*unread.values())
+    if unread:
+        words.append(plural(len(unread), "Ubuntu status", "Ubuntu statuses") + " not read")
+    lists = len(facts.lists_unread) + len(facts.packages_unread)
+    if lists:
+        words.append(plural(lists, "file list") + " not read whole")
+    tunnels = len({hkinv.clean_name(program) for program, _ in facts.tunnels_unknown})    # as unknown_text names them
+    if tunnels:
+        words.append(plural(tunnels, "tunnel") + " with targets not known")
+    if not facts.tunnels_listed:
+        words.append("no tunnel list")
+    if facts.tunnels_changed_count:
+        words.append(plural(facts.tunnels_changed_count, "tunnel config") + " changed since start")
+    if facts.exposure_unknown:
+        words.append(plural(len(facts.exposure_unknown), "program") + " with exposure not known")
+    return words
 
 
 def kernel_line(k):
@@ -1386,19 +1433,28 @@ def kernel_rows(k):
 
 
 def card_lines(facts, kev, listed, live, net, tapped, unimportant):
+    """The card: `Not answered:` when a source didn't answer, the summary, and the known-exploited pushes Debian rates
+    unimportant, beside them. Everything else is first in --detail (about_lines)."""
     lines = []
     if facts.not_answered:
         lines.append("Not answered: " + "; ".join(facts.not_answered))
     lines.append(("So far: " if facts.not_answered else "") + head_line(facts, kev, listed, live, net, len(tapped)))
+    if unimportant:
+        lines.append("Known exploited, Debian rates it unimportant: " + names_of(unimportant))
+    return lines
+
+
+def about_lines(facts):
+    """--detail's first section, About this run: the lines the card printed beside its summary until the user's pick of
+    2026-12-08, in their words and order, each where it applies; the summary counts what in them the watch could not
+    tell (could_not_tell). Replaced files and Not asked have sections of their own, which hold them whole."""
+    lines = []
     if facts.kernel:
         lines.append(kernel_line(facts.kernel))
     if facts.no_repository:
         known = {k for s in facts.subjects if s.orphans for k in s.vulns}
         lines.append("%s no repository has%s" % (plural(facts.no_repository, "package"),
                                                  ", with %s" % plural(len(known), "known CVE") if known else ""))
-    if facts.replaced:
-        lines.append("%s replaced files" % ("1 program runs" if len(facts.replaced) == 1
-                                            else "%d programs run" % len(facts.replaced)))
     counts = ["%s: %d unrated" % (cell(p, NAME_MAX), n) for p, n in sorted(facts.unrated.items())]
     if facts.undecided:
         counts.append("%d undecided" % facts.undecided)
@@ -1407,8 +1463,6 @@ def card_lines(facts, kev, listed, live, net, tapped, unimportant):
                                      else "%d advisories name" % len(facts.advisories)))
     if counts:
         lines.append(", ".join(counts))
-    if unimportant:
-        lines.append("Known exploited, Debian rates it unimportant: " + names_of(unimportant))
     lines += ubuntu_lines(facts)
     unread = ([containers_of(facts.lists_unread)] if facts.lists_unread else []) + \
         (["host packages " + names_of(facts.packages_unread)] if facts.packages_unread else [])
@@ -1423,8 +1477,6 @@ def card_lines(facts, kev, listed, live, net, tapped, unimportant):
         lines.append(facts.tunnels_changed)
     if facts.exposure_unknown:
         lines.append("Exposure not known: " + names_of(facts.exposure_unknown))
-    if facts.not_asked:
-        lines.append("Not asked: " + ", ".join(cell(n, NAME_MAX * 2) for n in facts.not_asked))
     return lines
 
 
@@ -1435,6 +1487,7 @@ def detail_lines(facts, kev, listed, live, net, tapped_keys, unimportant, all_ro
         if rows:
             lines.extend(["", "**%s**" % title, ""] + ["- " + row for row in rows])
 
+    section("About this run", about_lines(facts))
     section("Known exploited, something runs", [kev_text(k, kev[k], listed[k]) for k in sorted(live) if running(listed[k])])
     section("Known exploited, counted live: what runs it couldn't be read",
             [kev_text(k, kev[k], listed[k]) for k in sorted(live) if untold(listed[k])])
@@ -1453,8 +1506,9 @@ def detail_lines(facts, kev, listed, live, net, tapped_keys, unimportant, all_ro
     recent = sorted((e for e in kev.values() if e["dateAdded"] >= since), key=lambda e: e["dateAdded"], reverse=True)
     section("Added to the list in the last %d days" % RECENT_DAYS,
             ["%s %s %s" % (e["dateAdded"], cell("%s %s" % (e["vendorProject"], e["product"]), NAME_MAX), e["cveID"]) for e in recent])
-    section("Replaced files", [cell(n, NAME_MAX) for n in facts.replaced])
-    section("Not asked", [cell(n, UNCAPPED) for n in facts.not_asked_all])    # every label and name, whole
+    title = "1 program runs" if len(facts.replaced) == 1 else "%d programs run" % len(facts.replaced)
+    section(title + " replaced files", [cell(n, NAME_MAX) for n in facts.replaced])    # the card's line, as its title
+    section("Not asked", [cell(n, UNCAPPED) for n in facts.not_asked])    # every label and name, whole
     section("By package", [package_line(s, all_rows) for s in sorted(
         (s for s in facts.subjects if s.vulns), key=lambda s: (-len(s.vulns), s.name, s.version))])
     return lines
