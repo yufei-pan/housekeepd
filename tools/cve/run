@@ -182,8 +182,8 @@ class Facts:
     asked: int = 0
     no_repository: int = 0
     not_asked: list = dataclasses.field(default_factory=list)    # every label and name, for --detail
-    not_asked_more: int = 0    # the things Not asked names beyond host packages (`Asked N of M` counts those): the
-    #   summary's count
+    not_asked_more: int = 0    # the summary's count of what Not asked names, except host packages (`Asked N of M`
+    #   counts those) and the kinds of thing never asked
     not_answered: list = dataclasses.field(default_factory=list)
     unrated: dict = dataclasses.field(default_factory=dict)    # {exposing program: {(ecosystem, package, version, ID)}},
     #   each record with no rating that the program exposes
@@ -977,9 +977,10 @@ def replaced_programs(host_procs, maps):
 
 
 def not_asked_lines(r):
-    """(--detail's Not asked, every label and name: counted labels, most first, then labels, then programs by path, then
-    the kinds of thing never asked; the summary's count of the things those rows name, but host packages (`Asked N of
-    M` counts them) and the kinds never asked: a counted label its number, a label what it names, a path one)."""
+    """(rows, count). The rows are --detail's Not asked, every label and name: counted labels, most first, then labels,
+    then programs by path, then the kinds of thing never asked. The count is the summary's `N more not asked`: all the
+    rows name except host packages (`Asked N of M` counts those) and the kinds never asked. A label with a number counts
+    that number, any other label one for each thing it names, and a path one."""
     labels = sorted(r.named)
     no_feed = sorted(set(r.no_feed))
     if no_feed:
@@ -1351,7 +1352,8 @@ def untold(subjects):
 
 def head_line(facts, kev, listed, live, net, tapped):
     words = ["Asked %d of %d" % (facts.asked, facts.packages)]
-    if facts.not_asked_more:    # beside the packages it counts: what else --detail's Not asked names
+    if facts.not_asked_more:    # beside the packages it counts: what else --detail's Not asked names, but the kinds of
+        #   thing never asked (a Go binary's dependencies, language packages inside containers), which it only names
         words.append("%d more not asked" % facts.not_asked_more)
     if not kev:
         words.append("the known-exploited list not read")
@@ -1384,9 +1386,11 @@ def could_not_tell(facts):
     """The summary's count of each thing the watch could not tell, only where there is one, each named in --detail's
     About this run (a hit ubuntu.com didn't answer for, in Ubuntu's own status): the line for it moved there (the
     user's pick, 2026-12-08, "the summary keeps a count wherever the watch could not tell"). `Asked N of M` and `N more
-    not asked` beside it count what Not asked names; what the watch did tell (packages no repository has, replaced
-    files, what Ubuntu cleared or says stands) has no count. A hit in Ubuntu's triage is one Ubuntu could not tell yet,
-    and the user's pick of 2026-11-11 has it stay on the card: it is counted."""
+    not asked` beside it count what Not asked names, but the kinds of thing never asked (a Go binary's dependencies,
+    language packages inside containers), which it only names; what the watch did tell (packages no repository has,
+    replaced files, what Ubuntu cleared or says stands) has no count. An exposed hit rated high in Ubuntu's triage
+    doesn't push for being exposed until Ubuntu decides (the user's pick of 2026-11-11 had it stay on the card): Ubuntu
+    could not tell yet, so it is counted. Any other hit in its triage is judged as before and isn't counted."""
     k, words = facts.kernel, []
     if k and k.no_ranges + k.no_record:
         words.append(plural(len(k.no_ranges + k.no_record), "kernel CVE") + " not judged")
@@ -1413,9 +1417,10 @@ def could_not_tell(facts):
     if not facts.tunnels_listed:
         words.append("no tunnel list")
     if facts.tunnels_changed_count:
-        words.append(plural(facts.tunnels_changed_count, "tunnel config") + " changed since start")
+        words.append(plural(facts.tunnels_changed_count, "tunnel") + " whose config changed since start")
     if facts.exposure_unknown:
-        words.append("%d with exposure not known" % len(facts.exposure_unknown))    # programs, containers, sockets
+        words.append("%d with exposure not known" % len(facts.exposure_unknown))    # each entry the line names: a
+        #   container, a listener (`name:port`, one a port), a socket the kernel holds (`kernel:<port>`)
     return words
 
 
