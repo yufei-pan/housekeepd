@@ -2323,13 +2323,13 @@ def unknown_text(unknown):
 
 
 def unclaimed(socks, procs, taken, targets, ips):
-    """`name:port` of each exposed listener held by a pid not in `taken`, or by the kernel. `taken` is what the caller
-    has accounted for: the host's processes (the inventory leaves out an owned process whose package has no row, when
-    the package list was answered) and the members of a host-network container. What is left is a process with a root
-    and a mount namespace of its own that no container claims and that isn't chrooted into a folder of the host's tree,
-    and one whose root can't be read (`processes` and `chrooted` skip it). A card line says so, since a row would be a
-    false "not exposed". Only a listener in the host's network namespace is in `socks` at all: one in a network
-    namespace of its own (a container with an address of its own) is never seen."""
+    """`name:port` of each exposed listener held by a pid not in `taken`, and `kernel:<port>` of one the kernel holds.
+    `taken` is what the caller has accounted for: the host's processes (the inventory leaves out an owned process whose
+    package has no row, when the package list was answered) and the members of a host-network container. What is left
+    is a process with a root and a mount namespace of its own that no container claims and that isn't chrooted into a
+    folder of the host's tree, and one whose root can't be read (`processes` and `chrooted` skip it). A card line says
+    so, since a row would be a false "not exposed". Only a listener in the host's network namespace is in `socks` at
+    all: one in a network namespace of its own (a container with an address of its own) is never seen."""
     comm = {p.pid: p.comm for p in procs}
     found = set()
     for sock in socks:
