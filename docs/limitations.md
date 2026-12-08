@@ -198,12 +198,12 @@ change takes it. Reviewers read this first and don't raise these again.
 
 ### What the CVE watch can't match
 - Kind: known limitation.
-- What the operator sees: the CVE card's "Not asked" line names what no feed answers for: packages from repositories
+- What the operator sees: the "Not asked" section of the CVE card's detail names what no feed answers for: packages from repositories
   the feeds don't cover (a hypervisor vendor's kernel and packages, Docker Engine, a VPN's own repository, a browser
   vendor's, snaps, third-party multimedia repositories), your own apps, a hand-installed Node, vendor toolkits under
   `/opt`, source builds not running at a 6-hourly sample, an application's own code in a container, language packages
   inside containers, a Go binary's dependencies (only its main module and standard library are asked), and the main
-  module of a Go build with no version, whose own CVEs go unasked ("Go builds with no release"). A record with no rating is counted on the card ("frontd: 3 unrated"), never read as clear. No automatic match can push for
+  module of a Go build with no version, whose own CVEs go unasked ("Go builds with no release"). A record with no rating is counted on the card ("3 unrated") and named in its detail ("frontd: 3 unrated"), never read as clear. No automatic match can push for
   these; only the scout's daily reading covers them.
 - Why: no feed has most of them, and the known-exploited list has rarely named them. Language packages in images give
   many unreachable hits, and the only fix for them is a new image.
@@ -217,15 +217,15 @@ change takes it. Reviewers read this first and don't raise these again.
   meet. On an Ubuntu host each hit that would push in a package of the host's own release (a kept container on that
   release shares it) is first asked of Ubuntu's own record; a container on another release, or any container on a host
   that isn't Ubuntu, is judged by the feeds alone. One Ubuntu says this release doesn't have (`not-affected`), or fixed
-  at or below the installed version, doesn't push; an exposed one Ubuntu hasn't triaged yet (`needs-triage`) waits on
-  the card with no push until Ubuntu decides, while a known-exploited one still pushes. A fix above the installed
-  version (`released`) pushes as before: the network push says a fix exists, the known-exploited push names the fixed
-  version, and `--detail` gives the version.
+  at or below the installed version, doesn't push; an exposed one Ubuntu hasn't triaged yet (`needs-triage`) waits
+  with no push until Ubuntu decides, counted on the card and named in its detail, while a known-exploited one still
+  pushes. A fix above the installed version (`released`) pushes as before: the network push says a fix exists, the
+  known-exploited push names the fixed version, and `--detail` gives the version.
   When ubuntu.com doesn't answer (after its tries), the hits it was to be asked about wait, as when OSV doesn't answer:
   they print nothing that run, the card says "Not answered: ubuntu.com did not answer", nothing pushes or closes, and
   the run is exit 3. A real new hit first seen during an outage waits for the next run that gets an answer (runs are 6
   hours apart), a known-exploited one too. When Ubuntu answered but its record doesn't settle the hit, or the hit can't be
-  asked about at all, the hit pushes and the card says why: Ubuntu has no record of the CVE, its record has a shape not
+  asked about at all, the hit pushes and the card's detail says why: Ubuntu has no record of the CVE, its record has a shape not
   read, Ubuntu has no such package in this release, its status says the flaw stands (`needed`, `pending`, `deferred` or
   `ignored`), dpkg couldn't compare the versions, the ID names no CVE (not sent to ubuntu.com), or the release's name
   isn't known (not sent either). A hit Debian
@@ -487,9 +487,9 @@ change takes it. Reviewers read this first and don't raise these again.
 ### After a hot reload of a tunnel's config, the card still says it changed since the tunnel started
 - Kind: known limitation.
 - What the operator sees: the cards read frp's config files, not what frpc runs. When a file a tunnel program's config
-  reading took in changed after the program started, the cards (Security, CVE, inventory) say "Tunnel config changed
-  since the tunnel started, so what runs may differ (a restart clears this line, a reload doesn't)" (no finding, no
-  push). frp can also reload a config without a restart, through its admin API (`frpc reload`, which a unit's
+  reading took in changed after the program started, the Security and inventory cards and the CVE card's detail say
+  "Tunnel config changed since the tunnel started, so what runs may differ (a restart clears this line, a reload
+  doesn't)" (no finding, no push). frp can also reload a config without a restart, through its admin API (`frpc reload`, which a unit's
   `ExecReload` may run, so `systemctl reload` is such a reload); after one the line stays until frpc next restarts,
   though what runs then matches the file.
 - Why: only frp's admin API knows what runs, and using it means holding a login that can stop frpc and rewrite its
@@ -508,9 +508,9 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: a tunnel program's config file, or an included one, had its change time (ctime) moved after
   the program started with no change to what it holds: a `chmod`, `chown`, `setfacl`, `touch`, a new hard link, or a
-  symlink on the way to it re-pointed at identical content (a link has a ctime of its own, and it counts). The cards
-  (Security, CVE, inventory) say "Tunnel config changed since the tunnel started, so what runs may differ (a restart
-  clears this line, a reload doesn't)" (no finding, no push), until the program next restarts.
+  symlink on the way to it re-pointed at identical content (a link has a ctime of its own, and it counts). The Security
+  and inventory cards and the CVE card's detail say "Tunnel config changed since the tunnel started, so what runs may
+  differ (a restart clears this line, a reload doesn't)" (no finding, no push), until the program next restarts.
 - Why: the line compares the file's ctime with the program's start. ctime is the one time that also catches a config
   restored with `cp -p` or `rsync -t` (they set the mtime back, and nothing sets the ctime back); mtime would miss those,
   and can't tell a chmod from such a restore. Telling a change of content needs the bytes frp read when it started, and
@@ -787,7 +787,7 @@ change takes it. Reviewers read this first and don't raise these again.
   `/usr/share/gcc*` and `/usr/share/lintian`, which no service runs and which Ubuntu ships for most sources. A
   container counts as having everything it holds live, as before, when that can't be told: its main process unknown (or
   on the host's root), a name both docker and podman use, none of its counted processes' maps read, or its hit
-  packages' file lists not read whole (the card names such a container). Two more ways it can push for a package
+  packages' file lists not read whole (the card's detail names such a container). Two more ways it can push for a package
   nothing uses have entries of their own: "A file held open when the watch runs counts its package as in use" and "A
   replaced library in a container makes its known-exploited hits push".
 - Why: every package on an image's disk counted as running, so any listed CVE in a library nothing loads pushed: on
@@ -907,7 +907,7 @@ change takes it. Reviewers read this first and don't raise these again.
 - What the operator sees: when the feed goes silent on the release a kept container runs, a finding on that container
   closes after two whole runs, with the control still answering. If the release comes back it shows amber, with no new
   push (`again=warn`). The same goes for a kept container whose package database is removed or over `MAX_RECORDS`: the
-  card names the container under `Not asked: no package list`, the run exits 0, and an open known-exploited finding on it
+  card's detail names the container under Not asked (`no package list: <name>`), the run exits 0, and an open known-exploited finding on it
   closes after two runs.
 - Why: the tool holds no state, so it can't tell a dead release from one that stopped (docs/deps.md, Trade-off), or a
   database taken away from an image that never had one, and a distroless image would hold its host incomplete for good.
@@ -1726,9 +1726,10 @@ change takes it. Reviewers read this first and don't raise these again.
 
 ### A known-exploited kernel bug with no version data is not judged
 - Kind: known limitation.
-- What the operator sees: on a pacman host the card's kernel line counts the known-exploited list's kernel entries
-  whose OSV record has no version data the rule reads ("25 more have none and are not judged": 25 of the 37 on
-  2026-11-28), `--detail` names them by reason (no version data the rule reads; OSV has no record), and none of them
+- What the operator sees: on a pacman host the card counts the known-exploited list's kernel entries whose OSV record
+  has no version data the rule reads ("25 kernel CVEs not judged" in its summary, and in its detail the kernel line's
+  "25 more have none and are not judged": 25 of the 37 on 2026-11-28), `--detail` names them by reason (no version
+  data the rule reads; OSV has no record), and none of them
   can push. A record that loses its ranges moves to not judged, and an open finding on it closes.
 - Why: their records carry git commits of mainline or nothing; all were assigned before the kernel's own CVE authority
   began (February 2024), and NVD's data says none of the 25 reaches a kernel at 6.8.0 or

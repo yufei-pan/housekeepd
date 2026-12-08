@@ -91,7 +91,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
 | `guests` | Proxmox VMs and containers on a host |
 | `inventory` | what is on each host, every 6 hours: packages, what runs from no package, hand-written units, named folders, containers, and what each exposes; housekeepd keeps the rows as the host's history |
-| `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record (a pacman host's running kernel by the known-exploited list's kernel entries); pushes only what is known exploited and runs, or remote, no login and high impact on an exposed program, and on Ubuntu not what Ubuntu's own record says this release doesn't have (or, for an exposed one, hasn't triaged yet); says on the card what no feed could answer for |
+| `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record (a pacman host's running kernel by the known-exploited list's kernel entries); pushes only what is known exploited and runs, or remote, no login and high impact on an exposed program, and on Ubuntu not what Ubuntu's own record says this release doesn't have (or, for an exposed one, hasn't triaged yet); its card is one summary line (counting what it could not tell) and the findings, and its detail names the rest |
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
 | `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files, new ssh login addresses, disks filling fast (from the host card's fill samples over 6 h; a filesystem whose trend it can't know, as one the host card could not read in the last 15 min, holds its finding) |
 | `journal`, `unit-status` | read-only evidence the triage model may ask for |
@@ -170,10 +170,10 @@ and Python differ on what it picks; a relative one is against the program's work
 same steps, one level deep, and an included file with only comments publishes nothing.
 `inventory` says `Exposure not known: <program>` for a tunnel program whose targets aren't known, flags every listener
 on that host as exposed through the tunnel meanwhile, as the CVE watch counts them, and its run stays whole (the
-Security card and the CVE watch say it on their own cards, below). With the file missing or unreadable, which tunnels run
-isn't known: all three cards say "The tunnel-programs list (_lib/tunnel-programs.txt) is missing or unreadable, so no
-tunnel here is looked at and a tunnel may publish any listener (an empty list says none runs)", `security` raises one
-finding, `tunnel:no-list`, and `cve` and `inventory` count every listener as exposed through a tunnel, as for targets
+Security card says it on its card and the CVE watch in its card's detail, below). With the file missing or unreadable,
+which tunnels run isn't known: all three cards say (the CVE watch in its detail) "The tunnel-programs list
+(_lib/tunnel-programs.txt) is missing or unreadable, so no tunnel here is looked at and a tunnel may publish any listener
+(an empty list says none runs)", `security` raises one finding, `tunnel:no-list`, and `cve` and `inventory` count every listener as exposed through a tunnel, as for targets
 that aren't known; the runs stay whole. No target is read then, so a `tunnel:<address>/<port>` finding still open closes
 after two runs, while frp may still publish it (see Known limits). A container on a bridge of its own is reached through
 a tunnel whose target is its own address (`tunnel/<port>`), or any tunnel while the targets aren't known (`tunnel/*`),
@@ -199,13 +199,12 @@ name, `tailscale0`, as on the host; unlike the host's rule, a listener on a tail
 The `ovpn` device, the unreadable kind and the tailnet's interface name (`tailscale0`) go beyond the option's words
 (`docs/limitations.md`). A container on the host's network is judged by the host's rule, as before. With nothing on a
 reached container's network found listening where a way in leads (its own processes, or those of the containers sharing
-it), the CVE card says `Exposure not known: <name>`, with no push: nothing may listen there (a worker reached only
-because a tunnel's targets aren't known, a service not up yet), the kernel may hold the socket (WireGuard), the listener
-may be a sandboxed child, the reads failed, or its processes listen only where no way in leads. When a config file or an
-included one
-changed after its tunnel program started, the Security card, the CVE watch and the inventory each say "Tunnel config
-changed since the tunnel started, so what runs may differ (a restart clears this line, a reload doesn't)", naming the
-program and its command line, with no finding and no push; the file's change time counts, so a `chmod` or a `touch`
+it), the CVE card's detail says `Exposure not known: <name>` (its summary counts it), with no push: nothing may listen
+there (a worker reached only because a tunnel's targets aren't known, a service not up yet), the kernel may hold the
+socket (WireGuard), the listener may be a sandboxed child, the reads failed, or its processes listen only where no way in
+leads. When a config file or an included one changed after its tunnel program started, the Security card, the CVE watch
+(in its card's detail) and the inventory each say "Tunnel config changed since the tunnel started, so what runs may
+differ (a restart clears this line, a reload doesn't)", naming the program and its command line, with no finding and no push; the file's change time counts, so a `chmod` or a `touch`
 shows it too (see Known limits).
 `security` reviews each target a tunnel's config names as published to the internet, one finding per
 address and port whether or not something listens there, on this machine or another: key
@@ -1350,7 +1349,8 @@ Each is explained in `docs/limitations.md`.
 - On a pacman host the tracker's kernel groups are matched to the installed kernel package, not the running kernel:
   they count on the card, and a known-exploited one pushes only through the known-exploited list's own kernel entries.
 - On a pacman host a known-exploited kernel bug whose OSV record has no version data (25 of the 37 kernel entries on
-  2026-11-28, all assigned before 2024-02) is counted and named on the card, never judged, so it can't push.
+  2026-11-28, all assigned before 2024-02) is counted on the card and named in its detail, never judged, so it can't
+  push.
 - On a pacman host the running kernel is judged by its upstream version alone: a bug the distribution patched before
   upstream's release shows until the kernel reaches upstream's fix, a kernel that doesn't follow upstream's stable
   releases is misjudged, a pacman container is judged by its host's kernel, and a release candidate is Not asked.
@@ -1492,8 +1492,8 @@ Each is explained in `docs/limitations.md`.
   its own word after a flag the watch doesn't list (`perl -I /dir`, `php -d k=v`) is read as the script, which can count
   a folder's package as exposed, and a module (`-m`) or a script named by a relative path counts no script.
 - A kept container is one that isn't started with `--rm` and has a restart policy other than `no` (or none), or that a
-  unit runs (a `PODMAN_SYSTEMD_UNIT` label); the CVE watch skips every other container as throwaway, and the card counts
-  them.
+  unit runs (a `PODMAN_SYSTEMD_UNIT` label); the CVE watch skips every other container as throwaway, and the card's
+  detail counts them under Not asked.
 - A known-exploited CVE pushes only for a package that a service, or a kept container's process, runs, maps, has open,
   or has a setuid or setgid file of as the tool runs (every 6 hours), or that is all scripts, jars or the like, or ships
   Python, Perl, PHP or Ruby code beside its library (those push whenever installed, unused bindings too); a library loaded per job or on demand stays on the card under "no service runs it", and a
@@ -1512,8 +1512,8 @@ Each is explained in `docs/limitations.md`.
 - When Claude Code doesn't answer a Stop's cancel after a follow-up was sent (an older Claude Code, an answer later than
   1 s, or its input already closed), the line says it wasn't confirmed and that what was sent may still run, and names none of those words, though
   Claude Code may have cancelled them.
-- The CVE card's "Not asked" line names what no feed answers for, and a record with no rating is counted, never clear;
-  no automatic match can push for these.
+- The "Not asked" section of the CVE card's detail names what no feed answers for, and a record with no rating is counted,
+  never clear; no automatic match can push for these.
 - A CVE push can be off target, or stale after a vendor patch, and one CVE on three hosts, or on three things to fix on
   one host (packages, programs, containers), pushes three times; one Expected tap per thing and tier per host ends each.
 - Two things of one name on a host (a Docker and a Podman container, or two copies of a program no package owns) are
@@ -1528,7 +1528,7 @@ Each is explained in `docs/limitations.md`.
   runs incomplete.
 - The CVE watch sends package names and versions to OSV, and a Go program's module path and a local Rust crate's name
   too; a module path can name a private code host.
-- A finding on a kept container closes when its package database is removed or too big to read (the card says `Not asked: no package list`), or when the feed goes silent on that container's release; it comes back amber if the
+- A finding on a kept container closes when its package database is removed or too big to read (the card's detail lists it under Not asked as `no package list`), or when the feed goes silent on that container's release; it comes back amber if the
   release does.
 - In `hwstat -n`, when cards are cut to fit the rows, the frame can end a few rows short of the terminal's height; each cut
   box still says how many lines it hides (deferred).

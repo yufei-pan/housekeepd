@@ -52,7 +52,7 @@ Look for what nobody has said:
 On the web, with WebSearch and WebFetch:
 - release notes for what changed since your last run;
 - every non-package row of the inventory (binaries, containers, tools) in rotation, the ones your last summaries didn't cover first: is upstream ahead of what runs here, and does that matter;
-- software the CVE card lists as not asked, which no feed covers: your reading is its only watch;
+- software `cve --detail` lists under Not asked, which no feed covers: your reading is its only watch;
 - topics tied to how this fleet is set up.
 
 Packages only through what changed: everything installed is too much to read. Compare the fortnight's KEV entries in `cve --detail` with what no feed covers: a KEV entry for something the feeds don't answer on is news nothing else here will bring.
