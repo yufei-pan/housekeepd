@@ -1349,8 +1349,8 @@ Each is explained in `docs/limitations.md`.
 - On a pacman host the tracker's kernel groups are matched to the installed kernel package, not the running kernel:
   they count on the card, and a known-exploited one pushes only through the known-exploited list's own kernel entries.
 - On a pacman host a known-exploited kernel bug whose OSV record has no version data (25 of the 37 kernel entries on
-  2026-11-28, all assigned before 2024-02) is counted on the card and named in its detail, never judged, so it can't
-  push.
+  2026-11-28, all assigned before 2024-02), or that has no OSV record, is counted on the card and named in its detail,
+  never judged, so it can't push.
 - On a pacman host the running kernel is judged by its upstream version alone: a bug the distribution patched before
   upstream's release shows until the kernel reaches upstream's fix, a kernel that doesn't follow upstream's stable
   releases is misjudged, a pacman container is judged by its host's kernel, and a release candidate is Not asked.
@@ -1464,8 +1464,8 @@ Each is explained in `docs/limitations.md`.
   it at the same address as exposed through the tunnel, and the reverse (toward a push).
 - A process in a sandbox with a root and mount namespace of its own (bwrap, Flatpak, a snap), a container of an engine
   the watch doesn't ask (LXC, nspawn), a `RootDirectory=`/`RootImage=` unit, or a kept container's own sandboxed child
-  is judged by nothing for the CVE watch: a known-exploited CVE only it loads stays in the card's detail under "Known
-  exploited, no service runs it", with no push. An exposed listener of one in the host's network namespace reads "Exposure not known"; one in a
+  is judged by nothing for the CVE watch: a known-exploited CVE only it loads stays in the card's detail under
+  "Known exploited, no service runs it", with no push. An exposed listener of one in the host's network namespace reads "Exposure not known"; one in a
   network namespace of its own (an LXC or nspawn container with its own address) is not seen at all. A kept bridge
   container's sandboxed child is not one of its processes either, and its listener isn't read: the container's ways in
   (published ports, tunnel targets, a VPN interface in its network) count as the exposure of the container's own
@@ -1479,7 +1479,8 @@ Each is explained in `docs/limitations.md`.
 - A run whose output passes the 1 MiB output cap is cut off: what it printed counts, and nothing closes for being
   missing until a whole run (not in `docs/limitations.md`: `docs/design.md`, "Closing", explains it).
 - A known CVE that goes and later comes back stays silent.
-- A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
+- A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays
+  in the card's detail under "Known exploited, no service runs it".
 - A program that a listener hands requests to without listening itself (an app server behind a Unix socket, a CGI
   helper), or that listens only where no way in leads (a TCP backend behind a reverse proxy, on the host or in a
   container with no VPN interface in its network) while a tunnel's targets are known, doesn't count as exposed, so a
@@ -1492,8 +1493,8 @@ Each is explained in `docs/limitations.md`.
   its own word after a flag the watch doesn't list (`perl -I /dir`, `php -d k=v`) is read as the script, which can count
   a folder's package as exposed, and a module (`-m`) or a script named by a relative path counts no script.
 - A kept container is one that isn't started with `--rm` and has a restart policy other than `no` (or none), or that a
-  unit runs (a `PODMAN_SYSTEMD_UNIT` label); the CVE watch skips every other container as throwaway, and the card's
-  detail counts them under Not asked, and its summary in `N more not asked`.
+  unit runs (a `PODMAN_SYSTEMD_UNIT` label); the CVE watch skips every other container as throwaway, as it does a
+  stopped kept container; the card's detail counts both under Not asked, and its summary in `N more not asked`.
 - A known-exploited CVE pushes only for a package that a service, or a kept container's process, runs, maps, has open,
   or has a setuid or setgid file of as the tool runs (every 6 hours), or that is all scripts, jars or the like, or ships
   Python, Perl, PHP or Ruby code beside its library (those push whenever installed, unused bindings too); a library loaded per job or on demand stays in the card's detail under "Known exploited, no service runs it", and a
@@ -1513,8 +1514,9 @@ Each is explained in `docs/limitations.md`.
   1 s, or its input already closed), the line says it wasn't confirmed and that what was sent may still run, and names none of those words, though
   Claude Code may have cancelled them.
 - The "Not asked" section of the CVE card's detail names what no feed answers for (the summary counts it: the packages
-  in `Asked N of M`, the rest in `N more not asked`), and a record with no rating is counted, never clear; no automatic
-  match can push for these.
+  in `Asked N of M`, the rest in `N more not asked`, but the kinds of thing never asked, a Go binary's dependencies and
+  language packages inside containers, which it only names), and a record with no rating is counted, never clear; no
+  automatic match can push for these.
 - A CVE push can be off target, or stale after a vendor patch, and one CVE on three hosts, or on three things to fix on
   one host (packages, programs, containers), pushes three times; one Expected tap per thing and tier per host ends each.
 - Two things of one name on a host (a Docker and a Podman container, or two copies of a program no package owns) are

@@ -199,7 +199,8 @@ change takes it. Reviewers read this first and don't raise these again.
 ### What the CVE watch can't match
 - Kind: known limitation.
 - What the operator sees: the "Not asked" section of the CVE card's detail names what no feed answers for, and the
-  card's summary counts it (the packages in `Asked N of M`, the rest in `N more not asked`): packages from repositories
+  card's summary counts it (the packages in `Asked N of M`, the rest in `N more not asked`, but language packages inside
+  containers and a Go binary's dependencies, which it only names): packages from repositories
   the feeds don't cover (a hypervisor vendor's kernel and packages, Docker Engine, a VPN's own repository, a browser
   vendor's, snaps, third-party multimedia repositories), your own apps, a hand-installed Node, vendor toolkits under
   `/opt`, source builds not running at a 6-hourly sample, an application's own code in a container, language packages
@@ -228,7 +229,7 @@ change takes it. Reviewers read this first and don't raise these again.
   the run is exit 3. A real new hit first seen during an outage waits for the next run that gets an answer (runs are 6
   hours apart), a known-exploited one too. When Ubuntu answered but its record doesn't settle the hit, or the hit can't be
   asked about at all, the hit pushes and the card's detail says why (its summary counts each as an Ubuntu status not
-  read, but one whose status says the flaw stands): Ubuntu has no record of the CVE, its record has a shape not
+  read; a status that says the flaw stands is an answer, and isn't counted): Ubuntu has no record of the CVE, its record has a shape not
   read, Ubuntu has no such package in this release, its status says the flaw stands (`needed`, `pending`, `deferred` or
   `ignored`), dpkg couldn't compare the versions, the ID names no CVE (not sent to ubuntu.com), or the release's name
   isn't known (not sent either). A hit Debian
@@ -602,8 +603,7 @@ change takes it. Reviewers read this first and don't raise these again.
   - A program a kept container runs in a sandbox of its own under that container (off the container's root) is not
     one of the container's processes: a known-exploited CVE in a package of the container's own that only it loads
     stays in the card's detail under "Known exploited, no service runs it" (naming the container's package), with no
-    push, as "A
-    known-exploited CVE in a container's library pushes only while it is live" says. On a container's host network
+    push, as "A known-exploited CVE in a container's library pushes only while it is live" says. On a container's host network
     an exposed listener of the child reads "Exposure not known"; on a bridge the child's listener isn't read at all:
     the container's ways in (its published ports, tunnel targets and a VPN interface in its network) count as exposure
     of its own programs that listen where a way in leads, never of the child. Where the child's is the only listener a
@@ -793,7 +793,7 @@ change takes it. Reviewers read this first and don't raise these again.
   `/usr/share/gcc*` and `/usr/share/lintian`, which no service runs and which Ubuntu ships for most sources. A
   container counts as having everything it holds live, as before, when that can't be told: its main process unknown (or
   on the host's root), a name both docker and podman use, none of its counted processes' maps read, or its hit
-  packages' file lists not read whole (the card's summary counts it and its detail names such a container). Two more ways it can push for a package
+  packages' file lists not read whole (the card's summary counts such a container in `N file lists not read whole`, and its detail names it). Two more ways it can push for a package
   nothing uses have entries of their own: "A file held open when the watch runs counts its package as in use" and "A
   replaced library in a container makes its known-exploited hits push".
 - Why: every package on an image's disk counted as running, so any listed CVE in a library nothing loads pushed: on

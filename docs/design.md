@@ -413,8 +413,8 @@ it doesn't know:
   network the host's rule decides, as before. When a container's processes can't be matched the card says `Exposure not
   known: <names>`. So it does for an exposed listener no row took the flag of (a process in a root and a mount namespace
   of its
-  own that is neither a folder of the host's tree nor a kept container's, such as a bwrap sandbox's: `name:port`; or a
-  socket the kernel holds: `kernel:<port>`), and for a tunnel program whose targets aren't known, whatever the reason (by program
+  own that is neither a folder of the host's tree nor a kept container's, such as a bwrap sandbox's, or one whose root
+  can't be read: `name:port`; or a socket the kernel holds: `kernel:<port>`), and for a tunnel program whose targets aren't known, whatever the reason (by program
   name): it names no config or more than the one config flag, it runs off the host's root, or a config the reader
   doesn't fully read (a store, YAML, JSON or INI, a template, a key from a newer frp, a plugin with no `localAddr`).
   While that lasts, every listener on the host is flagged `exposed:tunnel/<port>`, as the CVE watch counts it
@@ -544,7 +544,7 @@ it doesn't know:
   watch's detail
   (`hkinv.changed_line`, one answer: each exposure there rests on the config it read; the user's pick, 2026-11-11, "Say
   so on the card (Recommended)"; on the CVE watch's card the user's pick of 2026-12-08, "One line per finding", governs:
-  its summary counts the tunnel configs changed, and the line is in its detail). The start is field 22 of /proc/<pid>/stat, in clock ticks since boot, set against the
+  its summary counts the tunnels whose config changed, and the line is in its detail). The start is field 22 of /proc/<pid>/stat, in clock ticks since boot, set against the
   boot moment (`time.time()` less `CLOCK_BOOTTIME`; not `btime`, whole seconds). "Changed" means the file's ctime moved,
   which a copy that keeps the mtime (`cp -p`, `rsync -t`) and a rename into place do, and nothing can set back; so do a
   `chmod`, a `chown`, a `touch` and a new hard link, with no change to the content; and so does re-pointing a symlink on
@@ -609,9 +609,10 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   needs 2 hits (24.10 has 1). Then a kept container's release goes on the `no feed for the OS of:` line and the run goes
   on; the host's own ecosystem silent is not answered. Not asked is `--detail`'s section, labels first, with every
   label and name, none cut; the card's capped line went with the card's info lines (2026-12-08). The summary counts
-  it: `Asked N of M` the packages it leaves out, and `N more not asked` beside it every other thing it names (a counted
-  label its number, a label what it names, a path one; `not_asked_lines` keeps the number as it makes the rows), but the
-  kinds of thing never asked (Go dependencies, language packages inside containers).
+  it: `Asked N of M` the packages it leaves out, and `N more not asked` beside it every other thing it names (a label
+  with a number counts that number, any other label one for each thing it names, a path one; `not_asked_lines` keeps
+  the number as it makes the rows), but the kinds of thing never asked (Go dependencies, language packages inside
+  containers).
 - On dpkg and rpm the kernel is the running one: the package owning its file (`hkinv.kernel_package`). On dpkg it alone
   is asked, at its binary version under its unsigned source name, since a signed image's source and version are only a
   wrapper's. Every other kernel package is `other kernel packages`. On dpkg and rpm the distribution's own record covers
@@ -874,14 +875,16 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   Every other line the card had is first in `--detail`, under `About this run`, in its words and order (`about_lines`),
   or whole in a section of its own: what runs replaced files (the card's count is its title) and Not asked (its capped
   card line is gone). The summary counts each thing the watch could not tell, a clause each only where there is one,
-  joined as its other words are: beside `Asked N of M`, `N more not asked` (what Not asked names beyond host packages);
+  joined as its other words are: beside `Asked N of M`, `N more not asked` (what Not asked names beyond host packages,
+  but the kinds of thing never asked);
   then (`could_not_tell`) kernel CVEs not judged, unrated records (each once, however many programs expose it),
   undecided, advisories that name no CVE, hits waiting on Ubuntu's triage, Ubuntu statuses not read (ubuntu.com not
-  answering included), file lists not read whole, tunnels with targets not known, no tunnel list, tunnel configs changed
-  since start, and what has its exposure not known (`N with exposure not known`: programs, containers, sockets the
-  kernel holds). The user's pick of 2026-11-11 had a hit in Ubuntu's triage "stay on the card" with no push; under the
+  answering included), file lists not read whole, tunnels with targets not known, no tunnel list, tunnels whose config
+  changed since start (each tunnel program the line names), and what has its exposure not known (`N with exposure not
+  known`, one for each entry its detail line names: a container, a listener no row took, as `name:port` once a port,
+  and a socket the kernel holds, as `kernel:<port>`). The user's pick of 2026-11-11 had a hit in Ubuntu's triage "stay on the card" with no push; under the
   pick of 2026-12-08 its line is in the detail and the summary counts it (Ubuntu could not tell yet). What the watch did
-  tell (packages no repository has, replaced files, what Ubuntu cleared or says stands) has no count. Each count is made
+  tell (packages no repository has, replaced files, what Ubuntu cleared or says stands) has no count in the summary. Each count is made
   from the fact its detail line reads. Ubuntu's answers are sorted once
   (`ubuntu_said`) for the lines and the counts. The tool keeps its detail, so a tap on the card shows it at once, and
   `hk read cve` and the stored output keep the whole run.
