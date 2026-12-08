@@ -190,6 +190,16 @@ class Out:
         return [row[2:] for row in section.splitlines()]
 
 
+ABOUT = "**About this run**"
+
+
+def about(detail):
+    """The rows of --detail's first section, which must be first."""
+    text = "\n".join(detail).strip()
+    assert text.startswith(ABOUT + "\n\n- "), text[:200]
+    return [row[2:] for row in text.split("\n\n")[1].splitlines()]
+
+
 @pytest.fixture(autouse=True)
 def no_off_limits(monkeypatch):
     """off-limits.txt is in a run's tar and not here: the tests' list stands in."""
@@ -857,6 +867,16 @@ def test_unrated_is_counted_and_reads_its_alias_once(tool, host, fake):
     assert sum(q[1] == "/v1/vulns/" + A for q in fake.requests) == 2    # once a run
 
 
+def test_a_record_two_programs_expose_is_one_unrated_in_the_summary(tool, host, fake):
+    """The summary counts each record with no rating once; the detail's line counts it for each program it exposes."""
+    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd"))
+    host.running(51, "/usr/sbin/webd-admin", "webd")
+    host.ss += listener("0.0.0.0", 8444, "webd-admin", 51)
+    r = go(tool, host, fake, ["--detail"])
+    assert "- webd: 1 unrated, webd-admin: 1 unrated" in r.detail.splitlines()
+    assert r.card[0].endswith("; 1 unrated")
+
+
 # -- a daemon chrooted into a folder of the host's tree ----------------------------------------------------------------
 
 def chrooted_daemon(host, fake):
@@ -1157,7 +1177,7 @@ def test_a_container_whose_processes_are_not_seen_is_exposure_not_known_when_pub
     assert ("Exposure not known: svc" in go(tool, host, fake, ["--detail"])) == unknown
 
 
-def test_with_no_tunnel_programs_list_every_listener_counts_as_exposed_the_card_says_so_and_the_run_stays_whole(
+def test_with_no_tunnel_programs_list_every_listener_counts_as_exposed_the_card_counts_it_and_the_run_stays_whole(
         tool, host, fake, monkeypatch):
     """The user's pick (2026-11-12), "Core ships frpc; missing = unknown": a missing list is 'targets not known', so a
     loopback-only program's exposed CVE is a finding as for a config the reader can't read; a list that says none runs
@@ -1170,7 +1190,7 @@ def test_with_no_tunnel_programs_list_every_listener_counts_as_exposed_the_card_
     assert "webd (exposed tunnel/8443)" in r.findings[net_key("webd")].text
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: set())
     r = go(tool, host, fake, ["--detail"])
-    assert hkinv.TUNNEL_NO_LIST not in r.text and not r.of("net", A)
+    assert hkinv.TUNNEL_NO_LIST not in r.text and "no tunnel list" not in r.card[0] and not r.of("net", A)
 
 
 def test_the_cve_card_says_a_tunnels_config_changed_since_it_started_in_the_security_cards_words(tool, host, fake, monkeypatch):
@@ -1193,7 +1213,7 @@ def test_the_cve_card_says_a_tunnels_config_changed_since_it_started_in_the_secu
     shutil.rmtree(str(host.root / "proc/60"))
     host.proc(60, "/usr/bin/tunneld", argv=argv, start=int((since_boot + 60) * tick))    # started after the file was written
     again = go(tool, host, fake, ["--detail"])
-    assert not [l for l in again.text.splitlines() if l.startswith("Tunnel config changed")]
+    assert "Tunnel config changed" not in again.text and "changed since start" not in again.card[0]
     assert list(again.findings) == list(r.findings)    # words only: the same findings either way
 
 
@@ -1452,9 +1472,11 @@ def test_a_high_rated_remote_cve_behind_a_vpn_pushes_as_exposed(tool, host, fake
 
 
 def test_exposure_that_cannot_be_told_is_counted_not_clear(tool, host, fake):
+    """The summary counts what the detail's line lists, which is no program here: a socket the kernel holds."""
     host.ss = "tcp LISTEN 0 64 0.0.0.0:41049 0.0.0.0:*\n"    # the kernel's: no process
     r = go(tool, host, fake, ["--detail"])
-    assert "Exposure not known: kernel:41049" in r
+    assert "- Exposure not known: kernel:41049" in r.detail.splitlines()
+    assert r.card[0].endswith("; 1 with exposure not known")
 
 
 # -- one finding per CVE ---------------------------------------------------------------------------------------------
@@ -1482,7 +1504,7 @@ def test_ghsa_and_go_ids_are_one_cve(tool, host, fake):
 def test_id_with_no_cve_alias_keys_by_itself(tool, host, fake):
     exposed_daemon(host, fake, record("GHSA-aaaa-bbbb-cccc", name="webd", vector=HIGH))
     r = go(tool, host, fake, ["--detail"])
-    assert net_key("webd", "GHSA-aaaa-bbbb-cccc") in r.findings and "1 advisory names no CVE" in r
+    assert net_key("webd", "GHSA-aaaa-bbbb-cccc") in r.findings and "; 1 advisory names no CVE" in r.card[0]
 
 
 def test_usn_cves_count_for_kev_and_an_advisory_with_none_is_counted(tool, host, fake):
@@ -1492,7 +1514,7 @@ def test_usn_cves_count_for_kev_and_an_advisory_with_none_is_counted(tool, host,
     hit(fake, record("DSA-5460-1", upstream=[A, "UBUNTU-" + B]), record("DSA-5460-2"))
     fake.add_kev(B)
     r = go(tool, host, fake, ["--detail"])
-    assert kev_key("openssl", B) in r.findings and "1 advisory names no CVE" in r
+    assert kev_key("openssl", B) in r.findings and "; 1 advisory names no CVE" in r.card[0]
 
 
 def test_a_new_place_is_a_member_of_its_own_and_leaves_the_others_words(tool, host, fake):
@@ -1948,7 +1970,7 @@ def test_pacman_uses_the_tracker(tool, host, fake):
     r = go(tool, host, fake, ["--detail"])
     assert not fake.batches()
     assert r.rc == 0 and r.findings[kev_key("openssl")].text.endswith(": openssl 3.6.5-1; fixed in 3.6.6-1")
-    assert "1 undecided" in r and "Asked 3 of 4" in r and "1 packages no repository has" not in r
+    assert "; 1 undecided" in r.card[0] and "Asked 3 of 4" in r and "1 packages no repository has" not in r
     assert "1 package no repository has" in r and "0 known CVEs" not in r
     assert r.not_asked()[0] == "1 vendor-kvm"    # only core, extra and multilib are the tracker's
 
@@ -1975,7 +1997,7 @@ def test_a_pacman_that_cannot_list_its_repositories_is_not_answered_but_asks_the
     r = go(tool, host, fake, ["--detail"])
     assert r.rc == 3 and "pacman did not answer" in r.findings["cve:not-asked"].text
     assert kev_key("openssl") in r.findings and "Asked 4 of 4" in r    # the tracker was asked of every package
-    assert "package origins not read" in r.not_asked()
+    assert r.not_asked() == ["package origins not read"] and "more not asked" not in "\n".join(r.card)
 
 
 def test_a_package_the_distribution_holds_is_asked_whatever_testing_repository_lists_it_first(tool, host, fake):
@@ -2264,7 +2286,7 @@ def test_not_covered_origins_are_not_asked_and_labelled(tool, host, fake):
     assert "Asked 3 of 7" in r
 
 
-def test_more_origins_than_a_line_holds_are_each_named(tool, host, fake):
+def test_many_origins_are_each_named_in_the_detail(tool, host, fake):
     """The card's Not asked line summed what passed eight as "N others"; it moved to --detail, which names each."""
     for n in range(12):
         host.package("v%d" % n, "1.0", "Vendor%d" % n)
@@ -2286,7 +2308,7 @@ def test_package_origins_that_do_not_answer_are_exit_3(tool, host, fake):
     assert r.rc == 3 and "package origins did not answer" in r.findings["cve:not-asked"].text
 
 
-def test_package_in_no_repository_is_a_card_line(tool, host, fake):
+def test_package_in_no_repository_is_a_detail_line(tool, host, fake):
     host.package("oldlib", "1.0-1", "")
     hit(fake, record("DEBIAN-" + A, name="oldlib"), record("DEBIAN-" + B, name="oldlib"), name="oldlib", version="1.0-1")
     r = go(tool, host, fake, ["--detail"])
@@ -2372,7 +2394,7 @@ def test_snaps_and_unowned_programs_are_labelled(tool, host, fake):
     assert "2 snaps" in r.not_asked() and "/usr/local/bin/noded" in r.not_asked()
 
 
-def test_deleted_code_is_a_card_line_and_deleted_data_is_not(tool, host, fake):
+def test_deleted_code_is_a_replaced_file_and_deleted_data_is_not(tool, host, fake):
     host.running(50, "/usr/sbin/webd", "webd", maps=[("/usr/lib/libz.so.1 (deleted)", "r--p"), "/usr/lib/libz.so.1 (deleted)"])
     host.running(51, "/usr/sbin/quiet", "quiet", maps=[("/etc/ld.so.cache (deleted)", "r--p"), ("/[aio] (deleted)", "rw-s")])
     host.package("webd", "1.0-1")
@@ -2502,6 +2524,33 @@ def test_labels_print_before_paths(tool, host, fake):
     assert rows[-10:] == sorted("/opt/app%d/server" % n for n in range(10))
 
 
+def test_the_summary_counts_what_not_asked_names_beyond_host_packages(tool, host, fake):
+    """`Asked N of M` counts the host packages not asked; `N more not asked` beside it counts every other thing the
+    section names, each once (a label with a number, that number), and never the kinds of thing never asked."""
+    host.package("vlib", "1.0", "VendorA")    # a host package: Asked counts it
+    host.answers[("snap", "list")] = (0, "Name Version\nsome 1.0\nother 2.0\n", "")    # 2
+    host.put("usr/local/bin/noded", "not go")
+    host.running(50, "/usr/local/bin/noded")    # 1, by path
+    docker(host, [ctr("db", pid=70), ctr("scratch", pid=71, restart="no"),    # db is asked; 1 throwaway
+                  ctr("nodb", pid=72, digest="sha256:" + "ef" * 32)])    # 1 with no package list
+    kept(host, "c", 70)
+    host.proc(71, "/usr/sbin/app", root=host.container_root("c2"))
+    host.proc(72, "/usr/sbin/app", root=host.container_root("c3", database=False))
+    r = go(tool, host, fake, ["--detail"])    # and the running kernel: the fake has no hits for its name
+    assert r.not_asked() == ["2 snaps", "1 VendorA", "1 throwaway container", "no package list: nodb",
+                             "the running kernel", "/usr/local/bin/noded", "language packages inside containers"]
+    asked_, packages = map(int, re.match(r"Asked (\d+) of (\d+); ", r.card[0]).groups())
+    assert packages - asked_ == 1 and r.card[0].startswith("Asked %d of %d; 6 more not asked; " % (asked_, packages))
+
+
+def test_one_more_thing_not_asked_reads_as_one(tool, host, fake):
+    hit(fake, record("DEBIAN-" + A, name="linux"), name="linux", version=NEVER_RAN)    # the kernel is asked, with an ID
+    host.put("usr/local/bin/noded", "not go")
+    host.running(50, "/usr/local/bin/noded")
+    r = go(tool, host, fake, ["--detail"])
+    assert r.not_asked() == ["/usr/local/bin/noded"] and "; 1 more not asked; " in r.card[0]
+
+
 def test_detail_lists_everything_not_asked_uncapped(tool, host, fake):
     for n in range(12):
         host.put("opt/app%d/server" % n, "not go")
@@ -2537,7 +2586,8 @@ def test_snap_failing_is_a_label_not_exit_3(tool, host, fake):
 def test_a_tunnel_whose_targets_cannot_be_read_counts_every_listener_exposed_in_a_whole_run(tool, host, fake,
                                                                                          monkeypatch, argv, why):
     """It may publish any listener here (the user's pick, 2026-11-11, "One finding, whole runs"): a loopback-only
-    program's exposed CVE is a finding of its program's group, the card says why in one line, and the run is whole."""
+    program's exposed CVE is a finding of its program's group, the summary counts the tunnel and the detail says why in
+    one line, and the run is whole."""
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
     host.running(60, "/usr/bin/tunneld", argv=argv)
     host.package("webd", "1.0-1")
@@ -2914,9 +2964,9 @@ def test_an_independent_package_never_needs_its_file_list(tool, host, fake):
     host_foo(host, machine="all")
     hit(fake, record("DEBIAN-" + A, name="foo"), name="foo", version="1.0-1")
     fake.add_kev(A, "VendorF", "Foo")
-    r = go(tool, FailingFiles(host), fake)
+    r = go(tool, FailingFiles(host), fake, ["--detail"])
     assert r.rc == 0 and kev_key("foo") in r.findings and "held as interpreted code" in r
-    assert "File lists not read whole" not in r
+    assert "File lists not read whole" not in r and "not read whole" not in r.card[0]
 
 
 def test_interpreted_code_that_a_service_holds_open_is_running(tool, host, fake):
@@ -2954,9 +3004,10 @@ def test_a_file_list_read_in_part_still_shows_what_runs(tool, host, fake):
     """What came back is evidence: a mapped file of the package in it is running, not "counted live, not read"."""
     openssl_on_kev(host, fake)
     host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
-    r = go(tool, PartialFiles(host), fake)
+    r = go(tool, PartialFiles(host), fake, ["--detail"])
     assert r.rc == 0 and kev_key("openssl") in r.findings
     assert "1 known exploited, 1 of them running" in r and "File lists not read whole" not in r
+    assert "not read whole" not in r.card[0]
 
 
 def test_a_container_counted_live_unread_is_not_called_running(tool, host, fake):
@@ -3653,7 +3704,8 @@ def test_ubuntu_needs_triage_keeps_an_exposed_hit_on_the_card_with_no_push(tool,
 
 def test_the_wait_is_this_hosts_releases_and_a_container_of_another_release_still_pushes_the_same_cve(tool):
     """The host's package waits on Ubuntu's triage of this host's release; a kept container on another release isn't asked
-    and pushes the same CVE. The card says what waits, so the line doesn't read as the CVE not pushing."""
+    and pushes the same CVE. The summary counts what waits and the detail names it, so the wait doesn't read as the CVE
+    not pushing."""
     host = tool.Subject("webd", UBUNTU, "1.0-1", packages={"webd"}, exposed={("", "webd"): {"tcp/8443"}}, runs=True)
     old = tool.Subject("webd", DEBIAN, "1.0-1", containers={"old"}, exposed={("old", "webd"): {"tcp/8443"}})
     for s in (host, old):
@@ -3705,10 +3757,8 @@ def test_ubuntu_saying_affected_pushes_as_before(tool, uhost, fake, word):
 
 @pytest.mark.parametrize("word", ["needed", "pending", "deferred", "ignored"])
 def test_the_detail_says_first_what_ubuntu_said_when_it_leaves_the_hit_pushing(tool, uhost, fake, word):
-    """The reason when an Ubuntu answer doesn't settle a hit: the card gave it (it had been silent for these four words,
-    so a push came with no reason beside it unless `--detail` was asked for); since the user's pick of 2026-12-08 it is
-    the first section of the card's detail, kept from the scheduled run, beside the section of Ubuntu's answers.
-    Ubuntu answered, so the summary counts nothing."""
+    """The reason when an Ubuntu answer doesn't settle a hit is in the detail's first section (since the user's pick of
+    2026-12-08), beside the section of Ubuntu's answers; Ubuntu answered, so the summary counts nothing for it."""
     ubuntu_daemon(uhost, fake, A)
     ubuntu_says(fake, A, word)
     r = go(tool, uhost, fake, ["--detail"])
@@ -3754,6 +3804,7 @@ def test_ubuntu_not_answering_holds_the_asked_hits_back_and_the_run_is_incomplet
     assert r.rc == 3 and set(r.findings) == {"cve:not-asked"}
     assert "Not answered: ubuntu.com did not answer (HTTP 503)" in r.text.splitlines()
     assert "%s (webd): no status (waiting: ubuntu.com did not answer)" % A in r    # the detail names what waits
+    assert r.card[1].endswith("; 2 Ubuntu statuses not read")    # and the summary counts them, B never asked too
     assert r.findings["cve:not-asked"].text == "ubuntu.com did not answer (HTTP 503)" and "didn't clear it" not in r
     assert len(ubuntu_asked(fake)) == 3    # its tries for the first; the second isn't asked into the same silence
 
@@ -4002,14 +4053,11 @@ def test_a_debian_unimportant_kev_on_the_host_and_in_a_loading_container_pushes_
 # The user's pick, 2026-12-08, "One line per finding (Recommended)": one summary line and one line per finding; the
 # info lines move to the detail; the summary keeps a count wherever the watch could not tell.
 
-ABOUT = "**About this run**"
-
-
 def changed(*programs):
     return hkinv.CHANGED_WORDS + ": " + "; ".join("%s (/usr/bin/%s -c /etc/%s.toml)" % (p, p, p) for p in programs)
 
 
-def ubuntu_said(s, cve, ubuntu=None, unread=""):
+def with_ubuntu(s, cve, ubuntu=None, unread=""):
     v = s.vuln(cve)
     v.rating, v.read, v.ubuntu, v.ubuntu_unread = "high", True, ubuntu, unread
 
@@ -4017,25 +4065,30 @@ def ubuntu_said(s, cve, ubuntu=None, unread=""):
 def told_facts(tool, n=2):
     """Facts holding every line the card printed beside its summary until the pick: each thing the watch could not
     tell `n` times (1 or 2), an exposed Ubuntu package with each of Ubuntu's answers, and a known-exploited package
-    Debian rates unimportant, which a service runs."""
+    Debian rates unimportant, which a service runs. With n=2 the unrated records are three, one of them exposed by both
+    programs, and one tunnel has two reasons."""
     k = tool.Kernel("7.3.6-arch1-1", "7.3.6", not_open=["CVE-2024-36971"], no_ranges=["CVE-2016-5195"],
                     no_record=["CVE-2010-3904"][:n - 1])
     webd = tool.Subject("webd", UBUNTU, "1.0-1", packages={"webd"}, orphans={"webd"}, runs=True,
                         exposed={("", "webd"): {"tcp/8443"}})
-    ubuntu_said(webd, A, "not-affected")
-    ubuntu_said(webd, B, "needs-triage")
-    ubuntu_said(webd, C, unread="Ubuntu has no record of it")
-    ubuntu_said(webd, D, "needed")
+    with_ubuntu(webd, A, "not-affected")
+    with_ubuntu(webd, B, "needs-triage")
+    with_ubuntu(webd, C, unread="Ubuntu has no record of it")
+    with_ubuntu(webd, D, "needed")
     if n > 1:
-        ubuntu_said(webd, E, unread="Ubuntu's record has an unknown shape")
+        with_ubuntu(webd, E, unread="Ubuntu's record has an unknown shape")
     ssl = tool.Subject("openssl", DEBIAN, "3.0-1", packages={"libssl3"}, runs=True)
     ssl.vuln(A).unimportant = True
+    web, lib = (UBUNTU, "webd", "1.0-1"), (UBUNTU, "libweb", "2.0-1")    # (ecosystem, package, version) of a record
     return tool.Facts(
         subjects=[webd, ssl], packages=9, asked=8, no_repository=1, now=1793520000.0, kernel=k,
-        not_asked=["1 VendorA", "no package list: db2", "/opt/app/server"], replaced=["nginx", "sshd"][:n],
-        unrated=dict([("webd", 1), ("nginx", 1)][:n]), undecided=n, advisories=set(["GHSA-1", "GHSA-2"][:n]),
+        not_asked=["1 VendorA", "no package list: db2", "/opt/app/server"][:n + 1], not_asked_more=n,
+        replaced=["nginx", "sshd"][:n],
+        unrated={"webd": {web + (A,), lib + (B,)}, "nginx": {lib + (B,), (UBUNTU, "nginx", "1.26-1", C)}} if n > 1
+        else {"webd": {web + (A,)}},
+        undecided=n, advisories=set(["GHSA-1", "GHSA-2"][:n]),
         lists_unread=["db"], packages_unread=["libssl3"][:n - 1],
-        tunnels_unknown=[("tunneld", "a template"), ("tunnelc", "no config named")][:n],
+        tunnels_unknown=[("tunneld", "a template"), ("tunnelc", "no config named"), ("tunneld", "config not read")][:2 * n - 1],
         tunnels_changed=changed(*["tunnelx", "tunnely"][:n]), tunnels_changed_count=n,
         exposure_unknown=["kernel:41049", "svc"][:n])
 
@@ -4047,27 +4100,21 @@ def kev_of(*cves):
 ON_NOTHING = kev_of("CVE-2020-0001")    # a list read whole that names nothing here
 
 
-def about(detail):
-    """The rows of --detail's first section, which must be first."""
-    text = "\n".join(detail).strip()
-    assert text.startswith(ABOUT + "\n\n- "), text[:200]
-    return [row[2:] for row in text.split("\n\n")[1].splitlines()]
-
-
 def test_the_card_is_the_summary_and_the_unimportant_line_and_every_other_line_is_first_in_the_detail(tool):
     judged = tool.judge(told_facts(tool), kev_of(A), set())
     assert judged.card == [
-        "Asked 8 of 9; 1 known exploited, 1 of them running; 3 exposed and rated high; 5 known CVEs, 5 read, 0 with a fix; "
-        "2 kernel CVEs not judged; 2 unrated; 2 undecided; 2 advisories name no CVE; 1 waiting on Ubuntu's triage; "
-        "2 Ubuntu statuses not read; "
+        "Asked 8 of 9; 2 more not asked; 1 known exploited, 1 of them running; 3 exposed and rated high; 5 known CVEs, "
+        "5 read, 0 with a fix; 2 kernel CVEs not judged; 3 unrated; 2 undecided; 2 advisories name no CVE; "
+        "1 waiting on Ubuntu's triage; 2 Ubuntu statuses not read; "
         "2 file lists not read whole; 2 tunnels with targets not known; 2 tunnel configs changed since start; "
-        "2 programs with exposure not known",
+        "2 with exposure not known",
         "Known exploited, Debian rates it unimportant: %s (openssl)" % A]
-    assert about(judged.detail) == [    # the lines the card printed until the pick, in its words and order
+    assert about(judged.detail) == [    # the lines the card printed until the pick, in its words and order, but replaced
+        #   files and Not asked (each whole in a section of its own) and Debian's unimportant line (still on the card)
         "Running kernel 7.3.6: none of the 1 known-exploited kernel CVE with version data is open; 2 more have none and "
         "are not judged",
         "1 package no repository has, with 5 known CVEs",
-        "nginx: 1 unrated, webd: 1 unrated, 2 undecided, 2 advisories name no CVE",
+        "nginx: 2 unrated, webd: 2 unrated, 2 undecided, 2 advisories name no CVE",
         "Ubuntu says not affected or fixed in this release: %s (webd)" % A,
         "Waiting on Ubuntu's triage for this host's release, so these packages don't push for being exposed: %s (webd)" % B,
         "Ubuntu's status didn't clear it (Ubuntu has no record of it): %s (webd)" % C,
@@ -4075,22 +4122,22 @@ def test_the_card_is_the_summary_and_the_unimportant_line_and_every_other_line_i
         "Ubuntu's status didn't clear it (Ubuntu's record has an unknown shape): %s (webd)" % E,
         "File lists not read whole, so all they hold counts as live: container db; host packages libssl3",
         "Tunnel targets not known, so every listener here counts as exposed through it: tunnelc (no config named), "
-        "tunneld (a template)",
+        "tunneld (a template, config not read)",
         changed("tunnelx", "tunnely"),
         "Exposure not known: kernel:41049, svc"]
     detail = "\n".join(judged.detail)
     assert "**2 programs run replaced files**\n\n- nginx\n- sshd\n" in detail    # whole in its section, its count its title
     assert "**Not asked**\n\n- 1 VendorA\n- no package list: db2\n- /opt/app/server\n" in detail    # whole, as before
-    assert "Not asked:" not in detail and "replaced files\n" not in "\n".join(about(judged.detail))    # no cut copies
+    assert "Not asked:" not in detail    # no cut copy
 
 
 def test_each_count_says_one_in_the_singular(tool):
     judged = tool.judge(told_facts(tool, n=1), kev_of(A), set())
-    assert judged.card[0].endswith(
+    assert judged.card[0].startswith("Asked 8 of 9; 1 more not asked; ") and judged.card[0].endswith(
         "; 1 kernel CVE not judged; 1 unrated; 1 undecided; 1 advisory names no CVE; 1 waiting on Ubuntu's triage; "
         "1 Ubuntu status not read; "
         "1 file list not read whole; 1 tunnel with targets not known; 1 tunnel config changed since start; "
-        "1 program with exposure not known")
+        "1 with exposure not known")
     assert "**1 program runs replaced files**\n\n- nginx\n" in "\n".join(judged.detail)
 
 
@@ -4106,20 +4153,23 @@ def test_what_the_watch_did_tell_moves_with_no_count(tool):
     the detail says them, and the summary has no clause for them."""
     webd = tool.Subject("webd", UBUNTU, "1.0-1", packages={"webd"}, orphans={"webd"}, runs=True,
                         exposed={("", "webd"): {"tcp/8443"}})
-    ubuntu_said(webd, A, "not-affected")
-    ubuntu_said(webd, C, "needed")
+    with_ubuntu(webd, A, "not-affected")
+    with_ubuntu(webd, C, "needed")
     facts = tool.Facts(subjects=[webd], packages=4, asked=4, no_repository=1, replaced=["nginx"], now=1793520000.0)
     judged = tool.judge(facts, ON_NOTHING, set())
     assert judged.card == ["Asked 4 of 4; none known exploited; 1 exposed and rated high; 2 known CVEs, 2 read, 0 with a fix"]
-    assert len(about(judged.detail)) == 3 and "**1 program runs replaced files**" in judged.detail
+    assert about(judged.detail) == ["1 package no repository has, with 2 known CVEs",
+                                    "Ubuntu says not affected or fixed in this release: %s (webd)" % A,
+                                    "Ubuntu's status didn't clear it (Ubuntu says needed): %s (webd)" % C]
+    assert "**1 program runs replaced files**" in judged.detail
 
 
 def test_a_hit_in_ubuntus_triage_is_counted_as_one_ubuntu_could_not_tell_yet(tool):
     """The user's pick of 2026-11-11 had a `needs-triage` hit stay on the card with no push: its line is in the detail,
     and the summary counts it, as a thing not told yet."""
     webd = tool.Subject("webd", UBUNTU, "1.0-1", packages={"webd"}, runs=True, exposed={("", "webd"): {"tcp/8443"}})
-    ubuntu_said(webd, B, "needs-triage")
-    ubuntu_said(webd, C, "needs-triage")
+    with_ubuntu(webd, B, "needs-triage")
+    with_ubuntu(webd, C, "needs-triage")
     judged = tool.judge(tool.Facts(subjects=[webd], packages=4, asked=4, now=1793520000.0), ON_NOTHING, set())
     assert not judged.findings and judged.card == [
         "Asked 4 of 4; none known exploited; 2 known CVEs, 2 read, 0 with a fix; 2 waiting on Ubuntu's triage"]
@@ -4130,7 +4180,7 @@ def test_a_hit_in_ubuntus_triage_is_counted_as_one_ubuntu_could_not_tell_yet(too
 def test_a_whole_run_with_nothing_untold_is_the_summary_alone(tool):
     judged = tool.judge(tool.Facts(packages=4, asked=4, now=1793520000.0), ON_NOTHING, set())
     assert judged.card == ["Asked 4 of 4; none known exploited; 0 known CVEs, 0 read, 0 with a fix"]
-    assert ABOUT not in judged.detail
+    assert judged.detail == []
 
 
 def test_not_answered_stays_on_the_card_before_the_summary_and_its_counts(tool):

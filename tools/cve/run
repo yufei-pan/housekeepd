@@ -182,8 +182,11 @@ class Facts:
     asked: int = 0
     no_repository: int = 0
     not_asked: list = dataclasses.field(default_factory=list)    # every label and name, for --detail
+    not_asked_more: int = 0    # the things Not asked names beyond host packages (`Asked N of M` counts those): the
+    #   summary's count
     not_answered: list = dataclasses.field(default_factory=list)
-    unrated: dict = dataclasses.field(default_factory=dict)
+    unrated: dict = dataclasses.field(default_factory=dict)    # {exposing program: {(ecosystem, package, version, ID)}},
+    #   each record with no rating that the program exposes
     undecided: int = 0
     advisories: set = dataclasses.field(default_factory=set)    # IDs of records that name no CVE
     replaced: list = dataclasses.field(default_factory=list)    # programs running a deleted file
@@ -216,8 +219,9 @@ class Run:
         self.proc = at(root, "/proc")
         self.subjects = {}
         self.records = {}    # OSV's records by ID, read one by one
-        self.counted = Counter()    # (one, many) of a label: how many weren't asked
-        self.named = []    # things not asked, by label
+        self.counted = Counter()    # (one, many) of a label: how many host packages weren't asked
+        self.others = Counter()    # the same, of what isn't a host package (Go builds, tools, snaps, flatpaks)
+        self.named = {}    # things not asked, by label: how many things beyond host packages the label names
         self.paths = []    # programs not asked, by path
         self.no_feed = []    # kept containers on an OS OSV had nothing for
         self.members = {}    # a kept container's name: (its pid, its processes), or None when they can't be told
@@ -225,8 +229,8 @@ class Run:
         self.packages_unread = set()    # host packages whose file lists didn't read: each counts as live
         self.tails = []    # kinds of thing never asked, once any of the rest is
 
-    def count(self, one, many=None):
-        self.counted[(one, many or one)] += 1
+    def count(self, one, many=None, package=True):
+        (self.counted if package else self.others)[(one, many or one)] += 1
 
     def subject(self, ecosystem, name, version):
         key = (ecosystem, name, version)
@@ -333,7 +337,7 @@ def tracker_subjects(r, pkgs):
         return found
     repos = r.ask("pacman", repositories)
     if repos is None:
-        r.named.append(ORIGINS_NOT_READ)
+        r.named[ORIGINS_NOT_READ] = 0    # every package was asked: nothing more
     asked = []    # with no split, every package goes to the tracker: what it names is still true
     for p in pkgs:
         repo = "" if p.origin == "" or repos is None else repos.get(p.name)    # a package in no repository is the host's own to keep
@@ -410,7 +414,7 @@ def dnf_subjects(r, pkgs):
         return
     repos = r.ask("dnf", repositories)    # failing, the notices stand and every package is taken as asked
     if repos is None:
-        r.named.append(ORIGINS_NOT_READ)
+        r.named[ORIGINS_NOT_READ] = 0    # every package was asked: nothing more
     notices, cves = answer
     asked, orphans = [], set()
     for p in pkgs:
@@ -474,7 +478,7 @@ def kernel_subject(r, kev, release):
     (a release candidate, an odd string) is Not asked; with no list nothing is asked."""
     version = cvefeeds.upstream_version(release)
     if version is None:
-        r.named.append("the running kernel")
+        r.named["the running kernel"] = 1
         return
     if not kev:
         return
@@ -546,7 +550,7 @@ def go_subjects(r, info):
             s = r.subject("Go", name, version)
             found.append(s)
         elif name:
-            r.count("Go build with no release", "Go builds with no release")
+            r.count("Go build with no release", "Go builds with no release", package=False)
     return found
 
 
@@ -559,9 +563,9 @@ def tool_subjects(r, tools, host_procs, by_pid, serving):
             pids.setdefault(name, []).append(p.pid)
     for source, name, version in tools:
         if source in NO_FEED:
-            r.count(*NO_FEED[source])
+            r.count(*NO_FEED[source], package=False)
         elif not version:
-            r.count("tool with no version", "tools with no version")
+            r.count("tool with no version", "tools with no version", package=False)
         else:
             s = r.subject(LANGUAGES[source], name, version)
             s.programs.add(name)
@@ -661,11 +665,11 @@ def container_subjects(r, ctrs, procs, host_key, by_pid, targets, ips, taken):
             quiet.append(c)
     unknown += [c.name for c in quiet if (c.engine, c.shares or c.name) not in heard]
     if throwaway:
-        r.named.append(plural(throwaway, "throwaway container"))
+        r.named[plural(throwaway, "throwaway container")] = throwaway
     if stopped:
-        r.named.append(plural(stopped, "stopped container"))
+        r.named[plural(stopped, "stopped container")] = stopped
     if no_list:
-        r.named.append("no package list: " + ", ".join(sorted(no_list)))
+        r.named["no package list: " + ", ".join(sorted(no_list))] = len(no_list)
     r.no_feed += no_feed
     return unknown
 
@@ -680,7 +684,7 @@ def container_programs(r, c, ecosystem, exposed):
     exes = {p.exe for p, _ in exposed}
     owners, ok = hkinv.container_file_owners(root, sorted({path for path, _ in paths}))
     if not ok or exes - set(owners):    # a program no package of the image lists is as little asked
-        r.named.append("programs of " + c.name)
+        r.named["programs of " + c.name] = 1
     for path, how in paths:
         if path in owners and owners[path][0] != "linux":
             source, version = owners[path]
@@ -726,7 +730,7 @@ def read_hits(r, s, kev):
         try:
             records = r.ask("OSV", r.feeds.osv_detail, s.query(), s.ids)
         except cvefeeds.TooBig:    # this package's alone: its IDs go through the road below, and it is said
-            r.named.append("ratings of " + s.name)
+            r.named["ratings of " + s.name] = 1
         else:
             read_records(r, s, records or ())
             return
@@ -774,7 +778,7 @@ def ask_osv(r, kev, kernel):
         if ids:
             read_hits(r, s, kev)
         elif kernel and kernel in {base_name(p) for p in s.packages}:    # a running kernel has IDs: none is a wrong name
-            r.named.append("the running kernel")
+            r.named["the running kernel"] = 1
     return silent
 
 
@@ -792,7 +796,7 @@ def rate_exposed(r):
                 v.rating = ratings[v.key]
             if v.rating is None:
                 for program in {program for _, program in s.exposed}:
-                    r.facts.unrated[program] = r.facts.unrated.get(program, 0) + 1
+                    r.facts.unrated.setdefault(program, set()).add((s.ecosystem, s.name, s.version, v.key))
 
 
 def in_use(procs, maps, proc):
@@ -973,13 +977,17 @@ def replaced_programs(host_procs, maps):
 
 
 def not_asked_lines(r):
-    """--detail's Not asked, every label and name: counted labels, most first, then labels, then programs by path, then
-    the kinds of thing never asked."""
-    labels = sorted(set(r.named))
-    if r.no_feed:
-        labels.append("no feed for the OS of: " + ", ".join(sorted(set(r.no_feed))))
-    counted = [plural(n, one, many) for (one, many), n in r.counted.most_common()]
-    return counted + labels + sorted(set(r.paths)) + r.tails
+    """(--detail's Not asked, every label and name: counted labels, most first, then labels, then programs by path, then
+    the kinds of thing never asked; the summary's count of the things those rows name, but host packages (`Asked N of
+    M` counts them) and the kinds never asked: a counted label its number, a label what it names, a path one)."""
+    labels = sorted(r.named)
+    no_feed = sorted(set(r.no_feed))
+    if no_feed:
+        labels.append("no feed for the OS of: " + ", ".join(no_feed))
+    paths = sorted(set(r.paths))
+    counts = sorted([*r.counted.items(), *r.others.items()], key=lambda item: item[1], reverse=True)    # most first
+    rows = [plural(n, one, many) for (one, many), n in counts] + labels + paths + r.tails
+    return rows, sum(r.others.values()) + sum(r.named.values()) + len(no_feed) + len(paths)
 
 
 def gather(os_info, feeds, run, root="/", expected=()):
@@ -1009,7 +1017,7 @@ def gather(os_info, feeds, run, root="/", expected=()):
     if not kernel_ok:
         silent.append("the running kernel")
     elif not kernel and not pacman:
-        r.named.append("the running kernel")
+        r.named["the running kernel"] = 1
 
     procs, host_procs, host_key = hkinv.read_procs(r.proc, silent)
     host_pids = {p.pid for p in host_procs}
@@ -1043,7 +1051,7 @@ def gather(os_info, feeds, run, root="/", expected=()):
     tools, tools_silent = hkinv.lang_tools(run, hkinv.homes(root), root)
     for source in tools_silent:
         if source in NO_FEED:    # only ever counted: its silence hides nothing
-            r.named.append(NO_FEED[source][1] + " not counted")
+            r.named[NO_FEED[source][1] + " not counted"] = 1
         else:
             silent.append(source)
     tool_subjects(r, tools, host_procs, by_pid, serving)
@@ -1072,7 +1080,7 @@ def gather(os_info, feeds, run, root="/", expected=()):
     facts.subjects = list(r.subjects.values())
     facts.lists_unread = sorted(set(r.lists_unread))
     facts.packages_unread = sorted(r.packages_unread)
-    facts.not_asked = not_asked_lines(r)
+    facts.not_asked, facts.not_asked_more = not_asked_lines(r)
     for source in silent:
         facts.miss(source)
     return facts
@@ -1272,14 +1280,17 @@ def ubuntu_rows(facts):
 
 
 def ubuntu_said(facts):
-    """(cleared, waits, unread, stands): `CVE (package)` of each hit by what Ubuntu's own status did: cleared it, holds
-    an exposed hit rated high in its triage, couldn't be read ({why: names}), or says the flaw stands ({word: names},
-    UBUNTU_OPEN). One sorting for --detail's lines and the summary's counts."""
-    cleared, waits, unread, stands = set(), set(), {}, {}
+    """(cleared, waits, unread, stands, silent): `CVE (package)` of each hit by what Ubuntu's own status did: cleared it,
+    holds an exposed hit rated high in its triage, couldn't be read ({why: names}), says the flaw stands ({word: names},
+    UBUNTU_OPEN), or wasn't heard: ubuntu.com didn't answer (`Vuln.waits`, a row of Ubuntu's own status in --detail). One
+    sorting for --detail's lines and the summary's counts."""
+    cleared, waits, unread, stands, silent = set(), set(), {}, {}, set()
     for s in facts.subjects:
         for key, v in s.vulns.items():
             name = "%s (%s)" % (key, s.name)
-            if v.ubuntu_unread:
+            if v.waits:
+                silent.add(name)
+            elif v.ubuntu_unread:
                 unread.setdefault(v.ubuntu_unread, set()).add(name)
             elif v.ubuntu in UBUNTU_CLEARS or v.fixed_here:
                 cleared.add(name)
@@ -1287,14 +1298,14 @@ def ubuntu_said(facts):
                 waits.add(name)
             elif v.ubuntu in UBUNTU_OPEN:
                 stands.setdefault(v.ubuntu, set()).add(name)
-    return cleared, waits, unread, stands
+    return cleared, waits, unread, stands, silent
 
 
 def ubuntu_lines(facts):
     """--detail's lines of what Ubuntu's own status did, each by CVE and package (a kept container on another release
     may still push the same CVE): what it cleared, what waits on its triage, what it couldn't settle and why: a read that
     failed, or a word that says the flaw stands (UBUNTU_OPEN)."""
-    cleared, waits, whys, stands = ubuntu_said(facts)
+    cleared, waits, whys, stands, _ = ubuntu_said(facts)
     unread = {why: set(names) for why, names in whys.items()}
     for word, names in stands.items():
         unread.setdefault("Ubuntu says %s" % word, set()).update(names)
@@ -1340,6 +1351,8 @@ def untold(subjects):
 
 def head_line(facts, kev, listed, live, net, tapped):
     words = ["Asked %d of %d" % (facts.asked, facts.packages)]
+    if facts.not_asked_more:    # beside the packages it counts: what else --detail's Not asked names
+        words.append("%d more not asked" % facts.not_asked_more)
     if not kev:
         words.append("the known-exploited list not read")
     elif live:
@@ -1369,24 +1382,26 @@ def head_line(facts, kev, listed, live, net, tapped):
 
 def could_not_tell(facts):
     """The summary's count of each thing the watch could not tell, only where there is one, each named in --detail's
-    About this run: the line for it moved there (the user's pick, 2026-12-08, "the summary keeps a count wherever the
-    watch could not tell"). `Asked N of M` already counts the packages not asked; what the watch did tell (packages no
-    repository has, replaced files, what Ubuntu cleared or says stands) has no count. A hit in Ubuntu's triage is one
-    Ubuntu could not tell yet, and the user's pick of 2026-11-11 has it stay on the card: it is counted."""
+    About this run (a hit ubuntu.com didn't answer for, in Ubuntu's own status): the line for it moved there (the
+    user's pick, 2026-12-08, "the summary keeps a count wherever the watch could not tell"). `Asked N of M` and `N more
+    not asked` beside it count what Not asked names; what the watch did tell (packages no repository has, replaced
+    files, what Ubuntu cleared or says stands) has no count. A hit in Ubuntu's triage is one Ubuntu could not tell yet,
+    and the user's pick of 2026-11-11 has it stay on the card: it is counted."""
     k, words = facts.kernel, []
     if k and k.no_ranges + k.no_record:
         words.append(plural(len(k.no_ranges + k.no_record), "kernel CVE") + " not judged")
-    if facts.unrated:
-        words.append("%d unrated" % sum(facts.unrated.values()))
+    unrated = set().union(*facts.unrated.values())    # a record two programs expose is one
+    if unrated:
+        words.append("%d unrated" % len(unrated))
     if facts.undecided:
         words.append("%d undecided" % facts.undecided)
     if facts.advisories:
         words.append("1 advisory names no CVE" if len(facts.advisories) == 1
                      else "%d advisories name no CVE" % len(facts.advisories))
-    _, waits, unread, _ = ubuntu_said(facts)
+    _, waits, unread, _, silent = ubuntu_said(facts)
     if waits:
         words.append("%d waiting on Ubuntu's triage" % len(waits))
-    unread = set().union(*unread.values())
+    unread = set().union(silent, *unread.values())
     if unread:
         words.append(plural(len(unread), "Ubuntu status", "Ubuntu statuses") + " not read")
     lists = len(facts.lists_unread) + len(facts.packages_unread)
@@ -1400,7 +1415,7 @@ def could_not_tell(facts):
     if facts.tunnels_changed_count:
         words.append(plural(facts.tunnels_changed_count, "tunnel config") + " changed since start")
     if facts.exposure_unknown:
-        words.append(plural(len(facts.exposure_unknown), "program") + " with exposure not known")
+        words.append("%d with exposure not known" % len(facts.exposure_unknown))    # programs, containers, sockets
     return words
 
 
@@ -1455,7 +1470,7 @@ def about_lines(facts):
         known = {k for s in facts.subjects if s.orphans for k in s.vulns}
         lines.append("%s no repository has%s" % (plural(facts.no_repository, "package"),
                                                  ", with %s" % plural(len(known), "known CVE") if known else ""))
-    counts = ["%s: %d unrated" % (cell(p, NAME_MAX), n) for p, n in sorted(facts.unrated.items())]
+    counts = ["%s: %d unrated" % (cell(p, NAME_MAX), len(n)) for p, n in sorted(facts.unrated.items())]
     if facts.undecided:
         counts.append("%d undecided" % facts.undecided)
     if facts.advisories:

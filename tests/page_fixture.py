@@ -74,14 +74,15 @@ IDEA_BODY = ("**What it found.** app.service restarts about once a day, each tim
              "Sources: [the rotation notes](https://example.com/rotate), [a planted link](javascript:alert(1))")
 PLANTED_ANSWER = "The release notes say to run this:\n\n" + PLANTED
 CLOSING = "Looked at the release notes and the new units; filed three ideas.\n\nNothing else stood out."
-CVE_LINES = ("Asked 380 of 412; 1 known exploited, no service runs any; 2 exposed and rated high; 14 known CVEs, 12 read, 9 "
-             "with a fix", "6 packages no repository has", "2 programs run replaced files",
-             "Not asked: 26 vendor-repo, the running kernel")
+CVE_LINES = ("Asked 386 of 412; 1 more not asked; 1 known exploited, no service runs any; 2 exposed and rated high; 14 "
+             "known CVEs, 12 read, 9 with a fix; 3 unrated",)
 CVE_DETAIL = "\n".join(
+    ["**About this run**", "", "- 6 packages no repository has", "- webd: 3 unrated", ""] +
     ["**Added to the list in the last 14 days**", ""] +
     ["- 2026-11-%02d Example Vendor Product %d CVE-2026-%05d" % (10 - n % 9, n, 1000 + n) for n in range(12)] +
-    ["", "**Replaced files**", "", "- sshd", "- dbus-broker", "", "**What the feeds said**", "",
-     "```log feeds", "kev: 1,412 entries", "osv: 380 asked, 14 known", "```", "", "**By package**", ""] +
+    ["", "**2 programs run replaced files**", "", "- sshd", "- dbus-broker", "",
+     "**Not asked**", "", "- 26 vendor-repo", "- the running kernel", "", "**What the feeds said**", "",
+     "```log feeds", "kev: 1,412 entries", "osv: 386 asked, 14 known", "```", "", "**By package**", ""] +
     ["- libexample%d 1.%d.0-1: %d" % (n, n, 1 + n % 4) for n in range(90)])
 # The CVE card keeps its detail, as the real tool does: its scheduled runs pass --detail, so a tap on the card shows the
 # stored detail at once, long enough to scroll the panel on any screen.
