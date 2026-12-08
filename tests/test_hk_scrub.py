@@ -800,9 +800,10 @@ def test_a_bounded_gap_counts_each_hit_as_one_character():
 
 def test_mysql_p_as_the_first_argument_is_hidden():
     """claude-scrub's change of 2026-12-07 to `short-flag`, copied: mysql's `-p` as the command's first argument is
-    hidden; a later `-p` on the line whose value starts `$ { < * [` no longer hides a first value (a later word
-    placeholder such as `-pxxxx` still does); find's print and prune primaries after a path or name ending in mysql are
-    no value. The flag is split in this file's text, so no rule reads it as one."""
+    hidden; a later `-p` on the line whose value starts `$ { < * [` no longer hides a first value, nor (its change of
+    the same day, PLACEHOLDER_VALUE) one whose value is a placeholder word or a run of `x` and `*`; find's print and
+    prune primaries after a path or name ending in mysql are no value. The flag is split in this file's text, so no rule
+    reads it as one."""
     import time
     p = "-" "p"
     pw, short = "Zq7" "Kx2mW9aP", "hunt" "erx"    # made up; the second under 8 characters, letters only
@@ -813,7 +814,11 @@ def test_mysql_p_as_the_first_argument_is_hidden():
              # a later `-p$X` or `-p<x>` on the line, whose match not_placeholder dropped, hid the first value
              "mysql " + p + "{} app   # or mysql " + p + "$MYSQL_PWD app",
              "Run `mysqldump " + p + "{} app > a.sql` then `mysql -u app " + p + "<password> app < a.sql`.",
-             "mysql " + p + "{} -u root " + p + '"$MYSQL_PWD" db')
+             "mysql " + p + "{} -u root " + p + '"$MYSQL_PWD" db',
+             # nor a later word placeholder or run of `x` and `*`, in any case, quoted or not
+             "mysql " + p + "{} app   # or mysql " + p + "PASSWORD app", "mysql " + p + "{} db; mysql " + p + "xxxx db",
+             "mysql " + p + "{} -u root " + p + "'****' db", "mysqldump " + p + "{} db && mysql " + p + "Secret db",
+             "mysql " + p + "{} db  # mysql " + p + "pass123")
     for shape in first:
         for value in (pw, short):
             out = redact(shape.format(value))
@@ -829,6 +834,10 @@ def test_mysql_p_as_the_first_argument_is_hidden():
                  "find /var/lib/mysql " + p + "rune", "find / -name mysql " + p + "rintf '%p\\n'",
                  "find /var/lib/mysql " + p + "rune -o -name x " + p + "rint"):
         assert redact(text) == text, text
+    # A value that only starts as a placeholder word or an `x` run is a value (the word must end the value)
+    for value in ("Secret" "Q7z", "pass" "word9x", "xxxx" "Zq7K"):
+        out = redact("mysql " + p + value + " db")
+        assert value not in out and "[redacted]" in out, value
     # A value that starts as a find primary does but goes on with a letter, a digit or `_` is a value.
     for text, value in (("mysql " + p + "rint" "Abc12", "rint" "Abc12"),
                         ("mysqldump " + p + "rune" "_x7 db", "rune" "_x7")):
