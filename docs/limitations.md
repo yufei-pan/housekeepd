@@ -1784,14 +1784,14 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a hog the operator knows about stays on the card for days.
 - Approved: 2026-12-02, the user (through chief): Q78, "Accept it (Recommended)".
 
-### A look opened at a detector's warn has no Dismiss, and Resolve's word is refused while the warn shows
+### A look opened at a detector's warn has no Dismiss, and Resolve does not close it while the warn shows
 - Kind: known limitation.
 - What the operator sees: a look opened with Look into it at a warn or a fail is the operator's own and closes on their
-  Dismiss or Resolve, except at a finding of kind `detector` (of the shipped tools, only disk-trend's "fills in about N
-  h"). There the look becomes the detector's own case at the detector's next sighting, and that case closes only when
-  its finding clears or a Resolve's check finds it gone: it has no Dismiss, and Resolve's word is refused while the warn
-  shows. disk-trend judges a 6-hour slope, so after a clean-up its check may still find the warn for hours (not
-  measured).
+  Dismiss or Resolve, except at a finding of kind `detector` (of the shipped tools, only disk-trend's warn "fills in
+  about N h", at 3 to 24 hours to full). There the look becomes the detector's own case once the warn has shown in two
+  runs in a row, and closes as a detector's case does (when its finding clears, for one) or when a Resolve check finds
+  the finding gone: it has no Dismiss, and Resolve does not close it while the warn shows. disk-trend judges a 6-hour
+  slope, so after a clean-up its check may still find the warn for hours (not measured).
 - Why: a detector's case opens by itself and never pushes. Keeping it closed while the same warn shows would need the
   detector's rule to remember that a person closed it (state per finding, as a dismissed note keeps), and closing only
   the look would bring a new detector case at the next sighting, again with no Dismiss.
@@ -1800,14 +1800,14 @@ change takes it. Reviewers read this first and don't raise these again.
 
 ### A Claude turn's `hk run` is refused once the command the operator allowed goes on in the background
 - Kind: known limitation.
-- What the operator sees: a Claude turn's `hk run` of a `person_only` tool (the shipped `reboot`), or of a restart the
-  no-restart rule refuses, runs when it comes from a command the operator allowed on that turn's prompt, while that
-  command runs (design.md, "A turn's run a person allowed"). It is still refused, with the door's words, when the
-  allowed command goes on after Claude Code has finished its call: a command started in the background, one Claude
-  Code moves to the background when it outlasts its timeout (2 minutes by default; not probed), or one still running
-  after its turn has ended (a helper agent's command, when the helper works on in the background past the end of the
-  main turn). The turn reads the refusal and can run the `hk run` again in the foreground, which asks the operator
-  again.
+- What the operator sees: a Claude turn's `hk run` of a `person_only` tool (the shipped `reboot`), or of a restart that
+  is no fix (README, "Units whose restart is no fix"), runs while a command the operator allowed on that turn's prompt
+  runs (design.md, "A turn's run a person allowed"). It is still refused, with the refusal's words, once the allowed
+  command goes on after Claude Code has finished its call: a command started in the background, one Claude Code moves
+  to the background when it outlasts its timeout (about 2 minutes by default, 10 in the scout's turn, by a note in the
+  code; not tested on Claude Code), or one still running after its turn has ended (a subagent's command, when the
+  subagent works on in the background past the end of the main turn). The turn reads the refusal and can run the `hk
+  run` again in the foreground, which asks the operator again.
 - Why: following a command past its call's result needs its start and end tracked, more state for a rare shape: a
   reboot's `hk run` takes seconds.
 - Revisit when: such a refusal is seen.
