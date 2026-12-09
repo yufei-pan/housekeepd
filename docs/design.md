@@ -413,8 +413,8 @@ it doesn't know:
   network the host's rule decides, as before. When a container's processes can't be matched the card says `Exposure not
   known: <names>`. So it does for an exposed listener no row took the flag of (a process in a root and a mount namespace
   of its
-  own that is neither a folder of the host's tree nor a kept container's, such as a bwrap sandbox's, or a socket the
-  kernel holds: `name:port`), and for a tunnel program whose targets aren't known, whatever the reason (by program
+  own that is neither a folder of the host's tree nor a kept container's, such as a bwrap sandbox's, or one whose root
+  can't be read: `name:port`; or a socket the kernel holds: `kernel:<port>`), and for a tunnel program whose targets aren't known, whatever the reason (by program
   name): it names no config or more than the one config flag, it runs off the host's root, or a config the reader
   doesn't fully read (a store, YAML, JSON or INI, a template, a key from a newer frp, a plugin with no `localAddr`).
   While that lasts, every listener on the host is flagged `exposed:tunnel/<port>`, as the CVE watch counts it
@@ -429,7 +429,8 @@ it doesn't know:
   read is not that: `hkinv.tunnel_programs` gives None, no tunnel is looked for, and `read_tunnels` says so
   (`Tunnels.listed` false). It counts as "targets not known", the state the user approved: `read_exposure` gives the CVE
   watch and the inventory `EVERY_LISTENER`, as for a config it can't read, so a service frpc publishes on loopback is
-  never counted "not exposed" because a deploy lost a file. Each of the three cards says "The tunnel-programs list
+  never counted "not exposed" because a deploy lost a file. Each of the three cards (the CVE watch in its detail, with
+  `no tunnel list` in its summary) says "The tunnel-programs list
   (_lib/tunnel-programs.txt) is missing or unreadable, so no tunnel here is looked at and a tunnel may publish any
   listener (an empty list says none runs)" (`hkinv.TUNNEL_NO_LIST`), so nothing reads as "this host runs no tunnel" when
   no one has said. Like a tunnel whose targets aren't known, it is a state that lasts until someone changes a file, so
@@ -530,7 +531,7 @@ it doesn't know:
   process list or the addresses not read is exit 3 with `note [tunnels]`.
   With no tunnel-programs list (missing or unreadable) the card raises one security warn, `tunnel:no-list` ("the
   tunnel-programs list (_lib/tunnel-programs.txt) is missing or unreadable, so what a tunnel publishes here isn't
-  reviewed"; no `/`, so no target's key, and no `unknown:`, so no program's), beside the line all three cards give it. It
+  reviewed"; no `/`, so no target's key, and no `unknown:`, so no program's), beside the line all three cards give it (the CVE watch in its detail). It
   pushes once when it is new after the host's baseline; on a new host it is in the baseline (amber, no push). An
   Expected tap covers it, and so does a list with no name in it. The run stays whole, and no target is read: a
   `tunnel:<address>/<port>` finding open when the list goes closes after two runs, as for a config that stops reading,
@@ -539,9 +540,11 @@ it doesn't know:
 - The watch reads the config files, not what frpc runs. When a file its reading took in (the `-c` file and each
   included file it read) changed after the program started, the Security card says so in a line, "Tunnel config
   changed since the tunnel started, so what runs may differ (a restart clears this line, a reload doesn't): <program>
-  (<its command line, masked>)", with no finding and no push, on the CVE watch and the inventory as on the Security card
+  (<its command line, masked>)", with no finding and no push, on the inventory as on the Security card and in the CVE
+  watch's detail
   (`hkinv.changed_line`, one answer: each exposure there rests on the config it read; the user's pick, 2026-11-11, "Say
-  so on the card (Recommended)"). The start is field 22 of /proc/<pid>/stat, in clock ticks since boot, set against the
+  so on the card (Recommended)"; on the CVE watch's card the user's pick of 2026-12-08, "One line per finding", governs:
+  its summary counts the tunnels whose config changed, and the line is in its detail). The start is field 22 of /proc/<pid>/stat, in clock ticks since boot, set against the
   boot moment (`time.time()` less `CLOCK_BOOTTIME`; not `btime`, whole seconds). "Changed" means the file's ctime moved,
   which a copy that keeps the mtime (`cp -p`, `rsync -t`) and a rename into place do, and nothing can set back; so do a
   `chmod`, a `chown`, a `touch` and a new hard link, with no change to the content; and so does re-pointing a symlink on
@@ -582,7 +585,7 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   `hkinv.container_packages`, once per image digest; running Go binaries with no package, their main module and
   `stdlib`; uv, npm and cargo tools. All OSV questions go in one `osv_batch`, each once however many places hold it.
 - Packages by origin: `apt-cache policy`'s `o=` value `Debian` or `Ubuntu` is covered; any other value is "Not asked",
-  labelled by it; a package with no repository is asked under the host's ecosystem and is its own card line; one the
+  labelled by it; a package with no repository is asked under the host's ecosystem and is its own line in `--detail`; one the
   host said nothing of is `origin not known`. On `rpm` hosts `dnf -C -q repoquery --installed` says each package's
   repository (`from_repo`), and the cache's `repodata` folders say which repositories hold an `updateinfo` file: a cache
   in which none does is not answered (dnf's canary), a package from a repository whose cache holds none is Not asked,
@@ -604,9 +607,12 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   unpackaged Go binary is a Go question that was not answered, so that host exits 3 until Go answers. With the control
   answering, a release silent is only that release, and one silent image filling a request is no outage. Ubuntu's canary
   needs 2 hits (24.10 has 1). Then a kept container's release goes on the `no feed for the OS of:` line and the run goes
-  on; the host's own ecosystem silent is not answered. Not asked is
-  printed labels first, so a cap on the card cuts only paths, and `--detail` has a `Not asked` section with every label
-  and name, none cut.
+  on; the host's own ecosystem silent is not answered. Not asked is `--detail`'s section, labels first, with every
+  label and name, none cut; the card's capped line went with the card's info lines (2026-12-08). The summary counts
+  it: `Asked N of M` the packages it leaves out, and `N more not asked` beside it every other thing it names (a label
+  with a number counts that number, any other label one for each thing it names, a path one; `not_asked_lines` keeps
+  the number as it makes the rows), but the kinds of thing never asked (Go dependencies, language packages inside
+  containers).
 - On dpkg and rpm the kernel is the running one: the package owning its file (`hkinv.kernel_package`). On dpkg it alone
   is asked, at its binary version under its unsigned source name, since a signed image's source and version are only a
   wrapper's. Every other kernel package is `other kernel packages`. On dpkg and rpm the distribution's own record covers
@@ -638,9 +644,10 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   nothing open. An open entry is a known-exploited hit on one subject, `linux` at the upstream version, which runs (the
   running kernel always does): `cve:kev/linux:<CVE>`, `linux 6.19.10; fixed in 6.19.12`. The carrier is `linux` whatever
   package the kernel came from, so the key does not move when an upgrade replaces the package (lesson 2026-11-14). A
-  record with no version data, or OSV's own 404, is not judged: the card's line counts it and `--detail` names it. The
-  card's line, printed once every record was read: `Running kernel 7.2.14: none of the 12 known-exploited kernel CVEs
-  with version data is open; 25 more have none and are not judged`; `--detail`'s section `The running kernel, by the
+  record with no version data, or OSV's own 404, is not judged: the card's summary counts it (`25 kernel CVEs not
+  judged`) and `--detail` names it. The kernel's line, first in `--detail`, printed once every record was read:
+  `Running kernel 7.2.14: none of the 12 known-exploited kernel CVEs with version data is open; 25 more have none and
+  are not judged`; `--detail`'s section `The running kernel, by the
   known-exploited list` gives the version, the open entries with their fixes, the others, and the not judged by reason.
   A record read that fails is `OSV did not answer`: the reading stops (`Run.ask`), what it judged before stands, and the
   card prints no count of the kernel's. KEV not answering reads no record. Only the list's own CVE IDs leave the host
@@ -690,7 +697,7 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   container package hit by the list (`judge_loaded`). A container counts as running all it holds when that can't be
   told: its main process unknown or on the host's root, its name used by two containers (docker's and podman's), none of
   its counted processes' maps read, a deleted exe or code mapping no package of it lists (a library upgraded in place),
-  or the hit packages' file lists not read whole (the card names such a container: "File lists not read whole, so all
+  or the hit packages' file lists not read whole (the card's summary counts it and `--detail` names it: "File lists not read whole, so all
   they hold counts as live"). On the list with no service running it and no container running it is
   a card count, and `--detail` names the containers that hold it. Its text
   names each package with its version, where it is and its fix, `·` between them, the host's first:
@@ -738,7 +745,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   dozens of unconnected UDP sockets on ports that may change from run to run (about 90 in one container's snapshot), and
   a word per port would name them all in its push. A kept, running container reached from outside (on the host's
   network, or as `container_flags` finds it)
-  whose process isn't seen is `Exposure not known` (a throwaway or stopped one is only counted on the card); so is a
+  whose process isn't seen is `Exposure not known` (a throwaway or stopped one is only counted, under Not asked and in
+  the summary's `N more not asked`); so is a
   container reached from outside (on a network of its own, or on another's) with no process on its network (its own, or
   those of the kept containers sharing it; a throwaway one's are not read) found listening where one of its ways in
   leads, which tells nothing: nothing may listen there (a service not up yet, a worker reached only because a tunnel's
@@ -765,7 +773,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   back (`dpkg-query -L` prints what it read before failing on another package), then architecture-independence or
   script code, and
   only then counts an unread file list as live: a package that never needs its list is never counted live for want
-  of it, and a host package whose list doesn't read is counted live with the card line "File lists not read whole, so all
+  of it, and a host package whose list doesn't read is counted live with the line (in `--detail`, counted in the
+  summary) "File lists not read whole, so all
   they hold counts as live: host packages <names>", as a kept container's is.
 - **Ubuntu's own status** (`ask_ubuntu`, after `judge_running` and `judge_loaded`, which decide what would push). OSV's Ubuntu
   records lag Ubuntu's tracker and list
@@ -779,14 +788,16 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   asks again. `not-affected` takes the hit off both tiers; `released` does when the host's
   `dpkg --compare-versions <installed> ge <fixed>` says so (Ubuntu keeps the fixed version in `description`, and that
   version, for this release, is the fix a known-exploited line names in place of OSV's);
-  `needs-triage` takes it off `net` only, since a known-exploited CVE is rare and costly to miss, and the card says
+  `needs-triage` takes it off `net` only, since a known-exploited CVE is rare and costly to miss, the card's summary
+  counts it (`N waiting on Ubuntu's triage`), and `--detail` says
   `Waiting on Ubuntu's triage for this host's release, so these packages don't push for being exposed` (a kept container
   on another release isn't asked and can still push the same CVE); `needed`, `pending`, `deferred` and `ignored` change
-  nothing, and the card says the word (`Ubuntu's status didn't clear it (Ubuntu says ignored)`, by CVE and package); a
+  nothing, and `--detail` says the word (`Ubuntu's status didn't clear it (Ubuntu says ignored)`, by CVE and package); a
   `released` above the installed version changes nothing either (the network push says a fix exists, the known-exploited
   push names the fixed version, and `--detail` gives the version). `DNE` (no such package in this
   release) changes nothing either: a package left from an older release can still be vulnerable, and OSV hitting a package Ubuntu says the
-  release lacks is a mismatch to see. Those, and an answer that doesn't settle the hit, change nothing, and the card says
+  release lacks is a mismatch to see. Those, and an answer that doesn't settle the hit, change nothing, the card's
+  summary counts the statuses not read (`N Ubuntu statuses not read`), and `--detail` says
   `Ubuntu's status didn't clear it (<why>)`, by CVE and package: Ubuntu has no such package in this release,
   Ubuntu's 404 (`no record of it`), a record of a shape we don't know (that CVE alone; not fetched
   again), no entry for the package or the release, entries that disagree, a word we don't know, a `released` with no
@@ -795,8 +806,9 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   an UbuntuStatus or
   NotAnswered. **ubuntu.com not answering** (no reply, a timeout, any status but 200 or its own 404, text that isn't
   JSON, after its tries; it stops the asking for the run) is a source not answered, as OSV or KEV is: the hits it was to
-  be asked about wait (`Vuln.waits`), so they print nothing that run, `ubuntu.com did not answer (<why>)` goes on
-  `not_answered` (the card's `Not answered:` line, `note [cve:not-asked]`), and the run is exit 3, so nothing closes and no
+  be asked about wait (`Vuln.waits`), so they print nothing that run, the summary counts them as Ubuntu statuses not
+  read, `ubuntu.com did not answer (<why>)` goes on `not_answered` (the card's `Not answered:` line, `note
+  [cve:not-asked]`), and the run is exit 3, so nothing closes and no
   baseline is taken. The user's pick, 2026-11-11, "Wait for the answer (Recommended)". The first design had the hit push
   "as before" with the reason written on it, on the reasoning that Ubuntu only ever takes findings away, so its silence
   can't close one; but its silence also adds a finding: a hit Ubuntu holds back (`needs-triage` lasts months) or has
@@ -825,15 +837,18 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   is in the key, so an exposed CVE that joins the list is new, and an Expected on one tier leaves the other.
 - Anything that didn't answer goes on `not_answered`: exit 3 and `note [cve:not-asked]`, so nothing closes and no baseline
   is taken. Only a source whose silence could hide something or wrongly close it: snap and flatpak failing is a label
-  (`snaps not counted`), a container or host package whose file lists didn't read whole counts as live, with the card
-  line "File lists not read whole, so all they hold counts as live: container <name>; host packages <names>" (the
+  (`snaps not counted`), a container or host package whose file lists didn't read whole counts as live, counted in
+  the summary, with the line in `--detail` "File lists not read whole, so all they hold counts as live: container
+  <name>; host packages <names>" (the
   fallback pushes, so nothing closes on it), and the image dates are never asked for. A tunnel whose targets aren't
   known isn't "not answered" either: it may publish any listener here, so every listener counts as exposed through it
   (`hkinv.EVERY_LISTENER` added to the targets, the user's pick of 2026-11-11, "One finding, whole runs"), each exposed
-  CVE is a finding in its program's group as usual, and the card says "Tunnel targets not known, so every listener here
+  CVE is a finding in its program's group as usual, the summary counts the program (`N tunnels with targets not
+  known`), and `--detail` says "Tunnel targets not known, so every listener here
   counts as exposed through it: <program> (<why>)". With no tunnel-programs list (missing or unreadable) every listener
-  counts as exposed through a tunnel, the card gives the line `hkinv.TUNNEL_NO_LIST`, and the run stays whole. A tunnel
-  whose config changed since it started has a card line too (`hkinv.changed_line`: words only, as on the Security card).
+  counts as exposed through a tunnel, the summary says `no tunnel list` and `--detail` gives the line
+  `hkinv.TUNNEL_NO_LIST`, and the run stays whole. A tunnel whose config changed since it started has a line in
+  `--detail` too (`hkinv.changed_line`: words only, as on the Security card), counted in the summary.
   A tunnel program with a config the reader doesn't fully read (a store, YAML, JSON or INI, a template, a wrapped list,
   an empty main config; a file read whole that names no service publishes nothing) or started with more than the one
   config flag is in that state too, and so every listener on the host counts as exposed until the config reads cleanly
@@ -846,11 +861,37 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   fix count is of what was read and the card names the total beside it. `no package asked` stands in for `none known
   exploited` whenever `Asked` is 0 and nothing is on the list: OSV failing, or every package Not asked with a container
   or a Go binary left, never "none" about nothing. A hit on the list outranks it, since a container may have been asked.
-  When the split of packages by repository failed, every package went to the question and `Not asked` says `package
-  origins not read`, also in `--detail`. A running kernel with no IDs (dpkg or rpm), or a pacman kernel's release that names
+  When the split of packages by repository failed, every package went to the question and `--detail`'s Not asked says
+  `package origins not read`. A running kernel with no IDs (dpkg or rpm), or a pacman kernel's release that names
   no upstream version, is Not asked as `the running kernel`, not clear.
-- `--detail` is the tiers, the list's last 14 days, what runs replaced files, then a line per package with its count;
-  `rows=all` prints the IDs there. Only names and versions leave for OSV: `cvefeeds._wire` builds every question. On
+- **The card** is the summary, `Not answered: ...` before it when a source didn't answer, `Known exploited, Debian rates it
+  unimportant: ...` after it (an approved entry has the card say so beside the push), and the findings, each group one
+  line (`blocks.drop_status_lines`), by the user's pick of 2026-12-08, "One line per finding (Recommended)": "one summary
+  line and one line per finding (its CVEs listed in the detail and on its case); the info lines move to the detail; the
+  summary keeps a count wherever the watch could not tell. [One host] 3 lines, every other host 1." (Those line counts
+  were `hk read`'s; the page's card leaves out the known findings.) The question's fuller text
+  of the option: "The info lines move to the detail; the summary keeps a count wherever the watch could not tell
+  (packages not asked, unrated records, exposure not known)."
+  Every other line the card had is first in `--detail`, under `About this run`, in its words and order (`about_lines`),
+  or whole in a section of its own: what runs replaced files (the card's count is its title) and Not asked (its capped
+  card line is gone). The summary counts each thing the watch could not tell, a clause each only where there is one,
+  joined as its other words are: beside `Asked N of M`, `N more not asked` (what Not asked names beyond host packages,
+  but the kinds of thing never asked);
+  then (`could_not_tell`) kernel CVEs not judged, unrated records (each once, however many programs expose it),
+  undecided, advisories that name no CVE, hits waiting on Ubuntu's triage, Ubuntu statuses not read (ubuntu.com not
+  answering included), file lists not read whole, tunnels with targets not known, no tunnel list, tunnels whose config
+  changed since start (each tunnel program the line names), and what has its exposure not known (`N with exposure not
+  known`, one for each entry its detail line names: a container, a listener no row took, as `name:port` (one per port),
+  and a socket the kernel holds, as `kernel:<port>`). The user's pick of 2026-11-11 had a hit in Ubuntu's triage "stay on the card" with no push; under the
+  pick of 2026-12-08 its line is in the detail and the summary counts it, an exposed hit rated high that Ubuntu has not
+  decided yet. What the watch did
+  tell (packages no repository has, replaced files, what Ubuntu cleared or says stands) has no count in the summary. Each count is made
+  from the fact its detail line reads. Ubuntu's answers are sorted once
+  (`ubuntu_said`) for the lines and the counts. The tool keeps its detail, so a tap on the card shows it at once, and
+  `hk read cve` and the stored output keep the whole run.
+- `--detail` is About this run, the tiers (known exploited by how it runs, exposed, known exploited with no service
+  running it), Expected, the running kernel by the list, Ubuntu's own status, the known-exploited hits Debian rates
+  unimportant, the list's last 14 days, what runs replaced files, Not asked, then a line per package with its count; `rows=all` prints the IDs there. Only names and versions leave for OSV: `cvefeeds._wire` builds every question. On
   an Ubuntu host the IDs of the CVEs that would push go to ubuntu.com too.
 - Cards are per host; metrics are `kev`, `exposed` and `known`.
 

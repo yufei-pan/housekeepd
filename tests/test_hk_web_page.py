@@ -430,7 +430,8 @@ def test_page_fixture_starts_and_serves_its_cases():
         assert any(ln["kind"] == "claude" and ln["text"].startswith("Looked at") for ln in lines)
 
         cards = {c["title"]: c["sections"][0]["markdown"] for c in status["cards"]}
-        assert cards["CVE watch"].startswith("Asked 380 of 412; 1 known exploited, no service runs any")
+        assert cards["CVE watch"].strip() == ("Asked 386 of 412; 1 more not asked; 1 known exploited, no service runs any; "
+                                              "2 exposed and rated high; 14 known CVEs, 12 read, 9 with a fix; 3 unrated")
         assert cards["Inventory"].startswith("412 packages, 3 containers, 2 running from no package")
 
         origin = {"Origin": page.rstrip("/")}
