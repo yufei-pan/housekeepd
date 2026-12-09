@@ -881,7 +881,7 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   undecided, advisories that name no CVE, hits waiting on Ubuntu's triage, Ubuntu statuses not read (ubuntu.com not
   answering included), file lists not read whole, tunnels with targets not known, no tunnel list, tunnels whose config
   changed since start (each tunnel program the line names), and what has its exposure not known (`N with exposure not
-  known`, one for each entry its detail line names: a container, a listener no row took, as `name:port` (one a port),
+  known`, one for each entry its detail line names: a container, a listener no row took, as `name:port` (one per port),
   and a socket the kernel holds, as `kernel:<port>`). The user's pick of 2026-11-11 had a hit in Ubuntu's triage "stay on the card" with no push; under the
   pick of 2026-12-08 its line is in the detail and the summary counts it, an exposed hit rated high that Ubuntu has not
   decided yet. What the watch did

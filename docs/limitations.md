@@ -594,13 +594,13 @@ change takes it. Reviewers read this first and don't raise these again.
   - A process in a root and a mount namespace of its own that no kept container claims, that is in no throwaway
     container and is not chrooted into a folder of the host's own tree (below): a sandbox built with bwrap (a game
     launcher's runtime container and the games in it, a Flatpak app, a coding agent's command sandbox), a snap app, a
-    container of an engine the watch doesn't ask (LXC, systemd-nspawn, containerd alone), a unit with
-    `RootDirectory=` or `RootImage=`. It is judged by nothing: a known-exploited CVE in a host package only it loads
-    stays in the card's detail under "Known exploited, no service runs it", with no push (unless a file of that package
-    is setuid or setgid, which counts as running), a package database in its root is never read, and
-    an exposed listener of it in the host's network namespace is named under "Exposure not known"; one in a network
-    namespace of its own (an LXC or nspawn container with its own address) is not seen at all. (A throwaway
-    container is left out by design.)
+    container of an engine the watch doesn't ask (LXC, systemd-nspawn, containerd alone), a unit with `RootDirectory=`
+    or `RootImage=`. It is judged by nothing: a known-exploited CVE in a host package only it loads stays in the card's
+    detail under "Known exploited, no service runs it", with no push (unless that package counts as live another way: a
+    setuid or setgid file, scripts or architecture-independent files, or a file list not read whole), a package database
+    in its root is never read, and an exposed listener of it in the host's network namespace is named under "Exposure
+    not known"; one in a network namespace of its own (an LXC or nspawn container with its own address) is not seen at
+    all. (A throwaway container is left out by design.)
   - A program a kept container runs in a sandbox of its own under that container (off the container's root) is not
     one of the container's processes: a known-exploited CVE in a package of the container's own that only it loads
     stays in the card's detail under "Known exploited, no service runs it" (naming the container's package), with no
@@ -768,11 +768,12 @@ change takes it. Reviewers read this first and don't raise these again.
 ### A known-exploited CVE in a program run from a terminal doesn't push
 - Kind: known limitation.
 - What the operator sees: a program started from a terminal that listens on no TCP or UDP port doesn't count as running,
-  so a known-exploited CVE only it uses stays in the card's detail under "Known exploited, no service runs it", with
-  no push, unless a file of its package is setuid or setgid (that counts as running). A server left running
-  in a terminal counts once it listens on one, and so does one holding an unconnected UDP socket, which `ss -l` lists. One
-  behind a Unix socket, or one that only calls out over TCP or connected UDP, doesn't. Nor does a
-  browser started from a terminal, though the same browser from a menu should count (not tested).
+  so a known-exploited CVE only it uses stays in the card's detail under "Known exploited, no service runs it", with no
+  push, unless its package counts as live another way (a setuid or setgid file, scripts or architecture-independent
+  files, or a file list not read whole). A server left running in a terminal counts once it listens on one, and so does
+  one holding an unconnected UDP socket, which `ss -l` lists. One behind a Unix socket, or one that only calls out over
+  TCP or connected UDP, doesn't. Nor does a browser started from a terminal, though the same browser from a menu should
+  count (not tested).
 - Why: the first day's pushes showed what the wider rule costs: an editor's language server loaded a listed library and
   the phone buzzed about a program that serves nothing.
 - Revisit when: a real attack path through such a program.

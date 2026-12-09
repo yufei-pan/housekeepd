@@ -21,7 +21,7 @@ and came back shows amber, with no new push, one per CVE and thing that carries 
 package (by its source name; pacman's tracker names no source, so its package name), a host program no package owns (a
 Go binary, a uv, npm or cargo tool: `program/<name>`), or a kept container (`container/<name>`):
 - `cve:kev/<carrier>:<CVE>`: on CISA's known-exploited list, and a service or a kept running container's process runs,
-  maps or has open a file of it, or one of its files is setuid;
+  maps or has open a file of it, or one of its files is setuid or setgid;
 - `cve:net/<carrier>:<CVE>`: remote, no login, high impact, on a program exposed beyond loopback and the tailnet, by a
   tunnel, or through a VPN interface in its container's network.
 Each tier prints one `group` block per carrier, `cve:kev/<carrier>` and `cve:net/<carrier>`, the start of its members'

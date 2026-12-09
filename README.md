@@ -1464,25 +1464,25 @@ Each is explained in `docs/limitations.md`.
   it at the same address as exposed through the tunnel, and the reverse (toward a push).
 - A process in a sandbox with a root and mount namespace of its own (bwrap, Flatpak, a snap), a container of an engine
   the watch doesn't ask (LXC, nspawn), a `RootDirectory=`/`RootImage=` unit, or a kept container's own sandboxed child
-  is judged by nothing for the CVE watch: a known-exploited CVE only it loads stays in the card's detail under
-  "Known exploited, no service runs it", with no push (unless a file of its package is setuid or setgid, which counts
-  as running). An exposed listener of one in the host's network namespace reads "Exposure not known"; one in a
-  network namespace of its own (an LXC or nspawn container with its own address) is not seen at all. A kept bridge
-  container's sandboxed child is not one of its processes either, and its listener isn't read: the container's ways in
-  (published ports, tunnel targets, a VPN interface in its network) count as the exposure of the container's own
-  programs that listen where a way in leads, never of the child. Where the child's is the only listener a way in leads
-  to on the network of a container that a published port, a tunnel or a VPN reaches, the container reads "Exposure not
-  known"; beside another listener found where a way in leads, nothing says so. A chroot into a folder of the host's own
-  tree that holds a system of its own counts as the host's, but the tree's own packages are never judged. A process in
-  the host's mount namespace (a packaged browser's sandboxed children) is the host's whatever its root, and one that
-  chroots itself into a folder of the host's own tree (avahi) is the host's in any mount namespace while that folder
-  stands.
+  is judged by nothing for the CVE watch: a known-exploited CVE only it loads stays in the card's detail under "Known
+  exploited, no service runs it", with no push (unless its package counts as live another way: a setuid or setgid file,
+  scripts or architecture-independent files, or a file list not read whole). An exposed listener of one in the host's
+  network namespace reads "Exposure not known"; one in a network namespace of its own (an LXC or nspawn container with
+  its own address) is not seen at all. A kept bridge container's sandboxed child is not one of its processes either, and
+  its listener isn't read: the container's ways in (published ports, tunnel targets, a VPN interface in its network)
+  count as the exposure of the container's own programs that listen where a way in leads, never of the child. Where the
+  child's is the only listener a way in leads to on the network of a container that a published port, a tunnel or a VPN
+  reaches, the container reads "Exposure not known"; beside another listener found where a way in leads, nothing says
+  so. A chroot into a folder of the host's own tree that holds a system of its own counts as the host's, but the tree's
+  own packages are never judged. A process in the host's mount namespace (a packaged browser's sandboxed children) is
+  the host's whatever its root, and one that chroots itself into a folder of the host's own tree (avahi) is the host's
+  in any mount namespace while that folder stands.
 - A run whose output passes the 1 MiB output cap is cut off: what it printed counts, and nothing closes for being
   missing until a whole run (not in `docs/limitations.md`: `docs/design.md`, "Closing", explains it).
 - A known CVE that goes and later comes back stays silent.
-- A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port (unless a
-  file of its package is setuid or setgid, which counts as running); it stays in the card's detail under "Known
-  exploited, no service runs it".
+- A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port (unless
+  its package counts as live another way: a setuid or setgid file, scripts or architecture-independent files, or a file
+  list not read whole); it stays in the card's detail under "Known exploited, no service runs it".
 - A program that a listener hands requests to without listening itself (an app server behind a Unix socket, a CGI
   helper), or that listens only where no way in leads (a TCP backend behind a reverse proxy, on the host or in a
   container with no VPN interface in its network) while a tunnel's targets are known, doesn't count as exposed, so a
