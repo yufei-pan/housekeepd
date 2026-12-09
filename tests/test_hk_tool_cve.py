@@ -2224,7 +2224,7 @@ def test_a_release_with_no_upstream_version_is_not_asked(tool, host, fake, relea
     pacman_host(host, release=release)
     r = go(tool, host, fake, ["--detail"])
     assert r.rc == 0 and r.not_asked() == ["1 vendor-kvm", "the running kernel"] and kernel_reads(fake) == []
-    assert "Running kernel" not in r and "; 1 more not asked; " in r.card[0]    # the host package is in Asked
+    assert "Running kernel" not in r and "; 1 more not asked; " in r.card[0]    # vendor-kvm: in Asked's total
 
 
 def test_a_pacman_uname_that_fails_is_the_running_kernel_not_answering(tool, host, fake):
@@ -2575,6 +2575,7 @@ def test_detail_names_every_container_on_a_silent_release(tool, host, fake):
     fake.hits[("Debian:12", "openssl", "0.9.8")] = []
     r = go(tool, host, fake, ["--detail"])
     assert all(name in r.text.split("**Not asked**")[1] for name in names)
+    assert "; 15 more not asked; " in r.card[0]    # each container once, and the running kernel
 
 
 # -- sources that cannot hide anything do not stop the run ---------------------------------------------------------------
@@ -3218,6 +3219,7 @@ def test_file_lists_over_the_budget_count_as_loading_all_and_say_which_container
     r = go(tool, host, fake, ["--detail"])
     assert r.findings[kev_key("container/db")].text.endswith("libc6 2.36-9 in container db")
     assert r.rc == 0 and "File lists not read whole, so all they hold counts as live: container db" in r
+    assert "1 file list not read whole" in r.card[0]
 
 
 def test_interpreted_code_held_is_not_called_running(tool, host, fake):

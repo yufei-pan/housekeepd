@@ -1465,7 +1465,8 @@ Each is explained in `docs/limitations.md`.
 - A process in a sandbox with a root and mount namespace of its own (bwrap, Flatpak, a snap), a container of an engine
   the watch doesn't ask (LXC, nspawn), a `RootDirectory=`/`RootImage=` unit, or a kept container's own sandboxed child
   is judged by nothing for the CVE watch: a known-exploited CVE only it loads stays in the card's detail under
-  "Known exploited, no service runs it", with no push. An exposed listener of one in the host's network namespace reads "Exposure not known"; one in a
+  "Known exploited, no service runs it", with no push (unless a file of its package is setuid or setgid, which counts
+  as running). An exposed listener of one in the host's network namespace reads "Exposure not known"; one in a
   network namespace of its own (an LXC or nspawn container with its own address) is not seen at all. A kept bridge
   container's sandboxed child is not one of its processes either, and its listener isn't read: the container's ways in
   (published ports, tunnel targets, a VPN interface in its network) count as the exposure of the container's own
@@ -1479,8 +1480,9 @@ Each is explained in `docs/limitations.md`.
 - A run whose output passes the 1 MiB output cap is cut off: what it printed counts, and nothing closes for being
   missing until a whole run (not in `docs/limitations.md`: `docs/design.md`, "Closing", explains it).
 - A known CVE that goes and later comes back stays silent.
-- A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays
-  in the card's detail under "Known exploited, no service runs it".
+- A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port (unless a
+  file of its package is setuid or setgid, which counts as running); it stays in the card's detail under "Known
+  exploited, no service runs it".
 - A program that a listener hands requests to without listening itself (an app server behind a Unix socket, a CGI
   helper), or that listens only where no way in leads (a TCP backend behind a reverse proxy, on the host or in a
   container with no VPN interface in its network) while a tunnel's targets are known, doesn't count as exposed, so a

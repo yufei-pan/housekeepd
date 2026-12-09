@@ -596,7 +596,8 @@ change takes it. Reviewers read this first and don't raise these again.
     launcher's runtime container and the games in it, a Flatpak app, a coding agent's command sandbox), a snap app, a
     container of an engine the watch doesn't ask (LXC, systemd-nspawn, containerd alone), a unit with
     `RootDirectory=` or `RootImage=`. It is judged by nothing: a known-exploited CVE in a host package only it loads
-    stays in the card's detail under "Known exploited, no service runs it", with no push, a package database in its root is never read, and
+    stays in the card's detail under "Known exploited, no service runs it", with no push (unless a file of that package
+    is setuid or setgid, which counts as running), a package database in its root is never read, and
     an exposed listener of it in the host's network namespace is named under "Exposure not known"; one in a network
     namespace of its own (an LXC or nspawn container with its own address) is not seen at all. (A throwaway
     container is left out by design.)
@@ -768,7 +769,7 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: a program started from a terminal that listens on no TCP or UDP port doesn't count as running,
   so a known-exploited CVE only it uses stays in the card's detail under "Known exploited, no service runs it", with
-  no push. A server left running
+  no push, unless a file of its package is setuid or setgid (that counts as running). A server left running
   in a terminal counts once it listens on one, and so does one holding an unconnected UDP socket, which `ss -l` lists. One
   behind a Unix socket, or one that only calls out over TCP or connected UDP, doesn't. Nor does a
   browser started from a terminal, though the same browser from a menu should count (not tested).
