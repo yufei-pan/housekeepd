@@ -2163,6 +2163,11 @@ test("why Claude Code asked is under the description, as the server sent it, on 
   const bare = await showPrompts(324, { ...QUESTION, id: 524, questions: [ONE], why: "" });    // nothing sent, nothing drawn
   assert.equal(byClass(bare.box, "prompt-why").length, 0);
   leave();
+  const written = "Why Claude Code asked: open\\u202e gnp.exe; the path that triggered it: /srv/\\U000e0041";    // as the server writes them out
+  const bidi = await showPrompts(326, { ...BASH, id: 526, why: written, description: "show\\u202e x" });
+  assert.equal(byClass(bidi.box, "prompt-why")[0].textContent, written);    // the same words the terminal and the push show
+  assert.equal(byClass(bidi.box, "prompt-desc")[0].textContent, "Claude's description: show\\u202e x");
+  leave();
   statuses.length = 0;
   nextStatus({ prompts: [{ ...BASH, id: 525, case: 325, why }] });
   poll();

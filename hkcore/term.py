@@ -12,7 +12,7 @@ import time
 import unicodedata
 from types import SimpleNamespace
 
-from hkcore.blocks import SPAN, SPAN_LEVELS, Settler, parse, segments, span_level, verdict_text
+from hkcore.blocks import BIDI, SPAN, SPAN_LEVELS, Settler, parse, segments, span_level, verdict_text
 from hkcore.config import find_host
 
 SPARKS = "▁▂▃▄▅▆▇█"
@@ -34,15 +34,12 @@ _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 _STRONG = (re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*"), re.compile(r"(^|[^A-Za-z0-9_])__(?=\S)(.+?)(?<=\S)__(?![A-Za-z0-9_])"))
 _LINE_END = re.compile(r"\r\n|\r|\n")    # the line breaks blocks.segments() splits on
 _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
-# Bidi marks and overrides, the line and paragraph separators (str.splitlines() breaks a line at them, a terminal doesn't),
-# and the tag block, which draws nothing and reaches a model as text.
-_BIDI = "\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f"
 # A colour span inside drawn text is two marks, U+FDD0+i before it and U+FDE0+i after it (i: its level's index in
 # SPAN_LEVELS). They are noncharacters, take no columns, and come only from _mark(): safe() replaces any in tool text.
 _MARK_OPEN, _MARK_CLOSE = 0xFDD0, 0xFDE0
 _MARKS = re.compile("[\ufdd0-\ufdef]")
-_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f%s\ufdd0-\ufdef]" % _BIDI)
-_CONTROL_KEEP_LAYOUT = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f%s\ufdd0-\ufdef]" % _BIDI)    # all but \n and \t
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f%s\ufdd0-\ufdef]" % BIDI)
+_CONTROL_KEEP_LAYOUT = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f%s\ufdd0-\ufdef]" % BIDI)    # all but \n and \t
 _CODE_SPAN = re.compile(r"(`+)(?!`)(.*?[^`])\1(?!`)|`+")    # web/md.js inline(): a run closes on a run as long
 
 

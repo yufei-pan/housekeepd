@@ -30,7 +30,7 @@ import urllib.parse
 import uuid
 
 from hkcore import agentrules, scrub, triage
-from hkcore.blocks import one_line, strip_spans
+from hkcore.blocks import BIDI, one_line, strip_spans
 from hkcore.cases import IDLE_STATES, REPLACED, look_on
 from hkcore.notify import PRIORITY, clean_text, shown_body
 
@@ -75,8 +75,10 @@ PROMPT_WHY_MAX = 500    # characters of a prompt's `why`, cut at a word: the 33 
 # classifier gave in the maintainer's transcripts (to 2026-12-12) ran 18 to 91 characters, and the longest of Claude
 # Code's own fixed reason sentences seen in its 2.1.346 binary (a sample, not all) run to about 200, so this keeps them
 # whole beside a path and our labels, and is still a short paragraph on a phone
-PUSH_WHY_MAX = 200    # characters of the reason line on a prompt's push, its lead-in too: the longest classifier reason
-# measured (91) and the lead-in (23) fit with room for a path, and a push stays a few lines
+PUSH_WHY_MAX = 300    # characters of the reason line on a prompt's push, its lead-in too: a fixed reason sentence of Claude
+# Code's, about 200 (PROMPT_WHY_MAX's comment), with the 23-character lead-in and the source and the code beside it (about
+# 20 and 40 more) fits whole, so a cut takes the path, which comes last and which the command shows already; and a push
+# stays a few lines
 STDERR_WAIT_S = 1.0    # for the last of stderr once the process is gone
 KILL_WAIT_S = 1.0
 STRICT_MODE = "default"
@@ -125,19 +127,30 @@ ALLOW_WHY = ("This command or plan holds what reads as a secret, which housekeep
 # (`why_line`). Claude Code's words only ever show; nothing reads them for meaning.
 WHY_LEAD = "Why Claude Code asked: "
 NO_REASON = "Claude Code gave no reason"
-UNCHECKED = "auto mode's safety check did not run on this call"
+_BIDI_CHARS = re.compile("[%s]" % BIDI)
+
+
+def bidi_escaped(text):
+    """`text` with each bidi or format character (blocks.BIDI) written out as `visible`'s escape (`\\u202e`): outside
+    text that a client draws as it is would have the eye read it reversed, and the terminal shows such a character as
+    U+FFFD, so this is made once, where the text is stored, and every client shows the same words. Not `visible`: that
+    would escape every accent and dash in Claude Code's own sentences."""
+    return _BIDI_CHARS.sub(lambda m: m.group().encode("unicode_escape").decode(), text)
 
 
 def prompt_why(request):
-    """Why Claude Code asked, as it says in a `can_use_tool` request, in one line, "" when it gives no reason: our words
-    for `auto_mode_unchecked` (exactly true; `autoModeUnchecked` read alike, the SDK's spelling of it), then the path
-    that set it off (`blocked_path`), the reason in Claude Code's words (`decision_reason`), and which of its checks
-    asked (`decision_reason_type`: `classifier`, `rule`, `mode`, …), each only when it is a non-empty text. Raw, not
-    redacted: `_open_prompt` redacts and cuts it. `title` is left out: it is the prompt's own sentence ("Claude wants to
-    read foo.txt"), which says what is asked and not why, and the command shows that already."""
-    parts = [UNCHECKED] if request.get("auto_mode_unchecked") is True or request.get("autoModeUnchecked") is True else []
-    for field, form in (("blocked_path", "the path that triggered it: %s"), ("decision_reason", "%s"),
-                        ("decision_reason_type", "source: %s")):
+    """Why Claude Code asked, as it says in a `can_use_tool` request, in one line, "" when it gives no reason: the
+    reason in its own words (`decision_reason`), then which of its checks asked (`decision_reason_type`: `classifier`,
+    `rule`, `mode`, ...) and its code (`decision_reason_code`: a closed set of its own, such as
+    `classifier_transcript_too_long`), what the hook that asked says when a hook asked with a rule or a check
+    (`hook_asked`), and last the path that set it off (`blocked_path`, which the command shows already, so a cut takes
+    it). Each only when it is a text with something in it. Raw, not redacted: `_open_prompt` redacts, escapes and cuts
+    it. `title` is left out: it is the prompt's own sentence ("Claude wants to read foo.txt"), which says what is asked
+    and not why, and the command shows that already."""
+    parts = []
+    for field, form in (("decision_reason", "%s"), ("decision_reason_type", "source: %s"),
+                        ("decision_reason_code", "code: %s"), ("hook_asked", "a hook asked: %s"),
+                        ("blocked_path", "the path that triggered it: %s")):
         value = request.get(field)
         if isinstance(value, str) and value.strip():
             parts.append(form % value)
@@ -147,7 +160,10 @@ def prompt_why(request):
 def why_line(kind, why):
     """The line every client shows under a prompt for its row's `why`, built here and nowhere else. A command or a
     tool's call with none says so, so the absence shows; a question or a plan, which asks the person by its nature,
-    shows one only when Claude Code gave a reason."""
+    shows one only when Claude Code gave a reason. A row from before the column (NULL) has no record of one, so it
+    shows nothing and can't claim there was none (the start voids such a row's prompt, so none is shown today)."""
+    if why is None:
+        return ""
     if why:
         return WHY_LEAD + why
     return NO_REASON if kind == "tool" else ""
@@ -1444,7 +1460,10 @@ class AgentRunner:
     def _open_prompt(self, proc, request_id, request):
         """A `can_use_tool` becomes a row and a memory entry. In `closing` nothing can answer it: the Stop path. Its
         `why` is `prompt_why`'s line, redacted before its cut to PROMPT_WHY_MAX (half a secret is one no redaction can
-        match), and read no further than that cut can show: a character is at most 4 bytes."""
+        match), and its bidi and format characters are written out as escapes, as the description's are, so the page,
+        the push and the terminal show the same text (not in `_seen`: `shown` is what an Allow compares). What is read
+        of it is bounded too: a character is at most 4 bytes, so 4 * PROMPT_WHY_MAX bytes hold every character the cut
+        can keep."""
         name = request.get("tool_name") if isinstance(request.get("tool_name"), str) else "tool"
         tool = self._seen(one_line(name))[:LABEL_MAX]
         kind = PROMPT_KINDS.get(name, "tool")
@@ -1457,7 +1476,8 @@ class AgentRunner:
         subject = self._subject(kind, tool, shown, questions, tool_input)
         description = request.get("description")
         known = self.config.secrets()
-        why = _words_cut(self._seen(scrub.cut(prompt_why(request), 4 * PROMPT_WHY_MAX, known)), PROMPT_WHY_MAX)
+        why = _words_cut(bidi_escaped(self._seen(scrub.cut(prompt_why(request), 4 * PROMPT_WHY_MAX, known))),
+                         PROMPT_WHY_MAX)
         with self._lock:
             closing = proc.stdin is None or self._case(proc.case_id)["agent_state"] == "closing"
             if not closing:
@@ -1465,7 +1485,8 @@ class AgentRunner:
                 subagent = "" if agent_id is None else self._seen(proc.subagents.get(str(agent_id)) or "subagent")
                 id = self.store.add_prompt(
                     case_id=proc.case_id, kind=kind, tool=tool, shown=shown, differs=int(shown != raw),
-                    description=self._seen(description) if isinstance(description, str) else "", subagent=subagent,
+                    description=bidi_escaped(self._seen(description)) if isinstance(description, str) else "",
+                    subagent=subagent,
                     why=why, questions=json.dumps(questions) if questions is not None else None,
                     code=secrets.token_urlsafe(16), opened=self.clock())
                 self._asked[id] = {"proc": proc, "request_id": request_id, "tool_use_id": tool_use_id,

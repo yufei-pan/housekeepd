@@ -1595,25 +1595,26 @@ def test_a_command_with_nothing_to_hide_does_not_differ(runner, fake, clock):
     assert p["shown"] == "touch /srv/data/x" and p["differs"] == 0 and p["description"] == "make it"
 
 
-UNCHECKED = "auto mode's safety check did not run on this call"
 WHYS = [  # (what the request carries beside BASH's fields, the row's `why`)
     ("a reason", {"decision_reason": "Path is outside allowed working directories"},
      "Path is outside allowed working directories"),
     ("a path", {"blocked_path": "/etc/shadow"}, "the path that triggered it: /etc/shadow"),
+    ("a path with a control character", {"blocked_path": "/srv/\x1b[2Jdata"}, "the path that triggered it: /srv/ [2Jdata"),
     ("the check that asked", {"decision_reason_type": "classifier"}, "source: classifier"),
-    ("the flag", {"auto_mode_unchecked": True}, UNCHECKED),
-    ("the flag as the SDK spells it", {"autoModeUnchecked": True}, UNCHECKED),
-    ("all of them, in order", {"title": "Claude wants to run touch", "decision_reason_type": "rule",
-                               "decision_reason": "Permission rule 'Bash(touch:*)' requires approval",
-                               "blocked_path": "/srv/data/x", "auto_mode_unchecked": True},
-     UNCHECKED + "; the path that triggered it: /srv/data/x; Permission rule 'Bash(touch:*)' requires approval; "
-                 "source: rule"),
+    ("its code", {"decision_reason_code": "classifier_transcript_too_long"}, "code: classifier_transcript_too_long"),
+    ("the hook that asked", {"hook_asked": "Needs a person for anything under /srv"},
+     "a hook asked: Needs a person for anything under /srv"),
+    ("all of them, in order: the reason, its source and code, the hook, the path last",
+     {"title": "Claude wants to run touch", "blocked_path": "/srv/data/x", "hook_asked": "hold for a look",
+      "decision_reason_code": "save_held_by_check", "decision_reason_type": "rule",
+      "decision_reason": "Permission rule 'Bash(touch:*)' requires approval"},
+     "Permission rule 'Bash(touch:*)' requires approval; source: rule; code: save_held_by_check; "
+     "a hook asked: hold for a look; the path that triggered it: /srv/data/x"),
     ("none", {}, ""),
     ("a title alone, which says what is asked and not why", {"title": "Claude wants to run touch /srv/data/x"}, ""),
     ("wrong types", {"decision_reason": 5, "blocked_path": ["/x"], "decision_reason_type": None,
-                     "auto_mode_unchecked": "true", "autoModeUnchecked": 1}, ""),
-    ("blank words", {"decision_reason": " \n ", "blocked_path": ""}, ""),
-    ("the flag false", {"auto_mode_unchecked": False, "decision_reason": "x"}, "x"),
+                     "decision_reason_code": {"a": 1}, "hook_asked": True}, ""),
+    ("blank words", {"decision_reason": " \n ", "blocked_path": "", "decision_reason_code": "  ", "hook_asked": "\t"}, ""),
 ]
 
 
@@ -1630,22 +1631,116 @@ def test_why_claude_code_asked_is_one_line_from_the_requests_own_fields(runner, 
 
 def test_why_is_redacted_before_its_cut_and_one_line(runner, fake, clock):
     reason = "first line\nsecond --token=%s " % TOKEN + "word " * 200
-    play(fake, [{"ask": {**BASH, "decision_reason": reason, "blocked_path": "/srv/\x1b[2Jdata"}}])
+    play(fake, [{"ask": {**BASH, "decision_reason": reason, "blocked_path": "/srv/data"}}])
     cid = runner.ask(None, "go", clock.t)
     why = asked(runner, cid)["why"]
-    assert why.startswith("the path that triggered it: /srv/ [2Jdata; first line second --token=[redacted] word")
-    assert len(why) <= agent_module.PROMPT_WHY_MAX and why.endswith("word…") and TOKEN[:8] not in why
-    assert "\n" not in why and "\x1b" not in why
+    assert why.startswith("first line second --token=[redacted] word word")
+    assert len(why) <= 500 and why.endswith("word\u2026") and TOKEN[:8] not in why    # the path, last, is what the cut took
+    assert "\n" not in why and "/srv/data" not in why
 
 
-@pytest.mark.parametrize("step", [{"question": QUESTIONS}, {"plan": PLAN}], ids=["question", "plan"])
-def test_a_question_or_a_plan_says_why_only_when_claude_code_gave_a_reason(runner, fake, clock, step):
-    play(fake, [step])
+def test_a_known_secret_across_the_cut_of_why_is_redacted_whole(runner, fake, clock):
+    secret = "KNOWNSECRET" * 6
+    runner.config.tokens["vps"] = secret
+    reason = "a" * 470 + secret + " word" * 20    # as sent, the 500 cut falls inside the secret
+    play(fake, [{"ask": {**BASH, "decision_reason": reason}}])
+    cid = runner.ask(None, "go", clock.t)
+    why = asked(runner, cid)["why"]
+    assert why.startswith("a" * 470 + "[redacted] word word") and why.endswith("word\u2026") and len(why) <= 500
+    assert "KNOWN" not in why
+    assert runner.view(row(runner, cid))["prompts"][0]["why"] == "Why Claude Code asked: " + why
+
+
+def test_a_known_secret_across_the_cut_of_the_reason_on_a_push_is_redacted_whole(runner, clock):
+    secret = "KNOWNSECRET" * 6
+    runner.config.page_url = PAGE
+    runner.config.tokens["vps"] = secret
+    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "",
+              "why": "a" * 250 + secret + " word" * 20}    # stored before the secret was known: the push redacts again
+    body = prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)["body"]
+    line = body.split("\n\n")[-1]
+    assert line.startswith("Why Claude Code asked: " + "a" * 250 + "[redacted] word word") and line.endswith("word\u2026")
+    assert len(line) <= 300 and "KNOWN" not in body
+
+
+CLASSIFIER_REASON = "Deleting the files under /srv/data was not something you asked for, so it needs approval"
+
+
+def test_a_classifier_reason_and_a_path_show_whole_on_the_page_and_the_push(runner, fake, clock):
+    path = "/srv/data/backups/2026-12-12/archive-0042.tar"
+    assert len(CLASSIFIER_REASON) == 88    # a realistic one: the 33 the classifier gave in the maintainer's transcripts ran 18 to 91
+    why = CLASSIFIER_REASON + "; source: classifier; the path that triggered it: " + path
+    cid, prompt = prompting(runner, fake, clock, {**BASH, "decision_reason": CLASSIFIER_REASON,
+                                                  "decision_reason_type": "classifier", "blocked_path": path})
+    assert prompt["why"] == why
+    line = "Why Claude Code asked: " + why
+    assert 200 < len(line) < 300    # a push cut at 200 would have taken the path
+    assert runner.view(row(runner, cid))["prompts"][0]["why"] == line
+    assert last_push(runner)["body"] == "touch /srv/data/x\n\nmake it\n\n" + line
+
+
+def test_a_long_path_is_what_the_push_cuts_and_the_page_keeps_it_whole(runner, fake, clock):
+    sentence = "Claude Code's own sentence about why this needs a person, " * 3 + "and it ends here."
+    assert 190 < len(sentence) < 210    # the longest of its fixed reason sentences run to about this
+    path = "/srv/" + "d" * 150
+    cid, prompt = prompting(runner, fake, clock, {
+        **BASH, "decision_reason": sentence, "decision_reason_type": "classifier",
+        "decision_reason_code": "classifier_transcript_too_long", "blocked_path": path})
+    head = sentence + "; source: classifier; code: classifier_transcript_too_long"
+    assert prompt["why"] == head + "; the path that triggered it: " + path
+    assert runner.view(row(runner, cid))["prompts"][0]["why"] == "Why Claude Code asked: " + prompt["why"]
+    line = last_push(runner)["body"].split("\n\n")[-1]
+    assert line.startswith("Why Claude Code asked: " + head)    # the reason, its source and its code stay whole
+    assert len(line) <= 300 and line.endswith("…") and "dddd" not in line
+
+
+def test_a_row_from_before_the_why_column_says_nothing_not_that_there_was_no_reason(runner, fake, clock):
+    play(fake, [{"ask": BASH}])
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
-    assert p["why"] == "" and runner.view(row(runner, cid))["prompts"][0]["why"] == ""    # it asks you by its nature
-    runner.store.update_prompt(p["id"], why="it asks")
-    assert runner.view(row(runner, cid))["prompts"][0]["why"] == "Why Claude Code asked: it asks"
+    runner.store.update_prompt(p["id"], why=None)    # NULL, as a row the column was added to
+    assert runner.view(row(runner, cid))["prompts"][0]["why"] == ""
+    assert runner.status_part()["prompts"][0]["why"] == ""
+
+
+@pytest.mark.parametrize("step, asks", [({"question": QUESTIONS}, "Which color?"), ({"plan": PLAN}, "The plan")],
+                         ids=["question", "plan"])
+def test_a_question_or_a_plan_shows_the_reason_it_came_with_and_no_line_without_one(runner, fake, clock, step, asks):
+    runner.config.page_url = PAGE
+    play(fake, [{**step, "decision_reason": "Needs your word", "decision_reason_type": "mode"}] + GOOD, [step] + GOOD)
+    seen = []
+    for _ in range(2):
+        cid = runner.ask(None, "go", clock.t)
+        p = asked(runner, cid)
+        clock.t += runner.PROMPT_PUSH_S
+        runner.tick(clock.t)
+        seen.append((p["why"], runner.view(row(runner, cid))["prompts"][0]["why"],
+                     runner.status_part()["prompts"][0]["why"], last_push(runner)["body"]))
+        runner.answer(prompt_id=p["id"], allow=False, who="hk", now=clock.t)
+        settle(runner, clock, cid)
+    line = "Why Claude Code asked: Needs your word; source: mode"
+    assert seen == [("Needs your word; source: mode", line, line, asks + "\n\n" + line),    # the push ends with it
+                    ("", "", "", asks)]    # it asks you by its nature: no reason, no line
+
+
+def test_bidi_and_format_characters_are_written_out_once_for_the_page_the_push_and_the_terminal(runner, fake, clock):
+    asking = {**BASH, "description": "show\u202e gnp.exe", "decision_reason": "open\u202e x\u2066y\u2029z",
+              "blocked_path": "/srv/\U000e0041\u200fq"}
+    cid, prompt = prompting(runner, fake, clock, asking)
+    description = "show\\u202e gnp.exe"
+    why = "open\\u202e x\\u2066y\\u2029z; the path that triggered it: /srv/\\U000e0041\\u200fq"
+    assert (prompt["description"], prompt["why"]) == (description, why)    # the row keeps what every client then shows
+    for shown in (runner.view(row(runner, cid))["prompts"][0], runner.status_part()["prompts"][0]):
+        assert (shown["description"], shown["why"]) == (description, "Why Claude Code asked: " + why)
+    assert last_push(runner)["body"] == "touch /srv/data/x\n\n%s\n\nWhy Claude Code asked: %s" % (description, why)
+    from hkcore.blocks import BIDI
+    assert not re.search("[%s]" % BIDI, "".join(str(v) for v in prompt.values()) + last_push(runner)["body"])
+
+
+def test_accents_and_dashes_in_claude_codes_words_are_kept(runner, fake, clock):
+    play(fake, [{"ask": {**BASH, "decision_reason": "Le chemin est hors du dossier autoris\u00e9 \u2014 v\u00e9rifiez"}}])
+    cid = runner.ask(None, "go", clock.t)
+    assert asked(runner, cid)["why"] == "Le chemin est hors du dossier autoris\u00e9 \u2014 v\u00e9rifiez"
 
 
 def test_a_lone_surrogate_is_storable_and_differs(runner, fake, clock):
@@ -5126,7 +5221,7 @@ def test_the_description_is_one_line_and_cut_on_the_push(runner, clock):
     assert push["body"] == "ls\n\n" + ("a b " + "c" * 500)[:200] + "\n\nClaude Code gave no reason" and push["buttons"] is True
 
 
-def test_no_description_is_the_command_alone_or_the_tools_name(runner, clock):
+def test_no_description_is_the_command_or_the_tools_name_and_then_the_reason_line(runner, clock):
     runner.config.page_url = PAGE
     prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "", "why": ""}
     assert prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)["body"] == "ls\n\nClaude Code gave no reason"

@@ -42,6 +42,12 @@ def strip_spans(text):
     return SPAN.sub(lambda m: m.group(2) if span_level(m.group(1)) else m.group(0), str(text))
 
 
+# Bidi marks and overrides, the line and paragraph separators (str.splitlines() breaks a line at them, a terminal doesn't),
+# and the tag block, which draws nothing and reaches a model as text. Whoever shows outside text without a way to see
+# them (term.safe() makes them U+FFFD; agent.bidi_escaped() writes them out) reads this one list.
+BIDI = "\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f"
+
+
 def one_line(text):
     """`text` as one line: control characters (newlines too) become spaces, and runs of spaces one."""
     return " ".join("".join(" " if unicodedata.category(c) == "Cc" else c for c in str(text)).split())
