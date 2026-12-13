@@ -1397,8 +1397,8 @@ tool's own prose stays, and `hk read`, `hk run` and the stored output keep the w
 program on a known port is new. A UDP listener on a port in the host's ephemeral range (`ip_local_port_range`, read on
 every run) is keyed by its program alone, `listen:udp/ephemeral:<program>`: a port the kernel picked for a program that
 asked for any is a new number on every start, so the program's ports there are one finding, one push and one Expected
-tap (docs/limitations.md). Names that hold ports for many services (no process, `systemd`, `docker-proxy`, `frps`)
-keep the port in their key, as every port does when the range can't be read, and a list line matches by port either
+tap (docs/limitations.md). Names that hold ports for many services (no process, `systemd`, `docker-proxy`, `frps`,
+rootless podman's and Docker's port holders), and so any socket one of them holds, keep the port in their key, as every port does when the range can't be read, and a list line matches by port either
 way. The card counts listening ports, so one such warn can stand for several.
 
 **Groups.** A `security` block with the word `group` is one thing. Its first line gives the group's key (our own rule,

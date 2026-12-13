@@ -2245,19 +2245,21 @@ entries go last, in the same commit as the change:
   share: a guard keyed on the class refuses the harmless member forever, here the one case a person opened themselves.
   And at a close, let go of a link that nothing needs afterwards: a link left in place is read by every rule that reads
   links, including ones written for another kind of close.
+
 ## 2026-12-12 A port the kernel picked is no part of who listens
 - Changed: a UDP listener on a port in the host's ephemeral range (`/proc/sys/net/ipv4/ip_local_port_range`, read on
   every run) is keyed by its program alone, `listen:udp/ephemeral:<program>`, so all of one program's ports there are
   one finding, one push and one Expected tap; its text names the lowest port, how many more, and the range. TCP, a UDP
-  port outside the range, and every port when the range can't be read keep `listen:<proto>/<port>:<program>`. Four
-  names that hold ports for many services keep the port in the range too (`SHARED`: `kernel`, a socket with no
-  process, such as WireGuard's listen port; `systemd`, a socket unit's configured port; `docker-proxy`, a port a
-  container published; `frps`, the public port of an frp client's proxy). A list line still matches by port. The card
+  port outside the range, and every port when the range can't be read keep `listen:<proto>/<port>:<program>`. Names
+  that hold ports for many services keep the port in the range too, for any socket one of them holds (`SHARED`:
+  `kernel`, a socket with no process, such as WireGuard's listen port; `systemd`, a socket unit's configured port;
+  `docker-proxy`, a port a container published; `frps`, the public port of an frp client's proxy; rootless podman's and
+  Docker's port holders). A list line still matches by port. The card
   counts listening ports, so one warn can stand for several of them. Nothing is migrated: the per-port items of such
   ports are no longer read, an Expected tap on one of them covers nothing now, and a program already seen there pushes
   once more, under its new key.
-- Why we had to change: a game and its launcher opened a new set of UDP ports each time they started (bound to port 0,
-  so the kernel picked each from the ephemeral range): 143 security cases in two evenings, one per port, each its own
+- Why we had to change: a game and its launcher opened a new set of UDP ports each time they started, each a port of the
+  kernel's ephemeral range: 143 security cases in two evenings, one per port, each its own
   push until the push rate limit folded the rest into summaries. An Expected tap covered one port, which the next start
   never used again.
 - Original design was wrong because: the 2026-11-03 identity put the port in "who listens" even where nobody chose it.

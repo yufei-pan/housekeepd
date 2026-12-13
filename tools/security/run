@@ -63,13 +63,15 @@ UNREVIEWED = re.compile(r"seeded (\d{4}-\d\d-\d\d), not reviewed")
 KEY_ODD = re.compile(r"[^\w.@+-]")
 
 PORT_RANGE = "/proc/sys/net/ipv4/ip_local_port_range"    # the kernel's range for a port nobody chose (bind to port 0),
-#   IPv6's too (Documentation/networking/ip-sysctl.rst)
+#   for IPv6 sockets too (the kernel has no IPv6 setting of its own; both take their port through the same range)
 EPHEMERAL = "ephemeral"    # a key's port part for a UDP port in that range
-SHARED = frozenset(("kernel", "systemd", "docker-proxy", "frps"))
+SHARED = frozenset(("kernel", "systemd", "docker-proxy", "frps", "rootlessport", "pasta", "pasta.avx2", "slirp4netns"))
 #   names that hold ports for many services, so their ports keep their number in the key even in the range: an Expected
 #   tap on one service must not cover the next. kernel is a socket with no process (WireGuard's listen port, lockd);
 #   systemd holds a socket unit's configured port; docker-proxy holds the port a container published; frps holds the
-#   public port of each frp client's proxy
+#   public port of each frp client's proxy; rootlessport, pasta (pasta.avx2 on CPUs with it) and slirp4netns hold the
+#   ports rootless podman and Docker publish, as docker-proxy does (named as their binaries). A socket any of these
+#   holds keeps its port, whoever else holds it too
 
 
 # -- readers ---------------------------------------------------------------------------------------------
@@ -177,8 +179,8 @@ def program(sock, unit, cmdline=lambda pid: None):
 
 def key_port(sock, span):
     """The key's port part: EPHEMERAL for a UDP socket on a port in `span` (read_port_range's (low, high), or None) that
-    a name outside SHARED holds, else the port."""
-    if span and sock.proto == "udp" and span[0] <= sock.port <= span[1] and sock.names[0] not in SHARED:
+    no name in SHARED holds, else the port."""
+    if span and sock.proto == "udp" and span[0] <= sock.port <= span[1] and not SHARED.intersection(sock.names):
         return EPHEMERAL
     return sock.port
 
@@ -256,7 +258,7 @@ def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid:
         addrs = ", ".join(sorted(set(addr_text(m.sock) for m in ms)))
         if where == EPHEMERAL:
             ports = sorted(set(m.sock.port for m in ms))
-            more = " and %d more" % (len(ports) - 1) if len(ports) > 1 else ""
+            more = " and %d more port%s" % (len(ports) - 1, "" if len(ports) == 2 else "s") if len(ports) > 1 else ""
             text = "%s listens on %s port %d/%s%s in the ephemeral range %d-%d, not on the expected list%s" % (
                 who, addrs, ports[0], proto, more, span[0], span[1], cmd)
         else:

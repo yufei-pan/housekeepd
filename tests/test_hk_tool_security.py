@@ -1335,10 +1335,16 @@ def test_no_port_range_file_is_none(tmp_path):
 
 def test_a_programs_udp_ports_in_the_range_are_one_finding_naming_the_lowest_and_the_count():
     assert [(f.level, f.key, f.text) for f in eph(GAME)] == [
-        ("warn", "listen:udp/ephemeral:gamed", "gamed listens on 0.0.0.0, 192.0.2.7, [::] port 33001/udp and 2 more in the "
-         "ephemeral range 32768-60999, not on the expected list")]
+        ("warn", "listen:udp/ephemeral:gamed", "gamed listens on 0.0.0.0, 192.0.2.7, [::] port 33001/udp and 2 more ports in "
+         "the ephemeral range 32768-60999, not on the expected list")]
     assert [f.text for f in eph(ss(udp("0.0.0.0:40123", u("gamed"))))] == [
         "gamed listens on 0.0.0.0 port 40123/udp in the ephemeral range 32768-60999, not on the expected list"]
+    assert [f.text for f in eph(ss(udp("0.0.0.0:40123", u("gamed")), udp("0.0.0.0:40124", u("gamed"))))] == [
+        "gamed listens on 0.0.0.0 port 40123/udp and 1 more port in the ephemeral range 32768-60999, not on the "
+        "expected list"]
+    # the range named is the host's, not the kernel's default
+    assert [f.text for f in eph(ss(udp("0.0.0.0:40150", u("gamed"))), span=(40100, 40200))] == [
+        "gamed listens on 0.0.0.0 port 40150/udp in the ephemeral range 40100-40200, not on the expected list"]
 
 
 def test_a_port_outside_the_range_tcp_or_no_range_keeps_its_number():
@@ -1363,10 +1369,14 @@ def test_two_programs_in_the_range_are_two_findings_and_a_tap_covers_one_in_the_
     # a tap on one port of the range, made before, covers nothing now: the program's key is the range's
     assert warn_keys(eph(text, tapped={"listen:udp/40123:gamed"})) == {"listen:udp/ephemeral:gamed",
                                                                        "listen:udp/ephemeral:chatd"}
+    assert warn_keys(eph(ss(udp("0.0.0.0:40123", u("gamed"))), tapped={"listen:udp/40123:gamed"})) == \
+        {"listen:udp/ephemeral:gamed"}    # its only port too
 
 
 @pytest.mark.parametrize("users,who", [("", "kernel"), (u("systemd"), "systemd"), (u("docker-proxy"), "docker-proxy"),
-                                       (u("frps"), "frps")])
+                                       (u("frps"), "frps"), (u("rootlessport"), "rootlessport"), (u("pasta"), "pasta"),
+                                       (u("pasta.avx2"), "pasta.avx2"), (u("slirp4netns"), "slirp4netns"),
+                                       (u("gamed", "docker-proxy"), "gamed")])    # any holder of the socket counts
 def test_a_name_that_holds_ports_for_many_services_keeps_each_port_in_the_range(users, who):
     """A tap on one container's, frp client's or WireGuard's port must not cover the next one's."""
     text = ss(udp("0.0.0.0:40123", users), udp("0.0.0.0:40124", users))
@@ -1401,6 +1411,14 @@ def test_a_whole_run_reads_the_hosts_range_and_a_tap_on_the_key_ends_it(monkeypa
         parsed = blocks.parse(text)
         assert rc == 0 and [f.key for f in parsed.findings] == keys and not parsed.bad_lines
         assert all((f.kind, f.known) == ("security", "warn") for f in parsed.findings)
+    # the card agrees with the warns: the program's ports count until its key is tapped
+    lines = [strip_spans(go("vm1", fixture("vm1") + GAME, argv, root=root)[1].split("\n")[0])
+             for argv in ([], ["expected=listen:udp/ephemeral:gamed"])]
+    assert lines[0].endswith(", 3 not expected") and ", all expected" in lines[1]
+    # the host's own range: only 40123 is in 40100-40200
+    rc, text = go("vm1", fixture("vm1") + GAME, root=range_root(tmp_path / "narrow", "40100 40200\n"))
+    assert sorted(f.key for f in blocks.parse(text).findings) == [
+        "listen:udp/33001:gamed", "listen:udp/52011:gamed", "listen:udp/ephemeral:gamed"]
     # without the file the run keys every port by its number, as before
     rc, text = go("vm1", fixture("vm1") + GAME)
     assert sorted(f.key for f in blocks.parse(text).findings) == [

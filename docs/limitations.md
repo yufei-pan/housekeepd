@@ -89,7 +89,8 @@ change takes it. Reviewers read this first and don't raise these again.
   process that names itself like that program (the entry above) is quiet there too.
 - Why: a program that asks the kernel for any free port gets a new number from that range on each start, so a key per
   port pushed on every start, and an Expected tap never settled it. Only the program stays the same. Names that hold
-  ports for many services (no process, `systemd`, `docker-proxy`, `frps`) keep a key per port.
+  ports for many services (no process, `systemd`, `docker-proxy`, `frps`, rootless podman's and Docker's port holders)
+  keep a key per port.
 - Revisit when: an expected program is seen opening a port in the range that it shouldn't, or housekeepd can tell a
   port the kernel picked from one the program chose.
 - Approved: 2026-11-26, by accepting the suggestion that proposed this keying, whose risk part said: "once a program is
