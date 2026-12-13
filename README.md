@@ -286,7 +286,8 @@ takes out the exact contents of the files under `secret_paths` (your key folder,
 SSH public key's blob, a whole certificate or public-key block, a `.ppk`'s public lines), and the same redaction runs on
 everything the triage model is sent, so it never reads a key and can't pass one on. housekeepd's answers are
 redacted too: a key in a log reads `[redacted]` on the page, in `hk` and to Claude Code, while the store keeps the text
-as it came. A private key is hidden in the shapes it is printed in: with something before every line (journal
+as it came (but for a prompt's own outside text, which it keeps with its bidi controls, separators and tag characters
+written out, after the redaction). A private key is hidden in the shapes it is printed in: with something before every line (journal
 timestamps, `> ` quotes, a colour code), in journal and log formats and journalctl's JSON, verbose and export forms,
 re-wrapped as narrow as 40 columns, cut short at either end or without its BEGIN line, and as a DER or OpenSSH key's
 base64 with no head, on one line too; so is a value or key split by
@@ -345,7 +346,8 @@ subagent's label only the page) shows the same words and none reads reversed or 
 answered in its own words: the page and `hk prompt <id> answer` send a label as the row stores it (Claude's words, a
 secret redacted; the server gives Claude its own words), and hk also takes one typed as it is shown. Every client
 writes these characters out the same way wherever it draws outside text (a case's title, a finding, Claude's words, a
-tool's output); `--json` and `hk run --raw` into a pipe keep them as they came. **Allow** has no
+tool's output); `--json` and `hk run --raw` into a pipe keep the other outside text as it came (a prompt's own texts are
+written out already, `--json` included). **Allow** has no
 confirm: the tap is the approval. **Deny** takes an optional reason. A question shows each option as a button (toggles
 when several can be chosen) and an **Other** box for typed words; typing clears the choice and a tap clears the text. A
 lone single choice answers on its tap; otherwise Send, or Enter in the box, waits until every question has an answer. A

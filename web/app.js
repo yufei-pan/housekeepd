@@ -5,12 +5,12 @@
 // (hkcore/web.py); every POST that changes something carries the run code from /api/status.
 //
 // The page's own markup is built with DOM calls, and every text it writes itself goes through el(), setText() or
-// ask(), which write out hkcore/blocks.py BIDI as escapes (md.js bidiEscaped), as every client draws outside text;
-// innerHTML is only ever given the output of renderMarkdown or renderChart, which escape every piece of tool text
-// (and write BIDI out the same way). Edit boxes (`.value`) and data the page sends back keep the text as served. Fix
-// buttons exist only where those renderers or this file made them, and each one confirms with the tool, host and
-// arguments it will run (or, for a tool with a `label`, the server's filled-in label, the host and the tool's
-// description).
+// ask() (the tab's title through bidiEscaped), which write out hkcore/blocks.py BIDI as escapes (md.js bidiEscaped),
+// as every client draws outside text; innerHTML is only ever given the output of renderMarkdown or renderChart, which
+// escape every piece of tool text (and write BIDI out the same way). Edit boxes (`.value`) and data the page sends back
+// keep the text as served. Fix buttons exist only where those renderers or this file made them, and each one confirms
+// with the tool, host and arguments it will run (or, for a tool with a `label`, the server's filled-in label, the host
+// and the tool's description).
 import { bidiEscaped, confirmText, renderMarkdown, safeHref, Settler } from "./md.js";
 import { chartMetrics, makeLimiter, renderChart } from "./chart.js";
 
@@ -48,8 +48,10 @@ const promptCache = new Map();    // prompt id -> {el, linger}: Needs you's rows
 // -- small helpers ------------------------------------------------------------------------------------------
 
 // The page's own elements. A string child and a `title` (a tooltip) are drawn, so hkcore/blocks.py BIDI is written out
-// in them as escapes (bidiEscaped), as every client draws outside text; every other attribute (data-*, value, href) is
-// data the page or the browser reads back, kept as it came.
+// in them as escapes (bidiEscaped), as every client draws outside text; every other attribute is kept as it came:
+// data-*, value and href are data the page or the browser reads back, while a `placeholder` is drawn and an
+// `aria-label` is spoken, and each is the page's own words today (a caller that passes server text as one escapes it
+// first, with bidiEscaped).
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {

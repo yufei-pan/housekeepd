@@ -2360,7 +2360,8 @@ entries go last, in the same commit as the change:
 - Changed: every client writes out `blocks.BIDI` (the bidi controls, the line and paragraph separators and the tag
   characters) as escapes such as `\u202e` wherever it draws outside text, not only in a prompt. The page does it in
   `el()`'s string children and its `title`, in a new `setText()` and `ask()`, through which app.js makes every other
-  text write and every confirm (a source test reads app.js for any other), and in `md.js` `esc()`, by a new exported
+  text write and every confirm, and the tab's title through `bidiEscaped` (a source test reads app.js for a text write, a
+  confirm or a tab title made any other way), and in `md.js` `esc()`, by a new exported
   `bidiEscaped` from a class equal to `blocks.BIDI`, held to `blocks.bidi_escaped` by a test over all 142 members and
   their neighbours. `term.safe()` and `defuse()` write them out where they showed U+FFFD, then make every other control
   character U+FFFD; `hk` and the TUI end a multi-line part's lines at `\n`, `\r\n` and `\r` only (`term.lines`), so a
@@ -2369,8 +2370,10 @@ entries go last, in the same commit as the change:
   into the notes by Noise or Should have pushed is redacted first, then written out. A button's `data-action`, a chart's
   `data-spec` and a link's or an image's target get the markup escape alone, so a bidi control in a button's argument
   is sent as the tool wrote it, no longer as U+FFFD, and an edit box holds the text as stored. `bidi_escaped` moves to
-  `blocks.py` beside `BIDI` (`agent.bidi_escaped` still resolves). Nothing the API serves changes; `hk`'s and the
-  TUI's printed text, a push's text and a button's action do.
+  `blocks.py` beside `BIDI` (`agent.bidi_escaped` still resolves). What the API serves stays as stored, with one
+  exception: the line a Noise or Should have pushed tap writes into a host's notes and the case's timeline
+  (`quoted_title`) is now stored redacted, with these characters written out. `hk`'s and the TUI's printed text, a
+  push's text and a button's action change too.
 - Why we had to change: outside a prompt the clients drew the same characters four ways. The page drew a bidi control
   in plain text as it came, so it could reverse the words around it, and a tag character drew nothing; `md.js` wrote
   U+FFFD for the bidi controls and passed the separators and the tag characters; a push passed them; `hk` and the TUI
@@ -2382,7 +2385,7 @@ entries go last, in the same commit as the change:
   client parses itself: written out before the page's parse, a status line whose separator stands between its level and
   its key is no longer a finding, and an action fence's JSON turns an escape back into the character after any server
   pass. So each client needed its own escape at the draw whatever the server did, and the per-field route would have
-  added a second mechanism beside it: some 40 calls over about 10 routes, a second field for every text a client
+  added a second mechanism beside it: an estimated 40+ calls over about 10 routes, a second field for every text a client
   sends back or matches (a finding's key, the notes), and a list of fields that is never complete. And a rewrite made
   where text enters the store, before the redaction, lets a token show: the escape's last hex digit joins a token right
   after a separator or a tag character, and the token's pattern no longer finds it.
@@ -2392,9 +2395,12 @@ entries go last, in the same commit as the change:
   listed is covered. 2026-11-03's "computed once by the server and sent as data" holds wherever the server can send
   the result; where a client must parse the text itself, it uses one list held by a parity test, and plain fields use
   that same function rather than a second mechanism. What the page reads back as data (a data attribute, a link's
-  target, an edit box) is not drawn and keeps the text. A one-line form flattens first (a control character or a
-  separator a space) and rewrites after, in every client alike, and a rewrite that can join a token runs after the
-  redaction. This narrows 2026-12-12 "A prompt keeps why it was asked" and 2026-12-13 "A text a client draws and sends
-  back is two fields" ("escaped once, on the server") to what they built: a prompt's texts escaped where they are
-  stored, and the drawn form (`shown`) a prompt's view sends beside the key an answer matches, which stay, since `hk
-  prompt <id> answer` takes a label typed as it is drawn; every other text is written out where it is drawn.
+  target, an edit box) is not drawn and keeps the text. The clients' and the push sender's one-line forms flatten
+  first (a control character or a separator a space) and rewrite after; a prompt's stored fields are the exception:
+  they are written out before they are made one line (2026-12-13 "A text a client draws and sends back is two
+  fields"), so a separator shows as its escape there. A rewrite that can join a token runs after the redaction. This
+  narrows 2026-12-12 "A prompt keeps why it was asked" ("escaped once where it is stored") and 2026-12-13 "A text a
+  client draws and sends back is two fields" ("escaped once, on the server") to the server-side escapes that stay: a
+  prompt's stored texts, the prompt's case title and a question's header and an option's description in its view,
+  and the drawn form (`shown`) its view sends beside the key an answer matches, since `hk prompt <id> answer` takes a
+  label typed as it is drawn; every other text is written out where it is drawn.

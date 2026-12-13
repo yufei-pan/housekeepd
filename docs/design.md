@@ -2097,8 +2097,9 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   JSON is read by the page), and a text that is matched, parsed or sent back (a finding's key, the notes, an answer)
   must stay as stored; so the API, `--json` and `hk run --raw` into a pipe keep the characters. The page writes them
   out in `el()`'s string children and its `title` (a tooltip; no other attribute: `data-*`, `value` and `href` are
-  data), in `setText()` and `ask()`, through which app.js makes every other text write and every confirm (a test reads
-  app.js for any other), and in `md.js` `esc()`; a button's `data-action`, a chart's `data-spec` and a link's or an
+  data), in `setText()` and `ask()`, through which app.js makes every other text write and every confirm, and on the tab's
+  title through `bidiEscaped` (a test reads app.js for a text write, a confirm or a tab title made any other way), and in
+  `md.js` `esc()`; a button's `data-action`, a chart's `data-spec` and a link's or an
   image's target get the markup escape alone, and an edit box (`.value`: the notes, typed words) holds the text as
   stored, since a save writes it back. `term.safe()` and `defuse()` write them out first, then make every other
   control character U+FFFD; `hk` and the TUI end a multi-line part's lines at `\n`, `\r\n` and `\r` only
@@ -2106,8 +2107,9 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   first and each run of spaces one, then writes out the rest: a push's title and button labels, the summary's and the
   digest's lines, and the fix confirm on the page (`confirmText`) and in the TUI (`confirm_words`). The push sender
   writes them out after the redaction (`Notifier._attempt`, `shown_body`), and a case title quoted into the notes
-  (`quoted_title`) is redacted first: written out before the patterns read a text, an escape's last hex digit can join
-  a token, which its pattern then misses.
+  (`quoted_title`: the line a Noise or Should have pushed tap writes into the notes and the timeline, stored redacted
+  and written out) has its colour spans stripped and is redacted before it is made one line and written out: written
+  out before the patterns read a text, an escape's last hex digit can join a token, which its pattern then misses.
 - *Why a prompt asks.* The request's own reason fields become one line, `why`, once, where the request is read
   (`prompt_why`, in `_open_prompt`): `decision_reason` as Claude Code forwards it (its own sentence, or a PreToolUse
   hook's words when the hook asked); then `decision_reason_type` ("source: classifier", "source: rule", "source:
@@ -2781,7 +2783,8 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
 
 - **The door.** Every answer of the API is redacted where it leaves (`web._Handler._json` and the run stream: The page
   and the API), so the page, `hk`, `hk --json` and a Claude Code turn that runs `hk` all read `[redacted]` where a key
-  sat in a log. The store keeps text raw, for four reasons: the known set changes (a file added to `secret_paths` or a
+  sat in a log. The store keeps text as it came (but for the prompt fields below, stored with their bidi controls,
+  separators and tag characters written out, after the redaction), for four reasons: the known set changes (a file added to `secret_paths` or a
   rotated key counts at once, also for text stored before it was known); one door, not every writer (dozens of writers
   reach the store, and a rule each writer keeps is one each new writer can lose); over-redaction can be undone (the
   exact line of a key file is redacted wherever it appears: take the line out of the file and the text is back); and

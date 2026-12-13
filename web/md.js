@@ -1,14 +1,13 @@
 // The markdown stream for the page (docs/design.md): plain markdown plus fenced typed blocks.
 //
-// Tool output is untrusted (journal lines, process names, firewatcher bodies). Every piece of it goes through
-// esc() before it is placed between the fixed tags this file writes, so raw HTML, event handlers and planted
+// Tool output is untrusted (journal lines, process names, firewatcher bodies). Every piece of it that is drawn goes
+// through esc() before it is placed between the fixed tags this file writes, so raw HTML, event handlers and planted
 // script never become markup, and hkcore/blocks.py BIDI is written out as escapes (bidiEscaped), as every client
-// draws outside text; what the page reads back as data (a button's action, a chart's spec) and a link's or an
-// image's target get the markup escape alone (escMarkup) and stay as they came. Links keep only http(s) and
-// relative targets, images only files of the run's own folder. Fences follow hkcore/blocks.py (CommonMark): a
-// fence closes only on the same character with at least the opening length, an unclosed fence runs to the end, and
-// only \n, \r\n and \r end lines -- so text inside a `log`
-// fence can never become a finding or a button.
+// draws outside text. The rest takes the markup escape alone (escMarkup) and stays as it came: what the page reads
+// back as data (a button's data-action, a chart's data-spec) and a link's or an image's target (href, src). Links
+// keep only http(s) and relative targets, images only files of the run's own folder. Fences follow hkcore/blocks.py
+// (CommonMark): a fence closes only on the same character with at least the opening length, an unclosed fence runs
+// to the end, and only \n, \r\n and \r end lines, so text inside a `log` fence can never become a finding or a button.
 
 export const LEVELS = { ok: 0, note: 1, warn: 2, fail: 3 };
 const SYNONYMS = { good: "ok", info: "note", warning: "warn", error: "fail", crit: "fail", critical: "fail",
@@ -18,7 +17,7 @@ const LOG_FOLD = 20;
 
 // "=" and "`" too: no attribute-shaped text (` onerror=`) survives even as plain characters
 const HTML_CHARS = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "=": "&#61;", "`": "&#96;" };
-// C0/C1 controls other than tab and newline: U+FFFD wherever text is drawn
+// C0/C1 controls other than tab and newline: U+FFFD where text is drawn (the fix confirm's one line makes them a space)
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 // hkcore/blocks.py BIDI, exactly (a test holds the two to each other over every member): the bidi marks and overrides
 // that can make text read backwards, the line and paragraph separators, and the tag block, which draws nothing
