@@ -77,8 +77,13 @@ PROMPT_WHY_MAX = 500    # characters of a prompt's `why`, cut at a word: the 33 
 # whole beside a path and our labels, and is still a short paragraph on a phone
 PUSH_WHY_MAX = 300    # characters of the reason line on a prompt's push, its lead-in too: a fixed reason sentence of Claude
 # Code's, about 200 (PROMPT_WHY_MAX's comment), with the 23-character lead-in and the source and the code beside it (about
-# 20 and 40 more) fits whole, so a cut takes the path, which comes last and which the command shows already; and a push
-# stays a few lines
+# 20 and 40 more) fits whole, so a cut takes the path, which comes last: the prompt's own input, which the page and `hk`
+# show whole, holds it, and on a push only a Bash command with buttons carries that input (a push that is a link has
+# none, so there a long reason can push the path out); and a push stays a few lines
+KEY_NAME_MAX = 40    # characters of a request key's name in its journal line: the longest name in Claude Code's 2.1.346
+# text is `decision_reason_hook_plugin_id`, 30
+KEYS_MAX = 40    # key names in one journal line: about 25 request names are known in that text, so this keeps
+# every one, with room for what a later version adds
 STDERR_WAIT_S = 1.0    # for the last of stderr once the process is gone
 KILL_WAIT_S = 1.0
 STRICT_MODE = "default"
@@ -127,41 +132,65 @@ ALLOW_WHY = ("This command or plan holds what reads as a secret, which housekeep
 # (`why_line`). Claude Code's words only ever show; nothing reads them for meaning.
 WHY_LEAD = "Why Claude Code asked: "
 NO_REASON = "Claude Code gave no reason"
+WHY_WORDS = ("decision_reason", "hook_asked")    # the reason fields that are sentences, and may carry terminal codes
+# around a path (`\x1b[1m/home\x1b[22m`), which a client would show as `[1m/home [22m`
 _BIDI_CHARS = re.compile("[%s]" % BIDI)
 
 
 def bidi_escaped(text):
-    """`text` with each bidi or format character (blocks.BIDI) written out as `visible`'s escape (`\\u202e`): outside
-    text that a client draws as it is would have the eye read it reversed, and the terminal shows such a character as
-    U+FFFD, so this is made once, where the text is stored, and every client shows the same words. Not `visible`: that
-    would escape every accent and dash in Claude Code's own sentences."""
+    """`text` with each character of blocks.BIDI (the bidi controls, the line and paragraph separators and the tag
+    characters) written out as `visible`'s escape (`\\u202e`): outside text that a client draws as it is would have the
+    eye read it reversed, and the terminal shows such a character as U+FFFD, so this is made once, where the text is
+    stored, and every client shows the same words. Not `visible`: that would escape every accent and dash in Claude
+    Code's own sentences."""
     return _BIDI_CHARS.sub(lambda m: m.group().encode("unicode_escape").decode(), text)
 
 
 def prompt_why(request):
     """Why Claude Code asked, as it says in a `can_use_tool` request, in one line, "" when it gives no reason: the
-    reason in its own words (`decision_reason`), then which of its checks asked (`decision_reason_type`: `classifier`,
-    `rule`, `mode`, ...) and its code (`decision_reason_code`: a closed set of its own, such as
-    `classifier_transcript_too_long`), what the hook that asked says when a hook asked with a rule or a check
-    (`hook_asked`), and last the path that set it off (`blocked_path`, which the command shows already, so a cut takes
-    it). Each only when it is a text with something in it. Raw, not redacted: `_open_prompt` redacts, escapes and cuts
-    it. `title` is left out: it is the prompt's own sentence ("Claude wants to read foo.txt"), which says what is asked
-    and not why, and the command shows that already."""
+    reason as Claude Code forwards it (`decision_reason`: its own sentence, or a PreToolUse hook's words when the hook
+    asked), then which of its checks asked (`decision_reason_type`: `classifier`, `rule`, `mode`, ...) and its code
+    (`decision_reason_code`: one of Claude Code's own codes, such as `classifier_transcript_too_long`; new values are
+    additive), what the hook that asked says when a PreToolUse hook asked with a rule or a check (`hook_asked`), and last
+    the path that set it off (`blocked_path`; the prompt's own input holds it too, so a cut takes it first). Each only
+    when it is a text with something in it; terminal codes are taken out of the two that are sentences (WHY_WORDS), as a
+    path is data and stays as it came. Raw, not redacted: `_open_prompt` redacts, escapes and cuts it. `title` is left
+    out: it is the prompt's own sentence ("Claude wants to read foo.txt"), which says what is asked and not why, and the
+    command shows that already."""
     parts = []
     for field, form in (("decision_reason", "%s"), ("decision_reason_type", "source: %s"),
                         ("decision_reason_code", "code: %s"), ("hook_asked", "a hook asked: %s"),
                         ("blocked_path", "the path that triggered it: %s")):
         value = request.get(field)
+        if isinstance(value, str) and field in WHY_WORDS:
+            value = scrub.ANSI_RUN.sub("", value)
         if isinstance(value, str) and value.strip():
             parts.append(form % value)
     return "; ".join(parts)
+
+
+_NOT_NAME = re.compile("[^A-Za-z0-9_]")
+
+
+def key_names(value):
+    """The top-level key names of a `can_use_tool` request or a `permission_denials` entry as one text for the journal,
+    never a value: the request's fields are known only from Claude Code's SDK docs and its binary's text, and this is
+    how a real request shows which names it carries (which is where a field for `prompt_why` comes from). A name is
+    text from outside: sorted, cut at KEY_NAME_MAX characters, any character outside [A-Za-z0-9_] shown as `?`, and
+    at most KEYS_MAX of them with the rest counted, so a key can't put words of its own in the log."""
+    names = sorted({_NOT_NAME.sub("?", str(name)[:KEY_NAME_MAX]) for name in value})
+    text = ", ".join(names[:KEYS_MAX])
+    if len(names) > KEYS_MAX:
+        text += ", and %d more" % (len(names) - KEYS_MAX)
+    return text or "none"
 
 
 def why_line(kind, why):
     """The line every client shows under a prompt for its row's `why`, built here and nowhere else. A command or a
     tool's call with none says so, so the absence shows; a question or a plan, which asks the person by its nature,
     shows one only when Claude Code gave a reason. A row from before the column (NULL) has no record of one, so it
-    shows nothing and can't claim there was none (the start voids such a row's prompt, so none is shown today)."""
+    shows nothing and can't claim there was none (the start voids such a row's open prompt; one it could not void shows
+    no line)."""
     if why is None:
         return ""
     if why:
@@ -531,6 +560,11 @@ class AgentRunner:
     @staticmethod
     def _log(what, exc):
         sys.stderr.write("housekeepd: %s: %s\n%s" % (what, exc, "".join(traceback.format_exception(exc))))
+
+    @staticmethod
+    def _note(text):
+        """A line for the journal that is no failure, in `_log`'s form."""
+        sys.stderr.write("housekeepd: %s\n" % text)
 
     # -- on or off -----------------------------------------------------------------------------------
 
@@ -1460,10 +1494,10 @@ class AgentRunner:
     def _open_prompt(self, proc, request_id, request):
         """A `can_use_tool` becomes a row and a memory entry. In `closing` nothing can answer it: the Stop path. Its
         `why` is `prompt_why`'s line, redacted before its cut to PROMPT_WHY_MAX (half a secret is one no redaction can
-        match), and its bidi and format characters are written out as escapes, as the description's are, so the page,
+        match), and its characters of blocks.BIDI are written out as escapes, as the description's are, so the page,
         the push and the terminal show the same text (not in `_seen`: `shown` is what an Allow compares). What is read
-        of it is bounded too: a character is at most 4 bytes, so 4 * PROMPT_WHY_MAX bytes hold every character the cut
-        can keep."""
+        of it is bounded too: a character is at most 4 bytes, so 4 * PROMPT_WHY_MAX bytes hold at least the
+        PROMPT_WHY_MAX characters the cut can keep (more of them when a redaction shortens the text)."""
         name = request.get("tool_name") if isinstance(request.get("tool_name"), str) else "tool"
         tool = self._seen(one_line(name))[:LABEL_MAX]
         kind = PROMPT_KINDS.get(name, "tool")
@@ -1557,9 +1591,12 @@ class AgentRunner:
         """A result's permission_denials: a Read a rule stopped shows only here. What a prompt led to isn't a block;
         nor, once stdin has closed, is a call that failed because no prompt could be sent."""
         denials = event.get("permission_denials")
-        for denial in denials if isinstance(denials, list) and proc.stdin is not None else []:
+        open_stdin = proc.stdin is not None
+        for denial in denials if isinstance(denials, list) else []:
+            if isinstance(denial, dict):
+                self._note("a permission_denials entry carries the keys: %s" % key_names(denial))
             id = denial.get("tool_use_id") if isinstance(denial, dict) else None
-            if isinstance(id, str) and id not in proc.prompted:
+            if open_stdin and isinstance(id, str) and id not in proc.prompted:
                 self._blocked(proc, id, self._tool_label(denial.get("tool_name"), denial.get("tool_input")))
 
     # -- a spawn ------------------------------------------------------------------------------------------
@@ -2116,6 +2153,7 @@ class AgentRunner:
         request = event.get("request") if isinstance(event.get("request"), dict) else {}
         subtype = request.get("subtype")
         if subtype == "can_use_tool":
+            self._note("a can_use_tool request carries the keys: %s" % key_names(request))
             try:
                 self._open_prompt(proc, event.get("request_id"), request)
             except Exception as e:    # a prompt that was never recorded can't be answered by anyone: deny it, or it hangs

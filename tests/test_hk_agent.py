@@ -14,7 +14,7 @@ import pytest
 
 from hkcore import agent as agent_module
 from hkcore import agentrules, notify
-from hkcore.agent import AgentOff, AgentRunner, prompt_push
+from hkcore.agent import AgentOff, AgentRunner, key_names, prompt_push
 from hkcore.agentrules import NO_WORDS
 from hkcore.cases import CaseBook, needs_you
 from hkcore.config import AgentConfig, Config, load_hosts
@@ -1600,6 +1600,11 @@ WHYS = [  # (what the request carries beside BASH's fields, the row's `why`)
      "Path is outside allowed working directories"),
     ("a path", {"blocked_path": "/etc/shadow"}, "the path that triggered it: /etc/shadow"),
     ("a path with a control character", {"blocked_path": "/srv/\x1b[2Jdata"}, "the path that triggered it: /srv/ [2Jdata"),
+    ("terminal codes in a reason", {"decision_reason": "removes \x1b[1m/home\x1b[22m"}, "removes /home"),
+    ("terminal codes in what the hook said", {"hook_asked": "\x1b[31mneeds a look\x1b[0m"},
+     "a hook asked: needs a look"),
+    ("a reason of nothing but terminal codes", {"decision_reason": "\x1b[1m\x1b[0m", "blocked_path": "/srv/data"},
+     "the path that triggered it: /srv/data"),
     ("the check that asked", {"decision_reason_type": "classifier"}, "source: classifier"),
     ("its code", {"decision_reason_code": "classifier_transcript_too_long"}, "code: classifier_transcript_too_long"),
     ("the hook that asked", {"hook_asked": "Needs a person for anything under /srv"},
@@ -1663,6 +1668,25 @@ def test_a_known_secret_across_the_cut_of_the_reason_on_a_push_is_redacted_whole
     assert len(line) <= 300 and "KNOWN" not in body
 
 
+def test_a_pattern_secret_across_the_cut_of_why_is_redacted_whole(runner, fake, clock):
+    reason = "a" * 470 + " " + SECRET + " word" * 20    # not a configured secret: only the scrubber's rules know it; as
+    play(fake, [{"ask": {**BASH, "decision_reason": reason}}])    # sent, the 500 cut falls inside it
+    cid = runner.ask(None, "go", clock.t)
+    why = asked(runner, cid)["why"]
+    assert why.startswith("a" * 470 + " [redacted] word word") and why.endswith("word\u2026") and len(why) <= 500
+    assert SECRET[:8] not in why
+
+
+def test_a_pattern_secret_across_the_cut_of_the_reason_on_a_push_is_redacted_whole(runner, clock):
+    runner.config.page_url = PAGE
+    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "",
+              "why": "a" * 250 + " " + SECRET + " word" * 20}    # the 300 cut, lead-in too, falls inside it as stored
+    body = prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)["body"]
+    line = body.split("\n\n")[-1]
+    assert line.startswith("Why Claude Code asked: " + "a" * 250 + " [redacted] word word") and line.endswith("word\u2026")
+    assert len(line) <= 300 and SECRET[:8] not in body
+
+
 CLASSIFIER_REASON = "Deleting the files under /srv/data was not something you asked for, so it needs approval"
 
 
@@ -1723,7 +1747,7 @@ def test_a_question_or_a_plan_shows_the_reason_it_came_with_and_no_line_without_
                     ("", "", "", asks)]    # it asks you by its nature: no reason, no line
 
 
-def test_bidi_and_format_characters_are_written_out_once_for_the_page_the_push_and_the_terminal(runner, fake, clock):
+def test_bidi_characters_are_written_out_once_for_the_row_the_page_and_the_push(runner, fake, clock):
     asking = {**BASH, "description": "show\u202e gnp.exe", "decision_reason": "open\u202e x\u2066y\u2029z",
               "blocked_path": "/srv/\U000e0041\u200fq"}
     cid, prompt = prompting(runner, fake, clock, asking)
@@ -1741,6 +1765,41 @@ def test_accents_and_dashes_in_claude_codes_words_are_kept(runner, fake, clock):
     play(fake, [{"ask": {**BASH, "decision_reason": "Le chemin est hors du dossier autoris\u00e9 \u2014 v\u00e9rifiez"}}])
     cid = runner.ask(None, "go", clock.t)
     assert asked(runner, cid)["why"] == "Le chemin est hors du dossier autoris\u00e9 \u2014 v\u00e9rifiez"
+
+
+def test_a_request_key_the_code_does_not_read_is_logged_by_name_and_never_its_value(runner, fake, clock, capsys):
+    play(fake, [{"ask": {**BASH, "decision_reason": "REASON-WORDS",
+                         "more_keys": {"novel_field": "VALUE-NOT-LOGGED", "nested": {"inner_name": "INNER-VALUE"}}}}])
+    cid = runner.ask(None, "go", clock.t)
+    asked(runner, cid)
+    err = capsys.readouterr().err
+    keys = [line for line in err.splitlines() if line.startswith("housekeepd: a can_use_tool request carries the keys: ")]
+    assert keys == ["housekeepd: a can_use_tool request carries the keys: decision_reason, description, display_name, "
+                    "input, nested, novel_field, subtype, tool_name, tool_use_id"]    # sorted; the request's own keys too
+    for value in ("VALUE-NOT-LOGGED", "inner_name", "INNER-VALUE", "REASON-WORDS", "touch /srv/data/x"):
+        assert value not in err
+
+
+def test_a_denial_entrys_key_names_are_logged_and_never_its_values(runner, fake, clock, capsys):
+    denial = {"tool_use_id": "t1", "tool_name": "Bash", "tool_input": {"command": "echo COMMAND-NOT-LOGGED"},
+              "novel_field": "VALUE-NOT-LOGGED"}
+    play(fake, [{"event": {"type": "result", "subtype": "success", "is_error": False, "result": "done",
+                           "permission_denials": [denial, {"tool_use_id": "t2"}]}}])
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    err = capsys.readouterr().err
+    assert [line for line in err.splitlines() if "permission_denials entry" in line] == [
+        "housekeepd: a permission_denials entry carries the keys: novel_field, tool_input, tool_name, tool_use_id",
+        "housekeepd: a permission_denials entry carries the keys: tool_use_id"]
+    assert "NOT-LOGGED" not in err
+
+
+def test_key_names_are_sorted_cut_and_counted_so_outside_text_cannot_flood_the_log():
+    names = key_names({"b": 1, "a": 2, "x" * 100: 3, "an odd\nname\x1b[2J": 4, "tool_use_id": 5})
+    assert names == "a, an?odd?name??2J, b, tool_use_id, " + "x" * 40
+    many = key_names({"key%02d" % i: i for i in range(50)})
+    assert many == ", ".join("key%02d" % i for i in range(40)) + ", and 10 more"
+    assert key_names({}) == "none"
 
 
 def test_a_lone_surrogate_is_storable_and_differs(runner, fake, clock):

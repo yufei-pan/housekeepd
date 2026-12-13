@@ -1008,12 +1008,13 @@ class Fake:
 
     def do_ask(self, step):
         """"description" is sent only when given: Bash and Read requests had one, a question or plan none. So are the
-        reason fields (`REASON_FIELDS`), whatever their values. "until" is a file the call, once allowed, runs until
+        reason fields (`REASON_FIELDS`), whatever their values, and the keys of "more_keys" (a dict), as given: what a
+        real request may carry that no probe showed. "until" is a file the call, once allowed, runs until
         (60 s at most), as `tool`'s does: a command that takes a while after its Allow. An interrupt while it runs is
         not played (a test of one uses a `tool` step). "is_error" is its result's, as `tool`'s."""
         ask = step["ask"]
         extra = {**{k: ask[k] for k in ("agent_id", "requires_user_interaction", "description") if k in ask},
-                 **reasons(ask)}
+                 **reasons(ask), **ask.get("more_keys", {})}
         id, allowed = self.prompt(ask["tool"], ask.get("input", {}), ask.get("parent"), ask.get("withdraw", False),
                                   **extra)
         if allowed is not None:
