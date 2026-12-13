@@ -634,6 +634,22 @@ def test_line_endings_only_is_said_too():
     assert _diff({"f": "a\n"}, {"f": "a\n"}) == ("", [])
 
 
+def test_a_separator_in_a_file_is_one_line_of_the_diff_and_hk_writes_it_out(engine):
+    # A proposed file can't hold one (refused above), but the repo tool it replaces can: that is the diff's "before" side.
+    # str.splitlines() would cut the line at the separator, where no client shows a break; blocks.lines() does not.
+    from hkcore import cli
+    sep, written = chr(0x2028), chr(92) + "u2028"
+    (engine.tools["updates"].path / "lib").mkdir(exist_ok=True)
+    (engine.tools["updates"].path / "lib" / "help.txt").write_text("keep\nsome%shelp\nkeep\n" % sep)
+    made = propose(engine, files={**FILES, "lib/help.txt": "keep\nsome help\nkeep\n"}, replaces=["updates"])
+    diff = review_of(engine, made)["replaces"][0]["diff"]
+    assert "-some%shelp" % sep in diff.split("\n") and "+some help" in diff.split("\n")
+    assert "-some" not in diff.split("\n") and "-help" not in diff.split("\n")    # the cut a splitlines() would make
+    drawn = cli._indented(diff)
+    assert "  -some%shelp\n" % written in drawn and sep not in drawn    # one line, the separator written out
+    assert "  -help\n" not in drawn
+
+
 def test_a_file_too_large_to_diff_says_so_and_is_listed_to_be_shown_whole(engine):
     big = "".join("row %d\n" % i for i in range(2000))
     approved(engine, files={**FILES, "big": big})

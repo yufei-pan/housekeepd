@@ -2313,6 +2313,116 @@ entries go last, in the same commit as the change:
   the requester's field names are known only from its docs, log the key names, each with its type (never the values), of
   the real requests from the first day, so the field list is read from them and not guessed.
 
+## 2026-12-13 A text a client draws and sends back is two fields
+- Changed: every view of an open prompt (`/api/status`, `GET /api/cases/<id>`, and so `hk prompts --json` and
+  `hk ask --json`) writes out the bidi controls, line and paragraph separators and tag characters (`blocks.BIDI`) of
+  the rest of a prompt's outside text as escapes such as `\u202e`, as the reason line and the description already were:
+  `tool` and `subagent` where the row is stored (and so `say`), a plan's and a question's `shown` and the case's
+  `title` where the view is built, a question's `header` and an option's `description` in place. Each question and
+  option gains `shown`, its words in that form, beside `question` and `label`, which stay as the row keeps them, as an
+  answer names them. The page, `hk` and `hk tui` draw `shown`; the page and `hk prompt <id> answer` send `question`
+  and `label`, and `hk prompt <id> answer` also takes a label typed as it is drawn, when no question can take the word
+  as stored. A push's question or plan
+  line gets the same escape after its redaction, and a plan's first line ends only at `\n`, `\r\n` or `\r`, as on the
+  page. The `asked` line on a case quotes a question's words, the answers and a typed deny reason in the escaped form.
+  A prompt's `description` is one line (made one line after its escapes), and the push and `hk` draw it behind
+  `Claude's description: ` as the page does (`blocks.DESCRIPTION_LEAD`).
+- Why we had to change: the reason line's change (2026-12-12 "A prompt keeps why it was asked") wrote its bidi
+  characters out once, on the server, and left the prompt's other outside text drawn as it came: a reversing mark in a
+  question, a plan, a tool's name, a subagent's label or a case's title could have the eye read words backwards on the
+  page, and in a push where one carried it (a question's or a plan's first line, the tool's name); a tag character
+  drew nothing, and the terminal showed U+FFFD for them. And Claude writes the description, which `hk` drew as lines of
+  its own with the reason line's indent and no lead, and a push drew it behind no lead either: a description
+  that read "Why Claude Code asked: ..." passed for the reason line, which is Claude Code's own words and not Claude's.
+- Original design was wrong because: a question's words and an option's label were one field with two jobs: what a
+  client draws, and the key it sends back, by which the server matches the answer. A display rewrite could not go into
+  that field without breaking the match, so the field could only be drawn as it came. The redaction had already met
+  this: the server matches an answer in raw or redacted words because clients had only the redacted ones.
+- Lesson: where a client both draws a text and sends it back as a key, send the key as stored and the drawn form beside
+  it from the first version, and have every client draw the one and send the other; a later display rewrite then
+  changes nothing that is matched. A client that takes typed words matches the key first and the drawn form only where
+  no question takes the word as a key, as a tool that edits text copied from a view does (LESSONS.md). That lesson asks
+  for exactly one match, and this code does not meet it: it takes the first match (the first question that can take the
+  word, its first option not taken yet), the stored form before the drawn form across every question, because two
+  options drawn alike are rare and each word typed still takes one of them. Outside commentary that sits among the
+  server's own lines (Claude's description, above the reason) is one line behind a lead that names who wrote it, so it
+  can't pass for the server's line; what is asked (a command, a question, a plan) is drawn whole in a frame of its own,
+  and the server's line comes last. This
+  refines 2026-12-12's "A prompt keeps why it was asked"
+  (what a viewer can't draw alike is escaped once, where it is stored): each field is escaped once, on the server,
+  where it is stored or, when the stored text is also matched or compared as it is (a plan's `shown`, a question's
+  and an option's words), where its view is built: the stored words stay raw there, and only the form built for the
+  view is escaped. This is 2026-11-04's "one field, one meaning" for a text with two
+  audiences, and LESSONS.md's "the machine's field is the default and the human's the extra": a client that forgets the
+  extra draws the raw text, where people notice, and still answers right.
+
+## 2026-12-13 A display rewrite is made where each client draws
+- Changed: every client writes out `blocks.BIDI` (the bidi controls, the line and paragraph separators and the tag
+  characters) as escapes such as `\u202e` wherever it draws outside text, not only in a prompt. The page does it in
+  `el()`'s string children and its `title`, in a new `setText()` and `ask()`, through which app.js makes every other
+  text write and every confirm, and the tab's title through `bidiEscaped` (a source test reads app.js for a write to
+  `textContent`, `innerText`, `outerText` or `nodeValue` outside `setText()`, a `confirm(` outside `ask()`, a
+  `document.title` write without `bidiEscaped`, and a `createTextNode`; it does not read `innerHTML`, which takes only
+  the renderers' output), and in `md.js` `esc()` and `inlineText()` (a paragraph's, a cell's and a link label's text),
+  by a new exported `bidiEscaped` from a class equal to `blocks.BIDI`, held to `blocks.bidi_escaped` by a test over
+  every code point but the surrogates (all 142 members, the neighbours of each range, and one text of all the rest).
+  `term.safe()` and `defuse()` write them out where they showed U+FFFD, then make every other control character U+FFFD
+  (`defuse()` keeps `\n` and `\t`); `hk` and the TUI end a multi-line part's lines, and the server a proposed tool's
+  diff's, at `\n`, `\r\n` and `\r` only (`blocks.lines`, named `term.lines` in the terminal code), so a separator, a
+  vertical tab, a form feed, NEL and U+001C to U+001E no longer break a line there. Where the server or the TUI takes a
+  line or a few out of a longer text (a case's title or why, a settled note's why, a run's reason, a failure's last
+  line, a verdict's lines), the cut still ends at any line break `str.splitlines()` knows: only where the part ends
+  moves, and its characters are written out where it is drawn. A push's title, body and button labels are written out
+  after the redaction (a separator in a one-line form is a space, as before). A button's `data-action`, a chart's
+  `data-spec` and a link's or an image's target get the markup escape alone, so a bidi control in a button's argument is
+  sent as the tool wrote it, no longer as U+FFFD, and an edit box holds the text as stored. `bidi_escaped` moves to
+  `blocks.py` beside `BIDI` (`agent.bidi_escaped` still resolves). What the API serves stays as stored, but for the
+  server-side escapes the Lesson names (a prompt's own stored texts and the `asked` line on its case, its case title, a
+  question's header and an option's description, and `shown`); the table of every outside text's forms is in
+  docs/design.md. The line a Noise or Should have pushed tap writes into a host's notes and the case's timeline
+  (`quoted_title`) gets a space for each of these characters, as it does for a control character; it is neither written
+  out nor redacted there, and the door redacts the notes where they are served, as for every text. `hk`'s and the TUI's
+  printed text, a push's text and a button's action change too.
+- Why we had to change: outside a prompt the clients drew the same characters four ways. The page drew a bidi control
+  in plain text as it came, so it could reverse the words around it, and a tag character drew nothing; `md.js` wrote
+  U+FFFD for the bidi controls and passed the separators and the tag characters; a push passed them; `hk` and the TUI
+  showed U+FFFD on a one-line row, and a separator broke a multi-line part's line. The operator decides Dismiss,
+  Resolve, Expected and the fix buttons from these words, and anyone who can write a log line or a name on a watched
+  host, or a page a model reads, can put such a character into them. None was seen in 40 days of stored text.
+- Original design was wrong because: the two changes before this one wrote the characters out once, on the server,
+  field by field, and planned the same for every other text. That route can't reach the markdown stream, which each
+  client parses itself: written out before the page's parse, a status line whose separator stands between its level and
+  its key is no longer a finding, and an action fence's JSON turns an escape back into the character after any server
+  pass. So each client needed its own escape at the draw whatever the server did, and the per-field route would have
+  added a second mechanism beside it: an estimated 40+ calls over about 10 routes, a second field for every text a client
+  sends back or matches (a finding's key, the notes), and a list of fields that is never complete. And a rewrite made
+  where text enters the store, before the redaction, lets a token show: the escape's last hex digit joins a token right
+  after a separator or a tag character, and the token's pattern no longer finds it. The notes line first answered that
+  with a redaction of its own inside `quoted_title`, before the escape; the problem moved to the order of that
+  redaction, the strip of colour spans and the one-line pass, and each review round found a token one of them joined
+  after the redaction. So the notes line stores no escape: a space for each character leaves nothing to join a token,
+  and the door is its only redaction.
+- Lesson: a rewrite that only changes how characters show is made by the functions each client already draws outside
+  text through, one per language from one list, the page's copy held to the list by a test over every code point but the
+  surrogates; the API serves text as stored, so nothing a client parses, matches or sends back carries the rewrite, and
+  a text nobody listed is covered. 2026-11-03's "computed once by the server and shipped as data" holds wherever the
+  server can send the result; where a client must parse the text itself, it uses one list held by a parity test, and
+  plain fields use that same function rather than a second mechanism. The page's markdown (its emphasis and colour
+  spans) reads a text as it came and writes the escape last: parse, then escape, since an escape ends in a hex digit, a
+  word character, and moves where an emphasis opens or closes. The terminal's colour spans and code spans come out the
+  same either way: their patterns have no boundary rule, and an escape holds none of their delimiters. What the page
+  reads back as data (a data attribute, a link's target, an edit box) is not drawn and keeps the text. The clients' and
+  the push sender's one-line forms flatten first (a control character or a separator a space) and rewrite after; a
+  prompt's stored fields are the exception: they are written out before they are made one line (2026-12-13 "A text a
+  client draws and sends back is two fields"), so a separator shows as its escape there. A rewrite that can join a token
+  runs after the redaction, or is not stored: a text quoted into the store (a case title in the notes) gets a space for
+  a character, never an escape, so nothing stored can join a token and the door's redaction is the only one. This
+  narrows 2026-12-12 "A prompt keeps why it was asked" ("escaped once where it is stored") and 2026-12-13 "A text a
+  client draws and sends back is two fields" ("escaped once, on the server") to the server-side escapes that stay: a
+  prompt's stored texts and the `asked` line on its case, the prompt's case title and a question's header and an
+  option's description in its view, and the drawn form (`shown`) its view sends beside the key an answer matches, since
+  `hk prompt <id> answer` takes a label typed as it is drawn; every other text is written out where it is drawn.
+
 ## 2026-12-13 No ask rule of ours where a judge that reads intent decides
 - Changed: what a turn's settings hold (`agentrules.settings_for`, passed to Claude Code as `--settings`). `ask` is the
   site's list alone: the core has no ask rule, in place of one per `hk` word that isn't a read, the `hk tool` verbs,

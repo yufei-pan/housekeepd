@@ -91,7 +91,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
 | `guests` | Proxmox VMs and containers on a host |
 | `inventory` | what is on each host, every 6 hours: packages, what runs from no package, hand-written units, named folders, containers, and what each exposes; housekeepd keeps the rows as the host's history |
-| `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record (a pacman host's running kernel by the known-exploited list's kernel entries); pushes only what is known exploited and runs, or remote, no login and high impact on an exposed program, and on Ubuntu not what Ubuntu's own record says this release doesn't have (or, for an exposed one, hasn't triaged yet); its card is one summary line (counting what it could not tell), the findings, and two lines where they apply (a source that didn't answer; a known-exploited push Debian rates unimportant), and its detail names the rest |
+| `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record (the running kernel of a pacman host by the known-exploited list's kernel entries, and of a RHEL-family host by Red Hat's record of each for its main product, which Rocky and Alma follow, an entry Red Hat doesn't judge for its release counted as not judged; a RHEL host on extended support may see a kernel flaw it already fixed shown as open, naming the main release's newer build or, where the main product says the flaw stands, no build ("no fix yet" with Red Hat's word, or "no fix" for Will not fix and Out of support scope), until it runs the main release's fix, once Red Hat lists one there); pushes only what is known exploited and runs, or remote, no login and high impact on an exposed program, and on Ubuntu not what Ubuntu's own record says this release doesn't have (or, for an exposed one, hasn't triaged yet); its card is one summary line (counting what it could not tell), the findings, and two lines where they apply (a source that didn't answer; a known-exploited push Debian rates unimportant), and its detail names the rest |
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
 | `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files, new ssh login addresses, disks filling fast (from the host card's fill samples over 6 h; a filesystem whose trend it can't know, as one the host card could not read in the last 15 min, holds its finding) |
 | `journal`, `unit-status` | read-only evidence the triage model may ask for |
@@ -287,7 +287,8 @@ takes out the exact contents of the files under `secret_paths` (your key folder,
 SSH public key's blob, a whole certificate or public-key block, a `.ppk`'s public lines), and the same redaction runs on
 everything the triage model is sent, so it never reads a key and can't pass one on. housekeepd's answers are
 redacted too: a key in a log reads `[redacted]` on the page, in `hk` and to Claude Code, while the store keeps the text
-as it came. A private key is hidden in the shapes it is printed in: with something before every line (journal
+as it came (a few texts are stored in another form: docs/design.md has one table of every outside text's stored,
+served and drawn form). A private key is hidden in the shapes it is printed in: with something before every line (journal
 timestamps, `> ` quotes, a colour code), in journal and log formats and journalctl's JSON, verbose and export forms,
 re-wrapped as narrow as 40 columns, cut short at either end or without its BEGIN line, and as a DER or OpenSSH key's
 base64 with no head, on one line too; so is a value or key split by
@@ -331,19 +332,24 @@ scrolled all stay.
 the screen, with a mark when part of it looks like a secret and a push would hide it. It says where it runs: the
 host the daemon is on, whatever host the case is about, for an Edit or a Write too. A command of several lines has
 its line numbers in the margin, so a wrap and a newline never draw alike. An Edit or a Write shows its path and its
-old and new text or its content, with real line breaks. Claude's own description is under it,
-labelled as Claude's words, and under that why Claude Code asked, in its own words where it gave them: the reason (a
+old and new text or its content, with real line breaks. Claude's own description is under it, as one line behind
+`Claude's description: ` (the same in a push and in `hk`, so it never reads as the line that says why Claude Code
+asked), and under that why Claude Code asked, in its own words where it gave them: the reason (a
 permission rule, a path outside the allowed folders, or a sentence of Claude Code's own), which of its checks asked and
 its code, what the hook that asked says, and last the path that set it off. A tool's call with none of that says `Claude
 Code gave no reason`; a question or a plan says it only when there is one; until a real request shows which fields
 Claude Code sends, a tool's prompt may say that for every call, and the journal has one line per request and per
 denial entry naming its keys and their types, never their values. A bidi control, a line or paragraph separator or a
-tag character in that line or in the description is written out as an escape such as `\u202e`, as in a command, so the
-page, the push and the terminal show the same words. In a prompt's other outside text (its tool's name, a subagent's
-label, a question, a plan) they are still shown as sent on the page (a plan's bidi controls as U+FFFD, through its
-markdown renderer) and in a push where it carries that text (a question's or a plan's first line, the tool's name),
-which makes a line or paragraph separator a space; the terminal shows U+FFFD for them (a plan's separator breaks its
-line there instead) and never a subagent's label. `docs/limitations.md` lists this as deferred. **Allow** has no
+tag character in that line, in the description or in any other outside text of a prompt (its tool's name, a
+subagent's label, a question with its options, a plan, the prompt's case title) is written out as an escape such as
+`\u202e`, as in a command, so each client that shows one of these texts (the page, the push, `hk` and `hk tui`; the
+subagent's label only the page) shows the same words and none reads reversed or hidden. A question is still
+answered in its own words: the page and `hk prompt <id> answer` send a label as the row stores it (Claude's words, a
+secret redacted; the server gives Claude its own words), and hk also takes one typed as it is shown. Every client
+writes these characters out the same way wherever it draws outside text (a case's title, a finding, Claude's words, a
+tool's output). `--json` and a piped `hk run` or `hk read` (with or without `--raw`) keep the other outside text as it came; a prompt's own texts come
+escaped, but for a question's words and an option's label, which come as the row has them with the drawn form (`shown`)
+beside each (the table in docs/design.md lists every outside text). **Allow** has no
 confirm: the tap is the approval. **Deny** takes an optional reason. A question shows each option as a button (toggles
 when several can be chosen) and an **Other** box for typed words; typing clears the choice and a tap clears the text. A
 lone single choice answers on its tap; otherwise Send, or Enter in the box, waits until every question has an answer. A
@@ -881,8 +887,8 @@ long. `hk` talks to the daemon over its root-only socket, so it runs as root on 
 `hk ask` prints each new line of the case as it comes (`you:`, `claude:`, `tool:`, `asked:`, `agent:`) and each prompt
 once, with how to answer it from another shell. Its exit is 0 when the turn ended well and 1 when it failed, was stopped
 or is out of limit, which says when it carries on. Ctrl-C leaves the turn running (exit 130). `hk ask`, `hk prompts` and
-`hk status` print each prompt with its description and why Claude Code asked; the dashboard shows that line under the
-case's own, and `hk tui` in a case's view. `hk` only ever reads the redacted form of a prompt, says when that isn't all
+`hk status` print each prompt with its description (behind `Claude's description: `) and why Claude Code asked; the
+dashboard shows that line under the case's own, and `hk tui` in a case's view. `hk` only ever reads the redacted form of a prompt, says when that isn't all
 of it, and shows a long command cut in `hk status` with no way to allow it there: `hk ask --case N` shows it whole. A
 command whose redacted form differs from what would run offers only deny, with the server's reason; ask Claude to read
 the secret from its file in the command instead. Options go before the words (`hk ask why does rsync -a fail`). While a

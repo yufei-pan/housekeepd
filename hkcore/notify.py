@@ -14,7 +14,7 @@ import urllib.request
 
 from hkcore import scrub
 from hkcore.scrub import clean_text
-from hkcore.blocks import one_line, strip_spans
+from hkcore.blocks import bidi_escaped, one_line, strip_spans
 
 # Every number here has its reason beside it (RULES.md rule 11). Measured: the store of a real fleet,
 # 2026-11-02 to 2026-11-07.
@@ -67,9 +67,11 @@ def scrub_push(text, known=()):
 
 
 def shown_body(text, known=()):
-    """What a push's body reads as on the phone. `_attempt` sends this, and a prompt's Allow is offered only when it
-    equals the raw body, so the check and the send can't drift."""
-    return scrub_push(strip_spans(clean_text(text)), known)
+    """What a push's body reads as on the phone: redacted, then blocks.BIDI's characters written out as escapes
+    (bidi_escaped, as every client draws outside text), in that order, since the patterns read the text as it came.
+    `_attempt` sends this, and a prompt's Allow is offered only when it equals the raw body, so the check and the send
+    can't drift: a body that holds such a character costs its buttons."""
+    return bidi_escaped(scrub_push(strip_spans(clean_text(text)), known))
 
 
 def _oneline(text):
@@ -308,10 +310,12 @@ class Notifier:
             actions = None    # a broken actions column never stops the push itself
         try:
             known = self.config.secrets()
-            title, body = scrub_push(_oneline(p["title"]), known), shown_body(p["body"], known)
+            # the title and each button label: one line (a separator a space), redacted, then blocks.BIDI's other
+            # characters written out as escapes; the body keeps its lines (shown_body)
+            title, body = bidi_escaped(scrub_push(_oneline(p["title"]), known)), shown_body(p["body"], known)
             if isinstance(actions, list):    # a button label is as free text as the body
-                actions = [dict(a, label=scrub_push(_oneline(a.get("label") or ""), known)) if isinstance(a, dict)
-                           else a for a in actions]
+                actions = [dict(a, label=bidi_escaped(scrub_push(_oneline(a.get("label") or ""), known)))
+                           if isinstance(a, dict) else a for a in actions]
             self.send(self.config.ntfy_url, title, body, p["priority"], p.get("click") or self.config.page_url,
                       actions=actions if isinstance(actions, list) else None)
         except PushError as e:

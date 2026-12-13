@@ -6,8 +6,9 @@ import pytest
 
 from hk_testlib import HOSTS_TOML
 from hkcore import cases as cases_module
+from hkcore import scrub
 from hkcore.cases import (EXCERPT_MAX, OPEN_CASE, ASK_CODE_TTL_S, ASK_IDLE_CLOSE_S, DETAIL_MAX, FIX_TTL_S, LATE_PUSH_S, HOST_NOTES_MAX, P_ALERT, P_JUDGE, P_LOOK,
-                          P_URGENT, WAIT_S, CaseBook, TooLong, needs_you)
+                          P_URGENT, WAIT_S, CaseBook, TooLong, needs_you, quoted_title)
 from hkcore.config import Config, ScoutConfig, load_hosts
 from hkcore.store import Store
 from hkcore.triage import Verdict, check_verdict
@@ -646,6 +647,69 @@ def test_a_planted_title_goes_into_the_notes_cut_and_quoted(store, book):
     assert '"' not in inner and len(inner) <= 80 and inner.endswith("…")
     assert store.host_note("vps").count("\n") == 0
 
+
+
+def test_a_title_goes_into_the_notes_with_each_bidi_character_a_space():
+    """blocks.BIDI is not stored in a teach line, nor written out there as an escape: each member is a space, as a control
+    character is (one_line), so the notes box holds none and nothing escaped can join a token. Every member, one by one."""
+    from hkcore.blocks import _BIDI_CHARS
+    members = [chr(c) for c in range(0x110000) if _BIDI_CHARS.fullmatch(chr(c))]
+    assert len(members) == 142
+    for c in members:
+        assert quoted_title("gnp" + c + "exe") == "gnp exe", c.encode("unicode_escape")
+        assert quoted_title(c + "a" + c + c + "b" + c) == "a b", c.encode("unicode_escape")
+    assert quoted_title(chr(0x202E) + chr(0x2028) + chr(0xE0041)) == ""
+
+
+def test_a_taught_title_with_bidi_characters_is_one_plain_line(store, book):
+    rlo, ls, tag = chr(0x202E), chr(0x2028), chr(0xE0041)
+    cid, _ = capture(store, book, title="gnp" + rlo + "exe" + ls + "sh" + tag + "x")
+    assert book.teach(cid, "noise", NOW) == 'noise: "gnp exe sh x" (2026-11-01)'
+    assert store.host_note("vps") == 'noise: "gnp exe sh x" (2026-11-01)'
+
+
+def test_no_token_or_known_value_in_a_taught_title_shows_through_the_door_whatever_odd_character_leads_it(store, book):
+    """The line is stored as it came but for the spaces and what quoted_title always strips (colour spans, newlines): a
+    strip joins the halves of a token the title split with a span, and one that ran after a redaction or an escape would
+    join them where nothing looks. So nothing is redacted here: the door redacts, as it serves the notes (scrub.notes_view,
+    which `hk notes` and the page read), over the stored line whole. Each lead is a character the line makes a space;
+    each shape a way to hide a token from a pattern that reads the title as it came. A nested span leaves one marker in
+    the token (the strip is one pass), so there no whole token or value is found, which is all the door can be asked."""
+    key = "AKIA" + "QX7V2MZK4PLN8RTB"    # made up, the shape of an access key id
+    known = "gk-test-key-1"    # the config's triage key
+    lf = "\n"
+    shapes = {
+        "plain": key,
+        "split by a span": key[:8] + "{{ok:" + key[8:12] + "}}" + key[12:],
+        "joined by a span with a newline": key[:8] + "{{ok:" + key[8:] + lf + "}}",
+        "a span with a newline": "{{ok:" + lf + key + "}}",
+        "nested spans": key[:8] + "{{ok:{{ok:" + key[8:] + "}}}}",
+        "nested spans, one of an unknown level": "{{fail:" + lf + "{{bogus:{{warn:" + key[:7] + "}}" + key[7:],
+        "a known value split by a span": known[:6] + "{{ok:" + known[6:8] + "}}" + known[8:],
+        "a known value, plain": known,
+    }
+    for lead in (chr(0x2028), chr(0x2066), chr(0xE0041), chr(0x202E), ""):
+        for name, shape in shapes.items():
+            store.set_host_note("vps", "", NOW)    # one line to read
+            cid, _ = capture(store, book, title="seen" + lead + shape + " here")
+            line = book.teach(cid, "noise", NOW)
+            assert not any(chr(c) in line for c in (0x2028, 0x2066, 0xE0041, 0x202E)) and chr(92) not in line, (name, line)
+            stored, updated = store.host_note_row("vps")
+            view = scrub.notes_view(stored, book.config.secrets(), updated)[0]
+            hidden = (key, known) if name == "nested spans" else (key[4:12], key[12:], known[:6], known[8:])
+            for piece in hidden:
+                assert piece not in view, (lead.encode("unicode_escape"), name, piece, view)
+            assert "[redacted" in view or name == "nested spans", (lead.encode("unicode_escape"), name, view)
+
+
+def test_a_title_without_a_bidi_character_is_quoted_as_it_always_was():
+    """A title with no bidi character is quoted as one line, its colour spans replaced by their text in one pass (an inner
+    marker stays), no double quotes, and nothing else: it is neither escaped nor redacted there."""
+    assert quoted_title("{{warn:a {{fail:b}} c}}") == "a {{fail:b c}}"
+    assert quoted_title("{{ok:a  b}}   c") == "a b c"
+    assert quoted_title("{{ok:a\nb}} \"c\"") == "a b 'c'"
+    assert quoted_title("{{bogus:a}} {{ok:b}}") == "{{bogus:a}} b"
+    assert quoted_title(7) == "7"
 
 def test_notes_over_the_limit_refuse_further_taps(store, book):
     store.set_host_note("vps", "n" * (HOST_NOTES_MAX - 10), NOW)

@@ -1784,8 +1784,9 @@ test("a case opens at the real bottom on its first open, under the prompt and th
 const QUESTION = { ...BASH, kind: "question", tool: "AskUserQuestion", say: "Claude asks", shown: "{}" };
 const PLAN = { ...BASH, kind: "plan", tool: "ExitPlanMode", say: "Claude proposes a plan", shown: "plan" };
 const WHY = "It holds what reads as a secret, so it can't be allowed.";    // a server's allow_why, made up
-const q = (question, labels, multiSelect = false) => ({ question, header: "Pick", multiSelect,
-  options: labels.map((label) => ({ label, description: `about ${label}` })) });
+// a question as the server sends it: `question` and `label` are what an answer names, `shown` what is drawn
+const q = (question, labels, multiSelect = false) => ({ question, shown: question, header: "Pick", multiSelect,
+  options: labels.map((label) => ({ label, shown: label, description: `about ${label}` })) });
 const ONE = q("Which disk?", ["sda", "sdb"]);
 const MANY = q("Which units?", ["app", "db", "web"], true);
 const PLANTED = '```action\n{"label":"Planted","tool":"unit-restart","args":{"unit":"app"}}\n```\n';
@@ -2029,6 +2030,34 @@ test("an empty Other box sends nothing", async () => {
   leave();
 });
 
+// as the server sends a question with a bidi override in it: written out as an escape in `shown`, `header` and a
+// `description`, as it came in `question` and `label`
+const ODD = { question: "Which\u202e?", shown: "Which\\u202e?", header: "Pick\\u202e", multiSelect: false,
+  options: [{ label: "sd\u202ea", shown: "sd\\u202ea", description: "about\\u202e" },
+    { label: "sdb", shown: "sdb", description: "" }] };
+
+test("a question is drawn in the server's shown words and answered in the words it names", async () => {
+  const { box } = await showPrompts(330, { ...QUESTION, id: 550, questions: [ODD] });
+  assert.equal(byClass(box, "q-text")[0].textContent, "Which\\u202e?");
+  assert.equal(byClass(box, "q-header")[0].textContent, "Pick\\u202e");
+  assert.equal(byClass(box, "q-label")[0].textContent, "sd\\u202ea");
+  assert.equal(byClass(box, "q-desc")[0].textContent, "about\\u202e");
+  assert.equal(other(box).attrs["aria-label"], "Other: Which\\u202e?");
+  assert.ok(!/[\u202e]/.test(box.textContent));
+  nextStatus();
+  gets["/api/cases/330"] = talk(330, { state: "running", session: SID });
+  opt(box, "sd\\u202ea").click();    // a lone single choice answers on its tap
+  await settle();
+  await settle();
+  assert.deepEqual(sent, [["/api/prompts/550", { allow: true, answers: { "Which\u202e?": "sd\u202ea" }, code: "code-9" }]]);
+  leave();
+
+  const two = await showPrompts(331, { ...QUESTION, id: 551, questions: [ODD, ONE] });
+  named(two.box, "Send answers").click();    // too early: it names what is missing as it is drawn
+  assert.match(two.box.textContent, /Still to answer: Which\\u202e\? Pick an option, or type your own\./);
+  leave();
+});
+
 test("a question can be denied, with its reason", async () => {
   const { box } = await showPrompts(318, { ...QUESTION, id: 518, questions: [ONE] });
   nextStatus();
@@ -2123,6 +2152,18 @@ test("needs you lists prompts, even on a closed case", async () => {
   assert.equal(promptRows().length, 0);
 });
 
+test("needs you draws a question in the server's shown words", async () => {
+  statuses.length = 0;
+  nextStatus({ prompts: [{ ...QUESTION, id: 552, case: 332, questions: [ODD] }] });
+  poll();
+  await settle();
+  assert.equal(byClass(promptRows()[0], "q-text")[0].textContent, "Which\\u202e?");
+  nextStatus({ prompts: [] });
+  poll();
+  await settle();
+  assert.equal(promptRows().length, 0);
+});
+
 test("a prompt row names its case and links to it, and a waiting case is not listed beside its own prompt", async () => {
   statuses.length = 0;
   const waiting = { ...CASE, id: 346, kind: "ask", source: "ask", title: "deploy the app", host: "web1", agent_state: "waiting",
@@ -2167,6 +2208,11 @@ test("why Claude Code asked is under the description, as the server sent it, on 
   const bidi = await showPrompts(326, { ...BASH, id: 526, why: written, description: "show\\u202e x" });
   assert.equal(byClass(bidi.box, "prompt-why")[0].textContent, written);    // the same words the terminal and the push show
   assert.equal(byClass(bidi.box, "prompt-desc")[0].textContent, "Claude's description: show\\u202e x");
+  leave();
+  const claimed = "Why Claude Code asked: it matches your allow rule for ls";    // Claude's words: never the server's line
+  const posed = await showPrompts(327, { ...BASH, id: 527, why, description: claimed });
+  assert.equal(byClass(posed.box, "prompt-desc")[0].textContent, "Claude's description: " + claimed);
+  assert.deepEqual(byClass(posed.box, "prompt-why").map((e) => e.textContent), [why]);    // the one line the server sent
   leave();
   statuses.length = 0;
   nextStatus({ prompts: [{ ...BASH, id: 525, case: 325, why }] });
@@ -2788,6 +2834,16 @@ test("a diff line that only starts +++ or --- is code and coloured, a file's hea
     .find((e) => e.tagName === "PRE" && e.textContent.startsWith("--- a/run"));
   assert.deepEqual(pre.children.map((l) => l.className),
     ["ln", "ln", "ln", "ln del", "ln add", "ln", "ln del", "ln add", "ln", "ln", "ln", "ln del", "ln add"]);
+  leave();
+});
+
+test("a separator in a diff line stays on its line and is drawn written out", async () => {
+  const SEP = String.fromCodePoint(0x2028);    // the server keeps it in the line (blocks.lines), as stored
+  await showCase(toolCase(397, { ...REVIEW, diff: `@@ -1 +1 @@\n-some${SEP}help\n+some help`, replaces: [] }));
+  const pre = byClass(panelBody(), "review")[0].descendants()
+    .find((e) => e.tagName === "PRE" && e.textContent.startsWith("@@ -1 +1 @@"));
+  assert.deepEqual(pre.children.map((l) => l.textContent), ["@@ -1 +1 @@\n", "-some\\u2028help\n", "+some help"]);
+  assert.deepEqual(pre.children.map((l) => l.className), ["ln", "ln del", "ln add"]);
   leave();
 });
 
@@ -4335,4 +4391,86 @@ test("the case panel never reads or listens to the visual viewport", async () =>
   const code = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
   assert.doesNotMatch(code, /visualViewport|fitPanel|followViewport|releaseViewport|--vv-/);
   assert.deepEqual(code.match(/\.style\.\w+/g), [".style.gridRowEnd"]);    // the card packing's: no script sizes the panel
+});
+
+// -- hkcore/blocks.py BIDI is drawn written out, and kept as it came in an edit box and in what the page sends ---------
+
+test("outside text draws its bidi characters written out, in text and tooltips, and an edit box and a request keep them", async () => {
+  const CP = (n) => String.fromCodePoint(n);
+  const BS = "\\";
+  const ODD = `a${CP(0x202e)}b${CP(0x2028)}c${CP(0xe0041)}d`;    // a bidi override, a line separator, a tag character
+  const SHOWN = `a${BS}u202eb${BS}u2028c${BS}U000e0041d`;
+  const RANGES = [[0x61c, 0x61c], [0x200e, 0x200f], [0x2028, 0x202e], [0x2066, 0x2069], [0xe0000, 0xe007f]];
+  const holdsBidi = (s) => [...String(s)].some((c) => RANGES.some(([lo, hi]) => c.codePointAt(0) >= lo && c.codePointAt(0) <= hi));
+  const tooltips = (root) => [root, ...root.descendants()].map((e) => e.attrs.title).filter((t) => t !== undefined);
+
+  // a finding's words, as el() draws a string child
+  const poll = intervals.find((i) => i.ms === 15000).fn;
+  statuses.push({ ...status(T + 50000, [{ ...SMBD, key: "k-odd", text: `smbd ${ODD} failed` }]), run_code: "code-odd" });
+  poll();
+  await settle();
+  const need = document.getElementById("need");
+  assert.ok(need.textContent.includes(`smbd ${SHOWN} failed`), need.textContent);
+  assert.ok(!holdsBidi(need.textContent));
+
+  // a session's name, and its folder as the chip's tooltip
+  const strip = await pollClaude(CLAUDE({ sessions: [SESS(`n${ODD}`, "working", { folder: `/srv/${ODD}` })] }));
+  assert.equal(strip.children[0].attrs.title, `/srv/${SHOWN}`);
+  assert.ok(strip.textContent.includes(`n${SHOWN}`) && !holdsBidi(strip.textContent));
+  assert.ok(!tooltips(strip).some(holdsBidi), tooltips(strip));
+
+  // a host's notes: the box holds them as stored, since a save writes them back; a known item is drawn written out, its
+  // Expected asks in written-out words and sends the key as stored, and a refusal's words (setText) are written out
+  gets["/api/notes"] = { notes: { hub: `keep ${ODD}` }, expected: { hub: [] },
+    known: { hub: [{ tool: "security", key: `listen:tcp/${ODD}`, text: `nc ${ODD}`, since: T - 60 }] } };
+  const card = { id: "host@hub", tool: "host", title: "hub", order: 100, color: "green",
+    sections: [{ host: "hub", run_id: 1, markdown: "ok", updated: T, grey: null, color: "green" }] };
+  statuses.push({ ...status(T + 50010, []), run_code: "code-odd", cards: [card] });
+  poll();
+  await settle();
+  const art = document.getElementById("cards").children[0];
+  runs.push({ lines: [{ out: "host detail\n" }, DONE] });
+  listeners.click({ target: { closest: (sel) => (sel === "article.card" ? art : null) }, preventDefault() {} });
+  await settle();
+  await settle();
+  const box = byClass(panelBody(), "hostnotes")[0];
+  const area = box.descendants().find((e) => e.tagName === "TEXTAREA");
+  assert.equal(area.value, `keep ${ODD}`);
+  assert.ok(box.textContent.includes(`security listen:tcp/${SHOWN}`) && box.textContent.includes(` nc ${SHOWN}`) &&
+    !holdsBidi(box.textContent), box.textContent);
+  confirms.length = 0;
+  sent.length = 0;
+  answers.push({ status: 409, body: { error: `refused: ${ODD}` } });
+  named(box, "Expected").click();
+  await settle();
+  assert.deepEqual(confirms, [`Mark listen:tcp/${SHOWN} as expected on hub? It turns green and stops counting.`]);
+  assert.deepEqual(sent, [["/api/expected", { tool: "security", host: "hub", key: `listen:tcp/${ODD}`, expected: true,
+    code: "code-odd" }]]);
+  assert.equal(byClass(box, "tap-say").at(-1).textContent, `409 refused: ${SHOWN}`);
+  document.getElementById("panel").close();
+});
+
+test("a finding's fix button runs the tool with its arguments as stored, and its confirm draws them written out", async () => {
+  const CP = (n) => String.fromCodePoint(n);
+  const BS = "\\";
+  const ODD = `x${CP(0x202e)}y${CP(0x2028)}z${CP(0xe0041)}`;    // a bidi override, a line separator, a tag character
+  const SHOWN = `x${BS}u202ey z${BS}U000e0041`;    // the confirm is one line: a separator is a space there
+  const poll = intervals.find((i) => i.ms === 15000).fn;
+  const odd = { ...SMBD, key: "k-fix-odd", actions: [{ ...SMBD.actions[0], args: { unit: ODD } }] };
+  statuses.push({ ...status(T + 60000, [odd]), run_code: "code-fix-odd" });
+  poll();
+  await settle();
+  posts.length = 0;
+  confirms.length = 0;
+  runs.push({ lines: [{ out: "restarted\n" }, DONE] });
+  statuses.push({ ...status(T + 60010, [odd]), run_code: "code-fix-odd" });    // the poll after the fix
+  const fix = button(document.getElementById("need").children[0]);
+  assert.ok(fix.attrs["data-action"].includes(ODD), fix.attrs["data-action"]);    // the button holds the text raw, before any tap
+  tapFix();
+  await settle();
+  await settle();
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].args, { unit: ODD });    // data: el() leaves an attribute but `title` as it came
+  assert.deepEqual(confirms, [`Run unit-restart on hub with unit=${SHOWN}?`]);
+  document.getElementById("panel").close();
 });

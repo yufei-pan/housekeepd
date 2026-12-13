@@ -193,7 +193,10 @@ rule, and a shape it doesn't know is "not answered", never "no vulnerabilities".
   2). Not the kernel, though the product says "Kernel": `Arm | Mali GPU Kernel Driver` (2), `Microsoft | DirectX Graphics
   Kernel (DXGKRNL)` (2), `F5 | BIG-IP Traffic Management Microkernel` (1). Since the names could change, the selection
   has a canary (`cvefeeds.KERNEL_CANARY`): CVE-2026-31431 must be a kernel entry and its OSV record open at 6.19.11
-  (its spans run 6.19.0 to 6.19.12), or the kernel's records are not answered. It costs no read of its own.
+  (its spans run 6.19.0 to 6.19.12), or the kernel's records are not answered. It costs no read of its own. A
+  RHEL-family host's running kernel is judged by the same entries, through Red Hat's record of each (below), with a
+  canary of its own per major release. On 2026-12-12 the selection is 38 entries: CVE-2026-52910 (`Linux | Kernel`,
+  added 2026-12-09) joined.
 - **Pitfall:** entries gain fields over time, so read only the keys above and ignore the rest.
 
 ## Ubuntu's CVE tracker
@@ -226,6 +229,135 @@ Facts in this section were measured on 2026-11-11.
 - **Pitfall:** a package Ubuntu never looked at has no entry at all, and a release older or newer than its list has none:
   both are "can't tell", so the hit stays. A record whose shape we don't know is that CVE's alone: it is not fetched
   again, and the run asks on.
+
+## Red Hat's CVE records
+
+Facts in this section were measured on 2026-12-12 and 2026-12-13, from this project's build server.
+
+- **What we use:** `GET https://access.redhat.com/hydra/rest/securitydata/cve/<CVE>.json` (Red Hat's Security Data
+  API), one record per CVE, for each of the known-exploited list's kernel entries, once a run, on a host whose
+  os-release names `rhel` in `ID` or `ID_LIKE` and whose `VERSION_ID` is `<major>.<minor>` (two numbers). Rocky: `ID=rocky`,
+  `ID_LIKE="rhel centos fedora"`, `VERSION_ID` `9.3` on `rockylinux:9` and `8.9` on `rockylinux:8`; Alma: `ID=almalinux`,
+  the same `ID_LIKE`, `10.2` on `almalinux:10` (read in the distributions' own images, 2026-12-12). RHEL: `ID=rhel`,
+  `ID_LIKE=fedora`, `VERSION_ID=<major>.<minor>` (from Red Hat's documentation: its KB,
+  https://access.redhat.com/solutions/6973382, shows `9.0`). CentOS Stream (`VERSION_ID="9"`), AlmaLinux Kitten (`"10"`)
+  and CentOS Linux 8 (`"8"`) have no minor release, and their kernels are numbered apart from RHEL's z-stream builds
+  (`5.14.0-760.el9`), so RHEL's fixes say nothing true of them: they are not judged. This one rule replaces a test of
+  `ID=centos`. On every rpm host Red Hat's records don't judge (no minor release, not RHEL-family such as Fedora, a
+  major release with no canary) the running kernel is named in Not asked, so the card never reads as if it had been
+  checked against the known-exploited list. Only the CVE ID leaves, from the host's own address; a public list's IDs. The API is current as far as a search
+  showed on 2026-12-12: of Red Hat's security data, only the OVAL v1 files are deprecated. The 38 answers were 29 bytes (a
+  404) to 75 KB, the smallest record 0.7 KB, 415 KB in all, 0.04 to 0.28 s each, and the whole reading took 4.5 s in a
+  live run; `Feeds`' own timeout, tries, `BODY_MAX` and `RUN_MAX` hold them many times over. The reply is plain JSON at
+  its own address: no redirect was seen, and a redirect is not followed (not answered).
+- **What a record holds:** an object with `name` (the CVE), `threat_severity`, `public_date`, `affected_release` and
+  `package_state` (both lists, each absent from some records: CVE-2013-6282's has neither), and keys we never read
+  (`details`, `bugzilla`, `cvss3`, `mitigation`, `references`, `statement`, ...). An `affected_release` entry is a fix
+  Red Hat shipped: `product_name`, `cpe`, `package` (a NEVR, `kernel-0:5.14.0-741.35.1.el9_9`; `kpatch-patch` has no
+  version), `advisory`, `release_date`. A `package_state` entry is a package with no fix listed: `product_name`,
+  `fix_state`, `package_name`, `cpe`. `cvefeeds.redhat_record` takes an object whose `name` is the CVE and whose two
+  lists, where present, are lists; anything else is not answered. An entry of another shape costs that CVE alone
+  (`redhat_kernel`: not judged, its why named).
+- **No record is a 404 that holds one `message`.** `cvefeeds._redhat_absent` takes any 404 whose body is an object of
+  the one key `message`, or a JSON string holding such an object, whatever its text, as "Red Hat has no record" (counted
+  not judged, never clear); any other 404 is not answered. Both 404s actually read on 2026-12-12 were the JSON-string
+  form, `"{\"message\":\"Not Found\"}"`: one for CVE-2020-0041 (an Android bug) and one for a CVE made up. The
+  object form is the tolerant reading (Ubuntu's 404 is that shape); none was seen from Red Hat.
+- **Which entries are read: the base product alone, for every host.** Package `kernel` exactly (the name before
+  `-<epoch>:` in `affected_release`, `package_name` in `package_state`), under the base product `Red Hat Enterprise Linux
+  <major>`: the stream Rocky and Alma follow, and the only one they ship (Red Hat's base stream is the newest minor
+  release's, `el9_9` today). The records also list fixes under products named `Red Hat Enterprise Linux
+  <major>.<minor> <program>` (`9.6 Extended Update Support`, `8.4 Advanced Mission Critical Update Support`, `8.4
+  Extended Update Support Long-Life Add-On`, `8.8 Telecommunications Update Service`, `9.2 Update Services for SAP
+  Solutions`, and others), each for its minor release's own stream (tag `el9_6`): they are never read. Why (the user's
+  pick, 2026-12-13, "Main product only (Recommended)"): Rocky and Alma ship no extended-support stream, so reading them
+  made a Rocky 9 host still running `5.14.0-687.60.1.el9_8` (9.9's kernel installed, not booted) read "fixed in
+  5.14.0-687.75.1.el9_8", the 9.8 EUS build Rocky never ships, where the base product's `5.14.0-741.35.1.el9_9` is the
+  build Rocky ships and the reboot brings; and with the base product still `Fix deferred` while an extended-support fix
+  was out, such a host would have read "fixed in <that build>" where "no fix yet" is Red Hat's word. The price is the
+  known limitation in docs/limitations.md: a real RHEL host on extended support may see a kernel flaw it already fixed
+  shown as open until it runs the main release's build. States (`package_state`) were already
+  read from the base product alone: no minor release's product has one. The same product name comes with several cpes
+  (`cpe:/o:redhat:enterprise_linux:9`, `cpe:/a:redhat:enterprise_linux:9`, `...:9::nfv`, `...:9::realtime`), all with the
+  same kernel version, so one fix is read once. `kernel-rt`, `kpatch-patch` and every other product (Red Hat
+  Virtualization, `Red Hat Enterprise Linux for NVIDIA 26`) are never read. RHEL 10's base product carries each minor
+  release's fixes (cpes `...:10.0`, `...:10.1`, `...:10.2`), and `10.0 Extended Update Support` its own, not read.
+- **The rule: a host is judged by its own stream's fix.** A kernel's stream is its release's dist tag (`el9_7`, or `el8`
+  with no minor release on RHEL 8), read by a strict pattern (`el<major>`, an optional `_<minor>`, one of the release's
+  dot-separated parts: none, or more than one, make it none). Within one stream builds are linear, so the first fix
+  build of it already has the fix and any later build of it is fixed. The base product lists several streams' fixes
+  (CVE-2026-31431: `5.14.0-611.54.1.el9_7` and `5.14.0-687.5.3.el9_8`), so "below any listed fix" would show a host
+  patched on its own older stream as open. In order: (1) fixes carrying the running kernel's own tag: open iff below the
+  lowest of them; (2) else a state word of the base product that says the flaw stands: open, no fix for this stream, in
+  that word; (3) else fixes of other streams: open iff below any of them, naming the newest (a newer stream has the fix
+  and this one none listed; an older stream's fix is below any newer kernel anyway); (4) else `Not affected`: not open
+  (beside a fix it is judged by the fix, rules 1 and 3); (5) else not judged. The finding names the fix that decided. A
+  running release with no readable dist tag skips rule 1. The fixes are spelled as dnf spells them, epoch 0 left out; a
+  `kernel` fix whose version isn't read (no version, no epoch, an epoch other than 0, or a version-release of another
+  shape) makes that CVE not judged, so a `Not
+  affected` beside it can't read clear. An open bug is never hidden while Red Hat lists a fix for each stream that needs
+  one, or a word that says the flaw stands; a stream Red Hat lists nothing for, with no newer stream's fix above it, no
+  word that says the flaw stands and no state word the rule doesn't know, reads not open. The inference behind that
+  half of rule 3, stated plainly: Red Hat's base-product entry names the first build of RHEL <major> that carries the
+  fix, and a later build of the product carries it too, so a kernel at or above every fix listed has it. Red Hat doesn't
+  say so of a stream it lists no fix for.
+- **`fix_state`'s words** (`cvefeeds.REDHAT_NOT_AFFECTED`, `REDHAT_STANDS`): `Not affected` is no hit; `Affected`,
+  `Fix deferred` and `Under investigation` say the flaw stands with no fix, and the finding says "no fix yet" with Red
+  Hat's word; `Will not fix` and `Out of support scope` rule a fix out, so it says "no fix", not "yet" (several words
+  are all named, sorted). Seen in the 38 kernel records as read on 2026-12-12 (recounted 2026-12-13 from the whole records; the test fixture keeps
+  only RHEL's entries): of
+  package `kernel` alone, `Not affected` (67 entries of all products), `Affected` (2) and `Out of support scope` (0); of
+  all packages, `Not affected` (108), `Affected` (6) and `Out of support scope` (2). `Fix deferred` was read on
+  2026-12-10 for CVE-2026-52910's RHEL 9 (that record was not saved); by 2026-12-12 it listed the fix
+  `5.14.0-741.35.1.el9_9`. Sources: Red Hat's CVE page FAQ (`Under investigation`, `Affected`, `Will not fix`, `Fix deferred`, each with its meaning, read on
+  https://access.redhat.com/security/cve/CVE-2008-5702) and its Security Data Changelog
+  (https://access.redhat.com/node/5554431: `Affected`, `Under investigation` and `Out of support scope` as the states
+  of an unfixed CVE, 2021-10-13; `Will not fix` and `Fix deferred`, 2024-08-19 and 2024-09-12). The code's `Out of
+  support scope` is the changelog's word and the records' own; Red Hat's security glossary
+  (https://access.redhat.com/security/glossary) calls that idea `Out of Scope` ("affected but not eligible for a fix
+  due to its life cycle stage") and defines `Not affected`. `Fixed` is a glossary word for what `affected_release`
+  lists, never seen as a `fix_state`; `New` is documented nowhere we found. A word of any other kind is not a word
+  that stands: beside a fix of the host's own stream at or below it, the entry reads not open (rule 1 first); with a
+  fix above the host it is judged by that fix; with neither it is not judged.
+- **A state beside a fix is no disagreement.** Red Hat can list a fix for one stream and `Affected` for the base
+  product (RHEL 10 spans minor releases); each is read by the rule above: the fix settles a host on its own stream's tag,
+  and the word one with none. None of the 38 did on 2026-12-12 for RHEL 9, 8 or 10.
+- **What 2026-12-12's records say for RHEL 9:** of the 38 kernel entries, 16 list a `kernel` fix (CVE-2022-2586 to
+  CVE-2026-53266), 10 say `Not affected`, 11 have no RHEL 9 entry at all (bugs from 2010 to 2019; we infer they were
+  fixed before RHEL 9's 5.14 base: the records only show no RHEL 9 entry), and Red Hat has no record of one
+  (CVE-2020-0041). For a Rocky 9 host at 5.14.0-741.33.1.el9_9 that reads one open (CVE-2026-52910, by its own stream's
+  fix 5.14.0-741.35.1.el9_9), 15 not open (a fix of another stream at or below it), 10 not affected and 12
+  not judged. A Rocky 9 host still on 5.14.0-687.60.1.el9_8 (9.9's kernel installed, not booted) reads one open,
+  CVE-2026-52910, naming 5.14.0-741.35.1.el9_9 (rule 3: no el9_8 fix is read), 4 fixed by their own stream's fix, 11
+  fixed by other streams' fixes at or below it, 10 not affected and 12 not judged. For RHEL 8: 21 fixes, 8 `Not
+  affected`, 8 with no entry, 1 with no record. For RHEL 10: 8 with fixes, 3 `Not affected`, CVE-2026-52910 `Affected`,
+  25 with no entry, 1 with no record (CVE-2020-0041, in both).
+  All of it was recounted against the live list and Red Hat's live records on 2026-12-13 (the same 38 entries and the
+  same answers).
+- **The canaries** (`cvefeeds.REDHAT_CANARIES`, one per major release): CVE-2024-1086 must be a kernel entry on the list
+  and its record must list, under the base product, the `kernel` fix `4.18.0-513.24.1.el8_9` for RHEL 8 and
+  `5.14.0-427.13.1.el9_4` for RHEL 9, and CVE-2026-31431 the fix `6.12.0-211.7.3.el10_2` for RHEL 10; else Red Hat's
+  kernel records are not answered. A major release with no canary (7) is not asked.
+- **Why not VEX.** Red Hat's CSAF VEX file of one kernel CVE is about 2 MB (CVE-2026-52910's: 2,167,941 bytes, about
+  2.2 MB), so about 80 MB a run for the 38, against 415 KB for the Security Data API's records, which say the same of a
+  product.
+- **Comparing versions: the host's own rpm.** `rpm --eval '%{lua: …}'` with rpm's embedded `rpm.vercmp`, on EL8 (rpm
+  4.14.3), EL9 (4.16.1.3) and EL10 (4.19.1.1), each tried in the `rockylinux:8`, `rockylinux:9` and `almalinux:10`
+  images. Pitfall: rpm 4.14 compares a whole `version-release` as one text, where 4.16 and later split it: `1.0-2`
+  against `1.0.1-1` is newer on 4.14 and older on 4.16 and 4.19. So the version and the release are compared apart (the
+  release only when the versions are equal), and all three then answer alike: every pair of
+  `tests/fixtures/cve/rpm-vercmp.json` was asked of all three on 2026-12-13 (4,733 ordered pairs among the kernels the
+  tests name and Red Hat's fixes, none answered apart), and the 143 the tests ask are kept.
+  Each part is checked against rpm's own characters (`[A-Za-z0-9._+~^]`) before it goes into the command, so no quote,
+  `%` or `}` from a record can reach rpm's Lua.
+- **The running kernel's version-release** is rpm's own record of the package that owns
+  `/lib/modules/<release>/vmlinuz`: `kernel-core` on EL8, EL9 and EL10 (checked in the three images' real packages),
+  built from source RPM `kernel`, its `%{VERSION}-%{RELEASE}` the release less its `.x86_64`. A kernel built from
+  another source RPM (ELRepo's `kernel-ml`) is no version of Red Hat's `kernel`: not asked.
+- **Pitfall:** dnf's notices (below) list only what the distribution has already fixed and the host hasn't installed:
+  a flaw with no fix, one Red Hat fixed and Rocky hasn't shipped yet, or a fix installed and not booted, shows only
+  through these records. An open entry is a hit on the running kernel's package with source `kernel`, so its key is
+  the one dnf's own notice gives the same CVE (`cve:kev/kernel:<ID>`): one finding from Red Hat's fix to the reboot.
 
 ## `dnf`
 

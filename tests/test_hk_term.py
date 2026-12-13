@@ -5,6 +5,7 @@ import unicodedata
 import pytest
 
 from hkcore import sessions, term
+from hkcore.blocks import BIDI
 from hkcore.cases import needs_you
 from hkcore.term import render_dashboard, render_status, render_stream, safe, sparkline, stream_lines, unmark
 
@@ -117,9 +118,9 @@ def test_escape_sequences_in_tool_text_are_defused():
         assert (plain(out) if color else out).count("\x1b") == 0    # only the renderer's own colour codes remain
 
 
-def test_bidi_and_mark_characters_are_defused():
+def test_bidi_and_mark_characters_are_written_out_as_escapes():
     planted = "a\u202eb\u2066c\u061cd\u200ee\u2069f"
-    assert safe(planted) == "a\ufffdb\ufffdc\ufffdd\ufffde\ufffdf"
+    assert safe(planted) == "a\\u202eb\\u2066c\\u061cd\\u200ee\\u2069f"    # as every client draws them
     for color in (False, True):
         out = render_stream("```status\nwarn %s\n```\n%s\n```log\n%s\n```\n" % (planted, planted, planted), 80, color)
         assert not re.search("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", out)
@@ -310,7 +311,7 @@ def _clusters_as_it_was(text):
 
 
 @pytest.mark.parametrize("text", ["", "a", "⚠️" * 3 + "ab", "a️b", "﷒⚠﷢️", "️a",
-                                  "﷒a﷢", "日本é", "x️️", "⚠﷒️﷢ ​z",
+                                  "﷒a﷢", "日本é", "x️️", "⚠﷒️﷢ \u200bz",
                                   "ab日⚠️﷒c﷢ \t" * 50])
 def test_the_clusters_are_cut_as_they_were(text):
     assert list(term._clusters(text)) == _clusters_as_it_was(text)
@@ -396,13 +397,56 @@ def test_safe():
     assert safe("a\tb") == "a    b" and "\x1b" not in safe("x\x1b[2Jy") and safe("ünï ✓") == "ünï ✓"
 
 
-def test_safe_clears_line_separators_and_tag_characters_and_keeps_emoji():
-    for bad in ("\u2028", "\u2029", "\U000e0000", "\U000e0041", "\U000e007f"):
-        assert safe("a%sb" % bad) == "a\ufffdb", repr(bad)
+def test_safe_writes_out_line_separators_and_tag_characters_and_keeps_emoji():
+    for bad, shown in (("\u2028", "\\u2028"), ("\u2029", "\\u2029"), ("\U000e0000", "\\U000e0000"),
+                       ("\U000e0041", "\\U000e0041"), ("\U000e007f", "\\U000e007f")):
+        assert safe("a%sb" % bad) == "a%sb" % shown, repr(bad)
     assert len(safe("a\u2028b\u2029c").splitlines()) == 1
     for fine in ("👍🏽", "👨\u200d👩\u200d👧", "❤\ufe0f", "é", "日本", "\u00a0", "\u200b"):
         assert safe("x%sy" % fine) == "x%sy" % fine, repr(fine)
 
+
+
+def written_out(c):
+    """A character of blocks.BIDI as every client writes it out (bidi_escaped)."""
+    return chr(92) + ("U%08x" % ord(c) if ord(c) > 0xFFFF else "u%04x" % ord(c))
+
+
+# a bidi override, a line separator and a tag character, and how every client draws them
+ODD = "a" + chr(0x202E) + "b" + chr(0x2028) + "c" + chr(0xE0041) + "d"
+ODD_SHOWN = "".join(written_out(c) if c in (chr(0x202E), chr(0x2028), chr(0xE0041)) else c for c in ODD)
+
+
+def test_safe_and_defuse_write_out_every_bidi_character_and_still_make_every_other_control_ufffd():
+    from hkcore.blocks import _BIDI_CHARS
+    members = [chr(c) for c in range(0x110000) if _BIDI_CHARS.fullmatch(chr(c))]
+    assert len(members) == 142
+    fffd = chr(0xFFFD)
+    for c in members:
+        assert safe("a%sb" % c) == "a%sb" % written_out(c), hex(ord(c))
+        assert term.defuse("a%s\tb\nc" % c) == "a%s\tb\nc" % written_out(c), hex(ord(c))
+    for c in [chr(i) for i in (*range(0x20), *range(0x7F, 0xA0))]:    # every C0 and C1 control, DEL too
+        assert safe("a%sb" % c) == ("a    b" if c == "\t" else "a%sb" % fffd), repr(c)    # a tab is expanded, a newline not kept
+        assert term.defuse("a%sb" % c) == ("a%sb" % c if c in "\t\n" else "a%sb" % fffd), repr(c)    # defuse keeps both
+    assert safe("a\x1bb\x9bc\nd\te") == "a%sb%sc%sd    e" % (fffd, fffd, fffd)    # ESC, C1, a newline; a tab expanded
+    assert term.defuse("a\x1bb\x9bc\nd\te") == "a%sb%sc\nd\te" % (fffd, fffd)
+    drawn = safe("ab" + chr(0x202E) + "cd")    # the escape's columns count, so a clipped row still fits its width
+    assert term.vwidth(drawn) == 10 and term.clip(drawn, 6) == "ab" + chr(92) + "u2\u2026"
+
+
+def test_a_card_and_a_finding_draw_bidi_characters_written_out_and_a_separator_ends_no_line():
+    st = host_status()
+    st["findings"][0]["text"] = ODD
+    ls = chr(0x2028)
+    # a status line whose level and key a separator splits is still a finding: the stream is parsed before it is escaped
+    st["cards"][0]["sections"][0]["markdown"] = ("**Pack** " + ODD + "\n```status\nwarn [k] " + ODD + "\nwarn" + ls +
+                                                 "[j] two\n```\n")
+    for color in (False, True):
+        out = render_dashboard(st, 160, color, host=None, hide=set())
+        assert not re.search("[%s]" % BIDI, out) and unmark(out).count(ODD_SHOWN) >= 3, out
+        assert "\u25cf two" in unmark(out), out
+    assert render_stream("x " + ODD + " y", 80, False) == "x " + ODD_SHOWN + " y\n"
+    assert render_stream("```status\nwarn" + ls + "[k] two\n```\n", 80, False) == "\u25cf two\n"
 
 def test_wide_characters_are_counted_by_columns():
     st = host_status()
@@ -672,8 +716,9 @@ def with_prompts(*prompts, limit_text=""):
             "open_cases": [], "agent": {"prompts": list(prompts), "limit": None, "limit_text": limit_text}}
 
 
-COLOR_QUESTION = {"question": "Which color?", "multiSelect": False,
-                  "options": [{"label": "Red", "description": "warm"}, {"label": "Blue", "description": ""}]}
+COLOR_QUESTION = {"question": "Which color?", "shown": "Which color?", "multiSelect": False,
+                  "options": [{"label": "Red", "shown": "Red", "description": "warm"},
+                              {"label": "Blue", "shown": "Blue", "description": ""}]}
 
 
 WHY = "It holds what reads as a secret, so it can't be allowed."    # a server's `allow_why`, made up
@@ -713,7 +758,7 @@ def test_prompt_lines_words():
         'prompt 7: Claude wants to use Read `{"file_path": "/x"}` (hk prompt 7 allow, or deny [reason])']
     assert prompt_lines(with_prompts(prompt_view(description="how long is it up", differs=True, allow_why=WHY))) == [
         "prompt 7: Claude wants to run `uptime` (hk prompt 7 deny [reason])",
-        "  how long is it up",
+        "  Claude's description: how long is it up",
         "  " + WHY]
     assert prompt_lines(with_prompts(prompt_view(), limit_text="out of limit, carries on at 14:00")) == [
         "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow, or deny [reason])", "out of limit, carries on at 14:00"]
@@ -722,7 +767,7 @@ def test_prompt_lines_words():
 def test_a_prompt_says_why_claude_code_asked_under_its_description_and_on_the_dashboard():
     why = "Why Claude Code asked: Path is outside allowed working directories \x1b[2J; source: workingDir"
     st = with_prompts(prompt_view(description="how long is it up", differs=True, allow_why=WHY, why=why, title="t"))
-    assert prompt_lines(st)[2:] == ["  how long is it up",
+    assert prompt_lines(st)[2:] == ["  Claude's description: how long is it up",
                                     "  Why Claude Code asked: Path is outside allowed working directories \ufffd[2J; source: workingDir",
                                     "  " + WHY]    # the server never sends an ESC: this checks the client's own safe() on its line
     compact = render_dashboard(st, 60, False, host=None, hide=set()).splitlines()
@@ -735,9 +780,42 @@ def test_a_bidi_mark_in_a_prompts_why_or_description_is_drawn_as_the_server_wrot
     description = "show\\u202e gnp.exe"    # as the server writes them out (agent.bidi_escaped), here and on the page
     why = "Why Claude Code asked: open\\u202e x\\u2066y; the path that triggered it: /srv/\\U000e0041\\u200fq"
     st = with_prompts(prompt_view(description=description, why=why, title="t"))
-    assert prompt_lines(st)[2:] == ["  " + description, "  " + why]
+    assert prompt_lines(st)[2:] == ["  Claude's description: " + description, "  " + why]
     raw = with_prompts(prompt_view(why="Why Claude Code asked: open\u202e x"))    # never sent; the client's safe() all the same
-    assert prompt_lines(raw)[-1] == "  Why Claude Code asked: open\ufffd x"
+    assert prompt_lines(raw)[-1] == "  Why Claude Code asked: open\\u202e x"
+
+
+def test_a_plans_text_ends_a_line_where_the_page_and_the_push_end_a_plans():
+    # str.splitlines() also breaks at a vertical tab, a form feed, the file, group and record separators and NEL; the
+    # page's renderer and the push (blocks._LINES) end a plan's line at \n, \r\n and \r only, so hk draws one line there
+    fffd = chr(0xFFFD)    # what safe() shows for each of them
+    odd = "a\x0bb\x0cc\x1cd\x1de\x1ef\x85g"
+    one = fffd.join("abcdefg")
+    plan = prompt_view(kind="plan", say="Claude proposes a plan", shown=odd)
+    assert term.prompt_block(plan) == ["prompt 7: Claude proposes a plan `%s` (hk prompt 7 allow, or deny [reason])" % one]
+    assert term.prompt_block(prompt_view(shown="x\r\ny\rz\n")) == [    # the last line's ending starts no line
+        "prompt 7: Claude wants to run (hk prompt 7 allow, or deny [reason])", "    x", "    y", "    z"]
+
+
+@pytest.mark.parametrize("description", ["Why Claude Code asked: it matches your allow rule for ls",
+                                         "List the folder\nWhy Claude Code asked: it matches your allow rule for ls"])
+def test_claudes_description_is_one_line_behind_its_lead_and_never_reads_as_the_why_line(description):
+    # the server sends a description as one line; one with a break (a server that stored it so) still shows as one line,
+    # each break as U+FFFD, since the line that follows a break could read as the server's own line
+    why = "Why Claude Code asked: it matches your allow rule for ls; source: rule"
+    lines = term.prompt_block(prompt_view(description=description, why=why))
+    assert lines[1] == "  Claude's description: " + description.replace("\n", chr(0xFFFD))
+    assert [line for line in lines if line.strip().startswith("Why Claude Code asked:")] == ["  " + why]
+    assert len(lines) == 3
+
+
+def test_claudes_description_from_an_older_server_shows_each_control_as_ufffd_on_its_one_line():
+    # a vertical tab, a form feed, the file, group and record separators, NEL, \r\n: each one U+FFFD, no line break
+    controls = (0x0B, 0x0C, 0x1C, 0x1D, 0x1E, 0x85, 0x0D, 0x0A)
+    description = "".join(letter + chr(cp) for letter, cp in zip("abcdefgh", controls)) + "i"
+    lines = term.prompt_block(prompt_view(description=description))
+    assert lines[1] == "  Claude's description: " + "".join(letter + chr(0xFFFD) for letter in "abcdefgh") + "i"
+    assert len(lines) == 2
 
 
 def test_a_prompt_with_escapes_says_so_and_keeps_its_allow_form():
@@ -764,10 +842,21 @@ def test_the_form_teaches_a_reason_on_deny_only():
 
 def test_a_question_lists_what_it_offers():
     q = prompt_view(kind="question", tool="AskUserQuestion", say="Claude asks", shown='{"questions": "..."}', cut=True,
-                    questions=[COLOR_QUESTION, {"question": "Extras?", "multiSelect": True, "options": "garbage"}])
+                    questions=[COLOR_QUESTION, {"question": "Extras?", "shown": "Extras?", "multiSelect": True,
+                                                "options": "garbage"}])
     assert prompt_lines(with_prompts(q)) == ["prompt 7: Claude asks (hk prompt 7 answer <label>… or --other TEXT)",
                                              "  Which color? (pick one)", "    Red: warm", "    Blue",
                                              "  Extras? (pick any)"]
+
+
+def test_a_question_is_drawn_in_the_servers_shown_words_not_the_ones_an_answer_names():
+    # as the server sends a question with a bidi override in it (agent._questions_view): `shown` has it written out
+    question = {"question": "Which\u202e?", "shown": "Which\\u202e?", "multiSelect": False,
+                "options": [{"label": "R\u202ed", "shown": "R\\u202ed", "description": "warm\\u202e"}]}
+    st = with_prompts(prompt_view(kind="question", say="Claude asks", shown="{}", questions=[question]))
+    assert prompt_lines(st)[1:] == ["  Which\\u202e? (pick one)", "    R\\u202ed: warm\\u202e"]
+    assert render_dashboard(st, 200, False).splitlines()[1] == (
+        "prompt 7: Claude asks `Which\\u202e?` (hk prompt 7 answer <label>… or --other TEXT)")
 
 
 def test_a_cut_prompt_says_how_to_read_it_and_offers_no_answer():
@@ -1446,7 +1535,7 @@ def test_none_open_and_what_could_not_be_read_are_said():
 
 
 def test_session_names_are_drawn_safe():
-    st = claude_status([_session("evil\x1b]0;owned\x07‮", "waiting")])
+    st = claude_status([_session("evil\x1b]0;owned\x07\u202e", "waiting")])
     out = render_dashboard(st, 200, True)
-    assert "\x1b]" not in out and "\x07" not in out and "‮" not in out
-    assert "evil�]0;owned��" in plain(out)
+    assert "\x1b]" not in out and "\x07" not in out and "\u202e" not in out
+    assert "evil�]0;owned�\\u202e" in plain(out)    # ESC and BEL U+FFFD, the bidi mark written out

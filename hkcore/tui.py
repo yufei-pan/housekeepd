@@ -41,6 +41,7 @@ import tty
 from dataclasses import dataclass
 
 from hkcore import cli, term
+from hkcore.blocks import bidi_escaped
 
 USAGE = "Usage: hk tui"
 HELP = """%s
@@ -250,7 +251,7 @@ def titled(title, width, style="bold"):
 
 def note_rows(note, width, window):
     """A note on as many rows as it takes, up to the whole `window`: a longer one is cut by fit's own marker."""
-    lines = hard_wrap([(term.safe(line), "yellow") for line in note.splitlines()], width) if note else []
+    lines = hard_wrap([(term.safe(line), "yellow") for line in term.lines(note)], width) if note else []
     return fit([], lines, [], window, 0)[0] if len(lines) > window else lines
 
 
@@ -308,7 +309,7 @@ def agent_lines(c):
         out.append((term.safe(a["working"]), "dim"))
     tool = (a.get("live") or {}).get("tool") if isinstance(a.get("live"), dict) else None
     if isinstance(tool, dict):
-        out.append((term.safe("running: %s" % (str(tool.get("text") or "").splitlines() or [""])[0]), "dim"))
+        out.append((term.safe("running: %s" % (term.lines(str(tool.get("text") or "")) or [""])[0]), "dim"))
     if a.get("limit_text"):
         out.append((term.safe(a["limit_text"]), "dim"))
     if not a.get("enabled") and a.get("why"):
@@ -431,8 +432,9 @@ def form_request(tool, host, values):
 
 
 def _flat(text):
-    """`text` on one line, as md.js's flat(): every control character a space, each run of spaces one."""
-    return " ".join(term._CONTROL.sub(" ", str(text)).split())
+    """`text` on one line, as md.js's flat(): first every control character and separator a space, each run of spaces
+    one; then the rest of blocks.BIDI (bidi marks and overrides, the tag block) written out as escapes."""
+    return bidi_escaped(" ".join(term._CONTROL.sub(" ", str(text)).split()))
 
 
 def confirm_words(a, tools=()):
@@ -978,7 +980,7 @@ class AskView(View):
         self.words, self.then, self.keys, self.text = str(words), then, keys, ""
 
     def frame(self, app, width, height):
-        lines = [term.safe(line) for line in self.words.splitlines()] or [""]
+        lines = [term.safe(line) for line in term.lines(self.words)] or [""]
         head, over = titled(lines[0], width)
         body = over + hard_wrap([(line, None) for line in lines[1:]], width) + [("", None)]
         body += hard_wrap([("> " + term.safe(self.text) + "_", None)], width)
@@ -1152,7 +1154,7 @@ class FormView(View):
         head, body = titled(term.safe("Run %s%s" % (t.get("title") or t.get("name"),
                                                     " on %s" % self.hosts[0] if len(self.hosts) == 1 else "")), width)
         if t.get("description"):
-            body += hard_wrap([(term.safe(line), "dim") for line in str(t["description"]).splitlines()], width)
+            body += hard_wrap([(term.safe(line), "dim") for line in term.lines(str(t["description"]))], width)
             body.append(("", None))
         at = None
         for i, ((name, hint), value) in enumerate(zip(self.fields, self.values)):

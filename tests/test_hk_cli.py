@@ -532,13 +532,15 @@ class FakeTTY:
 
 
 def test_raw_on_a_tty_defuses_controls_but_a_pipe_gets_every_byte(srv):
-    planted = "ok\x1b]52;c;ZXZpbA==\x07 \x1b[2J \x9b31m tab\there\nsecond \u202e line\n"
+    planted = "ok\x1b]52;c;ZXZpbA==\x07 \x1b[2J \x9b31m tab\there\nsecond \u202e\u2028\U000e0041 line\n"
     srv.engine.runs["evil"] = FakeRun(lines=[planted[:11], planted[11:]], exit=0)
-    code, out, _ = run_hk(["run", "evil"], srv)
-    assert code == 0 and out == planted                  # not a tty: byte for byte
+    for argv in (["run", "evil"], ["run", "evil", "--raw"]):
+        code, out, _ = run_hk(argv, srv)
+        assert code == 0 and out == planted, argv        # not a tty: byte for byte, --raw or not
     base = ["--socket", srv.sock, "--token-file", srv.token_file]
     out = tty_run(base + ["run", "evil", "--raw"], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n")
-    assert out == "ok\ufffd]52;c;ZXZpbA==\ufffd \ufffd[2J \ufffd31m tab\there\nsecond \ufffd line\n"
+    assert out == ("ok\ufffd]52;c;ZXZpbA==\ufffd \ufffd[2J \ufffd31m tab\there\nsecond \\u202e\\u2028\\U000e0041 "
+                   "line\n")    # blocks.BIDI written out, as every client draws it; the pipe above keeps it
 
 
 def test_a_failing_tool_says_why_on_stderr(srv):
@@ -804,6 +806,25 @@ def test_hk_cases_lines_and_json(srv, book):
     assert code == 0 and {c["id"] for c in json.loads(out)["cases"]} == {rule, note, gone}
     assert len(json.loads(run_hk(["cases", "--open", "--json"], srv)[1])["cases"]) == 2
 
+
+
+def test_the_api_and_json_keep_bidi_characters_as_stored_and_hk_draws_them_written_out(srv, book):
+    """Every client writes blocks.BIDI out where it draws; what is served stays as stored, so nothing a client parses,
+    matches or sends back carries the escape: the case list and a case (CaseBook.brief and detail), the status, and
+    `--json` of each."""
+    from hk_testlib import unix_request
+    odd = "a" + chr(0x202E) + "b" + chr(0x2028) + "c" + chr(0xE0041) + "d"
+    shown = "a" + chr(92) + "u202eb" + chr(92) + "u2028c" + chr(92) + "U000e0041d"
+    cid = _rule_case(book, title="restic " + odd)
+    code, out, _ = run_hk(["cases", "--json"], srv)
+    assert code == 0 and next(c for c in json.loads(out)["cases"] if c["id"] == cid)["title"] == "restic " + odd
+    code, out, _ = run_hk(["case", str(cid), "--json"], srv)
+    assert code == 0 and json.loads(out)["title"] == "restic " + odd
+    code, out, _ = run_hk(["cases"], srv)
+    assert code == 0 and "%d open hub rule 12m ago restic %s — restic could not lock the repo:" % (cid, shown) in out
+    srv.engine.status_result["findings"][0]["text"] = odd
+    code, _, body = unix_request(srv.sock, "GET", "/api/status", headers={"Authorization": "Bearer " + TOKEN})
+    assert code == 200 and json.loads(body)["findings"][0]["text"] == odd
 
 def test_hk_case_folds_tool_output(srv, book):
     cid = _rule_case(book)
@@ -1771,7 +1792,7 @@ def test_ask_on_no_such_case_is_exit_2(cli_agent):
 
 
 def test_ask_output_defuses_escape_sequences(cli_agent):
-    evil = "\x1b[31mred\x1b]0;title\x07 \x9b2J ‮gnp.exe"
+    evil = "\x1b[31mred\x1b]0;title\x07 \x9b2J \u202egnp.exe"
     cli_agent.play([{"text": evil}, {"tool": "Bash", "input": {"command": "x\x1b[2Jy"}, "output": "z"},
                     {"ask": {"tool": "Bash", "input": {"command": "rm \x1b[8mhidden"}}}, GOOD_END])
     proc = hk_popen(["ask", "go \x1b[2J"], cli_agent)
@@ -1780,7 +1801,7 @@ def test_ask_output_defuses_escape_sequences(cli_agent):
     assert run_hk(["prompt", str(row["id"]), "deny"], cli_agent)[0] == 0
     out, err = proc.communicate(timeout=30)
     text = "".join(seen) + out + err
-    assert "red" in text and not re.search("[\x00-\x09\x0b-\x1f\x7f-\x9f‮]", text)
+    assert "red" in text and not re.search("[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e]", text)
 
 
 def test_an_action_fence_prints_as_text(cli_agent):
@@ -1805,7 +1826,7 @@ def test_ask_prints_prompts_with_how_to_answer(cli_agent):
     seen = read_until(proc, "prompt ")
     first = wait_until(lambda: cli_agent.store.open_prompts())[0]["id"]
     assert seen[-1] == "prompt %d: Claude wants to run on hub `uptime` (hk prompt %d allow, or deny [reason])\n" % (first, first)
-    assert proc.stdout.readline() == "  how long is it up\n"    # the model's words, under the command
+    assert proc.stdout.readline() == "  Claude's description: how long is it up\n"    # the model's words, under the command
     assert run_hk(["prompt", str(first), "allow"], cli_agent)[0] == 0
     seen = read_until(proc, "Claude asks")
     second = wait_until(lambda: [p for p in cli_agent.store.open_prompts() if p["id"] != first])[0]["id"]
@@ -2021,12 +2042,66 @@ def test_answers_from_labels():
     assert list(cli.answers_from_labels([COLOR, SIZE], ["big"], ["a"])) == ["Which color?", "Which size?"]
 
 
+def test_answers_from_labels_takes_a_label_as_drawn_and_sends_it_as_stored():
+    # as the server sends a label with a bidi override in it (agent._questions_view): drawn as `shown`, named as `label`
+    odd = {"question": "Which\u202e?", "shown": "Which\\u202e?", "multiSelect": True,
+           "options": [{"label": "Re\u202ed", "shown": "Re\\u202ed"}, {"label": "B\u202e", "shown": "B\\u202e"},
+                       {"label": "B\\u202e", "shown": "B\\u202e"}]}
+    assert cli.answers_from_labels([odd], ["re\\u202ed"]) == {"Which\u202e?": ["Re\u202ed"]}    # copied from the screen
+    assert cli.answers_from_labels([odd], ["Re\u202ed"]) == {"Which\u202e?": ["Re\u202ed"]}    # as Claude wrote it
+    # a word that is one label as typed and another's drawn form is the one it is as typed
+    assert cli.answers_from_labels([odd], ["B\\u202e"]) == {"Which\u202e?": ["B\\u202e"]}
+    with pytest.raises(cli.Fail) as e:
+        cli.answers_from_labels([odd], [], ())
+    assert e.value.message == "no answer for: Which\\u202e?"    # the question as hk drew it
+
+
+def test_answers_from_labels_takes_options_drawn_alike_one_word_each():
+    # two options of a multiple choice that hk draws alike: one whose label is the escape's own text, one with the
+    # override itself (the server sends `shown` for both); each word typed as drawn takes the next option not taken yet
+    drawn, rlo = chr(92) + "u202e", chr(0x202E)
+    alike = {"question": "Which?", "shown": "Which?", "multiSelect": True,
+             "options": [{"label": "B" + drawn, "shown": "B" + drawn}, {"label": "B" + rlo, "shown": "B" + drawn}]}
+    assert cli.answers_from_labels([alike], ["B" + drawn, "B" + drawn]) == {"Which?": ["B" + drawn, "B" + rlo]}
+    assert cli.answers_from_labels([alike], ["b" + drawn, "B" + rlo]) == {"Which?": ["B" + drawn, "B" + rlo]}
+    with pytest.raises(cli.Fail) as e:    # the third word has no option left
+        cli.answers_from_labels([alike], ["B" + drawn] * 3)
+    assert e.value.code == 2 and "no question left takes B" in e.value.message
+
+
+def test_answers_from_labels_takes_a_label_as_stored_in_a_later_question_before_as_drawn_in_an_earlier_one():
+    # the first question's option is drawn like the word typed; the second's label is that word as stored: stored wins
+    # across every question, and the first question gets the free text
+    drawn, rlo = chr(92) + "u202e", chr(0x202E)
+    first = {"question": "First?", "shown": "First?", "multiSelect": False, "options": [{"label": "B" + rlo, "shown": "B" + drawn}]}
+    second = {"question": "Second?", "shown": "Second?", "multiSelect": False,
+              "options": [{"label": "B" + drawn, "shown": "B" + drawn}]}
+    assert cli.answers_from_labels([first, second], ["B" + drawn], ["free"]) == {"First?": {"text": "free"},
+                                                                               "Second?": ["B" + drawn]}
+
+
 @pytest.mark.parametrize("labels,others", [(["green"], ()), ([], ()), (["red", "blue"], ()), (["red"], ("too",)),
                                            ([], ("",)), ([], ("  ",)), ([], ("a", "b"))])
 def test_answers_from_labels_refuses(labels, others):
     with pytest.raises(cli.Fail) as e:
         cli.answers_from_labels([COLOR], labels, others)
     assert e.value.code == 2
+
+
+def test_hk_shows_a_questions_bidi_characters_as_escapes_and_takes_its_label_as_drawn_or_as_stored(cli_agent):
+    odd, shown = "\u202e\u2028\U000e0041", "\\u202e\\u2028\\U000e0041"    # a bidi override, a separator, a tag
+
+    def question(words):
+        return {"question": words + odd, "header": "", "multiSelect": False,
+                "options": [{"label": "Red" + odd, "description": "warm" + odd}, {"label": "Blue", "description": ""}]}
+    cid, row = start_prompt(cli_agent, [{"question": [question("Which color"), question("Which size")]}, GOOD_END])
+    code, out, _ = run_hk(["prompts"], cli_agent)
+    assert code == 0 and "\n  Which color%s (pick one)\n    Red%s: warm%s\n    Blue\n" % (shown, shown, shown) in out
+    # one label copied from the screen, one as Claude wrote it: each names its option, and Claude gets its own words
+    assert run_hk(["prompt", str(row["id"]), "answer", "red" + shown, "Red" + odd], cli_agent)[0] == 0
+    idle(cli_agent, cid)
+    assert control_responses(cli_agent)[0]["updatedInput"]["answers"] == {"Which color" + odd: "Red" + odd,
+                                                                          "Which size" + odd: "Red" + odd}
 
 
 def test_stale_prompt_is_exit_2(cli_agent):
@@ -3156,7 +3231,7 @@ def test_a_cut_changes_answer_counts_all_of_them_in_its_header(real_inv):
 
 def test_a_name_with_control_characters_is_safe_on_a_terminal(srv):
     srv.engine.hosts = load_hosts(HOSTS_TOML)
-    bad = "\x1b]0;owned\x07/opt/\x1b[31mx\nfake row\x9b1m‮\u2028 and more\U000e0041"
+    bad = "\x1b]0;owned\x07/opt/\x1b[31mx\nfake row\x9b1m\u202e\u2028 and more\U000e0041"
     row = {**INV_ROW, "name": bad, "version": "1\x1b[2J", "flags": "\x07running", "source": "pr\roc"}
     srv.engine.installed_rows_result = {**INV_ANSWER, "rows": [row], "counts": {"h\x1bost": {"binary": 1}}}
     srv.engine.installed_changes_result = [{"host": "h\x1bub", "kind": "binary", "source": "proc", "name": bad,
@@ -3165,7 +3240,7 @@ def test_a_name_with_control_characters_is_safe_on_a_terminal(srv):
     for argv in (["inv"], ["inv", "--changes", "1d"]):
         code, out, _ = run_hk(argv, srv)
         assert code == 0 and "�" in out
-        assert not re.search("[\x00-\x09\x0b-\x1f\x7f-\x9f‮\u2028\u2029\U000e0000-\U000e007f]", out)
+        assert not re.search("[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e\u2028\u2029\U000e0000-\U000e007f]", out)
         assert len(out.splitlines()) == len(out.split("\n")) - 1    # str.splitlines() sees the lines `\n` makes
         assert "fake row" in [l for l in out.splitlines() if "fake row" in l and "�" in l][0]    # on the row's line
     assert json.loads(run_hk(["inv", "--json"], srv)[1])["rows"][0]["name"] == bad    # --json stays raw

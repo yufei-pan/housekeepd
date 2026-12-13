@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unicodedata
 
-from hkcore import agentrules, durable, scrub, toolspec, triage
+from hkcore import agentrules, blocks, durable, scrub, toolspec, triage
 from hkcore.blocks import one_line
 from hkcore.store import CASES_KEEP_S
 from hkcore.toolspec import HOSTS_TOOL, PROPOSAL_BYTES_MAX
@@ -232,7 +232,7 @@ def _diff(old, new):
         before, after = old.get(path), new.get(path)
         if before == after:
             continue
-        a, b = (before or "").splitlines(), (after or "").splitlines()
+        a, b = blocks.lines(before or ""), blocks.lines(after or "")
         ta, tb, n = _trimmed(a, b)
         if max(len(ta), len(tb)) > DIFF_LINES_MAX:
             lines.append("%s: too large to diff (%d lines before, %d now)" % (path, len(a), len(b)))

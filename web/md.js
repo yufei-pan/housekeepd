@@ -1,11 +1,13 @@
 // The markdown stream for the page (docs/design.md): plain markdown plus fenced typed blocks.
 //
-// Tool output is untrusted (journal lines, process names, firewatcher bodies). Every piece of it goes through
-// esc() before it is placed between the fixed tags this file writes, so raw HTML, event handlers and planted
-// script never become markup; links keep only http(s) and relative targets, images only files of the run's
-// own folder. Fences follow hkcore/blocks.py (CommonMark): a fence closes only on the same character with at
-// least the opening length, an unclosed fence runs to the end, and only \n, \r\n and \r end lines -- so text
-// inside a `log` fence can never become a finding or a button.
+// Tool output is untrusted (journal lines, process names, firewatcher bodies). Every piece of it that is drawn goes
+// through esc() before it is placed between the fixed tags this file writes, so raw HTML, event handlers and planted
+// script never become markup, and hkcore/blocks.py BIDI is written out as escapes (bidiEscaped), as every client
+// draws outside text. The rest takes the markup escape alone (escMarkup) and stays as it came: what the page reads
+// back as data (a button's data-action, a chart's data-spec) and a link's or an image's target (href, src). Links
+// keep only http(s) and relative targets, images only files of the run's own folder. Fences follow hkcore/blocks.py
+// (CommonMark): a fence closes only on the same character with at least the opening length, an unclosed fence runs
+// to the end, and only \n, \r\n and \r end lines, so text inside a `log` fence can never become a finding or a button.
 
 export const LEVELS = { ok: 0, note: 1, warn: 2, fail: 3 };
 const SYNONYMS = { good: "ok", info: "note", warning: "warn", error: "fail", crit: "fail", critical: "fail",
@@ -15,12 +17,36 @@ const LOG_FOLD = 20;
 
 // "=" and "`" too: no attribute-shaped text (` onerror=`) survives even as plain characters
 const HTML_CHARS = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "=": "&#61;", "`": "&#96;" };
-// C0/C1 controls other than tab and newline, and the bidi marks and overrides that can make text read backwards
-const UNSAFE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+// C0/C1 controls other than tab and newline: U+FFFD where text is drawn (the fix confirm's one line makes them a space)
+const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
+// hkcore/blocks.py BIDI, exactly (a test holds the two to each other over every member): the bidi marks and overrides
+// that can make text read backwards, the line and paragraph separators, and the tag block, which draws nothing
+const BIDI = /[\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\u{e0000}-\u{e007f}]/gu;
 
+// Each character of BIDI written out as hkcore/blocks.py bidi_escaped() writes it (Python's unicode_escape: a
+// backslash, u and four hex digits, or U and eight for a tag character, lower-case), so the page draws outside text as
+// hk, the TUI and a push do. Display only: what the page parses, matches or sends back keeps the characters.
+export function bidiEscaped(s) {
+  return String(s).replace(BIDI, (c) => {
+    const n = c.codePointAt(0);
+    return n > 0xffff ? `\\U${n.toString(16).padStart(8, "0")}` : `\\u${n.toString(16).padStart(4, "0")}`;
+  });
+}
+
+// The markup escape alone, for what is not drawn: data the page reads back and a link's or an image's target.
+function escMarkup(s) {
+  return String(s).replace(/[&<>"'=`]/g, (c) => HTML_CHARS[c]);
+}
+
+// C0/C1 controls U+FFFD, then the markup escape: text as the page draws it, but for BIDI, still as it came.
+function markupText(s) {
+  return escMarkup(String(s).replace(CONTROL, "\ufffd"));
+}
+
+// Text that is drawn: C0/C1 controls U+FFFD, the markup escape, BIDI written out.
 export function esc(s) {
   if (s === null || s === undefined) return "";
-  return String(s).replace(UNSAFE, "\ufffd").replace(/[&<>"'=`]/g, (c) => HTML_CHARS[c]);
+  return bidiEscaped(markupText(s));
 }
 
 // Python's whitespace (str.isspace, re's \s): what blocks.py's strip(), split() and \s mean. JS's own \s and
@@ -173,7 +199,7 @@ export function spans(h) {
   });
 }
 
-// Colour spans and emphasis on text that is already escaped: the only tags added are these, around escaped text.
+// Colour spans and emphasis on text that is already markup-escaped: the only tags added are these, around escaped text.
 // Text-only leaves a span's marker as it is written: colour is the page's own voice, not a conversation's.
 function emphasis(h, ctx) {
   return (ctx.textOnly ? h : spans(h))
@@ -186,23 +212,31 @@ function emphasis(h, ctx) {
 // The target may hold one level of balanced parentheses, as in CommonMark: [x](javascript:alert(1)) is one link.
 const LINK = /(!?)\[([^\]]*)\]\(\s*((?:[^\s()]|\([^\s()]*\))*)(?:\s+"[^"]*")?\s*\)/g;
 
+// A text between code spans and links, drawn: the emphasis and the spans read it with its BIDI characters as they
+// came (none is a word character, as the U+FFFD that some of them were before), since an escape written first would
+// end in a digit and move where an emphasis can open or close. The escape comes last, and the tags added hold no
+// BIDI character, so it reaches only the text.
+function inlineText(s, ctx) {
+  return bidiEscaped(emphasis(markupText(s), ctx));
+}
+
 function linksAndText(s, ctx) {
   let out = "";
   let last = 0;
   for (const m of s.matchAll(LINK)) {
-    out += emphasis(esc(s.slice(last, m.index)), ctx);
+    out += inlineText(s.slice(last, m.index), ctx);
     last = m.index + m[0].length;
     const [, bang, label, target] = m;
     if (bang) {
       const src = imageSrc(target, ctx);
-      out += src ? `<img src="${esc(src)}" alt="${esc(label)}" loading="lazy">` : emphasis(esc(label), ctx);
+      out += src ? `<img src="${escMarkup(src)}" alt="${esc(label)}" loading="lazy">` : inlineText(label, ctx);
     } else {
       const href = safeHref(target);
-      out += href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${emphasis(esc(label), ctx)}</a>`
-        : emphasis(esc(label), ctx);
+      out += href ? `<a href="${escMarkup(href)}" target="_blank" rel="noopener noreferrer">${inlineText(label, ctx)}</a>`
+        : inlineText(label, ctx);
     }
   }
-  return out + emphasis(esc(s.slice(last)), ctx);
+  return out + inlineText(s.slice(last), ctx);
 }
 
 // Code spans first (their text is never parsed further), then links, images and emphasis around them.
@@ -401,7 +435,7 @@ function chartBlock(seg, ctx) {
   if (!spec || typeof spec !== "object" || Array.isArray(spec)) return pyStrip(seg.body) ? codeBlock(seg.body) : "";
   if (ctx.host && spec.host === undefined && spec.series === undefined) spec.host = ctx.host;
   const title = typeof spec.title === "string" ? spec.title : "";
-  return `<figure class="chart" data-spec="${esc(JSON.stringify(spec))}">` +
+  return `<figure class="chart" data-spec="${escMarkup(JSON.stringify(spec))}">` +
     (title ? `<figcaption>${esc(title)}</figcaption>` : "") + `<div class="plot">loading chart…</div></figure>`;
 }
 
@@ -432,7 +466,7 @@ export function makeAction(item) {
 }
 
 export function actionButton(a) {
-  return `<button class="action" type="button" data-action="${esc(JSON.stringify(a))}">${esc(a.label)}</button>`;
+  return `<button class="action" type="button" data-action="${escMarkup(JSON.stringify(a))}">${esc(a.label)}</button>`;
 }
 
 function actionBlock(body, ctx) {
@@ -493,7 +527,8 @@ export function renderMarkdown(text, ctx = {}) {
 // button's `fix_label`, a case fix's label): that label and the host, then the tool's description on its own line.
 // Otherwise the tool, the host and every argument, on one line.
 export function confirmText(a, label, description) {
-  const flat = (s) => String(s).replace(UNSAFE, " ").replace(/\s+/g, " ").trim();
+  // one line: first a control character or a separator a space and each run of spaces one, then BIDI written out
+  const flat = (s) => bidiEscaped(String(s).replace(CONTROL, " ").replace(/\s+/g, " ").trim());
   if (label && flat(label)) {
     const d = description ? flat(description) : "";
     return flat(label) + (a.host ? ` on ${flat(a.host)}` : "") + "?" + (d ? `\n${d}` : "");

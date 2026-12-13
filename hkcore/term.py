@@ -12,7 +12,8 @@ import time
 import unicodedata
 from types import SimpleNamespace
 
-from hkcore.blocks import BIDI, SPAN, SPAN_LEVELS, Settler, parse, segments, span_level, verdict_text
+from hkcore.blocks import (DESCRIPTION_LEAD, SPAN, SPAN_LEVELS, Settler, bidi_escaped, lines, parse, segments,
+                           span_level, verdict_text)
 from hkcore.config import find_host
 
 SPARKS = "▁▂▃▄▅▆▇█"
@@ -38,20 +39,21 @@ _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
 # SPAN_LEVELS). They are noncharacters, take no columns, and come only from _mark(): safe() replaces any in tool text.
 _MARK_OPEN, _MARK_CLOSE = 0xFDD0, 0xFDE0
 _MARKS = re.compile("[\ufdd0-\ufdef]")
-_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f%s\ufdd0-\ufdef]" % BIDI)
-_CONTROL_KEEP_LAYOUT = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f%s\ufdd0-\ufdef]" % BIDI)    # all but \n and \t
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\ufdd0-\ufdef]")    # blocks.BIDI is written out before these
+_CONTROL_KEEP_LAYOUT = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\ufdd0-\ufdef]")    # all but \n and \t
 _CODE_SPAN = re.compile(r"(`+)(?!`)(.*?[^`])\1(?!`)|`+")    # web/md.js inline(): a run closes on a run as long
 
 
 def safe(text):
-    """`text` with tabs expanded and every control character (ESC, BEL, C1, bidi marks and overrides, U+2028 and U+2029,
-    the tag block) replaced by U+FFFD."""
-    return _CONTROL.sub("\ufffd", str(text).replace("\t", "    "))
+    """`text` as a terminal may draw it: first blocks.BIDI's characters (bidi marks and overrides, U+2028 and U+2029, the
+    tag block) written out as escapes (bidi_escaped, as every client draws them), then tabs expanded, then every other
+    control character (ESC, BEL, C1, a colour mark) replaced by U+FFFD."""
+    return _CONTROL.sub("\ufffd", bidi_escaped(str(text)).replace("\t", "    "))
 
 
 def defuse(text):
     """Like safe(), but newlines and tabs stay: tool output shown as it is (`hk run --raw` on a terminal)."""
-    return _CONTROL_KEEP_LAYOUT.sub("\ufffd", text)
+    return _CONTROL_KEEP_LAYOUT.sub("\ufffd", bidi_escaped(text))
 
 
 def _paint(text, style, color):
@@ -638,12 +640,14 @@ def _cut_tail(p):
 
 
 def _question_lines(p):
+    """Each question and its options as the server sends them to be drawn (`shown`: a bidi mark, a separator or a tag
+    character written out as an escape); `hk prompt N answer` takes a label in that form or as it is stored."""
     out = []
     for q in p.get("questions") or []:
-        out.append("  %s (%s)" % (safe(q.get("question")), "pick any" if q.get("multiSelect") else "pick one"))
+        out.append("  %s (%s)" % (safe(q.get("shown")), "pick any" if q.get("multiSelect") else "pick one"))
         options = q.get("options") if isinstance(q.get("options"), list) else []
         for o in (o for o in options if isinstance(o, dict) and isinstance(o.get("label"), str)):
-            out.append("    " + safe(o["label"] + (": %s" % o["description"] if o.get("description") else "")))
+            out.append("    " + safe(str(o.get("shown")) + (": %s" % o["description"] if o.get("description") else "")))
     return out
 
 
@@ -660,7 +664,7 @@ def prompt_block(p, named=False):
     if p.get("kind") == "question":
         out = [safe("%s %s" % (_prompt_lead(p), _prompt_form(p)))] + _question_lines(p)
     else:
-        shown = str(p.get("shown") or "").splitlines() or [""]
+        shown = lines(str(p.get("shown") or "")) or [""]
         tail = _cut_tail(p) if p.get("cut") else None
         if len(shown) > 1:
             out = [safe(_prompt_lead(p) + ("" if tail else " " + _prompt_form(p)))]
@@ -672,8 +676,8 @@ def prompt_block(p, named=False):
             out = [safe("%s `%s` %s" % (_prompt_lead(p), shown[0], _prompt_form(p)))]
     if named and p.get("title"):    # which conversation it is, before anyone answers
         out.append("  " + safe("case %s on %s: %s" % (p.get("case"), p.get("host"), p["title"])))
-    if p.get("description"):
-        out += ["  " + safe(line) for line in str(p["description"]).splitlines()]
+    if p.get("description"):    # Claude's words, one line, behind the lead: never a line that reads as the why line
+        out.append("  " + safe(DESCRIPTION_LEAD + str(p["description"])))
     if p.get("why"):    # the server's one line on why Claude Code asked, as it sent it
         out.append("  " + safe(p["why"]))
     note = _differs_note(p)
@@ -740,7 +744,7 @@ def claude_line(claude):
 def _compact_prompt(p, width):
     """One line. The way to answer shows only when all of what it answers does; otherwise it says where to read it."""
     if p.get("kind") == "question":
-        text = '%s `%s`' % (_prompt_lead(p), " / ".join(str(q.get("question")) for q in p.get("questions") or []))
+        text = '%s `%s`' % (_prompt_lead(p), " / ".join(str(q.get("shown")) for q in p.get("questions") or []))
         tail = " " + _prompt_form(p)
     elif p.get("cut"):
         text, tail = "%s `%s" % (_prompt_lead(p), p.get("shown")), _cut_tail(p)

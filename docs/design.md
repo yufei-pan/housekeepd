@@ -581,7 +581,9 @@ it doesn't know:
 **The CVE watch** (`tools/cve`, its feeds in `cvefeeds.py`). No state and no cache: each run asks again, on the host,
 with its own Python. `gather` asks, `judge` is pure, `main` prints.
 - What is asked, each by its own source: Debian and Ubuntu packages through OSV by source name and source version, since
-  a backport keeps its old upstream version; a host with `dnf` through `dnf -C updateinfo`, its cache alone; a host with
+  a backport keeps its old upstream version; a host with `dnf` through `dnf -C updateinfo`, its cache alone, and, when it
+  is RHEL-family with a minor release (`rhel` in os-release's `ID` or `ID_LIKE`, a `VERSION_ID` of `<major>.<minor>`), its
+  running kernel also through Red Hat's record of each of the known-exploited list's kernel entries (below); a host with
   `pacman` through the tracker and the host's `vercmp`, and its running kernel through the known-exploited list's own
   kernel entries (below); a kept running container's OS packages through OSV, read by
   `hkinv.container_packages`, once per image digest; running Go binaries with no package, their main module and
@@ -618,7 +620,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
 - On dpkg and rpm the kernel is the running one: the package owning its file (`hkinv.kernel_package`). On dpkg it alone
   is asked, at its binary version under its unsigned source name, since a signed image's source and version are only a
   wrapper's. Every other kernel package is `other kernel packages`. On dpkg and rpm the distribution's own record covers
-  its kernel, which carries fixes without moving its upstream version. `linux` inside an image isn't asked: a container
+  its kernel, which carries fixes without moving its upstream version; on a RHEL-family host with a minor release Red
+  Hat's records of the list's kernel entries judge it too (below). `linux` inside an image isn't asked: a container
   runs on the host's kernel.
 - **On pacman the running kernel is judged by the known-exploited list** (`kernel_subject`; the user's picks of
   2026-11-17, Q33 "Add a second source for the kernel (Recommended)", and 2026-11-26, Q34 "The second source alone
@@ -659,12 +662,62 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   of that package. This
   replaced R54's translation (`hkinv.replaced_kernel`, 2026-11-17), which turned the running release back into a
   package version for the tracker where kernel-modules-hook kept its folder (lesson 2026-11-28).
+- **On a RHEL-family host the running kernel is also judged by Red Hat's record of each of the list's kernel entries**
+  (`redhat_kernel_subject`; the user's Accept of 2026-12-12 of a suggestion whose step 1 reads "look up each kernel
+  entry on the known-exploited list in Red Hat's public record for that flaw (38 entries today). Show "affected, no fix
+  yet" as a finding. Where Red Hat gives no answer, say "not judged", as the Arch hosts do", and the user's two picks of
+  2026-12-13, "Main product only (Recommended)" and "Yes, count them not judged (Recommended)"). dnf's notices list only
+  what the distribution has already fixed and the host hasn't installed, so a flaw with no fix yet, one Red Hat fixed
+  and Rocky hasn't shipped, or a fix installed and not booted shows only through Red Hat's records. **Which hosts:**
+  os-release names `rhel` in `ID` (RHEL's own) or `ID_LIKE` (Rocky's, Alma's) and its `VERSION_ID` is `<major>.<minor>`
+  (`redhat_family`). CentOS Stream (`"9"`), AlmaLinux Kitten (`"10"`) and CentOS Linux 8 (`"8"`) have no minor release
+  and their kernels are numbered apart from RHEL's z-stream builds (`5.14.0-760.el9`), so RHEL's fixes say nothing true
+  of them. Every other rpm host (no minor release, not RHEL-family such as Fedora, a major release with no canary) has
+  its running kernel named in Not asked, so its card never reads as if the kernel had been checked against the list.
+  **What is read:** each run, after dnf's notices and before the OSV batch (so a budget the batch spends can't take
+  them), Red Hat's record of each kernel entry (`Feeds.redhat_record`, one GET each of Red Hat's Security Data API, 4.5
+  s in all in a live run on 2026-12-12; no cache), the canary's first, and only the list's CVE IDs leave the host. The
+  canary, `CVE-2024-1086` for RHEL 8 and 9 and `CVE-2026-31431` for RHEL 10 (`REDHAT_CANARIES`), must be a kernel entry
+  on the list and its record must list its known fix for the main product, or `Red Hat's kernel records did not answer`
+  (exit 3, no verdict printed); a major release with no canary (RHEL 7) is Not asked. A record read that fails is `Red
+  Hat did not answer`, and the reading stops as the pacman host's does. The kernel's version-release is rpm's own record
+  of the package owning `/lib/modules/<release>/vmlinuz` (`kernel-core`, source RPM `kernel`; one built from another
+  source RPM, ELRepo's `kernel-ml`, is no version of Red Hat's `kernel`: Not asked), compared with Red Hat's fixes by
+  the host's own rpm (`rpm_compare`: the version, then the release, since rpm 4.14 compares a whole version-release as
+  one text where 4.16 and later split it). **The main product alone** (the user's pick of 2026-12-13): Red Hat's records
+  list kernel fixes under the main product, `Red Hat Enterprise Linux <major>`, and under products of minor releases
+  (`9.6 Extended Update Support` and the like), each for its minor release's own stream. Only the main product is read,
+  for every host: Rocky and Alma follow it alone and ship no extended-support stream, and reading those products made a
+  Rocky 9 host still running `5.14.0-687.60.1.el9_8` (9.9's kernel installed, not booted) read "fixed in
+  `5.14.0-687.75.1.el9_8`", the 9.8 extended-support build Rocky never ships, where the main product's
+  `5.14.0-741.35.1.el9_9` is the build Rocky ships and the reboot brings. The price is a known limitation (a real RHEL
+  host on extended support may see a kernel flaw it already fixed shown as open until it runs the main release's fix:
+  docs/limitations.md). **The rule, per stream** (`cvefeeds.redhat_verdict`): a kernel's stream is the dist tag of its
+  release (`el9_7`; a tag with no minor, `el8`, is a stream of its own). The main product lists several streams' fixes
+  (CVE-2026-31431 lists `5.14.0-611.54.1.el9_7` and `5.14.0-687.5.3.el9_8`), so "below any listed fix" would show a host
+  patched on its own older stream as open. In order: the fixes of the host's own stream, open iff below the lowest of
+  them; else a word of the main product that says the flaw stands, open and naming the word (`no fix yet (Red Hat: fix
+  deferred)`, and `no fix` for `Will not fix` and `Out of support scope`, which rule a fix out); else the fixes of other
+  streams, open iff below any, naming the newest (at or above all of them, not open, unless a state word the rule
+  doesn't know stands beside them: then not judged); else `Not affected` alone, not open; else not judged, counted on the
+  card and named by why in `--detail` (Red Hat has no record, no kernel entry for the release, a state not known, a fix whose
+  version isn't read, an entry of an unknown shape: an answer the rule can't read counts as not judged, the user's
+  pick). **The key:** an open entry is a hit on the running kernel's package at its version-release (source `kernel`),
+  keyed `cve:kev/kernel:<CVE>`, the key dnf's own notice of the same CVE gives it, so the two sources are one finding
+  from Red Hat's fix through Rocky's shipping it and the install, until the reboot onto it; dnf's subject of the
+  package, with no version when several kernels sit side by side, takes the running version
+  (`name_the_running_version`), so the text reads `kernel-core 5.14.0-741.33.1.el9_9; fixed in 5.14.0-741.35.1.el9_9`.
+  That is not the case of the 2026-11-28 lesson (two sources whose hits must share a key through a translation onto a
+  carrier that moves): both sources name the same carrier, the source RPM `kernel`, in the same spelling, with no
+  translation, and it doesn't move when the kernel is replaced; the union is what keeps an item open from Red Hat's fix
+  to Rocky's, and from the install to the reboot. On 2026-12-12's records a Rocky 9 host at `5.14.0-741.33.1.el9_9` read
+  one open (CVE-2026-52910), 15 not open, 10 not affected and 12 not judged (docs/deps.md, "Red Hat's CVE records").
 - `querybatch` gives IDs. `osv_detail`, with every ID the batch named, is only for an exposed package (each hit's vector
   and fix) and a Go, PyPI, npm or crates.io package with a hit, since for a distribution's package it can be gigabytes:
   `linux` on Ubuntu never ended. There, an ID that spells no CVE (`USN-`, `DSA-`) is read alone with `osv_record`, once a
   run whatever package named it, and a hit on the list is read the same way from its own ID, for its fix. One `Feeds`
-  serves a run, with KEV, the tracker and a pacman host's kernel records asked first, so a spent budget can't take the
-  small answers. `cves_of` keys
+  serves a run, with KEV, the tracker and a host's kernel records (OSV's on pacman, Red Hat's on a RHEL-family host)
+  asked first, so a spent budget can't take the small answers. `cves_of` keys
   the records, `upstream` counted, so `GHSA-` and `GO-` of one CVE are one item. An ID naming no CVE keys by itself and is
   counted on the card. Only a record of one CVE rates it; a CVE's rating is the best
   of its records. `fix_of` says whether a fix exists, and its version only when the record has one span for the package
@@ -708,7 +761,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   fixes, `libfoo 1.2-r3 in container db; fixed in 1.2-r4, needs a rebuilt image` (only the containers that run it are
   named). With no one version named, `a fix exists` stands in; with no fix, no words. Those alike in name, version and
   fix print once, and past 8 the rest are counted. A dnf host's package shows the version rpm lists, none when several
-  sit side by side (kernels).
+  sit side by side (kernels), but the running kernel's package on a host Red Hat's records judge, which names the running
+  version.
 - `cve:net/<carrier>:<CVE>`, the same shape: rated high (a CVSS vector remote, no login, no user, high impact; tracker
   `Critical` or `High`; dnf `Critical` or `Important`) on a program exposed as the inventory's flags say
   (`hkinv.read_exposure`). A process counts where something outside reaches where it listens, as on the host. A
@@ -864,8 +918,10 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   exploited` whenever `Asked` is 0 and nothing is on the list: OSV failing, or every package Not asked with a container
   or a Go binary left, never "none" about nothing. A hit on the list outranks it, since a container may have been asked.
   When the split of packages by repository failed, every package went to the question and `--detail`'s Not asked says
-  `package origins not read`. A running kernel with no IDs (dpkg or rpm), or a pacman kernel's release that names
-  no upstream version, is Not asked as `the running kernel`, not clear.
+  `package origins not read`. A running kernel with no IDs (dpkg or rpm), the running kernel of an rpm host Red
+  Hat's records don't judge (no minor release in its `VERSION_ID`, not RHEL-family such as Fedora, a major release with no
+  canary, a kernel not built from Red Hat's `kernel`, or one rpm's record names no version of), or a pacman kernel's
+  release that names no upstream version, is Not asked as `the running kernel`, not clear.
 - **The card** is the summary, `Not answered: ...` before it when a source didn't answer, `Known exploited, Debian rates it
   unimportant: ...` after it (an approved entry has the card say so beside the push), and the findings, each group one
   line (`blocks.drop_status_lines`), by the user's pick of 2026-12-08, "One line per finding (Recommended)": "one summary
@@ -2064,8 +2120,78 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   gets `{question: "label, label"}` or `{question: "the text"}` as typed. Rule suggestions are ignored, so an Allow
   covers that one call. One `UPDATE … WHERE state='open'` decides who answered; everyone after gets
   `PromptGone`. Questions are redacted one string at a time, and an answer is checked against the options in their
-  raw or their shown words (clients have only those), and sent in the raw ones. `say`, the lead-in every client shows,
-  is built here. A subagent's prompt names the `description` of the task its `agent_id` is.
+  raw or their redacted words (the row's, which clients send back), and sent in the raw ones. `say`, the lead-in every
+  client shows, is built here. A subagent's prompt names the `description` of the task its `agent_id` is.
+- *Outside text: stored, served, drawn.* One table for every outside text; the paragraphs after it give the reasons.
+  Served is after the door's redaction, which every answer gets. `blocks.BIDI` is the bidi controls, the line and
+  paragraph separators and the tag characters; "written out" is `blocks.bidi_escaped`, which writes each as Python's
+  `unicode_escape` does (a backslash, `u` and four hex digits, or `U` and eight for a tag character, lower-case). The
+  README, the door paragraph (Secrets) and the lessons point here.
+
+  | Outside text | Stored | Served (the API, `--json`) | Drawn |
+  |---|---|---|---|
+  | A prompt's tool name, subagent label, reason line (`why`) and description | written out, after the redaction (the name and the description as one line) | as stored (the reason behind the server's lead-in) | as served (a subagent label: the page only) |
+  | A plan's words (`shown`) | as it came, redacted | written out | as served |
+  | A question prompt's `shown` (its input as JSON) | as it came, redacted | written out | not drawn: each client draws each question's own `shown` (the question-words row) |
+  | A tool prompt's words (`shown`: a command, or the tool's input as lines) | as it came, redacted | every character outside printable ASCII and the newline, accents included, and a space at a line's end, as an escape (`visible`), and `mark` says so | as served |
+  | A question's words and an option's label | as it came, redacted | as stored, with `shown` beside each, written out | `shown`; an answer sends the words as stored |
+  | A question's `header` and an option's `description` | as it came, redacted | written out | as served (the header: the page only) |
+  | The prompt's case title | the case's title, as it came | redacted, written out, one line | as served |
+  | The `asked` line on the case | after the redaction: a command or a tool's value through `visible`, the rest (a question's words, the answers, a typed deny reason, the tool's name in it) written out | as stored | as served |
+  | A case title quoted into the notes (Noise, Should have pushed) | one line, no colour spans, no double quotes, each `blocks.BIDI` character a space; not redacted: the door redacts the notes | as stored | as served (it holds none) |
+  | Everything else: a case's title and why, a finding's text, Claude's words, a tool's output and name, a suggestion, a session's name, a refusal's words, the host notes | as it came | as it came, `--json` and a piped `hk run` or `hk read` (with or without `--raw`) too | each client writes `blocks.BIDI` out where it draws it; an edit box, a button's data and a link's target keep the text |
+
+- *A prompt's other outside text, drawn alike.* Besides the reason line and the description (below), every text of a
+  prompt that came from outside has its bidi controls, line and paragraph separators and tag characters
+  (`blocks.BIDI`) written out as escapes such as `\u202e` (`bidi_escaped`) once, on the server, so each client that
+  draws one (the page, its markdown, the push, `hk` and the TUI; a subagent's label only the page) draws the same
+  words and none reads one reversed or hidden: the tool's name and a subagent's label where the row is stored (the
+  name is made one line after its escapes are written, so a newline in it is a space and a separator an escape, as in
+  the description); a plan's and a question's `shown`, and the prompt's case `title`, where every view is built
+  (`_prompts`), since a plan's `shown` in the row is what an Allow is checked against; and a question's or a
+  plan's first line on a push, after its redaction and before its cut (a plan's lines end at `\n`, `\r\n` and `\r`
+  alone, as the page's renderer ends them, so a separator in its first line is written out, not a line end). A
+  question is answered by its words, so they can't carry the escape: each question and option in a view keeps
+  `question` and `label` as the row has them (what an answer names, matched as before) and carries beside them `shown`,
+  the escaped form every client draws (`_questions_view`); a `header` and an option's `description`, which no answer
+  names, come escaped in place. The `asked` line on the case quotes a question's words, the answers and a typed deny
+  reason in that form too, and the tool's name in it is escaped where it is stored. Escapes come after the
+  redaction, never before.
+- *Outside text everywhere else, drawn alike.* Every other outside text (a case's title and why, a finding's text,
+  Claude's words, a tool's output and name, a suggestion, a session's name, a refusal's words) is served as stored, and
+  each client writes `blocks.BIDI` out as escapes where it draws it, with one function per language from that one list:
+  `blocks.bidi_escaped`, and on the page `md.js` `bidiEscaped`, from a class equal to `blocks.BIDI`, held to it by a
+  test over every code point but the surrogates (`tests/test_hk_web_page.py`: every member, the neighbours of each
+  range, and one text of all the rest). The server can't do it for every text: the markdown stream is parsed by each
+  client (a separator is a space to the status rule, and an action fence's JSON is read by the page), and a text that is
+  matched, parsed or sent back (a finding's key, the notes, an answer) must stay as stored; so the API, `--json` and a
+  piped `hk run` or `hk read` (with or without `--raw`) keep the characters. The page writes them out in `el()`'s string
+  children and its `title` (a tooltip; a `placeholder` is drawn too, and holds the page's own words today; an
+  `aria-label` is spoken, not drawn, and keeps the text; no other attribute: `data-*`, `value` and `href` are data), in
+  `setText()` and `ask()`, through which app.js makes every other text write and every confirm, and on the tab's title
+  through `bidiEscaped` (a test reads app.js for a write to `textContent`, `innerText`, `outerText` or `nodeValue`
+  outside `setText()`, a `confirm(` outside `ask()`, a `document.title` write without `bidiEscaped`, and a
+  `createTextNode`; it does not read `innerHTML`, which takes only the renderers' output), and in `md.js` `esc()` and
+  `inlineText()` (a paragraph's, a cell's and a link label's text: the emphasis and the colour spans read the text as it
+  came, and the escape is written last, as an escape's last hex digit would otherwise move where an emphasis can open or
+  close); a button's `data-action`, a chart's `data-spec` and a link's or an image's target get the markup escape alone,
+  and an edit box (`.value`: the notes, typed words) holds the text as stored, since a save writes it back.
+  `term.safe()` and `defuse()` write them out first, then make every other control character U+FFFD (`defuse()` keeps
+  `\n` and `\t`); `hk` and the TUI end a multi-line part's lines, and the server a proposed tool's diff's, at `\n`,
+  `\r\n` and `\r` only (`blocks.lines`, named `term.lines` in the terminal code), so a separator shows on its line.
+  Where the server or the TUI takes a line or a few out of a longer text (a case's title or why, a settled note's why, a
+  run's reason, a failure's last line, a verdict's lines), the cut still ends at any line break `str.splitlines()`
+  knows: only where the part ends moves, and its characters are written out where it is drawn. A one-line form makes a
+  control character or a separator a space first and each run of spaces one, then writes out the rest: a push's title
+  and button labels, the summary's and the digest's lines, and the fix confirm on the page (`confirmText`) and in the
+  TUI (`confirm_words`). The push sender writes them out after the redaction (`Notifier._attempt`, `shown_body`). A case
+  title quoted into the notes (`quoted_title`: the line a Noise or Should have pushed tap writes into the notes and the
+  timeline) is not written out, nor redacted there: each `blocks.BIDI` character becomes a space, as a control character
+  does (`one_line`), the line is made one line and its colour spans are stripped in one pass, and the door redacts the
+  notes where they are served, as it does every text (one door, not every writer). Stored as an escape, the last hex
+  digit of the escape could join a token that its pattern then misses, and a redaction of its own inside `quoted_title`
+  would be a second door whose order against the strip and the one-line pass is easy to get wrong; with nothing escaped
+  stored there is no escape to join a token and no second door.
 - *Why a prompt asks.* The request's own reason fields become one line, `why`, once, where the request is read
   (`prompt_why`, in `_open_prompt`): `decision_reason` as Claude Code forwards it (its own sentence, or a PreToolUse
   hook's words when the hook asked); then `decision_reason_type` ("source: classifier", "source: rule", "source:
@@ -2084,17 +2210,21 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   prompt's sentence ("Claude wants to read foo.txt"), what is asked and not why. The line is outside text: it is
   redacted (`_seen`) before its cut to `PROMPT_WHY_MAX` characters at a word (the stored line; the shown one adds its
   lead-in), made one line (a control character in any other field becomes a space), its bidi
-  controls, line and paragraph separators and tag characters (`blocks.BIDI`, which `term.safe` replaces
-  too) written out as escapes such as `\u202e`, as `visible` writes a command's, and only ever shown; nothing reads it
+  controls, line and paragraph separators and tag characters (`blocks.BIDI`, which `term.safe` writes out the same
+  way) written out as escapes such as `\u202e`, as `visible` writes a command's, and only ever shown; nothing reads it
   for meaning but the push's check that its body shows whole (below), which reads it as text. The text read is cut to
   at most `4 * PROMPT_WHY_MAX` bytes before the redaction (`scrub.cut`: never mid-character, and back to the start of a
   secret it would split; a character is at most 4 bytes, so they hold the `PROMPT_WHY_MAX` characters the cut can
   keep), and a redaction changes a text's length either way (a secret longer than `[redacted]`, 10 characters, shortens
   it; a known value of 6 to 9 characters lengthens it): a reason longer than the bytes read, with secrets early in it
   that shrink the rest below `PROMPT_WHY_MAX` characters, shows a shorter line, its end gone, with no ellipsis (rare).
-  The description gets the same escape where it is stored, so the page, the push and the terminal show the same
-  words. Not `visible` on the whole line, which would escape every accent and dash in Claude Code's own sentences,
-  and not inside `_seen`, whose result is what an Allow compares. The row keeps it in `agent_prompts.why`: `''` when
+  The description gets the same escape where it is stored, and is made one line after its escapes are written (as the
+  tool's name is), so no line of it can read as the line that says why Claude Code asked; the page, the push and the
+  terminal show the same words (a push cuts them at 200 characters), each behind the lead `Claude's description: `
+  (`blocks.DESCRIPTION_LEAD`: the server's push and `hk` use it, the page's `app.js` keeps its own copy of the words,
+  which a test holds to it). Not `visible` on the whole line, which would escape every accent and dash in Claude
+  Code's own sentences, and not inside `_seen`,
+  whose result is what an Allow compares. The row keeps the why in `agent_prompts.why`: `''` when
   Claude Code gave nothing, NULL in a row from before the column (the start voids that row's open prompt; one it could
   not void shows no line). Every view's `why` is `why_line`'s, built here and nowhere else: "Why Claude Code asked: "
   and the row's line, or "Claude Code gave no reason" for a tool's call with none, so the absence shows; a question or a
@@ -2615,14 +2745,15 @@ it; the scout reviews it, through `listeners:<host>`.
   instead), and `shown_body(body) == body` for the whole body (so a private key with its head in the command and its
   tail in the description counts). Then the title is `<host>:
   Claude wants to run on <here>` (`<here>` is the host the daemon is on, where the command runs) and the body the
-  command, a blank line, the description (one line, 200 characters) and, after a blank line, why Claude Code asked
+  command, a blank line, the description (one line, 200 characters, behind its lead, which is outside the cut) and,
+  after a blank line, why Claude Code asked
   (`why_line`: one line, redacted with today's secrets, cut at a word to `PUSH_WHY_MAX` characters with its lead-in; it
   is inside the body that `shown_body(body) == body` reads, so a colour span in it costs the buttons; a secret in it is
   `[redacted]` before that compare, and the marker doesn't).
   Otherwise the title is `<host>: Claude is waiting` and the body the first question of an `AskUserQuestion` or the first
-  line of a plan (cut at a word, 200 characters), else the description or the tool's name, with no command, and that
-  same why line after a blank line. A command is never in a title. The end of a prompt, by an answer, a cancel, a
-  stop, the next day's look replacing a scout's, or a restart, withdraws a push still queued; a tap on one already sent
+  line of a plan (cut at a word, 200 characters), else the description (behind its lead) or the tool's name, with no
+  command, and that same why line after a blank line. A command is never in a title. The end of a prompt, by an
+  answer, a cancel, a stop, the next day's look replacing a scout's, or a restart, withdraws a push still queued; a tap on one already sent
   is a 410. The tick queues under the lock that takes the prompt out of memory, so an answer either stops the push or
   finds its `push_id`.
 - **Ask Claude** (`CaseBook._ask_action`) goes on every case's push when there is room under `ACTIONS_MAX`, a tool case's
@@ -2743,7 +2874,8 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
 
 - **The door.** Every answer of the API is redacted where it leaves (`web._Handler._json` and the run stream: The page
   and the API), so the page, `hk`, `hk --json` and a Claude Code turn that runs `hk` all read `[redacted]` where a key
-  sat in a log. The store keeps text raw, for four reasons: the known set changes (a file added to `secret_paths` or a
+  sat in a log. The store keeps text as it came (a few texts are stored in another form: the table of every outside text's
+  stored, served and drawn form, in Cases), for four reasons: the known set changes (a file added to `secret_paths` or a
   rotated key counts at once, also for text stored before it was known); one door, not every writer (dozens of writers
   reach the store, and a rule each writer keeps is one each new writer can lose); over-redaction can be undone (the
   exact line of a key file is redacted wherever it appears: take the line out of the file and the text is back); and
@@ -3210,14 +3342,15 @@ say what became of it. A prompt that is new, or has moved (the one above it went
 answered it), takes no tap for 600 ms, on both pages: a double tap can't answer the next prompt unread. The answer is
 `POST /api/prompts/<id>` with `allow` a JSON bool and `message` when a reason was typed; a 410 says `already answered` and
 redraws. A question sends `answers` of `{question: label | [labels] | {"text": text}}`, one per question: a typed text and
-a chosen option are exclusive. A plan is text-only markdown, and a fenced block in it (or in Claude's words) wraps like a command, so no line's tail is
+a chosen option are exclusive. A question and an option are drawn in the server's `shown` and sent in their `question`
+and `label`, the words the server matches. A plan is text-only markdown, and a fenced block in it (or in Claude's words) wraps like a command, so no line's tail is
 off the screen above Allow. Deny is on a question too, so one can be declined; the box over it then says "if you don't
 answer".
 
 **The review on the page.** `reviewEls` draws a `tool` case's `proposal` above the rest: `words`, `notes`, `undiffed`,
 `facts_words` (amber where `warn`), `follows`, the diffs (added and removed lines coloured, on every wrapped row; a
 line that only starts `+++` or `---` is code, and only a header pair followed by a hunk's `@@` is not), every file
-folded by file with its line count, each `<pre>` by `textContent` and wrapping (`pre.tool-out`), so nothing in a
+folded by file with its line count, each `<pre>` as text (`el()`) and wrapping (`pre.tool-out`), so nothing in a
 proposal is markup and no line runs past a phone's edge. The element stays while the proposal is the same.
 Every `<pre>` of code is drawn a line at a time with its number in the margin, so a wrap and a newline never look alike.
 Approve confirms once, with the server's words, and says the server's `note` when the tools did not load (`loaded`
@@ -3572,7 +3705,7 @@ text and between events) gets one `Claude is working…` line (`agent.working`, 
 `term.prompt_block` draws one prompt (`_head` puts them under the verdict; there, and in `hk prompts`, an indented line
 names its case, `named`, and a case with a prompt is not listed again below; the dashboard puts the same words, clipped, under each
 prompt line, and the why line, clipped, under that; `prompt_block` draws the server's `why` under the description in a
-prompt's own block); `say`, `title`, `why` and `limit_text` are the
+prompt's own block, the description as one line behind `Claude's description: `); `say`, `title`, `why` and `limit_text` are the
 server's words. A prompt is never wrapped, because `wrap()` folds a run of spaces and this is what would run. No way to allow a
 prompt shows unless all of it, as it would run, does: the status's `shown` is cut at 400 characters (`cut`), so that line
 ends by naming `hk ask --case N`, and the dashboard does the same for one the width clips; and a prompt whose `shown`
@@ -3581,7 +3714,11 @@ something else) offers only `deny [reason]`, with the server's `allow_why` under
 refused by the server with the same words.
 The reason belongs to deny, so only deny's form invites one. `hk prompt <id> answer` reads the question from the status
 and refuses any other kind of prompt, because the server would drop the answers and run the command. A label goes to the
-first question that offers it and can still take it, so two yes-or-no questions can be answered by label.
+first question that offers it and can still take it, so two yes-or-no questions can be answered by label. Questions and
+options are drawn in the server's `shown` words; a label is read as the server stores it (`label`) and, only when no
+question can take it so, as drawn (`shown`: a bidi control, a separator or a tag character written out as an
+escape, such as `\u202e`, or `\U000e0041` for a tag character, whose escape has eight hex digits), so a label
+copied off the screen is taken too, and the answer is sent in the stored words.
 
 Options end at the first word: in `hk ask`, `hk suggest`, and in the reason after `deny`, everything from the first word on is the text,
 so `hk ask why does rsync -a fail` and `hk prompt 7 deny use --dry-run first` keep their dashes (`split_options`'

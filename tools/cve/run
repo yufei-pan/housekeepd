@@ -7,8 +7,16 @@ through its own answer from cache; a host with `pacman` through the tracker and 
 OS packages, running Go binaries, and uv, npm and cargo tools through OSV. Of the kernel's packages only the running
 one is asked, on a dpkg host. On a pacman host the running kernel is judged by the known-exploited list's own kernel
 entries, each by OSV's record of it, against the upstream version `uname -r` starts with (the tracker asks of installed
-packages, the kernel's among them, like any other). A package from a repository no feed covers is not asked: the card's
-`Asked N of M` leaves it out and --detail names it.
+packages, the kernel's among them, like any other). On a host built from Red Hat Enterprise Linux (RHEL, Rocky, Alma:
+`rhel` in os-release's ID or ID_LIKE, and a VERSION_ID of a major and a minor release, `9.3`; CentOS Stream and the like
+have no minor release and their kernels are numbered apart) it is judged by the same entries, each by Red Hat's record of
+it for the main product of that major release alone (the one Rocky and Alma follow), against the version-release of the
+package that holds the running kernel, in the host's own rpm's order, by the host's own stream (the dist tag of its
+release, `el9_7`): open when below the lowest fix Red Hat lists for that stream, or, where it lists none for it, when
+Red Hat's word says the flaw stands, or when a newer stream's fix is above it. dnf's notices list only what the
+distribution has fixed and the host hasn't installed, so a flaw with no fix yet, or a fix installed and not yet booted,
+shows only so. A package from a repository no feed covers is not asked: the card's `Asked N of M` leaves it out and
+--detail names it. The running kernel of an rpm host these don't judge is Not asked.
 
 The card is one summary line, the findings, and two lines where they apply: `Not answered: ...` and `Known exploited,
 Debian rates it unimportant: ...`. Every other line goes first in --detail ("About this run", or a section that holds
@@ -40,8 +48,9 @@ not answered: the hits it was to be asked about print nothing that run.
 
 Exit 3, with the note `cve:not-asked`, when anything didn't answer, ubuntu.com included: an absence counts only when it
 was asked and answered, so nothing closes and no baseline is taken. Only names and versions leave the host for OSV (a Go program's
-module path and a local Rust crate's name go too: docs/limitations.md), on a pacman host the IDs of the list's kernel
-entries (a public list), and on Ubuntu the IDs of the CVEs that would push go to ubuntu.com."""
+module path and a local Rust crate's name go too: docs/limitations.md), the IDs of the list's kernel entries (a public
+list) on a pacman host for OSV and on a RHEL-family host for access.redhat.com, and on Ubuntu the IDs of the CVEs that
+would push go to ubuntu.com."""
 from collections import Counter, namedtuple
 import dataclasses
 import datetime
@@ -77,6 +86,16 @@ UNCAPPED = 1 << 16    # a cell's limit when nothing is to be cut
 KERNEL = "linux"    # the carrier of the running kernel's known-exploited hits on a pacman host, whatever package it came
 #   from: the key holds when an upgrade replaces the package while the old kernel still runs
 KERNEL_RECORDS = "the kernel's known-exploited records"    # the source the kernel's canary vouches for
+OSV_NO_RANGES, OSV_NO_RECORD = "no version data the rule reads", "OSV has no record"    # why a pacman host's kernel
+#   entry is not judged
+REDHAT = "Red Hat"    # the source of a RHEL-family host's kernel records, as `Not answered:` names it
+REDHAT_RECORDS = "Red Hat's kernel records"    # the source a RHEL-family host's kernel canary vouches for
+REDHAT_WHYS = ("Red Hat has no record", cvefeeds.REDHAT_NO_ENTRY, cvefeeds.REDHAT_WORD, cvefeeds.REDHAT_VERSION,
+               cvefeeds.REDHAT_SHAPE)    # why its entry is not judged, in --detail's order
+_REDHAT_VERSION_ID = re.compile(r"([0-9]+)\.[0-9]+")    # a RHEL-family host's: major and minor release; ASCII digits, as `\d`
+#   takes other scripts' too
+_KERNEL_RELEASE = re.compile(r"[A-Za-z0-9_+~-][A-Za-z0-9._+~-]*")    # a release as a path's part: `uname -r` is outside
+#   text, and goes into rpm's question
 
 _KERNEL_BINARY = re.compile(r"linux-(image|modules|headers|tools|buildinfo|libc-dev)(-|$)")
 _SIGNED_CPU = re.compile(r"-(amd64|arm64|armhf|i386|ppc64el|riscv64|s390x)$")
@@ -120,6 +139,8 @@ class Vuln:
     fixed_here: bool = False    # `released` at or below the installed version
     ubuntu_unread: str = ""    # why Ubuntu answered and its status could not be read: the hit pushes
     waits: bool = False    # ubuntu.com was to be asked and didn't answer: the hit prints nothing until it does
+    stands: tuple = ()    # a vendor's word that the flaw stands with no fix listed, for its text: (`no fix yet`, `Red Hat:
+    #   fix deferred`)
 
     def cleared(self):
         """Off both tiers: Ubuntu says this release doesn't have it, or fixed it at or below the installed version."""
@@ -160,17 +181,24 @@ class Subject:
 
 @dataclasses.dataclass
 class Kernel:
-    """A pacman host's running kernel by the known-exploited list, once every kernel entry was read and the canary held:
-    its release, the upstream version it starts with, and each entry by what its record said."""
+    """The running kernel by the known-exploited list, once every kernel entry was read and the canary held: its
+    release, the version its records judge, and each entry by what its record said. On a pacman host the version is the
+    upstream one the release starts with, by OSV's records (`product` ""); on a RHEL-family host the version-release of
+    `package`, which holds it, by Red Hat's records for `product`."""
     release: str
     version: str
-    open: dict = dataclasses.field(default_factory=dict)    # CVE: the fixes its spans name (none for an end not named)
+    package: str = ""
+    product: str = ""
+    open: dict = dataclasses.field(default_factory=dict)    # CVE: the fixes its records name above the version (on a
+    #   RHEL-family host the one that decided; none for an end not named, or a flaw Red Hat lists no fix of this stream for)
+    stands: dict = dataclasses.field(default_factory=dict)    # of `open`, CVE: Red Hat's words for a flaw it lists no fix of
+    #   this stream for, as Vuln.stands has them
     not_open: list = dataclasses.field(default_factory=list)
-    no_ranges: list = dataclasses.field(default_factory=list)    # a record with no version data the rule reads
-    no_record: list = dataclasses.field(default_factory=list)    # OSV's own 404
+    not_affected: list = dataclasses.field(default_factory=list)    # Red Hat's own `Not affected`
+    not_judged: dict = dataclasses.field(default_factory=dict)    # why, in our words: [CVE], in --detail's order
 
     def judged(self):
-        return len(self.open) + len(self.not_open)
+        return len(self.open) + len(self.not_open) + len(self.not_affected)
 
 
 @dataclasses.dataclass
@@ -197,7 +225,7 @@ class Facts:
     tunnels_changed: str = ""    # --detail's line for a tunnel whose config changed since it started, or ""
     #   (hkinv.changed_line)
     tunnels_changed_count: int = 0    # the tunnel programs that line names, for the summary
-    kernel: Optional[Kernel] = None    # set on a pacman host whose kernel's records were all read
+    kernel: Optional[Kernel] = None    # set on a pacman or RHEL-family host whose kernel's records were all read
     lists_unread: list = dataclasses.field(default_factory=list)    # kept containers counted as having all they hold live
     packages_unread: list = dataclasses.field(default_factory=list)    # host packages counted live: their file lists not read
     now: float = 0.0
@@ -487,7 +515,7 @@ def kernel_subject(r, kev, release):
     if canary not in entries:
         r.facts.miss(KERNEL_RECORDS, "%s is not a kernel entry on the list" % canary)
         return
-    k = Kernel(release, version)
+    k = Kernel(release, version, not_judged={OSV_NO_RANGES: [], OSV_NO_RECORD: []})
     for cve in [canary] + [c for c in entries if c != canary]:
         record = r.ask("OSV", r.feeds.osv_record, cve)
         if r.facts.missed("OSV"):
@@ -499,9 +527,9 @@ def kernel_subject(r, kev, release):
                 return
         verdict = cvefeeds.kernel_verdict(record, version) if record else None
         if record is None:
-            k.no_record.append(cve)
+            k.not_judged[OSV_NO_RECORD].append(cve)
         elif verdict is None:
-            k.no_ranges.append(cve)
+            k.not_judged[OSV_NO_RANGES].append(cve)
         elif not verdict.open:
             k.not_open.append(cve)
         else:
@@ -511,6 +539,150 @@ def kernel_subject(r, kev, release):
             v = s.vuln(cve)
             v.read, v.fix = True, v.fix or bool(verdict.fixed)
             v.fixed.update(verdict.fixed)
+    r.facts.kernel = k
+
+
+def redhat_family(info):
+    """True for a host Red Hat's records judge: built from Red Hat Enterprise Linux (`rhel` in os-release's ID or ID_LIKE:
+    RHEL's is `ID=rhel`, `ID_LIKE=fedora`, from Red Hat's documentation; Rocky's `ID=rocky` and
+    Alma's `ID=almalinux`, with `rhel` in ID_LIKE, read in their images 2026-12-12) and with a VERSION_ID of a major and a
+    minor release (`9.3` on rockylinux:9, `8.9` on rockylinux:8, `10.2` on almalinux:10; RHEL's is `<major>.<minor>` too).
+    CentOS Stream (`VERSION_ID="9"`), AlmaLinux Kitten (`"10"`) and CentOS Linux 8 (`"8"`) have no minor release and their
+    kernels are numbered apart from RHEL's z-stream builds (`5.14.0-760.el9`), so RHEL's fixes say nothing true of them.
+    Fedora and the rest are not RHEL-family."""
+    return "rhel" in [info.id] + info.like.split() and bool(_REDHAT_VERSION_ID.fullmatch(info.version_id))
+
+
+def redhat_major(info):
+    """Its major release, VERSION_ID's first number (`9.8` is 9); redhat_family's hosts only."""
+    return _REDHAT_VERSION_ID.fullmatch(info.version_id).group(1)
+
+
+def rpm_compare(r):
+    """compare(a, b) of two version-releases, below zero when a is older, by the host's own rpm: `rpm.vercmp` in its
+    embedded Lua (rpm 4.14 on EL8, 4.16 on EL9, 4.19 on EL10), the versions first and then the releases, since rpm 4.14
+    compares a whole `version-release` as one text where 4.16 and later split it (`1.0-2` against `1.0.1-1` differs;
+    docs/deps.md). Each part is rpm's own characters alone (cvefeeds.rpm_vr), so it is safe in the command; each pair is
+    asked once a run. NotAnswered when rpm answers with no such number."""
+    compared = {}
+
+    def compare(a, b):
+        if (a, b) not in compared:
+            (va, ra), (vb, rb) = cvefeeds.rpm_vr(a), cvefeeds.rpm_vr(b)
+            lua = 'local c = rpm.vercmp("%s", "%s") if c == 0 then c = rpm.vercmp("%s", "%s") end print(c)' % (va, vb, ra, rb)
+            rc, out, _ = r.run(["rpm", "--eval", "%{lua: " + lua + "}"], hkinv.COMMAND_S)
+            if rc != 0 or not re.fullmatch(r"-?[01]\s*", out):
+                raise NotAnswered("its version compare failed")
+            compared[a, b] = int(out)
+        return compared[a, b]
+    return compare
+
+
+def redhat_stands(words):
+    """The finding's words for a flaw Red Hat says stands and lists no fix of the host's stream for: (`no fix yet`,
+    `Red Hat: fix deferred`). "Yet" promises a fix, which Red Hat's `Will not fix` and `Out of support scope` rule out,
+    so one of them among the words makes it `no fix`."""
+    ruled_out = any(w in cvefeeds.REDHAT_RULED_OUT for w in words)
+    return "no fix" if ruled_out else "no fix yet", "Red Hat: " + ", ".join(w.lower() for w in words)
+
+
+def name_the_running_version(r, package, version):
+    """dnf's subject of the running kernel's package, with other kernels installed beside it, names no version (a notice
+    is of the package, whatever its versions: `dnf_subjects`); the host runs one, so that is the version it names."""
+    unnamed = ("", package, "")
+    if unnamed in r.subjects and ("", package, version) not in r.subjects:
+        s = r.subjects.pop(unnamed)
+        s.version = version
+        r.subjects[("", package, version)] = s
+
+
+def redhat_kernel_subject(r, kev, release, package):
+    """A RHEL-family host's running kernel (`redhat_family`), held by `package` (hkinv.kernel_package: `kernel-core` on
+    EL8, EL9 and EL10), by the known-exploited list's own kernel entries (`cvefeeds.is_kernel_entry`): Red Hat's record
+    of each, read once a run, judged for its major release's main product and package `kernel`
+    (`cvefeeds.redhat_kernel`) against the version-release rpm's own record gives the package that owns the running
+    kernel's file, in the host's rpm's order (`rpm_compare`). Only the entries' IDs leave the host, to
+    access.redhat.com. Asked after dnf and before the OSV batch, so a budget the batch spends can't take them. The
+    canary of the major release (`cvefeeds.REDHAT_CANARIES`) is read first: not a kernel entry on the list, or its
+    record not listing its fix, and Red Hat's kernel records did not answer, so no verdict is printed.
+
+    An entry is judged by the host's own stream (`cvefeeds.redhat_verdict`, whose rule docs/deps.md has): open when
+    the running version-release is below the lowest fix Red Hat lists for the stream its release's dist tag names; else
+    when Red Hat's word says the flaw stands (cvefeeds.REDHAT_STANDS), kept for the finding's words; else when a newer
+    stream's fix is above it. An open entry is a hit on `package` at that version-release, which runs (the running
+    kernel always does), from source `kernel`: its key is the one dnf's own notice of the CVE gives it
+    (`cve:kev/kernel:<ID>`), so when the distribution ships the fix the two are one finding, and it stays until the
+    reboot onto it. dnf's subject of `package` (with no version when kernels sit side by side) is given the running
+    version first (`name_the_running_version`), so the hit lands on it and the finding names it once. `Not affected` is
+    not open. A record that can't tell (Red Hat has none, or redhat_kernel's whys, or a word not known with no fix
+    above) is not judged, counted on the card and named in --detail. A record read or an rpm compare that fails stops
+    the reading (`Run.ask`): hits judged before it stand, and the card prints no count of the kernel's. A release of a
+    major with no canary, one rpm's record names no version of, or a kernel built from another source than Red Hat's
+    `kernel` (another vendor's, or a source of its own), is Not asked; with no list nothing is asked."""
+    major = redhat_major(r.info)
+    canary = cvefeeds.REDHAT_CANARIES.get(major)
+    if not (canary and _KERNEL_RELEASE.fullmatch(release)):
+        r.named["the running kernel"] = 1
+        return
+    rc, out, _ = r.run(["rpm", "-qf", "--qf", hkinv.RPM_FORMAT, hkinv.KERNEL_FILE["rpm"] % release], hkinv.COMMAND_S)
+    if rc != 0:
+        r.facts.miss("the running kernel", "rpm's record of its package not read")
+        return
+    held = hkinv.rpm_rows(out)
+    version = held[0].version[2:] if len(held) == 1 and held[0].version.startswith("0:") else ""
+    if not (cvefeeds.rpm_vr(version) and held[0].name == package and held[0].source == cvefeeds.REDHAT_PACKAGE):
+        r.named["the running kernel"] = 1
+        return
+    name_the_running_version(r, package, version)
+    if not kev:
+        return
+    canary, fix = canary
+    entries = sorted(cve for cve, entry in kev.items() if cvefeeds.is_kernel_entry(entry))
+    if canary not in entries:
+        r.facts.miss(REDHAT_RECORDS, "%s is not a kernel entry on the list" % canary)
+        return
+    product = cvefeeds.REDHAT_PRODUCT % major
+    k = Kernel(release, version, package, product, not_judged={why: [] for why in REDHAT_WHYS})
+    compare = rpm_compare(r)
+    for cve in [canary] + [c for c in entries if c != canary]:
+        record = r.ask(REDHAT, r.feeds.redhat_record, cve)
+        if r.facts.missed(REDHAT):
+            return
+        said, why = None, REDHAT_WHYS[0]
+        if record is not cvefeeds.NO_RECORD:
+            try:
+                said = cvefeeds.redhat_kernel(record, product)
+            except NotAnswered as e:
+                why = str(e)
+        if cve == canary and not (said and fix in said.fixes):
+            r.facts.miss(REDHAT_RECORDS, "%s's record does not list the kernel fix %s for %s" % (canary, fix, product))
+            return
+        if said is None:
+            k.not_judged.setdefault(why, []).append(cve)
+            continue
+        try:
+            verdict = cvefeeds.redhat_verdict(said, version, compare)
+        except NotAnswered as e:
+            r.facts.miss("rpm", str(e))
+            return
+        if verdict is None:
+            k.not_judged.setdefault(cvefeeds.REDHAT_WORD, []).append(cve)
+        elif verdict.kind == cvefeeds.REDHAT_FIXED:
+            k.not_open.append(cve)
+        elif verdict.kind == cvefeeds.REDHAT_CLEAR:
+            k.not_affected.append(cve)
+        else:
+            k.open[cve] = (verdict.fix,) if verdict.fix else ()
+            s = r.subject("", package, version)    # dnf's, where its notices name the package (name_the_running_version)
+            s.packages.add(package)
+            s.source, s.runs = cvefeeds.REDHAT_PACKAGE, True
+            v = s.vuln(cve)
+            v.read = True
+            if verdict.fix:
+                v.fix = True
+                v.fixed.add(verdict.fix)
+            else:
+                k.stands[cve] = v.stands = redhat_stands(verdict.words)
     r.facts.kernel = k
 
 
@@ -1047,6 +1219,10 @@ def gather(os_info, feeds, run, root="/", expected=()):
     host_subjects(r, pkgs, kernel)
     if pacman and release:
         kernel_subject(r, facts.kev, release)
+    elif kernel and redhat_family(os_info):    # after dnf's notices: an open entry joins one of them (redhat_kernel_subject)
+        redhat_kernel_subject(r, facts.kev, release, kernel)
+    elif kernel and hkinv.package_manager(os_info) == "rpm":    # no minor release, or not RHEL-family (Stream, Kitten,
+        r.named["the running kernel"] = 1    #   Fedora): Red Hat's records don't judge it, so it must not read as checked
     if owners_ok:
         program_subjects(r, host_procs, owned, by_pid, serving)
     tools, tools_silent = hkinv.lang_tools(run, hkinv.homes(root), root)
@@ -1110,8 +1286,11 @@ def where_of(subjects):
 
 
 def fix_text(v):
-    """`fixed in <version>` when the sources name one, `a fix exists` when they name none or several, or ""."""
-    return "fixed in " + cell(min(v.fixed), NAME_MAX) if len(v.fixed) == 1 else "a fix exists" if v.fix else ""
+    """`fixed in <version>` when the sources name one, `a fix exists` when they name none or several, `no fix yet
+    (<whose word>)` or `no fix (...)` when a vendor says the flaw stands and lists none (`Vuln.stands`), or ""."""
+    if len(v.fixed) == 1:
+        return "fixed in " + cell(min(v.fixed), NAME_MAX)
+    return "a fix exists" if v.fix else "%s (%s)" % v.stands if v.stands else ""
 
 
 def kev_where(subjects, key):
@@ -1392,8 +1571,9 @@ def could_not_tell(facts):
     doesn't push for being exposed until Ubuntu decides (the user's pick of 2026-11-11 had it stay on the card): Ubuntu
     could not tell yet, so it is counted. Any other hit in its triage is judged as before and isn't counted."""
     k, words = facts.kernel, []
-    if k and k.no_ranges + k.no_record:
-        words.append(plural(len(k.no_ranges + k.no_record), "kernel CVE") + " not judged")
+    unjudged = sum(len(cves) for cves in k.not_judged.values()) if k else 0
+    if unjudged:
+        words.append(plural(unjudged, "kernel CVE") + " not judged")
     unrated = set().union(*facts.unrated.values())    # a record two programs expose is one
     if unrated:
         words.append("%d unrated" % len(unrated))
@@ -1425,28 +1605,40 @@ def could_not_tell(facts):
 
 
 def kernel_line(k):
-    """The running kernel's line on a pacman host, true by itself: of the list's kernel entries, how many have version
-    data and how many of those are open at the kernel's upstream version, and how many have none and are not judged."""
+    """The running kernel's line, true by itself: of the list's kernel entries, how many its records judge and how many
+    of those are open at the kernel's version, and how many are not judged. A pacman host's records judge by their
+    version data, so those it doesn't judge have none; a RHEL-family host's are Red Hat's for its release."""
     judged = plural(k.judged(), "known-exploited kernel CVE")
+    basis = "Red Hat judges for this release" if k.product else "with version data"
     if k.open:
-        said = "%d of the %s with version data %s open" % (len(k.open), judged, "is" if len(k.open) == 1 else "are")
+        said = "%d of the %s %s %s open" % (len(k.open), judged, basis, "is" if len(k.open) == 1 else "are")
     else:
-        said = "none of the %s with version data is open" % judged
-    unjudged = len(k.no_ranges) + len(k.no_record)
+        said = "none of the %s %s is open" % (judged, basis)
+    unjudged = sum(len(cves) for cves in k.not_judged.values())
     if unjudged:
-        said += "; %d more %s none and %s not judged" % ((unjudged,) + (("has", "is") if unjudged == 1 else ("have", "are")))
+        verbs = ("is", "are") if k.product else ("has none and is", "have none and are")
+        said += "; %d more %s not judged" % (unjudged, verbs[unjudged != 1])
     return "Running kernel %s: %s" % (k.version, said)
 
 
 def kernel_rows(k):
-    """--detail's rows of the running kernel by the list: its version, then the entries by what their records said, so
-    the scout's daily reading has what no match covers."""
-    rows = ["Upstream version %s, read off the release %s" % (k.version, cell(k.release, NAME_MAX))]
+    """--detail's rows of the running kernel by the list: its version and where it was read, then the entries by what
+    their records said (an open one with its fixes, or Red Hat's word when it lists none), and each not judged by why,
+    so the scout's daily reading has what no match covers."""
+    if k.product:
+        rows = ["%s %s holds the release %s, judged by Red Hat's records for %s" % (
+            cell(k.package, NAME_MAX), k.version, cell(k.release, NAME_MAX), k.product)]
+    else:
+        rows = ["Upstream version %s, read off the release %s" % (k.version, cell(k.release, NAME_MAX))]
+
+    def said(cve, fixed):
+        if fixed:
+            return "fixed in " + ", ".join(fixed)
+        return "%s, %s" % k.stands[cve] if cve in k.stands else "no fix named"
     if k.open:
-        rows.append("Open: " + ", ".join("%s (%s)" % (cve, "fixed in " + ", ".join(fixed) if fixed else "no fix named")
-                                         for cve, fixed in sorted(k.open.items())))
-    for title, cves in (("Not open", k.not_open), ("Not judged, no version data the rule reads", k.no_ranges),
-                        ("Not judged, OSV has no record", k.no_record)):
+        rows.append("Open: " + ", ".join("%s (%s)" % (cve, said(cve, fixed)) for cve, fixed in sorted(k.open.items())))
+    for title, cves in [("Not open", k.not_open), ("Red Hat says not affected", k.not_affected)] + \
+            [("Not judged, " + why, cves) for why, cves in k.not_judged.items()]:
         if cves:
             rows.append("%s: %s" % (title, ", ".join(sorted(cves))))
     return rows

@@ -1,5 +1,5 @@
 title = "CVE watch"
-description = "Known CVEs in what the host has, by each distribution's own record (a pacman host's running kernel by the known-exploited list's kernel entries): what is known exploited, what is exposed, and what no feed answers for."
+description = "Known CVEs in what the host has, by each distribution's own record (the running kernel of a pacman host by the known-exploited list's kernel entries, and of a RHEL-family host by Red Hat's record of each for its main product, whose public CVE IDs alone go to access.redhat.com): what is known exploited, what is exposed, and what no feed answers for."
 card = true
 order = 80
 every = "6h"    # a CVE feed changes by the day: four reads a day
