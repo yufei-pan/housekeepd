@@ -30,7 +30,7 @@ import urllib.parse
 import uuid
 
 from hkcore import agentrules, scrub, triage
-from hkcore.blocks import BIDI, one_line, strip_spans
+from hkcore.blocks import _LINES, BIDI, one_line, strip_spans
 from hkcore.cases import IDLE_STATES, REPLACED, look_on
 from hkcore.notify import PRIORITY, clean_text, shown_body
 
@@ -141,7 +141,8 @@ def bidi_escaped(text):
     """`text` with each character of blocks.BIDI (the bidi controls, the line and paragraph separators and the tag
     characters) written out as `visible`'s escape (`\\u202e`): outside text that a client draws as it is would have the
     eye read it reversed, and the terminal shows such a character as U+FFFD, so this is made once, where the text is
-    stored, and every client shows the same words. Not `visible`: that would escape every accent and dash in Claude
+    stored or served, and every client shows the same words. Display only: a text an answer names (a question's, an
+    option's label) is sent as it is stored too. Not `visible`: that would escape every accent and dash in Claude
     Code's own sentences."""
     return _BIDI_CHARS.sub(lambda m: m.group().encode("unicode_escape").decode(), text)
 
@@ -321,6 +322,18 @@ def _labels_of(question):
         if isinstance(options, list) else []
 
 
+def _questions_view(stored):
+    """A question prompt's stored `questions` (`_shown_questions`' JSON; NULL for another kind) as every view sends
+    them. A question's `question` and an option's `label` stay as stored, the words an answer names and `_chosen`
+    matches; beside each, `shown` is the form clients draw, with blocks.BIDI's characters written out as escapes
+    (`bidi_escaped`): one text can't be both, as an escaped label sent back would name no option. A `header` and an
+    option's `description`, which no answer names, come in that form alone."""
+    return [{**q, "shown": bidi_escaped(q["question"]), "header": bidi_escaped(q["header"]),
+             "options": [{**o, "shown": bidi_escaped(o["label"]), "description": bidi_escaped(o["description"])}
+                         for o in q["options"]]}
+            for q in json.loads(stored)] if stored else []
+
+
 def _user_line(text, session, stamp):
     """One message for the CLI; `stamp` is its uuid (`_stamp`), by which an interrupt's answer names it."""
     return {"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None,
@@ -439,12 +452,13 @@ def _words_cut(text, limit):
 
 def _asked_line(kind, raw, tool_input):
     """What a question or a plan asks, for its push: the first question's text, or the plan's first line (a heading's
-    marks off), "" when there is none."""
+    marks off), "" when there is none. A plan's lines end where the page's renderer ends them (`\\n`, `\\r\\n`, `\\r`:
+    blocks._LINES), so a line or paragraph separator stays in the line, and shows as its escape there as on the page."""
     if kind == "question":
         questions = _questions_of(tool_input)
         return questions[0]["question"] if questions else ""
     if kind == "plan":
-        lines = [line.lstrip("#*>- \t") for line in str(raw).splitlines()]
+        lines = [line.lstrip("#*>- \t") for line in _LINES.split(str(raw))]
         return next((line for line in lines if line.strip()), "")
     return ""
 
@@ -458,7 +472,9 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
     notifier will show, checked as it will transform it, so a private key with its head in the command and its body in
     the description counts. Anything else is a link, and the command isn't on it. Never the command in a title: a title
     is cut and made one line. A question or a plan has no buttons, and its body is the first question or the plan's
-    first line, not the tool's name. The length comes first: `raw` can be megabytes, and the patterns would read it all.
+    first line, not the tool's name; its characters of blocks.BIDI are written out as escapes after the redaction and
+    before the cut, as every client shows a question's and a plan's words (the description and the tool's name are
+    stored so). The length comes first: `raw` can be megabytes, and the patterns would read it all.
     Last on every push comes why Claude Code asked (`why_line`), redacted with today's secrets before its cut to
     PUSH_WHY_MAX, as every client shows it."""
     description = one_line(prompt["description"] or "")[:PUSH_DESCRIPTION_MAX]
@@ -474,8 +490,8 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
     # redacted before the cut: half a secret is one the notifier's redaction can't match. Only the first 4 KB can show,
     # cut by scrub.cut, so a key block redacted to one marker can't bring a cut token's half into the shown words.
     secrets = config.secrets()
-    asked = _words_cut(scrub.redact(scrub.cut(_asked_line(prompt.get("kind"), raw, tool_input), 4096, secrets), secrets),
-                       PUSH_DESCRIPTION_MAX)
+    asked = _words_cut(bidi_escaped(scrub.redact(scrub.cut(_asked_line(prompt.get("kind"), raw, tool_input), 4096,
+                                                           secrets), secrets)), PUSH_DESCRIPTION_MAX)
     said = one_line(scrub.redact(scrub.cut(prompt["description"] or "", 4096, secrets), secrets))[:PUSH_DESCRIPTION_MAX]
     return {"title": "%s: Claude is waiting" % prompt["host"],
             "body": "\n\n".join(part for part in (asked or said or prompt["tool"], why) if part), "buttons": False}
@@ -1383,16 +1399,18 @@ class AgentRunner:
             chosen = self._chosen(updated, answers)
             updated = {**updated, "answers": chosen}
             picked = {self._seen(q): self._seen(a) for q, a in chosen.items()}
-        outcome = "%s (%s)" % ("; ".join(picked.values()) or "allowed", who)
+        # the line quotes the answers as every client draws the options (Claude's labels; typed words get the same)
+        outcome = "%s (%s)" % ("; ".join(map(bidi_escaped, picked.values())) or "allowed", who)
         return self._settle(row["id"], asked, "allowed", {"behavior": "allow", "updatedInput": updated},
                             json.dumps(picked) if picked else "", who, now, outcome)
 
     def _subject(self, kind, tool, shown, questions, tool_input):
-        """A prompt's `asked` line lead-in, built here for the line when it opens and for the one a restart voids."""
+        """A prompt's `asked` line lead-in, built here for the line when it opens and for the one a restart voids. A
+        question's words, a command's and the tool's name (escaped where it is stored) read as the prompt shows them."""
         if kind == "plan":
             return "Claude proposed a plan"
         if kind == "question":
-            return "Claude asked `%s`" % " / ".join(q["question"] for q in questions)
+            return "Claude asked `%s`" % " / ".join(bidi_escaped(q["question"]) for q in questions)
         if tool == "Bash":
             return "Claude asked to run `%s`" % visible(shown)
         return "Claude asked to use `%s`" % self._tool_label(tool, tool_input)
@@ -1532,7 +1550,7 @@ class AgentRunner:
         secrets early in it that shrink the rest below PROMPT_WHY_MAX characters, shows a shorter line, its end gone,
         with no ellipsis: rare, and nothing a redaction hides shows."""
         name = request.get("tool_name") if isinstance(request.get("tool_name"), str) else "tool"
-        tool = self._seen(one_line(name))[:LABEL_MAX]
+        tool = bidi_escaped(self._seen(one_line(name)))[:LABEL_MAX]    # escaped where stored, as `why`: every client
         kind = PROMPT_KINDS.get(name, "tool")
         tool_input = request.get("input", {})
         raw = _raw_of(kind, name, tool_input)
@@ -1549,7 +1567,8 @@ class AgentRunner:
             closing = proc.stdin is None or self._case(proc.case_id)["agent_state"] == "closing"
             if not closing:
                 agent_id = request.get("agent_id")
-                subagent = "" if agent_id is None else self._seen(proc.subagents.get(str(agent_id)) or "subagent")
+                subagent = "" if agent_id is None else bidi_escaped(
+                    self._seen(proc.subagents.get(str(agent_id)) or "subagent"))    # Claude's words for its task
                 id = self.store.add_prompt(
                     case_id=proc.case_id, kind=kind, tool=tool, shown=shown, differs=int(shown != raw),
                     description=bidi_escaped(self._seen(description)) if isinstance(description, str) else "",
@@ -2355,28 +2374,32 @@ class AgentRunner:
         client polls, cuts `shown` to SHOWN_MAX characters and says so (`cut`): a case's detail carries the whole of it.
         `differs`: the door changes what would run, so it can't be allowed, and `allow_why` (for a command or a plan;
         "" otherwise) is the server's words for why, the same on every client. `why` is the line that says why Claude
-        Code asked (`why_line`), which every client shows as it comes."""
+        Code asked (`why_line`), which every client shows as it comes. A plan's and a question's `shown`, the case's
+        `title` and what clients draw of each question (`_questions_view`) have their characters of blocks.BIDI written
+        out as escapes (`bidi_escaped`), as `tool`, `description`, `subagent` and `why` have where they are stored, so
+        every client draws the words as sent and none reads one reversed or hidden."""
         views, open_prompts = [], self.store.open_prompts(case_id)
         if case_id is None:    # the status sees every open prompt: the memo keeps those and no others
             self._differs_memo = {p["id"]: self._differs_memo[p["id"]] for p in open_prompts
                                   if p["id"] in self._differs_memo}
         for p in open_prompts:
             text = p["shown"]
-            if p["kind"] == "tool":    # a plan and a question's words are read, not run: they get no escapes
+            if p["kind"] == "tool":
                 shown = visible(text)
                 marked = shown != text
-            else:
-                shown, marked = text, False
+            else:    # a plan and a question's words are read, not run: only what draws them reversed or hidden is escaped
+                shown, marked = bidi_escaped(text), False
             differs = self._differs(p, text)
             over = cut and len(shown) > SHOWN_MAX
             case = self._case(p["case_id"])
             views.append({"id": p["id"], "case": p["case_id"], "host": case["host"],
-                          "title": self._seen(one_line(case["title"] or ""))[:LABEL_MAX], "kind": p["kind"],
+                          "title": bidi_escaped(self._seen(one_line(case["title"] or "")))[:LABEL_MAX],
+                          "kind": p["kind"],
                           "tool": p["tool"], "say": _say_of(p["kind"], p["tool"], self._here),
                           "shown": shown[:SHOWN_MAX] if over else shown, "cut": over, "differs": differs,
                           "allow_why": ALLOW_WHY if differs and p["kind"] != "question" else "",
                           "description": p["description"], "subagent": p["subagent"], "why": why_line(p["kind"], p["why"]),
-                          "questions": json.loads(p["questions"]) if p["questions"] else [], "opened": p["opened"],
+                          "questions": _questions_view(p["questions"]), "opened": p["opened"],
                           "mark": ESCAPED_MARK if marked else ""})
         return views
 

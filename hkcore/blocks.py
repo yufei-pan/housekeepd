@@ -44,7 +44,9 @@ def strip_spans(text):
 
 # Bidi marks and overrides, the line and paragraph separators (str.splitlines() breaks a line at them, a terminal doesn't),
 # and the tag block, which draws nothing and reaches a model as text. Whoever shows outside text without a way to see
-# them (term.safe() makes them U+FFFD; agent.bidi_escaped() writes them out) reads this one list.
+# them (term.safe() makes them U+FFFD; agent.bidi_escaped() writes them out) reads this one list. The page's markdown
+# renderer is JavaScript and keeps its own, shorter one (web/md.js UNSAFE: the bidi marks and overrides) for the tool
+# output and Claude's words it draws; a prompt's text reaches it escaped already.
 BIDI = "\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f"
 
 

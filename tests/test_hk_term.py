@@ -672,8 +672,9 @@ def with_prompts(*prompts, limit_text=""):
             "open_cases": [], "agent": {"prompts": list(prompts), "limit": None, "limit_text": limit_text}}
 
 
-COLOR_QUESTION = {"question": "Which color?", "multiSelect": False,
-                  "options": [{"label": "Red", "description": "warm"}, {"label": "Blue", "description": ""}]}
+COLOR_QUESTION = {"question": "Which color?", "shown": "Which color?", "multiSelect": False,
+                  "options": [{"label": "Red", "shown": "Red", "description": "warm"},
+                              {"label": "Blue", "shown": "Blue", "description": ""}]}
 
 
 WHY = "It holds what reads as a secret, so it can't be allowed."    # a server's `allow_why`, made up
@@ -764,10 +765,21 @@ def test_the_form_teaches_a_reason_on_deny_only():
 
 def test_a_question_lists_what_it_offers():
     q = prompt_view(kind="question", tool="AskUserQuestion", say="Claude asks", shown='{"questions": "..."}', cut=True,
-                    questions=[COLOR_QUESTION, {"question": "Extras?", "multiSelect": True, "options": "garbage"}])
+                    questions=[COLOR_QUESTION, {"question": "Extras?", "shown": "Extras?", "multiSelect": True,
+                                                "options": "garbage"}])
     assert prompt_lines(with_prompts(q)) == ["prompt 7: Claude asks (hk prompt 7 answer <label>… or --other TEXT)",
                                              "  Which color? (pick one)", "    Red: warm", "    Blue",
                                              "  Extras? (pick any)"]
+
+
+def test_a_question_is_drawn_in_the_servers_shown_words_not_the_ones_an_answer_names():
+    # as the server sends a question with a bidi override in it (agent._questions_view): `shown` has it written out
+    question = {"question": "Which\u202e?", "shown": "Which\\u202e?", "multiSelect": False,
+                "options": [{"label": "R\u202ed", "shown": "R\\u202ed", "description": "warm\\u202e"}]}
+    st = with_prompts(prompt_view(kind="question", say="Claude asks", shown="{}", questions=[question]))
+    assert prompt_lines(st)[1:] == ["  Which\\u202e? (pick one)", "    R\\u202ed: warm\\u202e"]
+    assert render_dashboard(st, 200, False).splitlines()[1] == (
+        "prompt 7: Claude asks `Which\\u202e?` (hk prompt 7 answer <label>… or --other TEXT)")
 
 
 def test_a_cut_prompt_says_how_to_read_it_and_offers_no_answer():

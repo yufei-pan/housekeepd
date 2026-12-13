@@ -2312,3 +2312,30 @@ entries go last, in the same commit as the change:
   see. Escape what a viewer can't draw alike once, where the text is stored, so the clients can't disagree. Where
   the requester's field names are known only from its docs, log the key names, each with its type (never the values), of
   the real requests from the first day, so the field list is read from them and not guessed.
+
+## 2026-12-13 A text a client draws and sends back is two fields
+- Changed: every view of an open prompt (`/api/status`, `GET /api/cases/<id>`, and so `hk prompts --json` and
+  `hk ask --json`) writes out the bidi controls, line and paragraph separators and tag characters (`blocks.BIDI`) of
+  the rest of a prompt's outside text as escapes such as `\u202e`, as the reason line and the description already were:
+  `tool` and `subagent` where the row is stored (and so `say`), a plan's and a question's `shown` and the case's
+  `title` where the view is built, a question's `header` and an option's `description` in place. Each question and
+  option gains `shown`, its words in that form, beside `question` and `label`, which stay as the row keeps them, as an
+  answer names them. The page, `hk` and `hk tui` draw `shown`; the page and `hk prompt <id> answer` send `question`
+  and `label`, and `hk prompt <id> answer` also takes a label typed as it is drawn, when no question can take the word
+  as stored. A push's question or plan
+  line gets the same escape after its redaction, and a plan's first line ends only at `\n`, `\r\n` or `\r`, as on the
+  page. The `asked` line on a case quotes a question's words and the answers in the escaped form.
+- Why we had to change: the reason line's change (2026-12-12 "A prompt keeps why it was asked") wrote its bidi
+  characters out once, on the server, and left the prompt's other outside text drawn as it came: a reversing mark in a
+  question, a plan, a tool's name, a subagent's label or a case's title could have the eye read words backwards on the
+  page and in a push, a tag character drew nothing, and the terminal showed U+FFFD for them.
+- Original design was wrong because: a question's words and an option's label were one field with two jobs: what a
+  client draws, and the key it sends back, by which the server matches the answer. A display rewrite could not go into
+  that field without breaking the match, so the field could only be drawn as it came. The redaction had already met
+  this: the server matches an answer in raw or redacted words because clients had only the redacted ones.
+- Lesson: where a client both draws a text and sends it back as a key, send the key as stored and the drawn form beside
+  it from the first version, and have every client draw the one and send the other; a later display rewrite then
+  changes nothing that is matched. A client that takes typed words matches the key first and the drawn form only where
+  no key is the word, as a tool that edits text copied from a view does (LESSONS.md). This is 2026-11-04's "one field,
+  one meaning" for a text with two audiences, and LESSONS.md's "the machine's field is the default and the human's the
+  extra": a client that forgets the extra draws the raw text, where people notice, and still answers right.

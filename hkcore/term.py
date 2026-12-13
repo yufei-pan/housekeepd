@@ -638,12 +638,14 @@ def _cut_tail(p):
 
 
 def _question_lines(p):
+    """Each question and its options as the server sends them to be drawn (`shown`: a bidi mark, a separator or a tag
+    character written out as an escape); `hk prompt N answer` takes a label in that form or as it is stored."""
     out = []
     for q in p.get("questions") or []:
-        out.append("  %s (%s)" % (safe(q.get("question")), "pick any" if q.get("multiSelect") else "pick one"))
+        out.append("  %s (%s)" % (safe(q.get("shown")), "pick any" if q.get("multiSelect") else "pick one"))
         options = q.get("options") if isinstance(q.get("options"), list) else []
         for o in (o for o in options if isinstance(o, dict) and isinstance(o.get("label"), str)):
-            out.append("    " + safe(o["label"] + (": %s" % o["description"] if o.get("description") else "")))
+            out.append("    " + safe(str(o.get("shown")) + (": %s" % o["description"] if o.get("description") else "")))
     return out
 
 
@@ -740,7 +742,7 @@ def claude_line(claude):
 def _compact_prompt(p, width):
     """One line. The way to answer shows only when all of what it answers does; otherwise it says where to read it."""
     if p.get("kind") == "question":
-        text = '%s `%s`' % (_prompt_lead(p), " / ".join(str(q.get("question")) for q in p.get("questions") or []))
+        text = '%s `%s`' % (_prompt_lead(p), " / ".join(str(q.get("shown")) for q in p.get("questions") or []))
         tail = " " + _prompt_form(p)
     elif p.get("cut"):
         text, tail = "%s `%s" % (_prompt_lead(p), p.get("shown")), _cut_tail(p)

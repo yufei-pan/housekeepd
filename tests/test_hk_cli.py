@@ -1993,12 +1993,42 @@ def test_answers_from_labels():
     assert list(cli.answers_from_labels([COLOR, SIZE], ["big"], ["a"])) == ["Which color?", "Which size?"]
 
 
+def test_answers_from_labels_takes_a_label_as_drawn_and_sends_it_as_stored():
+    # as the server sends a label with a bidi override in it (agent._questions_view): drawn as `shown`, named as `label`
+    odd = {"question": "Which\u202e?", "shown": "Which\\u202e?", "multiSelect": True,
+           "options": [{"label": "Re\u202ed", "shown": "Re\\u202ed"}, {"label": "B\\u202e", "shown": "B\\u202e"},
+                       {"label": "B\u202e", "shown": "B\\u202e"}]}
+    assert cli.answers_from_labels([odd], ["re\\u202ed"]) == {"Which\u202e?": ["Re\u202ed"]}    # copied from the screen
+    assert cli.answers_from_labels([odd], ["Re\u202ed"]) == {"Which\u202e?": ["Re\u202ed"]}    # as Claude wrote it
+    # a word that is one label as typed and another's drawn form is the one it is as typed
+    assert cli.answers_from_labels([odd], ["B\\u202e"]) == {"Which\u202e?": ["B\\u202e"]}
+    with pytest.raises(cli.Fail) as e:
+        cli.answers_from_labels([odd], [], ())
+    assert e.value.message == "no answer for: Which\\u202e?"    # the question as hk drew it
+
+
 @pytest.mark.parametrize("labels,others", [(["green"], ()), ([], ()), (["red", "blue"], ()), (["red"], ("too",)),
                                            ([], ("",)), ([], ("  ",)), ([], ("a", "b"))])
 def test_answers_from_labels_refuses(labels, others):
     with pytest.raises(cli.Fail) as e:
         cli.answers_from_labels([COLOR], labels, others)
     assert e.value.code == 2
+
+
+def test_hk_shows_a_questions_bidi_characters_as_escapes_and_takes_its_label_as_drawn_or_as_stored(cli_agent):
+    odd, shown = "\u202e\u2028\U000e0041", "\\u202e\\u2028\\U000e0041"    # a bidi override, a separator, a tag
+
+    def question(words):
+        return {"question": words + odd, "header": "", "multiSelect": False,
+                "options": [{"label": "Red" + odd, "description": "warm" + odd}, {"label": "Blue", "description": ""}]}
+    cid, row = start_prompt(cli_agent, [{"question": [question("Which color"), question("Which size")]}, GOOD_END])
+    code, out, _ = run_hk(["prompts"], cli_agent)
+    assert code == 0 and "\n  Which color%s (pick one)\n    Red%s: warm%s\n    Blue\n" % (shown, shown, shown) in out
+    # one label copied from the screen, one as Claude wrote it: each names its option, and Claude gets its own words
+    assert run_hk(["prompt", str(row["id"]), "answer", "red" + shown, "Red" + odd], cli_agent)[0] == 0
+    idle(cli_agent, cid)
+    assert control_responses(cli_agent)[0]["updatedInput"]["answers"] == {"Which color" + odd: "Red" + odd,
+                                                                          "Which size" + odd: "Red" + odd}
 
 
 def test_stale_prompt_is_exit_2(cli_agent):
