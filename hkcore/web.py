@@ -62,7 +62,6 @@ DISCARD_MAX = 1 << 20    # an oversized body up to this size is read and dropped
 HEALTH_STALE_S = 120    # the engine's tick is "stale" past this: its longest ordinary gap in a week was 70.4 s
 LISTEN_BACKLOG = 128    # socketserver's 5 overflows on a burst of hk or page calls: a client with a timeout gets EAGAIN
 POLLED = ("/api/status", "/api/self")    # answers a client polls: their door keeps the last answer's strings (scrub.Door)
-QUIET = ("/api/health", "/api/status", "/api/self")    # their successful GETs are polls: not logged, whatever the query
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 IDLE_S = 120    # a connection that sends nothing for this long is closed. Longer than `tailscale serve`'s 90 s idle
 # keep-alive (its IdleConnTimeout), so the proxy closes its spare connections first: at 60 s this server closed them,
@@ -84,7 +83,6 @@ _NOTES_ADD = re.compile(r"/api/notes/([^/]+)/(?i:append|add)")    # a new line, 
 _SAFE_CODE = re.compile(r"/api/safe/([^/]+)")
 _SAFE_ENTRY = re.compile(r"/api/safe/entry/([^/]+)/([^/]+)")    # the id and the verb, in either order
 _SAFE_OFFER = re.compile(r"/api/safe/offer/([^/]+)/([^/]+)")
-_QUIET_CASE = re.compile(r"/api/cases/\d+")    # the case page's poll
 _ASK_STOP = re.compile(r"/api/ask/(\d+)/stop")
 _ASK_CODE = re.compile(r"/api/ask/([^/]+)")
 _PROMPT = re.compile(r"/api/prompts/(\d+)")
@@ -363,7 +361,8 @@ class _Handler(BaseHTTPRequestHandler):
         return str(a[0]) if isinstance(a, tuple) and a else "unix"
 
     def log_message(self, format, *args):
-        """One line per request (the request line and status), never headers or bodies."""
+        """One line per refused or failed request (the request line and status, see log_request) or http.server error,
+        never headers or bodies."""
         message = (format % args).translate(self._control_char_table)
         sys.stderr.write("housekeepd: web %s %s\n" % (self.address_string(), message))
 
@@ -373,15 +372,16 @@ class _Handler(BaseHTTPRequestHandler):
         super().end_headers()
 
     def log_request(self, code="-", size="-"):
+        """Only a refusal or a failure (status 400 and up) is logged. An answered request is a read, or a tap whose
+        effect the store keeps (a case's timeline, a run's record), so it writes no line: when every answer was logged,
+        the polls (the page's, a case page's, `hk`'s dashboard's) were most of the host's journal, and a list of the
+        polled paths kept missing the next poll."""
         try:
             status = int(code)
         except (TypeError, ValueError):
             status = 0
-        if 0 < status < 400 and getattr(self, "command", None) == "GET":    # answered, so its path could be read
-            path = urlsplit(self.path).path
-            if path in QUIET or _QUIET_CASE.fullmatch(path):
-                return
-        super().log_request(code, size)
+        if not 0 < status < 400:
+            super().log_request(code, size)
 
     def send_error(self, code, message=None, explain=None):
         """http.server's own errors (bad request line, unsupported method, ...) as JSON through the door, logged once

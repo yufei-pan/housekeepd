@@ -758,10 +758,10 @@ def test_chunked_request_bodies_are_read_with_the_same_limit(srv):
 
 
 def test_log_has_request_lines_but_no_headers_or_bodies(srv, capfd):
-    unix_request(srv.sock, "GET", "/api/tools?x=1", headers=user(srv))
-    unix_request(srv.sock, "POST", "/api/events", body={"title": "secret-title"}, headers=VPS)
+    assert unix_request(srv.sock, "GET", "/api/no-such-route?x=1", headers=user(srv))[0] == 404
+    assert unix_request(srv.sock, "POST", "/api/no-such-route", body={"title": "secret-title"}, headers=VPS)[0] == 403
     err = capfd.readouterr().err
-    assert '"GET /api/tools?x=1 HTTP/1.1" 200' in err and '"POST /api/events HTTP/1.1" 202' in err
+    assert '"GET /api/no-such-route?x=1 HTTP/1.1" 404' in err and '"POST /api/no-such-route HTTP/1.1" 403' in err
     assert "unix" in err and srv.token not in err and "t-vps" not in err and "secret-title" not in err
 
 
@@ -957,19 +957,24 @@ def test_two_forwarded_for_headers_use_the_last_entry(srv):
     assert get("100.64.0.103", "100.64.0.9") == 200
 
 
-def test_quiet_successful_health_and_status_polls(srv, capfd):
-    unix_request(srv.sock, "GET", "/api/health")
-    unix_request(srv.sock, "GET", "/api/status", headers=user(srv))
-    unix_request(srv.sock, "GET", "/api/self", headers=user(srv))    # the housekeepd card's poll (M4)
-    unix_request(srv.sock, "GET", "/api/health?verbose=1")
-    unix_request(srv.sock, "GET", "/api/status")    # 403
-    unix_request(srv.sock, "GET", "/api/tools", headers=user(srv))
+def test_only_a_refused_or_failed_request_is_logged(srv, capfd):
+    """An answered request writes no journal line, whatever its path, method or query: polls (the tool list `hk`'s
+    dashboard reads each frame, the status, a case) were most of the host's journal. Status 400 and up is logged."""
+    assert unix_request(srv.sock, "GET", "/api/health")[0] == 200
+    assert unix_request(srv.sock, "GET", "/api/status", headers=user(srv))[0] == 200
+    assert unix_request(srv.sock, "GET", "/api/self", headers=user(srv))[0] == 200    # the housekeepd card's poll (M4)
+    assert unix_request(srv.sock, "GET", "/api/health?verbose=1")[0] == 200
+    assert unix_request(srv.sock, "GET", "/api/status")[0] == 403
+    assert unix_request(srv.sock, "GET", "/api/tools", headers=user(srv))[0] == 200    # `hk`'s dashboard, each frame
+    assert unix_request(srv.sock, "POST", "/api/events", body=EV, headers=VPS)[0] == 202
+    assert unix_request(srv.sock, "GET", "/api/inventory?kind=nothing", headers=user(srv))[0] == 400
     srv.engine.last_tick = time.time() - 500
-    unix_request(srv.sock, "GET", "/api/health")    # 503
+    assert unix_request(srv.sock, "GET", "/api/health")[0] == 503
     lines = capfd.readouterr().err.splitlines()
-    assert [line.split('"')[1] for line in lines] == ["GET /api/status HTTP/1.1", "GET /api/tools HTTP/1.1",
-                                                      "GET /api/health HTTP/1.1"]
-    assert lines[0].endswith(" 403 -") and lines[2].endswith(" 503 -")
+    assert [line.split('"')[1] for line in lines] == [
+        "GET /api/status HTTP/1.1", "GET /api/inventory?kind=nothing HTTP/1.1", "GET /api/health HTTP/1.1"]
+    assert lines[0].endswith(" 403 -") and lines[1].endswith(" 400 -") and lines[2].endswith(" 503 -")
+    assert all(line.startswith("housekeepd: web unix ") for line in lines)
 
 
 def test_http_server_errors_are_logged_once(srv, capfd):
@@ -2475,21 +2480,20 @@ def test_status_lists_a_prompt_on_a_closed_case_and_counts_it_once(agent_srv):
     assert len(status["agent"]["prompts"]) == 2 and status["verdict"]["need_you"] == 1    # one per such case
 
 
-def test_quiet_matches_on_the_path(agent_srv, capfd):
+def test_a_case_poll_and_a_tap_on_the_engine_are_not_logged(agent_srv, capfd):
     cid = agent_srv.engine.cases.open_ask("the case", time.time())
     auth = user(agent_srv)
     capfd.readouterr()
     for path in ("/api/cases/%d?after=5" % cid, "/api/cases/%d" % cid, "/api/status?x=1", "/api/health?x=1", "/api/self?x=1"):
         assert unix_request(agent_srv.sock, "GET", path, headers=auth)[0] == 200, path
+    assert unix_request(agent_srv.sock, "POST", "/api/cases/%d/dismiss" % cid, body={}, headers=auth)[0] == 200
+    assert unix_request(agent_srv.sock, "GET", "/api/cases", headers=auth)[0] == 200
     assert capfd.readouterr().err == ""
     assert unix_request(agent_srv.sock, "GET", "/api/cases/99999", headers=auth)[0] == 404
     assert unix_request(agent_srv.sock, "GET", "/api/cases/%d?after=x" % cid, headers=auth)[0] == 400
-    assert unix_request(agent_srv.sock, "POST", "/api/cases/%d/dismiss" % cid, body={}, headers=auth)[0] == 200
-    assert unix_request(agent_srv.sock, "GET", "/api/cases", headers=auth)[0] == 200    # the list isn't the poll
     lines = capfd.readouterr().err.splitlines()
     assert [line.split('"')[1] for line in lines] == [
-        "GET /api/cases/99999 HTTP/1.1", "GET /api/cases/%d?after=x HTTP/1.1" % cid,
-        "POST /api/cases/%d/dismiss HTTP/1.1" % cid, "GET /api/cases HTTP/1.1"]
+        "GET /api/cases/99999 HTTP/1.1", "GET /api/cases/%d?after=x HTTP/1.1" % cid]
 
 
 def test_after_must_be_a_number(agent_srv):
