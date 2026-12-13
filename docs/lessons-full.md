@@ -2272,15 +2272,20 @@ entries go last, in the same commit as the change:
 
 ## 2026-12-12 A prompt keeps why it was asked, and says when there was no reason
 - Changed: a prompt (`can_use_tool`) keeps one line on why Claude Code asked, made once where the request is read
-  (`prompt_why`, in `_open_prompt`) from the request's own fields: `auto_mode_unchecked` (or `autoModeUnchecked`)
-  exactly true, `blocked_path`, `decision_reason` and `decision_reason_type`, each only as a non-empty text, redacted
-  before its cut to 500 characters, one line. The store keeps it in a new column, `agent_prompts.why` (`''` when Claude
-  Code gave nothing; NULL in a row from before the column, not recorded). Every view of an open prompt (`/api/status`,
-  `GET /api/cases/<id>`) carries `why`, the server's line: "Why Claude Code asked: …", or "Claude Code gave no reason"
-  for a tool's call with none, or `""` on a question or a plan with none. The page (the case page and Needs you),
-  `hk prompts`, `hk ask`, `hk status`, the dashboard and `hk tui` show it under the description, and a prompt's push
-  ends with it, cut to 200 characters. `title` is not read into it: it is the prompt's own sentence ("Claude wants to
-  read foo.txt"), what is asked and not why. What gets asked and how it is answered are unchanged.
+  (`prompt_why`, in `_open_prompt`) from the request's own fields, in this order: `decision_reason`,
+  `decision_reason_type` ("source: ..."), `decision_reason_code` ("code: ..."), `hook_asked` ("a hook asked: ...") and,
+  last, `blocked_path`, each only as a non-blank text. The line is redacted before its cut to 500 characters (the
+  stored line; the shown one adds its 23-character lead-in), one line, and its bidi and format characters are written out as escapes (the description's too), so the
+  page, the push and the terminal show the same words. The store keeps it in a new column, `agent_prompts.why` (`''`
+  when Claude Code gave nothing; NULL in a row from before the column, which the start voids and no view claims a
+  reason for). Every view of an open prompt (`/api/status`, `GET /api/cases/<id>`) carries `why`, the server's line:
+  "Why Claude Code asked: ...", or "Claude Code gave no reason" for a tool's call with none, or `""` on a question or a
+  plan with none. The page (the case page and Needs you), `hk prompts`, `hk ask` and `hk status` show it under the
+  description, the dashboard (which has none) under the case's own line, `hk tui` in a case's view and on its
+  dashboard, and a prompt's push ends with it, cut to 300 characters with its lead-in so that a fixed reason sentence
+  of about 200 characters, its source and its code fit whole and a cut takes the path. `title` is not read into it: it
+  is the prompt's own sentence ("Claude wants to read foo.txt"), what is asked and not why. What gets asked and how it
+  is answered are unchanged.
 - Why we had to change: the user, 2026-12-12, after 19 prompts from review subagents in one evening: "I cannot be
   expected to be there and keep pressing allow. ... only ask me permission for stuff the classifier find potentially
   dangerous. all permission prompt need a reason why does the classifier thinks this may need my approval." Nothing
@@ -2292,5 +2297,6 @@ entries go last, in the same commit as the change:
   tune what asks.
 - Lesson: when you pass a request for a person's approval on, keep the requester's own reason for asking at the door
   where the request is read, store it with the request, and show it beside what is asked wherever the request is shown,
-  as one line the server builds; where the requester gave none, say so: "no reason" is itself evidence about what asks,
-  and an absence nobody shows reads as nothing to see.
+  as one line the server builds, the parts the viewer already has last so that a cut takes those; where the requester
+  gave none, say so: "no reason" is itself evidence about what asks, and an absence nobody shows reads as nothing to
+  see. Escape what a viewer can't draw alike once, where the text is stored, so the clients can't disagree.

@@ -331,11 +331,12 @@ the screen, with a mark when part of it looks like a secret and a push would hid
 host the daemon is on, whatever host the case is about, for an Edit or a Write too. A command of several lines has
 its line numbers in the margin, so a wrap and a newline never draw alike. An Edit or a Write shows its path and its
 old and new text or its content, with real line breaks. Claude's own description is under it,
-labelled as Claude's words, and under that why Claude Code asked, in its own words where it gave them: the reason
-(a permission rule, the auto mode classifier's words, a path outside the allowed folders), the path that set it off,
-which of its checks asked, and whether auto mode's safety check could not run on the call. A command with none of that
-says `Claude Code gave no reason`; a question or a plan says it only when there is one. **Allow** has no confirm: the
-tap is the approval. **Deny** takes an optional reason. A
+labelled as Claude's words, and under that why Claude Code asked, in its own words where it gave them: the reason (a
+permission rule, a path outside the allowed folders, or a sentence of Claude Code's own), which of its checks asked and
+its code, what the hook that asked says, and last the path that set it off. A tool's call with none of that says
+`Claude Code gave no reason`; a question or a plan says it only when there is one. A bidi or format character in that
+line or in the description is written out as an escape such as `\u202e`, as in a command, so the page, the push and the
+terminal show the same words. **Allow** has no confirm: the tap is the approval. **Deny** takes an optional reason. A
 question shows each option as a button (toggles when several can be chosen) and an **Other** box for typed words; typing
 clears the choice and a tap clears the text. A lone single choice answers on its tap; otherwise Send, or Enter in the box,
 waits until every question has an answer. A plan shows as text with Allow and Deny. A prompt that has gone meanwhile says
@@ -615,8 +616,8 @@ takes, and a 404 for one unknown or closed.
 each of these carries the run code. A push's buttons use one-time codes and need none: `POST /api/ask/<code>` and
 `POST /api/prompt/<code>/allow|deny`, which ignore their body. With the agent off an ask is a 503 with the reason.
 `GET /api/cases/<id>` shows the open prompts whole, in the redacted form every caller gets, each with `why`, the
-server's one line on why Claude Code asked (empty only on a question or a plan that has no reason). A command the redaction
-changed carries `differs` and the server's reason, `allow_why`, and can only be denied: its Allow is refused (400) from
+server's one line on why Claude Code asked (empty only on a question or a plan that has no reason). A command the
+redaction changed carries `differs` and the server's reason, `allow_why`, and can only be denied: its Allow is refused (400) from
 every client, since nobody can read what it would run. Anything outside printable ASCII in a command (a tab, a bidi mark, a look-alike letter) and a
 space that ends a line (after a backslash it changes what runs) is shown as an escape such as `\u202e` or `\x20`, with
 a mark saying so, on the page and in `hk` alike. `/api/status`, which every client polls, shows each prompt's text cut
@@ -627,9 +628,11 @@ settled capture's note) leaves a turn there, or an Ask waiting there, alone. A t
 finding clears, and the case stays closed. `GET /api/cases/<id>?after=<line id>` returns only the newer lines, with the open prompts cut as the
 status's are and no `evidence`.
 
-A prompt unanswered for 20 s pushes, and its push ends with the same line on why Claude Code asked, cut to 200
-characters. Allow and Deny are on the push only when it is a Bash command the push shows exactly as it would run: nothing hidden by the scrubber or the colour spans, plain ASCII with no control or bidi character, at
-most 240 characters with no run of spaces, and no options beyond the command.
+A prompt unanswered for 20 s pushes. Its push ends with why Claude Code asked, the line the page shows, redacted again
+with today's secrets and cut to 300 characters with its lead-in (the path, which comes last, is what a cut takes).
+Allow and Deny are on the push only when it is a Bash command the push shows exactly as it would run: nothing hidden by
+the scrubber or the colour spans (in the whole body, that line included), plain ASCII with no control or bidi character
+in the command, at most 240 characters with no run of spaces, and no options beyond the command.
 Anything else is a link, "Claude is waiting", and the page shows what would run. Answering takes back a push still
 queued. Every case's push gains an Ask Claude button when the agent is on and there is room, and so does a fix's result
 that didn't work: its code is one look at that case, for 24 hours, even after the case closes. A look from a push pushes
@@ -842,9 +845,9 @@ many lines are cut. The same note on several cases is one entry naming them all,
 long. `hk` talks to the daemon over its root-only socket, so it runs as root on the hub. Most commands take `--json`.
 
 `hk ask` prints each new line of the case as it comes (`you:`, `claude:`, `tool:`, `asked:`, `agent:`) and each prompt
-once, with how to answer it from another shell and why Claude Code asked, as `hk prompts`, `hk status`, the dashboard
-and `hk tui` show it. Its exit is 0 when the turn ended well and 1 when it failed, was stopped
-or is out of limit, which says when it carries on. Ctrl-C leaves the turn running (exit 130). `hk` only ever reads the
+once, with how to answer it from another shell. `hk ask`, `hk prompts` and `hk status` print each prompt with its
+description and why Claude Code asked; the dashboard shows that line under the case's own, and `hk tui` in a case's view.
+Its exit is 0 when the turn ended well and 1 when it failed, was stopped or is out of limit, which says when it carries on. Ctrl-C leaves the turn running (exit 130). `hk` only ever reads the
 redacted form of a prompt, says when that isn't all of it, and shows a long command cut in `hk status` with no way to
 allow it there: `hk ask --case N` shows it whole. A command whose redacted form differs from what would run offers only
 deny, with the server's reason; ask Claude to read the secret from its file in the command instead. Options go before the words (`hk ask why does rsync -a fail`). While a command
