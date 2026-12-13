@@ -2022,7 +2022,9 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   mode", ...) and `decision_reason_code` ("code: ...", a code from Claude Code's own set, such as
   `classifier_transcript_too_long`; new values are additive); then `hook_asked` ("a hook asked: ...", what a PreToolUse
   hook that asked says, when a hook and a rule or a check both asked); and last `blocked_path` ("the path that
-  triggered it: ..."), which the prompt's own input holds too (the case page and `hk ask --case N` show that input
+  triggered it: ..."). The path is outside text, so it is written as a JSON string (`json.dumps`: its quotes and
+  backslashes escaped, a control character as `\u001b`): one that holds "; source: classifier" can't read as a clause
+  of ours. The prompt's own input holds the path too (the case page and `hk ask --case N` show that input
   whole, Needs you and `hk status` cut it; on a push only a Bash command with buttons carries it), so a cut, which takes
   from the end, takes it first. Each counts only as a non-blank text; any other type is ignored. Terminal codes are not
   taken out of any of them: with the line made one line a raw ESC is a space, so a reason that carries `\x1b[1m`
@@ -2030,7 +2032,7 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   code written out as text (`\x1b[2J` as six characters, `^[(feat|fix)/`) shows as sent. `title` is left out: it is the
   prompt's sentence ("Claude wants to read foo.txt"), what is asked and not why. The line is outside text: it is
   redacted (`_seen`) before its cut to `PROMPT_WHY_MAX` characters at a word (the stored line; the shown one adds its
-  lead-in), made one line (a control character in any of the fields, `blocked_path`'s too, becomes a space), its bidi
+  lead-in), made one line (a control character in any other field becomes a space), its bidi
   controls, line and paragraph separators and tag characters (`blocks.BIDI`, which `term.safe` replaces
   too) written out as escapes such as `\u202e`, as `visible` writes a command's, and only ever shown; nothing reads it
   for meaning but the push's check that its body shows whole (below), which reads it as text. The text read is cut to

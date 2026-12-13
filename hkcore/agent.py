@@ -153,8 +153,10 @@ def prompt_why(request):
     (`decision_reason_code`: a code from Claude Code's own set, such as `classifier_transcript_too_long`; new values are
     additive), what the hook that asked says when a PreToolUse hook asked with a rule or a check (`hook_asked`), and last
     the path that set it off (`blocked_path`; the prompt's own input holds it too, so a cut takes it first). Each only
-    when it is a text with something in it. Raw, not redacted: `_open_prompt` redacts, makes it one line (a control
-    character in any of them, a path's too, becomes a space), escapes its bidi characters and cuts it. A terminal code
+    when it is a text with something in it. The path is outside text and is written as a JSON string (`json.dumps`:
+    quotes and backslashes escaped, a control character as `\\u001b`), so one that holds "; source: classifier" can't
+    read as a clause of ours. Raw otherwise, not redacted: `_open_prompt` redacts, makes it one line (a control
+    character in any other field becomes a space), escapes its bidi characters and cuts it. A terminal code
     in it, as Claude Code or a hook wrote it, is not taken out: it shows as the text it leaves after the line is made
     one (a raw ESC is a space, so `[1m` shows), the same in every client. `title` is left out: it is the prompt's own
     sentence ("Claude wants to read foo.txt"), which says what is asked and not why, and the command shows that
@@ -165,7 +167,7 @@ def prompt_why(request):
                         ("blocked_path", "the path that triggered it: %s")):
         value = request.get(field)
         if isinstance(value, str) and value.strip():
-            parts.append(form % value)
+            parts.append(form % (json.dumps(value, ensure_ascii=False) if field == "blocked_path" else value))
     return "; ".join(parts)
 
 
