@@ -11,7 +11,7 @@ You change nothing but a hold (below). These are the commands you have, one per 
 - `hk suggest`: files one idea (below).
 - `hk hold <host> <container> -`: holds one container out of tonight's update (below).
 
-`WebSearch` and `WebFetch` read the web. `Read` works on the files your notes name. Anything else is refused or waits for the user's tap; a refusal ends only that call: carry on with what you have, and don't look for a way round it.
+`WebSearch` and `WebFetch` read the web. `Read` works on the files your notes name. Anything else may be refused, by a rule or by Claude Code's classifier, or wait for the user's tap; a refusal ends only that call: carry on with what you have, and don't look for a way round it.
 
 Pass `timeout: 600000` on the Bash call for every `hk read cve` and every `hk hold`: a fresh CVE run (`--fresh`, or a host with no kept copy yet) can take minutes, and a hold waits up to three minutes for its run, and with no timeout the call goes to the background at two minutes.
 

@@ -403,6 +403,22 @@ def test_system_file_covers_the_specs_list_and_names_no_path():
     assert not re.search(r"(?<![\w.`])/[a-z]+/", text)
 
 
+def test_system_file_says_what_is_the_users_what_is_refused_and_what_a_subagent_is_told():
+    """No `hk` write takes a tap by a rule of ours now: the standing changes wait for the user's words, a run of a tool
+    only a person starts for their Allow, and what the deny rules refuse is named with how to search for its words. A
+    subagent gets none of this prompt, so its brief carries the walls."""
+    text = " ".join((HK / "hkcore" / "agent-system.md").read_text().split())
+    assert "takes a tap from the user" not in text and "each takes a tap" not in text
+    for needle in ("the user's standing decisions", "only when the user's words ask for that change",
+                   "only once the user allows that command on its prompt", "`hk prompts`", "`hk tui`",
+                   "any command that says `HK_CASE`", "`grep -rn 'HK_CAS[E]'`", "Never walk `/`",
+                   "A subagent you start doesn't get this prompt", "Its brief carries the Off limits list",
+                   "naming the action and its target", "Claude Code's reason for the stop"):
+        assert needle in text, needle
+    for word in ("HK_CAS[E]", "hk [a]sk"):    # the ways it is told to search spell no refused word
+        assert not _matching(_rules()["deny"], "grep -rn '%s' ." % word), word
+
+
 def test_first_message_quotes_everything_outside_text(tmp_path):
     message = _message()
     outside, marker = _outside(message)
