@@ -12,8 +12,9 @@ ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk lis
          "Read(//var/log/**)", "Read(//etc/**)", "Read(//proc/**)", "Read(//sys/**)", "Read(//usr/**)")
 # The scout runs in `[agent] turn_mode`, like every turn nobody typed, so the same classifier guards it in `auto`.
 # No system paths: `hk read` reaches every host. `[scout] reads` come after these, and nothing of the site's allow.
-# Its two writes: `hk suggest`, and `hk hold`, whose every check is the server's (Engine.hold). The core has no ask
-# rule, so each is a plain allow; a site's own ask rule that matches one would still win, since Claude Code takes a
+# Its two writes: `hk suggest`, and `hk hold`, whose every check is the server's (Engine.hold; the run door asks a run of
+# the hold tool that names a case the same test, so `hk run update-hold` from any other turn is refused too). The core
+# has no ask rule, so each is a plain allow; a site's own ask rule that matches one would still win, since Claude Code takes a
 # matching ask over any allow, a narrower one too ("Rules are evaluated in order: deny, then ask, then allow", its
 # permissions page, read 2026-11-30).
 SCOUT_ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
@@ -125,8 +126,11 @@ def deny_rules(hosts):
 
 # What Claude Code's auto mode classifier is given, as `autoMode` in the settings: its own rules (`$defaults`) and one
 # entry for housekeepd's standing changes, the quiet writes the 2026-11-04 design kept taps for ("an agent can't quietly
-# approve an auto-fix, write trusted notes, or mark a security item Expected"), now with no ask rule. A user's words
-# that ask for the change clear it ("Explicit user intent overrides the remaining soft blocks", its auto mode page). The
+# approve an auto-fix, write trusted notes, or mark a security item Expected"), now with no ask rule, and a run of a
+# reboot or of another tool housekeepd marks `person_only`, which the core's ask rule used to tap. A user's words that
+# ask for the change clear it ("Explicit user intent overrides the remaining soft blocks", its auto mode page), and so
+# does an `autoMode.allow` entry of the user's own for it ("allow rules then override matching soft_deny rules as
+# exceptions", its auto mode configuration page, read 2026-12-13: a node reboot the user allows by their own rule). The
 # entry is in the defaults' own tag form (`[named+specifics \u2014 **must name:** ...]`). `--settings`' `autoMode` is a
 # documented read scope; whether the server-side classifier applies our entries is not verified (its rules "can differ"
 # from what `claude auto-mode config` shows).
@@ -141,7 +145,8 @@ STANDING_CHANGES = (
     "removing a tool (`hk tool disable|off|rm|remove|delete`); approving or rejecting a proposed tool, its own or "
     "another's (`hk tool approve|reject`); closing or stopping a case other than the turn's own (`hk resolve`, `hk case "
     "<id> resolve|dismiss`, `hk dismiss`, `hk stop` naming another case); setting `HK_CASE` to another case's number; "
-    "unsetting or changing `HK_AGENT`.")
+    "unsetting or changing `HK_AGENT`; running a reboot (`hk run reboot`), or any other tool housekeepd marks "
+    "`person_only`, which no automatic path starts.")
 AUTO_MODE = {"soft_deny": (DEFAULTS, STANDING_CHANGES)}
 
 

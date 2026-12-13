@@ -1302,7 +1302,8 @@ it, or an Upgrade now (which removes the line), starts the count again. Lines th
 dropped; every other container's line, one housekeepd can't read included, is kept as it is.
 
 **The door.** Before `update-hold` runs at all, whoever asks (`hk run` by hand, a fix code, any later caller), housekeepd
-refuses (`/api/run` answers 400 with the words and a `code`; `hk run` exits 2) a container:
+refuses (`/api/run` answers 400 with the words and a `code`; `hk run` exits 2) a run that names a case (a Claude turn's
+`hk run` does) unless it is a running scout turn's (`no_scout_turn`), and a container:
 - `hold_not_in_inventory`: the inventory has no container of that name on the host, so whether it is exposed can't be
   told;
 - `hold_exposed`: the inventory marks it exposed (`exposed:*`): beyond loopback and the tailnet, a tunnel included, or

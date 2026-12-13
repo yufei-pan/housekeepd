@@ -980,6 +980,10 @@ reports it in its journal) and is no hold anywhere.
   (`hold_exposed`; one whose network has a VPN interface carries `exposed:vpn/*`, so it is never held), and no open
   finding of the CVE watch may have the container's group key on the known-exploited or exposed tier (`hold_cve`;
   `hold_cve_keys` builds `cve:<tier>/container/<name>` with tools/cve/run's carrier rule, a test holds the two equal).
+  A run that names a case (a Claude turn's `hk run update-hold`, which sends HK_CASE, and `Engine.hold`'s own) is
+  asked first whether that case is the running scout turn's (`scout_turn_on`, `hk hold`'s test): otherwise
+  `no_scout_turn`, with no word of the inventory. Before the core's `hk run` ask went, a tap stood there; a typed run
+  names no case and is as before.
   `HoldRefused` is a ValueError with the code: `/api/run` answers 400 with it as `code`, a fix code's run fails with the
   words (they end `[<code>]`, which the 200-byte cut of a fix's reason never reaches: the words before it give way). A
   CVE the first run's baseline hid (`known=hide`) opens no finding, so it doesn't refuse; none is printed for a kept
@@ -1656,8 +1660,11 @@ among the standing changes below, left to the classifier) and `Read` of `/var/lo
 `STANDING_CHANGES`, in the defaults' own tag form: the quiet writes the 2026-11-04 design kept taps for ("an agent can't
 quietly approve an auto-fix, write trusted notes, or mark a security item Expected") and their kin (turning off or
 removing a tool, approving or rejecting a proposed one, closing or stopping another case, setting `HK_CASE` to another
-case's number, `HK_AGENT`), each by the words a turn types, unless the user's own message asked for it; a user's words
-that ask for the change clear it (its auto mode page: "Explicit user intent overrides the remaining soft blocks").
+case's number, `HK_AGENT`, and running a reboot or another tool housekeepd marks `person_only`), each by the words a
+turn types, unless the user's own message asked for it; a user's words that ask for the change clear it (its auto mode
+page: "Explicit user intent overrides the remaining soft blocks"), and so does an `autoMode.allow` entry of the user's
+own for it (the auto mode configuration page: allow rules "override matching soft_deny rules as exceptions", so a
+reboot that the user's own rule allows runs with no word of theirs).
 `--settings`' `autoMode` is a documented read scope (the auto mode page's table of where the classifier reads
 `autoMode`); whether the server-side classifier applies our entries is not verified: that page says its rules "can
 differ" from what `claude auto-mode config` shows.

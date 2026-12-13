@@ -308,7 +308,8 @@ def test_the_standing_changes_entry_names_what_the_2026_11_04_design_kept_taps_f
                   "`hk tool disable|off|rm|remove|delete`", "`hk tool approve|reject`", "`hk resolve`",
                   "`hk case <id> resolve|dismiss`", "`hk dismiss`", "`hk stop` naming another case",
                   "other than the turn's own", "`HK_AGENT`", "a proposed tool, its own or another's",
-                  "setting `HK_CASE` to another case's number"):
+                  "setting `HK_CASE` to another case's number", "running a reboot (`hk run reboot`)",
+                  "any other tool housekeepd marks `person_only`"):
         assert words in STANDING_CHANGES, words
     assert "another session proposed" not in STANDING_CHANGES    # a tool the turn itself proposed is no exception
     # `hk settle` closes the note HK_CASE names, so a turn that sets it to another case's number closes that one's; a run
@@ -583,7 +584,8 @@ def test_the_scout_holds_and_reads_tonights_updates_with_no_tap(tmp_path, comman
     "hk safe approve 3", "hk notes vps --set x", "hk stop 5"])
 def test_the_scouts_other_writes_go_to_the_mode(tmp_path, command):
     """Not allowed and not asked: the classifier decides in `auto` (told of the standing changes by `AUTO_MODE`), a tap
-    in `default`."""
+    in `default`. A `hk run update-hold` among them is still held to the scout's case by the server (`Engine.run_now`'s
+    door: a run that names a case needs the running scout turn's; tests/test_hk_hold_door.py), not by a rule."""
     rules = settings_for(_scout_config(tmp_path), [OFF], "scout")["permissions"]
     assert _ruled(rules, command) is None, command
 
@@ -593,8 +595,8 @@ def test_the_scouts_other_writes_go_to_the_mode(tmp_path, command):
 def test_the_scout_has_no_ask_and_leaves_these_to_the_mode(tmp_path, command):
     """The scout asks for nothing by a rule of the core's, a run of a tool only a person starts included. A hold that
     names a case itself isn't the scout's allow (the allow is by the command's first words), and no deny is a spelling
-    filter any more: the server takes a hold only for the running scout turn's case, and `hk prompt` is refused by the
-    CLI under `HK_AGENT`."""
+    filter any more: the server takes a hold (`hk hold`, or `hk run update-hold` naming a case) only for the running
+    scout turn's case, and `hk prompt` is refused by the CLI under `HK_AGENT`."""
     rules = settings_for(_scout_config(tmp_path), [OFF], "scout")["permissions"]
     assert rules["ask"] == []
     assert _ruled(rules, command) is None, command

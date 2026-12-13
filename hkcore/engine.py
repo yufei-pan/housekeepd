@@ -863,7 +863,9 @@ class Engine:
         detail view's button is neither `by_hand` nor a finding's. Leaving `page` out can only refuse.
         A tool marked `holds_container` (a hold) runs, whoever asks, by hand too, only for a container the inventory
         has a row for, not exposed, with no open known-exploited or exposed CVE finding (`_hold_door`): otherwise
-        HoldRefused, a ValueError(NOT_RUN) with the refusal's `code`.
+        HoldRefused, a ValueError(NOT_RUN) with the refusal's `code`. A run that names a `case` (a Claude turn's:
+        `hk run update-hold` from a turn, and `Engine.hold`) also needs that case to be the running scout turn's
+        (`scout_turn_on`, as `hk hold` asks it): otherwise HoldRefused with HOLD_NO_TURN. A typed run names none.
         An unscheduled (manual) run, by hand or not: never touches findings or the card's latest output, except the
         scheduled run's twin: a detail run, with no arguments, of a tool that keeps its detail (`keep_detail`) runs
         exactly as its scheduled run does, so it is applied as one, and the card, its findings and the stored detail all
@@ -885,6 +887,10 @@ class Engine:
                 and self._button_fix(tool.name, host.name, raw_args, finding) is not None):
             raise ValueError(NOT_RUN % (toolspec.PERSON_ONLY % (tool.name, tool.name, host.name)))
         if tool.holds_container:
+            if case is not None and not scout_turn_on(self.store.case(case)):    # `hk run` from a turn names its case
+                raise HoldRefused(HOLD_NO_TURN, NOT_RUN % (
+                    "%s: only a running scout turn holds a container, and case %s is not one [%s]"
+                    % (tool.name, case, HOLD_NO_TURN)))
             self._hold_door(tool, host, args[tool.holds_container])
         key = (tool.name, host.name)
         twin = False
@@ -926,8 +932,10 @@ class Engine:
 
     def hold(self, case_id, host_name, container, reason):
         """`hk hold` (`POST /api/hold`): one container held out of tonight's update for the scout turn running on
-        `case_id`, by HOLD_TOOL through run_now's door, as that turn's own run (its row names the case; never by hand).
-        Returns the tool's words for the hold it wrote. HoldRefused, its code in its words and in `code`, for:
+        `case_id`, by HOLD_TOOL through run_now's door, as that turn's own run (its row names the case; not `by_hand`).
+        The door asks the case's test again for any run that names a case, so `hk run update-hold` from a turn is held
+        to the same one. Returns the tool's words for the hold it wrote. HoldRefused, its code in its words and in
+        `code`, for:
         - `no_scout_turn`: the case is no open scout case with a turn at work (`scout_turn_on`, hk suggest's test too);
         - `not_scheduled`: no `[scout] at`, so no weigh was due before a night's run;
         - `bad_reason`: a reason with nothing in it once it is one line;
