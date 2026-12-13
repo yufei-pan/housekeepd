@@ -35,7 +35,7 @@ below Python 3.11; docs/deps.md). There is nothing to `pip install`.
   path in `[agent] command`. See
   `housekeepd.toml.example` for the `[agent]` keys: `command`, `cwd`, `path`, `typed_mode`, `turn_mode`, `max_running`, `notes` and
   `settings`. With no `command` it stays off. Leave `cwd` empty: the agent then runs in an empty folder beside the
-  database, since Claude Code reads its working folder with no tap in a strict turn.
+  database, since Claude Code reads its working folder with no tap in any turn.
 
 ## Install
 
@@ -98,7 +98,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `unit-restart` | restarts one unit, on your tap or by a rule you approved |
 | `update-retry` | reruns a failed daily update, only its failed steps, on your tap or by a rule you approved |
 | `container-updates` | on demand (`hk read container-updates <host>`), no card: the compose containers that have a newer image than the one they run, by `dockcheck.sh -n`, each with both images' created time and version, revision and source labels and its mount points inside the container; it updates nothing (see Container updates) |
-| `reboot` | reboots a host, only on your tap on its pending-reboot note, the Tools list or `hk run reboot --host H`; it waits for a running daily update |
+| `reboot` | reboots a host, on your tap on its pending-reboot note or in the Tools list, or by `hk run reboot --host H` (no fix code, rule or triage starts it; a Claude turn's `hk run` is judged by the permission mode); it waits for a running daily update |
 
 A tap on a card opens its detail, each host's tool run live with `--detail`. A tool that keeps its detail
 (`keep_detail`: `cve`) shows its last scheduled run's at once instead, saying when it ran and how long ago (and, while
@@ -501,11 +501,11 @@ The model gets one case at a time and may run only read-only tools: the cards wi
 installed tool that changes something, on the case's own host, with arguments that tool accepts. Nothing is sent
 anywhere but `triage_url`.
 
-**Units whose restart is no fix.** A restart of a unit that stops the host (`reboot.target`, `systemd-suspend.service`,
-the reboot tool's own `housekeepd-reboot` and the like) is never offered. Your site can name more, in `unit-restart/no-fix.txt` in its tools folder, for example
-a unit that runs a whole nightly job when started, whose failed mark a restart would only trade for a new run. Every
-word on a line that is not a comment names a unit (`.service` may be left off, any case, several to a line), `#` starts
-a comment, and a template (`backup@.service`) names each of its instances. For a listed unit housekeepd offers no
+**Units whose restart is no fix.** A restart of a unit that stops or isolates the host (`reboot.target`,
+`systemd-suspend.service`, the reboot tool's own `housekeepd-reboot` and the like) is never offered. Your site can name
+more, in `unit-restart/no-fix.txt` in its tools folder, for example a unit that runs a whole nightly job when started,
+whose failed mark a restart would only trade for a new run. Every word on a line that is not a comment names a unit
+(`.service` may be left off, any case, several to a line), `#` starts a comment, and a template (`backup@.service`) names each of its instances. For a listed unit housekeepd offers no
 `Restart <unit>`: the host card shows one dim line, `button dropped: unit-restart <unit> is on your site's list ...`,
 where its button stood, a restart the model proposes is not offered, and the case offers Resolve only. Only your own
 hand restarts a listed unit: `hk run unit-restart` typed at a prompt, or unit-restart in the page's Tools list.
@@ -571,18 +571,20 @@ host's off-limits paths, `find /`, a star right after a root slash (`/*`, `/**`,
 off-limits path's parent folder whole, or with a star glued to it or right after its slash (`ls /srv`, `ls /srv*`,
 `ls /srv/*`); the star forms rely on `\*` meaning a literal star in Claude Code's rule syntax, which is not yet probed.
 A deny matches words, so a command whose text holds them only to search or to say them is refused too (a C comment's
-` /*` in a heredoc, say), and the turn rewords it. A `du /` or a `grep -r x /` is stopped by no rule of ours: the
-classifier judges it in `auto` (Claude Code's permissions page, "Read-only commands": in auto mode these commands "can
-also wait for the classifier's review"), and the agent's notes tell the turn not to. What is yours alone, `hk` itself
-refuses a turn (its `HK_AGENT` is set), however the command writes it: `hk ask`, `prompt`, `prompts`, `tui`, `tool
-approve` and `tool reject`, and a `hk run` with no case number in `HK_CASE`; a command that clears the whole
-environment is the approved "runs as root" limit. Everything else, every other `hk` command among them, goes to the
-mode. The classifier is given (`autoMode`) the instruction to block a change to housekeepd's standing decisions that
-your message didn't ask for (approving, pausing, resuming or removing a safe-list entry, Expected, a host's notes,
-turning off or removing a tool, approving or rejecting a proposed one, closing or stopping another case, setting
-`HK_CASE` to another case's number, unsetting `HK_AGENT`); whether Claude Code's server-side classifier applies it is
-not yet known. A block's line on the case ends with Claude Code's own reason for it, when Claude Code gives one. Your
-`[agent] settings` file joins its `permissions` and `autoMode` lists after the core's.
+` /*` in a heredoc, say), and the turn rewords it. A `du /` or a `grep -r x /` is stopped by no rule of ours: in `auto`
+it can wait for the classifier's review (Claude Code's permissions page, "Read-only commands", says these commands "can
+also wait for the classifier's review" and doesn't say when they don't), and the agent's instructions tell the turn not
+to. What is yours alone, `hk` itself refuses a turn (its `HK_AGENT` is set), however the command writes it: `hk ask`,
+`prompt`, `prompts`, `tui`, `tool approve` and `tool reject`, and a `hk run` with no case number in `HK_CASE`; a command
+that clears the whole environment is the approved "runs as root" limit. Everything else, every other `hk` command among
+them, goes to the mode. The classifier is given (`autoMode`) the instruction to block a change to housekeepd's standing
+decisions that your message didn't ask for (approving, pausing, resuming or removing a safe-list entry, Expected, a
+host's notes, turning off or removing a tool, approving or rejecting a proposed one, closing or stopping another case,
+setting `HK_CASE` to another case's number, unsetting `HK_AGENT`, running a reboot or another tool housekeepd marks
+`person_only`); your own `autoMode.allow` entry for such a run overrides it, as it does any soft block; whether Claude
+Code's server-side classifier applies it is not yet known. A block's line on the case ends with Claude Code's own reason
+for it, when Claude Code gives one. Your `[agent] settings` file joins its `permissions` and `autoMode` lists after the
+core's.
 
 Typed words always start at once, and so do turns nobody asked for at that moment (a note picked up, a tool's verdict,
 a carry-on): there is no cap on how many run at once. A config that sets `[agent] max_running` still caps those: over it
@@ -942,7 +944,8 @@ A tool is a folder in a tools folder: `tool.toml` and an executable `run`. Copy 
     #                     # --detail part with Report.detail, which the card leaves out); needs a schedule
     # run_on = "local"    # each host's instance runs on the hub (for tools that read housekeepd's history)
     # auto = true         # with changes = true: the safe list may run it by itself, once you approve a rule
-    # person_only = true  # with changes = true: only a person starts it (its button on a finding, the Tools list, hk run); never auto
+    # person_only = true  # with changes = true: no automatic path starts it (a fix code, a rule, triage); its button on a finding,
+    #                     # the Tools list and hk run do, a Claude turn's too; never auto
     # page_only = true    # with changes or needs_confirm: only the page starts it (a tap, the Tools form), never hk run; never auto
     # holds_container = "container"   # with changes, never auto: it holds the container that param names back from
     #                     # its update, so every run of it passes the hold's door (see "Holding a container back")

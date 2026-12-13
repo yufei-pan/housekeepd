@@ -107,7 +107,7 @@ class Tool:
     run_on: str = ""    # "" (on each of its hosts) or "local": each host's instance runs on this daemon's host
     layers: tuple = ()    # the tool's own folders, public first; empty means (path,). path is the first layer.
     auto: bool = False    # the safe list may run it by itself (needs changes = true)
-    person_only: bool = False    # only a person starts it (needs changes = true, never auto): see Engine.run_now
+    person_only: bool = False    # no automatic path starts it, `hk run` does (changes, never auto): see Engine.run_now
     page_only: bool = False    # only the page starts it (needs changes or needs_confirm; never auto): run_now's door
     label: str = ""    # the fix's words, with {param} placeholders; "" means the "Run: tool args" form
     layer: str = "repo"    # "repo" (paths.tools) or "agent" (paths.agent_tools)

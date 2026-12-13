@@ -778,9 +778,10 @@ def cmd_run(client, argv):
     tool, host, args, detail, raw, _ = parsed
     if "HK_AGENT" in os.environ and not _turn_case():
         raise Fail(2, NO_TURN_CASE)
-    # typed at a prompt: the user's own word, so a unit on the site's no-restart list runs too (`by_hand`); a Claude
-    # turn's run also names its case (`_stream_tool`), and the door refuses a restart that is no fix for a run that names
-    # one (docs/design.md, "Units whose restart is no fix")
+    # every `hk run` sends `by_hand`, a Claude turn's too: a run that names no case is the user's own word, so a unit on
+    # the site's no-restart list runs; the case a turn's run names (`_stream_tool`) is what makes the door refuse a
+    # restart that is no fix for it (docs/design.md, "Units whose restart is no fix"), and a hold unless the case is a
+    # running scout turn's
     payload = {"tool": tool, "args": args, "detail": detail, "confirm": True, "by_hand": True}
     return _stream_tool(client, payload, host, raw)
 
@@ -842,8 +843,9 @@ def _show_kept(client, kept, raw):
 
 
 def _stream_tool(client, payload, host, raw):
-    """POST /api/run, its output as it comes; the exit code. Every run sends the turn's own case when `HK_CASE` is set,
-    so the run's row names the case it was for."""
+    """POST /api/run, its output as it comes; the exit code. Every run sends the turn's own case when `HK_CASE` is set:
+    the run's row names the case it was for, and the case also selects the door's refusal of a restart that is no fix
+    (and of a hold for a case that is no running scout turn's), which a run with no case is spared."""
     if host:
         payload["host"] = host
     case = _turn_case()
@@ -2489,9 +2491,9 @@ AGENT_REFUSED = {"ask": "an agent doesn't type as the user: hk ask is the user's
 
 def agent_refusal(argv, env):
     """Why Claude Code's own `hk` won't run this command line (`HK_AGENT` set), or None: the verbs that are the user's
-    (AGENT_REFUSED, and `hk tool approve|reject`) however the command writes them (a wrapper, a path, a quote), and
-    what the permission rules, which match the words as written in the one way `hk` documents, can't tell apart: a verb
-    not in lower case and an option before the verb. This narrows an agent; it doesn't wall it in."""
+    (AGENT_REFUSED, and `hk tool approve|reject`), however wrapped or quoted, and what the permission rules, which match
+    the words as written in the one way `hk` documents, can't tell apart: a verb not in lower case and an option before
+    the verb. This narrows an agent; it doesn't wall it in."""
     if "HK_AGENT" not in env or not argv:
         return None
     first = argv[0]

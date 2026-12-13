@@ -42,9 +42,10 @@ class RulesError(Exception):
 # and the notes (the common spellings are caught, not every walk): `du /`, `grep -r x /` and the like, since a bare ` /`
 # is also `cd /`, `df /`, a path in a search pattern and division in `awk` (27 of those 30 days' prompts were such, from
 # an ask on them); a glob that is not a star right after the slash (`/dis*`, `/disk?/`); `find` with an option before
-# `/` (`find -L /`). In `auto` the classifier judges such a walk: Claude Code's permissions page ("Read-only commands")
-# says its built-in read-only set runs without a prompt on paths in the working directories and, in auto mode, "can also
-# wait for the classifier's review". `\*` as a literal star in the rule syntax is assumed, not yet probed (the page
+# `/` (`find -L /`). In `auto` such a walk can wait for the classifier's review: Claude Code's permissions page
+# ("Read-only commands") says its built-in read-only set runs without a prompt on paths in the working directories and,
+# in auto mode, "can also wait for the classifier's review"; the page doesn't say when it doesn't, and no real walk of
+# the root has been seen either way. `\*` as a literal star in the rule syntax is assumed, not yet probed (the page
 # documents `*` as the only wildcard, with no escape; if `\*` is no literal star the one ` /\**` matches nothing): that
 # one rule would cover `/*`, `/**`, `/*/` and `/*/x`. Its side effect: a command that holds ` /*` anywhere, a C comment
 # in a heredoc included, is refused.
@@ -112,7 +113,7 @@ def deny_rules(hosts):
     would deny every command, so it makes no rule (the prompt still lists it). Then the walks of the root
     (`ROOT_WALKS`) and of each off_limits parent (`whole_tree_rules`). No rule is a spelling filter on a word: the
     CLI refuses what is the user's (`cli.agent_refusal`, and a run that names no case, `cli.cmd_run`) at the source,
-    for every way of writing it. Every rule appears once."""
+    while `HK_AGENT` is set, however the command is wrapped or quoted. Every rule appears once."""
     rules = {}
     for host in hosts:
         for glob in host.off_limits:

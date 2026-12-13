@@ -2131,6 +2131,7 @@ def test_a_turns_restart_that_is_no_fix_is_refused_while_a_call_a_person_allowed
     cid, prompt = ask_and_wait_prompt(srv, [{"ask": {"tool": "Bash", "input": {"command": BOTH}}, "until": str(done)},
                                             {"wait_file": str(after)}, GOOD_END])
     assert turn_run(srv, TURN_RESTART, cid) == 400    # before the Allow
+    assert turn_run(srv, TURN_REBOOT, cid) == 200
     assert page_post(srv, "/api/prompts/%d" % prompt["id"], {"allow": True})[0] == 200
     assert wait_until(lambda: control_responses(srv))[0]["behavior"] == "allow"
     assert turn_run(srv, TURN_RESTART, cid) == 400    # the allowed call runs
@@ -2138,7 +2139,8 @@ def test_a_turns_restart_that_is_no_fix_is_refused_while_a_call_a_person_allowed
     done.touch()    # the call's result
     wait_until(lambda: any(ln["kind"] == "claude-tool" for ln in srv.store.lines(cid)))
     assert turn_run(srv, TURN_RESTART, cid) == 400
-    assert doors(srv) == ["reboot"]
+    assert turn_run(srv, TURN_REBOOT, cid) == 200
+    assert doors(srv) == ["reboot"] * 3    # the restart never ran; the reboot ran before, while and after
     after.touch()
     turn_ends(srv, cid)
 

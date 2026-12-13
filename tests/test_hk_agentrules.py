@@ -28,7 +28,7 @@ def _parts(command):
 
 def _matching(rules, command):
     """The Bash rules among `rules` that match `command` or any part of it, `*` any text and `\\*` a literal star, as
-    modelled here (fnmatch's literal star is `[*]`): that Claude Code reads `\\*` so is assumed, not yet probed."""
+    modelled here (fnmatch's literal star is `[*]`). That Claude Code reads `\\*` this way is assumed, not yet probed."""
     return [r for r in rules if r.startswith("Bash(")
             and any(fnmatchcase(part, r[len("Bash("):-1].replace("\\*", "[*]")) for part in _parts(command))]
 
@@ -77,7 +77,7 @@ def _rules(hosts=DISKS, kind=""):
 @pytest.mark.parametrize("command", [
     "hk run reboot", "hk run reboot --host vps", "/usr/local/bin/hk run reboot --host vps", "timeout 30 hk run reboot --host x",
     "cd /tmp && hk run reboot --host vps if_pending=true", "hk  run reboot", 'hk "run" reboot',
-    "cd / &&  python3 -I -B - <<'EOF'\nprint(1)\nEOF", "cd /var/lib/housekeepd/agent 2>/dev/null || cd /",
+    "cd / && python3 -I -B - <<'EOF'\nprint(1)\nEOF", "cd /var/lib/housekeepd/agent 2>/dev/null || cd /",
     'grep -rn "Rocky / Alma" /srv/work/x', 'grep -rn "a / b" .', "hk case 12", "hk case 12 --detail",
     "hk tell --help", "hk tell look at the backups", "hk run update-retry", "hk run update-retry --host vps",
     "hk run unit-restart --host vps unit=x.service", "hk notes vps", "hk expected vps security listen:x",
@@ -97,8 +97,9 @@ def _rules(hosts=DISKS, kind=""):
 def test_these_go_to_the_mode_with_no_ask_and_no_deny(command):
     """The core has no ask rule: what the old rules asked for (`cd /`, " / " in a pattern, the `hk` words, reads among
     them), and a run of a tool only a person starts, is the mode's, the classifier in `auto`. A `du /` or `grep -r x /`
-    is refused by no rule of ours: the classifier judges it in `auto` (Claude Code's permissions page, "Read-only
-    commands"), and the notes tell the turn not to."""
+    is refused by no rule of ours: in `auto` it can wait for the classifier's review (Claude Code's permissions page,
+    "Read-only commands": it "can also wait for the classifier's review", and doesn't say when it doesn't), and the
+    notes tell the turn not to."""
     rules = _rules()
     assert not _matching(rules["ask"], command), command
     assert not _matching(rules["deny"], command), command
@@ -405,7 +406,7 @@ def test_system_file_says_what_is_the_users_what_is_refused_and_what_a_subagent_
     text = " ".join((HK / "hkcore" / "agent-system.md").read_text().split())
     assert "takes a tap from the user" not in text and "each takes a tap" not in text
     for needle in ("the user's standing decisions", "only when the user's words ask for that change",
-                   "`hk prompts`", "`hk tui`", "whatever wraps or quotes them",
+                   "`hk prompts`", "`hk tui`", "while `HK_AGENT` is set, however wrapped or quoted",
                    "`hk run` refuses a run from you that names no case", "Never walk `/`",
                    "A subagent you start doesn't get this prompt", "Its brief carries the Off limits list",
                    "naming the action and its target", "Claude Code's reason for the stop", "` /*` in it"):

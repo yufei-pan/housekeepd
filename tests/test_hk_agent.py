@@ -2754,6 +2754,7 @@ def test_a_turn_is_asked_about_no_run_of_any_loaded_tool(runner, fake, clock):
     del runner.cases.tools["halt"]
     runner.ask(cid, "again", clock.t)
     settle(runner, clock, cid)
+    assert len(fake.spawns()) == 2    # one spawn before the tool went and one after: the loop below has both to read
     for spawn in fake.spawns():
         settings = json.loads(flag(spawn["argv"], "--settings"))
         assert settings["permissions"]["ask"] == []

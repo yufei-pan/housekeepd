@@ -848,18 +848,20 @@ class AgentRunner:
         return cid
 
     def tell(self, case_id, text, now):
-        """A message nobody typed, with its own text: delivered as `ask` is, but in `turn_mode`, with no `you` line."""
+        """A message nobody typed, with its own text: delivered as `ask` is, but in `turn_mode` (`typed_mode` when a typed
+        reply held for the case goes along), with no `you` line."""
         self._require_on()
         self._deliver(self._case(case_id)["id"], str(text), False, now)
 
     def look(self, case_id, now, *, push_result=False, pickup=False, words=""):
         """The no-words start: find out what happened. A live turn, or a case waiting for the limit to lift, makes it a
         no-op, but `push_result` (a tap on a push) still counts: that turn's end pushes its result. It is kept in the
-        row, so a restart keeps it. A person's look (every caller but `_pick_up`) starts at once, in `turn_mode`, and
-        takes no slot: `max_running` limits only the starts nobody asked for at that moment. A case queued for a slot
-        starts now, with what it holds. `pickup` is `_pick_up`'s: it starts only a note still open and untouched, only
-        into a free slot, and an urgent or security note says in the row that its turn's end pushes. `words` take
-        NO_WORDS' place in the first message. False when no turn started, so words given here went nowhere."""
+        row, so a restart keeps it. A person's look (every caller but `_pick_up`) starts at once, in `turn_mode`
+        (`typed_mode` when a typed reply held for the case goes along), and takes no slot: `max_running` limits only the
+        starts nobody asked for at that moment. A case queued for a slot starts now, with what it holds. `pickup` is
+        `_pick_up`'s: it starts only a note still open and untouched, only into a free slot, and an urgent or security
+        note says in the row that its turn's end pushes. `words` take NO_WORDS' place in the first message. False when no
+        turn started, so words given here went nowhere."""
         self._require_on()
         with self._lock:
             case = self._case(case_id)

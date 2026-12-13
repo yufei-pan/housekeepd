@@ -1,7 +1,7 @@
-"""A `person_only` tool (the shipped `reboot`) runs only on a person's word: `hk run`, the Tools form (both `by_hand`),
-or a tap on its button on an open finding, which Engine.run_now's door checks itself against the finding's current
-buttons. Never from triage, the safe list, a case's fix code or a push's one-tap action (docs/design.md, Tools only a
-person starts)."""
+"""A `person_only` tool (the shipped `reboot`) is started by no automatic path: `hk run` and the Tools form (both
+`by_hand`; a Claude turn's `hk run` too, which the permission mode judges), or a tap on its button on an open finding,
+which Engine.run_now's door checks itself against the finding's current buttons. Never from triage, the safe list, a
+case's fix code or a push's one-tap action (docs/design.md, Tools only a person starts)."""
 import datetime
 
 import pytest

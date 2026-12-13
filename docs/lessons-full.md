@@ -2364,10 +2364,10 @@ entries go last, in the same commit as the change:
   turn's run with no case number in `HK_CASE` (`cli.NO_TURN_CASE`), and `cli.agent_refusal`. The permission mode (the
   classifier in `auto`, a prompt in `default`) judges a turn's reboot as it judges any command; a site's own allow rule
   for it in `autoMode` now takes effect for turns, where the ask had shadowed it.
-- Why we had to change: the window (2026-12-06, the entry of that date) was built so that a person's Allow on a turn's
-  `hk run reboot` prompt would let that run through. Two reviews of its successor found it fragile in each of its
-  parts, and each fix added another: the window was keyed by tool name, so a second run beside the allowed one could
-  pass under it; the reading of the allowed command's text (quotes, substitutions, `#`, heredocs, `bash -c`, scripts)
+- Why we had to change: the window (the 2026-12-06 entry "A turn's run a person allowed on its prompt is their own
+  word") was built so that a person's Allow on a turn's `hk run reboot` prompt would let that run through. Two reviews
+  of its successor found it fragile in each of its parts, and each fix added another: the window was keyed by tool
+  name, so a second run beside the allowed one could pass under it; the reading of the allowed command's text (quotes, substitutions, `#`, heredocs, `bash -c`, scripts)
   missed or invented runs and took time in the length of the text; and the turn's identity was an environment text
   (`HK_CASE`) a turn could set to another case's number.
 - Original design was wrong because: an Allow is a person's yes to a command's text, and the daemon can bind it to a
@@ -2378,5 +2378,6 @@ entries go last, in the same commit as the change:
 - Lesson: don't tie a person's approval of a command's text to a later request that command makes. Let the one gate that
   sees the command whole judge it, and keep a door of your own for what it can tell without reading the command: which
   path started the act (a button, a code, a rule, triage), not who typed the words. Before a door refuses a whole class
-  of caller, look for an approval its requests already carry, as the 2026-12-06 entry says; where reading that approval
+  of caller, look for an approval its requests already carry, as the 2026-12-06 entry "A turn's run a person allowed on
+  its prompt is their own word" says (this entry supersedes it for a turn's `hk run`); where reading that approval
   needs a parse of text, the approval is the wrong thing to read.
