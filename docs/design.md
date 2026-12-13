@@ -2078,8 +2078,8 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   draws one (the page, its markdown, the push, `hk` and the TUI; a subagent's label only the page) draws the same
   words and none reads one reversed or hidden: the tool's name and a subagent's label where the row is stored (the
   name is made one line after its escapes are written, so a newline in it is a space and a separator an escape, as in
-  the description); a plan's and a question's `shown`, and the prompt's case `title` (only that one: the case's title
-  elsewhere is deferred, docs/limitations.md), where every view is built (`_prompts`), since a plan's `shown` in the row is what an Allow is checked against; and a question's or a
+  the description); a plan's and a question's `shown`, and the prompt's case `title`, where every view is built
+  (`_prompts`), since a plan's `shown` in the row is what an Allow is checked against; and a question's or a
   plan's first line on a push, after its redaction and before its cut (a plan's lines end at `\n`, `\r\n` and `\r`
   alone, as the page's renderer ends them, so a separator in its first line is written out, not a line end). A
   question is answered by its words, so they can't carry the escape: each question and option in a view keeps
@@ -2088,6 +2088,26 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   names, come escaped in place. The `asked` line on the case quotes a question's words, the answers and a typed deny
   reason in that form too, and the tool's name in it is escaped where it is stored. Escapes come after the
   redaction, never before.
+- *Outside text everywhere else, drawn alike.* Every other outside text (a case's title and why, a finding's text,
+  Claude's words, a tool's output and name, a suggestion, a session's name, a refusal's words) is served as stored, and
+  each client writes `blocks.BIDI` out as escapes where it draws it, with one function per language from that one
+  list: `blocks.bidi_escaped`, and on the page `md.js` `bidiEscaped`, from a class equal to `blocks.BIDI`, held to it
+  by a test over every member and its neighbours (`tests/test_hk_web_page.py`). The server can't do it for every
+  text: the markdown stream is parsed by each client (a separator is a space to the status rule, and an action fence's
+  JSON is read by the page), and a text that is matched, parsed or sent back (a finding's key, the notes, an answer)
+  must stay as stored; so the API, `--json` and `hk run --raw` into a pipe keep the characters. The page writes them
+  out in `el()`'s string children and its `title` (a tooltip; no other attribute: `data-*`, `value` and `href` are
+  data), in `setText()` and `ask()`, through which app.js makes every other text write and every confirm (a test reads
+  app.js for any other), and in `md.js` `esc()`; a button's `data-action`, a chart's `data-spec` and a link's or an
+  image's target get the markup escape alone, and an edit box (`.value`: the notes, typed words) holds the text as
+  stored, since a save writes it back. `term.safe()` and `defuse()` write them out first, then make every other
+  control character U+FFFD; `hk` and the TUI end a multi-line part's lines at `\n`, `\r\n` and `\r` only
+  (`term.lines`), so a separator shows on its line. A one-line form makes a control character or a separator a space
+  first and each run of spaces one, then writes out the rest: a push's title and button labels, the summary's and the
+  digest's lines, and the fix confirm on the page (`confirmText`) and in the TUI (`confirm_words`). The push sender
+  writes them out after the redaction (`Notifier._attempt`, `shown_body`), and a case title quoted into the notes
+  (`quoted_title`) is redacted first: written out before the patterns read a text, an escape's last hex digit can join
+  a token, which its pattern then misses.
 - *Why a prompt asks.* The request's own reason fields become one line, `why`, once, where the request is read
   (`prompt_why`, in `_open_prompt`): `decision_reason` as Claude Code forwards it (its own sentence, or a PreToolUse
   hook's words when the hook asked); then `decision_reason_type` ("source: classifier", "source: rule", "source:
@@ -2105,8 +2125,8 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   prompt's sentence ("Claude wants to read foo.txt"), what is asked and not why. The line is outside text: it is
   redacted (`_seen`) before its cut to `PROMPT_WHY_MAX` characters at a word (the stored line; the shown one adds its
   lead-in), made one line (a control character in any other field becomes a space), its bidi
-  controls, line and paragraph separators and tag characters (`blocks.BIDI`, which `term.safe` replaces
-  too) written out as escapes such as `\u202e`, as `visible` writes a command's, and only ever shown; nothing reads it
+  controls, line and paragraph separators and tag characters (`blocks.BIDI`, which `term.safe` writes out the same
+  way) written out as escapes such as `\u202e`, as `visible` writes a command's, and only ever shown; nothing reads it
   for meaning but the push's check that its body shows whole (below), which reads it as text. The text read is cut to
   at most `4 * PROMPT_WHY_MAX` bytes before the redaction (`scrub.cut`: never mid-character, and back to the start of a
   secret it would split; a character is at most 4 bytes, so they hold the `PROMPT_WHY_MAX` characters the cut can
@@ -3236,7 +3256,7 @@ answer".
 **The review on the page.** `reviewEls` draws a `tool` case's `proposal` above the rest: `words`, `notes`, `undiffed`,
 `facts_words` (amber where `warn`), `follows`, the diffs (added and removed lines coloured, on every wrapped row; a
 line that only starts `+++` or `---` is code, and only a header pair followed by a hunk's `@@` is not), every file
-folded by file with its line count, each `<pre>` by `textContent` and wrapping (`pre.tool-out`), so nothing in a
+folded by file with its line count, each `<pre>` as text (`el()`) and wrapping (`pre.tool-out`), so nothing in a
 proposal is markup and no line runs past a phone's edge. The element stays while the proposal is the same.
 Every `<pre>` of code is drawn a line at a time with its number in the margin, so a wrap and a newline never look alike.
 Approve confirms once, with the server's words, and says the server's `note` when the tools did not load (`loaded`

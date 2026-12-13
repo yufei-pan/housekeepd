@@ -343,9 +343,9 @@ subagent's label, a question with its options, a plan, the prompt's case title) 
 `\u202e`, as in a command, so each client that shows one of these texts (the page, the push, `hk` and `hk tui`; the
 subagent's label only the page) shows the same words and none reads reversed or hidden. A question is still
 answered in its own words: the page and `hk prompt <id> answer` send a label as the row stores it (Claude's words, a
-secret redacted; the server gives Claude its own words), and hk also takes one typed as it is shown. Outside text
-elsewhere (a case's title outside a prompt, Claude's words and a tool's output, a tool's name on the live line and the
-timeline, and more) is not yet written out so: `docs/limitations.md` lists this as deferred. **Allow** has no
+secret redacted; the server gives Claude its own words), and hk also takes one typed as it is shown. Every client
+writes these characters out the same way wherever it draws outside text (a case's title, a finding, Claude's words, a
+tool's output); `--json` and `hk run --raw` into a pipe keep them as they came. **Allow** has no
 confirm: the tap is the approval. **Deny** takes an optional reason. A question shows each option as a button (toggles
 when several can be chosen) and an **Other** box for typed words; typing clears the choice and a tap clears the text. A
 lone single choice answers on its tap; otherwise Send, or Enter in the box, waits until every question has an answer. A
