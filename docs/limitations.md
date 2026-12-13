@@ -82,11 +82,14 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-03, "Add the script for interpreters (Recommended)", whose option said "Nothing that renames
   itself on purpose can be caught, and that gets written down as a known limitation."
 
-### A new UDP port in the ephemeral range of a program already expected there doesn't push
+### A new UDP port in the ephemeral range of a program already seen there doesn't push
 - Kind: known limitation.
 - What the operator sees: once a program's UDP ports in the host's ephemeral range are Expected
-  (`listen:udp/ephemeral:<program>`), any other UDP port it opens in that range is quiet: no finding and no push. A
-  process that names itself like that program (the entry above) is quiet there too.
+  (`listen:udp/ephemeral:<program>`), any other UDP port it opens in that range is quiet: no finding and no push. Before
+  any tap, once that key has pushed (or the program was listening there at the host's first baseline), its later ports
+  in the range bring the finding back amber on the card with no push, as any security item seen before. A process that
+  names itself like that program (the entry above) gets the same, quiet or amber. A fixed UDP port inside the range
+  that no list line names is keyed with the program's random ones: only a list line keeps such a port apart.
 - Why: a program that asks the kernel for any free port gets a new number from that range on each start, so a key per
   port pushed on every start, and an Expected tap never settled it. Only the program stays the same. Names that hold
   ports for many services (no process, `systemd`, `docker-proxy`, `frps`, rootless podman's and Docker's port holders)
@@ -97,7 +100,9 @@ change takes it. Reviewers read this first and don't raise these again.
   expected, a new UDP port it opens in that range goes quiet. A program disguised as an expected one is already quiet
   today (an approved limitation), so this widens that a little: UDP only, inside the ephemeral range, and only for
   programs you've already approved." Built at the user's pick of 2026-12-12, "Build the general form" ("One finding and one
-  tap per program that uses random ports, on any host").
+  tap per program that uses random ports, on any host"). Widened to the amber before a tap and to the unlisted fixed
+  ports in the range: chief's decision, 2026-12-12, in the direction of the 2026-11-26 suggestion's own words ("A game
+  session would then raise at most one case per program").
 
 ### A site `[params]` replaces the public tool's whole table
 - Kind: known limitation.
