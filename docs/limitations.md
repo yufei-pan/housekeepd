@@ -145,8 +145,12 @@ change takes it. Reviewers read this first and don't raise these again.
   for everything literally is just more dangerous because absolutely no one is going to read every single one of them";
   2026-11-07, "Stay root": "Turns keep every root ability, including ssh, restarts and deploys. Keys stay readable,
   guarded only by the model, its instructions and the redaction hook; the deny rules for secrets go, since they never
-  stopped a glob." (The approvals above are of the earlier wording; this text waits for the user's answer (2026-12-13
-  questions).)
+  stopped a glob."; 2026-12-13, the user (through chief), for `hk` writes: "Accept (Recommended)", the option's text:
+  "The limitation entry says the classifier judges hk writes; no taps."; and for a turn's reboot: "The classifier
+  (Recommended)": "The classifier decides, told to stop a reboot your message did not ask for. Your Node Reboot rule
+  then works for turns: a remote node with a pending security reboot reboots with no tap. You give up the certain
+  tap: a turn nobody typed (the nightly scout, a case housekeepd opened) could reboot such a node at an hour chief
+  would not pick." (The earlier approvals are of the earlier wording.)
 
 ### The agent runs as root, and its rules narrow it without walling it in
 - Kind: known limitation.
@@ -1910,8 +1914,10 @@ change takes it. Reviewers read this first and don't raise these again.
   fix run (a turn that clears its marks, or posts the endpoint itself, reaches the door as typed, as the entry says), and
   the site's notes tell turns never to restart those units.
 - Revisit when: such a refusal is seen, or a turn is seen to clear its environment to restart one.
-- Approved: 2026-12-08, the user (through chief): "Known limitation (Recommended)". (The approval above is of the
-  earlier wording; this text waits for the user's answer (2026-12-13 questions).)
+- Approved: 2026-12-08, the user (through chief): "Known limitation (Recommended)"; 2026-12-13, the user (through
+  chief), of this text: "Accept (Recommended)", the option's text: "Accept as a known limitation naming both: the
+  plain refusal and the two routes around housekeepd's own rules." (The 2026-12-08 approval is of the earlier
+  wording.)
 
 ### Only the compose containers of a host whose update script reads holds are weighed and can be held
 - Kind: known limitation.
