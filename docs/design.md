@@ -76,9 +76,8 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
   read `changes` alone, so a run refreshes no card and the tool is never offered as a fix.
 - `hk run` and `hk read` send `case` from `HK_CASE`, `/api/run` passes it on, and `_run` keeps it in `runs.case_id`, so
   a run's row names the case it was for. Nothing counts by it, except that a run which names a case is a Claude turn's:
-  `by_hand` only for a tool a command a person allowed on its prompt in that turn runs (see A turn's run a person
-  allowed),
-  and never a person's tap (see Tools only a person starts).
+  a restart that is no fix is refused for it, by hand or not (see Units whose restart is no fix), and it is never a
+  person's tap (see Tools only a person starts).
 - `events = true` (default false) says what the tool finds happened and stays in its window (`logins`: a login in the last
   24 h), so no fix clears it: its findings' cases get no Resolve check (`CaseBook.check_of`). Nothing else reads it.
 - `keep_detail = true` (default false): its scheduled runs pass `--detail`, so the output the store keeps is the whole
@@ -1619,19 +1618,16 @@ or fail finding is already counted, and whatever the case's triage state. A note
 and reads `Claude looked` instead of `for Claude Code` once it has a session.
 
 **What a conversation is allowed and told** (`agentrules`). Each spawn's settings are built fresh. One rule, from the
-user's words of 2026-12-12 ("only ask me permission for stuff the classifier finds potentially dangerous"): an ask only
-where a person's word is the contract, a deny for what is never right, and the rest to the mode, the classifier in
-`auto`, which is given housekeepd's standing changes. An ask rule prompts on every text that matches it, in `auto`
+user's words of 2026-12-12 ("only ask me permission for stuff the classifier finds potentially dangerous"): no ask of the
+core's, a deny for what is never right, and the rest to the mode, the classifier in `auto`, which is given housekeepd's
+standing changes. An ask rule prompts on every text that matches it, in `auto`
 too, and keeps that call from the classifier: in the 30 days to 2026-12-13 about 71 of the 87 command prompts of
 housekeepd's turns came from the core's own asks (one per `hk` word that wasn't a read, the root rules catching a `cd /`
 or " / " inside a search pattern), 12 matched no rule of ours (their source is not known yet), and 80 of all 137 prompts
-(87 commands, 50 questions) were allowed. So `ask` is one rule per tool only a person starts (`person_only` and not
-`page_only`, as `run_now`'s door reads them), `Bash(*hk run *<name>*)`, from the tools loaded at each spawn
-(`AgentRunner._person_only`, the engine's one shared dict; a name's `*` and `\` escaped): the Allow on its prompt is
-how a person lets the turn run it ("A turn's run a person allowed", below). A spelling the rule misses (`hk  run
-reboot`, two spaces) asks nothing, and the door then refuses the run: it names its case (`hk run` refuses a turn's run
-that doesn't, below) and no command a person allowed runs that tool; a command that clears the whole environment
-(`env -i`, `sudo`) is the approved "The agent runs as root" class. `deny`, in every mode, refused with no prompt: each
+(87 commands, 50 questions) were allowed. So the core has no ask rule at all: a run of a tool only a person starts
+(`hk run reboot`) goes to the mode like any command, and the classifier judges it in `auto` ("A turn's run of a tool
+only a person starts", below); a site's own `permissions.ask` is joined as it gives it, and is the only ask there is.
+`deny`, in every mode, refused with no prompt: each
 host's `off_limits`, in both the Bash form (`cat`, `ls` and `cd`) and the Read form (the path and everything under it),
 which protect the disks behind them (an `off_limits` entry with nothing but slashes and stars makes no rule, since it
 would deny every command); and the walks that reach them with no text such a deny could match: `find /` and a literal
@@ -1680,10 +1676,10 @@ classifier guards it (it ran in `dontAsk` until 2026-11-07, beside a sealed web 
 is only `SCOUT_ALLOW` and each `[scout] reads` as `Read(//<path>)` and `Read(//<path>/**)`: no system paths, since
 `hk read` reaches every host, and none of the site's allow. `SCOUT_ALLOW` holds `hk status`, `show`, `read`, `list`,
 `history` and `inventory` (with their short names) and its two writes, `hk suggest` and `hk hold`, whose every check is
-the server's; not the general allow's `hk settle`, which would close a note, and `hk dashboard` is no scout's. Its `ask`, `deny` and `autoMode` are every turn's and the site's,
-so a run of a tool only a person starts takes a tap and waits for the user, as anywhere, and a standing change is one
-the classifier is given; the site's other keys stay. A command outside `SCOUT_ALLOW`, the asks and the denies goes to
-the mode (`hk tell` and `hk run` among them): the classifier in `auto`, a prompt in `default`. Rules are not the scout's
+the server's; not the general allow's `hk settle`, which would close a note, and `hk dashboard` is no scout's. Its
+`ask` (the site's alone), `deny` and `autoMode` are every turn's and the site's, so a run of a tool only a person starts
+is the mode's to judge, as anywhere, and a standing change is one the classifier is given; the site's other keys stay.
+A command outside `SCOUT_ALLOW`, the asks and the denies goes to the mode (`hk tell` and `hk run` among them): the classifier in `auto`, a prompt in `default`. Rules are not the scout's
 reach, since some tools never ask (`ListAgents` and `SendMessage` ran in `dontAsk` with no denial and no prompt): its
 spawn passes `--tools Bash,Read,WebSearch,WebFetch` (`SCOUT_TOOLS`), not a deny list of names, which new tools would
 outrun, and `--strict-mcp-config`, because `--tools` doesn't touch MCP tools (measured on the real CLI: with `--tools
@@ -2056,16 +2052,9 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   backslashes escaped, a control character as `\u001b`): one that holds "; source: classifier" can't read as a clause
   of ours. The prompt's own input holds the path too (the case page and `hk ask --case N` show that input
   whole, Needs you and `hk status` cut it; on a push only a Bash command with buttons carries it), so a cut, which takes
-  from the end, takes it first. Each counts only as a non-blank text; any other type is ignored. One request has a
-  reason of housekeepd's own in place of an empty `decision_reason` (`_asked_fields`): a Bash call whose request says
-  an ask rule asked (`rule`) with no words, and whose command's own `hk run` invocations run tools only a person starts
-  (`agentrules.person_only_runs`, by the reading of "A turn's run a person allowed", not the rule's own match, which
-  takes the word anywhere): the door's first words for each such tool, then what the Allow does (`PERSON_ONLY_ASKED`:
-  "reboot runs only when a person asks: housekeepd's rule asks you, and your Allow lets this command run it"; several
-  tools, each name's words, `; `-joined), since that rule is the core's and Claude Code gives no rule text there (the
-  2026-11-04 probe's ask-rule requests: type `rule`, no text); words of Claude Code's own win. A command that only says
-  the name (`hk tell 'hk run reboot'`) asks too, and gets Claude Code's fields alone. Terminal codes are not
-  taken out of any of them: with the line made one line a raw ESC is a space, so a reason that carries `\x1b[1m`
+  from the end, takes it first. Each counts only as a non-blank text; any other type is ignored. A prompt on a rule (a
+  site's: the core has none) carries type `rule` and no text (the 2026-11-04 probe's ask-rule requests), so it shows
+  `source: rule` and nothing of ours. Terminal codes are not taken out of any of them: with the line made one line a raw ESC is a space, so a reason that carries `\x1b[1m`
   around a path shows `[1m/home [22m`, which is what Claude Code or the hook wrote and the same in every client, and a
   code written out as text (`\x1b[2J` as six characters, `^[(feat|fix)/`) shows as sent. `title` is left out: it is the
   prompt's sentence ("Claude wants to read foo.txt"), what is asked and not why. The line is outside text: it is
@@ -2181,15 +2170,14 @@ sections point to it.
 - **Asked where a run starts:** `Engine.run_now`, the door of every run but a card's own (its scheduled run and the
   Resolve check's, which take no arguments and restart nothing). It raises `ValueError("not run: unit-restart <unit>
   <why>")` unless the run is `by_hand`, a required keyword, so no caller can skip the question. `/api/run` takes
-  `by_hand` as a boolean (absent is false); only `hk run` and the Tools form (the page's and `hk tui`'s) send it, and
-  the server takes a run that names a case (`hk` sends a Claude turn's case from `HK_CASE`) as by hand only for a tool
-  that a command a person allowed on its prompt in that turn runs, while it runs ("A turn's run a person allowed",
-  below). What each caller answers:
+  `by_hand` as a boolean (absent is false); only `hk run` and the Tools form (the page's and `hk tui`'s) send it. A run
+  that names a case (`hk` sends a Claude turn's case from `HK_CASE`) is a turn's, and the door refuses a restart that is
+  no fix for it, `by_hand` or not. What each caller answers:
   - a finding's button, or a button in a detail view: 400 with the words, nothing runs, no offer follows;
   - a fix code's tap: 202, the code is used, and the case's timeline and the result push say `Restart <unit> failed:
     not run: ...` (`run_fix` has no check of its own: one place decides what runs);
-  - a Claude turn's `hk run`: 400, exit 2, with the words, unless a command a person allowed in that turn runs that
-    tool;
+  - a Claude turn's `hk run` (it names its case): 400, exit 2, with the words, whatever a person allowed on a prompt;
+    the person runs it by hand (`hk run`, the Tools form);
   - an auto-run: `could not run`, and its rule pauses with the words. A rule starts only from a button in its card's
     run text, which the filter has already cleared, so this needs the list to change during that run, or a button
     `parse()` reads and the filter does not (no shipped tool prints one).
@@ -2219,9 +2207,8 @@ sections point to it.
 - The list is about `unit-restart` only: a tool that starts its own unit (the updates' Retry) follows its own rules.
 
 **Tools only a person starts.** A tool whose tool.toml says `person_only = true` (the shipped `reboot`) is kept off
-every automatic path. It runs only when asked by hand (`hk run <tool> --host <host>`, typed, or in a Claude turn while a
-command a person allowed on its prompt runs that tool; the Tools list) or by a tap on its button on an open finding. Each check
-below reads the mark from the tool it found by name, in any case, at each ask, and stores its answer nowhere.
+every automatic path. It runs only when asked by hand (`hk run <tool> --host <host>`, typed or in a Claude turn; the
+Tools list) or by a tap on its button on an open finding. Each check below reads the mark from the tool it found by name, in any case, at each ask, and stores its answer nowhere.
 - **At load** (`toolspec`): it needs `changes = true` (a card's scheduled run never passes the door, so the mark would
   mean nothing there), and `auto` beside it makes a broken tool. So the safe list, which runs only `auto` tools, can
   never hold it, and a run of it earns no offer (`SafeList.offer_for_fix`).
@@ -2242,8 +2229,8 @@ below reads the mark from the tool it found by name, in any case, at each ask, a
   What each caller gets:
   - the finding's button on the home page: it runs, after its one confirm, with no offer;
   - `hk run` and the Tools form, the page's or `hk tui`'s (`by_hand`): it runs;
-  - a Claude turn's `hk run` (it names its case): it runs while a command a person allowed on its prompt in that turn
-    runs that tool ("A turn's run a person allowed", below); otherwise 400, exit 2, with the words;
+  - a Claude turn's `hk run` (it names its case): it runs, as a typed one does ("A turn's run of a tool only a person
+    starts", below);
   - a fix code's tap (a code can't be made for it; one kept from before the mark): 202, the code is used, and the
     case's timeline and the result push say `<label> failed: not run: …`;
   - an auto-run: none can exist, since the tool can't be `auto`.
@@ -2251,48 +2238,24 @@ below reads the mark from the tool it found by name, in any case, at each ask, a
   As with the no-restart list, any other `hk run`, one typed in a Claude Code session in the user's own terminal
   included, is by hand.
 
-  What the rule guards: triage's fixes, the safe list, a case's fix codes, a push's one-tap fix actions, and the `hk run` of
-  a housekeepd turn while no command a person allowed runs that tool. What it does not: it is no wall against a root process. A
-  Claude turn runs as root, and with a person's Allow on its command it reboots a host through `hk run`, as it could
-  with `ssh` or `systemctl reboot`. The rule keeps the automatic paths off the tool; it does not claim a person is
-  behind every `by_hand` run.
+  What the rule guards: triage's fixes, the safe list, a case's fix codes and a push's one-tap fix actions: every path
+  that starts with no person. What it does not: a Claude turn's `hk run`, which runs like a typed one, and a root
+  process. A Claude turn runs as root and could reboot a host with `ssh` or `systemctl reboot` as well as through `hk
+  run`. The rule keeps the automatic paths off the tool; it does not claim a person is behind every `by_hand` run.
 
-**A turn's run a person allowed.** A Claude turn's `hk run` (it names its case) is by hand for a tool that a command a
-person allowed on its prompt in that turn runs, from the Allow until that call's result, its turn's end or its process's
-end. A turn's `hk run` of a tool only a person starts gets a prompt in every mode that asks, from the one ask rule per
-such tool (`agentrules.ask_rules`); in `dontAsk` it is refused with no prompt, so nothing is allowed. No other `hk run`
-has an ask rule (2026-12-13): it goes to the mode, the classifier in `auto`, so in `auto` a restart the no-restart rule
-refuses comes to no prompt a person could allow, unless it asks for another reason, and the door refuses it with its
-words; the person runs it by hand (`hk run`, the Tools form). An Allow is the person's word on the command they read, as
-their own `hk run` is, and only on what that command runs: while that call runs `/api/run` takes a run that names its
-case as by hand when its tool is one the command's own `hk run` invocations run (`AgentRunner.person_allowed(case,
-tool)`), and both doors that ask `by_hand` let it through: a `person_only` tool, and a restart the no-restart rule
-refuses (a unit on the site's list, a unit that stops or isolates the host, and any unit while the list can't be read).
-A subagent's `hk run unit-restart <a unit on the site's list>` beside an allowed `hk run reboot --host h` is no part of
-what the person read: it is refused, with the door's words.
-- What counts: an Allow from the page, a push, `hk tui` or a typed `hk prompt`, on a Bash call's prompt, the main
-  agent's or a subagent's. A question's pick, a plan's approval and another tool's call (an edit) are no command.
-- How: `_settle` reads the allowed command with `agentrules.hk_run_tools` (see below) and keeps the call's tool_use id
-  with the tools it runs, before Claude Code hears the answer, so the call's `hk run` can't come first. The entry goes
-  at that call's result, read at any depth (of a subagent's events, that is all that is read), and at the turn's result
-  (`_tools_end`) or the process's end (`_finish`, a daemon's stop included). A command that runs no `hk run` keeps none.
-- Which runs a command holds (`hk_run_tools`, the one reading T2's sentence uses too): the text read as the shell
-  reads it for this: quotes and escapes taken off, a line continued, a here-document's body and a comment left out, and
-  a `;`, `&`, `|`, parenthesis, backtick or redirection ending a simple command; in each simple command the first word
-  whose last path part is `hk` is the program (so `timeout 30 hk run ...` and `/usr/local/bin/hk run ...` count), its
-  verb is read as `hk` reads it (any case, after its global options) and its arguments go to the CLI's own parser
-  (`cli.parse_run`), so the tool is the word `hk run` would run, read by the door in any case. A word that only says a
-  run (`hk tell 'hk run reboot'`, `hk run update-retry --host h note=reboot`, a comment, a heredoc) is no run. What the
-  text does not show (`hk run $TOOL`, a run inside a quoted command line another program takes) is not found, so its
-  run is refused as a turn's: the person's words reach what they read.
-- Not followed, so refused as before, with the words: a command still running after its call's result (a background
-  command, whose result comes when it starts, or one Claude Code moves to the background when it outlasts its
-  timeout), or after its turn's result.
-- A command a person allowed runs whatever it holds (a script's `systemctl reboot` as well as its `hk run reboot`),
-  so a door inside it would add nothing; a run hidden beside it (a verb no ask rule matches, such as a quoted `hk
-  "run"`) is found by the reading above, and one it cannot read is the approved "The agent runs as root, and its
-  rules narrow it without walling it in" (docs/limitations.md), by which a turn could already reach the door as by hand
-  with no Allow at all, by clearing the whole environment (`env -i`), or reboot with `ssh`.
+**A turn's run of a tool only a person starts.** The door doesn't tell a Claude turn's `hk run` of a `person_only` tool
+from a typed one: it reads the request's `by_hand` as sent, and nothing of the core's asks or refuses. The permission
+mode judges the command, the classifier in `auto` (a prompt in `default`), as it judges any command, and a site's own
+rules for the tool (an allow in its `autoMode`, a `permissions.ask`) apply as they would to any. A person's Allow after
+a block is the person's word for that command, and nothing of the core's refuses the run after it. The core once did: a
+rule asked on every such run, and the door took the run as by hand only while a command a person allowed on that prompt
+ran (2026-12-06). It was dropped on 2026-12-13, because an Allow is on a command's text, and tying it to a run takes a
+reading of that text (which runs a command holds, in which spelling, for how long) that two reviews found wrong in every
+part, and a second gate beside the mode's; one gate, the mode's, judges a command. What stays for a turn is a restart
+that is no fix: refused for any run that names a case (above), and `hk run` refuses a turn's run with no case number in
+`HK_CASE`, so a turn that unsets it does not reach the door as a typed one; a command that clears the whole environment
+(`env -i`, `sudo`) does, which is the approved "The agent runs as root" class. A site whose turns run in
+`bypassPermissions` has no gate at all there, as for `ssh host reboot`.
 
 **Tools only the page starts.** A tool whose tool.toml says `page_only = true` goes further: it runs only for a request
 the page made, so no `hk run` reaches it, the one typed in the user's own terminal included. It is for a tool whose run
@@ -3513,9 +3476,9 @@ stop there. `hk run` always runs now, and takes `--fresh` and ignores it. `hk se
 
 `hk suggest` and `hk hold` are the same kind of verb for a scout turn, but only the scout's rules allow them: in another
 turn each goes to the mode (a plain prompt in `default`, the classifier in `auto`), and the server refuses what follows.
-Neither may ever match an ask rule: Claude Code takes a matching ask over any allow, a narrower one too (its permissions
-page, read 2026-11-30: "deny, then ask, then allow"), which is also why a hold is a verb of its own and not an allow for
-`hk run update-hold`. It needs `HK_CASE` and posts
+The core has no ask rule, so each is a plain allow; a site's ask rule that matched one would win over it, since Claude Code
+takes a matching ask over any allow, a narrower one too (its permissions page, read 2026-11-30: "deny, then ask, then
+allow"). It needs `HK_CASE` and posts
 to `POST /api/suggest` `{case, key, title, body, hosts?, again?, security?}`, CLI token only (a page caller gets 403, code
 `cli_only`), as `/api/settle`. The answer is 201 `{case}`, or `SuggestRefused`'s status, words and `code`. A field of the
 wrong type is refused under the code of what it fills, and a `case` no row can have is `no_scout_turn`. `-` reads the body

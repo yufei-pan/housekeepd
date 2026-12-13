@@ -779,8 +779,8 @@ def cmd_run(client, argv):
     if "HK_AGENT" in os.environ and not _turn_case():
         raise Fail(2, NO_TURN_CASE)
     # typed at a prompt: the user's own word, so a unit on the site's no-restart list runs too (`by_hand`); a Claude
-    # turn's run also names its case (`_stream_tool`), and the server takes that as by hand only while a command a
-    # person allowed on its prompt in that turn runs that tool (docs/design.md, "A turn's run a person allowed")
+    # turn's run also names its case (`_stream_tool`), and the door refuses a restart that is no fix for a run that names
+    # one (docs/design.md, "Units whose restart is no fix")
     payload = {"tool": tool, "args": args, "detail": detail, "confirm": True, "by_hand": True}
     return _stream_tool(client, payload, host, raw)
 

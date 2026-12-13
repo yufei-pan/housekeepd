@@ -309,16 +309,11 @@ class FakeRun:
 
 
 class FakeAgent:
-    """`engine.agent` of a FakeEngine, as far as `/api/scout` and `/api/run` read it: `scout_result` is the case it
-    opens, or the exception it raises; `allowed` the (case, tool) pairs whose turn runs a call a person allowed that runs
-    that tool (none by default)."""
+    """`engine.agent` of a FakeEngine, as far as `/api/scout` reads it: `scout_result` is the case it opens, or the
+    exception it raises."""
 
     def __init__(self):
         self.scout_result = 7
-        self.allowed = set()
-
-    def person_allowed(self, case_id, tool):
-        return (case_id, tool) in self.allowed
 
     def scout_now(self, now):
         if isinstance(self.scout_result, Exception):

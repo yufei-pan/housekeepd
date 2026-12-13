@@ -2,24 +2,20 @@
 messages the daemon sends it. Everything here is built fresh for a spawn; the rules are Claude Code's to enforce."""
 import json
 from pathlib import Path
-import re
-import shlex
 
 from hkcore import scrub, triage
 from hkcore.blocks import one_line
 from hkcore.cases import KEPT_WORDS
-from hkcore.cli import UsageError, parse_run
 
 ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
          "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk settle:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)",
          "Read(//var/log/**)", "Read(//etc/**)", "Read(//proc/**)", "Read(//sys/**)", "Read(//usr/**)")
 # The scout runs in `[agent] turn_mode`, like every turn nobody typed, so the same classifier guards it in `auto`.
 # No system paths: `hk read` reaches every host. `[scout] reads` come after these, and nothing of the site's allow.
-# Its two writes: `hk suggest`, and `hk hold`, whose every check is the server's (Engine.hold). Neither's verb is the ask's
-# (`hk run <a tool only a person starts>`; a hold or a suggestion whose own words say that asks all the same, as any
-# command that says it). Claude Code takes a matching ask over any allow, a narrower one too ("Rules are evaluated in
-# order: deny, then ask, then allow", its permissions page, read 2026-11-30), which is also why a hold is a verb of its
-# own and not an allow for `hk run update-hold`.
+# Its two writes: `hk suggest`, and `hk hold`, whose every check is the server's (Engine.hold). The core has no ask
+# rule, so each is a plain allow; a site's own ask rule that matches one would still win, since Claude Code takes a
+# matching ask over any allow, a narrower one too ("Rules are evaluated in order: deny, then ask, then allow", its
+# permissions page, read 2026-11-30).
 SCOUT_ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
                "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)", "Bash(hk suggest:*)",
                "Bash(hk hold:*)")
@@ -38,131 +34,6 @@ NO_WORDS = "Find out what happened, why and what would fix it, and change nothin
 
 class RulesError(Exception):
     """A file the agent's rules or prompt need can't be used; the text names it."""
-
-
-# The one ask: a run of a tool only a person starts. An ask rule prompts on every match of its words, in `auto` too, and
-# its prompt is a tap nobody reads (the user, 2026-12-12: "I am just going to press allow"): in the 30 days to
-# 2026-12-13, about 71 of the 87 command prompts of housekeepd's turns came from its own ask rules (a `cd /`, " / " in a
-# search pattern, the read `hk case 12`), and 12 of the 87 matched no rule of ours (their source is not known yet). So
-# the rest goes to the mode, the classifier in `auto`, which `AUTO_MODE` gives housekeepd's standing changes. This one
-# stays because the Allow on its prompt is how a person lets a turn run such a tool (design.md, "A turn's run a person
-# allowed"; the user, 2026-12-06: "when I clicked approve for you to do that, you should be able to."). A spelling it
-# misses (`hk  run`) asks nothing, and the door refuses the run as a turn's unless a command a person allowed holds
-# that run too (`hk_run_tools`). The rule matches the word anywhere after `hk run`, so a run of another tool that
-# names it (`hk run update-retry --host h note=reboot`) asks too: no sentence of ours then says what it is not
-# (`person_only_runs`).
-PERSON_ONLY_ASK = "*hk run *%s*"
-
-
-def person_only_tools(tools):
-    """The names of the tools in `tools` (name -> Tool, the loaded ones) that only a person starts, sorted: `person_only`
-    and not `page_only`, as `Engine.run_now`'s door reads them (a `page_only` tool takes no `hk run` at all, so an Allow
-    could not let it through)."""
-    return sorted(name for name, tool in list(tools.items()) if tool.person_only and not tool.page_only)
-
-
-def ask_rules(person_only):
-    """One ask per tool only a person starts (`person_only_tools`): `Bash(*hk run *<name>*)`, which matches a wrapper,
-    a full path and the host before or after the name. Nothing else asks. A name is written into the rule with its `*`
-    and `\\` escaped (`\\*` is a literal star in Claude Code's rule syntax: a name is a folder's name, which may hold
-    one)."""
-    escape = lambda name: name.replace("\\", "\\\\").replace("*", "\\*")
-    return ["Bash(%s)" % (PERSON_ONLY_ASK % escape(name)) for name in person_only]
-
-
-# What the shell does with a command's text, as far as telling its runs of `hk run` apart: these characters end one
-# simple command and begin the next (`;`, `&`, `|`, a parenthesis, a backtick, a redirection), as shlex reads them
-_SEPARATORS = ";&|()<>`"
-# A here-document's opening: its end word, quoted or not (`<<'EOF'`, `<<-EOF`), but not a here-string (`<<<`)
-_HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z_][\w.-]*))")
-
-
-def _without_heredocs(text):
-    """`text` with each here-document's body and end line taken out: what a command reads from its input is text, never
-    a command (`hk settle - <<'EOF'` with a line that says `hk run reboot` runs nothing). Not quote-aware: an opening
-    inside a quote is read as one, and its body goes only when an end line follows, so a miss costs a run left
-    unrecognised, which fails safe."""
-    kept, ends = [], []
-    for line in text.split("\n"):
-        if ends:
-            word, dash = ends[0]
-            ends = ends[1:] if (line.lstrip("\t") if dash else line) == word else ends
-            continue
-        kept.append(line)
-        ends = [(next(w for w in m.groups()[1:] if w is not None), bool(m.group(1))) for m in _HEREDOC.finditer(line)]
-    return "\n".join(kept)
-
-
-def _hk_words(words):
-    """`words` (a simple command's) from the first whose last path part is `hk`, with `hk`'s own global options
-    (`--socket`, `--token-file`, with their values, as `cli.take_globals` takes them) out, or None when none is."""
-    at = next((i for i, word in enumerate(words) if word.rsplit("/", 1)[-1] == "hk"), None)
-    if at is None:
-        return None
-    args, i = [], at + 1
-    while i < len(words):
-        name, eq, _ = words[i].partition("=")
-        if name in ("--socket", "--token-file"):
-            i += 1 if eq else 2
-        else:
-            args.append(words[i])
-            i += 1
-    return args
-
-
-def hk_run_tools(command):
-    """The tool each `hk run` in the Bash command `command` runs, in order, or [] (not a text, or none). Read as the
-    shell reads it for this: quotes and escapes taken off, a line continued, a here-document's body and a comment left
-    out, and a `;`, `&`, `|`, parenthesis, backtick or redirection ending a simple command. In each simple command the
-    first word whose last path part is `hk` is the program (so `timeout 30 hk run ...` and `/usr/local/bin/hk run ...` are
-    runs), its verb is read as `hk` reads it (any case, after its global options) and its arguments go to the CLI's own
-    parser (`cli.parse_run`), so the tool is the word `hk run` would run. A word that only says one is no run: `hk tell
-    'hk run reboot'`, `hk run update-retry --host h note=reboot` and a comment run no `reboot`. A run the CLI would
-    refuse for its arguments, and text the shell would not parse (an open quote), counts for none. A run the text does
-    not show (`hk run $TOOL`, `bash -c "hk run x"`) is not found: the one asking for it is `by_hand` only when the
-    command a person allowed says it."""
-    if not isinstance(command, str):
-        return []
-    runs, simple = [], []
-
-    def end(redirected=False):
-        if redirected and simple and simple[-1].isdigit():    # `2>&1`: the digit is the redirection's, not an argument
-            simple.pop()
-        args = _hk_words(simple)
-        simple.clear()
-        if args and args[0].lower() == "run":
-            try:
-                parsed = parse_run(args[1:])
-            except UsageError:
-                return
-            if parsed:
-                runs.append(parsed[0])
-
-    pending = ""
-    for line in re.sub(r"\\\n", "", _without_heredocs(command)).split("\n"):
-        pending += line + "\n"    # a quote left open reads on into the next line, as the shell's does
-        lexer = shlex.shlex(pending, posix=True, punctuation_chars=_SEPARATORS)
-        lexer.whitespace_split = True
-        try:
-            words = list(lexer)
-        except ValueError:
-            continue
-        pending = ""
-        for word in words:
-            if word and set(word) <= set(_SEPARATORS):
-                end(redirected=bool(set(word) & set("<>")))
-            else:
-                simple.append(word)
-        end()
-    return runs
-
-
-def person_only_runs(command, person_only):
-    """The names in `person_only` that `command`'s own `hk run` invocations run (`hk_run_tools`; a tool by name in any
-    case, as the door reads it), in `person_only`'s order, or []: what a prompt on the ask rule was asked for, and so
-    what its Allow lets the command run."""
-    ran = {name.strip().lower() for name in hk_run_tools(command)}
-    return [name for name in person_only if name.strip().lower() in ran]
 
 
 # Walks of the whole tree, which reach every off_limits entry with no text an off_limits deny could match, and wake the
@@ -323,19 +194,17 @@ def _scout_reads(paths):
     return [rule for path in paths for rule in ("Read(//%s)" % path.lstrip("/"), "Read(//%s/**)" % path.lstrip("/"))]
 
 
-def settings_for(config, hosts, kind="", *, person_only):
+def settings_for(config, hosts, kind=""):
     """What the child gets as --settings: the site's file with the core's rules joined to its own, each list the core's
-    first, and `autoMode` joined as `_auto_mode` joins it; the site's other keys stay. `person_only` names the tools only
-    a person starts (`person_only_tools` of the loaded ones), each of which gets its ask (`ask_rules`): required, so a
-    caller can't leave the ask out by leaving the argument out. For kind `scout`, its allow list is SCOUT_ALLOW and its
-    reads, not the site's or the general one; its ask and deny lists are every turn's. Any other kind is a general
-    turn."""
+    first, and `autoMode` joined as `_auto_mode` joins it; the site's other keys stay. The core has no ask rule (a run of
+    any tool is the mode's to judge, the classifier in `auto`), so `ask` is the site's list alone. For kind `scout`, its
+    allow list is SCOUT_ALLOW and its reads, not the site's or the general one; its ask and deny lists are every turn's.
+    Any other kind is a general turn."""
     site = _site_settings(config.agent.settings)
     rules = site.get("permissions", {})
     allow = list(SCOUT_ALLOW) + _scout_reads(config.scout.reads) if kind == "scout" \
         else list(ALLOW) + rules.get("allow", [])
-    core = {"allow": allow, "ask": ask_rules(person_only) + rules.get("ask", []),
-            "deny": deny_rules(hosts) + rules.get("deny", [])}
+    core = {"allow": allow, "ask": list(rules.get("ask", [])), "deny": deny_rules(hosts) + rules.get("deny", [])}
     return {**site, "permissions": {**rules, **core}, "autoMode": _auto_mode(site.get("autoMode", {}))}
 
 

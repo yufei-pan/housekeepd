@@ -332,7 +332,7 @@ def test_runs_dont_ask_with_its_own_rules_and_prompt(runner, fake, clock):
     assert flag(argv, "--permission-mode") == "auto" and fake.mode(0) == "auto"
     rules = json.loads(flag(argv, "--settings"))["permissions"]
     assert rules["allow"][:len(agentrules.SCOUT_ALLOW)] == list(agentrules.SCOUT_ALLOW)
-    assert "Read(//srv/docs/**)" in rules["allow"] and rules["ask"] == []    # no tool only a person starts is loaded
+    assert "Read(//srv/docs/**)" in rules["allow"] and rules["ask"] == []    # the core has no ask rule
     assert "Bash(*find / *)" in rules["deny"] and "Bash(*HK_CASE*)" not in rules["deny"]    # every turn's denies
     prompt = flag(argv, "--append-system-prompt")
     assert agentrules.SCOUT_FILE.read_text().strip() in prompt and NOTES in prompt and GENERAL_NOTES not in prompt
@@ -340,9 +340,9 @@ def test_runs_dont_ask_with_its_own_rules_and_prompt(runner, fake, clock):
     assert flag(argv, "--tools") == "Bash,Read,WebSearch,WebFetch" and "--strict-mcp-config" in argv    # `--tools` leaves MCP tools alone
 
 
-def test_the_scouts_real_ask_is_the_run_of_a_tool_only_a_person_starts(runner, fake, clock):
-    """Every spawn passes the loaded tools only a person starts, the scout's too: a run of one asks there as anywhere,
-    and a tool loaded after the first spawn is in the next."""
+def test_the_scouts_settings_hold_no_ask_for_a_tool_only_a_person_starts(runner, fake, clock):
+    """The core has no ask rule, the scout's spawn included: a run of a tool only a person starts is the mode's to judge
+    there as anywhere, whether the tool was loaded before the spawn or after."""
     from test_hk_agent import person_only
     play(fake, GOOD, GOOD)
     runner.maybe_scout(clock.t)
@@ -352,7 +352,7 @@ def test_the_scouts_real_ask_is_the_run_of_a_tool_only_a_person_starts(runner, f
     runner.maybe_scout(clock.t)
     looked(runner, clock)
     asks = [json.loads(flag(spawn["argv"], "--settings"))["permissions"]["ask"] for spawn in fake.spawns()]
-    assert asks == [[], ["Bash(*hk run *reboot*)"]]
+    assert asks == [[], []]
 
 
 def test_no_model_or_effort_set_passes_neither(build, fake, clock):

@@ -233,7 +233,7 @@ def test_settings_and_prompt_are_passed_on_every_spawn(runner, fake, clock):
     settle(runner, clock, cid)
     runner.ask(cid, "two", clock.t)
     settle(runner, clock, cid)
-    want = agentrules.settings_for(runner.config, runner.hosts, person_only=[])
+    want = agentrules.settings_for(runner.config, runner.hosts)
     for spawn in fake.spawns():
         assert json.loads(flag(spawn["argv"], "--settings")) == want
         assert flag(spawn["argv"], "--append-system-prompt") == agentrules.system_prompt(runner.config, runner.hosts)
@@ -2744,69 +2744,41 @@ def person_only(runner, *names, page_only=False):
                                         error=None, person_only=True, page_only=page_only)
 
 
-def test_a_turn_is_asked_about_a_run_of_each_loaded_tool_only_a_person_starts(runner, fake, clock):
+def test_a_turn_is_asked_about_no_run_of_any_loaded_tool(runner, fake, clock):
+    """The built settings hold no core ask, whatever tools are loaded: a run of one only a person starts is the mode's to
+    judge (the classifier in `auto`), as any command is. A tool that comes or goes between spawns changes no ask."""
     person_only(runner, "reboot", "halt")
-    person_only(runner, "answer", page_only=True)    # no `hk run` takes it, so an Allow could not let it through
-    play(fake, GOOD)
+    person_only(runner, "answer", page_only=True)
+    play(fake, GOOD, GOOD)
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
-    settings = json.loads(flag(fake.spawns()[0]["argv"], "--settings"))
-    assert settings["permissions"]["ask"] == ["Bash(*hk run *halt*)", "Bash(*hk run *reboot*)"]
-    assert settings["autoMode"] == {"soft_deny": ["$defaults", agentrules.STANDING_CHANGES]}
-    deny = settings["permissions"]["deny"]
-    assert "Bash(*find / *)" in deny and "Bash(* /\\**)" in deny    # the walks, and no spelling filter on a word
-    assert not [rule for rule in deny if "HK_CASE" in rule or "hk prompt" in rule or "hk ask" in rule]
-
-
-def test_a_tool_loaded_between_spawns_is_in_the_next_spawns_asks(runner, fake, clock):
-    """The names come from the engine's one dict at every spawn, a resumed one too: a tool that comes after the first
-    spawn asks from the next, and a tool that goes stops asking."""
-    play(fake, GOOD, GOOD, GOOD)
-    cid = runner.ask(None, "one", clock.t)
+    del runner.cases.tools["halt"]
+    runner.ask(cid, "again", clock.t)
     settle(runner, clock, cid)
-    person_only(runner, "reboot")
-    runner.ask(cid, "two", clock.t)
-    settle(runner, clock, cid)
-    del runner.cases.tools["reboot"]
-    runner.ask(cid, "three", clock.t)
-    settle(runner, clock, cid)
-    asks = [json.loads(flag(spawn["argv"], "--settings"))["permissions"]["ask"] for spawn in fake.spawns()]
-    assert asks == [[], ["Bash(*hk run *reboot*)"], []]
-
-
-REBOOT_WHY = "reboot runs only when a person asks"
-HALT_WHY = "halt runs only when a person asks"
-ALLOW_DOES = ": housekeepd's rule asks you, and your Allow lets this command run it"
+    for spawn in fake.spawns():
+        settings = json.loads(flag(spawn["argv"], "--settings"))
+        assert settings["permissions"]["ask"] == []
+        assert settings["autoMode"] == {"soft_deny": ["$defaults", agentrules.STANDING_CHANGES]}
+        deny = settings["permissions"]["deny"]
+        assert "Bash(*find / *)" in deny and "Bash(* /\\**)" in deny    # the walks, and no spelling filter on a word
+        assert not [rule for rule in deny if "HK_CASE" in rule or "hk prompt" in rule or "hk ask" in rule]
 
 
 @pytest.mark.parametrize("fields, command, why", [
-    ({"decision_reason_type": "rule"}, "hk run reboot --host hub", REBOOT_WHY + ALLOW_DOES + "; source: rule"),
-    ({"decision_reason_type": "rule"}, "cd /tmp && hk run --host hub reboot if_pending=true",
-     REBOOT_WHY + ALLOW_DOES + "; source: rule"),
-    ({"decision_reason_type": "rule"}, '"hk" run reboot --host hub', REBOOT_WHY + ALLOW_DOES + "; source: rule"),
-    ({"decision_reason_type": "rule"}, "hk run 're''boot' --host hub", REBOOT_WHY + ALLOW_DOES + "; source: rule"),
-    ({"decision_reason_type": "rule"}, "hk run reboot --host a; hk run halt --host b",
-     HALT_WHY + "; " + REBOOT_WHY + ALLOW_DOES + "; source: rule"),
-    ({"decision_reason_type": "rule", "decision_reason": "Permission rule 'Bash(*hk run *reboot*)' requires approval"},
-     "hk run reboot --host hub", "Permission rule 'Bash(*hk run *reboot*)' requires approval; source: rule"),
-    ({"decision_reason_type": "rule"}, "hk run update-retry --host hub", "source: rule"),
-    # the rule matches the word anywhere, so these ask too, and say nothing the command doesn't do
-    ({"decision_reason_type": "rule"}, "hk tell 'hk run reboot'", "source: rule"),
+    ({"decision_reason_type": "rule"}, "hk run reboot --host hub", "source: rule"),
+    ({"decision_reason_type": "rule"}, "cd /tmp && hk run --host hub reboot if_pending=true", "source: rule"),
     ({"decision_reason_type": "rule"}, "hk tell I suggest hk run reboot --host hub", "source: rule"),
-    ({"decision_reason_type": "rule"}, "hk run update-retry --host hub note=reboot", "source: rule"),
-    ({"decision_reason_type": "rule"}, "hk run unit-restart --host hub unit=reboot", "source: rule"),
-    ({"decision_reason_type": "rule"}, "rm -rf /var/lib/x # hk run reboot", "source: rule"),
-    ({"decision_reason_type": "rule"}, "hk settle - <<'EOF'\nrun hk run reboot --host hub\nEOF", "source: rule"),
-    ({"decision_reason_type": "classifier"}, "hk run reboot --host hub", "source: classifier"),
+    ({"decision_reason_type": "rule", "decision_reason": "Permission rule 'Bash(*smartctl*)' requires approval"},
+     "smartctl -a /dev/sda", "Permission rule 'Bash(*smartctl*)' requires approval; source: rule"),
+    ({"decision_reason_type": "classifier", "decision_reason": "it reboots a host"}, "hk run reboot --host hub",
+     "it reboots a host; source: classifier"),
     ({}, "hk run reboot --host hub", ""),
-], ids=["the rule's", "wrapped and the host first", "quoted program", "quoted tool", "two tools", "Claude Code's own words win",
-        "another tool", "a message", "unquoted words", "an argument", "a unit's name", "a comment", "a heredoc",
-        "another check", "no type"])
-def test_a_rule_prompt_on_a_run_of_a_tool_only_a_person_starts_says_why_in_the_doors_words(runner, fake, clock, fields,
-                                                                                           command, why):
-    """Claude Code gives no rule text on an ask rule's request (the 2026-11-04 probe: type `rule`, no text), and the one
-    ask rule is the core's, so the door's own words say why: for each tool the command's own `hk run` runs, and never
-    for a tool the command only names (the rule matches the word anywhere, so its prompt can come for those too)."""
+], ids=["a run of the reboot", "wrapped and the host first", "a message", "Claude Code's own words",
+        "the classifier's", "no type"])
+def test_a_rule_prompt_shows_claude_codes_reason_fields_alone(runner, fake, clock, fields, command, why):
+    """Claude Code gives no rule text on an ask rule's request (the 2026-11-04 probe: type `rule`, no text), and the
+    core has no ask rule of its own, so a prompt on a rule (a site's) shows what Claude Code sent and nothing of ours,
+    whatever the command says."""
     person_only(runner, "reboot", "halt")
     play(fake, [{"ask": {**bash(command), **fields}}])
     cid = runner.ask(None, "go", clock.t)

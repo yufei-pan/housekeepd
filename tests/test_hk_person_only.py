@@ -55,12 +55,24 @@ def test_it_runs_by_hand_and_from_its_own_button_and_from_nothing_else(e):
     assert r.ok and offer is None and len(runs(e)) == 2    # never a safe-list offer: it can't be auto
 
 
+def test_a_turns_hk_run_of_it_is_by_hand_as_any_hk_run_is(e):
+    """`hk run` sends by_hand and, in a Claude turn, its case: the door tells the two apart for nothing but a restart
+    that is no fix, so a turn's `hk run reboot` runs and the permission mode judges the command. Every other way a
+    person-only tool can start stays refused: not by hand, a case or no case (a fix code, a rule, triage, a button
+    drawn from a text)."""
+    e.run_now("reboot", "vps", {}, False, None, by_hand=True, confirm=True, case=7)
+    assert len(runs(e)) == 1
+    for case in (7, None):
+        with pytest.raises(ValueError, match=WORDS):
+            e.run_now("reboot", "vps", {}, False, None, by_hand=False, confirm=True, case=case)
+    assert len(runs(e)) == 1
+
+
 def test_the_words_name_the_tool_and_host_as_installed(e):
     with pytest.raises(ValueError) as caught:
         e.run_now("REBOOT", "VPS", {}, False, None, by_hand=False, confirm=True)
     assert str(caught.value) == ("not run: reboot runs only when a person asks: its button on an open finding, the "
-                                 "Tools list, or hk run reboot --host vps (typed, or in a Claude turn while a "
-                                 "command a person allowed on its prompt runs it)")
+                                 "Tools list, or hk run reboot --host vps")
 
 
 def test_the_taps_arguments_round_trip_in_any_spelling_the_page_may_send(e):

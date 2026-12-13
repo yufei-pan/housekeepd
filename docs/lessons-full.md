@@ -2313,11 +2313,10 @@ entries go last, in the same commit as the change:
   the requester's field names are known only from its docs, log the key names, each with its type (never the values), of
   the real requests from the first day, so the field list is read from them and not guessed.
 
-## 2026-12-13 An ask rule only where a person's word is the contract
-- Changed: what a turn's settings hold (`agentrules.settings_for`, passed to Claude Code as `--settings`). `ask` is one
-  rule per loaded tool only a person starts (`Bash(*hk run *<name>*)`, for a tool marked `person_only` and not
-  `page_only`, read from the tools loaded at each spawn), in place of one per `hk` word that isn't a read, the `hk tool`
-  verbs, three rules on the root (`Bash(* /)`, `Bash(*grep * / *)`, `Bash(*rg * / *)`), `HK_CASE` and the walks of an
+## 2026-12-13 No ask rule of ours where a judge that reads intent decides
+- Changed: what a turn's settings hold (`agentrules.settings_for`, passed to Claude Code as `--settings`). `ask` is the
+  site's list alone: the core has no ask rule, in place of one per `hk` word that isn't a read, the `hk tool` verbs,
+  three rules on the root (`Bash(* /)`, `Bash(*grep * / *)`, `Bash(*rg * / *)`), `HK_CASE` and the walks of an
   off-limits disk's parent. `deny` gains what is never right from a turn: `find /`, a star right after a slash of the
   root (`/*`, `/**`, `/*/x`), and a command that names an off-limits disk's parent folder whole, with a star glued to
   it or right after its slash (asked before). What is the user's stays with the CLI, for every way of writing it
@@ -2330,11 +2329,9 @@ entries go last, in the same commit as the change:
   is checked for its shape as its rule lists are (an object; each of `environment`, `allow`, `soft_deny` and
   `hard_deny` a list of strings) and joined list by list after the core's, with `$defaults` once at the front of each
   (a list without it would replace Claude Code's own): before, the key passed through as the site gave it, and
-  nothing of the core's was in it. A turn's Allow of a command now holds only the runs that command's own `hk run`
-  invocations make (`hk_run_tools`), where it held every run of its case while the call ran.
-  `cli.TOOL_VERBS` is a tuple: its booleans said which verbs asked, and nothing reads that now. A block's line on the
-  case ends with Claude Code's own reason from its `permission_denied` event, read as a prompt's reason is; a prompt
-  from the one ask rule, which Claude Code sends with no words, says why in the door's own words.
+  nothing of the core's was in it. `cli.TOOL_VERBS` is a tuple: its booleans said which verbs asked, and nothing reads
+  that now. A block's line on the case ends with Claude Code's own reason from its `permission_denied` event, read as a
+  prompt's reason is.
 - Why we had to change: the user, 2026-12-12: "I cannot be expected to be there and keep pressing allow. as
   realistically I don't have time to read 120 lines of python and approve every 5 seconds. I am just going to press
   allow. So this design must not continue. only ask me permission for stuff the classifier finds potentially
@@ -2350,9 +2347,37 @@ entries go last, in the same commit as the change:
   rule written for a rare write fired on reads, on help and on words in a pattern, and it took each such call away
   from the classifier, which never saw it. The tap was meant as the guard, and nobody reads 87 of them (2026-11-07 "A
   tap nobody reads is no control").
-- Lesson: where a judge that reads intent decides (Claude Code's auto mode classifier), keep an ask rule only where the
-  person's Allow is the contract, read by a door of ours (a run only a person may start); refuse with a deny what is
-  never right whoever asks, and say what a deny's words also catch; refuse what is a user's own at the program that
-  sees the command whole, not with a deny on its words (it refuses a harmless search and passes a spelling it did not
-  think of); and give the judge, in its own prose, what your standing changes are. Where a site's settings join the core's, every list joins after the core's, the judge's too,
+- Lesson: where a judge that reads intent decides (Claude Code's auto mode classifier), put no ask rule of the core's
+  beside it: it prompts on every text that matches and takes the call from the judge, and the Allow on its prompt is on
+  a command's text (the next entry). Refuse with a deny what is never right whoever asks, and say what a deny's words
+  also catch; refuse what is a user's own at the program that sees the command whole, not with a deny on its words (it
+  refuses a harmless search and passes a spelling it did not think of); and give the judge, in its own prose, what your
+  standing changes are. Where a site's settings join the core's, every list joins after the core's, the judge's too,
   and none replaces it.
+
+## 2026-12-13 An Allow on a command's text can't be bound to a run: one gate judges the command
+- Changed: the door (`Engine.run_now`) no longer tells a Claude turn's `hk run` of a `person_only` tool (the reboot) from
+  a typed one. `/api/run` passes `by_hand` as sent; the door refuses a restart that is no fix (`triage.refused_restart`)
+  for a run that names a case, `by_hand` or not, and a typed run (no case) as before. Gone: the core's ask rule on such
+  a run, the window that took a turn's run as by hand while a command a person allowed on that prompt ran
+  (`AgentRunner.person_allowed`, `_Process.allowed`, its clears), the reader of the allowed command's text
+  (`agentrules.hk_run_tools` and its helpers) and the sentence a prompt on that rule carried. Kept: `hk run` refuses a
+  turn's run with no case number in `HK_CASE` (`cli.NO_TURN_CASE`), and `cli.agent_refusal`. The permission mode (the
+  classifier in `auto`, a prompt in `default`) judges a turn's reboot as it judges any command; a site's own allow rule
+  for it in `autoMode` now takes effect for turns, where the ask had shadowed it.
+- Why we had to change: the window (2026-12-06, the entry of that date) was built so that a person's Allow on a turn's
+  `hk run reboot` prompt would let that run through. Two reviews of its successor found it fragile in each of its
+  parts, and each fix added another: the window was keyed by tool name, so a second run beside the allowed one could
+  pass under it; the reading of the allowed command's text (quotes, substitutions, `#`, heredocs, `bash -c`, scripts)
+  missed or invented runs and took time in the length of the text; and the turn's identity was an environment text
+  (`HK_CASE`) a turn could set to another case's number.
+- Original design was wrong because: an Allow is a person's yes to a command's text, and the daemon can bind it to a
+  later request from that command only by reading the text as the shell would, which no reading does for every
+  spelling; every miss either refuses what the person allowed or lets another run ride under it. It also put a second
+  gate (ours) beside the one that sees the whole command (the permission mode), so the person was asked twice for one
+  act and the judge never decided it.
+- Lesson: don't tie a person's approval of a command's text to a later request that command makes. Let the one gate that
+  sees the command whole judge it, and keep a door of your own for what it can tell without reading the command: which
+  path started the act (a button, a code, a rule, triage), not who typed the words. Before a door refuses a whole class
+  of caller, look for an approval its requests already carry, as the 2026-12-06 entry says; where reading that approval
+  needs a parse of text, the approval is the wrong thing to read.

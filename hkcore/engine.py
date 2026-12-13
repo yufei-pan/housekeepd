@@ -844,18 +844,18 @@ class Engine:
                 finding=None, page=False):
         """The one door every run passes but a card's own (its scheduled run and the Resolve check's, with no
         arguments, which restart nothing): a button's tap, a fix code, a safe-list rule, triage's reads, `hk run` and
-        the Tools form. A restart that triage.refused_restart names (asked here, now) runs only `by_hand`: otherwise
-        ValueError(NOT_RUN), whatever stored button, code, offer or rule asked for it and whenever that was made.
-        `by_hand` has no default, so a new caller has to say it: True only for the user's own word, which only `hk run`
-        and the Tools form send (`/api/run`'s `by_hand`; a Claude turn's `hk run` counts only for a tool that a
-        command a person allowed on its prompt in that turn runs, while it runs, `AgentRunner.person_allowed`), never a
-        button, a code or a rule.
+        the Tools form. A restart that triage.refused_restart names (asked here, now) runs only `by_hand` and naming no
+        `case` (a run that names one is a Claude turn's: `hk` sends HK_CASE): otherwise ValueError(NOT_RUN), whatever
+        stored button, code, offer or rule asked for it and whenever that was made. `by_hand` has no default, so a new
+        caller has to say it: True only for a run that is the user's own word or a Claude turn's `hk run`, which only
+        `hk run` and the Tools form send (`/api/run`'s `by_hand`), never a button, a code or a rule.
         A `person_only` tool (a reboot) runs only `by_hand`, or for a tap on its button, which the door checks itself
         (it keeps the automatic paths off the tool; it is no wall against a root process): `finding` ({tool, host, key},
         run_from_finding's) is open, this very run (tool, host, canonical arguments) is one of its card's current buttons
-        (`_button_fix`, asked here, now), and the request names no case (a run that names one is a Claude turn's).
-        Otherwise ValueError(NOT_RUN % PERSON_ONLY), so a fix code, a rule, triage or a button drawn before its finding
-        closed never runs it. Leaving `finding` out can only refuse.
+        (`_button_fix`, asked here, now), and the request names no case. A Claude turn's `hk run` of it is `by_hand`, as
+        any `hk run` is: no rule of ours tells it from a typed one, and the permission mode judges the command (the
+        classifier in `auto`). Otherwise ValueError(NOT_RUN % PERSON_ONLY), so a fix code, a rule, triage or a button
+        drawn before its finding closed never runs it. Leaving `finding` out can only refuse.
         A `page_only` tool runs only for a request the page made (`page`: `/api/run` sets it from who asks, the page's
         login on a `page_devices` device, never the CLI token): a tap on a finding's or a detail view's button, or the
         Tools form. Otherwise ValueError(NOT_RUN % PAGE_ONLY), before its arguments are read, so `hk run`, a Claude
@@ -877,7 +877,7 @@ class Engine:
         args = toolspec.resolve_args(tool, raw_args, self._today())
         if (tool.changes or tool.needs_confirm) and not confirm:
             raise PermissionError(toolspec.CONFIRM_REQUIRED)
-        refused = None if by_hand else refused_restart(self.tools, tool.name, host.name, raw_args)
+        refused = None if by_hand and case is None else refused_restart(self.tools, tool.name, host.name, raw_args)
         if refused:
             raise ValueError(NOT_RUN % refused)
         if tool.person_only and not tool.page_only and not by_hand and not (

@@ -3,20 +3,18 @@ rules as intended can't be tested with the fake: that is a live check."""
 import datetime
 from fnmatch import fnmatchcase
 import json
-from pathlib import Path
 import re
 
 import pytest
 
 from hkcore import agentrules, cli
 from hkcore.agentrules import (ALLOW, NO_WORDS, ROOT_WALKS, SCOUT_ALLOW, SCOUT_FILE, SCOUT_TOOLS, STANDING_CHANGES,
-                               RulesError, ask_rules, deny_rules, first_message, hk_run_tools, limit_message,
-                               off_limits_parents, person_only_runs, person_only_tools, restart_message, scout_message,
-                               settings_for, system_prompt, tool_verdict_message, whole_tree_rules)
+                               RulesError, deny_rules, first_message, limit_message, off_limits_parents,
+                               restart_message, scout_message, settings_for, system_prompt, tool_verdict_message,
+                               whole_tree_rules)
 from hkcore.cases import CaseBook
 from hkcore.config import AgentConfig, Config, Host, ScoutConfig, load_config, load_hosts
 from hkcore.store import Store
-from hkcore.toolspec import Tool
 from hk_testlib import HK, HOSTS_TOML
 
 
@@ -66,56 +64,20 @@ def _hosts(*globs):
 
 
 DISKS = _hosts("/disks/pool*", "/disks/parity")    # a fleet whose off-limits disks sit under /disks
-PERSON = ["reboot"]
 
 
-def _rules(hosts=DISKS, person_only=PERSON, kind=""):
+def _rules(hosts=DISKS, kind=""):
     """A turn's permission lists with no site file."""
-    return settings_for(Config(), hosts, kind, person_only=person_only)["permissions"]
+    return settings_for(Config(), hosts, kind)["permissions"]
 
 
-# -- what asks, what is refused, what goes to the mode -----------------------------------------------------------
-
-
-def test_the_only_ask_is_a_run_of_a_tool_only_a_person_starts():
-    assert ask_rules(["reboot", "power-off"]) == ["Bash(*hk run *reboot*)", "Bash(*hk run *power-off*)"]
-    assert ask_rules([]) == []
-
-
-def test_a_tool_name_with_a_star_or_a_backslash_is_a_literal_in_its_rule():
-    """A tool's name is its folder's name, and a folder may be called `a*b`: unescaped it asks for `hk run aXb` too, and
-    that Allow would then carry no sentence of ours."""
-    assert ask_rules(["a*b"]) == ["Bash(*hk run *a\\*b*)"] and ask_rules(["a\\b"]) == ["Bash(*hk run *a\\\\b*)"]
-
-
-def _tool(name, person_only=False, page_only=False):
-    return Tool(name=name, title=name, description="", card="", order=1, every=None, timeout=30, changes=True,
-                hosts="any", user="root", params={}, path=Path("/nowhere"), error=None, person_only=person_only,
-                page_only=page_only)
-
-
-def test_the_tools_only_a_person_starts_are_the_doors():
-    """`run_now` refuses a turn's run of a `person_only` tool that isn't `page_only`; a `page_only` one takes no `hk
-    run` at all, so an Allow could not let it through, and it gets no ask."""
-    tools = {"reboot": _tool("reboot", person_only=True), "answer": _tool("answer", page_only=True),
-             "both": _tool("both", person_only=True, page_only=True), "restart": _tool("restart"),
-             "halt": _tool("halt", person_only=True)}
-    assert person_only_tools(tools) == ["halt", "reboot"]
-    assert person_only_tools({}) == []
-
-
-@pytest.mark.parametrize("command", ["hk run reboot", "hk run reboot --host vps", "hk run --host vps reboot",
-                                     "/usr/local/bin/hk run reboot --host vps", "timeout 30 hk run reboot --host x",
-                                     "cd /tmp && hk run reboot --host vps if_pending=true"])
-def test_a_run_of_a_tool_only_a_person_starts_asks(command):
-    rules = _rules()
-    assert _matching(rules["ask"], command) == ["Bash(*hk run *reboot*)"], command
-    assert not _matching(rules["deny"], command), command
-    assert person_only_runs(command, PERSON) == ["reboot"] and hk_run_tools(command) == ["reboot"]
+# -- what is refused, what goes to the mode -------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("command", [
-    "cd / && python3 -I -B - <<'EOF'\nprint(1)\nEOF", "cd /var/lib/housekeepd/agent 2>/dev/null || cd /",
+    "hk run reboot", "hk run reboot --host vps", "/usr/local/bin/hk run reboot --host vps", "timeout 30 hk run reboot --host x",
+    "cd /tmp && hk run reboot --host vps if_pending=true", "hk  run reboot", 'hk "run" reboot',
+    "cd / &&  python3 -I -B - <<'EOF'\nprint(1)\nEOF", "cd /var/lib/housekeepd/agent 2>/dev/null || cd /",
     'grep -rn "Rocky / Alma" /srv/work/x', 'grep -rn "a / b" .', "hk case 12", "hk case 12 --detail",
     "hk tell --help", "hk tell look at the backups", "hk run update-retry", "hk run update-retry --host vps",
     "hk run unit-restart --host vps unit=x.service", "hk notes vps", "hk expected vps security listen:x",
@@ -131,13 +93,12 @@ def test_a_run_of_a_tool_only_a_person_starts_asks(command):
     "ls /dis*", "ls /disk?/", "cat /d[i]sks/x", "find -L / -name x", "find -H /", "env -u HK_AGENT hk tool 7 approve",
     "hk --socket /x prompt 5 allow", "hk PROMPT 5 allow", "hk  prompt 5 allow", "hk tool 7 approve"])
 def test_these_go_to_the_mode_with_no_ask_and_no_deny(command):
-    """No ask rule but the person-only run's: what the old rules asked for (`cd /`, " / " in a pattern, the `hk` words,
-    reads among them) is the mode's, the classifier in `auto`. A `du /` or `grep -r x /` is refused by no rule, and
+    """The core has no ask rule: what the old rules asked for (`cd /`, " / " in a pattern, the `hk` words, reads among
+    them), and a run of a tool only a person starts, is the mode's, the classifier in `auto`. A `du /` or `grep -r x /` is refused by no rule, and
     Claude Code approves a read-only command before the classifier sees it, so only the notes stand there."""
     rules = _rules()
     assert not _matching(rules["ask"], command), command
     assert not _matching(rules["deny"], command), command
-    assert person_only_runs(command, PERSON) == []
 
 
 @pytest.mark.parametrize("command, rule", [
@@ -162,21 +123,20 @@ def test_what_is_never_right_from_a_turn_is_refused(command, rule):
     assert not _matching(rules["ask"], command), command
 
 
-def test_settings_for_needs_the_loaded_person_only_names():
-    """No default: a caller that leaves the names out would leave the ask out, and a run of the reboot would go to the mode
-    with no prompt a person could allow."""
-    with pytest.raises(TypeError):
-        settings_for(Config(), DISKS)
-    with pytest.raises(TypeError):
-        settings_for(Config(), DISKS, "")
-    assert settings_for(Config(), DISKS, person_only=[])["permissions"]["ask"] == []
+def test_the_built_settings_hold_no_core_ask():
+    """No tool gets a rule of the core's that asks: a run of one only a person starts is the mode's to judge, as any
+    command is, so a prompt there shows Claude Code's own fields alone. `ask` is the site's list, and none when the site
+    gives none."""
+    for kind in ("", "scout", "ask", "suggestion"):
+        assert settings_for(Config(), DISKS, kind)["permissions"]["ask"] == [], kind
+    assert not [rule for rule in _rules()["ask"] + _rules()["deny"] if "reboot" in rule]
 
 
 def test_the_deny_list_is_the_off_limits_then_the_walls_in_order():
-    rules = settings_for(Config(), DISKS, "", person_only=PERSON)
+    rules = settings_for(Config(), DISKS, "")
     assert rules == {"permissions": {
         "allow": list(ALLOW),
-        "ask": ["Bash(*hk run *reboot*)"],
+        "ask": [],
         "deny": ["Bash(*/disks/pool**)", "Read(//disks/pool*)", "Read(//disks/pool*/**)",
                  "Bash(*/disks/parity*)", "Read(//disks/parity)", "Read(//disks/parity/**)",
                  "Bash(*find / *)", "Bash(*find /)", "Bash(* /\\**)",
@@ -211,51 +171,6 @@ def test_no_ask_or_deny_names_a_read_or_a_scout_write():
     for verb in ("status", "list", "ls", "history", "hist", "show", "read", "settle", "suggest", "hold", "dashboard",
                  "inventory", "inv"):
         assert not _matching(rules["ask"] + rules["deny"], "hk %s x" % verb), verb
-
-
-@pytest.mark.parametrize("command, tools", [
-    ("hk run reboot --host vps", ["reboot"]), ("hk run --host vps reboot", ["reboot"]),
-    ("hk run -h", []), ("hk run", []), ("hk status", []), ("hk runs reboot", []),
-    ('"hk" run reboot', ["reboot"]), ("'hk' 'run' 'reboot'", ["reboot"]), ("hk run 're''boot'", ["reboot"]),
-    ("/usr/local/bin/hk run reboot --host vps", ["reboot"]), ("timeout 30 hk run reboot --host x", ["reboot"]),
-    ("env -u HK_AGENT HK_CASE=7 hk run reboot", ["reboot"]), ("sudo -u root hk run Reboot", ["Reboot"]),
-    ("hk RUN reboot", ["reboot"]), ("hk --socket /s --token-file=/t run reboot", ["reboot"]),
-    ("hk run reboot --host vps if_pending=true 2>&1", ["reboot"]), ("hk run reboot > /tmp/out", ["reboot"]),
-    ("hk run reboot --host vps &", ["reboot"]), ("(hk run reboot)", ["reboot"]), ("echo $(hk run halt)", ["halt"]),
-    ("echo `hk run halt`", ["halt"]), ("hk run \\\nreboot --host vps", ["reboot"]),
-    ("cd /tmp && hk run reboot --host a; hk run halt --host b | cat", ["reboot", "halt"]),
-    ("hk run unit-restart --host h unit=night.service", ["unit-restart"]),
-    ("hk run --dry unit-restart --host h", ["unit-restart"]),
-    # a word that only says it is no run
-    ("hk tell 'hk run reboot'", []), ('hk tell "hk run reboot --host hub"', []), ("hk tell I suggest hk run reboot", []),
-    ("hk run update-retry --host h note=reboot", ["update-retry"]), ("hk run update-retry --host h --note reboot", ["update-retry"]),
-    ("hk run unit-restart --host h unit=reboot", ["unit-restart"]), ("echo hi # hk run reboot", []),
-    ("rm -rf /var/lib/x # hk run reboot", []), ("hk tell - <<'EOF'\nplease hk run reboot\nEOF", []),
-    ("hk settle - <<EOF\nhk run reboot\nEOF\nhk run halt", ["halt"]),
-    ("cat <<-'EOF'\n\thk run reboot\n\tEOF\nhk run halt", ["halt"]), ("hk tell x <<< 'hk run reboot'", []),
-    ("hk tell 'a\nhk run reboot\nb'", []), ("grep -rn 'hk run reboot' .", []),
-    # what the text does not show, or the shell would not run
-    ("hk run $TOOL", ["$TOOL"]), ("bash -c 'hk run reboot'", []), ("hk run reboot 'open", []), ("hk run a b", []),
-    (None, []), (7, [])])
-def test_the_tools_a_commands_own_hk_run_invocations_run(command, tools):
-    """`hk_run_tools` reads a Bash command as the shell does, for telling which tool each `hk run` in it runs: what
-    the person who allows the command is allowing, and what a prompt's sentence may name. The tool is the word the
-    CLI's own parser (`cli.parse_run`) takes."""
-    assert hk_run_tools(command) == tools, command
-
-
-def test_a_prompts_sentence_names_the_person_only_tools_the_command_runs_not_the_ones_it_says():
-    both = ["halt", "reboot"]
-    assert person_only_runs("hk run reboot --host a && hk run halt --host b", both) == ["halt", "reboot"]
-    assert person_only_runs("hk run Reboot --host a", both) == ["reboot"]    # the door reads a name in any case
-    assert person_only_runs("hk tell 'hk run reboot'", both) == []
-    assert person_only_runs("hk run update-retry --host h note=reboot", both) == []
-    assert person_only_runs("hk run unit-restart --host h unit=reboot", both) == []
-    assert person_only_runs("hk run reboot", []) == [] and person_only_runs(None, both) == []
-
-
-def test_a_person_only_name_with_a_wildcard_character_is_matched_as_written():
-    assert person_only_runs("hk run 'a*b' --host x", ["a*b"]) == ["a*b"] and person_only_runs("hk run aXb", ["a*b"]) == []
 
 
 def test_allow_is_the_specs_list():
@@ -364,16 +279,16 @@ def test_deny_rules_take_each_glob_once_and_a_trailing_slash_changes_nothing(tmp
 
 def test_settings_without_a_site_file_are_the_cores(tmp_path):
     hosts = load_hosts(HOSTS_TOML)
-    assert settings_for(Config(), hosts, person_only=[]) == {"permissions": {"allow": list(ALLOW), "ask": [], "deny": deny_rules(hosts)},
+    assert settings_for(Config(), hosts) == {"permissions": {"allow": list(ALLOW), "ask": [], "deny": deny_rules(hosts)},
                                              "autoMode": {"soft_deny": ["$defaults", STANDING_CHANGES]}}
 
 
 def test_site_settings_are_merged(tmp_path):
     site = {"model": "some-model", "permissions": {"ask": ["Bash(*smartctl*)"], "deny": ["Bash(site-deny:*)"],
                                                    "defaultMode": "plan"}}
-    merged = settings_for(_config(tmp_path, settings=json.dumps(site)), load_hosts(HOSTS_TOML), "", person_only=PERSON)
+    merged = settings_for(_config(tmp_path, settings=json.dumps(site)), load_hosts(HOSTS_TOML), "")
     assert merged["model"] == "some-model" and merged["permissions"]["defaultMode"] == "plan"
-    assert merged["permissions"]["ask"] == ["Bash(*hk run *reboot*)", "Bash(*smartctl*)"]    # the core's first
+    assert merged["permissions"]["ask"] == ["Bash(*smartctl*)"]    # the site's alone: the core has none
     assert merged["permissions"]["allow"] == list(ALLOW)
     assert merged["permissions"]["deny"] == deny_rules(load_hosts(HOSTS_TOML)) + ["Bash(site-deny:*)"]
     assert "Read(//srv/pool*)" in merged["permissions"]["deny"]
@@ -413,19 +328,19 @@ def test_a_sites_auto_mode_joins_the_cores_list_by_list_and_never_replaces_it(tm
     for that section (its auto mode page), so a site's `hard_deny: ["H"]` alone would drop the built-in blocks."""
     monkeypatch.setattr(agentrules, "AUTO_MODE", {"soft_deny": ("$defaults", "CORE")})
     config = _config(tmp_path, settings=json.dumps({"autoMode": site}))
-    assert settings_for(config, [], person_only=[])["autoMode"] == joined
-    assert settings_for(config, [], "scout", person_only=[])["autoMode"] == joined
+    assert settings_for(config, [])["autoMode"] == joined
+    assert settings_for(config, [], "scout")["autoMode"] == joined
 
 
 def test_the_scout_and_a_general_turn_get_the_same_auto_mode_asks_and_denies(tmp_path):
     site = {"permissions": {"allow": ["Bash(site-tool:*)"], "ask": ["Bash(site-ask:*)"], "deny": ["Bash(site-deny:*)"]},
             "autoMode": {"soft_deny": ["$defaults", "SITE"]}}
     config = _config(tmp_path, settings=json.dumps(site))
-    general, scout = (settings_for(config, DISKS, kind, person_only=PERSON) for kind in ("", "scout"))
+    general, scout = (settings_for(config, DISKS, kind) for kind in ("", "scout"))
     assert general["autoMode"] == scout["autoMode"] == {"soft_deny": ["$defaults", STANDING_CHANGES, "SITE"]}
     for name in ("ask", "deny"):
         assert general["permissions"][name] == scout["permissions"][name]
-    assert general["permissions"]["ask"] == ["Bash(*hk run *reboot*)", "Bash(site-ask:*)"]
+    assert general["permissions"]["ask"] == ["Bash(site-ask:*)"]
     assert general["permissions"]["deny"] == deny_rules(DISKS) + ["Bash(site-deny:*)"]
 
 
@@ -436,13 +351,13 @@ def test_the_scout_and_a_general_turn_get_the_same_auto_mode_asks_and_denies(tmp
 def test_a_settings_file_that_could_lose_the_cores_rules_raises(tmp_path, text):
     config = _config(tmp_path, settings=text)
     with pytest.raises(RulesError, match="settings.json"):
-        settings_for(config, [], person_only=[])
+        settings_for(config, [])
 
 
 def test_unreadable_settings_or_notes_raise(tmp_path):
     missing = Config(agent=AgentConfig(settings=str(tmp_path / "no-settings.json"), notes=str(tmp_path / "no-notes.md")))
     with pytest.raises(RulesError, match="no-settings.json"):
-        settings_for(missing, [], person_only=[])
+        settings_for(missing, [])
     with pytest.raises(RulesError, match="no-notes.md"):
         system_prompt(missing, [])
     (tmp_path / "bad.md").write_bytes(b"\xff\xfe")
@@ -477,19 +392,19 @@ def test_system_file_covers_the_specs_list_and_names_no_path():
 
 
 def test_system_file_says_what_is_the_users_what_is_refused_and_what_a_subagent_is_told():
-    """No `hk` write takes a tap by a rule of ours: the standing changes wait for the user's words, and a run of a tool
-    only a person starts for their Allow of that command. What `hk` refuses is named with no spelling to get round it,
-    and no text tells a turn to respell a word. A subagent gets none of this prompt, so its brief carries the walls."""
+    """No `hk` write takes a tap by a rule of ours: the standing changes wait for the user's words. What `hk` refuses is
+    named with no spelling to get round it, and no text tells a turn to respell a word. A subagent gets none of this
+    prompt, so its brief carries the walls."""
     text = " ".join((HK / "hkcore" / "agent-system.md").read_text().split())
     assert "takes a tap from the user" not in text and "each takes a tap" not in text
     for needle in ("the user's standing decisions", "only when the user's words ask for that change",
-                   "only once the user allows that command on its prompt", "only the tools that command's own `hk run` names",
                    "`hk prompts`", "`hk tui`", "however they are written",
                    "`hk run` refuses a run from you that names no case", "Never walk `/`",
                    "A subagent you start doesn't get this prompt", "Its brief carries the Off limits list",
                    "naming the action and its target", "Claude Code's reason for the stop", "` /*` in it"):
         assert needle in text, needle
-    for needle in ("HK_CAS[E]", "[a]sk", "write the word so", "refused even when it only searches", "A strict turn may ask"):
+    for needle in ("HK_CAS[E]", "[a]sk", "write the word so", "refused even when it only searches", "A strict turn may ask",
+                   "only once the user allows that command", "a tool that only a person starts"):
         assert needle not in text, needle
     for command in ("grep -rn HK_CASE .", "grep -rn 'hk ask' ."):    # a plain search is no refused word
         assert not _matching(_rules()["deny"], command), command
@@ -586,7 +501,6 @@ def test_rejected_message_says_dont_propose_again():
 
 def test_agentrules_is_never_imported_by_cli():
     assert "agentrules" not in (HK / "hkcore" / "cli.py").read_text()
-    assert agentrules.parse_run is cli.parse_run    # the one parser of a run's words: what `hk run` takes is what the rules read
 
 
 def test_suggest_has_no_tap_rule_and_no_general_allow():
@@ -653,7 +567,7 @@ HOLD_CALL = "hk hold vps bot-core - <<'EOF'\nIts settings live in the container:
                                      "hk read container-updates vps", "hk read cve vps --detail",
                                      "hk suggest --key x --title y - <<'EOF'\nbody\nEOF", "hk inventory vps bot-core"])
 def test_the_scout_holds_and_reads_tonights_updates_with_no_tap(tmp_path, command):
-    rules = settings_for(_scout_config(tmp_path), [OFF], "scout", person_only=[])["permissions"]
+    rules = settings_for(_scout_config(tmp_path), [OFF], "scout")["permissions"]
     assert _ruled(rules, command) == "allow", command
 
 
@@ -664,27 +578,26 @@ def test_the_scout_holds_and_reads_tonights_updates_with_no_tap(tmp_path, comman
 def test_the_scouts_other_writes_go_to_the_mode(tmp_path, command):
     """Not allowed and not asked: the classifier decides in `auto` (told of the standing changes by `AUTO_MODE`), a tap
     in `default`."""
-    rules = settings_for(_scout_config(tmp_path), [OFF], "scout", person_only=PERSON)["permissions"]
+    rules = settings_for(_scout_config(tmp_path), [OFF], "scout")["permissions"]
     assert _ruled(rules, command) is None, command
 
 
-@pytest.mark.parametrize("command, ruled", [
-    ("hk run reboot --host vps", "ask"), ("HK_CASE=7 hk hold vps bot-core r", None),
-    ("env HK_CASE=7 hk hold vps bot-core r", None), ("hk prompt 3 allow", None)])
-def test_the_scout_asks_for_a_person_only_run_and_leaves_the_rest_of_these_to_the_mode(tmp_path, command, ruled):
-    """The scout's real ask, with a tool only a person starts loaded (every spawn passes the loaded ones): the run of it.
-    A hold that names a case itself isn't the scout's allow (the allow is by the command's first words), and no deny
-    is a spelling filter any more: the server takes a hold only for the running scout turn's case, and `hk prompt` is
-    refused by the CLI under `HK_AGENT`."""
-    rules = settings_for(_scout_config(tmp_path), [OFF], "scout", person_only=PERSON)["permissions"]
-    assert rules["ask"] == ["Bash(*hk run *reboot*)"]
-    assert _ruled(rules, command) == ruled, command
+@pytest.mark.parametrize("command", ["hk run reboot --host vps", "HK_CASE=7 hk hold vps bot-core r",
+                                     "env HK_CASE=7 hk hold vps bot-core r", "hk prompt 3 allow"])
+def test_the_scout_has_no_ask_and_leaves_these_to_the_mode(tmp_path, command):
+    """The scout asks for nothing by a rule of the core's, a run of a tool only a person starts included. A hold that
+    names a case itself isn't the scout's allow (the allow is by the command's first words), and no deny is a spelling
+    filter any more: the server takes a hold only for the running scout turn's case, and `hk prompt` is refused by the
+    CLI under `HK_AGENT`."""
+    rules = settings_for(_scout_config(tmp_path), [OFF], "scout")["permissions"]
+    assert rules["ask"] == []
+    assert _ruled(rules, command) is None, command
 
 
 def test_a_hold_with_an_off_limits_path_in_an_argument_is_denied_not_asked(tmp_path):
     """The host's off-limits trees are a deny for every Bash call (docs/design.md, the agent's rules), which comes
     before the scout's allow: a reason that names one is refused outright, never a tap."""
-    rules = settings_for(_scout_config(tmp_path), [OFF], "scout", person_only=[])["permissions"]
+    rules = settings_for(_scout_config(tmp_path), [OFF], "scout")["permissions"]
     assert _ruled(rules, "hk hold vps bot-core see /srv/pool1/x") == "deny"
 
 
@@ -692,7 +605,7 @@ def test_hold_is_the_scouts_alone_and_has_no_tap_rule(tmp_path):
     """No ask rule, or the scout's allow would never decide (an ask is taken first). No general allow: in any other
     turn it goes to the mode, and the server refuses a case that is no running scout turn."""
     assert cli.COMMANDS["hold"] == "hold"
-    general = settings_for(_scout_config(tmp_path), [OFF], "", person_only=PERSON)["permissions"]
+    general = settings_for(_scout_config(tmp_path), [OFF], "")["permissions"]
     assert not _matching(general["ask"] + general["deny"], HOLD_CALL)
     assert _ruled(general, HOLD_CALL) is None and _ruled(general, "hk read container-updates vps") == "allow"
 
@@ -701,10 +614,10 @@ def test_scout_settings_are_only_its_own(tmp_path):
     site = {"permissions": {"allow": ["Bash(site-tool:*)"], "ask": ["Bash(site-ask:*)"], "deny": ["Bash(site-deny:*)"],
                             "defaultMode": "x"}, "env": {"A": "1"}}
     config = _scout_config(tmp_path, reads=["/srv/notes"], settings=json.dumps(site))
-    settings = settings_for(config, [OFF], "scout", person_only=PERSON)
+    settings = settings_for(config, [OFF], "scout")
     rules = settings["permissions"]
     assert rules["allow"] == list(SCOUT_ALLOW) + ["Read(//srv/notes)", "Read(//srv/notes/**)"]    # none of the site's
-    assert rules["ask"] == ["Bash(*hk run *reboot*)", "Bash(site-ask:*)"]    # every turn's, as anywhere
+    assert rules["ask"] == ["Bash(site-ask:*)"]    # the site's, as anywhere
     assert rules["deny"] == deny_rules([OFF]) + ["Bash(site-deny:*)"]
     assert "Bash(*/srv/pool**)" in rules["deny"]
     assert rules["defaultMode"] == "x" and settings["env"] == {"A": "1"}
@@ -713,14 +626,14 @@ def test_scout_settings_are_only_its_own(tmp_path):
 def test_general_settings_are_unchanged_by_kind_empty(tmp_path):
     site = {"permissions": {"allow": ["Bash(site-tool:*)"], "deny": ["Bash(site-deny:*)"]}, "env": {"A": "1"}}
     config = _scout_config(tmp_path, reads=["/srv/notes"], settings=json.dumps(site))
-    settings = settings_for(config, [OFF], "", person_only=[])
-    assert settings == settings_for(config, [OFF], person_only=[])
+    settings = settings_for(config, [OFF], "")
+    assert settings == settings_for(config, [OFF])
     assert settings["permissions"] == {"allow": list(ALLOW) + ["Bash(site-tool:*)"], "ask": [],
                                        "deny": deny_rules([OFF]) + ["Bash(site-deny:*)"]}
 
 
 def test_each_read_makes_both_forms(tmp_path):
-    allow = settings_for(_scout_config(tmp_path, reads=["/opt/x"]), [], "scout", person_only=[])["permissions"]["allow"]
+    allow = settings_for(_scout_config(tmp_path, reads=["/opt/x"]), [], "scout")["permissions"]["allow"]
     assert allow[len(SCOUT_ALLOW):] == ["Read(//opt/x)", "Read(//opt/x/**)"]
 
 
@@ -765,7 +678,7 @@ def test_the_scout_weighs_tonights_container_updates_first_in_general_words():
 def test_typed_kind_gets_the_general_rules(tmp_path):
     config = _scout_config(tmp_path, notes="SCOUT-NOTES-TEXT", reads=["/srv/notes"])
     for kind in ("", "ask", "suggestion"):
-        assert settings_for(config, [OFF], kind, person_only=PERSON) == settings_for(config, [OFF], person_only=PERSON)
+        assert settings_for(config, [OFF], kind) == settings_for(config, [OFF])
         assert system_prompt(config, [OFF], kind) == system_prompt(config, [OFF])
     assert "SCOUT-NOTES-TEXT" not in system_prompt(config, [OFF], "")
 

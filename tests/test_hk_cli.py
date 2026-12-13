@@ -1531,7 +1531,7 @@ def test_run_under_hk_agent_with_its_case_is_not_refused(srv):    # the tap is C
                           env=_as_agent(srv, {"HK_CASE": " 7 "}))
     assert (code, out) == (0, "restarted\n")
     assert srv.engine.calls[-1] == ("run_now", "unit-restart", "hub", {"unit": "smbd"}, False, True)
-    assert srv.engine.run_cases[-1] == 7 and srv.engine.by_hand[-1] is False    # a turn's own run: no person's word yet
+    assert srv.engine.run_cases[-1] == 7 and srv.engine.by_hand[-1] is True    # as any `hk run` sends it, with its case
 
 
 @pytest.mark.parametrize("env", [{}, {"HK_CASE": ""}, {"HK_CASE": "  "}, {"HK_CASE": "x"}, {"HK_CASE": "-1"},
@@ -2892,43 +2892,22 @@ def test_hk_run_sends_the_case_from_hk_case(srv):
                       ({"HK_CASE": "-1"}, None), ({"HK_CASE": "1.5"}, None)):
         for verb in ("run", "read"):    # every hk run of a tool sends the case
             assert run_hk([verb, "t"], srv, env=env)[0] == 0, (verb, env)
-            # a run that names its case (a turn's, digits in HK_CASE) is by hand only while a call a person allowed runs
-            # (none here); any other HK_CASE names no case, so `hk run` is by hand
-            assert srv.engine.by_hand[-1] is (verb == "run" and want is None), (verb, env)
+            # `hk run` says by hand with or without a case (a turn's run names its case: the door reads both, and
+            # `Engine.run_now`'s tests hold what it does); `hk read` never does
+            assert srv.engine.by_hand[-1] is (verb == "run"), (verb, env)
             assert srv.engine.run_cases[-1] == want, (verb, env)
 
 
-def test_a_turns_hk_run_is_by_hand_while_a_call_a_person_allowed_in_its_case_runs(srv):
-    """R103: the server asks the agent whether the case's turn runs a call a person allowed on its prompt."""
-    srv.engine.runs["t"] = FakeRun(lines=["x\n"])
-    srv.engine.agent.allowed.add((7, "t"))    # a call whose command runs `t`
-    for verb, env, want in (("run", {"HK_CASE": "7"}, True), ("run", {"HK_CASE": "8"}, False),
-                            ("read", {"HK_CASE": "7"}, False)):    # `hk read` never says by hand
-        assert run_hk([verb, "t"], srv, env=env)[0] == 0, (verb, env)
-        assert srv.engine.by_hand[-1] is want and srv.engine.run_cases[-1] == int(env["HK_CASE"]), (verb, env)
-
-
-def test_a_turns_hk_run_of_another_tool_than_the_allowed_commands_is_not_by_hand(srv):
-    """The server asks about this run's tool: the Allow was of a command that runs `t`, not `u`."""
-    srv.engine.runs["t"] = FakeRun(lines=["x\n"])
-    srv.engine.runs["u"] = FakeRun(lines=["x\n"])
-    srv.engine.agent.allowed.add((7, "t"))
-    for tool, want in (("t", True), ("u", False)):
-        assert run_hk(["run", tool], srv, env={"HK_CASE": "7"})[0] == 0, tool
-        assert srv.engine.by_hand[-1] is want, tool
-
-
 def test_a_turns_hk_run_of_a_restart_the_door_refuses_exits_2_with_its_words_and_runs_nothing(srv):
-    """Pick 4: a Claude turn's `hk run unit-restart` of a unit on the site's list. The turn names its case, and no call
-    a person allowed runs, so the server doesn't take the run as by hand and the door (Engine.run_now) refuses it: a
-    400 that hk turns into exit 2 and the door's words, which is what Claude reads and tells the user. (The door
-    itself: test_hk_buttons.py.)"""
+    """Pick 4: a Claude turn's `hk run unit-restart` of a unit on the site's list. The turn names its case, and the door
+    (Engine.run_now) refuses a restart that is no fix for a run that names one: a 400 that hk turns into exit 2 and the
+    door's words, which is what Claude reads and tells the user. (The door itself: test_hk_buttons.py, test_hk_web.py.)"""
     words = ("not run: unit-restart night.service is on your site's list of units whose restart is no fix "
              "(unit-restart/no-fix.txt)")
     srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True, error=ValueError(words))
     code, out, err = run_hk(["run", "unit-restart", "unit=night.service"], srv, env={"HK_CASE": "7"})
     assert (code, out, err) == (2, "", "hk: " + words + "\n")
-    assert srv.engine.by_hand[-1] is False and srv.engine.run_cases[-1] == 7
+    assert srv.engine.by_hand[-1] is True and srv.engine.run_cases[-1] == 7
 
 
 def test_hk_read_says_it_takes_a_confirm(srv):
