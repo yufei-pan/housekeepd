@@ -2274,9 +2274,9 @@ entries go last, in the same commit as the change:
 - Changed: a prompt (`can_use_tool`) keeps one line on why Claude Code asked, made once where the request is read
   (`prompt_why`, in `_open_prompt`) from the request's own fields, in this order: `decision_reason`,
   `decision_reason_type` ("source: ..."), `decision_reason_code` ("code: ..."), `hook_asked` ("a hook asked: ...") and,
-  last, `blocked_path`, each only as a non-blank text, with the terminal codes taken out of the two that are sentences
-  (`decision_reason`, `hook_asked`). The line is redacted before its cut to 500 characters (the stored line; the shown
-  one adds its 23-character lead-in), one line, and its bidi controls, line and paragraph separators and tag
+  last, `blocked_path`, each only as a non-blank text, and nothing taken out of them (a terminal code in a reason shows
+  as the text it leaves in one line: a raw ESC is a space). The line is redacted before its cut to 500 characters (the
+  stored line; the shown one adds its 23-character lead-in), one line, and its bidi controls, line and paragraph separators and tag
   characters (`blocks.BIDI`) are written out as escapes (the description's too), so the page, the push and the
   terminal show the same words. The store keeps it in a new column, `agent_prompts.why` (`''` when Claude Code gave
   nothing; NULL in a row from before the column, which the start voids; the view of a NULL row shows nothing, neither
@@ -2288,9 +2288,12 @@ entries go last, in the same commit as the change:
   dashboard, and a prompt's push ends with it, cut to 300 characters with its lead-in so that a fixed reason sentence
   of about 200 characters, its source and its code fit whole and a cut takes the path. `title` is not read into it: it
   is the prompt's own sentence ("Claude wants to read foo.txt"), what is asked and not why. What gets asked and how it
-  is answered are unchanged. The journal gets one line for each request and each `permission_denials` entry naming its
-  top-level keys, never a value (`key_names`): the request's field names are known only from Claude Code's SDK docs
-  and its binary's text, and a real request settles which of them it sends.
+  is answered are unchanged, but for one case: the line is inside the body that decides a push's Allow and Deny buttons,
+  so a colour span in a reason now takes them away (a link push instead; the page shows what would run either way).
+  The journal gets one line for each request and each `permission_denials` entry naming its top-level keys, each with
+  its JSON type, never a value (`key_names`): the request's field names are known only from Claude Code's SDK docs and
+  its binary's text, and a real request settles which of them it sends and of what type (a field that arrives as a
+  flag is no blank sentence).
 - Why we had to change: the user, 2026-12-12, after 19 prompts from review subagents in one evening: "I cannot be
   expected to be there and keep pressing allow. ... only ask me permission for stuff the classifier find potentially
   dangerous. all permission prompt need a reason why does the classifier thinks this may need my approval." Nothing
@@ -2305,5 +2308,5 @@ entries go last, in the same commit as the change:
   as one line the server builds, the parts the viewer already has last so that a cut takes those; where the requester
   gave none, say so: "no reason" is itself evidence about what asks, and an absence nobody shows reads as nothing to
   see. Escape what a viewer can't draw alike once, where the text is stored, so the clients can't disagree. Where
-  the requester's field names are known only from its docs, log the key names (never the values) of the real requests
-  from the first day, so the field list is read from them and not guessed.
+  the requester's field names are known only from its docs, log the key names, each with its type (never the values), of
+  the real requests from the first day, so the field list is read from them and not guessed.

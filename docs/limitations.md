@@ -2083,11 +2083,28 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: deferred.
 - What the operator sees: a bidi control, a line or paragraph separator or a tag character (`blocks.BIDI`) in a
   prompt's tool name, its subagent's label (the task description Claude gave it), a question's text, a plan's text or
-  the case's title on the prompt is drawn as it came on the page and in a push: a reversing mark can have the eye read
-  the words backwards, and a separator breaks a push's line. The terminal shows U+FFFD there instead. A command, the
-  description and the line on why Claude Code asked are written out as escapes such as `‮` in every client.
+  the case's title is drawn as it came on the page: a reversing mark can have the eye read the words backwards (a
+  plan goes through the markdown renderer, which shows its bidi controls, not its separators or tag characters, as
+  U+FFFD). A push carries only a question's or a plan's first line, or the tool's name when it has no description, so
+  only those can show it there, and a separator may break the push's line on a phone. The terminal shows U+FFFD for
+  each of them, and never a subagent's label. A command, the description and the line on why Claude Code asked are
+  written out as escapes such as `\u202e` in every client.
 - Why: pre-existing, and outside the reason line, which was the change that made the escape. These texts reach the page
   and the push by several routes (`web/app.js`, the markdown's own escape list in `web/md.js`, the push's question and
   plan line), and a question is answered by its raw text, so the escape must be display-only wherever a raw text is
   matched. One change for every field is simpler and safer than a patch for each.
-- Revisit when: the next change to how the page or the push draws outside text, which builds it.
+- Revisit when: the next change to how the page, the terminal or the push draws outside text; that change builds the
+  fix.
+
+### A refusal that auto mode could not check is labelled "blocked by a rule"
+- Kind: deferred.
+- What the operator sees: a tool call that Claude Code refused and then listed in a turn's `permission_denials` (a Read
+  a rule stopped shows only there) gets one `agent` line, `blocked by a rule: ...`, whatever kind of refusal it was: a
+  call auto mode could not check, one its classifier stopped or one a hook stopped is worded the same. A refusal that
+  comes as its own `permission_denied` event is worded by its `decision_reason_type` (`blocked by the classifier`,
+  `stopped by a hook`).
+- Why: the fields of a `permission_denials` entry are known only from Claude Code's text, and which of them says why
+  the call was refused is not yet known, so the label would be a guess. The journal has a line with each entry's keys
+  and their types (`key_names`), so the real list is read from the first turns that have entries.
+- Revisit when: the next change to how a refusal is worded, which labels each `permission_denials` entry from the
+  fields those key lines show.

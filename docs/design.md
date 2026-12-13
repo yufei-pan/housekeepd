@@ -2019,20 +2019,25 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
 - *Why a prompt asks.* The request's own reason fields become one line, `why`, once, where the request is read
   (`prompt_why`, in `_open_prompt`): `decision_reason` as Claude Code forwards it (its own sentence, or a PreToolUse
   hook's words when the hook asked); then `decision_reason_type` ("source: classifier", "source: rule", "source:
-  mode", ...) and `decision_reason_code` ("code: ...", one of Claude Code's own codes, such as
+  mode", ...) and `decision_reason_code` ("code: ...", a code from Claude Code's own set, such as
   `classifier_transcript_too_long`; new values are additive); then `hook_asked` ("a hook asked: ...", what a PreToolUse
   hook that asked says, when a hook and a rule or a check both asked); and last `blocked_path` ("the path that
-  triggered it: ..."), which the prompt's own input holds too (the page and `hk` show that input whole; on a push only a
-  Bash command with buttons carries it), so a cut, which takes from the end, takes it first. Each counts only as a
-  non-blank text; any other type is ignored. Terminal codes are taken out of `decision_reason` and `hook_asked`, the two
-  that are sentences (`scrub.ANSI_RUN`: a reason can carry `\x1b[1m` around a path, which a client would draw as
-  `[1m/home [22m`); `blocked_path` is data and stays as it came. `title` is left out: it is the prompt's sentence
-  ("Claude wants to read foo.txt"), what is asked and not why. The line is outside text: it is redacted (`_seen`)
-  before its cut to `PROMPT_WHY_MAX` characters at a word (the stored line; the shown one adds its lead-in), made one
-  line, its bidi controls, line and paragraph separators and tag characters (`blocks.BIDI`, which `term.safe` replaces
+  triggered it: ..."), which the prompt's own input holds too (the case page and `hk ask --case N` show that input
+  whole, Needs you and `hk status` cut it; on a push only a Bash command with buttons carries it), so a cut, which takes
+  from the end, takes it first. Each counts only as a non-blank text; any other type is ignored. Terminal codes are not
+  taken out of any of them: with the line made one line a raw ESC is a space, so a reason that carries `\x1b[1m`
+  around a path shows `[1m/home [22m`, which is what Claude Code or the hook wrote and the same in every client, and a
+  code written out as text (`\x1b[2J` as six characters, `^[(feat|fix)/`) shows as sent. `title` is left out: it is the
+  prompt's sentence ("Claude wants to read foo.txt"), what is asked and not why. The line is outside text: it is
+  redacted (`_seen`) before its cut to `PROMPT_WHY_MAX` characters at a word (the stored line; the shown one adds its
+  lead-in), made one line (a control character in any of the fields, `blocked_path`'s too, becomes a space), its bidi
+  controls, line and paragraph separators and tag characters (`blocks.BIDI`, which `term.safe` replaces
   too) written out as escapes such as `\u202e`, as `visible` writes a command's, and only ever shown; nothing reads it
-  for meaning. The description gets the same escape where it is stored, so the page, the push and the terminal show the
-  same words. Not `visible` on the whole line, which would escape every accent and dash in Claude Code's own sentences,
+  for meaning. The text read is cut to the first `4 * PROMPT_WHY_MAX` bytes before the redaction (a character is at most
+  4 bytes, so they hold the `PROMPT_WHY_MAX` characters the cut can keep), and a redaction shortens its text: a reason
+  much longer than that with a long secret early in it shows a shorter line, its end gone, with no ellipsis (rare).
+  The description gets the same escape where it is stored, so the page, the push and the terminal show the same
+  words. Not `visible` on the whole line, which would escape every accent and dash in Claude Code's own sentences,
   and not inside `_seen`, whose result is what an Allow compares. The row keeps it in `agent_prompts.why`: `''` when
   Claude Code gave nothing, NULL in a row from before the column (the start voids that row's open prompt; one it could
   not void shows no line). Every view's `why` is `why_line`'s, built here and nowhere else: "Why Claude Code asked: "
@@ -2046,11 +2051,14 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   docs, and `decision_reason_code` and `hook_asked` are only in 2.1.346's own text, so a real request settles whether
   they arrive: until one does, a tool's prompt may say "Claude Code gave no reason" for every call. The journal says
   which fields do arrive: for each `can_use_tool` request and each `permission_denials` entry, one line with its
-  top-level key names (`key_names`: sorted, never a value, each name cut at `KEY_NAME_MAX` characters and kept to
-  `[A-Za-z0-9_]`, at most `KEYS_MAX` of them), so the field list comes from real requests and not from Claude Code's
-  text. The flag Claude Code sends for a call that auto mode's safety check did not run on (`auto_mode_unchecked`) is
-  not read: it sends it only to a host that declared it at initialize, housekeepd declares nothing, and declaring it
-  would turn calls auto mode could not check into prompts for the person (more asking, not less).
+  top-level keys (`key_names`: each as `name:type`, the type `str`, `num`, `bool`, `null`, `list` or `obj`, never a
+  value; sorted, each name cut at `KEY_NAME_MAX` characters with any character outside `[A-Za-z0-9_]` shown as `?`, at
+  most `KEYS_MAX` of them), so the field list and each field's type come from real requests and not from Claude Code's
+  text: a `hook_asked` that arrives as `bool` shows as that, not as no reason. The flag Claude Code sends for a call
+  that auto mode's safety check did not run on (`auto_mode_unchecked`) is not read: it sends it only to a host that
+  declared it at initialize, housekeepd declares nothing, and declaring it would turn calls auto mode could not check
+  into prompts for the person (more asking, not less). A `permission_denials` entry, whatever it carries, is labelled
+  `blocked by a rule` (deferred: `docs/limitations.md`).
 - *How a prompt ends.* An answer; a `control_cancel_request`, which voids it with no answer sent; the process's end,
   which voids it; or, on a scout, the next day's look, which denies it with `TAKEN_OVER`. Nothing denies a prompt by
   time: on a note, a Look into it or a typed ask it waits for the user, a day or a week. An answer after an hour costs a
@@ -2064,8 +2072,10 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
 - *Blocks.* What a rule or the classifier stops never reaches the host as a prompt. A `system/permission_denied` writes
   one `agent` line per `tool_use_id` (`blocked by a rule: …`, `blocked by the classifier: …`, `stopped by a hook: …`),
   and the tool has no `claude-tool` line. A subagent's call is named from the event's own message. A Read a rule stops
-  has no such event: at `result`, an entry of `permission_denials` that wasn't seen and had no prompt gets the same
-  line. Since that comes after its `tool_result`, a result that starts
+  has no such event: at `result`, an entry of `permission_denials` that wasn't seen and had no prompt gets one `agent`
+  line, always `blocked by a rule: …` (`_on_system` reads an event's `decision_reason_type` to say `classifier` or
+  `hook`; `_denials` reads none of the entry's own fields and uses the default). Since that comes after its
+  `tool_result`, a result that starts
   `<tool_use_error>` and says it was denied by a permission setting keeps its line back until then, and it is written
   at the turn's end if no denial names it. Any other failure shows at once.
 - *Off.* `off_reason()` is empty, or names what's wrong (no command, relative, not executable, a `RulesError` of the general kind's files); `ask`,
@@ -2538,8 +2548,8 @@ it; the scout reviews it, through `listeners:<host>`.
   Claude wants to run on <here>` (`<here>` is the host the daemon is on, where the command runs) and the body the
   command, a blank line, the description (one line, 200 characters) and, after a blank line, why Claude Code asked
   (`why_line`: one line, redacted with today's secrets, cut at a word to `PUSH_WHY_MAX` characters with its lead-in; it
-  is inside the body that `shown_body(body) == body` reads, so a colour span in it costs the buttons; a secret in it
-  doesn't, since the line is redacted before that compare and never shows).
+  is inside the body that `shown_body(body) == body` reads, so a colour span in it costs the buttons; a secret in it is
+  `[redacted]` before that compare, and the marker doesn't).
   Otherwise the title is `<host>: Claude is waiting` and the body the first question of an `AskUserQuestion` or the first
   line of a plan (cut at a word, 200 characters), else the description or the tool's name, with no command, and that
   same why line after a blank line. A command is never in a title. The end of a prompt, by an answer, a cancel, a

@@ -335,17 +335,20 @@ labelled as Claude's words, and under that why Claude Code asked, in its own wor
 permission rule, a path outside the allowed folders, or a sentence of Claude Code's own), which of its checks asked and
 its code, what the hook that asked says, and last the path that set it off. A tool's call with none of that says `Claude
 Code gave no reason`; a question or a plan says it only when there is one; until a real request shows which fields
-Claude Code sends, a tool's prompt may say that for every call, and the journal has one line per request naming its
-keys, never their values. A bidi control, a line or paragraph separator or a tag character in that line or in the
-description is written out as an escape such as `\u202e`, as in a command, so the page, the push and the terminal show
-the same words; in a prompt's other outside text (its tool's name, a subagent's label, a question, a plan) they are
-still shown as sent, which `docs/limitations.md` lists as deferred. **Allow** has no confirm: the tap is the approval.
-**Deny** takes an optional reason. A question shows each option as a button (toggles when several can be chosen) and an
-**Other** box for typed words; typing clears the choice and a tap clears the text. A lone single choice answers on its
-tap; otherwise Send, or Enter in the box, waits until every question has an answer. A plan shows as text with Allow and
-Deny. A prompt that has gone meanwhile says `already answered`. **Needs you** on the home page lists every waiting
-prompt, a closed case's too, each under its case's host and title, and has Allow and Deny only for a command it shows
-whole and as it would run: a cut one, one the scrubber changes, a question and a plan are a link to the case page.
+Claude Code sends, a tool's prompt may say that for every call, and the journal has one line per request and per
+denial entry naming its keys and their types, never their values. A bidi control, a line or paragraph separator or a
+tag character in that line or in the description is written out as an escape such as `\u202e`, as in a command, so the
+page, the push and the terminal show the same words. In a prompt's other outside text (its tool's name, a subagent's
+label, a question, a plan) they are still shown as sent on the page (a plan's bidi controls as U+FFFD, through its
+markdown renderer) and in a push where it carries that text (a question's or a plan's first line, the tool's name);
+the terminal shows U+FFFD and never a subagent's label. `docs/limitations.md` lists this as deferred. **Allow** has no
+confirm: the tap is the approval. **Deny** takes an optional reason. A question shows each option as a button (toggles
+when several can be chosen) and an **Other** box for typed words; typing clears the choice and a tap clears the text. A
+lone single choice answers on its tap; otherwise Send, or Enter in the box, waits until every question has an answer. A
+plan shows as text with Allow and Deny. A prompt that has gone meanwhile says `already answered`. **Needs you** on the
+home page lists every waiting prompt, a closed case's too, each under its case's host and title, and has Allow and Deny
+only for a command it shows whole and as it would run: a cut one, one the scrubber changes, a question and a plan are a
+link to the case page.
 
 **Reviewing a tool.** A new tool's case page shows, on top, what it does in plain words (`Turns off the repo tool X and
 runs this instead` for a swap), notes for you, the facts in words (`Says it only reads; housekeepd can't check
@@ -618,12 +621,13 @@ takes, and a 404 for one unknown or closed.
 each of these carries the run code. A push's buttons use one-time codes and need none: `POST /api/ask/<code>` and
 `POST /api/prompt/<code>/allow|deny`, which ignore their body. With the agent off an ask is a 503 with the reason.
 `GET /api/cases/<id>` shows the open prompts whole, in the redacted form every caller gets, each with `why`, the
-server's one line on why Claude Code asked (empty only on a question or a plan that has no reason). A command the
-redaction changed carries `differs` and the server's reason, `allow_why`, and can only be denied: its Allow is refused
-(400) from every client, since nobody can read what it would run. Anything outside printable ASCII in a command (a tab,
-a bidi mark, a look-alike letter) and a space that ends a line (after a backslash it changes what runs) is shown as an
-escape such as `\u202e` or `\x20`, with a mark saying so, on the page and in `hk` alike. `/api/status`, which every
-client polls, shows each prompt's text cut to 400 characters (`cut`).
+server's one line on why Claude Code asked (empty on a question or a plan that has no reason, and on a row from before
+the column that the start could not void). A command the redaction changed carries `differs` and the server's reason,
+`allow_why`, and can only be denied: its Allow is refused (400) from every client, since nobody can read what it would
+run. Anything outside printable ASCII in a command (a tab, a bidi mark, a look-alike letter) and a space that ends a
+line (after a backslash it changes what runs) is shown as an escape such as `\u202e` or `\x20`, with a mark saying so,
+on the page and in `hk` alike. `/api/status`, which every client polls, shows each prompt's text cut to 400 characters
+(`cut`).
 A prompt on a closed case still counts under Needs you, once per case. A Dismiss that closes an open case
 also stops its turn, or cancels what it had queued or held for a limit; a Dismiss on a case that had closed already (a
 settled capture's note) leaves a turn there, or an Ask waiting there, alone. A turn on a finding's case runs on when its
