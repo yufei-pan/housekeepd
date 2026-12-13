@@ -2115,10 +2115,11 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   that shrink the rest below `PROMPT_WHY_MAX` characters, shows a shorter line, its end gone, with no ellipsis (rare).
   The description gets the same escape where it is stored, and is made one line after its escapes are written (as the
   tool's name is), so no line of it can read as the line that says why Claude Code asked; the page, the push and the
-  terminal show the same words, each behind the lead `Claude's description: ` (`blocks.DESCRIPTION_LEAD`: the server's
-  push and `hk` use it, the page's `app.js` keeps its own copy of the words, which a test holds to it). Not `visible`
-  on the whole line, which would escape every accent and dash in Claude Code's own sentences, and not inside `_seen`,
-  whose result is what an Allow compares. The row keeps it in `agent_prompts.why`: `''` when
+  terminal show the same words (a push cuts them at 200 characters), each behind the lead `Claude's description: `
+  (`blocks.DESCRIPTION_LEAD`: the server's push and `hk` use it, the page's `app.js` keeps its own copy of the words,
+  which a test holds to it). Not `visible` on the whole line, which would escape every accent and dash in Claude
+  Code's own sentences, and not inside `_seen`,
+  whose result is what an Allow compares. The row keeps the why in `agent_prompts.why`: `''` when
   Claude Code gave nothing, NULL in a row from before the column (the start voids that row's open prompt; one it could
   not void shows no line). Every view's `why` is `why_line`'s, built here and nowhere else: "Why Claude Code asked: "
   and the row's line, or "Claude Code gave no reason" for a tool's call with none, so the absence shows; a question or a

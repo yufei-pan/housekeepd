@@ -2332,7 +2332,7 @@ entries go last, in the same commit as the change:
   question, a plan, a tool's name, a subagent's label or a case's title could have the eye read words backwards on the
   page, and in a push where one carried it (a question's or a plan's first line, the tool's name); a tag character
   drew nothing, and the terminal showed U+FFFD for them. And Claude writes the description, which `hk` drew as lines of
-  its own with the reason line's indent and no lead, and a push with buttons drew behind no lead either: a description
+  its own with the reason line's indent and no lead, and a push drew it behind no lead either: a description
   that read "Why Claude Code asked: ..." passed for the reason line, which is Claude Code's own words and not Claude's.
 - Original design was wrong because: a question's words and an option's label were one field with two jobs: what a
   client draws, and the key it sends back, by which the server matches the answer. A display rewrite could not go into
@@ -2344,8 +2344,10 @@ entries go last, in the same commit as the change:
   no question takes the word as a key, as a tool that edits text copied from a view does (LESSONS.md). That lesson asks
   for exactly one match, and this code does not meet it: it takes the first match (the first question that can take the
   word, its first option not taken yet), the stored form before the drawn form across every question, because two
-  options drawn alike are rare and each word typed still takes one of them. Outside text that is shown beside the
-  server's own words is one line behind a lead that names who wrote it, so it can't pass for the server's line. This
+  options drawn alike are rare and each word typed still takes one of them. Outside commentary that sits among the
+  server's own lines (Claude's description, above the reason) is one line behind a lead that names who wrote it, so it
+  can't pass for the server's line; what is asked (a command, a question, a plan) is drawn whole in a frame of its own,
+  and the server's line comes last. This
   refines 2026-12-12's "A prompt keeps why it was asked"
   (what a viewer can't draw alike is escaped once, where it is stored): each field is escaped once, on the server,
   where it is stored or, when the stored text is also matched or compared as it is (a plan's `shown`, a question's

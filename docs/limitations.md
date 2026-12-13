@@ -2116,7 +2116,7 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-23, chief's decision C217 (not the user's words; the user may reverse it): Q66's option A, as
   written, with a README line.
 
-### Outside text outside a prompt is not written out as escapes
+### Outside text drawn outside a prompt is not written out as escapes
 - Kind: deferred.
 - What the operator sees: outside text is anything that a host, Claude, a tool or a model wrote. A prompt's own such
   texts (its tool's name, a subagent's label, a question, a plan, the prompt's case title, the reason line and the
@@ -2126,20 +2126,21 @@ change takes it. Reviewers read this first and don't raise these again.
   - a case's title: the case list and a case page's heading, the Claude Code strip's chips, `hk cases`, `hk show`, the
     suggestions list and the TUI's rows, all from the case's stored title (`CaseBook.brief()`), the turn titles, a push's
     title and the daily digest;
-  - a case's why, which is the first line of Claude's last words (`agent_why`), and Claude's words in the timeline and in
-    the "Claude finished" and "Claude failed" pushes;
+  - a case's why (the first line of Claude's last words, `agent_why`, or else the triage verdict's first why line), and
+    Claude's words in the timeline and in the "Claude finished" push;
   - a finding's text and why;
   - a tool call's name, on the live "Running:" line and in the timeline's call, denied and blocked lines, and the message
     Claude Code gives for a subagent's blocked call, which the blocked line quotes;
   - Claude Code's tool output in the timeline;
   - a suggestion's body, which is a model's words;
   - the echo of Claude's question tool in a timeline line's detail.
-  What each client does with such a character: on the page a bidi control reverses the words it sits in and a tag
-  character draws nothing, and `web/md.js` (which draws housekeepd's own tool output and the card sections) writes
-  U+FFFD for a bidi control but not for a separator or a tag character; in a push's title and the digest a line or
-  paragraph separator becomes a space (`notify._oneline`) while a bidi control or a tag character passes as it came;
-  `hk` and the TUI draw U+FFFD for each. `web/md.js` draws only housekeepd's own output: Claude Code's tool output is
-  drawn as text in the timeline, as is a call's name.
+  What a client does with such a character depends on the client and the path, and the clients disagree: the page
+  draws a bidi control in plain text as it came, so it can reverse the words it sits in, and a tag character draws
+  nothing, while `web/md.js` (Claude's words, a suggestion's body, housekeepd's own tool output) writes U+FFFD for a
+  bidi control and passes a separator or a tag character; a push and the digest pass a bidi control or a tag
+  character as it came (a push's title and the digest make a separator a space); `hk` and the TUI show U+FFFD on a
+  one-line row, and a separator in their multi-line parts breaks the line there. Outside a prompt two texts are
+  written out already: the asked line on a case's timeline, and a tool call's arguments (not its name).
 - Why: pre-existing, and outside what the change to a prompt's own texts was for. One change for every other text is
   simpler and safer than a patch for each: `bidi_escaped` moves into `hkcore/blocks.py` and is applied where each text
   is served, and the page's list is built from `blocks.BIDI`. It changes what the API serves (a title, a line's text),
