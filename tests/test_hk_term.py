@@ -5,6 +5,7 @@ import unicodedata
 import pytest
 
 from hkcore import sessions, term
+from hkcore.blocks import BIDI
 from hkcore.cases import needs_you
 from hkcore.term import render_dashboard, render_status, render_stream, safe, sparkline, stream_lines, unmark
 
@@ -404,6 +405,40 @@ def test_safe_writes_out_line_separators_and_tag_characters_and_keeps_emoji():
     for fine in ("👍🏽", "👨\u200d👩\u200d👧", "❤\ufe0f", "é", "日本", "\u00a0", "\u200b"):
         assert safe("x%sy" % fine) == "x%sy" % fine, repr(fine)
 
+
+
+def written_out(c):
+    """A character of blocks.BIDI as every client writes it out (bidi_escaped)."""
+    return chr(92) + ("U%08x" % ord(c) if ord(c) > 0xFFFF else "u%04x" % ord(c))
+
+
+# a bidi override, a line separator and a tag character, and how every client draws them
+ODD = "a" + chr(0x202E) + "b" + chr(0x2028) + "c" + chr(0xE0041) + "d"
+ODD_SHOWN = "".join(written_out(c) if c in (chr(0x202E), chr(0x2028), chr(0xE0041)) else c for c in ODD)
+
+
+def test_safe_and_defuse_write_out_every_bidi_character_and_still_make_every_other_control_ufffd():
+    from hkcore.blocks import _BIDI_CHARS
+    members = [chr(c) for c in range(0x110000) if _BIDI_CHARS.fullmatch(chr(c))]
+    assert len(members) == 142
+    fffd = chr(0xFFFD)
+    for c in members:
+        assert safe("a%sb" % c) == "a%sb" % written_out(c), hex(ord(c))
+        assert term.defuse("a%s\tb\nc" % c) == "a%s\tb\nc" % written_out(c), hex(ord(c))
+    assert safe("a\x1bb\x9bc\nd\te") == "a%sb%sc%sd    e" % (fffd, fffd, fffd)    # ESC, C1, a newline; a tab expanded
+    assert term.defuse("a\x1bb\x9bc\nd\te") == "a%sb%sc\nd\te" % (fffd, fffd)
+    drawn = safe("ab" + chr(0x202E) + "cd")    # the escape's columns count, so a clipped row still fits its width
+    assert term.vwidth(drawn) == 10 and term.clip(drawn, 6) == "ab" + chr(92) + "u2\u2026"
+
+
+def test_a_card_and_a_finding_draw_bidi_characters_written_out_and_a_separator_ends_no_line():
+    st = host_status()
+    st["findings"][0]["text"] = ODD
+    st["cards"][0]["sections"][0]["markdown"] = "**Pack** " + ODD + "\n```status\nwarn [k] " + ODD + "\n```\n"
+    for color in (False, True):
+        out = render_dashboard(st, 160, color, host=None, hide=set())
+        assert not re.search("[%s]" % BIDI, out) and unmark(out).count(ODD_SHOWN) >= 3, out
+    assert render_stream("x " + ODD + " y", 80, False) == "x " + ODD_SHOWN + " y\n"
 
 def test_wide_characters_are_counted_by_columns():
     st = host_status()

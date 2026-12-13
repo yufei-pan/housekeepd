@@ -4382,3 +4382,60 @@ test("the case panel never reads or listens to the visual viewport", async () =>
   assert.doesNotMatch(code, /visualViewport|fitPanel|followViewport|releaseViewport|--vv-/);
   assert.deepEqual(code.match(/\.style\.\w+/g), [".style.gridRowEnd"]);    // the card packing's: no script sizes the panel
 });
+
+// -- hkcore/blocks.py BIDI is drawn written out, and kept as it came in an edit box and in what the page sends ---------
+
+test("outside text draws its bidi characters written out, in text and tooltips, and an edit box and a request keep them", async () => {
+  const CP = (n) => String.fromCodePoint(n);
+  const BS = "\\";
+  const ODD = `a${CP(0x202e)}b${CP(0x2028)}c${CP(0xe0041)}d`;    // a bidi override, a line separator, a tag character
+  const SHOWN = `a${BS}u202eb${BS}u2028c${BS}U000e0041d`;
+  const RANGES = [[0x61c, 0x61c], [0x200e, 0x200f], [0x2028, 0x202e], [0x2066, 0x2069], [0xe0000, 0xe007f]];
+  const holdsBidi = (s) => [...String(s)].some((c) => RANGES.some(([lo, hi]) => c.codePointAt(0) >= lo && c.codePointAt(0) <= hi));
+  const tooltips = (root) => [root, ...root.descendants()].map((e) => e.attrs.title).filter((t) => t !== undefined);
+
+  // a finding's words, as el() draws a string child
+  const poll = intervals.find((i) => i.ms === 15000).fn;
+  statuses.push({ ...status(T + 50000, [{ ...SMBD, key: "k-odd", text: `smbd ${ODD} failed` }]), run_code: "code-odd" });
+  poll();
+  await settle();
+  const need = document.getElementById("need");
+  assert.ok(need.textContent.includes(`smbd ${SHOWN} failed`), need.textContent);
+  assert.ok(!holdsBidi(need.textContent));
+
+  // a session's name, and its folder as the chip's tooltip
+  const strip = await pollClaude(CLAUDE({ sessions: [SESS(`n${ODD}`, "working", { folder: `/srv/${ODD}` })] }));
+  assert.equal(strip.children[0].attrs.title, `/srv/${SHOWN}`);
+  assert.ok(strip.textContent.includes(`n${SHOWN}`) && !holdsBidi(strip.textContent));
+  assert.ok(!tooltips(strip).some(holdsBidi), tooltips(strip));
+
+  // a host's notes: the box holds them as stored, since a save writes them back; a known item is drawn written out, its
+  // Expected asks in written-out words and sends the key as stored, and a refusal's words (setText) are written out
+  gets["/api/notes"] = { notes: { hub: `keep ${ODD}` }, expected: { hub: [] },
+    known: { hub: [{ tool: "security", key: `listen:tcp/${ODD}`, text: `nc ${ODD}`, since: T - 60 }] } };
+  const card = { id: "host@hub", tool: "host", title: "hub", order: 100, color: "green",
+    sections: [{ host: "hub", run_id: 1, markdown: "ok", updated: T, grey: null, color: "green" }] };
+  statuses.push({ ...status(T + 50010, []), run_code: "code-odd", cards: [card] });
+  poll();
+  await settle();
+  const art = document.getElementById("cards").children[0];
+  runs.push({ lines: [{ out: "host detail\n" }, DONE] });
+  listeners.click({ target: { closest: (sel) => (sel === "article.card" ? art : null) }, preventDefault() {} });
+  await settle();
+  await settle();
+  const box = byClass(panelBody(), "hostnotes")[0];
+  const area = box.descendants().find((e) => e.tagName === "TEXTAREA");
+  assert.equal(area.value, `keep ${ODD}`);
+  assert.ok(box.textContent.includes(`security listen:tcp/${SHOWN}`) && box.textContent.includes(` nc ${SHOWN}`) &&
+    !holdsBidi(box.textContent), box.textContent);
+  confirms.length = 0;
+  sent.length = 0;
+  answers.push({ status: 409, body: { error: `refused: ${ODD}` } });
+  named(box, "Expected").click();
+  await settle();
+  assert.deepEqual(confirms, [`Mark listen:tcp/${SHOWN} as expected on hub? It turns green and stops counting.`]);
+  assert.deepEqual(sent, [["/api/expected", { tool: "security", host: "hub", key: `listen:tcp/${ODD}`, expected: true,
+    code: "code-odd" }]]);
+  assert.equal(byClass(box, "tap-say").at(-1).textContent, `409 refused: ${SHOWN}`);
+  document.getElementById("panel").close();
+});

@@ -446,3 +446,57 @@ test("a detail block is drawn in place in a run, one inside it too, and left out
   assert.equal(ctx.worst, "fail");    // a detail's rows colour the run as the run shows them
   assert.match(renderMarkdown(text, { textOnly: true }), /<pre class="code"><code>\*\*By package/);    // Claude's words: code
 });
+
+// -- hkcore/blocks.py BIDI is written out wherever text is drawn, and kept where the page reads it back ---------------
+
+const CP = (n) => String.fromCodePoint(n);
+const BS = "\\";
+const RLO = CP(0x202e), LSEP = CP(0x2028), TAG = CP(0xe0041), BEL = CP(7), FFFD = CP(0xfffd);
+const ODD = `a${RLO}b${LSEP}c${TAG}d`;    // a bidi override, a line separator and a tag character
+const ODD_SHOWN = `a${BS}u202eb${BS}u2028c${BS}U000e0041d`;
+const BIDI_RANGES = [[0x61c, 0x61c], [0x200e, 0x200f], [0x2028, 0x202e], [0x2066, 0x2069], [0xe0000, 0xe007f]];
+const holdsBidi = (s) => [...s].some((c) => BIDI_RANGES.some(([lo, hi]) => c.codePointAt(0) >= lo && c.codePointAt(0) <= hi));
+const drawn = (h) => h.replace(/ data-(?:action|spec)="[^"]*"/g, "");    // what is data, not drawn (the next test)
+
+test("every kind of block draws a bidi mark, a separator and a tag character written out, and a BEL as U+FFFD", () => {
+  const forms = {
+    paragraph: `x ${ODD}${BEL} y`, heading: `# ${ODD}${BEL}`, list: `- ${ODD}${BEL}`,
+    table: `| ${ODD}${BEL} | b |\n|---|---|\n| c | ${ODD} |`, codeSpan: `\`${ODD}${BEL}\``,
+    linkLabel: `[${ODD}${BEL}](https://example.org/)`,
+    status: "```status\n" + `warn [k] ${ODD}${BEL}\n${ODD}${BEL}\n` + "```\n",    // a finding and a bad line
+    log: "```log title\n" + `${ODD}${BEL}\n` + "```\n", code: "```sh\n" + `${ODD}${BEL}\n` + "```\n",
+    action: "```action\n" + JSON.stringify({ label: ODD, tool: "t", args: { a: ODD } }) + "\n```\n",
+    actionAscii: "```action\n" + `{"label": "a${BS}u202eb${BS}u2028c${BS}udb40${BS}udc41d", "tool": "t"}` + "\n```\n",
+    chart: "```chart\n" + JSON.stringify({ title: ODD, series: { s: [1, 2] } }) + "\n```\n",
+  };
+  for (const [what, text] of Object.entries(forms)) {
+    for (const ctx of what === "actionAscii" ? [{}] : [{}, { textOnly: true }]) {    // as code, that one is ASCII
+      const h = drawn(renderMarkdown(text, ctx));
+      assert.ok(!holdsBidi(h), `${what}: ${h}`);
+      assert.ok(h.includes(ODD_SHOWN), `${what}: ${h}`);
+      assert.ok(!h.includes(BEL) && (!text.includes(BEL) || h.includes(FFFD)), `${what}: ${h}`);
+      onlyOwnTags(h);
+    }
+  }
+  assert.match(renderMarkdown(forms.action, {}), new RegExp(`<button[^>]*>${ODD_SHOWN.replaceAll(BS, BS + BS)}</button>`));
+  assert.equal(esc(`${ODD}${BEL}<`), `${ODD_SHOWN}${FFFD}&lt;`);
+});
+
+test("a fix's confirm makes a control or a separator a space first, then writes out the rest, as the TUI's does", () => {
+  const a = { tool: `t${LSEP}${RLO}x`, host: `h${TAG}`, args: { [`k${BEL}`]: `v${LSEP}${LSEP} w${CP(0x2066)}` } };
+  assert.equal(confirmText(a), `Run t ${BS}u202ex on h${BS}U000e0041 with k=v w${BS}u2066?`);
+  assert.equal(confirmText(a, `Restart${LSEP}${RLO}it`, `does${TAG}\nthis`), `Restart ${BS}u202eit on h${BS}U000e0041?\ndoes${BS}U000e0041 this`);
+});
+
+test("a button's action, a chart's spec and a link's target are data: they come back as the tool wrote them", () => {
+  for (const odd of [RLO, LSEP, TAG]) {
+    const arg = `x${odd}y`;
+    const h = renderMarkdown("```action\n" + JSON.stringify({ label: `L${odd}`, tool: "t", args: { a: arg } }) + "\n```\n", {});
+    assert.equal(JSON.parse(unesc(/data-action="([^"]*)"/.exec(h)[1])).args.a, arg);
+    const c = renderMarkdown("```chart\n" + JSON.stringify({ title: `T${odd}`, series: { s: [1, 2] } }) + "\n```\n", {});
+    assert.equal(JSON.parse(unesc(/data-spec="([^"]*)"/.exec(c)[1])).title, `T${odd}`);
+    if (odd === LSEP) continue;    // a space to a link's target, which then is no link
+    const l = renderMarkdown(`[x](https://example.org/a${odd}b)`, {});
+    assert.equal(unesc(/href="([^"]*)"/.exec(l)[1]), `https://example.org/a${odd}b`);
+  }
+});

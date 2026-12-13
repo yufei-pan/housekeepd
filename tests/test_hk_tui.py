@@ -24,8 +24,9 @@ import pytest
 
 from hk_testlib import HK
 from hkcore import cli, sessions, term, tui
+from hkcore.blocks import BIDI
 from hkcore.tui import App    # by name: the private leak gate reads the module's name and this one as a domain
-from test_hk_term import NOW, host_status
+from test_hk_term import NOW, ODD, ODD_SHOWN, host_status, written_out
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 TOKEN = "tui-test-token"
@@ -340,6 +341,30 @@ def test_a_fix_button_posts_what_the_page_posts():
     assert tui.confirm_words(dict(a, fix_label=None), tools) == "Run unit-restart on hub with unit=smbd?"
     assert tui.confirm_words({"tool": "reboot", "host": "hub", "args": {}}) == "Run reboot on hub?"
 
+
+
+def test_a_fix_confirm_makes_a_control_or_separator_a_space_first_then_writes_out_the_rest_as_the_page_does():
+    ls, rlo, tag = chr(0x2028), chr(0x202E), chr(0xE0041)
+    a = {"tool": "t" + ls + rlo + "x", "host": "h" + tag, "args": {"k\x07": "v" + ls + ls + " w" + chr(0x2066)}}
+    assert tui.confirm_words(a) == "Run t %sx on h%s with k=v w%s?" % (written_out(rlo), written_out(tag),
+                                                                       written_out(chr(0x2066)))
+    tools = [{"name": "t" + ls + rlo + "x", "description": "does" + tag + "\nthis"}]
+    assert tui.confirm_words(dict(a, fix_label="Restart" + ls + rlo + "it"), tools) == (
+        "Restart %sit on h%s?\ndoes%s this" % (written_out(rlo), written_out(tag), written_out(tag)))
+
+
+def test_a_case_draws_bidi_characters_written_out_in_hk_show_and_its_row_and_a_separator_ends_no_line():
+    c = case_detail(23, title="t " + ODD, evidence="first " + ODD + "\nsecond",
+                    lines=[{"id": 1, "ts": NOW, "kind": "tool", "text": "ran " + ODD + "\nmore", "detail": "out " + ODD + "\nend"}])
+    whole = cli.case_text(c, detail=True)
+    assert not re.search("[%s]" % BIDI, whole)
+    assert "\nt %s\n" % ODD_SHOWN in whole and "\nEvidence:\n  first %s\n  second\n" % ODD_SHOWN in whole
+    assert "ran %s\n" % ODD_SHOWN in whole and " more\n" in whole and " out %s\n" % ODD_SHOWN in whole
+    assert "\u25b8 2 lines of output folded" in cli.case_text(c)    # the separator in the output ends no line
+    st = status()
+    next(x for x in st["open_cases"] if x["id"] == 25)["title"] = ODD
+    line = tui.row_line(next(r for r in tui.rows_of(st) if r.key == "c:25"), 200)[0]
+    assert ODD_SHOWN in line and not re.search("[%s]" % BIDI, line)
 
 def test_the_tools_form_posts_what_the_page_posts():
     t = {"name": "journal", "params": {"unit": {"type": "text", "default": "all"}, "grep": {"type": "text", "default": ""},

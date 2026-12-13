@@ -1,5 +1,6 @@
 import base64
 import datetime
+import json
 import socket
 import threading
 from email.header import decode_header, make_header
@@ -856,6 +857,58 @@ def test_attempt_sends_exactly_shown_body(store):
     assert sent == [notify.shown_body(raw, known)]
     assert notify.shown_body(raw, known) == "� span [redacted] --token=[redacted]"
 
+
+
+def written_out(c):
+    """A character of blocks.BIDI as every client writes it out (bidi_escaped)."""
+    return chr(92) + ("U%08x" % ord(c) if ord(c) > 0xFFFF else "u%04x" % ord(c))
+
+
+KEY_ID = "AKIA" + "QX7V2MZK4PLN8RTB"    # made up, the shape of an access key id: a pattern of the redaction finds it
+LS, RLO, TAG = chr(0x2028), chr(0x202E), chr(0xE0041)
+
+
+def fake_sender(store):
+    sent = []
+    config = Config(ntfy_url="https://ntfy/hk", page_url=PAGE, timezone="UTC")
+    return Notifier(store, config, send=lambda url, title, body, priority, click, actions=None:
+                    sent.append((title, body, [a["label"] for a in actions or ()]))), sent
+
+
+def test_a_push_writes_out_every_bidi_character_after_the_redaction(store):
+    from hkcore.blocks import _BIDI_CHARS
+    members = [chr(c) for c in range(0x110000) if _BIDI_CHARS.fullmatch(chr(c))]
+    n, sent = fake_sender(store)
+    pid = store.queue_push("fail", "t", "b", 4, T)
+    for c in members:
+        actions = json.dumps([{"label": "L" + c + "z", "url": PAGE}])
+        assert n._attempt(notify._row(pid, "fail", "t" + c + "x", "b" + c + "y\nz", 4, actions=actions), T) is True
+        one = " " if c in (LS, chr(0x2029)) else written_out(c)    # a title and a label are one line: a separator a space
+        assert sent.pop() == ("t%sx" % one, "b%sy\nz" % written_out(c), ["L%sz" % one]), hex(ord(c))
+    # written out before the patterns read the text, the escape's last hex digit would join the token, which would show
+    for c in (LS, TAG):
+        actions = json.dumps([{"label": "x" + c + KEY_ID, "url": PAGE}])
+        n._attempt(notify._row(pid, "fail", "seen" + c + KEY_ID, "seen" + c + KEY_ID, 4, actions=actions), T)
+        title, body, labels = sent.pop()
+        assert KEY_ID[4:12] not in title + body + labels[0] and "[redacted]" in body, (title, body, labels)
+
+
+def test_a_summary_and_the_digest_write_out_bidi_characters_after_the_redaction(store):
+    n, sent = fake_sender(store)
+    odd = "a" + RLO + "b" + LS + "c" + TAG
+    for i in range(6):
+        store.queue_push("fail", "host%d: %s%s" % (i, odd, KEY_ID), "b", 4, T)
+    n.pump(T)
+    n.pump(T + WINDOW_S + 1)
+    title, body, _ = sent[-1]
+    assert title == "housekeepd: 2 more alerts"
+    shown = "a%sb c%s[redacted]" % (written_out(RLO), written_out(TAG))    # one line: the separator a space
+    assert body.splitlines() == ["host4: " + shown, "host5: " + shown]
+    status = {"verdict": {"text": "1 thing needs you", "need_you": 1, "notes": 0},
+              "findings": [{"tool": "x", "host": "hub", "key": "k", "level": "warn", "text": odd + KEY_ID}]}
+    assert n.maybe_digest(T + WINDOW_S + 2, status) is True
+    body = sent[-1][1]
+    assert "warn hub: " + shown in body.splitlines() and KEY_ID[4:12] not in body
 
 def test_digest_has_one_line_per_tool_off_and_never_cuts_them():
     many = dict(STATUS, findings=[{"tool": "t", "host": "h", "key": "k%d" % i, "level": "warn", "text": "f" * 250}

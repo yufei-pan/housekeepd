@@ -647,6 +647,20 @@ def test_a_planted_title_goes_into_the_notes_cut_and_quoted(store, book):
     assert store.host_note("vps").count("\n") == 0
 
 
+
+def test_a_title_goes_into_the_notes_with_its_bidi_characters_written_out_after_the_redaction(store, book):
+    """A title quoted into the notes has blocks.BIDI written out, as every client draws it (a separator is a space: the
+    line is one line), and only after the redaction: written out first, the escape's last hex digit would join a token
+    right after a separator or a tag character, which its pattern would then no longer find."""
+    rlo, ls, tag = chr(0x202E), chr(0x2028), chr(0xE0041)
+    cid, _ = capture(store, book, title="gnp" + rlo + "exe" + ls + "sh" + tag)
+    assert book.teach(cid, "noise", NOW) == 'noise: "gnp%su202eexe sh%sU000e0041" (2026-11-01)' % (chr(92), chr(92))
+    key_id = "AKIA" + "QX7V2MZK4PLN8RTB"    # made up, the shape of an access key id
+    for odd in (ls, tag):
+        cid, _ = capture(store, book, title="seen" + odd + key_id + " here")
+        line = book.teach(cid, "noise", NOW)
+        assert key_id[4:12] not in line and "[redacted]" in line, line
+
 def test_notes_over_the_limit_refuse_further_taps(store, book):
     store.set_host_note("vps", "n" * (HOST_NOTES_MAX - 10), NOW)
     cid, _ = capture(store, book)
