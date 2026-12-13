@@ -1810,10 +1810,10 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: on a RHEL host that stays on an older minor release under Red Hat's Extended Update Support
   (or AUS, E4S, TUS), a known-exploited kernel CVE whose fix for that release Red Hat lists only under the
-  extended-support product reads open, with a push. The push names the main release's newer build when the main
-  product lists one above the host; when the main product has a word that says the flaw stands (`Fix deferred`, say),
-  it names no build and reads "no fix yet" with Red Hat's word ("no fix" for `Will not fix` and `Out of support
-  scope`). It stays open until the host runs the main release's fix, once Red Hat lists one there.
+  extended-support product reads open, with a push. When the main product has a word that says the flaw stands (`Fix
+  deferred`, say), the push names no build and reads "no fix yet" with Red Hat's word ("no fix" for `Will not fix` and
+  `Out of support scope`); else it names the main release's newer build above the host. It stays open until the host
+  runs the main release's fix, once Red Hat lists one there.
 - Why: Rocky and Alma follow only the main product; reading the extended-support products made a Rocky host on an
   older minor kernel name a build Rocky never ships; the watch can't see a RHEL host's subscription.
 - Revisit when: a RHEL host on an extended-support release joins the watched hosts.
