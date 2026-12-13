@@ -2311,3 +2311,38 @@ entries go last, in the same commit as the change:
   see. Escape what a viewer can't draw alike once, where the text is stored, so the clients can't disagree. Where
   the requester's field names are known only from its docs, log the key names, each with its type (never the values), of
   the real requests from the first day, so the field list is read from them and not guessed.
+
+## 2026-12-13 An ask rule only where a person's word is the contract
+- Changed: what a turn's settings hold (`agentrules.settings_for`, passed to Claude Code as `--settings`). `ask` is one
+  rule per loaded tool only a person starts (`Bash(*hk run *<name>*)`, for a tool marked `person_only` and not
+  `page_only`, read from the tools loaded at each spawn), in place of one per `hk` word that isn't a read, the `hk tool`
+  verbs, three rules on the root (`Bash(* /)`, `Bash(*grep * / *)`, `Bash(*rg * / *)`), `HK_CASE` and the walks of an
+  off-limits disk's parent. `deny` gains what is never right from a turn: `find /`, `/*` as a word, a command that
+  names an off-limits disk's parent folder whole (asked before), any command that says `HK_CASE` (asked before), and
+  the `hk` verbs the CLI refuses a turn (`ask`, `prompt`, `prompts`, `tui`, `tool approve`, `tool reject`), whose
+  refusal `env -u HK_AGENT` lifts. A new key, `autoMode`, gives Claude Code's auto mode classifier its own rules
+  (`$defaults`) and one `soft_deny` entry for housekeepd's standing changes (a safe-list approval, an Expected, the
+  trusted host notes, turning off or removing a tool, closing another case, `HK_AGENT`), unless the user's own message
+  asked for it. A site settings file's `autoMode` is checked for its shape as its rule lists are (an object; each of
+  `environment`, `allow`, `soft_deny` and `hard_deny` a list of strings) and joined list by list after the core's, with
+  `$defaults` once: before, the key passed through as the site gave it, and nothing of the core's was in it.
+  `cli.TOOL_VERBS` is a tuple: its booleans said which verbs asked, and nothing reads that now. A block's line on the
+  case ends with Claude Code's own reason from its `permission_denied` event, read as a prompt's reason is; a prompt
+  from the one ask rule, which Claude Code sends with no words, says why in the door's own words.
+- Why we had to change: the user, 2026-12-12: "I cannot be expected to be there and keep pressing allow. as
+  realistically I don't have time to read 120 lines of python and approve every 5 seconds. I am just going to press
+  allow. So this design must not continue. only ask me permission for stuff the classifier find potentially
+  dangerous." In the 30 days to 2026-12-13 housekeepd's turns raised 87 command prompts, 80 of them allowed; about 71
+  came from housekeepd's own ask rules (27 from the rules on the root, all from subagents: a `cd /` and " / " inside a
+  search pattern; 44 from `hk` words, about half of them reads or help, such as `hk case 1254` and `hk tell --help`),
+  4 from the site's, and none from the classifier.
+- Original design was wrong because: an ask rule matches text, not what a command does, and in auto mode it still
+  prompts on every match ("The classifier cannot auto-approve a matching action", Claude Code's permissions docs). A
+  rule written for a rare write fired on reads, on help and on words in a pattern, and it took each such call away
+  from the classifier, which never saw it. The tap was meant as the guard, and nobody reads 87 of them (2026-11-07 "A
+  tap nobody reads is no control").
+- Lesson: where a judge that reads intent decides (Claude Code's auto mode classifier), keep an ask rule only where the
+  person's Allow is the contract, read by a door of ours (a run only a person may start); refuse with a deny what is
+  never right whoever asks, and say what a deny's words also catch; and tell the judge in its own prose what your
+  standing changes are. Where a site's settings join the core's, every list joins after the core's, the judge's too,
+  and none replaces it.

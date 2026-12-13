@@ -121,7 +121,7 @@ Commands:
                 hk case <id> should-push      triage should have pushed it (also: missed, should-have-pushed)
                 hk case <id> expected         its security item is fine: Expected from now on (also: expect)
               a suggestion's too; after dismiss, accept or task every later word is the reason:
-                hk case <id> accept           Claude carries it out, and each change takes a tap (also: accepted)
+                hk case <id> accept           Claude carries it out (also: accepted)
                 hk case <id> task             keep it for later, with no expiry (also: make-it-a-task)
                 hk case <id> dismiss [reason...]   close it; the scout reads the reason
   resolve     you or Claude fixed it (also: resolved, fixed); every word after the id is the reason:
@@ -2147,9 +2147,11 @@ def cmd_scout(client, argv):
     return 0
 
 
-# Each `hk tool` verb, lower case: True when it takes a tap under HK_AGENT (the agent's ask rules are built from this).
-TOOL_VERBS = {"propose": False, "approve": True, "reject": True, "rm": True, "remove": True, "delete": True,
-              "disable": True, "off": True, "enable": True, "on": True}
+# Each `hk tool` verb, lower case: the one table `cmd_tool` dispatches from.
+TOOL_VERBS = ("propose", "approve", "reject", "rm", "remove", "delete", "disable", "off", "enable", "on")
+# The `hk tool` verbs that are the user's: `agent_refusal` refuses them under HK_AGENT, and a turn's deny rules name
+# them, with AGENT_REFUSED's verbs.
+TOOL_REFUSED = ("approve", "reject")
 _TOOL_OFF = ("disable", "off")
 _TOOL_REMOVE = ("rm", "remove", "delete")
 _TOOL_OPTIONS = {"flags": ("--json",), "repeated": ("--replaces",), "words_from": 2}
@@ -2477,9 +2479,10 @@ AGENT_REFUSED = {"ask": "an agent doesn't type as the user: hk ask is the user's
 
 
 def agent_refusal(argv, env):
-    """Why Claude Code's own `hk` won't run this command line (`HK_AGENT` set), or None. Its permission rules match the
-    words as written, in the one way `hk` documents, so what they'd miss is refused here: the verbs that are the user's,
-    a verb not in lower case, and an option before the verb. This narrows an agent; it doesn't wall it in."""
+    """Why Claude Code's own `hk` won't run this command line (`HK_AGENT` set), or None: the verbs that are the user's
+    (AGENT_REFUSED, TOOL_REFUSED), which a turn's deny rules also name, and what those rules, which match the words as
+    written in the one way `hk` documents, would miss: a verb not in lower case and an option before the verb. This
+    narrows an agent; it doesn't wall it in."""
     if "HK_AGENT" not in env or not argv:
         return None
     first = argv[0]
@@ -2494,9 +2497,9 @@ def agent_refusal(argv, env):
         if argv[1].startswith("-") and argv[1] not in ("-h", "--help"):
             return "options go after the verb: hk tool <verb> ..."
         words = [w.lower() for w in argv[1:] if not w.startswith("-")]    # anywhere: `hk tool 7 --replaces x approve`
-        if words and words[0] != "propose" and not {"approve", "reject"}.isdisjoint(words):
+        if words and words[0] != "propose" and not set(TOOL_REFUSED).isdisjoint(words):
             return "an agent approves no tool, its own or another's: that is the user's"
-        if len(words) > 1 and words[0] not in TOOL_VERBS and not TOOL_VERBS.keys().isdisjoint(words):
+        if len(words) > 1 and words[0] not in TOOL_VERBS and not set(TOOL_VERBS).isdisjoint(words):
             return "the verb comes first for an agent: hk tool <verb> <name>"    # its permission rules match so
         if argv[1] != argv[1].lower():
             return "write the verb in lower case: hk tool %s" % argv[1].lower()

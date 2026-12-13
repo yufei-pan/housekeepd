@@ -111,7 +111,7 @@ NO_RESOLVE = {    # kinds that never take Resolve, and why: each has its own wor
     "suggestion": "a suggestion is accepted, kept as a task or dismissed (Done, once accepted)"}
 IDEA_TAPS = {"new": ("accept", "task", "dismiss"), "task": ("accept", "dismiss"), "accepted": ("dismiss",)}
 RETRY_TAPS = ("accept", "dismiss")    # an accepted idea whose turn failed: Accept starts it again
-ACCEPT_WORDS = "The user accepted this suggestion. Work out the steps and carry them out; each change takes a tap."
+ACCEPT_WORDS = "The user accepted this suggestion. Work out the steps and carry them out."
 IDEA_DONE_IDLE = "done: idle for 7 days"    # an accepted idea nobody closed: no person's reason
 IDEA_RECENT_S = 90 * 86400    # how far back the scout is told of closed ideas one by one
 #   three months, the user kept it (2026-11-14): the oldest idea is 8 days old, so none has aged past it yet; older

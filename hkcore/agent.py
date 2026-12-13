@@ -29,7 +29,7 @@ import traceback
 import urllib.parse
 import uuid
 
-from hkcore import agentrules, scrub, triage
+from hkcore import agentrules, scrub, toolspec, triage
 from hkcore.blocks import BIDI, one_line, strip_spans
 from hkcore.cases import IDLE_STATES, REPLACED, look_on
 from hkcore.notify import PRIORITY, clean_text, shown_body
@@ -134,6 +134,12 @@ ALLOW_WHY = ("This command or plan holds what reads as a secret, which housekeep
 # decides its Allow and Deny buttons (`prompt_push`) and so reads this line as text, not as a reason.
 WHY_LEAD = "Why Claude Code asked: "
 NO_REASON = "Claude Code gave no reason"
+# What a block's line (`_blocked`) says before Claude Code's reason for it, its event's own fields read as a prompt's are
+BLOCK_WHY_LEAD = " \u2014 Claude Code's reason: "
+# Why a turn's prompt asked when it came from the core's ask rule on a run of a tool only a person starts
+# (agentrules.ask_rules), filled with the tool's name: the door's own first words. Claude Code names no rule there (the
+# 2026-11-04 probe's ask-rule requests: type `rule`, no text)
+PERSON_ONLY_ASKED = toolspec.PERSON_ONLY_WHO + ": housekeepd's rule asks you, and your Allow lets this command run it"
 _BIDI_CHARS = re.compile("[%s]" % BIDI)
 
 
@@ -598,8 +604,13 @@ class AgentRunner:
     def _rules(self, kind=""):
         """(settings JSON, system prompt) for a spawn of this kind, read fresh. RulesError when a file they need can't be
         used."""
-        settings = agentrules.settings_for(self.config, self.hosts, kind)
+        settings = agentrules.settings_for(self.config, self.hosts, kind, self._person_only())
         return json.dumps(settings), agentrules.system_prompt(self.config, self.hosts, kind)
+
+    def _person_only(self):
+        """The loaded tools only a person starts, read now from the one shared dict the engine reloads in place: a tool
+        that comes or goes after a spawn is in the next spawn's rules, and a run the rules miss is the door's to refuse."""
+        return agentrules.person_only_tools(self.cases.tools)
 
     def off_reason(self):
         """"" when Claude Code can be run, else why it can't."""
@@ -1540,9 +1551,7 @@ class AgentRunner:
         questions = self._shown_questions(tool_input) if kind == "question" else None
         subject = self._subject(kind, tool, shown, questions, tool_input)
         description = request.get("description")
-        known = self.config.secrets()
-        why = _words_cut(bidi_escaped(self._seen(scrub.cut(prompt_why(request), 4 * PROMPT_WHY_MAX, known))),
-                         PROMPT_WHY_MAX)
+        why = self._why(self._asked_fields(request, kind, name, tool_input))
         with self._lock:
             closing = proc.stdin is None or self._case(proc.case_id)["agent_state"] == "closing"
             if not closing:
@@ -1568,6 +1577,25 @@ class AgentRunner:
                 proc.stop_at = self.clock()
         if first:
             self._say(proc, "agent", "Claude Code asked about %s after its input closed: stopping it" % tool)
+
+    def _why(self, fields):
+        """`prompt_why`'s line of `fields` (a request's, or a `permission_denied` event's), in the form a row or a line
+        keeps: read to at most 4 * PROMPT_WHY_MAX bytes, redacted, cut to PROMPT_WHY_MAX characters, its bidi characters
+        escaped (`_open_prompt` says why in that order)."""
+        known = self.config.secrets()
+        return _words_cut(bidi_escaped(self._seen(scrub.cut(prompt_why(fields), 4 * PROMPT_WHY_MAX, known))),
+                          PROMPT_WHY_MAX)
+
+    def _asked_fields(self, request, kind, name, tool_input):
+        """The request's reason fields, with `PERSON_ONLY_ASKED` as its reason when the request says an ask rule asked
+        (type `rule`) and gives no text, and its Bash command holds a run of a tool only a person starts: that rule is
+        the core's, and its prompt is how a person lets the turn run the tool."""
+        if kind != "tool" or name != "Bash" or request.get("decision_reason_type") != "rule" \
+                or (isinstance(request.get("decision_reason"), str) and request["decision_reason"].strip()) \
+                or not isinstance(tool_input, dict):
+            return request
+        run = agentrules.person_only_run(tool_input.get("command"), self._person_only())
+        return request if run is None else {**request, "decision_reason": PERSON_ONLY_ASKED % run}
 
     def _shown_questions(self, tool_input):
         """A question prompt's `questions`, each string redacted by itself, so what comes back from a client can be matched."""
@@ -1609,14 +1637,16 @@ class AgentRunner:
             if asked is not None:
                 self._prompt_over(id, asked, outcome)
 
-    def _blocked(self, proc, id, tool, by="blocked by a rule"):
-        """One `agent` line per tool_use id for what a rule, the classifier or a hook stopped; no claude-tool line."""
+    def _blocked(self, proc, id, tool, by="blocked by a rule", why=""):
+        """One `agent` line per tool_use id for what a rule, the classifier or a hook stopped; no claude-tool line. `why`,
+        `_why`'s line of the event that said so, ends it after BLOCK_WHY_LEAD."""
         with self._lock:
             if id in proc.blocked:
                 return
             proc.blocked.add(id)
             running = proc.tools.pop(id, None)
-        self._say(proc, "agent", "%s: %s" % (by, running["text"] if running else tool))
+        reason = BLOCK_WHY_LEAD + why if why else ""
+        self._say(proc, "agent", "%s: %s%s" % (by, running["text"] if running else tool, reason))
 
     def _denials(self, proc, event):
         """A result's permission_denials: a Read a rule stopped shows only here. What a prompt led to isn't a block;
@@ -2018,7 +2048,7 @@ class AgentRunner:
             name = name if isinstance(name, str) else "tool"
             if not known and isinstance(message, str):    # a subagent's call: its own words say what it was
                 name = "%s: %s" % (name, self._seen(one_line(message))[:LABEL_MAX])
-            self._blocked(proc, id if isinstance(id, str) else None, name, by)
+            self._blocked(proc, id if isinstance(id, str) else None, name, by, self._why(event))
             return
         failed = None
         with self._lock:

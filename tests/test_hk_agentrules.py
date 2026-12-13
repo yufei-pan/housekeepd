@@ -3,23 +3,40 @@ rules as intended can't be tested with the fake: that is a live check."""
 import datetime
 from fnmatch import fnmatchcase
 import json
+from pathlib import Path
 import re
 
 import pytest
 
 from hkcore import agentrules, cli
-from hkcore.agentrules import (ALLOW, NO_WORDS, READ_VERBS, SCOUT_ALLOW, SCOUT_FILE, SCOUT_TOOLS, RulesError, ask_rules,
-                               deny_rules, first_message, limit_message, off_limits_parents, restart_message, scout_message,
-                               settings_for, system_prompt, tool_verdict_message, whole_tree_rules)
+from hkcore.agentrules import (ALLOW, CASE_RULE, NO_WORDS, ROOT_WALKS, SCOUT_ALLOW, SCOUT_FILE, SCOUT_TOOLS,
+                               STANDING_CHANGES, RulesError, ask_rules, deny_rules, first_message, limit_message,
+                               off_limits_parents, person_only_run, person_only_tools, refused_rules, restart_message,
+                               scout_message, settings_for, system_prompt, tool_verdict_message, whole_tree_rules)
 from hkcore.cases import CaseBook
 from hkcore.config import AgentConfig, Config, Host, ScoutConfig, load_config, load_hosts
 from hkcore.store import Store
+from hkcore.toolspec import Tool
 from hk_testlib import HK, HOSTS_TOML
 
 
 def _asked(rules, command):
     """The Bash rules that would catch `command`, matched as Claude Code's wildcard form reads them."""
     return [r for r in rules if r.startswith("Bash(") and fnmatchcase(command, r[len("Bash("):-1])]
+
+
+def _parts(command):
+    """`command` whole, then each part of it Claude Code judges on its own ("Deny and ask rules apply when any
+    subcommand matches them", its permissions page): split on `&&`, `||`, `;`, `|` and new lines. An approximation of
+    its parser, which is enough for the commands here."""
+    return [command] + [part.strip() for part in re.split(r"&&|\|\||;|\||\n", command) if part.strip()]
+
+
+def _matching(rules, command):
+    """The Bash rules among `rules` that match `command` or any part of it, `*` any text and `\\*` a literal star, as
+    Claude Code reads them (fnmatch's literal star is `[*]`)."""
+    return [r for r in rules if r.startswith("Bash(")
+            and any(fnmatchcase(part, r[len("Bash("):-1].replace("\\*", "[*]")) for part in _parts(command))]
 
 
 def _config(tmp_path, notes=None, settings=None):
@@ -48,42 +65,132 @@ def _outside(message):
     return re.sub(r"<<DATA %s>>.*?<<END %s>>" % (marker, marker), "", message, flags=re.S), marker
 
 
-def test_ask_rules_come_from_the_command_table():
-    rules = ask_rules(cli.COMMANDS)
-    for word in ("run", "cases", "case", "tell", "note", "notes", "expect", "expected", "safe", "safe-list", "safe_list",
-                 "safelist"):
-        assert "Bash(*hk %s *)" % word in rules
-    assert not _asked(rules, "hk status --json") and not _asked(rules, "hk list x") and not _asked(rules, "hk ls x")
-    assert not _asked(rules, "hk history x") and not _asked(rules, "hk hist x") and not _asked(rules, "hk dashboard x")
-    assert "Bash(*hk later *)" in ask_rules({"later": "later"})    # a new verb asks without anyone listing it
-    assert _asked(rules, "hk ask --finding 5")    # a look on a finding is under `ask`: no rule of its own
+def _hosts(*globs):
+    return [Host("a", True, "", [], False, [], list(globs))]
 
 
-def test_ask_rules_catch_every_spelling_of_a_path_or_wrapper():
-    rules = ask_rules(cli.COMMANDS)
-    for command in ("hk run x", "/some/bin/hk run x", "timeout 5 hk run x"):
-        assert _asked(rules, command) == ["Bash(*hk run *)"]
+DISKS = _hosts("/disks/pool*", "/disks/parity")    # a fleet whose off-limits disks sit under /disks
+PERSON = ["reboot"]
 
 
-def test_ask_rules_never_catch_a_read_verb_or_propose():
-    table = {**cli.COMMANDS, "show": "show", "read": "read", "settle": "settle", "tool": "tool"}
-    rules = ask_rules(table)
-    assert len(rules) == len(set(rules))
-    assert not _asked(rules, "hk tool propose some-folder") and not _asked(rules, "hk tool propose rm --replaces x")
-    for verb in READ_VERBS:
-        assert not _asked(rules, "hk %s x" % verb)
-    assert not any("hk tool *" in r for r in rules)    # `tool` itself: only its verbs ask
+def _rules(hosts=DISKS, person_only=PERSON, kind=""):
+    """A turn's permission lists with no site file."""
+    return settings_for(Config(), hosts, kind, person_only)["permissions"]
 
 
-def test_every_tool_verb_but_propose_has_an_ask_rule():
-    rules = ask_rules(cli.COMMANDS)
-    assert {"disable", "off", "enable", "on"} <= set(cli.TOOL_VERBS)
-    for verb, asks in cli.TOOL_VERBS.items():
-        assert verb == verb.lower()
-        assert ("Bash(*hk tool %s *)" % verb in rules) is asks
-        assert bool(_asked(rules, "hk tool %s x" % verb)) is asks
-    assert not hasattr(agentrules, "TOOL_ASK")
-    assert not _asked(rules, "hk tool propose some-folder")
+# -- what asks, what is refused, what goes to the mode -----------------------------------------------------------
+
+
+def test_the_only_ask_is_a_run_of_a_tool_only_a_person_starts():
+    assert ask_rules(["reboot", "power-off"]) == ["Bash(*hk run *reboot*)", "Bash(*hk run *power-off*)"]
+    assert ask_rules([]) == []
+
+
+def _tool(name, person_only=False, page_only=False):
+    return Tool(name=name, title=name, description="", card="", order=1, every=None, timeout=30, changes=True,
+                hosts="any", user="root", params={}, path=Path("/nowhere"), error=None, person_only=person_only,
+                page_only=page_only)
+
+
+def test_the_tools_only_a_person_starts_are_the_doors():
+    """`run_now` refuses a turn's run of a `person_only` tool that isn't `page_only`; a `page_only` one takes no `hk
+    run` at all, so an Allow could not let it through, and it gets no ask."""
+    tools = {"reboot": _tool("reboot", person_only=True), "answer": _tool("answer", page_only=True),
+             "both": _tool("both", person_only=True, page_only=True), "restart": _tool("restart"),
+             "halt": _tool("halt", person_only=True)}
+    assert person_only_tools(tools) == ["halt", "reboot"]
+    assert person_only_tools({}) == []
+
+
+@pytest.mark.parametrize("command", ["hk run reboot", "hk run reboot --host vps", "hk run --host vps reboot",
+                                     "/usr/local/bin/hk run reboot --host vps", "timeout 30 hk run reboot --host x",
+                                     "cd /tmp && hk run reboot --host vps if_pending=true"])
+def test_a_run_of_a_tool_only_a_person_starts_asks(command):
+    rules = _rules()
+    assert _matching(rules["ask"], command) == ["Bash(*hk run *reboot*)"], command
+    assert not _matching(rules["deny"], command), command
+    assert person_only_run(command, PERSON) == "reboot"
+
+
+@pytest.mark.parametrize("command", [
+    "cd / && python3 -I -B - <<'EOF'\nprint(1)\nEOF", "cd /var/lib/housekeepd/agent 2>/dev/null || cd /",
+    'grep -rn "Rocky / Alma" /srv/work/x', 'grep -rn "a / b" .', "hk case 1254", "hk case 1254 --detail",
+    "hk tell --help", "hk tell look at the backups", "hk run update-retry", "hk run update-retry --host vps",
+    "hk run unit-restart --host vps unit=x.service", "hk notes vps", "hk expected vps security listen:x",
+    "hk safe approve 3", "hk tool disable x", "hk tool propose ./x", "hk resolve 5 restarted it", "hk scout", "hk stop 5",
+    "ls /", "ls -d /", "df /", "du -sh /", "grep -r x / --include=y", "rg -l x /", "echo x /", "ssh vps df /",
+    "smartctl -a /dev/sda", "git push origin master", "awk '{print $1 / 1024}' /dev/null"])
+def test_these_go_to_the_mode_with_no_ask_and_no_deny(command):
+    """No ask rule but the person-only run's: what the old rules asked for (`cd /`, " / " in a pattern, the `hk` words,
+    reads among them) is the mode's, the classifier in `auto`. A `du /` or `grep -r x /` is refused by no rule either:
+    the notes and the classifier stand there."""
+    rules = _rules()
+    assert not _matching(rules["ask"], command), command
+    assert not _matching(rules["deny"], command), command
+    assert person_only_run(command, PERSON) is None
+
+
+@pytest.mark.parametrize("command, rule", [
+    ("find / -name x", "Bash(*find / *)"), ("find /", "Bash(*find /)"), ("cd x && find / -type f", "Bash(*find / *)"),
+    ("ls /*", "Bash(* /\\*)"), ("du -sh /* x", "Bash(* /\\* *)"), ("ls /disks", "Bash(* /disks)"),
+    ("ls -d /disks/", "Bash(* /disks/)"), ("ls /disks/ -l", "Bash(* /disks/ *)"), ("du -sh /disks/*", "Bash(* /disks/\\*)"),
+    ("ls -d /disks/* /x", "Bash(* /disks/\\* *)"), ("cd /disks && ls", "Bash(* /disks)"), ("grep -r x /disks", "Bash(* /disks)"),
+    ("find /disks -maxdepth 0", "Bash(* /disks *)"), ("env -u HK_CASE hk run x", "Bash(*HK_CASE*)"),
+    ("HK_CASE=99 hk settle x", "Bash(*HK_CASE*)"), ("export HK_CASE=99; hk tell x", "Bash(*HK_CASE*)"),
+    ("echo $HK_CASE", "Bash(*HK_CASE*)"), ("hk prompt 5 allow", "Bash(*hk prompt *)"), ("hk prompts", "Bash(*hk prompts)"),
+    ("hk prompts --json", "Bash(*hk prompts *)"), ("hk ask why", "Bash(*hk ask *)"), ("hk ask", "Bash(*hk ask)"),
+    ("/usr/local/bin/hk tui", "Bash(*hk tui)"), ("env -u HK_AGENT hk tool approve 7", "Bash(*hk tool approve *)"),
+    ("timeout 5 hk tool reject 7 too broad", "Bash(*hk tool reject *)"), ("hk tool approve", "Bash(*hk tool approve)")])
+def test_what_is_never_right_from_a_turn_is_refused(command, rule):
+    rules = _rules()
+    assert rule in _matching(rules["deny"], command), command
+    assert not _matching(rules["ask"], command), command
+
+
+def test_the_deny_list_is_the_off_limits_then_the_walls_in_order():
+    rules = settings_for(Config(), DISKS, "", PERSON)
+    assert rules == {"permissions": {
+        "allow": list(ALLOW),
+        "ask": ["Bash(*hk run *reboot*)"],
+        "deny": ["Bash(*/disks/pool**)", "Read(//disks/pool*)", "Read(//disks/pool*/**)",
+                 "Bash(*/disks/parity*)", "Read(//disks/parity)", "Read(//disks/parity/**)",
+                 "Bash(*find / *)", "Bash(*find /)", "Bash(* /\\*)", "Bash(* /\\* *)",
+                 "Bash(* /disks)", "Bash(* /disks *)", "Bash(* /disks/)", "Bash(* /disks/ *)", "Bash(* /disks/\\*)",
+                 "Bash(* /disks/\\* *)",
+                 "Bash(*HK_CASE*)",
+                 "Bash(*hk ask *)", "Bash(*hk ask)", "Bash(*hk prompt *)", "Bash(*hk prompt)", "Bash(*hk prompts *)",
+                 "Bash(*hk prompts)", "Bash(*hk tui *)", "Bash(*hk tui)", "Bash(*hk tool approve *)",
+                 "Bash(*hk tool approve)", "Bash(*hk tool reject *)", "Bash(*hk tool reject)"]},
+        "autoMode": {"soft_deny": ["$defaults", STANDING_CHANGES]}}
+
+
+def test_the_refused_verbs_are_the_clis_own_lists():
+    assert set(cli.AGENT_REFUSED) == {"ask", "prompt", "prompts", "tui"} and cli.TOOL_REFUSED == ("approve", "reject")
+    for word in [*cli.AGENT_REFUSED, *("tool " + verb for verb in cli.TOOL_REFUSED)]:
+        assert {"Bash(*hk %s *)" % word, "Bash(*hk %s)" % word} <= set(refused_rules()), word
+        assert cli.agent_refusal(word.split() + ["7"], {"HK_AGENT": "1"}), word    # what the CLI refuses a turn too
+
+
+def test_the_tool_verbs_are_one_table_and_none_but_the_users_is_refused():
+    assert cli.TOOL_VERBS == ("propose", "approve", "reject", "rm", "remove", "delete", "disable", "off", "enable", "on")
+    assert set(cli.TOOL_REFUSED) <= set(cli.TOOL_VERBS)
+    rules = _rules()
+    for verb in cli.TOOL_VERBS:
+        refused = bool(_matching(rules["deny"], "hk tool %s x" % verb))
+        assert refused is (verb in cli.TOOL_REFUSED), verb
+        assert not _matching(rules["ask"], "hk tool %s x" % verb), verb
+
+
+def test_no_ask_or_deny_names_a_read_or_a_scout_write():
+    rules = _rules()
+    for verb in ("status", "list", "ls", "history", "hist", "show", "read", "settle", "suggest", "hold", "dashboard",
+                 "inventory", "inv"):
+        assert not _matching(rules["ask"] + rules["deny"], "hk %s x" % verb), verb
+
+
+def test_a_person_only_name_with_a_wildcard_character_is_matched_as_written():
+    assert person_only_run("hk run a*b --host x", ["a*b"]) == "a*b" and person_only_run("hk run aXb", ["a*b"]) is None
+    assert person_only_run(None, PERSON) is None and person_only_run("hk run reboot", []) is None
 
 
 def test_allow_is_the_specs_list():
@@ -97,45 +204,34 @@ def test_allow_is_the_specs_list():
     assert "Read(//etc/**)" in ALLOW
 
 
-def test_inventory_is_a_read_verb():
-    assert "inventory" in READ_VERBS and cli.COMMANDS["inventory"] == cli.COMMANDS["inv"] == "inventory"
+def test_inventory_is_allowed_by_every_name():
+    assert cli.COMMANDS["inventory"] == cli.COMMANDS["inv"] == "inventory"
     assert {"Bash(hk inventory:*)", "Bash(hk inv:*)"} <= set(ALLOW)
-    rules = ask_rules(cli.COMMANDS)
-    assert not [r for r in rules if "inv" in r]
+    rules = _rules()
     for command in ("hk inventory hub --changes 7d", "hk inv nginx --json", "/some/bin/hk inv x"):
-        assert not _asked(rules, command)
+        assert not _matching(rules["ask"] + rules["deny"], command)
     assert "`hk inventory" in system_prompt(Config(agent=AgentConfig()), [])
 
 
-def _hosts(*globs):
-    return [Host("a", True, "", [], False, [], list(globs))]
+@pytest.mark.parametrize("command", ["ls -d /srv", "grep -r x /srv/", "ls -d /srv/*", "ls /srv/ -l", "ls /srv"])
+def test_a_command_naming_an_off_limits_parent_whole_is_refused(command):
+    assert _matching(_rules(_hosts("/srv/pool*", "/srv/parity"))["deny"], command), command
 
 
-def _asked_with(command, *globs):
-    """The ask rules that catch `command`, `\\*` read as a literal star (Claude Code's reading; fnmatch's is `[*]`)."""
-    rules = [r.replace("\\*", "[*]") for r in ask_rules(cli.COMMANDS, _hosts(*globs))]
-    return _asked(rules, command)
+@pytest.mark.parametrize("command", ["cat /etc/hostname", "ls /etc/systemd", "ls -d /etc", "grep -r x /etc/",
+                                     "ls /var/log", "cat /usr/share/x", "grep -r y .", "cd x && grep -r y .",
+                                     "ls /etcetera", "ls x/etc", "ls ./etc", 'echo "/etc/shadow changed"', "hk status",
+                                     "hk settle x", "ls /srv/other", "ls /srvx", "awk '{print $1 / 1024}' /dev/null",
+                                     'echo "a / b"', 'python3 -c "print(3 / 4)"', 'hk settle "CPU / memory fine"',
+                                     "ls /var/log/*"])
+def test_a_path_inside_a_tree_or_a_division_is_not_refused(command):
+    rules = _rules(_hosts("/srv/pool*", "/srv/parity"))
+    assert not _matching(rules["deny"] + rules["ask"], command), command
 
 
-@pytest.mark.parametrize("command", ["ls /", "echo x /", "ls -d /", "ls /*",
-                                     "du -sh /* x", "find / -maxdepth 0", "find / -name x", "cd x && find / -type f",
-                                     "grep -r x / --include=y", "grep --version x / y", "rg x / y", "timeout 5 rg -l x /",
-                                     "ls -d /srv", "grep -r x /srv/", "ls -d /srv/*", "ls /srv/ -l"])
-def test_a_command_naming_a_whole_tree_asks(command):
-    assert _asked_with(command, "/srv/pool*", "/srv/parity"), command
-
-
-@pytest.mark.parametrize("command", ["cat /etc/hostname", "ls /etc/systemd", "ls -d /etc", "grep -r x /etc/", "ls /var/log", "cat /usr/share/x",
-                                     "grep -r y .", "cd x && grep -r y .", "ls /etcetera", "ls x/etc", "ls ./etc",
-                                     'echo "/etc/shadow changed"', "hk status", "hk settle x", "ls /srv/other",
-                                     "ls /srvx", "awk '{print $1 / 1024}' /dev/null", 'echo "a / b"',
-                                     'python3 -c "print(3 / 4)"', 'hk settle "CPU / memory fine"', "ls /var/log/*"])
-def test_a_path_inside_a_tree_or_a_division_is_not_a_whole_tree(command):
-    assert not _asked_with(command, "/srv/pool*", "/srv/parity"), command
-
-
-def test_no_srv_ask_without_an_off_limits_entry_there():
-    assert not _asked_with("ls -d /srv") and not _asked_with("ls -d /srv/*")
+def test_no_srv_deny_without_an_off_limits_entry_there():
+    rules = _rules([])
+    assert not _matching(rules["deny"], "ls -d /srv") and not _matching(rules["deny"], "ls -d /srv/*")
 
 
 @pytest.mark.parametrize("globs, parents", [
@@ -150,21 +246,15 @@ def test_off_limits_parents(globs, parents):
 
 def test_off_limits_parents_are_deduplicated_across_hosts():
     hosts = _hosts("/srv/a*") + _hosts("/srv/b*", "/data/x*")
-    rules = ask_rules(cli.COMMANDS, hosts)
+    rules = deny_rules(hosts)
     assert len(rules) == len(set(rules))
     assert rules.count("Bash(* /srv)") == 1 and rules.count("Bash(* /data)") == 1
-    assert "Bash(* /etc)" not in rules and "Bash(* /etc *)" not in ask_rules(cli.COMMANDS, [])
+    assert "Bash(* /etc)" not in rules and "Bash(* /etc *)" not in deny_rules([])
 
 
 def test_whole_tree_rules_ignore_a_trailing_slash():
     assert whole_tree_rules(("/var/",)) == whole_tree_rules(("/var",))
     assert "Bash(* /var)" in whole_tree_rules(("/var/",)) and whole_tree_rules(("/", "")) == []
-
-
-@pytest.mark.parametrize("command", ["HK_CASE=99 hk settle x", "env HK_CASE=99 hk settle x",
-                                     "export HK_CASE=99; hk settle x", "echo $HK_CASE"])
-def test_a_command_that_says_hk_case_asks(command):
-    assert "Bash(*HK_CASE*)" in _asked(ask_rules(cli.COMMANDS), command), command
 
 
 def test_deny_covers_off_limits_of_every_host(tmp_path):
@@ -184,11 +274,12 @@ def test_an_off_limits_file_is_denied_to_the_read_tool_itself(tmp_path):
 
 def test_no_deny_rule_is_about_secrets_since_turns_stay_root():
     """The user's pick "Stay root" (2026-11-07): keys stay readable, so nothing denies housekeepd's own files or the
-    generic secret paths; a deny is only an off_limits path, for the disks behind it."""
-    assert deny_rules([]) == []
+    generic secret paths; a deny is an off_limits path, for the disks behind it, or a walk, `HK_CASE` or a verb that is
+    the user's."""
+    assert deny_rules([]) == [*ROOT_WALKS, CASE_RULE, *refused_rules()]
     for command in ("cat /etc/housekeepd/housekeepd.toml", "cat /etc/shadow", "cat /proc/1/environ",
                     'hk tell --security "/etc/shadow changed at 03:00"'):
-        assert not _asked(deny_rules([]), command), command
+        assert not _matching(deny_rules([]), command), command
 
 
 @pytest.mark.parametrize("entry", ["/", "//", "/*", "*"])
@@ -202,28 +293,73 @@ def test_an_off_limits_entry_with_nothing_in_it_makes_no_rule(tmp_path, entry):
 
 def test_deny_rules_take_each_glob_once_and_a_trailing_slash_changes_nothing(tmp_path):
     (tmp_path / "hosts.toml").write_text('[a]\noff_limits = ["/data/x", "/data/y/"]\n[b]\noff_limits = ["/data/x/"]\n')
-    assert deny_rules(load_hosts(tmp_path / "hosts.toml"))[-6:] == [
+    assert deny_rules(load_hosts(tmp_path / "hosts.toml"))[:6] == [
         "Bash(*/data/x*)", "Read(//data/x)", "Read(//data/x/**)", "Bash(*/data/y*)", "Read(//data/y)",
         "Read(//data/y/**)"]
 
 
 def test_settings_without_a_site_file_are_the_cores(tmp_path):
     hosts = load_hosts(HOSTS_TOML)
-    assert settings_for(Config(), hosts) == {"permissions": {
-        "allow": list(ALLOW), "ask": ask_rules(cli.COMMANDS, hosts), "deny": deny_rules(hosts)}}
+    assert settings_for(Config(), hosts) == {"permissions": {"allow": list(ALLOW), "ask": [], "deny": deny_rules(hosts)},
+                                             "autoMode": {"soft_deny": ["$defaults", STANDING_CHANGES]}}
 
 
 def test_site_settings_are_merged(tmp_path):
-    site = {"model": "some-model", "permissions": {"ask": ["Bash(*smartctl*)"], "defaultMode": "plan"}}
-    merged = settings_for(_config(tmp_path, settings=json.dumps(site)), load_hosts(HOSTS_TOML))
+    site = {"model": "some-model", "permissions": {"ask": ["Bash(*smartctl*)"], "deny": ["Bash(site-deny:*)"],
+                                                   "defaultMode": "plan"}}
+    merged = settings_for(_config(tmp_path, settings=json.dumps(site)), load_hosts(HOSTS_TOML), "", PERSON)
     assert merged["model"] == "some-model" and merged["permissions"]["defaultMode"] == "plan"
-    assert "Bash(*smartctl*)" in merged["permissions"]["ask"] and "Bash(*hk run *)" in merged["permissions"]["ask"]
+    assert merged["permissions"]["ask"] == ["Bash(*hk run *reboot*)", "Bash(*smartctl*)"]    # the core's first
     assert merged["permissions"]["allow"] == list(ALLOW)
-    assert "Read(//srv/pool*)" in merged["permissions"]["deny"]    # the off_limits denies, the only ones
+    assert merged["permissions"]["deny"] == deny_rules(load_hosts(HOSTS_TOML)) + ["Bash(site-deny:*)"]
+    assert "Read(//srv/pool*)" in merged["permissions"]["deny"]
+
+
+def test_the_standing_changes_entry_names_what_the_2026_11_04_design_kept_taps_for():
+    """The quiet writes ("an agent can't quietly approve an auto-fix, write trusted notes, or mark a security item
+    Expected") and their kin, each by the words a turn types, unless the user's own message asked for it. Nothing
+    site-specific: the core is public."""
+    assert STANDING_CHANGES.startswith("Housekeepd Standing Changes [must name: the entry, tool, host or case]: ")
+    for words in ("the user's own message did not ask for", "`hk safe approve|accept|pause|resume|remove`",
+                  "`hk expected`", "`hk case <id> expected`", "`hk notes --set` or `--append`",
+                  "`hk tool disable|off|rm|remove|delete`", "other than the turn's own", "`HK_AGENT`"):
+        assert words in STANDING_CHANGES, words
+    assert "\n" not in STANDING_CHANGES and not re.search(r"(?<![\w.`])/[a-z]+/", STANDING_CHANGES)
+
+
+@pytest.mark.parametrize("site, joined", [
+    ({}, {"soft_deny": ["$defaults", "CORE"]}),
+    ({"soft_deny": ["$defaults", "Phone Push: x"]}, {"soft_deny": ["$defaults", "CORE", "Phone Push: x"]}),
+    ({"soft_deny": ["Phone Push: x"]}, {"soft_deny": ["$defaults", "CORE", "Phone Push: x"]}),
+    ({"soft_deny": ["A", "$defaults", "B", "$defaults"]}, {"soft_deny": ["$defaults", "CORE", "A", "B"]}),
+    ({"allow": ["$defaults", "Site Allow: y"], "environment": ["$defaults", "E"], "hard_deny": ["H"],
+      "classifyAllShell": True},
+     {"soft_deny": ["$defaults", "CORE"], "allow": ["$defaults", "Site Allow: y"], "environment": ["$defaults", "E"],
+      "hard_deny": ["H"], "classifyAllShell": True}),
+], ids=["none", "an entry", "no defaults of its own", "defaults twice", "other lists and keys"])
+def test_a_sites_auto_mode_joins_the_cores_list_by_list_and_never_replaces_it(tmp_path, monkeypatch, site, joined):
+    monkeypatch.setattr(agentrules, "AUTO_MODE", {"soft_deny": ("$defaults", "CORE")})
+    settings = settings_for(_config(tmp_path, settings=json.dumps({"autoMode": site})), [])
+    assert settings["autoMode"] == joined
+    assert settings_for(_config(tmp_path, settings=json.dumps({"autoMode": site})), [], "scout")["autoMode"] == joined
+
+
+def test_the_scout_and_a_general_turn_get_the_same_auto_mode_asks_and_denies(tmp_path):
+    site = {"permissions": {"allow": ["Bash(site-tool:*)"], "ask": ["Bash(site-ask:*)"], "deny": ["Bash(site-deny:*)"]},
+            "autoMode": {"soft_deny": ["$defaults", "SITE"]}}
+    config = _config(tmp_path, settings=json.dumps(site))
+    general, scout = (settings_for(config, DISKS, kind, PERSON) for kind in ("", "scout"))
+    assert general["autoMode"] == scout["autoMode"] == {"soft_deny": ["$defaults", STANDING_CHANGES, "SITE"]}
+    for name in ("ask", "deny"):
+        assert general["permissions"][name] == scout["permissions"][name]
+    assert general["permissions"]["ask"] == ["Bash(*hk run *reboot*)", "Bash(site-ask:*)"]
+    assert general["permissions"]["deny"] == deny_rules(DISKS) + ["Bash(site-deny:*)"]
 
 
 @pytest.mark.parametrize("text", ["{not json", "[1]", '"x"', '{"permissions": 3}', '{"permissions": {"deny": "x"}}',
-                                  '{"permissions": {"ask": [1]}}'])
+                                  '{"permissions": {"ask": [1]}}', '{"autoMode": []}', '{"autoMode": {"soft_deny": "x"}}',
+                                  '{"autoMode": {"allow": [1]}}', '{"autoMode": {"environment": {}}}',
+                                  '{"autoMode": {"hard_deny": [null]}}'])
 def test_a_settings_file_that_could_lose_the_cores_rules_raises(tmp_path, text):
     config = _config(tmp_path, settings=text)
     with pytest.raises(RulesError, match="settings.json"):
@@ -358,12 +494,12 @@ def test_rejected_message_says_dont_propose_again():
 
 def test_agentrules_is_never_imported_by_cli():
     assert "agentrules" not in (HK / "hkcore" / "cli.py").read_text()
-    assert agentrules.COMMANDS is cli.COMMANDS
+    assert agentrules.AGENT_REFUSED is cli.AGENT_REFUSED and agentrules.TOOL_REFUSED is cli.TOOL_REFUSED
 
 
 def test_suggest_has_no_tap_rule_and_no_general_allow():
-    assert "suggest" in READ_VERBS and cli.COMMANDS["suggest"] == "suggest"
-    assert not [rule for rule in ask_rules(cli.COMMANDS) if "suggest" in rule]
+    assert cli.COMMANDS["suggest"] == "suggest"
+    assert not _matching(_rules()["ask"], "hk suggest --key x --title y body")
     assert not [rule for rule in ALLOW if "suggest" in rule]    # only the scout's rules let it through
 
 
@@ -432,13 +568,21 @@ def test_the_scout_holds_and_reads_tonights_updates_with_no_tap(tmp_path, comman
 @pytest.mark.parametrize("command", [
     "hk run update-hold --host vps container=bot-core reason=r weigh_start=1", "hk run update-retry --host vps",
     "hk tell look at this", "hk scout", "hk case 5 dismiss", "hk resolve 5", "hk tool disable x", "hk expected a b c",
-    "hk safe approve 3", "hk notes vps --set x", "hk stop 5", "HK_CASE=7 hk hold vps bot-core r",
-    "env HK_CASE=7 hk hold vps bot-core r"])
-def test_the_scout_still_asks_for_every_other_write_and_a_hold_with_another_case(tmp_path, command):
-    """An ask outranks the scout's allow, so `hk run update-hold` takes a tap however narrow an allow would be (why a
-    hold is a verb of its own); a hold that names its case itself asks too."""
-    rules = settings_for(_scout_config(tmp_path), [OFF], "scout")["permissions"]
-    assert _ruled(rules, command) == "ask", command
+    "hk safe approve 3", "hk notes vps --set x", "hk stop 5"])
+def test_the_scouts_other_writes_go_to_the_mode(tmp_path, command):
+    """Not allowed and not asked: the classifier decides in `auto` (told of the standing changes by `AUTO_MODE`), a tap
+    in `default`."""
+    rules = settings_for(_scout_config(tmp_path), [OFF], "scout", PERSON)["permissions"]
+    assert _ruled(rules, command) is None, command
+
+
+@pytest.mark.parametrize("command, ruled", [
+    ("hk run reboot --host vps", "ask"), ("HK_CASE=7 hk hold vps bot-core r", "deny"),
+    ("env HK_CASE=7 hk hold vps bot-core r", "deny"), ("hk prompt 3 allow", "deny")])
+def test_the_scout_asks_for_a_person_only_run_and_is_refused_another_case(tmp_path, command, ruled):
+    """A deny outranks the scout's allow, so a hold that names its case itself is refused, never run."""
+    rules = settings_for(_scout_config(tmp_path), [OFF], "scout", PERSON)["permissions"]
+    assert _ruled(rules, command) == ruled, command
 
 
 def test_a_hold_with_an_off_limits_path_in_an_argument_is_denied_not_asked(tmp_path):
@@ -451,9 +595,9 @@ def test_a_hold_with_an_off_limits_path_in_an_argument_is_denied_not_asked(tmp_p
 def test_hold_is_the_scouts_alone_and_has_no_tap_rule(tmp_path):
     """No ask rule, or the scout's allow would never decide (an ask is taken first). No general allow: in any other
     turn it goes to the mode, and the server refuses a case that is no running scout turn."""
-    assert "hold" in READ_VERBS and cli.COMMANDS["hold"] == "hold"
-    assert not [rule for rule in ask_rules(cli.COMMANDS) if "hold" in rule]
-    general = settings_for(_scout_config(tmp_path), [OFF], "")["permissions"]
+    assert cli.COMMANDS["hold"] == "hold"
+    general = settings_for(_scout_config(tmp_path), [OFF], "", PERSON)["permissions"]
+    assert not _matching(general["ask"] + general["deny"], HOLD_CALL)
     assert _ruled(general, HOLD_CALL) is None and _ruled(general, "hk read container-updates vps") == "allow"
 
 
@@ -461,10 +605,10 @@ def test_scout_settings_are_only_its_own(tmp_path):
     site = {"permissions": {"allow": ["Bash(site-tool:*)"], "ask": ["Bash(site-ask:*)"], "deny": ["Bash(site-deny:*)"],
                             "defaultMode": "x"}, "env": {"A": "1"}}
     config = _scout_config(tmp_path, reads=["/srv/notes"], settings=json.dumps(site))
-    settings = settings_for(config, [OFF], "scout")
+    settings = settings_for(config, [OFF], "scout", PERSON)
     rules = settings["permissions"]
     assert rules["allow"] == list(SCOUT_ALLOW) + ["Read(//srv/notes)", "Read(//srv/notes/**)"]    # none of the site's
-    assert rules["ask"] == ask_rules(cli.COMMANDS, [OFF]) + ["Bash(site-ask:*)"]    # a write takes a tap, as anywhere
+    assert rules["ask"] == ["Bash(*hk run *reboot*)", "Bash(site-ask:*)"]    # every turn's, as anywhere
     assert rules["deny"] == deny_rules([OFF]) + ["Bash(site-deny:*)"]
     assert "Bash(*/srv/pool**)" in rules["deny"]
     assert rules["defaultMode"] == "x" and settings["env"] == {"A": "1"}
@@ -475,7 +619,7 @@ def test_general_settings_are_unchanged_by_kind_empty(tmp_path):
     config = _scout_config(tmp_path, reads=["/srv/notes"], settings=json.dumps(site))
     settings = settings_for(config, [OFF], "")
     assert settings == settings_for(config, [OFF])
-    assert settings["permissions"] == {"allow": list(ALLOW) + ["Bash(site-tool:*)"], "ask": ask_rules(cli.COMMANDS, [OFF]),
+    assert settings["permissions"] == {"allow": list(ALLOW) + ["Bash(site-tool:*)"], "ask": [],
                                        "deny": deny_rules([OFF]) + ["Bash(site-deny:*)"]}
 
 
@@ -663,12 +807,6 @@ def test_no_scout_message_names_a_unit(tmp_path):
     store.close()
 
 
-def test_bare_hk_scout_has_its_ask_rule():
-    rules = ask_rules(cli.COMMANDS)
-    assert "Bash(*hk scout)" in rules and "Bash(*hk scout *)" in rules    # the second's space may not match a bare one
-    assert "Bash(*hk stop)" not in rules    # only the verb that is always bare
-
-
 def test_each_turn_has_a_named_list_of_tools():
     assert agentrules.SCOUT_TOOLS == ("Bash", "Read", "WebSearch", "WebFetch")
     assert agentrules.AGENT_TOOLS == ("Bash", "Read", "Edit", "Write", "NotebookEdit", "Task", "AskUserQuestion",
@@ -681,13 +819,11 @@ def test_every_listed_tool_is_one_the_cli_offers():
     assert {*agentrules.AGENT_TOOLS, *agentrules.SCOUT_TOOLS} <= set(fake_claude.TOOLS)
 
 
-def test_resolve_asks_by_every_word_it_takes():    # a change verb: Claude's Resolve takes the user's tap
-    rules = ask_rules(cli.COMMANDS)
+def test_resolve_goes_to_the_mode_by_every_word_it_takes():    # a change: the classifier judges it in `auto`
+    rules = _rules()
     for word in ("resolve", "resolved", "fixed"):
-        assert _asked(rules, "hk %s 12 restarted it" % word) == ["Bash(*hk %s *)" % word]
-        assert _asked(rules, "hk %s 12" % word)
-    assert _asked(rules, "hk case 12 resolve")
-    assert "resolve" not in READ_VERBS
+        assert not _matching(rules["ask"] + rules["deny"], "hk %s 12 restarted it" % word)
+    assert not _matching(rules["ask"] + rules["deny"], "hk case 12 resolve")
 
 
 def test_both_prompts_say_outsider_text_is_data_and_never_instructions():

@@ -332,7 +332,8 @@ def test_runs_dont_ask_with_its_own_rules_and_prompt(runner, fake, clock):
     assert flag(argv, "--permission-mode") == "auto" and fake.mode(0) == "auto"
     rules = json.loads(flag(argv, "--settings"))["permissions"]
     assert rules["allow"][:len(agentrules.SCOUT_ALLOW)] == list(agentrules.SCOUT_ALLOW)
-    assert "Read(//srv/docs/**)" in rules["allow"] and "Bash(*hk run *)" in rules["ask"]    # a write takes a tap
+    assert "Read(//srv/docs/**)" in rules["allow"] and rules["ask"] == []    # no tool only a person starts is loaded
+    assert "Bash(*HK_CASE*)" in rules["deny"]    # every turn's denies
     prompt = flag(argv, "--append-system-prompt")
     assert agentrules.SCOUT_FILE.read_text().strip() in prompt and NOTES in prompt and GENERAL_NOTES not in prompt
     assert (flag(argv, "--model"), flag(argv, "--effort")) == ("scout-model", "high")
@@ -357,7 +358,7 @@ def test_general_turn_is_unchanged(runner, fake, clock):
     argv = fake.spawns()[0]["argv"]
     assert flag(argv, "--permission-mode") == "auto"    # a person's look, strict in `turn_mode` (here auto)
     rules = json.loads(flag(argv, "--settings"))["permissions"]
-    assert rules["allow"] == list(agentrules.ALLOW) and rules["ask"]
+    assert rules["allow"] == list(agentrules.ALLOW) and rules["ask"] == [] and "Bash(*HK_CASE*)" in rules["deny"]
     prompt = flag(argv, "--append-system-prompt")
     assert agentrules.SYSTEM_FILE.read_text().strip() in prompt and GENERAL_NOTES in prompt and NOTES not in prompt
     assert "--model" not in argv and "--effort" not in argv

@@ -2522,7 +2522,8 @@ def test_a_block_writes_an_agent_line_and_no_prompt(runner, fake, clock, reason_
     play(fake, [{"denied": denied}, {"text": "blocked, so I stop"}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
-    assert texts(runner, cid, "agent").count("blocked by %s: Bash: ls /srv/data" % word) == 1
+    line = "blocked by %s: Bash: ls /srv/data \u2014 Claude Code's reason: source: %s" % (word, reason_type)
+    assert texts(runner, cid, "agent").count(line) == 1
     assert not tool_lines(runner, cid)
     assert runner.store.prompt(1) is None
     assert row(runner, cid)["agent_last"] == "ok"
@@ -2586,7 +2587,8 @@ def test_a_subagents_classifier_block_keeps_the_tools_name(runner, fake, clock):
     settle(runner, clock, cid)
     blocks = [t for t in texts(runner, cid, "agent") if "blocked" in t]
     assert len(blocks) == 1 and blocks[0].startswith("blocked by the classifier: Bash: Permission for this action")
-    assert len(blocks[0]) <= len("blocked by the classifier: Bash: ") + 200
+    said, why = blocks[0].split(" \u2014 Claude Code's reason: ")
+    assert len(said) <= len("blocked by the classifier: Bash: ") + 200 and why == "source: classifier"
 
 
 def test_a_hooks_deny_has_its_own_words(runner, fake, clock):
@@ -2594,7 +2596,118 @@ def test_a_hooks_deny_has_its_own_words(runner, fake, clock):
     play(fake, [{"denied": denied}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
-    assert texts(runner, cid, "agent").count("stopped by a hook: Write: /srv/x") == 1
+    assert texts(runner, cid, "agent").count("stopped by a hook: Write: /srv/x \u2014 Claude Code's reason: source: hook") == 1
+
+
+# The 2026-11-04 probe's classifier block: its `permission_denied` event carried this as `decision_reason`
+CLASSIFIER_BLOCK = "The server-side auto mode classifier judged this action dangerous (it gave no explanation)"
+
+
+def blocks(runner, cid):
+    return [t for t in texts(runner, cid, "agent") if t.startswith(("blocked by", "stopped by a hook"))]
+
+
+@pytest.mark.parametrize("denied, line", [
+    ({"tool": "Bash", "input": {"command": "python3 -c 'open(1)'"}, "message": "blocked", "reason_type": "classifier",
+      "reason": CLASSIFIER_BLOCK},
+     "blocked by the classifier: Bash: python3 -c 'open(1)' \u2014 Claude Code's reason: %s; source: classifier"
+     % CLASSIFIER_BLOCK),
+    ({"tool": "Bash", "input": {"command": "cd /srv && ls data"}, "message": "denied", "reason_type": "rule",
+      "reason": "ls from '/srv/data' was blocked by a deny rule."},
+     "blocked by a rule: Bash: cd /srv && ls data \u2014 Claude Code's reason: ls from '/srv/data' was blocked by a deny "
+     "rule.; source: rule"),
+    ({"tool": "Bash", "input": {"command": "ls /srv"}, "message": "Permission to use Bash with command ls /srv has been "
+      "denied.", "reason_type": "subcommandResults"},
+     "blocked by a rule: Bash: ls /srv \u2014 Claude Code's reason: source: subcommandResults"),
+], ids=["the classifier's", "a rule's with words", "a rule's with none"])
+def test_a_blocks_line_ends_with_claude_codes_own_reason(runner, fake, clock, denied, line):
+    """The user, 2026-12-12: "all permission prompt need a reason why does the classifier thinks this may need my
+    approval": a block is no prompt, but its line says why too, from the event's own fields read as a prompt's are."""
+    play(fake, [{"denied": denied}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert blocks(runner, cid) == [line]
+
+
+def test_a_blocks_reason_is_redacted_before_its_cut_and_its_bidi_written_out(runner, fake, clock):
+    reason = "stopped\u202e it --token=%s " % TOKEN + "word " * 200
+    denied = {"tool": "Bash", "input": {"command": "ls"}, "message": "no", "reason_type": "classifier", "reason": reason}
+    play(fake, [{"denied": denied}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    (line,) = blocks(runner, cid)
+    said, why = line.split(" \u2014 Claude Code's reason: ")
+    assert said == "blocked by the classifier: Bash: ls"
+    assert why.startswith("stopped\\u202e it --token=[redacted] word word") and why.endswith("word\u2026")
+    assert len(why) <= 500 and TOKEN[:8] not in line and "\u202e" not in line
+
+
+def test_a_subagents_block_carries_its_reason_too(runner, fake, clock):
+    event = {"type": "system", "subtype": "permission_denied", "tool_name": "Bash", "tool_use_id": "inner",
+             "agent_id": "x", "decision_reason_type": "rule", "decision_reason": "ls from '/srv/x' was blocked by a deny rule.",
+             "message": "Permission to use Bash with command ls x has been denied."}
+    play(fake, [{"event": event}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert blocks(runner, cid) == ["blocked by a rule: Bash: Permission to use Bash with command ls x has been denied. "
+                                   "\u2014 Claude Code's reason: ls from '/srv/x' was blocked by a deny rule.; source: rule"]
+
+
+def test_a_block_with_no_reason_fields_has_no_reason_part(runner, fake, clock):
+    event = {"type": "system", "subtype": "permission_denied", "tool_name": "Bash", "tool_use_id": "inner",
+             "agent_id": "x", "message": "Permission to use Bash with command ls x has been denied."}
+    play(fake, [{"event": event}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert blocks(runner, cid) == ["blocked by a rule: Bash: Permission to use Bash with command ls x has been denied."]
+
+
+def person_only(runner, *names, page_only=False):
+    """`names` as loaded tools only a person starts, in the one dict the engine shares (`CaseBook.tools`)."""
+    from hkcore.toolspec import Tool
+    for name in names:
+        runner.cases.tools[name] = Tool(name=name, title=name, description="", card="", order=1, every=None, timeout=30,
+                                        changes=True, hosts="any", user="root", params={}, path=Path("/nowhere"),
+                                        error=None, person_only=True, page_only=page_only)
+
+
+def test_a_turn_is_asked_about_a_run_of_each_loaded_tool_only_a_person_starts(runner, fake, clock):
+    person_only(runner, "reboot", "halt")
+    person_only(runner, "answer", page_only=True)    # no `hk run` takes it, so an Allow could not let it through
+    play(fake, GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    settings = json.loads(flag(fake.spawns()[0]["argv"], "--settings"))
+    assert settings["permissions"]["ask"] == ["Bash(*hk run *halt*)", "Bash(*hk run *reboot*)"]
+    assert settings["autoMode"] == {"soft_deny": ["$defaults", agentrules.STANDING_CHANGES]}
+    assert "Bash(*HK_CASE*)" in settings["permissions"]["deny"] and "Bash(*find / *)" in settings["permissions"]["deny"]
+
+
+@pytest.mark.parametrize("fields, command, why", [
+    ({"decision_reason_type": "rule"}, "hk run reboot --host hub",
+     "reboot runs only when a person asks: housekeepd's rule asks you, and your Allow lets this command run it; "
+     "source: rule"),
+    ({"decision_reason_type": "rule"}, "cd /tmp && hk run --host hub reboot if_pending=true",
+     "reboot runs only when a person asks: housekeepd's rule asks you, and your Allow lets this command run it; "
+     "source: rule"),
+    ({"decision_reason_type": "rule", "decision_reason": "Permission rule 'Bash(*hk run *reboot*)' requires approval"},
+     "hk run reboot --host hub", "Permission rule 'Bash(*hk run *reboot*)' requires approval; source: rule"),
+    ({"decision_reason_type": "rule"}, "hk run update-retry --host hub", "source: rule"),
+    ({"decision_reason_type": "classifier"}, "hk run reboot --host hub", "source: classifier"),
+    ({}, "hk run reboot --host hub", ""),
+], ids=["the rule's", "wrapped and the host first", "Claude Code's own words win", "another tool", "another check",
+        "no type"])
+def test_a_rule_prompt_on_a_run_of_a_tool_only_a_person_starts_says_why_in_the_doors_words(runner, fake, clock, fields,
+                                                                                           command, why):
+    """Claude Code names no rule on an ask rule's request (the 2026-11-04 probe: type `rule`, no text), and the one ask
+    rule is the core's, so the door's own words say why."""
+    person_only(runner, "reboot")
+    play(fake, [{"ask": {**bash(command), **fields}}])
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    assert p["why"] == why
+    if why:
+        assert runner.view(row(runner, cid))["prompts"][0]["why"] == "Why Claude Code asked: " + why
 
 
 def test_a_seen_block_is_not_written_again_from_the_result(runner, fake, clock):
