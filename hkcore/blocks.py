@@ -45,8 +45,10 @@ def strip_spans(text):
 # Bidi marks and overrides, the line and paragraph separators (str.splitlines() breaks a line at them, a terminal doesn't),
 # and the tag block, which draws nothing and reaches a model as text. Every client writes them out as escapes wherever it
 # draws outside text (bidi_escaped: the page's el(), web/md.js esc() and inlineText(), term.safe() and defuse(), the
-# push sender), the page through web/md.js bidiEscaped, held to this list by a test over every code point. What the API
-# serves, `--json` and a piped `hk run` (with or without `--raw`) keep them as stored.
+# push sender), the page through web/md.js bidiEscaped, held to this list by a test over every code point but the
+# surrogates. What the API serves, `--json` and a piped `hk run` or `hk read` (with or without `--raw`) keep them as
+# stored, but for a prompt's own texts, which the server writes out (docs/design.md, "Outside text: stored, served,
+# drawn").
 BIDI = "\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f"
 _BIDI_CHARS = re.compile("[%s]" % BIDI)
 
@@ -97,10 +99,11 @@ _LINES = re.compile(r"\r\n|\r|\n")    # CommonMark line endings; not U+2028, \x0
 def lines(text):
     """`text` in lines, ending them where the page's renderer and the push end a line (`_LINES`: `\\n`, `\\r\\n`, `\\r`), not
     as str.splitlines() does, which also breaks at a form feed, NEL, U+2028 and the rest: those reach the clients' escaping
-    (bidi_escaped, term.safe) on their line and show there. No line after a last line ending. The one rule for ending a
-    line of outside text: hk and the TUI cut every multi-line part they draw with it (a plan; a case's evidence, timeline
-    and notes), and so does the server for a proposed tool's diff (proposals._diff), so a separator in a file is one line
-    of the diff, as the clients draw it. A description is one line (`_open_prompt`) and has none of this."""
+    (bidi_escaped, term.safe) on their line and show there. No line after a last line ending. The rule for ending the
+    lines of a text drawn whole: hk and the TUI cut every multi-line part they draw with it (a plan; a case's evidence,
+    timeline and notes; a tool's description), and so does the server for a proposed tool's diff (proposals._diff), so
+    a separator in a file is one line of the diff, as the clients draw it. A part the server takes out of a longer text
+    (a first or a last line) is still cut by str.splitlines(): only where it ends moves."""
     out = _LINES.split(text)
     if not out[-1]:
         out.pop()

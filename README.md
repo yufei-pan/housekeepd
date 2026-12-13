@@ -346,7 +346,7 @@ subagent's label only the page) shows the same words and none reads reversed or 
 answered in its own words: the page and `hk prompt <id> answer` send a label as the row stores it (Claude's words, a
 secret redacted; the server gives Claude its own words), and hk also takes one typed as it is shown. Every client
 writes these characters out the same way wherever it draws outside text (a case's title, a finding, Claude's words, a
-tool's output). `--json` and a piped `hk run` (with or without `--raw`) keep the other outside text as it came; a prompt's own texts come
+tool's output). `--json` and a piped `hk run` or `hk read` (with or without `--raw`) keep the other outside text as it came; a prompt's own texts come
 escaped, but for a question's words and an option's label, which come as the row has them with the drawn form (`shown`)
 beside each (the table in docs/design.md lists every outside text). **Allow** has no
 confirm: the tap is the approval. **Deny** takes an optional reason. A question shows each option as a button (toggles
