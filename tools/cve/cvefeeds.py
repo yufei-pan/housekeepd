@@ -810,8 +810,8 @@ def redhat_kernel(record, product):
     `kernel-rt`, `kpatch-patch`, every other package and every other product are never read. NotAnswered, its words one of REDHAT_NO_ENTRY and the rest,
     when the record can't tell: an entry of a shape we don't know (any but objects of a text `product_name`, and, of
     `product`'s, a text `package`, or a text `package_name` and `fix_state`), no `kernel` entry for the product, a `kernel`
-    fix whose version isn't read (no epoch, or an epoch other than 0). A state word is not judged here:
-    redhat_verdict reads them."""
+    fix whose version isn't read (no version, no epoch, an epoch other than 0, or a version-release of another shape).
+    A state word is not judged here: redhat_verdict reads them."""
     released, states = record.get("affected_release", []), record.get("package_state", [])
     if not (_dicts(released) and _dicts(states) and all(isinstance(e.get("product_name"), str) for e in released + states)):
         raise NotAnswered(REDHAT_SHAPE)

@@ -1789,10 +1789,10 @@ change takes it. Reviewers read this first and don't raise these again.
   one that isn't RHEL-family, such as Fedora; or a RHEL-family one whose major release has no canary, such as RHEL 7
   (`VERSION_ID` `7.9`), has its running kernel named in Not asked) the card counts the known-exploited list's kernel
   entries that Red Hat's record can't judge for the host's major release ("12 kernel CVEs not judged" in its summary on
-  a Rocky 9 host on 2026-12-12, and in its detail the kernel line's "12 more are not judged"), `--detail` names them by
-  why (Red Hat has no record; no kernel entry for this release; and, for an answer the rule can't read: a state not
-  known, a fix whose version isn't read, an entry of an unknown shape), and none of them can push. A record that stops
-  judging an entry moves it to not judged, and an open finding on it closes.
+  a Rocky 9 host with the records of 2026-12-12, and in its detail the kernel line's "12 more are not judged"),
+  `--detail` names them by why (Red Hat has no record; no kernel entry for this release; and, for an answer the rule
+  can't read: a state not known, a fix whose version isn't read, an entry of an unknown shape), and none of them can
+  push. A record that stops judging an entry moves it to not judged, and an open finding on it closes.
 - Why: on 2026-12-12 all 12 were from before RHEL 9 or had no Red Hat record: 11 bugs from 2010 to 2019 for which Red
   Hat lists no RHEL 9 entry (we infer they were fixed before RHEL 9's 5.14 base; the records only show no entry), and
   CVE-2020-0041, an Android bug Red Hat has no record of. None of the 38 records was an answer the rule can't read.
@@ -1810,10 +1810,10 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: on a RHEL host that stays on an older minor release under Red Hat's Extended Update Support
   (or AUS, E4S, TUS), a known-exploited kernel CVE whose fix for that release Red Hat lists only under the
-  extended-support product reads open, with a push naming the main release's newer build when the main product lists
-  one above the host. When the main product has a word that says the flaw stands (`Fix deferred`, say) and only the
-  extended-support product lists a fix, it reads "no fix yet" with Red Hat's word and names no build. Either way until
-  the host runs the main release's fix.
+  extended-support product reads open, with a push. The push names the main release's newer build when the main
+  product lists one above the host; when the main product has a word that says the flaw stands (`Fix deferred`, say),
+  it names no build and reads "no fix yet" with Red Hat's word ("no fix" for `Will not fix` and `Out of support
+  scope`). It stays open until the host runs the main release's fix, once Red Hat lists one there.
 - Why: Rocky and Alma follow only the main product; reading the extended-support products made a Rocky host on an
   older minor kernel name a build Rocky never ships; the watch can't see a RHEL host's subscription.
 - Revisit when: a RHEL host on an extended-support release joins the watched hosts.

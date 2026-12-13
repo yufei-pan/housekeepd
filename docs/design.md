@@ -696,7 +696,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   patched on its own older stream as open. In order: the fixes of the host's own stream, open iff below the lowest of
   them; else a word of the main product that says the flaw stands, open and naming the word (`no fix yet (Red Hat: fix
   deferred)`, and `no fix` for `Will not fix` and `Out of support scope`, which rule a fix out); else the fixes of other
-  streams, open iff below any, naming the newest; else `Not affected`, not open; else not judged, counted on the card
+  streams, open iff below any, naming the newest (at or above all of them, not open, unless a state word the rule
+  doesn't know stands beside them: then not judged); else `Not affected`, not open; else not judged, counted on the card
   and named by why in `--detail` (Red Hat has no record, no kernel entry for the release, a state not known, a fix whose
   version isn't read, an entry of an unknown shape: an answer the rule can't read counts as not judged, the user's
   pick). **The key:** an open entry is a hit on the running kernel's package at its version-release (source `kernel`),

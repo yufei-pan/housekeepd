@@ -293,7 +293,8 @@ Facts in this section were measured on 2026-12-12 and 2026-12-13, from this proj
   and this one none listed; an older stream's fix is below any newer kernel anyway); (4) else `Not affected`: not open
   (beside a fix it is judged by the fix, rules 1 and 3); (5) else not judged. The finding names the fix that decided. A
   running release with no readable dist tag skips rule 1. The fixes are spelled as dnf spells them, epoch 0 left out; a
-  `kernel` fix whose version isn't read (no epoch, or an epoch other than 0) makes that CVE not judged, so a `Not
+  `kernel` fix whose version isn't read (no version, no epoch, an epoch other than 0, or a version-release of another
+  shape) makes that CVE not judged, so a `Not
   affected` beside it can't read clear. An open bug is never hidden while Red Hat lists a fix for each stream that needs
   one, or a word that says the flaw stands; a stream Red Hat lists nothing for, with no newer stream's fix above it, no
   word that says the flaw stands and no state word the rule doesn't know, reads not open. The inference behind that
@@ -329,7 +330,8 @@ Facts in this section were measured on 2026-12-12 and 2026-12-13, from this proj
   not judged. A Rocky 9 host still on 5.14.0-687.60.1.el9_8 (9.9's kernel installed, not booted) reads one open,
   CVE-2026-52910, naming 5.14.0-741.35.1.el9_9 (rule 3: no el9_8 fix is read), 4 fixed by their own stream's fix, 11
   fixed by other streams' fixes at or below it, 10 not affected and 12 not judged. For RHEL 8: 21 fixes, 8 `Not
-  affected`, 8 with no entry. For RHEL 10: 8 with fixes, 3 `Not affected`, CVE-2026-52910 `Affected`, 25 with no entry.
+  affected`, 8 with no entry, 1 with no record. For RHEL 10: 8 with fixes, 3 `Not affected`, CVE-2026-52910 `Affected`,
+  25 with no entry, 1 with no record (CVE-2020-0041, in both).
   All of it was recounted against the live list and Red Hat's live records on 2026-12-13 (the same 38 entries and the
   same answers).
 - **The canaries** (`cvefeeds.REDHAT_CANARIES`, one per major release): CVE-2024-1086 must be a kernel entry on the list
