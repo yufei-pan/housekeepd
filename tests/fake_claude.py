@@ -686,8 +686,9 @@ class Fake:
         """A refusal that never reached a prompt, as captured: its system event, then its tool_result, whose user event
         carries the decision. The result lists it, whatever refused it. `reason` is the event's `decision_reason`, sent
         only when given: the 2026-11-04 probe's classifier block carried one ("The server-side auto mode classifier
-        judged this action dangerous (it gave no explanation)"), and its deny rules' refusals carried the type only, so
-        a script that gives none plays a deny rule's refusal."""
+        judged this action dangerous (it gave no explanation)"), and so did a deny rule's refusal of `cd /mnt && ls
+        ...` ("... was blocked by a deny rule."); the type alone came only with the compound-command refusal
+        (`subcommandResults`), so a script that gives none plays that one."""
         self.system("permission_denied", tool_name=tool, tool_use_id=id, message=message,
                     decision_reason_type=reason_type, **({} if reason is None else {"decision_reason": reason}))
         self.event("user", message={"role": "user", "content": [{"type": "tool_result", "content": message,

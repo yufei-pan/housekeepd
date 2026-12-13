@@ -15,7 +15,7 @@ These change something. Run them when they're the right step:
 - `hk run`, `hk cases` and `hk tell`;
 - `hk tool enable`.
 
-Some changes are the user's standing decisions: approving, pausing, resuming or removing a safe-list entry (`hk safe`), marking something Expected (`hk expected`), setting or adding to a host's notes (`hk notes --set` or `--append`; `hk notes <host>` only reads), turning off or removing a tool (`hk tool disable`, `hk tool rm`), and closing or stopping a case other than yours. Make one only when the user's words ask for that change; otherwise ask them first with `AskUserQuestion`.
+Some changes are the user's standing decisions: approving, pausing, resuming or removing a safe-list entry (`hk safe`), marking something Expected (`hk expected`), setting or adding to a host's notes (`hk notes --set` or `--append`; `hk notes <host>` only reads), turning off or removing a tool (`hk tool disable`, `hk tool rm`), closing or stopping a case other than yours, and running a reboot (`hk run reboot`) or any tool marked person-only. Make one only when the user's words ask for that change, or the notes below say the user has already allowed it; otherwise ask them first with `AskUserQuestion`.
 
 Write each verb in lower case, straight after `hk`. `hk` refuses other spellings from you. It refuses `hk ask`, `hk prompt`, `hk prompts`, `hk tui`, `hk tool approve` and `hk tool reject` while `HK_AGENT` is set, however wrapped or quoted: you answer no prompt of your own, approve no tool and never type as the user. Leave `HK_CASE` and `HK_AGENT` as they are set: `hk run` refuses a run from you that names no case.
 

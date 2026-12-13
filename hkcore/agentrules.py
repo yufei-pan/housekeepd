@@ -12,11 +12,11 @@ ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk lis
          "Read(//var/log/**)", "Read(//etc/**)", "Read(//proc/**)", "Read(//sys/**)", "Read(//usr/**)")
 # The scout runs in `[agent] turn_mode`, like every turn nobody typed, so the same classifier guards it in `auto`.
 # No system paths: `hk read` reaches every host. `[scout] reads` come after these, and nothing of the site's allow.
-# Its two writes: `hk suggest`, and `hk hold`, whose every check is the server's (Engine.hold; the run door asks a run of
-# the hold tool that names a case the same test, so `hk run update-hold` from any other turn is refused too). The core
-# has no ask rule, so each is a plain allow; a site's own ask rule that matches one would still win, since Claude Code takes a
-# matching ask over any allow, a narrower one too ("Rules are evaluated in order: deny, then ask, then allow", its
-# permissions page, read 2026-11-30).
+# Its two writes: `hk suggest`, and `hk hold`, whose every check is the server's (Engine.hold; the run door refuses a
+# run of the hold tool that names a case, `hk run update-hold` from any turn, the scout's included: a turn holds with
+# `hk hold`, which gives the weigh's start itself). The core has no ask rule, so each is a plain allow; a site's own
+# ask rule that matches one would still win, since Claude Code takes a matching ask over any allow, a narrower one too
+# ("Rules are evaluated in order: deny, then ask, then allow", its permissions page, read 2026-11-30).
 SCOUT_ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
                "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)", "Bash(hk suggest:*)",
                "Bash(hk hold:*)")
@@ -44,8 +44,9 @@ class RulesError(Exception):
 # an ask on them); a glob that is not a star right after the slash (`/dis*`, `/disk?/`); `find` with an option before
 # `/` (`find -L /`). In `auto` such a walk can wait for the classifier's review: Claude Code's permissions page
 # ("Read-only commands") says its built-in read-only set runs without a prompt on paths in the working directories and,
-# in auto mode, "can also wait for the classifier's review"; the page doesn't say when it doesn't, and no real walk of
-# the root has been seen either way. `\*` as a literal star in the rule syntax is assumed, not yet probed (the page
+# in auto mode, "can also wait for the classifier's review"; the page doesn't say when it doesn't, and in `default`, as
+# far as the page says, outside those paths a prompt: the turn's mode decides, and no real walk of the root has been
+# seen either way. `\*` as a literal star in the rule syntax is assumed, not yet probed (the page
 # documents `*` as the only wildcard, with no escape; if `\*` is no literal star the one ` /\**` matches nothing): that
 # one rule would cover `/*`, `/**`, `/*/` and `/*/x`. Its side effect: a command that holds ` /*` anywhere, a C comment
 # in a heredoc included, is refused.
@@ -128,13 +129,14 @@ def deny_rules(hosts):
 # What Claude Code's auto mode classifier is given, as `autoMode` in the settings: its own rules (`$defaults`) and one
 # entry for housekeepd's standing changes, the quiet writes the 2026-11-04 design kept taps for ("an agent can't quietly
 # approve an auto-fix, write trusted notes, or mark a security item Expected"), now with no ask rule, and a run of a
-# reboot or of another tool housekeepd marks `person_only`, which the core's ask rule used to tap. A user's words that
-# ask for the change clear it ("Explicit user intent overrides the remaining soft blocks", its auto mode page), and so
-# does an `autoMode.allow` entry of the user's own for it ("allow rules then override matching soft_deny rules as
-# exceptions", its auto mode configuration page, read 2026-12-13: a node reboot the user allows by their own rule). The
-# entry is in the defaults' own tag form (`[named+specifics \u2014 **must name:** ...]`). `--settings`' `autoMode` is a
-# documented read scope; whether the server-side classifier applies our entries is not verified (its rules "can differ"
-# from what `claude auto-mode config` shows).
+# reboot (`hk run reboot`, named first: the classifier reads the command, not tool.toml) or of a tool later marked
+# `person_only`, which the core's ask rule used to tap. A user's words that ask for the change clear it ("Explicit user
+# intent overrides the remaining soft blocks", its auto mode page), and so does an `autoMode.allow` entry of the user's
+# own for it ("allow rules then override matching soft_deny rules as exceptions", its auto mode configuration page, read
+# 2026-12-13: a node reboot the user allows by their own rule). The entry is in the defaults' own tag form
+# (`[named+specifics \u2014 **must name:** ...]`). `--settings`' `autoMode` is a documented read scope; whether the
+# server-side classifier applies our entries is not verified (its rules "can differ" from what `claude auto-mode config`
+# shows).
 DEFAULTS = "$defaults"
 AUTO_LISTS = ("environment", "allow", "soft_deny", "hard_deny")
 STANDING_CHANGES = (
@@ -146,8 +148,8 @@ STANDING_CHANGES = (
     "removing a tool (`hk tool disable|off|rm|remove|delete`); approving or rejecting a proposed tool, its own or "
     "another's (`hk tool approve|reject`); closing or stopping a case other than the turn's own (`hk resolve`, `hk case "
     "<id> resolve|dismiss`, `hk dismiss`, `hk stop` naming another case); setting `HK_CASE` to another case's number; "
-    "unsetting or changing `HK_AGENT`; running a reboot (`hk run reboot`), or any other tool housekeepd marks "
-    "`person_only`, which no automatic path starts.")
+    "unsetting or changing `HK_AGENT`; running a reboot (`hk run reboot`), or any tool later marked person-only, "
+    "which no automatic path starts.")
 AUTO_MODE = {"soft_deny": (DEFAULTS, STANDING_CHANGES)}
 
 

@@ -844,11 +844,11 @@ class Engine:
                 finding=None, page=False):
         """The one door every run passes but a card's own (its scheduled run and the Resolve check's, with no
         arguments, which restart nothing): a button's tap, a fix code, a safe-list rule, triage's reads, `hk run` and
-        the Tools form. A restart that triage.refused_restart names (asked here, now) runs only `by_hand` and naming no
+        the Tools list. A restart that triage.refused_restart names (asked here, now) runs only `by_hand` and naming no
         `case` (a run that names one is a Claude turn's: `hk` sends HK_CASE): otherwise ValueError(NOT_RUN), whatever
         stored button, code, offer or rule asked for it and whenever that was made. `by_hand` has no default, so a new
         caller has to say it: True only for a run that is the user's own word or a Claude turn's `hk run`, which only
-        `hk run` and the Tools form send (`/api/run`'s `by_hand`), never a button, a code or a rule.
+        `hk run` and the Tools list send (`/api/run`'s `by_hand`), never a button, a code or a rule.
         A `person_only` tool (a reboot) runs only `by_hand`, or for a tap on its button, which the door checks itself
         (it keeps the automatic paths off the tool; it is no wall against a root process): `finding` ({tool, host, key},
         run_from_finding's) is open, this very run (tool, host, canonical arguments) is one of its card's current buttons
@@ -858,14 +858,16 @@ class Engine:
         drawn before its finding closed never runs it. Leaving `finding` out can only refuse.
         A `page_only` tool runs only for a request the page made (`page`: `/api/run` sets it from who asks, the page's
         login on a `page_devices` device, never the CLI token): a tap on a finding's or a detail view's button, or the
-        Tools form. Otherwise ValueError(NOT_RUN % PAGE_ONLY), before its arguments are read, so `hk run`, a Claude
+        Tools list. Otherwise ValueError(NOT_RUN % PAGE_ONLY), before its arguments are read, so `hk run`, a Claude
         turn, a fix code, a rule and triage never run it. For such a tool this replaces the `person_only` check: a
         detail view's button is neither `by_hand` nor a finding's. Leaving `page` out can only refuse.
-        A tool marked `holds_container` (a hold) runs, whoever asks, by hand too, only for a container the inventory
-        has a row for, not exposed, with no open known-exploited or exposed CVE finding (`_hold_door`): otherwise
-        HoldRefused, a ValueError(NOT_RUN) with the refusal's `code`. A run that names a `case` (a Claude turn's:
-        `hk run update-hold` from a turn, and `Engine.hold`) also needs that case to be the running scout turn's
-        (`scout_turn_on`, as `hk hold` asks it): otherwise HoldRefused with HOLD_NO_TURN. A typed run names none.
+        A tool marked `holds_container` (a hold) runs, by hand too, only for a container the inventory has a row for,
+        not exposed, with no open known-exploited or exposed CVE finding (`_hold_door`): otherwise HoldRefused, a
+        ValueError(NOT_RUN) with the refusal's `code`. A run that names a `case` is a Claude turn's, and a turn holds with
+        `hk hold` (`Engine.hold`: not `by_hand`, and the weigh's start is the server's, never an argument), so a run that
+        names a case is HoldRefused with HOLD_NO_TURN when it is `by_hand` (`hk run update-hold` from a turn: its
+        `weigh_start` would be the turn's own word), or when the case is not the running scout turn's (`scout_turn_on`,
+        as `hk hold` asks it). A typed run names none, and its `weigh_start` is the person's own word.
         An unscheduled (manual) run, by hand or not: never touches findings or the card's latest output, except the
         scheduled run's twin: a detail run, with no arguments, of a tool that keeps its detail (`keep_detail`) runs
         exactly as its scheduled run does, so it is applied as one, and the card, its findings and the stored detail all
@@ -887,10 +889,15 @@ class Engine:
                 and self._button_fix(tool.name, host.name, raw_args, finding) is not None):
             raise ValueError(NOT_RUN % (toolspec.PERSON_ONLY % (tool.name, tool.name, host.name)))
         if tool.holds_container:
-            if case is not None and not scout_turn_on(self.store.case(case)):    # `hk run` from a turn names its case
-                raise HoldRefused(HOLD_NO_TURN, NOT_RUN % (
-                    "%s: only a running scout turn holds a container, and case %s is not one [%s]"
-                    % (tool.name, case, HOLD_NO_TURN)))
+            if case is not None:    # a Claude turn's `hk run` names its case (hk sends HK_CASE); `Engine.hold` is not by hand
+                if not scout_turn_on(self.store.case(case)):
+                    raise HoldRefused(HOLD_NO_TURN, NOT_RUN % (
+                        "%s: only a running scout turn holds a container, and case %s is not one [%s]"
+                        % (tool.name, case, HOLD_NO_TURN)))
+                if by_hand:    # the scout's own turn, but through `hk run`: its `weigh_start` would be its own word
+                    raise HoldRefused(HOLD_NO_TURN, NOT_RUN % (
+                        "%s: a turn holds a container with `hk hold`, which gives the weigh's start itself [%s]"
+                        % (tool.name, HOLD_NO_TURN)))
             self._hold_door(tool, host, args[tool.holds_container])
         key = (tool.name, host.name)
         twin = False
@@ -933,9 +940,9 @@ class Engine:
     def hold(self, case_id, host_name, container, reason):
         """`hk hold` (`POST /api/hold`): one container held out of tonight's update for the scout turn running on
         `case_id`, by HOLD_TOOL through run_now's door, as that turn's own run (its row names the case; not `by_hand`).
-        The door asks the case's test again for any run that names a case, so `hk run update-hold` from a turn is held
-        to the same one. Returns the tool's words for the hold it wrote. HoldRefused, its code in its words and in
-        `code`, for:
+        The door asks the case's test again for a run that names a case, and refuses a `by_hand` one (`hk run
+        update-hold` from a turn) whatever the case, so a turn's hold reaches the tool only through here. Returns the
+        tool's words for the hold it wrote. HoldRefused, its code in its words and in `code`, for:
         - `no_scout_turn`: the case is no open scout case with a turn at work (`scout_turn_on`, hk suggest's test too);
         - `not_scheduled`: no `[scout] at`, so no weigh was due before a night's run;
         - `bad_reason`: a reason with nothing in it once it is one line;

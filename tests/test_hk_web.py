@@ -1227,7 +1227,7 @@ def test_a_tap_on_a_restart_the_list_refuses_answers_in_plain_words_and_by_hand_
     assert not [c for c in engine.runner.calls if c[0] == "unit-restart"]
     status, _, body = unix_request(srv.sock, "POST", "/api/run", json.dumps(
         {**plain, "by_hand": True, "code": srv.servers[0].run_code}).encode(), NTFY_LIKE)
-    assert status == 200 and json.loads(body.splitlines()[-1])["done"]["exit"] == 0    # `hk run` and the Tools form: by hand
+    assert status == 200 and json.loads(body.splitlines()[-1])["done"]["exit"] == 0    # `hk run` and the Tools list: by hand
     assert [c[2] for c in engine.runner.calls if c[0] == "unit-restart"] == [{"unit": "night.service"}]
 
 
@@ -1264,14 +1264,14 @@ def test_api_run_runs_it_for_the_page_tap_and_hk_run_and_a_turns_hk_run_but_neve
     tap = {"tool": "reboot", "host": "vps", "args": TAP, "confirm": True, "for": NOTE}    # as the button sends it
     plain = {k: v for k, v in tap.items() if k != "for"}
     assert post(srv, "/api/run", {**tap, "case": cid})[0] == 400    # a turn naming its case: never a person's tap
-    assert post(srv, "/api/run", plain)[1]["error"].startswith("not run: reboot runs only when a person asks")
+    assert post(srv, "/api/run", plain)[1]["error"].startswith("not run: reboot is started by no automatic path")
     assert post(srv, "/api/run", {**plain, "case": cid})[0] == 400    # nor a run that says nothing of by hand
     assert not [c for c in engine.runner.calls if c[0] == "reboot"]
     # a 200 streams ndjson, which post() can't read whole: unix_request, as the listed_srv test does
     ran = lambda body: unix_request(srv.sock, "POST", "/api/run",
                                     json.dumps({**body, "code": srv.servers[0].run_code}).encode(), NTFY_LIKE)[0]
     assert ran(tap) == 200    # the note's button on the home page
-    assert ran({**plain, "by_hand": True}) == 200    # hk run, the Tools form
+    assert ran({**plain, "by_hand": True}) == 200    # hk run, the Tools list
     assert ran({**plain, "by_hand": True, "case": cid}) == 200    # a turn's hk run: no rule of ours tells it from a typed one
     assert len([c for c in engine.runner.calls if c[0] == "reboot"]) == 3
 

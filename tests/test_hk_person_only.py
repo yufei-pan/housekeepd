@@ -1,4 +1,4 @@
-"""A `person_only` tool (the shipped `reboot`) is started by no automatic path: `hk run` and the Tools form (both
+"""A `person_only` tool (the shipped `reboot`) is started by no automatic path: `hk run` and the Tools list (both
 `by_hand`; a Claude turn's `hk run` too, which the permission mode judges), or a tap on its button on an open finding,
 which Engine.run_now's door checks itself against the finding's current buttons. Never from triage, the safe list, a
 case's fix code or a push's one-tap action (docs/design.md, Tools only a person starts)."""
@@ -18,7 +18,7 @@ from test_hk_toolspec import PERSON
 TAP = {"if_pending": "true"}
 BUTTON = '```action\n{"label": "Reboot", "tool": "reboot", "args": {"if_pending": "true"}, "for": "reboot"}\n```\n'
 NOTE = {"tool": "host", "host": "vps", "key": "reboot"}
-WORDS = "^not run: reboot runs only when a person asks"
+WORDS = "^not run: reboot is started by no automatic path"
 
 
 @pytest.fixture
@@ -50,7 +50,7 @@ def test_it_runs_by_hand_and_from_its_own_button_and_from_nothing_else(e):
     with pytest.raises(ValueError, match=WORDS):    # Review Focus 5: any spelling is the same tool
         e.run_now("Reboot", "VPS", {}, False, None, by_hand=False, confirm=True)
     assert runs(e) == []
-    e.run_now("reboot", "vps", {}, False, None, by_hand=True, confirm=True)    # hk run, the Tools form
+    e.run_now("reboot", "vps", {}, False, None, by_hand=True, confirm=True)    # hk run, the Tools list
     r, offer = e.run_from_finding("reboot", "vps", TAP, False, None, NOTE, confirm=True)    # the note's tap
     assert r.ok and offer is None and len(runs(e)) == 2    # never a safe-list offer: it can't be auto
 
@@ -71,8 +71,9 @@ def test_a_turns_hk_run_of_it_is_by_hand_as_any_hk_run_is(e):
 def test_the_words_name_the_tool_and_host_as_installed(e):
     with pytest.raises(ValueError) as caught:
         e.run_now("REBOOT", "VPS", {}, False, None, by_hand=False, confirm=True)
-    assert str(caught.value) == ("not run: reboot runs only when a person asks: its button on an open finding, the "
-                                 "Tools list, or hk run reboot --host vps")
+    assert str(caught.value) == ("not run: reboot is started by no automatic path (a fix code, a rule, triage, a button "
+                                 "whose finding has closed): its button on an open finding, the Tools list, or hk run "
+                                 "reboot --host vps starts it")
 
 
 def test_the_taps_arguments_round_trip_in_any_spelling_the_page_may_send(e):
@@ -157,7 +158,7 @@ def test_a_fix_code_for_it_never_runs(e):
     cid = e.finding_case(e.store.open_finding("host", "vps", "reboot")["id"], e.clock.t)
     e.store.add_fix_code("planted", cid, "reboot", "vps", {}, "Reboot", e.clock.t, e.clock.t + 3600, source="card")
     e.run_fix("planted", e.clock.t)
-    wait_until(lambda: e.store.lines(cid)[-1]["text"].startswith("Reboot failed: not run: reboot runs only"))
+    wait_until(lambda: e.store.lines(cid)[-1]["text"].startswith("Reboot failed: not run: reboot is started by no automatic path"))
     assert runs(e) == []
 
 
@@ -166,4 +167,5 @@ def test_the_model_is_never_offered_it_and_its_fix_is_dropped(e):
     assert "unit-restart" in [t["name"] for t in triage.fix_tools(e.tools, "vps", e.hosts)]
     fix, why = triage._check_fix({"tool": "Reboot", "args": {}}, {"host": "vps", "title": "x"}, e.tools, e.hosts,
                                  datetime.date.today())
-    assert fix is None and why == "fix dropped: reboot runs only when a person asks"
+    assert fix is None and why == ("fix dropped: reboot is started by no automatic path (a fix code, a rule, "
+                                                    "triage)")

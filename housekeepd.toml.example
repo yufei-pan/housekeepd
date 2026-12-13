@@ -69,7 +69,7 @@ secret_paths = []
 [agent]
 # command = ""           # absolute path of the `claude` program; empty means off: no ask box, and status says why
 # cwd = ""               # where it runs; empty means the folder `agent` beside paths.db, made at the first run. Leave it
-#     empty: Claude Code reads its working folder with no tap in a strict turn, so a folder with files in it is open to
+#     empty: Claude Code reads its working folder with no tap in any turn, so a folder with files in it is open to
 #     whatever steers the turn. Other paths are reached by their full names
 # path = []              # folders added to its PATH: a list, or one string with `:` between them
 # typed_mode = "default" # the permission mode when you typed the words, but on a suggestion

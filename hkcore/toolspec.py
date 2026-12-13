@@ -26,10 +26,13 @@ DEFAULT_TIMEOUT = 30.0
 #   the host tool's own 30 s (p99 1.7 s on all but one big host); every shipped tool sets its own
 DEFAULT_ORDER = 1000
 CONFIRM_REQUIRED = "confirm required"    # a run that takes `confirm`, without it; `hk read` knows these words
-# Why a `person_only` tool did not run (Engine.run_now's door), filled with the tool's name twice and the host's name
-PERSON_ONLY = "%s runs only when a person asks: its button on an open finding, the Tools list, or hk run %s --host %s"
+# Why a `person_only` tool did not run (Engine.run_now's door), filled with the tool's name twice and the host's name:
+# the automatic path that met it (no fix code, rule or triage starts such a tool, nor a button drawn before its finding
+# closed), and what does start it (`hk run` too, a Claude turn's included: the permission mode judges that command)
+PERSON_ONLY = ("%s is started by no automatic path (a fix code, a rule, triage, a button whose finding has closed): "
+               "its button on an open finding, the Tools list, or hk run %s --host %s starts it")
 # Why a `page_only` tool did not run (Engine.run_now's door), filled with the tool's name
-PAGE_ONLY = "%s runs only from the page (a tap or the Tools form there)"
+PAGE_ONLY = "%s runs only from the page (a tap or the Tools list there)"
 HOSTS_TOOL = "hosts"    # the core's own findings about whole hosts: a tool can't take the name (they share the key)
 INVENTORY_TOOL = "inventory"    # the one tool whose `inventory` block is the host's whole inventory (Engine._apply_ok)
 TAMPERED = "changed since you approved it"    # an agent tool whose folder isn't what its row in the store says

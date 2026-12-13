@@ -375,8 +375,8 @@ case instead, where the fix runs after one confirm. A tool marked `person_only` 
 case's fix, a push's button or an auto-fix: only its button on the finding, the Tools list or `hk run` start it (a
 Claude turn's `hk run` too: the permission mode judges that command, as it judges any). One
 marked `page_only` (for a tool that records your own word, such as an answer to a question) runs only from the page:
-a tap on its button, after the one confirm, or the Tools form. `hk run` and `hk read` are refused: `hk: not run: <tool>
-runs only from the page (a tap or the Tools form there)`, exit 2. That keeps out the CLI token (every `hk` on the host,
+a tap on its button, after the one confirm, or the Tools list. `hk run` and `hk read` are refused: `hk: not run: <tool>
+runs only from the page (a tap or the Tools list there)`, exit 2. That keeps out the CLI token (every `hk` on the host,
 a Claude turn's too), a fix code, triage and the safe list. It is no wall against a root process, which can send the
 page's headers to the socket (docs/limitations.md, "The agent runs as root, and its rules narrow it without walling it
 in"). `hk list` says `page only`.
@@ -508,8 +508,9 @@ whose failed mark a restart would only trade for a new run. Every word on a line
 (`.service` may be left off, any case, several to a line), `#` starts a comment, and a template (`backup@.service`) names each of its instances. For a listed unit housekeepd offers no
 `Restart <unit>`: the host card shows one dim line, `button dropped: unit-restart <unit> is on your site's list ...`,
 where its button stood, a restart the model proposes is not offered, and the case offers Resolve only. Only your own
-hand restarts a listed unit: `hk run unit-restart` typed at a prompt, or unit-restart in the page's Tools list.
-Everything else that could start one (a button, a fix code on an older push, an approved auto-restart, a Claude turn's
+hand restarts a listed unit: `hk run unit-restart` typed at a prompt, or unit-restart in the page's Tools list (a turn
+that clears its marks, or posts to the run endpoint itself, reaches the door as typed: see Known limits). Everything
+else that could start one (a button, a fix code on an older push, an approved auto-restart, a Claude turn's
 `hk run`, which exits 2 whatever you allowed on a prompt) answers `not run: unit-restart <unit> is on your site's list
 ...`. housekeepd
 does not see a turn's own `systemctl restart`: the agent's notes (`[agent] notes`) are where to ask a turn never to
@@ -571,17 +572,19 @@ host's off-limits paths, `find /`, a star right after a root slash (`/*`, `/**`,
 off-limits path's parent folder whole, or with a star glued to it or right after its slash (`ls /srv`, `ls /srv*`,
 `ls /srv/*`); the star forms rely on `\*` meaning a literal star in Claude Code's rule syntax, which is not yet probed.
 A deny matches words, so a command whose text holds them only to search or to say them is refused too (a C comment's
-` /*` in a heredoc, say), and the turn rewords it. A `du /` or a `grep -r x /` is stopped by no rule of ours: in `auto`
-it can wait for the classifier's review (Claude Code's permissions page, "Read-only commands", says these commands "can
-also wait for the classifier's review" and doesn't say when they don't), and the agent's instructions tell the turn not
-to. What is yours alone, `hk` itself refuses a turn (its `HK_AGENT` is set), however the command writes it: `hk ask`,
+` /*` in a heredoc, say), and the turn rewords it. A `du /` or a `grep -r x /` is stopped by no rule of ours, so the
+turn's mode decides: in `auto` it can wait for the classifier's review (Claude Code's permissions page, "Read-only
+commands", says these commands "can also wait for the classifier's review" and doesn't say when they don't); in
+`default`, as far as that page says, a prompt (it says the built-in read-only set runs without one on paths in the
+working folders; neither is seen on a real walk). The agent's instructions tell the turn not to. What is yours alone,
+`hk` itself refuses a turn (its `HK_AGENT` is set), however the command writes it: `hk ask`,
 `prompt`, `prompts`, `tui`, `tool approve` and `tool reject`, and a `hk run` with no case number in `HK_CASE`; a command
 that clears the whole environment is the approved "runs as root" limit. Everything else, every other `hk` command among
 them, goes to the mode. The classifier is given (`autoMode`) the instruction to block a change to housekeepd's standing
 decisions that your message didn't ask for (approving, pausing, resuming or removing a safe-list entry, Expected, a
 host's notes, turning off or removing a tool, approving or rejecting a proposed one, closing or stopping another case,
-setting `HK_CASE` to another case's number, unsetting `HK_AGENT`, running a reboot or another tool housekeepd marks
-`person_only`); your own `autoMode.allow` entry for such a run overrides it, as it does any soft block; whether Claude
+setting `HK_CASE` to another case's number, unsetting `HK_AGENT`, running a reboot (`hk run reboot`) or any tool later
+marked person-only); your own `autoMode.allow` entry for such a run overrides it, as it does any soft block; whether Claude
 Code's server-side classifier applies it is not yet known. A block's line on the case ends with Claude Code's own reason
 for it, when Claude Code gives one. Your `[agent] settings` file joins its `permissions` and `autoMode` lists after the
 core's.
@@ -946,7 +949,7 @@ A tool is a folder in a tools folder: `tool.toml` and an executable `run`. Copy 
     # auto = true         # with changes = true: the safe list may run it by itself, once you approve a rule
     # person_only = true  # with changes = true: no automatic path starts it (a fix code, a rule, triage); its button on a finding,
     #                     # the Tools list and hk run do, a Claude turn's too; never auto
-    # page_only = true    # with changes or needs_confirm: only the page starts it (a tap, the Tools form), never hk run; never auto
+    # page_only = true    # with changes or needs_confirm: only the page starts it (a tap, the Tools list), never hk run; never auto
     # holds_container = "container"   # with changes, never auto: it holds the container that param names back from
     #                     # its update, so every run of it passes the hold's door (see "Holding a container back")
     # label = "Restart {unit}"   # its words on buttons and pushes; {name} is a param's value, {{ }} a brace
@@ -1245,7 +1248,7 @@ button. Who holds:
   opens at `at`), and its holds take the day before's time, so they are refused or reach no run: that night goes
   unweighed. For its holds to reach the night's run, `[scout] at` comes before the hour that run starts.
 - **A person**, by hand: `hk run update-hold --host <host> container=<name> reason=<one line> weigh_start=<epoch
-  seconds>`, or the page's Tools form, with the weigh's start the person's own word.
+  seconds>`, or the page's Tools list, with the weigh's start the person's own word.
 
 **The hold file** is `/var/lib/housekeepd-update-hold` on the host (root, 0600), written only by housekeepd's tools
 (`update-hold`, and `update-retry` releasing a container), whole each time through a temp file and a rename, never
@@ -1305,8 +1308,10 @@ it, or an Upgrade now (which removes the line), starts the count again. Lines th
 dropped; every other container's line, one housekeepd can't read included, is kept as it is.
 
 **The door.** Before `update-hold` runs at all, whoever asks (`hk run` by hand, a fix code, any later caller), housekeepd
-refuses (`/api/run` answers 400 with the words and a `code`; `hk run` exits 2) a run that names a case (a Claude turn's
-`hk run` does) unless it is a running scout turn's (`no_scout_turn`), and a container:
+refuses (`/api/run` answers 400 with the words and a `code`; `hk run` exits 2) a run that names a case, as a Claude
+turn's `hk run` does, the scout's included (`no_scout_turn`: a turn holds with `hk hold`, which gives the weigh's start
+itself, so a `weigh_start` a turn typed is never taken; a run naming a case that is no running scout turn's is refused
+the same way), and a container:
 - `hold_not_in_inventory`: the inventory has no container of that name on the host, so whether it is exposed can't be
   told;
 - `hold_exposed`: the inventory marks it exposed (`exposed:*`): beyond loopback and the tailnet, a tunnel included, or

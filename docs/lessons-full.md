@@ -2381,3 +2381,20 @@ entries go last, in the same commit as the change:
   of caller, look for an approval its requests already carry, as the 2026-12-06 entry "A turn's run a person allowed on
   its prompt is their own word" says (this entry supersedes it for a turn's `hk run`); where reading that approval
   needs a parse of text, the approval is the wrong thing to read.
+
+## 2026-12-13 A door that passes a caller on one property also refuses the routes that skip the rest
+- Changed: `Engine.run_now`'s hold door refuses a run of the hold tool that names a case when the run is `by_hand`
+  (`hk run update-hold` from any turn, the scout's own included), as well as when the case is no running scout turn's
+  (`no_scout_turn`, the code kept; the words for the first say that a turn holds with `hk hold`, which gives the weigh's
+  start itself). A typed run names no case and is as before; `Engine.hold`'s own run names the scout's case and is not
+  `by_hand`, so it is unchanged.
+- Why we had to change: the door passed any run that named the running scout turn's case, so the scout's
+  `hk run update-hold ... weigh_start=<now>` wrote a hold after that night's run had begun, skipping what `Engine.hold`
+  does for a turn's hold: the `[scout] at` check, the redaction of the reason, and the weigh's start, which is the
+  server's and never an argument (README, "Holding a container back").
+- Original design was wrong because: the door asked who the caller was (a case number any turn can send) and not which
+  route the run came by; the rest of the checks lived in one route only, so every other route to the tool passed the
+  door and missed them.
+- Lesson: where a rule's checks sit in one route (`Engine.hold`), let the door refuse every other route to the tool for
+  that kind of caller, not only the callers that fail the test it asks. A caller passed by one property still has one
+  way in.

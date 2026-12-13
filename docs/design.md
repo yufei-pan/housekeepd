@@ -77,8 +77,9 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
   read `changes` alone, so a run refreshes no card and the tool is never offered as a fix.
 - `hk run` and `hk read` send `case` from `HK_CASE`, `/api/run` passes it on, and `_run` keeps it in `runs.case_id`, so
   a run's row names the case it was for. Nothing counts by it, except that a run which names a case is a Claude turn's:
-  a restart that is no fix is refused for it, by hand or not (see Units whose restart is no fix), and it is never a
-  person's tap (see Tools only a person starts).
+  a restart that is no fix is refused for it, by hand or not (see Units whose restart is no fix), a hold's run is
+  refused for it when it is `by_hand` or its case is no running scout turn's (see Holding a container back), and it is
+  never a person's tap (see Tools only a person starts).
 - `events = true` (default false) says what the tool finds happened and stays in its window (`logins`: a login in the last
   24 h), so no fix clears it: its findings' cases get no Resolve check (`CaseBook.check_of`). Nothing else reads it.
 - `keep_detail = true` (default false): its scheduled runs pass `--detail`, so the output the store keeps is the whole
@@ -981,10 +982,13 @@ reports it in its journal) and is no hold anywhere.
   (`hold_exposed`; one whose network has a VPN interface carries `exposed:vpn/*`, so it is never held), and no open
   finding of the CVE watch may have the container's group key on the known-exploited or exposed tier (`hold_cve`;
   `hold_cve_keys` builds `cve:<tier>/container/<name>` with tools/cve/run's carrier rule, a test holds the two equal).
-  A run that names a case (a Claude turn's `hk run update-hold`, which sends HK_CASE, and `Engine.hold`'s own) is
-  asked first whether that case is the running scout turn's (`scout_turn_on`, `hk hold`'s test): otherwise
-  `no_scout_turn`, with no word of the inventory. Before the core's `hk run` ask went, a tap stood there; a typed run
-  names no case and is as before.
+  A run that names a case is a Claude turn's (`hk run update-hold` sends HK_CASE; `Engine.hold`'s own names it too, but is
+  not `by_hand`), and is asked first: it is `no_scout_turn`, with no word of the inventory, when it is `by_hand` (`hk run`,
+  the scout's own turn included) or its case is not the running scout turn's (`scout_turn_on`, `hk hold`'s test). A turn
+  holds with `hk hold`, which gives the weigh's start itself (`Engine.hold`: never an argument, with its `[scout] at`
+  check and the reason's redaction), so a `hk run update-hold ... weigh_start=<now>` from the scout's own turn, which the
+  case test alone passed, is refused too. Before this change the core asked on every `hk run`, so a tap stood there; a
+  typed run names no case and is as before.
   `HoldRefused` is a ValueError with the code: `/api/run` answers 400 with it as `code`, a fix code's run fails with the
   words (they end `[<code>]`, which the 200-byte cut of a fix's reason never reaches: the words before it give way). A
   CVE the first run's baseline hid (`known=hide`) opens no finding, so it doesn't refuse; none is printed for a kept
@@ -1004,7 +1008,7 @@ reports it in its journal) and is no hold anywhere.
   next look. A look that began late but before the run holds as usual. A person's `hk scout` begun just before `at` and
   still on at `at` is that day's look (`maybe_scout` opens none), and its holds take the day before's time: refused, or
   reaching no run, so that night goes unweighed (not an issue: it fails to tonight's behaviour, every container updates). Or a
-  person, by hand (`hk run update-hold`, the Tools form), whose typed `weigh_start` is their own word. The script prints
+  person, by hand (`hk run update-hold`, the Tools list), whose typed `weigh_start` is their own word. The script prints
   its `== held:` lines on every run that gets as far as its container step's place, a Retry of other steps included (its
   read of the file sits just before that step, which the card's read of a run's last lines still reaches), so the warn
   stays while the hold stands; a run that stops before that place prints none.
@@ -1663,9 +1667,10 @@ among the standing changes below, left to the classifier) and `Read` of `/var/lo
 `STANDING_CHANGES`, in the defaults' own tag form: the quiet writes the 2026-11-04 design kept taps for ("an agent can't
 quietly approve an auto-fix, write trusted notes, or mark a security item Expected") and their kin (turning off or
 removing a tool, approving or rejecting a proposed one, closing or stopping another case, setting `HK_CASE` to another
-case's number, `HK_AGENT`, and running a reboot or another tool housekeepd marks `person_only`), each by the words a
-turn types, unless the user's own message asked for it; a user's words that ask for the change clear it (its auto mode
-page: "Explicit user intent overrides the remaining soft blocks"), and so does an `autoMode.allow` entry of the user's
+case's number, `HK_AGENT`, and running a reboot (`hk run reboot`, named first, since the classifier reads the command and
+not tool.toml) or any tool later marked person-only), each by the words a turn types, unless the user's own message
+asked for it; a user's words that ask for the change clear it (its auto mode page: "Explicit user intent overrides the
+remaining soft blocks"), and so does an `autoMode.allow` entry of the user's
 own for it (the auto mode configuration page: allow rules "override matching soft_deny rules as exceptions", so a
 reboot that the user's own rule allows runs with no word of theirs).
 `--settings`' `autoMode` is a documented read scope (the auto mode page's table of where the classifier reads
@@ -1695,8 +1700,9 @@ is only `SCOUT_ALLOW` and each `[scout] reads` as `Read(//<path>)` and `Read(//<
 the server's; not the general allow's `hk settle`, which would close a note, and `hk dashboard` is no scout's. Its
 `ask` (the site's alone), `deny` and `autoMode` are every turn's and the site's, so a run of a tool only a person starts
 is the mode's to judge, as anywhere, and a standing change is one the classifier is given; the site's other keys stay.
-A command that matches a deny is refused, in every mode; one outside `SCOUT_ALLOW`, the asks and the denies goes to the
-mode (`hk tell` and `hk run` among them): the classifier in `auto`, a prompt in `default`. Rules are not the scout's
+A command that matches a deny is refused, in every mode; one that matches an ask (the site's alone) prompts, in `auto`
+too; one outside `SCOUT_ALLOW` that matches neither goes to the mode (`hk tell` and `hk run` among them): the classifier
+in `auto`, a prompt in `default`. Rules are not the scout's
 reach, since some tools never ask (`ListAgents` and `SendMessage` ran in `dontAsk` with no denial and no prompt): its
 spawn passes `--tools Bash,Read,WebSearch,WebFetch` (`SCOUT_TOOLS`), not a deny list of names, which new tools would
 outrun, and `--strict-mcp-config`, because `--tools` doesn't touch MCP tools (measured on the real CLI: with `--tools
@@ -2188,14 +2194,14 @@ sections point to it.
 - **Asked where a run starts:** `Engine.run_now`, the door of every run but a card's own (its scheduled run and the
   Resolve check's, which take no arguments and restart nothing). It raises `ValueError("not run: unit-restart <unit>
   <why>")` unless the run is `by_hand`, a required keyword, so no caller can skip the question. `/api/run` takes
-  `by_hand` as a boolean (absent is false); only `hk run` and the Tools form (the page's and `hk tui`'s) send it. A run
+  `by_hand` as a boolean (absent is false); only `hk run` and the Tools list (the page's and `hk tui`'s) send it. A run
   that names a case (`hk` sends a Claude turn's case from `HK_CASE`) is a turn's, and the door refuses a restart that is
   no fix for it, `by_hand` or not. What each caller answers:
   - a finding's button, or a button in a detail view: 400 with the words, nothing runs, no offer follows;
   - a fix code's tap: 202, the code is used, and the case's timeline and the result push say `Restart <unit> failed:
     not run: ...` (`run_fix` has no check of its own: one place decides what runs);
   - a Claude turn's `hk run` (it names its case): 400, exit 2, with the words; the person runs it by hand (`hk run`,
-    the Tools form);
+    the Tools list);
   - an auto-run: `could not run`, and its rule pauses with the words. A rule starts only from a button in its card's
     run text, which the filter has already cleared, so this needs the list to change during that run, or a button
     `parse()` reads and the filter does not (no shipped tool prints one).
@@ -2203,12 +2209,15 @@ sections point to it.
   Any other `hk run`, one typed in a Claude Code session in the user's own terminal included, is by hand. A turn's own
   `hk` has `HK_AGENT` set, and there `hk run` refuses to run with no case number in `HK_CASE` (so `env -u HK_CASE hk
   run ...`, however it is spelled, never reaches the server as a typed run). A turn that clears both (`env -i`, `sudo`),
-  posts to `/api/run` itself with the CLI token it can read, or restarts with `systemctl`, is not seen by the server:
-  only the agent's notes ask it not to (the approved "The agent runs as root" class). A page tab opened before `by_hand` existed can't restart a listed unit from the Tools form until
-  it is reloaded.
-- **Not asked: the verdict's fix check.** `_check_fix` drops only a restart of a unit that stops or isolates the host. A model's
-  fix for a listed unit stays in the verdict as the model wrote it (a Claude turn's first message quotes the verdict),
-  gets no code while the rule refuses it, and no timeline line says so: the case offers Resolve only.
+  or posts to `/api/run` itself with the CLI token it can read, reaches the server as a typed run and the restart
+  runs; a turn that restarts with `systemctl` never reaches the server at all. Only the agent's notes ask a turn not to
+  (the approved "The agent runs as root" class). A page tab opened before `by_hand` existed can't restart a listed unit
+  from the Tools list until it is reloaded.
+- **Not asked: the verdict's fix check.** Of the restart rules `_check_fix` drops only a restart of a unit that stops or
+  isolates the host, and never asks the site's list (it drops other fixes for its own reasons: a tool that is no fix, one
+  no automatic path starts, a host or unit the case doesn't name). A model's fix for a listed unit stays in the verdict
+  as the model wrote it (a Claude turn's first message quotes the verdict), gets no code while the rule refuses it, and
+  no timeline line says so: the case offers Resolve only.
 - **While the rule refuses a unit, an open case keeps what it has.** Nothing is voided and no line is written for the
   list, also under a typo. A code the rule hides stays the case's one code (`refresh_actions` leaves it, whatever the
   card shows): the case offers Resolve only, and no other fix takes the hidden one's place, until the rule lets it
@@ -2230,23 +2239,23 @@ Tools list) or by a tap on its button on an open finding. Each check below reads
 - **At load** (`toolspec`): it needs `changes = true` (a card's scheduled run never passes the door, so the mark would
   mean nothing there), and `auto` beside it makes a broken tool. So the safe list, which runs only `auto` tools, can
   never hold it, and a run of it earns no offer (`SafeList.offer_for_fix`).
-- **Triage:** `fix_tools` never lists it, and `_check_fix` drops a fix that names it anyway: `fix dropped: <tool> runs
-  only when a person asks`.
+- **Triage:** `fix_tools` never lists it, and `_check_fix` drops a fix that names it anyway: `fix dropped: <tool> is
+  started by no automatic path (a fix code, a rule, triage)`.
 - **Where a fix is shown or sent:** `CaseBook.offered` says no, so no case gets a code for it, whether from its card's
   button (Look into it copies the finding's buttons onto its case, as data) or from a verdict. The case page shows no fix
   button for it, no push carries it as a one-tap action, and the case offers Resolve only.
-- **At the door** (`Engine.run_now`): unless the run is `by_hand`, it raises `ValueError("not run: <tool> runs only when
-  a person asks: …")`, except for a tap on a finding's own button, which the door checks itself. `run_from_finding` passes
-  its finding on, and the door runs the tool only when that finding is open, this very run (tool, host, canonical
-  arguments) is one of its card's current buttons (`_button_fix`, as `_actions` draws them now), and the request names no
-  case. A button drawn before its finding closed, or a run on another finding or host, is refused. Leaving `finding` out
+- **At the door** (`Engine.run_now`): unless the run is `by_hand`, it raises `ValueError("not run: <tool> is started by
+  no automatic path (…): …")`, naming what does start it, except for a tap on a finding's own button, which the door
+  checks itself. `run_from_finding` passes its finding on, and the door runs the tool only when that finding is open,
+  this very run (tool, host, canonical arguments) is one of its card's current buttons (`_button_fix`, as `_actions`
+  draws them now), and the request names no case. A button drawn before its finding closed, or a run on another finding or host, is refused. Leaving `finding` out
   can only refuse. The arguments are part of the match: the Updates note's Reboot button carries `if_pending=true` (the
   tool then reboots only if a reboot is still pending, or when its check could not run: `hktool.pending_reboot` gives
   None, not ""), so the tap must send it back, and a tap with none is refused.
 
   What each caller gets:
   - the finding's button on the home page: it runs, after its one confirm, with no offer;
-  - `hk run` and the Tools form, the page's or `hk tui`'s (`by_hand`): it runs;
+  - `hk run` and the Tools list, the page's or `hk tui`'s (`by_hand`): it runs;
   - a Claude turn's `hk run` (it names its case): it runs, as a typed one does ("A turn's run of a tool only a person
     starts", below);
   - a fix code's tap (a code can't be made for it; one kept from before the mark): 202, the code is used, and the
@@ -2295,12 +2304,12 @@ refused falls through to the token check (`cli` with a valid token). `hk` sends 
   carries it.
 - **At the door** (`Engine.run_now`, and `run_from_finding`, which passes it on): a keyword `page`, False unless given,
   which `/api/run` sets from `who == "page"`, never from the request's body or arguments. Without it the door raises
-  `ValueError("not run: <tool> runs only from the page (a tap or the Tools form there)")` before it reads the arguments.
+  `ValueError("not run: <tool> runs only from the page (a tap or the Tools list there)")` before it reads the arguments.
   For a `page_only` tool this replaces the `person_only` check: a detail view's button is neither `by_hand` nor a
   finding's, and must run.
 
   What each caller gets:
-  - the page's Tools form, a finding's button on the home page and a button in a card's detail view: it runs, after the
+  - the page's Tools list, a finding's button on the home page and a button in a card's detail view: it runs, after the
     page's one confirm;
   - `hk run`, by hand or in a Claude turn (the CLI token): 400, exit 2, with the words; a terminal client that speaks with
     the CLI token can list the tool (`page_only` in `/api/tools`) but never run it;
@@ -3665,7 +3674,7 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   and a run's output follow no refresh: nothing redraws them but their own keys and events.
 - **A marked paste is never keys.** The terminal is asked to mark a paste (bracketed paste, `?2004`, turned off on every
   way out), and `Keys` holds a "pasting" state across reads and yields the whole paste as one `Paste`, however many
-  reads it takes. A field that is typed into (the Tools form, a reason, a confirm's line) takes it as text, line breaks
+  reads it takes. A field that is typed into (the Tools list, a reason, a confirm's line) takes it as text, line breaks
   as spaces; every other view drops it with a note. So digits, Enter and "y" between a paste's marks never send.
   zellij writes a paste's start mark as its own write and holds a paste until its end (measured through zellij
   0.46.0), so a start mark is never split by more than the Esc wait and a paste always ends. An end mark inside the

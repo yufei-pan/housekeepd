@@ -1,5 +1,5 @@
 """A `page_only` tool runs only for a request the page made (the page's login on a `page_devices` device): a tap on a
-finding's or a detail view's button, or the Tools form. Never from `hk run` (the CLI token), a Claude turn's run, a fix
+finding's or a detail view's button, or the Tools list. Never from `hk run` (the CLI token), a Claude turn's run, a fix
 code, the safe list or triage (docs/design.md, Tools only the page starts)."""
 import datetime
 import json
@@ -25,7 +25,7 @@ WIPE = 'title = "Wipe"\nchanges = true\npage_only = true\nlabel = "Wipe"\nhost =
 BUTTON = '```action\n{"label": "Wipe", "tool": "wipe", "args": {}, "for": "stale"}\n```\n'
 NOTE = {"tool": "host", "host": "vps", "key": "stale"}
 ARGS = {"id": "U52", "kind": "Pick"}
-WORDS = "not run: %s runs only from the page (a tap or the Tools form there)"
+WORDS = "not run: %s runs only from the page (a tap or the Tools list there)"
 
 
 def said(tool):
@@ -93,7 +93,7 @@ def test_it_runs_for_the_page_and_never_for_hk_run_or_a_turn(e):
     with pytest.raises(ValueError, match=said("answer")):    # the page's words come before its arguments'
         e.run_now("answer", None, {}, False, None, by_hand=True, confirm=True)
     assert runs(e, "answer") == []
-    e.run_now("answer", None, ARGS, True, None, by_hand=True, confirm=True, page=True)    # the Tools form
+    e.run_now("answer", None, ARGS, True, None, by_hand=True, confirm=True, page=True)    # the Tools list
     e.run_now("answer", None, ARGS, False, None, by_hand=False, confirm=True, page=True)    # a detail view's button
     assert [c[2] for c in runs(e, "answer")] == [{"id": "U52", "kind": "pick", "words": ""}] * 2
 
@@ -214,7 +214,7 @@ def test_api_run_runs_it_for_the_page_and_refuses_the_cli_token(page_srv):
         status, _, answer = unix_request(srv.sock, "POST", "/api/run", json.dumps(body).encode(), headers)
         return status, answer
 
-    form = {"tool": "answer", "args": ARGS, "detail": True, "by_hand": True, "confirm": True}    # app.js's Tools form
+    form = {"tool": "answer", "args": ARGS, "detail": True, "by_hand": True, "confirm": True}    # app.js's Tools list
     tap = {"tool": "answer", "host": "hub", "args": ARGS, "confirm": True}    # a detail view's button (runAction)
     fix = {"tool": "wipe", "host": "vps", "args": {}, "confirm": True, "for": NOTE}    # a finding's button
     for body in (form, tap):    # hk run, and a Claude turn's (it names its case)
