@@ -488,6 +488,12 @@ test("a fix's confirm makes a control or a separator a space first, then writes 
   assert.equal(confirmText(a, `Restart${LSEP}${RLO}it`, `does${TAG}\nthis`), `Restart ${BS}u202eit on h${BS}U000e0041?\ndoes${BS}U000e0041 this`);
 });
 
+test("emphasis reads a text with its bidi characters as they came, and the escape is written after", () => {
+  assert.equal(renderMarkdown(`a${CP(0x2066)}*b*`, {}), `<p>a${BS}u2066<em>b</em></p>`);    // an italic still opens
+  assert.equal(renderMarkdown(`${CP(0x61c)}_x_ y`, {}), `<p>${BS}u061c<em>x</em> y</p>`);
+  assert.equal(renderMarkdown(`**a${LSEP}b**`, {}), `<p>**a${BS}u2028b**</p>`);    // a separator ends no bold, as it never did
+});
+
 test("a button's action, a chart's spec and a link's target are data: they come back as the tool wrote them", () => {
   for (const odd of [RLO, LSEP, TAG]) {
     const arg = `x${odd}y`;

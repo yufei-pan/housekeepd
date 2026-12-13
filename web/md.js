@@ -39,10 +39,15 @@ function escMarkup(s) {
   return String(s).replace(/[&<>"'=`]/g, (c) => HTML_CHARS[c]);
 }
 
-// Text that is drawn: C0/C1 controls U+FFFD, BIDI written out, then the markup escape.
+// C0/C1 controls U+FFFD, then the markup escape: text as the page draws it, but for BIDI, still as it came.
+function markupText(s) {
+  return escMarkup(String(s).replace(CONTROL, "\ufffd"));
+}
+
+// Text that is drawn: C0/C1 controls U+FFFD, the markup escape, BIDI written out.
 export function esc(s) {
   if (s === null || s === undefined) return "";
-  return escMarkup(bidiEscaped(String(s).replace(CONTROL, "\ufffd")));
+  return bidiEscaped(markupText(s));
 }
 
 // Python's whitespace (str.isspace, re's \s): what blocks.py's strip(), split() and \s mean. JS's own \s and
@@ -195,7 +200,7 @@ export function spans(h) {
   });
 }
 
-// Colour spans and emphasis on text that is already escaped: the only tags added are these, around escaped text.
+// Colour spans and emphasis on text that is already markup-escaped: the only tags added are these, around escaped text.
 // Text-only leaves a span's marker as it is written: colour is the page's own voice, not a conversation's.
 function emphasis(h, ctx) {
   return (ctx.textOnly ? h : spans(h))
@@ -208,23 +213,31 @@ function emphasis(h, ctx) {
 // The target may hold one level of balanced parentheses, as in CommonMark: [x](javascript:alert(1)) is one link.
 const LINK = /(!?)\[([^\]]*)\]\(\s*((?:[^\s()]|\([^\s()]*\))*)(?:\s+"[^"]*")?\s*\)/g;
 
+// A text between code spans and links, drawn: the emphasis and the spans read it with its BIDI characters as they
+// came (none is a word character, as the U+FFFD that some of them were before), since an escape written first would
+// end in a digit and move where an emphasis can open or close. The escape comes last, and the tags added hold no
+// BIDI character, so it reaches only the text.
+function inlineText(s, ctx) {
+  return bidiEscaped(emphasis(markupText(s), ctx));
+}
+
 function linksAndText(s, ctx) {
   let out = "";
   let last = 0;
   for (const m of s.matchAll(LINK)) {
-    out += emphasis(esc(s.slice(last, m.index)), ctx);
+    out += inlineText(s.slice(last, m.index), ctx);
     last = m.index + m[0].length;
     const [, bang, label, target] = m;
     if (bang) {
       const src = imageSrc(target, ctx);
-      out += src ? `<img src="${escMarkup(src)}" alt="${esc(label)}" loading="lazy">` : emphasis(esc(label), ctx);
+      out += src ? `<img src="${escMarkup(src)}" alt="${esc(label)}" loading="lazy">` : inlineText(label, ctx);
     } else {
       const href = safeHref(target);
-      out += href ? `<a href="${escMarkup(href)}" target="_blank" rel="noopener noreferrer">${emphasis(esc(label), ctx)}</a>`
-        : emphasis(esc(label), ctx);
+      out += href ? `<a href="${escMarkup(href)}" target="_blank" rel="noopener noreferrer">${inlineText(label, ctx)}</a>`
+        : inlineText(label, ctx);
     }
   }
-  return out + emphasis(esc(s.slice(last)), ctx);
+  return out + inlineText(s.slice(last), ctx);
 }
 
 // Code spans first (their text is never parsed further), then links, images and emphasis around them.

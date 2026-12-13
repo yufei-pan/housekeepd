@@ -366,6 +366,44 @@ def test_a_case_draws_bidi_characters_written_out_in_hk_show_and_its_row_and_a_s
     line = tui.row_line(next(r for r in tui.rows_of(st) if r.key == "c:25"), 200)[0]
     assert ODD_SHOWN in line and not re.search("[%s]" % BIDI, line)
 
+def test_every_place_hk_and_the_tui_split_a_text_into_lines_ends_a_line_at_a_newline_only(capsys):
+    """term.lines, not str.splitlines: a line separator is drawn as its escape on its line, never a line break. One row
+    for each place that splits a text: the notes view, a timeline line and its output count, the running line of
+    `hk ask` (and its --json value), the TUI's note rows, the words over a typed line, running line and tool
+    description; and the prompt and turn rows, which write a separator out with term.safe."""
+    ls = chr(0x2028)
+    odd, esc = "a" + ls + "b", chr(92) + "u2028"
+    shown = "a" + esc + "b"
+
+    class Client:
+        def get_json(self, path):
+            return {"lines": [], "agent": {"state": "running", "live": {"tool": {"id": 1, "text": odd}}}}
+
+    def follow(as_json):
+        cli._follow(Client(), 7, 0, False, as_json, True)
+        return capsys.readouterr().out
+
+    form = tui.FormView({"name": "t", "description": odd, "params": {}}, ["hub"])
+    prompt = tui.Row("p:31", "prompt", tui.NEED, dict(PROMPT, say="wants " + odd, title="t" + odd))
+    turn = tui.Row("t:24", "turn", tui.TURNS, {"case": 24, "words": "waits" + odd, "title": "t" + odd})
+    live = {"agent": {"state": "running", "live": {"tool": {"text": odd}}}}
+    table = [
+        ("hk notes", cli._shown("n" + ls + "m\n"), "n" + esc + "m\n"),
+        ("hk ask: a timeline line", cli._line_text({"kind": "tool", "text": odd, "detail": odd}, 7),
+         "tool: %s\n    \u25b8 1 line of output (hk case 7 --detail)\n" % shown),
+        ("hk ask: running", follow(False), "running: %s\n" % shown),
+        ("hk ask --json: running", json.loads(follow(True).split("\n")[0])["running"], odd),
+        ("tui: a note", tui.note_rows(odd, 80, 10), [(shown, "yellow")]),
+        ("tui: the words over a typed line", texts(tui.AskView(odd, lambda app, t: None).frame(_app(), 80, 20))[0], shown),
+        ("tui: running", [t for t, _ in tui.agent_lines(live) if t.startswith("running")], ["running: " + shown]),
+        ("tui: a tool's description", texts(form.frame(_app(), 80, 20))[1], shown),
+        ("tui: a prompt row", ls in tui.row_line(prompt, 300)[0], False),
+        ("tui: a turn row", ls in tui.row_line(turn, 300)[0], False),
+    ]
+    for name, got, want in table:
+        assert got == want, (name, got)
+    assert shown in tui.row_line(prompt, 300)[0] and shown in tui.row_line(turn, 300)[0]
+
 def test_the_tools_form_posts_what_the_page_posts():
     t = {"name": "journal", "params": {"unit": {"type": "text", "default": "all"}, "grep": {"type": "text", "default": ""},
                                        "day": {"type": "date", "default": "today"},

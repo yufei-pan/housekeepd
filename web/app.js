@@ -368,7 +368,7 @@ function renderSummary(s, now) {
   const shown = new Set([...rowCases, ...own.map((c) => c.id), ...ideas.map((c) => c.id), ...tasks.map((c) => c.id)]);
   renderCases(open.filter((c) => !shown.has(c.id)), now, caseSeen);    // each open case is listed once
   for (const id of [...caseRowCache.keys()]) if (!caseSeen.has(id)) caseRowCache.delete(id);
-  document.title = (s.verdict && s.verdict.text ? s.verdict.text + " · " : "") + "Housekeeping";
+  document.title = bidiEscaped((s.verdict && s.verdict.text ? s.verdict.text + " · " : "") + "Housekeeping");
 }
 
 // -- cases ----------------------------------------------------------------------------------------------------
@@ -1007,7 +1007,7 @@ function offerEl(o, via, after) {
 function entryTap(id, verb, words, say, after, via) {
   const [label, done] = { pause: ["Pause", "Paused."], resume: ["Resume", "Resumed: the auto-fix is on again."],
     remove: ["Remove", "Removed."] }[verb];
-  const ask = `Remove this auto-fix? It will not run by itself again.${words ? "\n" + words : ""}`;
+  const question = `Remove this auto-fix? It will not run by itself again.${words ? "\n" + words : ""}`;
   return tapButton(label, "tap", say, async () => {
     safeBusy++;
     let r;
@@ -1021,7 +1021,7 @@ function entryTap(id, verb, words, say, after, via) {
       after(done);
     }
     return r;
-  }, verb === "remove" ? ask : null);
+  }, verb === "remove" ? question : null);
 }
 
 const VIA = { push: "from a push", case: "on the case page", home: "on the home page", list: "on the safe list",
@@ -1949,7 +1949,7 @@ function caseEls(c, now, message, view) {
     out.push(el("details", { class: "tl-fold ev-fold", "data-fold": "evidence" }, el("summary", {}, "Evidence"), evidence));
   }
   const taps = [];
-  const tap = (label, verb, ask) => tapButton(label, "tap", say, async () => {
+  const tap = (label, verb, question) => tapButton(label, "tap", say, async () => {
     const r = await postJSON(`/api/cases/${c.id}/${verb}`);
     if (r.ok) {
       setText(say, r.body && r.body.note ? `Added to the notes for ${c.host}: ${r.body.note}` : tapWords(r.body, "Done."));
@@ -1957,7 +1957,7 @@ function caseEls(c, now, message, view) {
       loadClosed(true).then(poll);
     }
     return r;
-  }, ask);
+  }, question);
   // Accept's turn is further down: the panel goes there, and new text is followed from then on.
   const accept = () => tapButton("Accept", "tap tap-main tap-accept", say, async () => {
     const r = await postJSON(`/api/cases/${c.id}/accept`);
@@ -2262,7 +2262,7 @@ async function drawHostNotes(box, host, signal, draft) {
     return r;
   });
   const redraw = () => drawHostNotes(box, host, signal, { text: area.value, read });
-  const item = (i, label, expected, ask) => el("li", {},
+  const item = (i, label, expected, question) => el("li", {},
     el("span", { class: "item-text" }, el("code", {}, `${i.tool} ${i.key}`), i.text ? ` ${i.text}` : ""),
     tapButton(label, "tap small", say, async () => {
       const r = await postJSON("/api/expected", { tool: i.tool, host, key: i.key, expected });
@@ -2271,7 +2271,7 @@ async function drawHostNotes(box, host, signal, draft) {
         poll();
       }
       return r;
-    }, ask));
+    }, question));
   const known = (data.known && Array.isArray(data.known[host])) ? data.known[host] : [];
   const expected = (data.expected && Array.isArray(data.expected[host])) ? data.expected[host] : [];
   box.replaceChildren(
@@ -2349,7 +2349,7 @@ let fieldIds = 0;
 // is off, in the server's words. The list comes again after a tap, so the row shows what the server now says.
 function toolSwitches(t) {
   const say = el("p", { class: "tap-say", role: "status" });
-  const tap = (label, verb, ask) => tapButton(label, "tap", say, async () => {
+  const tap = (label, verb, question) => tapButton(label, "tap", say, async () => {
     const r = await postJSON(`/api/tools/${encodeURIComponent(t.name)}/${verb}`);
     if (r.ok) {
       if (r.body.loaded === false) setText(say, `Done, but ${r.body.note}`);    // not loaded: the server says why
@@ -2357,7 +2357,7 @@ function toolSwitches(t) {
       poll();
     }
     return r;
-  }, ask);
+  }, question);
   const back = () => (t.replaces.length ? `, and ${t.replaces.join(", ")} turns on again` : "");
   return el("div", { class: "tool-switches" },
     t.off ? el("p", { class: "tool-off" }, `Off: ${t.off}`) : null,

@@ -195,12 +195,14 @@ def resolve_verb(verb):
 
 
 def quoted_title(title, known=()):
-    """A case title as it goes into the user's trusted notes: redacted with the `known` values first, as the title came
-    (an escape written before the patterns read it can join a token to its last hex digit), then plain one-line text
-    (no spans, no control characters, a separator a space), no double quotes (so it cannot close its quotes), the rest
-    of blocks.BIDI written out as escapes (bidi_escaped, as every client draws outside text), at most TITLE_IN_NOTE
+    """A case title as it goes into the user's trusted notes: its colour spans stripped, then redacted with the `known`
+    values, as the title came (a span joins a token it splits, and an escape written before the patterns read it can join
+    a token to its last hex digit), then plain one-line text (no control characters, a separator a space; a span that a
+    newline kept from being one is stripped now), no double quotes (so it cannot close its quotes), the rest of
+    blocks.BIDI written out as escapes (bidi_escaped, as every client draws outside text), at most TITLE_IN_NOTE
     characters, cut outside any span the door hides with the `known` values (a title is outside text)."""
-    text = bidi_escaped(strip_spans(one_line(scrub.redact(title, known))).replace('"', "'"))
+    text = strip_spans(one_line(scrub.redact(strip_spans(title), known)))
+    text = bidi_escaped(text.replace('"', "'"))
     if len(text) <= TITLE_IN_NOTE:
         return text
     return text[:scrub.cut_back(text, TITLE_IN_NOTE - 1, known)].rstrip() + "…"

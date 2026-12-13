@@ -656,10 +656,12 @@ def test_a_title_goes_into_the_notes_with_its_bidi_characters_written_out_after_
     cid, _ = capture(store, book, title="gnp" + rlo + "exe" + ls + "sh" + tag)
     assert book.teach(cid, "noise", NOW) == 'noise: "gnp%su202eexe sh%sU000e0041" (2026-11-01)' % (chr(92), chr(92))
     key_id = "AKIA" + "QX7V2MZK4PLN8RTB"    # made up, the shape of an access key id
-    for odd in (ls, tag):
-        cid, _ = capture(store, book, title="seen" + odd + key_id + " here")
-        line = book.teach(cid, "noise", NOW)
-        assert key_id[4:12] not in line and "[redacted]" in line, line
+    split = key_id[:8] + "{{ok:" + key_id[8:12] + "}}" + key_id[12:]    # a colour span joins it once the spans are stripped
+    for odd in (ls, tag, rlo, ""):
+        for token in (key_id, split):
+            cid, _ = capture(store, book, title="seen" + odd + token + " here")
+            line = book.teach(cid, "noise", NOW)
+            assert key_id[4:12] not in line and key_id[12:] not in line and "[redacted]" in line, (odd, token, line)
 
 def test_notes_over_the_limit_refuse_further_taps(store, book):
     store.set_host_note("vps", "n" * (HOST_NOTES_MAX - 10), NOW)

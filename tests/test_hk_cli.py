@@ -534,8 +534,8 @@ class FakeTTY:
 def test_raw_on_a_tty_defuses_controls_but_a_pipe_gets_every_byte(srv):
     planted = "ok\x1b]52;c;ZXZpbA==\x07 \x1b[2J \x9b31m tab\there\nsecond \u202e\u2028\U000e0041 line\n"
     srv.engine.runs["evil"] = FakeRun(lines=[planted[:11], planted[11:]], exit=0)
-    code, out, _ = run_hk(["run", "evil"], srv)
-    assert code == 0 and out == planted                  # not a tty: byte for byte
+    code, out, _ = run_hk(["run", "evil", "--raw"], srv)
+    assert code == 0 and out == planted                  # not a tty: byte for byte, --raw or not
     base = ["--socket", srv.sock, "--token-file", srv.token_file]
     out = tty_run(base + ["run", "evil", "--raw"], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n")
     assert out == ("ok\ufffd]52;c;ZXZpbA==\ufffd \ufffd[2J \ufffd31m tab\there\nsecond \\u202e\\u2028\\U000e0041 "

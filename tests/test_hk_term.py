@@ -425,6 +425,9 @@ def test_safe_and_defuse_write_out_every_bidi_character_and_still_make_every_oth
     for c in members:
         assert safe("a%sb" % c) == "a%sb" % written_out(c), hex(ord(c))
         assert term.defuse("a%s\tb\nc" % c) == "a%s\tb\nc" % written_out(c), hex(ord(c))
+    for c in [chr(i) for i in (*range(0x20), *range(0x7F, 0xA0))]:    # every C0 and C1 control, DEL too
+        assert safe("a%sb" % c) == ("a    b" if c == "\t" else "a%sb" % fffd), repr(c)    # a tab is expanded, a newline not kept
+        assert term.defuse("a%sb" % c) == ("a%sb" % c if c in "\t\n" else "a%sb" % fffd), repr(c)    # defuse keeps both
     assert safe("a\x1bb\x9bc\nd\te") == "a%sb%sc%sd    e" % (fffd, fffd, fffd)    # ESC, C1, a newline; a tab expanded
     assert term.defuse("a\x1bb\x9bc\nd\te") == "a%sb%sc\nd\te" % (fffd, fffd)
     drawn = safe("ab" + chr(0x202E) + "cd")    # the escape's columns count, so a clipped row still fits its width
@@ -434,11 +437,16 @@ def test_safe_and_defuse_write_out_every_bidi_character_and_still_make_every_oth
 def test_a_card_and_a_finding_draw_bidi_characters_written_out_and_a_separator_ends_no_line():
     st = host_status()
     st["findings"][0]["text"] = ODD
-    st["cards"][0]["sections"][0]["markdown"] = "**Pack** " + ODD + "\n```status\nwarn [k] " + ODD + "\n```\n"
+    ls = chr(0x2028)
+    # a status line whose level and key a separator splits is still a finding: the stream is parsed before it is escaped
+    st["cards"][0]["sections"][0]["markdown"] = ("**Pack** " + ODD + "\n```status\nwarn [k] " + ODD + "\nwarn" + ls +
+                                                 "[j] two\n```\n")
     for color in (False, True):
         out = render_dashboard(st, 160, color, host=None, hide=set())
         assert not re.search("[%s]" % BIDI, out) and unmark(out).count(ODD_SHOWN) >= 3, out
+        assert "\u25cf two" in unmark(out), out
     assert render_stream("x " + ODD + " y", 80, False) == "x " + ODD_SHOWN + " y\n"
+    assert render_stream("```status\nwarn" + ls + "[k] two\n```\n", 80, False) == "\u25cf two\n"
 
 def test_wide_characters_are_counted_by_columns():
     st = host_status()

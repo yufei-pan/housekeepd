@@ -893,7 +893,7 @@ def test_a_push_writes_out_every_bidi_character_after_the_redaction(store):
         assert KEY_ID[4:12] not in title + body + labels[0] and "[redacted]" in body, (title, body, labels)
 
 
-def test_a_summary_and_the_digest_write_out_bidi_characters_after_the_redaction(store):
+def test_a_summary_and_the_digest_write_out_bidi_characters_in_their_lines_a_separator_a_space(store):
     n, sent = fake_sender(store)
     odd = "a" + RLO + "b" + LS + "c" + TAG
     for i in range(6):

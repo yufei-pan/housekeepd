@@ -980,7 +980,7 @@ class AskView(View):
         self.words, self.then, self.keys, self.text = str(words), then, keys, ""
 
     def frame(self, app, width, height):
-        lines = [term.safe(line) for line in self.words.splitlines()] or [""]
+        lines = [term.safe(line) for line in term.lines(self.words)] or [""]
         head, over = titled(lines[0], width)
         body = over + hard_wrap([(line, None) for line in lines[1:]], width) + [("", None)]
         body += hard_wrap([("> " + term.safe(self.text) + "_", None)], width)

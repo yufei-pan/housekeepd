@@ -4439,3 +4439,26 @@ test("outside text draws its bidi characters written out, in text and tooltips, 
   assert.equal(byClass(box, "tap-say").at(-1).textContent, `409 refused: ${SHOWN}`);
   document.getElementById("panel").close();
 });
+
+test("a finding's fix button runs the tool with its arguments as stored, and its confirm draws them written out", async () => {
+  const CP = (n) => String.fromCodePoint(n);
+  const BS = "\\";
+  const ODD = `x${CP(0x202e)}y${CP(0x2028)}z${CP(0xe0041)}`;    // a bidi override, a line separator, a tag character
+  const SHOWN = `x${BS}u202ey z${BS}U000e0041`;    // the confirm is one line: a separator is a space there
+  const poll = intervals.find((i) => i.ms === 15000).fn;
+  const odd = { ...SMBD, key: "k-fix-odd", actions: [{ ...SMBD.actions[0], args: { unit: ODD } }] };
+  statuses.push({ ...status(T + 60000, [odd]), run_code: "code-fix-odd" });
+  poll();
+  await settle();
+  posts.length = 0;
+  confirms.length = 0;
+  runs.push({ lines: [{ out: "restarted\n" }, DONE] });
+  statuses.push({ ...status(T + 60010, [odd]), run_code: "code-fix-odd" });    // the poll after the fix
+  tapFix();
+  await settle();
+  await settle();
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].args, { unit: ODD });    // data: el() leaves an attribute but `title` as it came
+  assert.deepEqual(confirms, [`Run unit-restart on hub with unit=${SHOWN}?`]);
+  document.getElementById("panel").close();
+});
