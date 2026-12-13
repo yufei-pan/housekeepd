@@ -1950,12 +1950,14 @@ BIDI_FIELDS = [   # (a field of a prompt that comes from outside, the steps that
 ]
 
 
-def test_blocks_bidi_holds_the_sampled_characters_and_the_whole_tag_block_and_bidi_escaped_writes_it_out():
+def test_blocks_bidi_is_exactly_the_bidi_controls_the_separators_and_the_tag_block_and_bidi_escaped_writes_it_out():
     from hkcore.blocks import BIDI
     tag_block = range(0xE0000, 0xE0080)
     assert [cp for cp in (*BIDI_POINTS, *tag_block) if not re.match("[%s]" % BIDI, chr(cp))] == []
     assert agent_module.bidi_escaped("".join(map(chr, tag_block))) == "".join(chr(92) + "U%08x" % cp for cp in tag_block)
-    assert not re.match("[%s]" % BIDI, chr(0xE0080)) and not re.match("[%s]" % BIDI, chr(0xDFFFF))    # and no more
+    every = "".join(map(chr, range(0x110000)))    # each code point at its own index, so a match's start is its number
+    want = {0x061C, 0x200E, 0x200F, 0x2028, 0x2029, *range(0x202A, 0x202F), *range(0x2066, 0x206A), *tag_block}
+    assert {m.start() for m in re.finditer("[%s]" % BIDI, every)} == want    # and no more: 142 code points
 
 
 @pytest.mark.parametrize("field, steps, drawn, before", BIDI_FIELDS, ids=[f[0] for f in BIDI_FIELDS])

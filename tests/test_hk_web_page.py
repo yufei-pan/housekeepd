@@ -35,7 +35,7 @@ def _without_comments(name, text):
 
 def test_the_page_puts_claudes_description_behind_the_lead_the_push_and_hk_use():
     from hkcore.blocks import DESCRIPTION_LEAD
-    assert "`%s${p.description}`" % DESCRIPTION_LEAD in (WEB / "app.js").read_text()
+    assert "`%s${p.description}`" % DESCRIPTION_LEAD in _without_comments("app.js", (WEB / "app.js").read_text())
 
 
 def test_node_renderer_tests_pass():

@@ -765,6 +765,15 @@ def test_claudes_description_is_one_line_behind_its_lead_and_never_reads_as_the_
     assert len(lines) == 3
 
 
+def test_claudes_description_from_an_older_server_shows_each_control_as_ufffd_on_its_one_line():
+    # a vertical tab, a form feed, the file, group and record separators, NEL, \r\n: each one U+FFFD, no line break
+    controls = (0x0B, 0x0C, 0x1C, 0x1D, 0x1E, 0x85, 0x0D, 0x0A)
+    description = "".join(letter + chr(cp) for letter, cp in zip("abcdefgh", controls)) + "i"
+    lines = term.prompt_block(prompt_view(description=description))
+    assert lines[1] == "  Claude's description: " + "".join(letter + chr(0xFFFD) for letter in "abcdefgh") + "i"
+    assert len(lines) == 2
+
+
 def test_a_prompt_with_escapes_says_so_and_keeps_its_allow_form():
     mark = "Not printable ASCII is shown as an escape."
     st = with_prompts(prompt_view(shown="echo hi \\u202e; rm x", mark=mark))
