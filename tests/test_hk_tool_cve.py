@@ -1798,7 +1798,9 @@ NO_UPDATEINFO = ("vpn-stable",)    # `minimal` (install media) has no cache fold
 
 def rocky(host, fake, age_days=0, updateinfo=UPDATEINFO, no_updateinfo=NO_UPDATEINFO, kernel=ROCKY_KERNEL, release="9.8"):
     """A Rocky host of `release` running kernel-core at `kernel`, and the list holding Red Hat's canary for RHEL 8 and 9,
-    as the real list does (the fake holds its real record)."""
+    as the real list does (the fake holds its real record). `release` is its os-release's VERSION_ID, of which the code
+    reads only that it is `<major>.<minor>` and its major (`redhat_family`, `redhat_major`): a test running 9.9's kernel
+    may keep the default `9.8`, and one whose release matters says so."""
     host.put("etc/os-release", 'ID=rocky\nVERSION_ID=%s\nID_LIKE="rhel centos fedora"\nPRETTY_NAME="Rocky Linux %s"\n'
              % (release, release))
     when = time.time() - age_days * 86400
@@ -2336,8 +2338,8 @@ def rhel9_only(record, released=(), states=()):
 
 
 def deferred():
-    """BUG's record as Red Hat's said on 2026-12-10, made from the real one of 12-12: no RHEL 9 fix yet, its word `Fix
-    deferred`."""
+    """A record built to match Red Hat's record of BUG as read on 2026-12-10 (that reading was not saved), made from the
+    real one of 12-12: no RHEL 9 fix yet, its word `Fix deferred`."""
     return rhel9_only(redhat_records()[BUG], states=[("kernel", "Fix deferred")])
 
 
@@ -2549,7 +2551,7 @@ def test_a_kernel_red_hat_does_not_build_is_not_asked(tool, host, fake):
 
 
 def test_a_rhel_release_with_no_canary_is_not_asked(tool, host, fake):
-    rocky(host, fake)
+    rocky(host, fake, kernel="3.10.0-1160.119.1.el7")    # a RHEL 7.9 kernel (Red Hat's RHBA-2024:3589)
     host.put("etc/os-release", 'ID="rhel"\nVERSION_ID="7.9"\nID_LIKE="fedora"\n')    # no canary for 7
     redhat_list(fake)
     r = go(tool, host, fake, ["--detail"])
@@ -2557,18 +2559,23 @@ def test_a_rhel_release_with_no_canary_is_not_asked(tool, host, fake):
     assert not [c for c in host.calls if c[:2] == ["rpm", "--eval"]]
 
 
-@pytest.mark.parametrize("os_release", [
-    'NAME="CentOS Stream"\nID="centos"\nID_LIKE="rhel fedora"\nVERSION_ID="9"\nPLATFORM_ID="platform:el9"\n'
-    'PRETTY_NAME="CentOS Stream 9"\n',    # Stream's kernels are numbered apart (`5.14.0-760.el9`)
-    'NAME="AlmaLinux"\nID="almalinux"\nID_LIKE="rhel centos fedora"\nVERSION_ID="10"\n',    # a Kitten-like release: no minor
-    'NAME="CentOS Linux"\nID="centos"\nID_LIKE="rhel fedora"\nVERSION_ID="8"\n',
-    'ID=rocky\nVERSION_ID=\nID_LIKE="rhel centos fedora"\n',
-    'ID=rocky\nVERSION_ID="9.x"\nID_LIKE="rhel centos fedora"\n',
-    'ID=rocky\nVERSION_ID="9.3.1"\nID_LIKE="rhel centos fedora"\n'])
-def test_a_host_with_no_minor_release_is_judged_by_nothing_of_red_hats_and_names_its_kernel_not_asked(tool, host, fake, os_release):
+# Each row's kernel is of its distribution's shape: Stream's and a Kitten's are `<n>.el<major>` (no z-stream triple; the
+# build numbers are stand-ins), CentOS Linux 8.5's own is `4.18.0-348.el8`. The last three VERSION_IDs are synthetic: Rocky
+# never writes them, they are the rule's edge, on a Rocky 9 kernel.
+@pytest.mark.parametrize("os_release, kernel", [
+    ('NAME="CentOS Stream"\nID="centos"\nID_LIKE="rhel fedora"\nVERSION_ID="9"\nPLATFORM_ID="platform:el9"\n'
+     'PRETTY_NAME="CentOS Stream 9"\n', "5.14.0-760.el9"),
+    ('NAME="CentOS Stream"\nID="centos"\nID_LIKE="rhel fedora"\nVERSION_ID="10"\nPLATFORM_ID="platform:el10"\n'
+     'PRETTY_NAME="CentOS Stream 10"\n', "6.12.0-211.el10"),
+    ('NAME="AlmaLinux"\nID="almalinux"\nID_LIKE="rhel centos fedora"\nVERSION_ID="10"\n', "6.12.0-124.el10"),    # Kitten-like
+    ('NAME="CentOS Linux"\nID="centos"\nID_LIKE="rhel fedora"\nVERSION_ID="8"\n', "4.18.0-348.el8"),
+    ('ID=rocky\nVERSION_ID=\nID_LIKE="rhel centos fedora"\n', ROCKY_KERNEL),
+    ('ID=rocky\nVERSION_ID="9.x"\nID_LIKE="rhel centos fedora"\n', ROCKY_KERNEL),
+    ('ID=rocky\nVERSION_ID="9.3.1"\nID_LIKE="rhel centos fedora"\n', ROCKY_KERNEL)])
+def test_a_host_with_no_minor_release_is_judged_by_nothing_of_red_hats_and_names_its_kernel_not_asked(tool, host, fake, os_release, kernel):
     """A major release with no minor (CentOS Stream's, a Kitten's) has kernels numbered apart from RHEL's z-stream builds:
     RHEL's fixes say nothing true of them. The rule is the VERSION_ID, whatever the ID."""
-    rocky(host, fake, kernel="5.14.0-760.el9")
+    rocky(host, fake, kernel=kernel)
     host.put("etc/os-release", os_release)
     quiet_dnf(host)
     redhat_list(fake)
@@ -2578,11 +2585,44 @@ def test_a_host_with_no_minor_release_is_judged_by_nothing_of_red_hats_and_names
     assert not [c for c in host.calls if c[:2] == ["rpm", "--eval"] or c[:4] == ["rpm", "-qf", "--qf", hkinv.RPM_FORMAT]]
 
 
+# Oracle Linux 9's os-release as Oracle-like: `ID="ol"`, `ID_LIKE="fedora"` and the keys after a third-party capture of an
+# Oracle Linux 9.1 image's (docker.ecosyste.ms, read 2026-12-13), with 9.6's number, not read from Oracle's own
+# documentation; the kernels are Oracle's own 9.6 image page's (docs.oracle.com/iaas/images/oracle-linux-9x)
+ORACLE_LIKE = ('NAME="Oracle Linux Server"\nVERSION="9.6"\nID="ol"\nID_LIKE="fedora"\nVARIANT="Server"\nVARIANT_ID="server"\n'
+               'VERSION_ID="9.6"\nPLATFORM_ID="platform:el9"\nPRETTY_NAME="Oracle Linux Server 9.6"\n')
+
+
+# UEK 8 is Oracle's default kernel; RHCK is its build of Red Hat's, whose `el9_6` tag is one Red Hat's 9.6 stream uses
+@pytest.mark.parametrize("kernel, package, source", [
+    ("6.12.0-103.40.4.2.el9uek", "kernel-uek-core", "kernel-uek"), ("5.14.0-570.39.1.0.1.el9_6", "kernel-core", "kernel")])
+def test_an_oracle_like_host_has_a_minor_release_but_is_no_rhel_family_host(tool, host, fake, kernel, package, source):
+    """`VERSION_ID` `9.6` is `<major>.<minor>`, but `ID="ol"` with `ID_LIKE="fedora"` names no `rhel`: Red Hat's records
+    say nothing of Oracle's kernels, so no record is read and the running kernel is named in Not asked."""
+    rocky(host, fake, kernel=kernel)
+    host.put("etc/os-release", ORACLE_LIKE)
+    row = "%s\t0:%s\t%s-%s.src.rpm\n" % (package, kernel, source, kernel)
+    host.answers[("rpm", "-qa")] = (0, RPM_QA.replace("kernel-core\t0:%s\tkernel-%s.src.rpm\n" % (ROCKY_KERNEL, ROCKY_KERNEL), row), "")
+    host.answers[("rpm", "-qf", "--qf", hkinv.RPM_FORMAT)] = (0, row, "")
+    host.answers[("rpm", "-qf")] = (0, RPM_OWNERS.replace(ROCKY_KERNEL, kernel).replace("kernel-core", package), "")
+    quiet_dnf(host)
+    redhat_list(fake)
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 0 and not r.findings and "the running kernel" in r.not_asked() and "; 1 more not asked; " in r.card[0]
+    assert not redhat_reads(fake) and "Running kernel" not in r
+    assert not [c for c in host.calls if c[:2] == ["rpm", "--eval"] or c[:4] == ["rpm", "-qf", "--qf", hkinv.RPM_FORMAT]]
+
+
+def rhel_9(minor):
+    """RHEL 9.<minor>'s os-release in the shape Red Hat's documentation gives (https://access.redhat.com/solutions/6973382,
+    9.0): `ID=rhel` with `ID_LIKE=fedora`, no `rhel` in ID_LIKE."""
+    return ('NAME="Red Hat Enterprise Linux"\nVERSION="9.%s (Plow)"\nID="rhel"\nID_LIKE="fedora"\nVERSION_ID="9.%s"\n'
+            'PLATFORM_ID="platform:el9"\nPRETTY_NAME="Red Hat Enterprise Linux 9.%s (Plow)"\n' % (minor, minor, minor))
+
+
 def test_a_rhel_host_with_its_own_os_release_is_judged_as_the_rocky_9_host_is(tool, host, fake):
     """Real RHEL's os-release has `ID=rhel` and `ID_LIKE=fedora` (Red Hat's own KB, 2026-12-12): no `rhel` in ID_LIKE."""
     rocky(host, fake, kernel=TODAY)
-    host.put("etc/os-release", 'NAME="Red Hat Enterprise Linux"\nVERSION="9.8 (Plow)"\nID="rhel"\nID_LIKE="fedora"\n'
-             'VERSION_ID="9.8"\nPLATFORM_ID="platform:el9"\nPRETTY_NAME="Red Hat Enterprise Linux 9.8 (Plow)"\n')
+    host.put("etc/os-release", rhel_9(9))
     quiet_dnf(host)
     redhat_list(fake)
     r = go(tool, host, fake, ["--detail"])
@@ -2591,8 +2631,8 @@ def test_a_rhel_host_with_its_own_os_release_is_judged_as_the_rocky_9_host_is(to
     assert redhat_reads(fake)[0] == "CVE-2024-1086"
 
 
-@pytest.mark.parametrize("os_release", ['ID="almalinux"\nVERSION_ID="9.8"\nID_LIKE="rhel centos fedora"\n',
-                                        'ID="rocky"\nVERSION_ID="9.8"\nID_LIKE="rhel centos fedora"\n'])
+@pytest.mark.parametrize("os_release", ['ID="almalinux"\nVERSION_ID="9.9"\nID_LIKE="rhel centos fedora"\n',
+                                        'ID="rocky"\nVERSION_ID="9.9"\nID_LIKE="rhel centos fedora"\n'])
 def test_alma_and_rocky_are_the_same_host_to_red_hat(tool, host, fake, os_release):
     rocky(host, fake, kernel=TODAY)
     host.put("etc/os-release", os_release)
@@ -2718,12 +2758,28 @@ def test_a_rocky_9_host_on_the_el9_8_stream_is_named_the_build_rocky_ships(tool,
     9 host on 9.9's kernel installed and not booted, still running 5.14.0-687.60.1.el9_8, reads the build the reboot
     brings."""
     rocky(host, fake, kernel="5.14.0-687.60.1.el9_8")
+    host.answers[("rpm", "-qa")] = (0, host.answers[("rpm", "-qa")][1] + "kernel-core\t0:%s\tkernel-%s.src.rpm\n" % (TODAY, TODAY), "")
+    #   9.9's kernel, installed beside the running one
     quiet_dnf(host)
     redhat_list(fake)
     r = go(tool, host, fake, ["--detail"])
     assert r.rc == 0 and len(r.parsed.findings) == len(r.findings) and BUG_KEY in r.findings
     assert r.findings[BUG_KEY].text == BUG_TEXT + "kernel-core 5.14.0-687.60.1.el9_8; fixed in 5.14.0-741.35.1.el9_9"
     assert "687.75.1.el9_8" not in r
+
+
+def test_a_rhel_9_8_host_reads_the_main_product_alone_though_its_id_is_rhel(tool, host, fake):
+    """The same record on `ID=rhel`, RHEL 9.8 itself on 5.14.0-687.60.1.el9_8: the main product's build, not the 9.8
+    extended-support build `5.14.0-687.75.1.el9_8`. The known limitation, pinned (the user's pick, 2026-12-13, "Main
+    product only (Recommended)"): no branch on `ID=rhel` reads the extended-support products."""
+    rocky(host, fake, kernel="5.14.0-687.60.1.el9_8")
+    host.put("etc/os-release", rhel_9(8))
+    quiet_dnf(host)
+    redhat_list(fake)
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 0 and list(r.findings) == [BUG_KEY] and len(r.parsed.findings) == 1
+    assert r.findings[BUG_KEY].text == BUG_TEXT + "kernel-core 5.14.0-687.60.1.el9_8; fixed in 5.14.0-741.35.1.el9_9"
+    assert "687.75.1" not in r
 
 
 def test_a_base_product_with_no_fix_yet_is_no_fix_yet_whatever_extended_support_lists(tool, host, fake):
@@ -2758,7 +2814,7 @@ def test_an_old_rhel_9_kernel_shows_the_canary_as_open(tool, host, fake):
 def test_a_fedora_host_asks_red_hat_nothing_and_names_its_kernel_not_asked(tool, host, fake):
     """Not RHEL-family: Red Hat's records say nothing of Fedora's kernels, so the running kernel is named in Not asked and
     the card never reads as if it had been checked against the known-exploited list."""
-    rocky(host, fake)
+    rocky(host, fake, kernel="6.17.1-300.fc43")    # a Fedora 43 kernel; the rows beside it are the Rocky fixture's
     host.put("etc/os-release", 'ID=fedora\nVERSION_ID=43\nPRETTY_NAME="Fedora Linux 43"\n')
     redhat_list(fake)
     r = go(tool, host, fake, ["--detail"])

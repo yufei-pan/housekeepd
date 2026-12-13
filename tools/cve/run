@@ -544,7 +544,7 @@ def kernel_subject(r, kev, release):
 
 def redhat_family(info):
     """True for a host Red Hat's records judge: built from Red Hat Enterprise Linux (`rhel` in os-release's ID or ID_LIKE:
-    RHEL's is `ID=rhel`, `ID_LIKE=fedora`, from Red Hat's documentation, no RHEL image being local; Rocky's `ID=rocky` and
+    RHEL's is `ID=rhel`, `ID_LIKE=fedora`, from Red Hat's documentation; Rocky's `ID=rocky` and
     Alma's `ID=almalinux`, with `rhel` in ID_LIKE, read in their images 2026-12-12) and with a VERSION_ID of a major and a
     minor release (`9.3` on rockylinux:9, `8.9` on rockylinux:8, `10.2` on almalinux:10; RHEL's is `<major>.<minor>` too).
     CentOS Stream (`VERSION_ID="9"`), AlmaLinux Kitten (`"10"`) and CentOS Linux 8 (`"8"`) have no minor release and their
