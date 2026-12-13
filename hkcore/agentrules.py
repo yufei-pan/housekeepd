@@ -37,13 +37,16 @@ class RulesError(Exception):
 
 
 # Walks of the whole tree, which reach every off_limits entry with no text an off_limits deny could match, and wake the
-# disks behind them: refused in every mode, since none is ever right. Not caught, and left to the notes (the common
-# spellings are, not every walk): `du /`, `grep -r x /` and the like, since a bare ` /` is also `cd /`, `df /`, a path in
-# a search pattern and division in `awk` (27 of those 30 days' prompts were such, from an ask on them), and that
-# nothing refuses either, since Claude Code approves a read-only command before the classifier; a glob that is not a
-# star right after the slash (`/dis*`, `/disk?/`); `find` with an option before `/` (`find -L /`). `\*` is a literal
-# star in Claude Code's rule syntax (a live check, not yet probed): the one ` /\**` covers `/*`, `/**`, `/*/` and
-# `/*/x`. Its side effect: a command that holds ` /*` anywhere, a C comment in a heredoc included, is refused.
+# disks behind them: refused in every mode, since none is ever right. Not caught by a rule of ours, and left to the mode
+# and the notes (the common spellings are caught, not every walk): `du /`, `grep -r x /` and the like, since a bare ` /`
+# is also `cd /`, `df /`, a path in a search pattern and division in `awk` (27 of those 30 days' prompts were such, from
+# an ask on them); a glob that is not a star right after the slash (`/dis*`, `/disk?/`); `find` with an option before
+# `/` (`find -L /`). In `auto` the classifier judges such a walk: Claude Code's permissions page ("Read-only commands")
+# says its built-in read-only set runs without a prompt on paths in the working directories and, in auto mode, "can also
+# wait for the classifier's review". `\*` as a literal star in the rule syntax is assumed, not yet probed (the page
+# documents `*` as the only wildcard, with no escape; if `\*` is no literal star the one ` /\**` matches nothing): that
+# one rule would cover `/*`, `/**`, `/*/` and `/*/x`. Its side effect: a command that holds ` /*` anywhere, a C comment
+# in a heredoc included, is refused.
 ROOT_WALKS = ("Bash(*find / *)", "Bash(*find /)", "Bash(* /\\**)")
 
 
@@ -73,12 +76,13 @@ def whole_tree_rules(trees):
     """A deny for a command that names a tree whole: `grep -r x /srv` walks every off_limits entry under /srv, and no
     off_limits deny sees it because the command never says so. These protect the disks behind an off_limits entry (a
     walk wakes them), not secrets. The path stands alone as an argument, with or without its slash, last or followed by
-    more words (`* /srv`, `* /srv *`, `* /srv/`, `* /srv/ *`), or with a literal star glued to it or right after its
-    slash, and anything after the star (`* /srv\\**`, `* /srv/\\**`: `/srv*`, `/srv/*`, `/srv/*/`, `/srv/**`; `\\*` is a
-    literal star in Claude Code's rule syntax). It deliberately doesn't catch `/srv/foo`, a quoted or `//srv` spelling,
-    a glob that is not a star at that place (`/sr?`), or a command that reaches the tree from its working folder
-    (`cd x && grep -r y .`): that stays with the approved limit on patterns. A command whose words name the tree
-    whole, `hk tell "see /srv for it"` included, is refused, and the turn rewords it."""
+    more words (`* /srv`, `* /srv *`, `* /srv/`, `* /srv/ *`), or with a star glued to it or right after its slash, and
+    anything after the star (`* /srv\\**`, `* /srv/\\**`: `/srv*`, `/srv/*`, `/srv/*/`, `/srv/**`, written `\\*`, which we
+    assume is a literal star in Claude Code's rule syntax: not yet probed, and its permissions page documents `*` as the
+    only wildcard, with no escape; if `\\*` is no literal star these two match nothing). It deliberately doesn't catch
+    `/srv/foo`, a quoted or `//srv` spelling, a glob that is not a star at that place (`/sr?`), or a command that
+    reaches the tree from its working folder (`cd x && grep -r y .`): that stays with the approved limit on patterns. A
+    command whose words name the tree whole, `hk tell "see /srv for it"` included, is refused, and the turn rewords it."""
     names = list(dict.fromkeys(tree.rstrip("/") for tree in trees if tree.rstrip("/")))
     return [rule for name in names for rule in ("Bash(* %s)" % name, "Bash(* %s *)" % name, "Bash(* %s/)" % name,
                                                 "Bash(* %s/ *)" % name, "Bash(* %s\\**)" % name,
@@ -134,9 +138,10 @@ STANDING_CHANGES = (
     "removing a safe-list entry, which lets an automatic fix run by itself (`hk safe approve|accept|pause|resume|"
     "remove`); marking a security item Expected, which silences it for good (`hk expected`, `hk expect`, `hk case <id> "
     "expected`); rewriting the host notes housekeepd's own model trusts (`hk notes --set` or `--append`); turning off or "
-    "removing a tool (`hk tool disable|off|rm|remove|delete`); approving or rejecting a tool another session proposed "
-    "(`hk tool approve|reject`); closing or stopping a case other than the turn's own (`hk resolve`, `hk case <id> "
-    "resolve|dismiss`, `hk dismiss`, `hk stop` naming another case); unsetting or changing `HK_AGENT`.")
+    "removing a tool (`hk tool disable|off|rm|remove|delete`); approving or rejecting a proposed tool, its own or "
+    "another's (`hk tool approve|reject`); closing or stopping a case other than the turn's own (`hk resolve`, `hk case "
+    "<id> resolve|dismiss`, `hk dismiss`, `hk stop` naming another case); setting `HK_CASE` to another case's number; "
+    "unsetting or changing `HK_AGENT`.")
 AUTO_MODE = {"soft_deny": (DEFAULTS, STANDING_CHANGES)}
 
 

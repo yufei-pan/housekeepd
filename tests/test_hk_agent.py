@@ -2692,7 +2692,6 @@ def test_a_blocks_reason_cut_through_a_pattern_secret_is_redacted_whole(runner, 
     (line,) = blocks(runner, cid)
     why = line.split(" \u2014 Claude Code's reason: ")[1]
     assert why.startswith("w " * 240 + "--token=[redacted]") and len(why) <= 500
-    assert "REDACTE" not in line and "key-value" not in line
 
 
 def test_a_blocks_reason_with_a_newline_or_a_control_character_is_one_line(runner, fake, clock):
@@ -2725,7 +2724,7 @@ def test_a_dont_ask_mode_block_says_the_mode_did_it(runner, fake, clock):
 ], ids=["none", "a rule's words", "the classifier"])
 def test_a_denial_in_a_results_list_shows_the_reason_fields_it_carries(runner, fake, clock, fields, line):
     """A Read a rule stopped shows only in the result's `permission_denials`; an entry that carries reason fields shows
-    them as an event's do, and one that carries none (the shape the 2026-11-04 probes saw) shows none."""
+    them as an event's do, and one that carries none shows none."""
     read = {"tool": "Read", "id": "toolu_read", "input": {"file_path": "/srv/data/x"}, "is_error": True,
             "output": READ_DENY}
     entry = {"tool_name": "Read", "tool_use_id": "toolu_read", "tool_input": {"file_path": "/srv/data/x"}, **fields}

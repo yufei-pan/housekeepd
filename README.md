@@ -566,19 +566,23 @@ permission rules say: no crons, no routines; messaging your other live sessions 
 
 **What a turn may do.** A turn's settings ask you for nothing of the core's (a site may add asks of its own), refuse what
 is never right, and leave the rest to the mode, the classifier in `auto`: a prompt nobody reads guards nothing. A turn's
-run of a tool only a person starts (`hk run reboot`) is the mode's too, like any command. Refused with no prompt: each host's off-limits paths, `find /`, a
-star right after a root slash (`/*`, `/**`, `/*/x`), and a command that names an off-limits path's parent folder whole,
-or with a star glued to it or right after its slash (`ls /srv`, `ls /srv*`, `ls /srv/*`). A deny matches words, so a
-command whose text holds them only to search or to say them is refused too (a C comment's ` /*` in a heredoc, say), and
-the turn rewords it. A `du /` or a `grep -r x /` is stopped by no rule, and the classifier doesn't see a read-only
-command: only the agent's notes stand there. What is yours alone, `hk` itself refuses a turn (its `HK_AGENT` is set),
-however the command writes it: `hk ask`, `prompt`, `prompts`, `tui`, `tool approve` and `tool reject`, and a `hk run`
-with no case number in `HK_CASE`; a command that clears the whole environment is the approved "runs as root" limit. Everything else, every other `hk` command among them, goes to the mode. The classifier is given (`autoMode`)
-the instruction to block a change to housekeepd's standing decisions that your message didn't ask for (approving,
-pausing, resuming or removing a safe-list entry, Expected, a host's notes, turning off or removing a tool, approving or
-rejecting a proposed one, closing or stopping another case, unsetting `HK_AGENT`); whether Claude Code's server-side classifier applies it is not yet
-known. A block's line on the case ends with Claude Code's own reason for it, when Claude Code gives one. Your `[agent]
-settings` file joins its `permissions` and `autoMode` lists after the core's.
+run of a tool only a person starts (`hk run reboot`) is the mode's too, like any command. Refused with no prompt: each
+host's off-limits paths, `find /`, a star right after a root slash (`/*`, `/**`, `/*/x`), and a command that names an
+off-limits path's parent folder whole, or with a star glued to it or right after its slash (`ls /srv`, `ls /srv*`,
+`ls /srv/*`); the star forms rely on `\*` meaning a literal star in Claude Code's rule syntax, which is not yet probed.
+A deny matches words, so a command whose text holds them only to search or to say them is refused too (a C comment's
+` /*` in a heredoc, say), and the turn rewords it. A `du /` or a `grep -r x /` is stopped by no rule of ours: the
+classifier judges it in `auto` (Claude Code's permissions page, "Read-only commands": in auto mode these commands "can
+also wait for the classifier's review"), and the agent's notes tell the turn not to. What is yours alone, `hk` itself
+refuses a turn (its `HK_AGENT` is set), however the command writes it: `hk ask`, `prompt`, `prompts`, `tui`, `tool
+approve` and `tool reject`, and a `hk run` with no case number in `HK_CASE`; a command that clears the whole
+environment is the approved "runs as root" limit. Everything else, every other `hk` command among them, goes to the
+mode. The classifier is given (`autoMode`) the instruction to block a change to housekeepd's standing decisions that
+your message didn't ask for (approving, pausing, resuming or removing a safe-list entry, Expected, a host's notes,
+turning off or removing a tool, approving or rejecting a proposed one, closing or stopping another case, setting
+`HK_CASE` to another case's number, unsetting `HK_AGENT`); whether Claude Code's server-side classifier applies it is
+not yet known. A block's line on the case ends with Claude Code's own reason for it, when Claude Code gives one. Your
+`[agent] settings` file joins its `permissions` and `autoMode` lists after the core's.
 
 Typed words always start at once, and so do turns nobody asked for at that moment (a note picked up, a tool's verdict,
 a carry-on): there is no cap on how many run at once. A config that sets `[agent] max_running` still caps those: over it

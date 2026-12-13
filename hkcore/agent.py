@@ -848,18 +848,18 @@ class AgentRunner:
         return cid
 
     def tell(self, case_id, text, now):
-        """A message nobody typed, with its own text: delivered as `ask` is, but strict, and with no `you` line."""
+        """A message nobody typed, with its own text: delivered as `ask` is, but in `turn_mode`, with no `you` line."""
         self._require_on()
         self._deliver(self._case(case_id)["id"], str(text), False, now)
 
     def look(self, case_id, now, *, push_result=False, pickup=False, words=""):
         """The no-words start: find out what happened. A live turn, or a case waiting for the limit to lift, makes it a
         no-op, but `push_result` (a tap on a push) still counts: that turn's end pushes its result. It is kept in the
-        row, so a restart keeps it. A person's look (every caller but `_pick_up`) starts at once, strict, and takes no
-        slot: `max_running` limits only the starts nobody asked for at that moment. A case queued for a slot starts now,
-        with what it holds. `pickup` is `_pick_up`'s: it starts only a note still open and untouched, only into a free
-        slot, and an urgent or security note says in the row that its turn's end pushes. `words` take NO_WORDS' place in
-        the first message. False when no turn started, so words given here went nowhere."""
+        row, so a restart keeps it. A person's look (every caller but `_pick_up`) starts at once, in `turn_mode`, and
+        takes no slot: `max_running` limits only the starts nobody asked for at that moment. A case queued for a slot
+        starts now, with what it holds. `pickup` is `_pick_up`'s: it starts only a note still open and untouched, only
+        into a free slot, and an urgent or security note says in the row that its turn's end pushes. `words` take
+        NO_WORDS' place in the first message. False when no turn started, so words given here went nowhere."""
         self._require_on()
         with self._lock:
             case = self._case(case_id)
@@ -1517,14 +1517,14 @@ class AgentRunner:
     def _open_prompt(self, proc, request_id, request):
         """A `can_use_tool` becomes a row and a memory entry. In `closing` nothing can answer it: the Stop path. Its
         `why` is `prompt_why`'s line, read to at most 4 * PROMPT_WHY_MAX bytes (`scrub.cut`: never mid-character, and
-        back to the start of a secret it would split), redacted, and only then cut to PROMPT_WHY_MAX characters (half a
-        secret is one no redaction can match), and its characters of blocks.BIDI are written out as escapes, as the
-        description's are, so the page, the push and the terminal show the same text (not in `_seen`: `shown` is what
-        an Allow compares). A character is at most 4 bytes, so the bytes read hold the PROMPT_WHY_MAX characters the cut
-        can keep. A redaction changes a text's length either way (a secret longer than `[redacted]`, 10 characters,
-        shortens it; a known value of 6 to 9 characters lengthens it), so a reason longer than the bytes read, with
-        secrets early in it that shrink the rest below PROMPT_WHY_MAX characters, shows a shorter line, its end gone,
-        with no ellipsis: rare, and nothing a redaction hides shows."""
+        back to the start of a secret it would split), redacted, its characters of blocks.BIDI written out as escapes,
+        as the description's are, so the page, the push and the terminal show the same text (not in `_seen`: `shown` is
+        what an Allow compares), and only then cut to PROMPT_WHY_MAX characters (half a secret is one no redaction can
+        match, and the cut counts what shows). A character is at most 4 bytes, so the bytes read hold the
+        PROMPT_WHY_MAX characters the cut can keep. A redaction changes a text's length either way (a secret longer than
+        `[redacted]`, 10 characters, shortens it; a known value of 6 to 9 characters lengthens it), so a reason longer
+        than the bytes read, with secrets early in it that shrink the rest below PROMPT_WHY_MAX characters, shows a
+        shorter line, its end gone, with no ellipsis: rare, and nothing a redaction hides shows."""
         name = request.get("tool_name") if isinstance(request.get("tool_name"), str) else "tool"
         tool = self._seen(one_line(name))[:LABEL_MAX]
         kind = PROMPT_KINDS.get(name, "tool")

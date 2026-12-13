@@ -28,7 +28,7 @@ def _parts(command):
 
 def _matching(rules, command):
     """The Bash rules among `rules` that match `command` or any part of it, `*` any text and `\\*` a literal star, as
-    Claude Code reads them (fnmatch's literal star is `[*]`)."""
+    modelled here (fnmatch's literal star is `[*]`): that Claude Code reads `\\*` so is assumed, not yet probed."""
     return [r for r in rules if r.startswith("Bash(")
             and any(fnmatchcase(part, r[len("Bash("):-1].replace("\\*", "[*]")) for part in _parts(command))]
 
@@ -84,7 +84,9 @@ def _rules(hosts=DISKS, kind=""):
     "hk safe approve 3", "hk tool disable x", "hk tool propose ./x", "hk resolve 5 restarted it", "hk scout", "hk stop 5",
     "ls /", "ls -d /", "df /", "du -sh /", "grep -r x / --include=y", "rg -l x /", "echo x /", "ssh vps df /",
     "smartctl -a /dev/sda", "git push origin master", "awk '{print $1 / 1024}' /dev/null",
-    # what no spelling filter refuses any more: the CLI refuses these verbs and HK_CASE at the source, whatever the words
+    # no deny is a spelling filter on a word of ours: the CLI refuses these verbs at the source (a `hk run` with no case
+    # number too), and the words about HK_CASE (`echo $HK_CASE`, `HK_CASE=99 hk settle x`) are the mode's: the classifier
+    # is given what changing it to another case's number means
     "hk prompt 5 allow", "hk ask why", "hk tui", "hk tool approve 7", "hk tool reject 7 too broad", "echo $HK_CASE",
     "HK_CASE=99 hk settle x", "env -u HK_CASE hk status", "hk tell 'the hk prompt list is empty'",
     "grep -rn 'hk ask' /etc/housekeepd", "grep -rn HK_CASE .",
@@ -94,8 +96,9 @@ def _rules(hosts=DISKS, kind=""):
     "hk --socket /x prompt 5 allow", "hk PROMPT 5 allow", "hk  prompt 5 allow", "hk tool 7 approve"])
 def test_these_go_to_the_mode_with_no_ask_and_no_deny(command):
     """The core has no ask rule: what the old rules asked for (`cd /`, " / " in a pattern, the `hk` words, reads among
-    them), and a run of a tool only a person starts, is the mode's, the classifier in `auto`. A `du /` or `grep -r x /` is refused by no rule, and
-    Claude Code approves a read-only command before the classifier sees it, so only the notes stand there."""
+    them), and a run of a tool only a person starts, is the mode's, the classifier in `auto`. A `du /` or `grep -r x /`
+    is refused by no rule of ours: the classifier judges it in `auto` (Claude Code's permissions page, "Read-only
+    commands"), and the notes tell the turn not to."""
     rules = _rules()
     assert not _matching(rules["ask"], command), command
     assert not _matching(rules["deny"], command), command
@@ -115,8 +118,8 @@ def test_these_go_to_the_mode_with_no_ask_and_no_deny(command):
     ("echo $(ls /disks)", "Bash(* /disks)"), ("echo `ls /disks`", "Bash(* /disks)"), ("ls /disks&", "Bash(* /disks)"),
     ("(ls /*)", "Bash(* /\\**)")])
 def test_what_is_never_right_from_a_turn_is_refused(command, rule):
-    """The deny list as Claude Code reads it, the whole command and each part of it. The walks of the root and of an
-    off-limits parent are refused in every mode, in the spellings a shell's glob gives a star right after the slash
+    """The deny list as modelled here (`_matching`), the whole command and each part of it. The walks of the root and of
+    an off-limits parent are refused in every mode, in the spellings a shell's glob gives a star right after the slash
     (`/*`, `/**`, `/*/x`) or glued to the parent (`/disks*`)."""
     rules = _rules()
     assert rule in _matching(rules["deny"], command), command
@@ -297,16 +300,19 @@ def test_site_settings_are_merged(tmp_path):
 def test_the_standing_changes_entry_names_what_the_2026_11_04_design_kept_taps_for():
     """The quiet writes ("an agent can't quietly approve an auto-fix, write trusted notes, or mark a security item
     Expected") and their kin, each by the words a turn types, unless the user's own message asked for it. Nothing
-    site-specific: the core is public."""
+    site-specific: the core is public. Whether Claude Code's server-side classifier applies this entry is not verified."""
     assert STANDING_CHANGES.startswith(
         "Housekeepd Standing Changes [named+specifics \u2014 **must name:** the entry, tool, host or case]: ")    # the defaults' form
     for words in ("the user's own message did not ask for", "`hk safe approve|accept|pause|resume|remove`",
                   "`hk expected`", "`hk expect`", "`hk case <id> expected`", "`hk notes --set` or `--append`",
                   "`hk tool disable|off|rm|remove|delete`", "`hk tool approve|reject`", "`hk resolve`",
                   "`hk case <id> resolve|dismiss`", "`hk dismiss`", "`hk stop` naming another case",
-                  "other than the turn's own", "`HK_AGENT`"):
+                  "other than the turn's own", "`HK_AGENT`", "a proposed tool, its own or another's",
+                  "setting `HK_CASE` to another case's number"):
         assert words in STANDING_CHANGES, words
-    assert "HK_CASE" not in STANDING_CHANGES    # not a word the turn types: a run with no case is refused at the source
+    assert "another session proposed" not in STANDING_CHANGES    # a tool the turn itself proposed is no exception
+    # `hk settle` closes the note HK_CASE names, so a turn that sets it to another case's number closes that one's; a run
+    # with no case number is refused at the source, and that is no part of this entry
     assert "\n" not in STANDING_CHANGES and not re.search(r"(?<![\w.`])/[a-z]+/", STANDING_CHANGES)
 
 
@@ -398,7 +404,7 @@ def test_system_file_says_what_is_the_users_what_is_refused_and_what_a_subagent_
     text = " ".join((HK / "hkcore" / "agent-system.md").read_text().split())
     assert "takes a tap from the user" not in text and "each takes a tap" not in text
     for needle in ("the user's standing decisions", "only when the user's words ask for that change",
-                   "`hk prompts`", "`hk tui`", "however they are written",
+                   "`hk prompts`", "`hk tui`", "whatever wraps or quotes them",
                    "`hk run` refuses a run from you that names no case", "Never walk `/`",
                    "A subagent you start doesn't get this prompt", "Its brief carries the Off limits list",
                    "naming the action and its target", "Claude Code's reason for the stop", "` /*` in it"):
@@ -551,7 +557,7 @@ def _ruled(rules, command):
     ({allow, ask, deny}), in its own order: "deny", then "ask", then "allow", the first list with a match deciding (its
     permissions page: "Rules are evaluated in order: deny, then ask, then allow ... a matching ask rule prompts even when
     a more specific allow rule also matches"); None when none matches, which the mode decides. A rule's `:*` is a
-    trailing ` *` and `\\*` a literal star, as it reads them."""
+    trailing ` *` and `\\*` a literal star, as modelled here (not yet probed on Claude Code)."""
     for name in ("deny", "ask", "allow"):
         patterns = [r[len("Bash("):-1].replace("\\*", "[*]") for r in rules[name] if r.startswith("Bash(")]
         patterns = [p[:-len(":*")] + " *" if p.endswith(":*") else p for p in patterns]

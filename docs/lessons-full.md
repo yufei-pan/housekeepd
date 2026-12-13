@@ -2335,11 +2335,10 @@ entries go last, in the same commit as the change:
 - Why we had to change: the user, 2026-12-12: "I cannot be expected to be there and keep pressing allow. as
   realistically I don't have time to read 120 lines of python and approve every 5 seconds. I am just going to press
   allow. So this design must not continue. only ask me permission for stuff the classifier finds potentially
-  dangerous." In the 30 days to 2026-12-13 housekeepd's turns raised 137 prompts (87 commands, 50 questions), 80 of
-  them allowed; of the 87 command prompts about 71 came from housekeepd's own ask rules (27 from the rules on the
-  root, all from subagents: a `cd /` and " / " inside a search pattern; 44 from `hk` words, 15 of them reads or help,
-  such as `hk case 12` and `hk tell --help`), 4 from the site's, and 12 matched no rule of ours (their source is not
-  known yet).
+  dangerous." In the 30 days to 2026-12-13 housekeepd's turns raised 137 prompts (87 commands, 50 questions); of the 87
+  command prompts 80 were allowed, and about 71 came from housekeepd's own ask rules (27 from the rules on the root,
+  all from subagents: a `cd /` and " / " inside a search pattern; 44 from `hk` words, such as `hk case 12` and `hk tell
+  --help`), 4 from the site's, and 12 matched no rule of ours (their source is not known yet).
 - Original design was wrong because: an ask rule matches text, not what a command does, and in auto mode it still
   prompts on every match ("An ask rule like `Bash(git clean *)` still prompts you for `cd /tmp && git clean -f` or
   `echo "$(git clean -f)"`, even in auto mode", Claude Code's permissions docs, section "Compound commands",

@@ -1598,7 +1598,7 @@ default, and nothing caps a filing (2026-11-07, the user: "no cap"): the push wi
 one line, and a body has no size of its own beyond the route's 64 KiB: a push cuts what is long.
 
 `idea` is `new`, `task` or `accepted`, and `taps` follow it: Accept, Make it a task and Dismiss; Accept and Dismiss; Dismiss.
-`CaseBook.accept` returns False on a repeat, so the engine starts a turn only on True. `Engine.accept_case` checks the agent is on first (`AgentOff`, a 503, nothing changed), then `accept`, then `look` with `cases.ACCEPT_WORDS`: a person's look, strict, with no slot, the words where `NO_WORDS` would be, the title and body quoted as all evidence is. Where `look` starts no turn it returns False, and the words go as typed words go, with no `you` line (`ask(..., you=False)`), so they take no slot: a live process takes them on stdin, a process closing holds them for its `--resume`, and a limited case starts now. Every turn on a suggestion is strict, a typed reply's too, and the mode comes from the case, never from the words: `_claim`, the one place a process is made, gives a case of kind `suggestion` `STRICT_MODE` whatever mode it was handed, so a typed reply, a restart, a carry-on and a lost session's new start all land there, and a live process on a suggestion is always strict. An accepted idea whose last turn failed (`agent_last` is `failed`, no turn at work) offers Accept again, which starts the turn again; nothing is stored for it, and `CaseBook.accept` clears `agent_last` in the same step so a double tap is a repeat. A repeat answers 200 with `already`, so a double tap starts nothing. `Engine.dismiss_case(case_id, now, reason="")` hands the reason to `dismiss`, or to a tool case's Reject, and returns False for a case closed already (the route answers `already`, with how it closed). `tick` closes a `new` one `expired` 30 days after its last line (its filing, when it has no other) and an `accepted` one after 7 days idle, as an ask (`done: idle for 7 days`, or `expired` when its last turn failed, by the read that offers Accept again; it reads the last turn only, not Accept's own), but leaves one
+`CaseBook.accept` returns False on a repeat, so the engine starts a turn only on True. `Engine.accept_case` checks the agent is on first (`AgentOff`, a 503, nothing changed), then `accept`, then `look` with `cases.ACCEPT_WORDS`: a person's look, in `turn_mode`, with no slot, the words where `NO_WORDS` would be, the title and body quoted as all evidence is. Where `look` starts no turn it returns False, and the words go as typed words go, with no `you` line (`ask(..., you=False)`), so they take no slot: a live process takes them on stdin, a process closing holds them for its `--resume`, and a limited case starts now. Every turn on a suggestion runs in `turn_mode`, a typed reply's too, and the mode comes from the case, never from the words: `_claim`, the one place a process is made, gives a case of kind `suggestion` `turn_mode` whatever mode it was handed, so a typed reply, a restart, a carry-on and a lost session's new start all land there, and a live process on a suggestion always runs in it. An accepted idea whose last turn failed (`agent_last` is `failed`, no turn at work) offers Accept again, which starts the turn again; nothing is stored for it, and `CaseBook.accept` clears `agent_last` in the same step so a double tap is a repeat. A repeat answers 200 with `already`, so a double tap starts nothing. `Engine.dismiss_case(case_id, now, reason="")` hands the reason to `dismiss`, or to a tool case's Reject, and returns False for a case closed already (the route answers `already`, with how it closed). `tick` closes a `new` one `expired` 30 days after its last line (its filing, when it has no other) and an `accepted` one after 7 days idle, as an ask (`done: idle for 7 days`, or `expired` when its last turn failed, by the read that offers Accept again; it reads the last turn only, not Accept's own), but leaves one
 with a turn at work, and never touches a `task`. `verdict.suggestions` counts the waiting ones and joins `verdict.text`;
 `need_you` and `hk status`'s exit never see them.
 
@@ -1618,43 +1618,49 @@ or fail finding is already counted, and whatever the case's triage state. A note
 and reads `Claude looked` instead of `for Claude Code` once it has a session.
 
 **What a conversation is allowed and told** (`agentrules`). Each spawn's settings are built fresh. One rule, from the
-user's words of 2026-12-12 ("only ask me permission for stuff the classifier finds potentially dangerous"): no ask of the
-core's, a deny for what is never right, and the rest to the mode, the classifier in `auto`, which is given housekeepd's
-standing changes. An ask rule prompts on every text that matches it, in `auto`
-too, and keeps that call from the classifier: in the 30 days to 2026-12-13 about 71 of the 87 command prompts of
-housekeepd's turns came from the core's own asks (one per `hk` word that wasn't a read, the root rules catching a `cd /`
-or " / " inside a search pattern), 12 matched no rule of ours (their source is not known yet), and 80 of all 137 prompts
-(87 commands, 50 questions) were allowed. So the core has no ask rule at all: a run of a tool only a person starts
-(`hk run reboot`) goes to the mode like any command, and the classifier judges it in `auto` ("A turn's run of a tool
-only a person starts", below); a site's own `permissions.ask` is joined as it gives it, and is the only ask there is.
-`deny`, in every mode, refused with no prompt: each
-host's `off_limits`, in both the Bash form (`cat`, `ls` and `cd`) and the Read form (the path and everything under it),
-which protect the disks behind them (an `off_limits` entry with nothing but slashes and stars makes no rule, since it
-would deny every command); and the walks that reach them with no text such a deny could match: `find /` and a literal
-star right after a slash of the root (` /\**`, `ROOT_WALKS`: `/*`, `/**`, `/*/x`), and a command that names an
-entry's parent folder whole (`/srv` for `/srv/pool*`, cut back to its leading folders with no wildcard, de-duplicated;
-an entry at the root adds none: the bare-root limit covers it), with or without its slash, last or followed by more
-words, or with a literal star glued to the parent or right after its slash (`\*` is a literal star in the rule syntax,
-a live check: `ls -d /srv/`, `ls /srv*`, `ls -l /srv/*`, `ls /srv/*/`). A deny matches words, so text that holds them
-is refused too: `hk tell "see /srv for it"`, a C comment's ` /* ` in a heredoc; the turn rewords it. No deny is a
-spelling filter on a word of ours: what is the user's (`hk ask`, `hk prompt`, `hk prompts`, `hk tui`, `hk tool
-approve|reject`) is refused by the CLI itself under `HK_AGENT` (`agent_refusal`), however the command writes it, and so
-is a `hk run` with `HK_AGENT` set and no case number in `HK_CASE` (the server takes a run that names no case as the
-user's typed command, by hand; a command that unsets both is the approved root class). Not caught by any rule, and not
-by the classifier either, since Claude Code approves a read-only command before the classifier sees it (its docs'
-order), so only the agent's notes stand there, and the approved limit on patterns: a bare ` /`, which is also `cd /`,
-`df /`, a path in a search pattern and division in `awk` (so `du /` and `grep -r x /`), `/srv/foo`, quoted spellings,
-`//srv`, `/srv/.`, a glob that is not a star at that place (`/dis*`, `/disk?/`), `find` with an option before the `/`
-(`find -L /`), a command that reaches a tree from its working folder. `allow` for the read verbs, `hk settle` (a write:
-it closes the turn's own note) and `Read` of `/var/log`, `/etc`, `/proc`, `/sys` and `/usr` (not the home folder).
-`autoMode` gives the classifier its own rules (`$defaults`) and one `soft_deny` entry, `STANDING_CHANGES`, in the
-defaults' own tag form: the quiet writes the 2026-11-04 design kept taps for ("an agent can't quietly approve an
-auto-fix, write trusted notes, or mark a security item Expected") and their kin (turning off or removing a tool,
-approving or rejecting a proposed one, closing or stopping another case, `HK_AGENT`), each by the words a turn types,
-unless the user's own message asked for it; a user's words that ask for the change clear it (its auto mode page:
-"Explicit user intent overrides the remaining soft blocks"). `--settings`' `autoMode` is a documented read scope;
-whether the server-side classifier applies our entries is not verified: that page says its rules "can differ" from
-what `claude auto-mode config` shows.
+user's words of 2026-12-12 ("only ask me permission for stuff the classifier finds potentially dangerous"): no ask of
+the core's, a deny for what is never right, and the rest to the mode, the classifier in `auto`, which is given
+housekeepd's standing changes. An ask rule prompts on every text that matches it, in `auto` too, and keeps that call
+from the classifier: in the 30 days to 2026-12-13 about 71 of the 87 command prompts of housekeepd's turns came from the
+core's own asks (one per `hk` word that wasn't a read, the root rules catching a `cd /` or " / " inside a search
+pattern), 12 matched no rule of ours (their source is not known yet), and 80 of the 87 were allowed (the other prompts
+were 50 questions). So the core has no ask rule at all: a run of a tool only a person starts (`hk run reboot`) goes to
+the mode like any command, and the classifier judges it in `auto` ("A turn's run of a tool only a person starts",
+below); a site's own `permissions.ask` is joined as it gives it, and is the only ask there is. `deny`, in every mode,
+refused with no prompt: each host's `off_limits`, in both the Bash form (`cat`, `ls` and `cd`) and the Read form (the
+path and everything under it), which protect the disks behind them (an `off_limits` entry with nothing but slashes and
+stars makes no rule, since it would deny every command); and the walks that reach them with no text such a deny could
+match: `find /` and a literal star right after a slash of the root (` /\**`, `ROOT_WALKS`: `/*`, `/**`, `/*/x`), and a
+command that names an entry's parent folder whole (`/srv` for `/srv/pool*`, cut back to its leading folders with no
+wildcard, de-duplicated; an entry at the root adds none: the bare-root limit covers it), with or without its slash, last
+or followed by more words, or with a star glued to the parent or right after its slash (`ls -d /srv/`, `ls /srv*`, `ls
+-l /srv/*`, `ls /srv/*/`; written `\*`, a literal star in the rule syntax as we assume: not yet probed, and Claude
+Code's permissions page documents `*` as the only wildcard, with no escape. If `\*` is no literal star the star forms
+match nothing, and only the live check tells). A deny matches words, so text that holds them is refused too: `hk tell
+"see /srv for it"`, a C comment's ` /* ` in a heredoc; the turn rewords it. No deny is a spelling filter on a word of
+ours: what is the user's (`hk ask`, `hk prompt`, `hk prompts`, `hk tui`, `hk tool approve|reject`) is refused by the CLI
+itself under `HK_AGENT` (`agent_refusal`), however the command writes it, and so is a `hk run` with `HK_AGENT` set and
+no case number in `HK_CASE` (the server takes a run that names no case as the user's typed command, by hand; a command
+that unsets both is the approved root class). Not caught by any rule of ours, and left to the mode and the agent's
+notes, the approved limit on patterns (the classifier judges such a command in `auto`: Claude Code's permissions page,
+"Read-only commands", read 2026-12-13, says the built-in read-only set runs without a prompt on paths in the working
+directories and, in auto mode, "can also wait for the classifier's review", so outside them a command meets the mode's
+ordinary flow, a prompt in `default`; neither has been seen on a real bare-root walk): a bare ` /`, which is also `cd
+/`, `df /`, a path in a search pattern and division in `awk` (so `du /` and `grep -r x /`), `/srv/foo`, quoted
+spellings, `//srv`, `/srv/.`, a glob that is not a star at that place (`/dis*`, `/disk?/`), `find` with an option before
+the `/` (`find -L /`), a command that reaches a tree from its working folder. `allow` for the read verbs, `hk settle` (a
+write: it closes the note `HK_CASE` names, which is the turn's own as housekeepd sets it; `/api/settle` takes the case
+from the request and the CLI token says which turn sent it nowhere, so setting `HK_CASE` to another case's number is
+among the standing changes below, left to the classifier) and `Read` of `/var/log`, `/etc`, `/proc`, `/sys` and `/usr`
+(not the home folder). `autoMode` gives the classifier its own rules (`$defaults`) and one `soft_deny` entry,
+`STANDING_CHANGES`, in the defaults' own tag form: the quiet writes the 2026-11-04 design kept taps for ("an agent can't
+quietly approve an auto-fix, write trusted notes, or mark a security item Expected") and their kin (turning off or
+removing a tool, approving or rejecting a proposed one, closing or stopping another case, setting `HK_CASE` to another
+case's number, `HK_AGENT`), each by the words a turn types, unless the user's own message asked for it; a user's words
+that ask for the change clear it (its auto mode page: "Explicit user intent overrides the remaining soft blocks").
+`--settings`' `autoMode` is a documented read scope (the auto mode page's table of where the classifier reads
+`autoMode`); whether the server-side classifier applies our entries is not verified: that page says its rules "can
+differ" from what `claude auto-mode config` shows.
 No deny keeps a secret out (2026-11-07, the user's pick "Stay root"): a turn runs as root, and on one host a root
 process can't be walled off from root's files, so the old denies of housekeepd's config and token and of the generic
 secret paths were a spelling filter a glob passed. What keeps a secret out of the model's view is the model, its
@@ -1784,11 +1790,12 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
 - *Slots.* `max_running` is not set by default, and then nothing waits for a slot (2026-11-07, the user: "No cap").
   When a config sets it, it counts live processes that no words started; that never changes for a process, so a typed
   reply to a strict one neither frees its slot nor loosens its mode. Typed words never wait and take no slot, and
-  neither does a person's `look` (a tap on Look into it or Ask Claude: claimed at once, strict, `no_words` false), so
-  prompts waiting on strict turns can't starve the user. Only the starts nobody asked for at that moment take a slot:
-  a pick-up (`look(pickup=True)`), a carry-on, a tool's verdict. Such a start over the limit, or while anyone is
-  queued, goes `queued` with `agent_held`, and so do words held for a process's exit when no slot is free. `tick`
-  starts the oldest by `held.at`. A queued case that closed meanwhile still starts: a turn on a closed case goes on.
+  neither does a person's `look` (a tap on Look into it or Ask Claude: claimed at once, in `turn_mode`, `no_words`
+  false), so prompts waiting on turns nobody typed can't starve the user. Only the starts nobody asked for at that
+  moment take a slot: a pick-up (`look(pickup=True)`), a carry-on, a tool's verdict. Such a start over the limit, or
+  while anyone is queued, goes `queued` with `agent_held`, and so do words held for a process's exit when no slot is
+  free. `tick` starts the oldest by `held.at`. A queued case that closed meanwhile still starts: a turn on a closed
+  case goes on.
 - *Stop* (`stop_turn`, called under no lock). `queued` or `limited`: `idle`, `stopped`, what it held is dropped, and the
   line names it. The line names every word a Stop drops, live process or not (R28, the user's pick 2026-11-14, "Name
   them"): `stopped: <why>; dropped what was waiting: <words>`, in the order told, then the row's own held words (a
@@ -1841,7 +1848,7 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   limit line per episode, and one push (meta `agent_limit_pushed`: typed words, a Stop, a spawn that can't start or a
   turn that ends otherwise end it); a retry that goes `limited` again adds nothing. At `agent_resume_at`, `tick` makes
   the case `queued` with `limit_message()` (it says the limit "may have lifted") then any held `tell`, so a carry-on
-  goes through the slots in strict mode. A typed reply starts at once and takes a held `tell` along. `limit_reached`
+  goes through the slots in `turn_mode`. A typed reply starts at once and takes a held `tell` along. `limit_reached`
   holds until the reset, or an hour from the event when there is none; a retry's `allowed` event lifts it earlier.
   `limit_words` builds the sentence for `view` and `status_part`: `carries on at T` when the reset is the next try,
   `tries again at T, carries on by R` when a retry comes first, `tries again at T` when there is no reset to name. A
@@ -1903,10 +1910,10 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   start. A spawn the stop catches, before or just after its `Popen`, never ran, so it goes `queued` with its words. At
   the next start every open prompt row is void, whatever its case's state: only the old daemon's memory could have
   answered it, and a stale row keeps the next turn's stdin from closing. Each `running`, `waiting` or `closing` case
-  then goes one of three ways. If `agent_continued` is 0, it is set to 1 before the spawn, and a strict `--resume` goes
-  through the slots with `restart_message(held)`, in typed mode only when the words it carries were typed to a process
-  that was not strict. If it is 1, the case goes `idle`/`failed` with a line and a push, and any held words stay for the
-  next message. A `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a Stop that
+  then goes one of three ways. If `agent_continued` is 0, it is set to 1 before the spawn, and a `--resume` in
+  `turn_mode` goes through the slots with `restart_message(held)`, in typed mode only when the words it carries were
+  typed to a process that was not strict. If it is 1, the case goes `idle`/`failed` with a line and a push, and any
+  held words stay for the next message. A `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a Stop that
   the exit never got to write (`stop_turn` writes that word early for this), or a good `result`, which the
   process's end writes at a daemon's stop. It is never continued and never told it was cut off, and it goes `idle`, or
   `queued` when words came after it; this comes before the no-command check, so a Stop is never reported as a failure.

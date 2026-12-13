@@ -655,8 +655,8 @@ class Proposals:
         return True
 
     def _tell(self, row, approved, reason, now):
-        """The parent conversation hears the verdict in a strict turn, if its case is still open: closing a case means it
-        is done, so none is started for one the user closed. The decision stands whatever becomes of that."""
+        """The parent conversation hears the verdict in a turn (in `turn_mode`), if its case is still open: closing a case
+        means it is done, so none is started for one the user closed. The decision stands whatever becomes of that."""
         parent = None if row["parent_case"] is None else self.store.case(row["parent_case"])
         if parent is None or parent["closed"] is not None:
             return

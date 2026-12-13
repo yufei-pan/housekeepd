@@ -1934,11 +1934,12 @@ class Engine:
         return {"check": state, "words": words, "closed": closed, "run": run_id}
 
     def accept_case(self, case_id, now):
-        """Accept: the idea is accepted and a person's strict turn carries it out, quoting its title and body as data.
-        AgentOff first, with nothing changed: an accepted idea nobody works on would look taken care of. False on a
+        """Accept: the idea is accepted and a person's turn (in `turn_mode`) carries it out, quoting its title and body as
+        data. AgentOff first, with nothing changed: an accepted idea nobody works on would look taken care of. False on a
         repeat, which starts nothing; but an accepted idea whose turn failed takes the tap again (`cases.accept`).
         Where `look` starts no turn the words go as typed words go, with no `you` line: a live process is told (on a
-        suggestion it is always strict), one closing holds them for its `--resume`, and a limited case starts now."""
+        suggestion every turn runs in `turn_mode`), one closing holds them for its `--resume`, and a limited case starts
+        now."""
         reason = self.agent.off_reason()
         if reason:
             raise AgentOff(reason)
