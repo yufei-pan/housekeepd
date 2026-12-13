@@ -1784,33 +1784,20 @@ change takes it. Reviewers read this first and don't raise these again.
 
 ### On a RHEL-family host a known-exploited kernel bug Red Hat's records don't judge for its release is not judged
 - Kind: known limitation.
-- What the operator sees: on a host built from Red Hat Enterprise Linux (Rocky, Alma, RHEL, CentOS Stream) the card
-  counts the known-exploited list's kernel entries that Red Hat's record doesn't judge for the host's major release
-  ("12 kernel CVEs not judged" in its summary on a Rocky 9 host on 2026-12-12, and in its detail the kernel line's "12
-  more are not judged"), `--detail` names them by why (Red Hat has no record; no kernel entry for this release; entries
-  that disagree; a state not known; a fix whose version isn't read; an entry of an unknown shape), and none of them can
-  push. A record that stops judging an entry moves it to not judged, and an open finding on it closes.
+- What the operator sees: on a host built from Red Hat Enterprise Linux (RHEL, Rocky, Alma; not CentOS Stream, whose
+  kernels are numbered apart, so its running kernel stays in Not asked) the card counts the known-exploited list's
+  kernel entries that Red Hat's record can't judge for the host's major release ("12 kernel CVEs not judged" in its
+  summary on a Rocky 9 host on 2026-12-12, and in its detail the kernel line's "12 more are not judged"), `--detail`
+  names them by why (Red Hat has no record; no kernel entry for this release; and, for an answer the rule can't read: a
+  state not known, a fix whose version isn't read, an entry of an unknown shape), and none of them can push. A record
+  that stops judging an entry moves it to not judged, and an open finding on it closes.
 - Why: on 2026-12-12 all 12 were from before RHEL 9 or had no Red Hat record: 11 bugs from 2010 to 2019 for which Red
-  Hat lists no RHEL 9 entry (fixed long before RHEL 9's 5.14 base), and CVE-2020-0041, an Android bug Red Hat has no
-  record of. Guessing a verdict Red Hat didn't give would be a second rule beside Red Hat's; judging them needs another
-  feed.
-- Revisit when: an entry joins the not-judged count for a watched host's release that reaches a current RHEL kernel, or
-  a why other than "no kernel entry for this release" and "Red Hat has no record" appears.
-- Approved: 2026-12-12, the user's Accept of the suggestion whose step 1 reads: Where Red Hat gives no answer, say "not
-  judged", as the Arch hosts do.
-
-### A RHEL host on an Extended Update Support stream reads its stream's kernel fix as open
-- Kind: known limitation.
-- What the operator sees: Red Hat's records are read for the major release's base stream (`Red Hat Enterprise Linux
-  9`), which Rocky and Alma follow. A RHEL host on an extended-support stream (Extended Update Support, Update Services
-  for SAP Solutions, and the like: `el9_6` kernels while the base stream is at `el9_9`) whose kernel carries its own
-  stream's fix (`5.14.0-570.143.1.el9_6` for CVE-2025-39964) is still below the base stream's fix
-  (`5.14.0-687.50.1.el9_8`), so the known-exploited entry reads open and pushes until the host reaches the base
-  stream's version: a fixed bug shown, never an open one hidden. The same holds for a base-stream host still on an
-  older minor release's kernel when Red Hat lists one fix per minor release (CVE-2026-31431: `el9_7` and `el9_8`).
-- Why: which stream a RHEL host follows is its subscription's, which the watch doesn't read; reading every stream's
-  product would take a rule per Red Hat product name. Rocky and Alma have no such streams.
-- Revisit when: a watched host runs a RHEL extended-support stream.
+  Hat lists no RHEL 9 entry (we infer they were fixed before RHEL 9's 5.14 base; the records only show no entry), and
+  CVE-2020-0041, an Android bug Red Hat has no record of. None of the 38 records was an answer the rule can't read.
+  Guessing a verdict Red Hat didn't give would be a second rule beside Red Hat's; judging them needs another feed.
+- Revisit when: an entry joins the not-judged count for a watched host's release whose bug reaches a current RHEL
+  kernel, or a real run names a why of an answer the rule can't read (a state not known, a fix whose version isn't
+  read, an entry of an unknown shape).
 - Approved: 2026-12-12, the user's Accept of the suggestion whose step 1 reads: Where Red Hat gives no answer, say "not
   judged", as the Arch hosts do.
 
