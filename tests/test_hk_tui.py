@@ -368,9 +368,11 @@ def test_a_case_draws_bidi_characters_written_out_in_hk_show_and_its_row_and_a_s
 
 def test_every_place_hk_and_the_tui_split_a_text_into_lines_ends_a_line_at_a_newline_only(capsys):
     """term.lines, not str.splitlines: a line separator is drawn as its escape on its line, never a line break. One row
-    for each place that splits a text: the notes view, a timeline line and its output count, the running line of
-    `hk ask` (and its --json value), the TUI's note rows, the words over a typed line, running line and tool
-    description; and the prompt and turn rows, which write a separator out with term.safe."""
+    for each place that splits a text: the notes view, a timeline line and its output count in `hk ask`, the running
+    line of `hk ask` (and its --json value), the TUI's note rows, the words over a typed line, running line and tool
+    description; and the prompt and turn rows, which write a separator out with term.safe. The three splits of `hk
+    show` (cli._indented, and case_text's timeline text and its count of folded output lines) have no row: the test
+    above, of `hk show` and the case's row, covers them."""
     ls = chr(0x2028)
     odd, esc = "a" + ls + "b", chr(92) + "u2028"
     shown = "a" + esc + "b"

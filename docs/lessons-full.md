@@ -2360,20 +2360,24 @@ entries go last, in the same commit as the change:
 - Changed: every client writes out `blocks.BIDI` (the bidi controls, the line and paragraph separators and the tag
   characters) as escapes such as `\u202e` wherever it draws outside text, not only in a prompt. The page does it in
   `el()`'s string children and its `title`, in a new `setText()` and `ask()`, through which app.js makes every other
-  text write and every confirm, and the tab's title through `bidiEscaped` (a source test reads app.js for a text write, a
-  confirm or a tab title made any other way), and in `md.js` `esc()`, by a new exported
-  `bidiEscaped` from a class equal to `blocks.BIDI`, held to `blocks.bidi_escaped` by a test over all 142 members and
-  their neighbours. `term.safe()` and `defuse()` write them out where they showed U+FFFD, then make every other control
-  character U+FFFD; `hk` and the TUI end a multi-line part's lines at `\n`, `\r\n` and `\r` only (`term.lines`), so a
-  separator, a form feed, NEL and U+001C to U+001E no longer break a line there. A push's title, body and button labels
-  are written out after the redaction (a separator in a one-line form is a space, as before), and a case title quoted
-  into the notes by Noise or Should have pushed is redacted first, then written out. A button's `data-action`, a chart's
-  `data-spec` and a link's or an image's target get the markup escape alone, so a bidi control in a button's argument
-  is sent as the tool wrote it, no longer as U+FFFD, and an edit box holds the text as stored. `bidi_escaped` moves to
-  `blocks.py` beside `BIDI` (`agent.bidi_escaped` still resolves). What the API serves stays as stored, with one
-  exception: the line a Noise or Should have pushed tap writes into a host's notes and the case's timeline
-  (`quoted_title`) is now stored redacted, with these characters written out. `hk`'s and the TUI's printed text, a
-  push's text and a button's action change too.
+  text write and every confirm, and the tab's title through `bidiEscaped` (a source test reads app.js for a write to
+  `textContent`, `innerText`, `outerText` or `nodeValue` outside `setText()`, a `confirm(` outside `ask()`, a
+  `document.title` write without `bidiEscaped`, and a `createTextNode`; it does not read `innerHTML`, which takes only
+  the renderers' output), and in `md.js` `esc()` and `inlineText()` (a paragraph's, a cell's and a link label's text),
+  by a new exported `bidiEscaped` from a class equal to `blocks.BIDI`, held to `blocks.bidi_escaped` by a test over
+  every code point (all 142 members, the neighbours of each range, and one text of all the rest). `term.safe()` and
+  `defuse()` write them out where they showed U+FFFD, then make every other control character U+FFFD (`defuse()` keeps
+  `\n` and `\t`); `hk` and the TUI end a multi-line part's lines at `\n`, `\r\n` and `\r` only
+  (`term.lines`), so a separator, a vertical tab, a form feed, NEL and U+001C to U+001E no longer break a line there. A
+  push's title, body and button labels are written out after the redaction (a separator in a one-line form is a space,
+  as before). A button's `data-action`, a chart's `data-spec` and a link's or an image's target get the markup escape
+  alone, so a bidi control in a button's argument is sent as the tool wrote it, no longer as U+FFFD, and an edit box
+  holds the text as stored. `bidi_escaped` moves to `blocks.py` beside `BIDI` (`agent.bidi_escaped` still resolves).
+  What the API serves stays as stored (the table of every outside text's forms is in docs/design.md). The line a Noise
+  or Should have pushed tap writes into a host's notes and the case's timeline (`quoted_title`) gets a space for each of
+  these characters, as it does for a control character; it is neither written out nor redacted there, and the door
+  redacts the notes where they are served, as for every text. `hk`'s and the TUI's printed text, a push's text and a
+  button's action change too.
 - Why we had to change: outside a prompt the clients drew the same characters four ways. The page drew a bidi control
   in plain text as it came, so it could reverse the words around it, and a tag character drew nothing; `md.js` wrote
   U+FFFD for the bidi controls and passed the separators and the tag characters; a push passed them; `hk` and the TUI
@@ -2388,19 +2392,27 @@ entries go last, in the same commit as the change:
   added a second mechanism beside it: an estimated 40+ calls over about 10 routes, a second field for every text a client
   sends back or matches (a finding's key, the notes), and a list of fields that is never complete. And a rewrite made
   where text enters the store, before the redaction, lets a token show: the escape's last hex digit joins a token right
-  after a separator or a tag character, and the token's pattern no longer finds it.
+  after a separator or a tag character, and the token's pattern no longer finds it. The notes line first answered that
+  with a redaction of its own inside `quoted_title`, before the escape; the problem moved to the order of that
+  redaction, the strip of colour spans and the one-line pass, and each review round found a token one of them joined
+  after the redaction. So the notes line stores no escape: a space for each character leaves nothing to join a token,
+  and the door is its only redaction.
 - Lesson: a rewrite that only changes how characters show is made by the functions each client already draws outside
-  text through, one per language from one list, the page's copy held to the list by a test over every member; the API
-  serves text as stored, so nothing a client parses, matches or sends back carries the rewrite, and a text nobody
+  text through, one per language from one list, the page's copy held to the list by a test over every code point; the
+  API serves text as stored, so nothing a client parses, matches or sends back carries the rewrite, and a text nobody
   listed is covered. 2026-11-03's "computed once by the server and sent as data" holds wherever the server can send
   the result; where a client must parse the text itself, it uses one list held by a parity test, and plain fields use
-  that same function rather than a second mechanism. What the page reads back as data (a data attribute, a link's
+  that same function rather than a second mechanism. A client that parses a text (markdown emphasis, colour spans)
+  reads it as it came and writes the escape last: parse, then escape, since an escape ends in a hex digit, a word
+  character, and moves where an emphasis opens or closes. What the page reads back as data (a data attribute, a link's
   target, an edit box) is not drawn and keeps the text. The clients' and the push sender's one-line forms flatten
   first (a control character or a separator a space) and rewrite after; a prompt's stored fields are the exception:
   they are written out before they are made one line (2026-12-13 "A text a client draws and sends back is two
-  fields"), so a separator shows as its escape there. A rewrite that can join a token runs after the redaction. This
-  narrows 2026-12-12 "A prompt keeps why it was asked" ("escaped once where it is stored") and 2026-12-13 "A text a
-  client draws and sends back is two fields" ("escaped once, on the server") to the server-side escapes that stay: a
-  prompt's stored texts, the prompt's case title and a question's header and an option's description in its view,
-  and the drawn form (`shown`) its view sends beside the key an answer matches, since `hk prompt <id> answer` takes a
-  label typed as it is drawn; every other text is written out where it is drawn.
+  fields"), so a separator shows as its escape there. A rewrite that can join a token runs after the redaction, or is
+  not stored: a text quoted into the store (a case title in the notes) gets a space for a character, never an escape,
+  so nothing stored can join a token and the door's redaction is the only one. This narrows 2026-12-12 "A prompt keeps
+  why it was asked" ("escaped once where it is stored") and 2026-12-13 "A text a client draws and sends back is two
+  fields" ("escaped once, on the server") to the server-side escapes that stay: a prompt's stored texts, the prompt's
+  case title and a question's header and an option's description in its view, and the drawn form (`shown`) its view
+  sends beside the key an answer matches, since `hk prompt <id> answer` takes a label typed as it is drawn; every other
+  text is written out where it is drawn.

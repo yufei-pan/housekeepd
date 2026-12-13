@@ -49,9 +49,10 @@ const promptCache = new Map();    // prompt id -> {el, linger}: Needs you's rows
 
 // The page's own elements. A string child and a `title` (a tooltip) are drawn, so hkcore/blocks.py BIDI is written out
 // in them as escapes (bidiEscaped), as every client draws outside text; every other attribute is kept as it came:
-// data-*, value and href are data the page or the browser reads back, while a `placeholder` is drawn and an
-// `aria-label` is spoken, and each is the page's own words today (a caller that passes server text as one escapes it
-// first, with bidiEscaped).
+// data-*, value and href are data the page or the browser reads back; a `placeholder` is drawn, and holds the page's
+// own words today (a caller that passes server text as one escapes it first, with bidiEscaped); an `aria-label` is
+// spoken, not drawn, and some carry server text: a question's `shown` (the server wrote it out already), a card's title
+// and a host's name.
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {

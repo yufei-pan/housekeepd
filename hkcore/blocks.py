@@ -44,9 +44,9 @@ def strip_spans(text):
 
 # Bidi marks and overrides, the line and paragraph separators (str.splitlines() breaks a line at them, a terminal doesn't),
 # and the tag block, which draws nothing and reaches a model as text. Every client writes them out as escapes wherever it
-# draws outside text (bidi_escaped: the page's el() and web/md.js esc(), term.safe() and defuse(), the push sender), the
-# page through web/md.js bidiEscaped, held to this list by a test over every member. What the API serves, `--json` and a
-# piped `hk run --raw` keep them as stored.
+# draws outside text (bidi_escaped: the page's el(), web/md.js esc() and inlineText(), term.safe() and defuse(), the
+# push sender), the page through web/md.js bidiEscaped, held to this list by a test over every code point. What the API
+# serves, `--json` and a piped `hk run --raw` keep them as stored.
 BIDI = "\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f"
 _BIDI_CHARS = re.compile("[%s]" % BIDI)
 

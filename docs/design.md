@@ -2072,6 +2072,23 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   `PromptGone`. Questions are redacted one string at a time, and an answer is checked against the options in their
   raw or their redacted words (the row's, which clients send back), and sent in the raw ones. `say`, the lead-in every
   client shows, is built here. A subagent's prompt names the `description` of the task its `agent_id` is.
+- *Outside text: stored, served, drawn.* One table for every outside text; the paragraphs after it give the reasons.
+  `blocks.BIDI` is the bidi controls, the line and paragraph separators and the tag characters; "written out" is
+  `blocks.bidi_escaped`, which writes each as Python's `unicode_escape` does (a backslash, `u` and four hex digits, or
+  `U` and eight for a tag character, lower-case). The README, the door paragraph (Secrets) and the lessons point here.
+
+  | Outside text | Stored | Served (the API, `--json`) | Drawn |
+  |---|---|---|---|
+  | A prompt's tool name, subagent label, reason line (`why`) and description | written out, after the redaction (the name and the description as one line) | as stored (the reason behind the server's lead-in) | as served |
+  | A plan's words, and a question prompt's text (`shown`) | as it came, redacted | written out | as served |
+  | A tool prompt's words (`shown`: a command, or the tool's input as lines) | as it came, redacted | every character the eye can't read as it runs an escape (`visible`), and `mark` says so | as served |
+  | A question's words and an option's label | as it came, redacted | as stored, with `shown` beside each, written out | `shown`; an answer sends the words as stored |
+  | A question's `header` and an option's `description` | as it came, redacted | written out | as served |
+  | The prompt's case title | the case's title, as it came | redacted, written out, one line | as served |
+  | The `asked` line on the case (a question's words, the answers, a typed deny reason, the tool's name in it) | written out, after the redaction | as stored | as served |
+  | A case title quoted into the notes (Noise, Should have pushed) | one line, no colour spans, no double quotes, each `blocks.BIDI` character a space; not redacted: the door redacts the notes | as stored, redacted by the door | as served (it holds none) |
+  | Everything else: a case's title and why, a finding's text, Claude's words, a tool's output and name, a suggestion, a session's name, a refusal's words, the host notes | as it came | as it came, `--json` and a piped `hk run --raw` too | each client writes `blocks.BIDI` out where it draws it; an edit box, a button's data and a link's target keep the text |
+
 - *A prompt's other outside text, drawn alike.* Besides the reason line and the description (below), every text of a
   prompt that came from outside has its bidi controls, line and paragraph separators and tag characters
   (`blocks.BIDI`) written out as escapes such as `\u202e` (`bidi_escaped`) once, on the server, so each client that
@@ -2092,24 +2109,33 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   Claude's words, a tool's output and name, a suggestion, a session's name, a refusal's words) is served as stored, and
   each client writes `blocks.BIDI` out as escapes where it draws it, with one function per language from that one
   list: `blocks.bidi_escaped`, and on the page `md.js` `bidiEscaped`, from a class equal to `blocks.BIDI`, held to it
-  by a test over every member and its neighbours (`tests/test_hk_web_page.py`). The server can't do it for every
+  by a test over every code point (`tests/test_hk_web_page.py`: every member, the neighbours of each range, and one text
+  of all the rest). The server can't do it for every
   text: the markdown stream is parsed by each client (a separator is a space to the status rule, and an action fence's
   JSON is read by the page), and a text that is matched, parsed or sent back (a finding's key, the notes, an answer)
   must stay as stored; so the API, `--json` and `hk run --raw` into a pipe keep the characters. The page writes them
   out in `el()`'s string children and its `title` (a tooltip; no other attribute: `data-*`, `value` and `href` are
   data), in `setText()` and `ask()`, through which app.js makes every other text write and every confirm, and on the tab's
-  title through `bidiEscaped` (a test reads app.js for a text write, a confirm or a tab title made any other way), and in
-  `md.js` `esc()`; a button's `data-action`, a chart's `data-spec` and a link's or an
+  title through `bidiEscaped` (a test reads app.js for a write to `textContent`, `innerText`, `outerText` or `nodeValue`
+  outside `setText()`, a `confirm(` outside `ask()`, a `document.title` write without `bidiEscaped`, and a
+  `createTextNode`; it does not read `innerHTML`, which takes only the renderers' output), and in `md.js` `esc()` and
+  `inlineText()` (a paragraph's, a cell's and a link label's text: the emphasis and the colour spans read the text as it
+  came, and the escape is written last, as an escape's last hex digit would otherwise move where an emphasis can open
+  or close); a button's `data-action`, a chart's `data-spec` and a link's or an
   image's target get the markup escape alone, and an edit box (`.value`: the notes, typed words) holds the text as
   stored, since a save writes it back. `term.safe()` and `defuse()` write them out first, then make every other
-  control character U+FFFD; `hk` and the TUI end a multi-line part's lines at `\n`, `\r\n` and `\r` only
+  control character U+FFFD (`defuse()` keeps `\n` and `\t`); `hk` and the TUI end a multi-line part's lines at `\n`, `\r\n` and `\r` only
   (`term.lines`), so a separator shows on its line. A one-line form makes a control character or a separator a space
   first and each run of spaces one, then writes out the rest: a push's title and button labels, the summary's and the
   digest's lines, and the fix confirm on the page (`confirmText`) and in the TUI (`confirm_words`). The push sender
-  writes them out after the redaction (`Notifier._attempt`, `shown_body`), and a case title quoted into the notes
-  (`quoted_title`: the line a Noise or Should have pushed tap writes into the notes and the timeline, stored redacted
-  and written out) has its colour spans stripped and is redacted before it is made one line and written out: written
-  out before the patterns read a text, an escape's last hex digit can join a token, which its pattern then misses.
+  writes them out after the redaction (`Notifier._attempt`, `shown_body`). A case title quoted into the notes
+  (`quoted_title`: the line a Noise or Should have pushed tap writes into the notes and the timeline) is not written
+  out, nor redacted there: each `blocks.BIDI` character becomes a space, as a control character does (`one_line`), the
+  line is made one line and its colour spans are stripped in one pass, and the door redacts the notes where they are
+  served, as it does every text (one door, not every writer). Stored as an escape, the last hex digit of the escape
+  could join a token that its pattern then misses, and a redaction of its own inside `quoted_title` would be a second door
+  whose order against the strip and the one-line pass is easy to get wrong; with nothing escaped stored there is no
+  escape to join a token and no second door.
 - *Why a prompt asks.* The request's own reason fields become one line, `why`, once, where the request is read
   (`prompt_why`, in `_open_prompt`): `decision_reason` as Claude Code forwards it (its own sentence, or a PreToolUse
   hook's words when the hook asked); then `decision_reason_type` ("source: classifier", "source: rule", "source:
@@ -2783,8 +2809,8 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
 
 - **The door.** Every answer of the API is redacted where it leaves (`web._Handler._json` and the run stream: The page
   and the API), so the page, `hk`, `hk --json` and a Claude Code turn that runs `hk` all read `[redacted]` where a key
-  sat in a log. The store keeps text as it came (but for the prompt fields below, stored with their bidi controls,
-  separators and tag characters written out, after the redaction), for four reasons: the known set changes (a file added to `secret_paths` or a
+  sat in a log. The store keeps text as it came (a few texts are stored in another form: the table of every outside text's
+  stored, served and drawn form, in Cases), for four reasons: the known set changes (a file added to `secret_paths` or a
   rotated key counts at once, also for text stored before it was known); one door, not every writer (dozens of writers
   reach the store, and a rule each writer keeps is one each new writer can lose); over-redaction can be undone (the
   exact line of a key file is redacted wherever it appears: take the line out of the file and the text is back); and
