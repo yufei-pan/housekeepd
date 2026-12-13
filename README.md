@@ -565,16 +565,21 @@ why not. A turn has only the built-in tools housekeepd names for it (`--tools`, 
 permission rules say: no crons, no routines; messaging your other live sessions is allowed (the scout's turn has neither tool); a built-in tool a new Claude Code adds stays out until it is added there. `--tools` does not name MCP tools: the scout passes `--strict-mcp-config` and has none, and other turns keep yours, which no rule of housekeepd's allows: the mode decides them (a tap in `default`).
 
 **What a turn may do.** A turn's settings ask you only where your word is what lets it act, refuse what is never right,
-and leave the rest to the mode, the classifier in `auto` (the user's words, 2026-12-12: "only ask me permission for stuff
-the classifier find potentially dangerous"): a prompt nobody reads guards nothing. The one ask is a run of a tool only a person starts (`hk run
-reboot`): your Allow there lets that command run it. Refused with no prompt: each host's off-limits paths, `find /`,
-`/*`, a command that names an off-limits path's parent folder whole (`ls /srv`), any command that says `HK_CASE`, and
-`hk ask`, `prompt`, `prompts`, `tui`, `tool approve` and `tool reject`; a deny matches words, so a command whose text
-holds them only to search or to say them is refused too, and the turn rewords it. Everything else, every other `hk`
-command among them, goes to the mode. The classifier is told (`autoMode`) to block a change to housekeepd's standing
-decisions that your message didn't ask for (approving or pausing a safe-list entry, Expected, a host's notes, turning
-off or removing a tool, closing another case); whether Claude Code's server-side classifier reads that is not yet
-known. A block's line on the case ends with Claude Code's own reason for it. Your `[agent] settings` file joins its `permissions` and `autoMode` lists after the core's.
+and leave the rest to the mode, the classifier in `auto`: a prompt nobody reads guards nothing. The core's one ask is a run
+of a tool only a person starts (`hk run reboot`; a site may add asks of its own): your Allow there lets that command run
+that tool, and only the tools its own `hk run` runs. Refused with no prompt: each host's off-limits paths, `find /`, a
+star right after a root slash (`/*`, `/**`, `/*/x`), and a command that names an off-limits path's parent folder whole,
+or with a star glued to it or right after its slash (`ls /srv`, `ls /srv*`, `ls /srv/*`). A deny matches words, so a
+command whose text holds them only to search or to say them is refused too (a C comment's ` /*` in a heredoc, say), and
+the turn rewords it. A `du /` or a `grep -r x /` is stopped by no rule, and the classifier doesn't see a read-only
+command: only the agent's notes stand there. What is yours alone, `hk` itself refuses a turn (its `HK_AGENT` is set),
+however the command writes it: `hk ask`, `prompt`, `prompts`, `tui`, `tool approve` and `tool reject`, and a `hk run`
+with no case number in `HK_CASE`; a command that clears the whole environment is the approved "runs as root" limit. Everything else, every other `hk` command among them, goes to the mode. The classifier is given (`autoMode`)
+the instruction to block a change to housekeepd's standing decisions that your message didn't ask for (approving,
+pausing, resuming or removing a safe-list entry, Expected, a host's notes, turning off or removing a tool, approving or
+rejecting a proposed one, closing or stopping another case, unsetting `HK_AGENT`); whether Claude Code's server-side classifier applies it is not yet
+known. A block's line on the case ends with Claude Code's own reason for it, when Claude Code gives one. Your `[agent]
+settings` file joins its `permissions` and `autoMode` lists after the core's.
 
 Typed words always start at once, and so do turns nobody asked for at that moment (a note picked up, a tool's verdict,
 a carry-on): there is no cap on how many run at once. A config that sets `[agent] max_running` still caps those: over it
@@ -584,12 +589,12 @@ cancelled it, the line says what was sent may still run. A process that won't go
 still there 10 s after its turn ended (a hook can hold it): a line says so, the good turn stays good, and a reply held meanwhile starts at once. No turn is
 stopped for running long, and no prompt is denied for waiting: it waits for you, or on the scout for the next day's look,
 which denies it saying a newer run took over. Out of limit is not a failure: the case goes `limited`, with one push saying when it tries again, and
-tries again by itself in strict mode (a scout's turn in its own) every hour or at the reset, whichever comes first, so credits bought mid-window
+tries again by itself in `turn_mode` every hour or at the reset, whichever comes first, so credits bought mid-window
 take effect within the hour with nothing typed; going `limited` again says nothing more. A turn running on bought
 credits is not out of limit. A typed reply starts it at once, and Stop cancels it.
 
-A note the model couldn't settle starts a strict turn by itself, urgent and security notes first and then oldest
-first, with no daily cap and, unless `max_running` is set, no cap at once; none starts while out of limit. What it
+A note the model couldn't settle starts a turn by itself (in `turn_mode`, as every turn nobody typed), urgent and
+security notes first and then oldest first, with no daily cap and, unless `max_running` is set, no cap at once; none starts while out of limit. What it
 changes the mode decides: the classifier in `auto`, a tap in `default`. If Claude settles the note, that is one Inbox line in the digest and no push. If it needs you, its
 prompt pushes. If it ends with the note open, the note stays under "Needs you", labelled `Claude looked`, and an
 urgent or security note pushes the result. One try only: a pick-up that fails stays there too, labelled `for Claude
@@ -598,7 +603,7 @@ saying so, so a login or network outage doesn't spend every waiting note's only 
 a time until a turn ends well, so a long outage costs a note an hour and one push. The digest's "Needs Claude Code"
 counts the notes labelled `for Claude Code`, not those Claude looked at.
 
-Restarting housekeepd doesn't lose a turn. A turn it cut off carries on once by itself, in the strict mode, with a
+Restarting housekeepd doesn't lose a turn. A turn it cut off carries on once by itself, in `turn_mode`, with a
 message telling Claude to check what finished before repeating a step, and with any words that were still waiting,
 or that Claude Code had taken into a running tool call (so a reply can reach it twice; with a Claude Code that says
 which words it started, it can be lost if Claude Code is killed outright in the fraction of a second between starting on
@@ -877,7 +882,7 @@ command runs, one `running:` line names it. `hk status` and the dashboard list w
 
 Claude Code's own `hk` has `HK_AGENT` set, and there `hk` refuses `ask`, `prompt`, `prompts`, `tui`, `tool approve` and
 `tool reject` (either word anywhere after `tool`, a reason included, except after `tool propose`), a verb not in lower case
-and an option before the verb: exit 2, with the reason. The turn's deny rules refuse the same verbs before `hk` runs. On a note it works on,
+and an option before the verb: exit 2, with the reason, however the command writes them. Its `hk run` refuses a run with no case number in `HK_CASE`. On a note it works on,
 `hk settle <answer>` (with `HK_CASE`; `-` reads stdin, `--` goes before an answer that starts with a dash) closes the
 note with its answer: one Inbox line in the digest and no push. In a conversation the reply itself is the answer, so
 `settle` is only for a note.

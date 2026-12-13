@@ -30,7 +30,7 @@ CONFIRM_REQUIRED = "confirm required"    # a run that takes `confirm`, without i
 # Its first words, with the name alone, are also why a turn's prompt on its run asked (agent.PERSON_ONLY_ASKED)
 PERSON_ONLY_WHO = "%s runs only when a person asks"
 PERSON_ONLY = PERSON_ONLY_WHO + (": its button on an open finding, the Tools list, or hk run %s --host %s (typed, or in "
-                                 "a Claude turn while a command a person allowed on its prompt runs)")
+                                 "a Claude turn while a command a person allowed on its prompt runs it)")
 # Why a `page_only` tool did not run (Engine.run_now's door), filled with the tool's name
 PAGE_ONLY = "%s runs only from the page (a tap or the Tools form there)"
 HOSTS_TOOL = "hosts"    # the core's own findings about whole hosts: a tool can't take the name (they share the key)

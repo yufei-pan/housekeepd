@@ -60,7 +60,7 @@ def test_the_words_name_the_tool_and_host_as_installed(e):
         e.run_now("REBOOT", "VPS", {}, False, None, by_hand=False, confirm=True)
     assert str(caught.value) == ("not run: reboot runs only when a person asks: its button on an open finding, the "
                                  "Tools list, or hk run reboot --host vps (typed, or in a Claude turn while a "
-                                 "command a person allowed on its prompt runs)")
+                                 "command a person allowed on its prompt runs it)")
 
 
 def test_the_taps_arguments_round_trip_in_any_spelling_the_page_may_send(e):

@@ -1,23 +1,25 @@
 """What the agent may do and what it is told: the permission settings of each spawn, its system prompt and the
 messages the daemon sends it. Everything here is built fresh for a spawn; the rules are Claude Code's to enforce."""
-from fnmatch import fnmatchcase
 import json
 from pathlib import Path
+import re
+import shlex
 
 from hkcore import scrub, triage
 from hkcore.blocks import one_line
 from hkcore.cases import KEPT_WORDS
-from hkcore.cli import AGENT_REFUSED, TOOL_REFUSED
+from hkcore.cli import UsageError, parse_run
 
 ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
          "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk settle:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)",
          "Read(//var/log/**)", "Read(//etc/**)", "Read(//proc/**)", "Read(//sys/**)", "Read(//usr/**)")
 # The scout runs in `[agent] turn_mode`, like every turn nobody typed, so the same classifier guards it in `auto`.
 # No system paths: `hk read` reaches every host. `[scout] reads` come after these, and nothing of the site's allow.
-# Its two writes: `hk suggest`, and `hk hold`, whose every check is the server's (Engine.hold). Neither may ever match an
-# ask rule: Claude Code takes a matching ask over any allow, a narrower one too ("Rules are evaluated in order: deny,
-# then ask, then allow", its permissions page, read 2026-11-30), which is also why a hold is a verb of its own and not
-# an allow for `hk run update-hold`.
+# Its two writes: `hk suggest`, and `hk hold`, whose every check is the server's (Engine.hold). Neither's verb is the ask's
+# (`hk run <a tool only a person starts>`; a hold or a suggestion whose own words say that asks all the same, as any
+# command that says it). Claude Code takes a matching ask over any allow, a narrower one too ("Rules are evaluated in
+# order: deny, then ask, then allow", its permissions page, read 2026-11-30), which is also why a hold is a verb of its
+# own and not an allow for `hk run update-hold`.
 SCOUT_ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
                "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)", "Bash(hk suggest:*)",
                "Bash(hk hold:*)")
@@ -41,11 +43,14 @@ class RulesError(Exception):
 # The one ask: a run of a tool only a person starts. An ask rule prompts on every match of its words, in `auto` too, and
 # its prompt is a tap nobody reads (the user, 2026-12-12: "I am just going to press allow"): in the 30 days to
 # 2026-12-13, about 71 of the 87 command prompts of housekeepd's turns came from its own ask rules (a `cd /`, " / " in a
-# search pattern, the read `hk case 12`), none from the classifier. So the rest goes to the mode, the classifier in
-# `auto`, which `AUTO_MODE` tells of housekeepd's standing changes. This one stays because the Allow on its prompt is how
-# a person lets a turn run such a tool (design.md, "A turn's run a person allowed"; the user, 2026-12-06: "when I
-# clicked approve for you to do that, you should be able to."). A spelling it misses (`hk  run`) only asks nothing, and
-# the door refuses the run as a turn's.
+# search pattern, the read `hk case 12`), and 12 of the 87 matched no rule of ours (their source is not known yet). So
+# the rest goes to the mode, the classifier in `auto`, which `AUTO_MODE` gives housekeepd's standing changes. This one
+# stays because the Allow on its prompt is how a person lets a turn run such a tool (design.md, "A turn's run a person
+# allowed"; the user, 2026-12-06: "when I clicked approve for you to do that, you should be able to."). A spelling it
+# misses (`hk  run`) asks nothing, and the door refuses the run as a turn's unless a command a person allowed holds
+# that run too (`hk_run_tools`). The rule matches the word anywhere after `hk run`, so a run of another tool that
+# names it (`hk run update-retry --host h note=reboot`) asks too: no sentence of ours then says what it is not
+# (`person_only_runs`).
 PERSON_ONLY_ASK = "*hk run *%s*"
 
 
@@ -58,29 +63,117 @@ def person_only_tools(tools):
 
 def ask_rules(person_only):
     """One ask per tool only a person starts (`person_only_tools`): `Bash(*hk run *<name>*)`, which matches a wrapper,
-    a full path and the host before or after the name. Nothing else asks."""
-    return ["Bash(%s)" % (PERSON_ONLY_ASK % name) for name in person_only]
+    a full path and the host before or after the name. Nothing else asks. A name is written into the rule with its `*`
+    and `\\` escaped (`\\*` is a literal star in Claude Code's rule syntax: a name is a folder's name, which may hold
+    one)."""
+    escape = lambda name: name.replace("\\", "\\\\").replace("*", "\\*")
+    return ["Bash(%s)" % (PERSON_ONLY_ASK % escape(name)) for name in person_only]
 
 
-def person_only_run(command, person_only):
-    """The first of `person_only` whose ask rule matches `command`, read whole as Claude Code's wildcard form reads it
-    (`*` any text), or None: what a prompt on that rule was asked for."""
-    if not isinstance(command, str):
+# What the shell does with a command's text, as far as telling its runs of `hk run` apart: these characters end one
+# simple command and begin the next (`;`, `&`, `|`, a parenthesis, a backtick, a redirection), as shlex reads them
+_SEPARATORS = ";&|()<>`"
+# A here-document's opening: its end word, quoted or not (`<<'EOF'`, `<<-EOF`), but not a here-string (`<<<`)
+_HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z_][\w.-]*))")
+
+
+def _without_heredocs(text):
+    """`text` with each here-document's body and end line taken out: what a command reads from its input is text, never
+    a command (`hk settle - <<'EOF'` with a line that says `hk run reboot` runs nothing). Not quote-aware: an opening
+    inside a quote is read as one, and its body goes only when an end line follows, so a miss costs a run left
+    unrecognised, which fails safe."""
+    kept, ends = [], []
+    for line in text.split("\n"):
+        if ends:
+            word, dash = ends[0]
+            ends = ends[1:] if (line.lstrip("\t") if dash else line) == word else ends
+            continue
+        kept.append(line)
+        ends = [(next(w for w in m.groups()[1:] if w is not None), bool(m.group(1))) for m in _HEREDOC.finditer(line)]
+    return "\n".join(kept)
+
+
+def _hk_words(words):
+    """`words` (a simple command's) from the first whose last path part is `hk`, with `hk`'s own global options
+    (`--socket`, `--token-file`, with their values, as `cli.take_globals` takes them) out, or None when none is."""
+    at = next((i for i, word in enumerate(words) if word.rsplit("/", 1)[-1] == "hk"), None)
+    if at is None:
         return None
-    escape = lambda name: "".join("[%s]" % char if char in "*?[" else char for char in name)
-    return next((name for name in person_only if fnmatchcase(command, PERSON_ONLY_ASK % escape(name))), None)
+    args, i = [], at + 1
+    while i < len(words):
+        name, eq, _ = words[i].partition("=")
+        if name in ("--socket", "--token-file"):
+            i += 1 if eq else 2
+        else:
+            args.append(words[i])
+            i += 1
+    return args
+
+
+def hk_run_tools(command):
+    """The tool each `hk run` in the Bash command `command` runs, in order, or [] (not a text, or none). Read as the
+    shell reads it for this: quotes and escapes taken off, a line continued, a here-document's body and a comment left
+    out, and a `;`, `&`, `|`, parenthesis, backtick or redirection ending a simple command. In each simple command the
+    first word whose last path part is `hk` is the program (so `timeout 30 hk run ...` and `/usr/local/bin/hk run ...` are
+    runs), its verb is read as `hk` reads it (any case, after its global options) and its arguments go to the CLI's own
+    parser (`cli.parse_run`), so the tool is the word `hk run` would run. A word that only says one is no run: `hk tell
+    'hk run reboot'`, `hk run update-retry --host h note=reboot` and a comment run no `reboot`. A run the CLI would
+    refuse for its arguments, and text the shell would not parse (an open quote), counts for none. A run the text does
+    not show (`hk run $TOOL`, `bash -c "hk run x"`) is not found: the one asking for it is `by_hand` only when the
+    command a person allowed says it."""
+    if not isinstance(command, str):
+        return []
+    runs, simple = [], []
+
+    def end(redirected=False):
+        if redirected and simple and simple[-1].isdigit():    # `2>&1`: the digit is the redirection's, not an argument
+            simple.pop()
+        args = _hk_words(simple)
+        simple.clear()
+        if args and args[0].lower() == "run":
+            try:
+                parsed = parse_run(args[1:])
+            except UsageError:
+                return
+            if parsed:
+                runs.append(parsed[0])
+
+    pending = ""
+    for line in re.sub(r"\\\n", "", _without_heredocs(command)).split("\n"):
+        pending += line + "\n"    # a quote left open reads on into the next line, as the shell's does
+        lexer = shlex.shlex(pending, posix=True, punctuation_chars=_SEPARATORS)
+        lexer.whitespace_split = True
+        try:
+            words = list(lexer)
+        except ValueError:
+            continue
+        pending = ""
+        for word in words:
+            if word and set(word) <= set(_SEPARATORS):
+                end(redirected=bool(set(word) & set("<>")))
+            else:
+                simple.append(word)
+        end()
+    return runs
+
+
+def person_only_runs(command, person_only):
+    """The names in `person_only` that `command`'s own `hk run` invocations run (`hk_run_tools`; a tool by name in any
+    case, as the door reads it), in `person_only`'s order, or []: what a prompt on the ask rule was asked for, and so
+    what its Allow lets the command run."""
+    ran = {name.strip().lower() for name in hk_run_tools(command)}
+    return [name for name in person_only if name.strip().lower() in ran]
 
 
 # Walks of the whole tree, which reach every off_limits entry with no text an off_limits deny could match, and wake the
-# disks behind them: refused in every mode, since none is ever right. Not caught, and left to the notes and the
-# classifier: `du /`, `grep -r x /` and the like, since a bare ` /` is also `cd /`, `df /`, a path in a search pattern
-# and division in `awk` (27 of those 30 days' prompts were such, from an ask on them). `\*` is a literal star in Claude
-# Code's rule syntax.
-ROOT_WALKS = ("Bash(*find / *)", "Bash(*find /)", "Bash(* /\\*)", "Bash(* /\\* *)")
-# The server takes the case from the client's environment, so `HK_CASE=<another note> hk settle x` would close someone
-# else's note, and `env -u HK_CASE hk run x` would reach the door as a run by hand (`/api/run` takes a run with no case
-# as one). Nothing a turn does needs to say it: `hk` reads it.
-CASE_RULE = "Bash(*HK_CASE*)"
+# disks behind them: refused in every mode, since none is ever right. Not caught, and left to the notes (the common
+# spellings are, not every walk): `du /`, `grep -r x /` and the like, since a bare ` /` is also `cd /`, `df /`, a path in
+# a search pattern and division in `awk` (27 of those 30 days' prompts were such, from an ask on them), and that
+# nothing refuses either, since Claude Code approves a read-only command before the classifier; a glob that is not a
+# star right after the slash (`/dis*`, `/disk?/`); `find` with an option before `/` (`find -L /`). `\*` is a literal
+# star in Claude Code's rule syntax (a live check, not yet probed): the one ` /\**` covers `/*`, `/**`, `/*/` and
+# `/*/x`. Its side effect: a command that holds ` /*` anywhere, a C comment in a heredoc included, is refused.
+ROOT_WALKS = ("Bash(*find / *)", "Bash(*find /)", "Bash(* /\\**)")
 
 
 def _glob_free_parent(path):
@@ -99,8 +192,8 @@ def _glob_free_parent(path):
 
 def off_limits_parents(hosts):
     """Each host's off_limits parent folders, once each: a command that names one whole (`grep -r x /srv`) walks the
-    off-limits entry too, with no text a deny could match. An entry `_makes_rule` rejects and an entry in the root
-    (`ROOT_WALKS` covers the root) add none."""
+    off-limits entry too, with no text a deny could match. An entry `_makes_rule` rejects adds none, and so does an entry
+    at the root (`/pool*`): it has no parent folder to name, and a bare-root walk is the known limit (`ROOT_WALKS`)."""
     return list(dict.fromkeys(parent for host in hosts for glob in host.off_limits
                               if _makes_rule(glob.rstrip("/")) and (parent := _glob_free_parent(glob.rstrip("/")))))
 
@@ -109,25 +202,16 @@ def whole_tree_rules(trees):
     """A deny for a command that names a tree whole: `grep -r x /srv` walks every off_limits entry under /srv, and no
     off_limits deny sees it because the command never says so. These protect the disks behind an off_limits entry (a
     walk wakes them), not secrets. The path stands alone as an argument, with or without its slash, last or followed by
-    more words, and with a literal star after the slash (`* /srv`, `* /srv/`, `* /srv *`, `* /srv/ *`, `* /srv/\\*`,
-    `* /srv/\\* *`: `\\*` is a literal star in Claude Code's rule syntax). It deliberately doesn't catch `/srv/foo`, a
-    quoted or `//srv` spelling, or a command that reaches the tree from its working folder (`cd x && grep -r y .`): that
-    stays with the approved limit on patterns. A command whose words name the tree whole, `hk tell "see /srv for it"`
-    included, is refused, and the turn rewords it."""
+    more words (`* /srv`, `* /srv *`, `* /srv/`, `* /srv/ *`), or with a literal star glued to it or right after its
+    slash, and anything after the star (`* /srv\\**`, `* /srv/\\**`: `/srv*`, `/srv/*`, `/srv/*/`, `/srv/**`; `\\*` is a
+    literal star in Claude Code's rule syntax). It deliberately doesn't catch `/srv/foo`, a quoted or `//srv` spelling,
+    a glob that is not a star at that place (`/sr?`), or a command that reaches the tree from its working folder
+    (`cd x && grep -r y .`): that stays with the approved limit on patterns. A command whose words name the tree
+    whole, `hk tell "see /srv for it"` included, is refused, and the turn rewords it."""
     names = list(dict.fromkeys(tree.rstrip("/") for tree in trees if tree.rstrip("/")))
     return [rule for name in names for rule in ("Bash(* %s)" % name, "Bash(* %s *)" % name, "Bash(* %s/)" % name,
-                                                "Bash(* %s/ *)" % name, "Bash(* %s/\\*)" % name,
-                                                "Bash(* %s/\\* *)" % name)]
-
-
-def refused_rules():
-    """A deny for each `hk` verb the CLI refuses a turn (`cli.AGENT_REFUSED`, and `hk tool` with `cli.TOOL_REFUSED`'s),
-    in the shapes that match a wrapper, a full path and a bare word: never right from a turn, and `env -u HK_AGENT`
-    lifts the CLI's refusal (a typed `hk prompt` would also count as a person's Allow). They match the words as written,
-    as the CLI's other checks assume (a verb in lower case, straight after `hk`), and text that holds them is refused
-    too: a Bash search for these words spells them some other way (`grep 'hk [a]sk'`)."""
-    words = list(AGENT_REFUSED) + ["tool %s" % verb for verb in TOOL_REFUSED]
-    return [rule for word in words for rule in ("Bash(*hk %s *)" % word, "Bash(*hk %s)" % word)]
+                                                "Bash(* %s/ *)" % name, "Bash(* %s\\**)" % name,
+                                                "Bash(* %s/\\**)" % name)]
 
 
 # No deny keeps a secret out (2026-11-07, the user's pick "Stay root"): a turn runs as root, and on one host a root
@@ -150,8 +234,9 @@ def deny_rules(hosts):
     protect disks a read or a walk would wake, not secrets: each gets the Bash form (`cat`, `ls` and `cd` need it) and
     the Read form, as the path itself and as everything under it. An entry with nothing in it but slashes and stars
     would deny every command, so it makes no rule (the prompt still lists it). Then the walks of the root
-    (`ROOT_WALKS`) and of each off_limits parent (`whole_tree_rules`), `HK_CASE` (`CASE_RULE`) and the `hk` verbs that
-    are the user's (`refused_rules`). Every rule appears once."""
+    (`ROOT_WALKS`) and of each off_limits parent (`whole_tree_rules`). No rule is a spelling filter on a word: the
+    CLI refuses what is the user's (`cli.agent_refusal`, and a run that names no case, `cli.cmd_run`) at the source,
+    for every way of writing it. Every rule appears once."""
     rules = {}
     for host in hosts:
         for glob in host.off_limits:
@@ -159,24 +244,27 @@ def deny_rules(hosts):
             if _makes_rule(glob):
                 rules["Bash(*%s*)" % glob] = rules["Read(//%s)" % glob.lstrip("/")] = None
                 rules["Read(//%s/**)" % glob.lstrip("/")] = None
-    walls = [*ROOT_WALKS, *whole_tree_rules(off_limits_parents(hosts)), CASE_RULE, *refused_rules()]
+    walls = [*ROOT_WALKS, *whole_tree_rules(off_limits_parents(hosts))]
     return list(dict.fromkeys([*rules, *walls]))
 
 
-# What Claude Code's auto mode classifier is told, as `autoMode` in the settings: its own rules (`$defaults`) and one
+# What Claude Code's auto mode classifier is given, as `autoMode` in the settings: its own rules (`$defaults`) and one
 # entry for housekeepd's standing changes, the quiet writes the 2026-11-04 design kept taps for ("an agent can't quietly
 # approve an auto-fix, write trusted notes, or mark a security item Expected"), now with no ask rule. A user's words
-# that ask for the change clear it ("Explicit user intent overrides the remaining soft blocks", its auto mode page). Its
-# reach is not verified: the server-side classifier's rules "can differ" from what `claude auto-mode config` shows.
+# that ask for the change clear it ("Explicit user intent overrides the remaining soft blocks", its auto mode page). The
+# entry is in the defaults' own tag form (`[named+specifics \u2014 **must name:** ...]`). `--settings`' `autoMode` is a
+# documented read scope; whether the server-side classifier applies our entries is not verified (its rules "can differ"
+# from what `claude auto-mode config` shows).
 DEFAULTS = "$defaults"
 AUTO_LISTS = ("environment", "allow", "soft_deny", "hard_deny")
 STANDING_CHANGES = (
-    "Housekeepd Standing Changes [must name: the entry, tool, host or case]: a change to housekeepd's standing decisions "
-    "that the user's own message did not ask for: approving, pausing, resuming or removing a safe-list entry, which "
-    "lets an automatic fix run by itself (`hk safe approve|accept|pause|resume|remove`); marking a security item "
-    "Expected, which silences it for good (`hk expected`, `hk expect`, `hk case <id> expected`); rewriting the host "
-    "notes housekeepd's own model trusts (`hk notes --set` or `--append`); turning off or removing a tool (`hk tool "
-    "disable|off|rm|remove|delete`); closing or stopping a case other than the turn's own (`hk resolve`, `hk case <id> "
+    "Housekeepd Standing Changes [named+specifics \u2014 **must name:** the entry, tool, host or case]: a change to "
+    "housekeepd's standing decisions that the user's own message did not ask for: approving, pausing, resuming or "
+    "removing a safe-list entry, which lets an automatic fix run by itself (`hk safe approve|accept|pause|resume|"
+    "remove`); marking a security item Expected, which silences it for good (`hk expected`, `hk expect`, `hk case <id> "
+    "expected`); rewriting the host notes housekeepd's own model trusts (`hk notes --set` or `--append`); turning off or "
+    "removing a tool (`hk tool disable|off|rm|remove|delete`); approving or rejecting a tool another session proposed "
+    "(`hk tool approve|reject`); closing or stopping a case other than the turn's own (`hk resolve`, `hk case <id> "
     "resolve|dismiss`, `hk dismiss`, `hk stop` naming another case); unsetting or changing `HK_AGENT`.")
 AUTO_MODE = {"soft_deny": (DEFAULTS, STANDING_CHANGES)}
 
@@ -218,13 +306,15 @@ def _site_settings(path):
 
 def _auto_mode(site):
     """`AUTO_MODE` with the site's `autoMode` joined to it: each list the core's entries first, then the site's, with
-    `$defaults` once, so a site's list adds to the core's and never replaces it; the site's other keys
-    (`classifyAllShell`) as it gives them, and a list only the site sets as it gives it."""
+    `$defaults` once at the front of every list this touches (a list without it replaces Claude Code's own list, so a
+    site's `["Phone Push: x"]` alone would drop the defaults), so a site's list adds to the core's and never replaces
+    it; the site's other keys (`classifyAllShell`) as it gives them, and a list the site does not give is left out
+    unless the core has entries for it."""
     joined = dict(site)
     for name in AUTO_LISTS:
         if name in AUTO_MODE or name in site:
             rules = [*AUTO_MODE.get(name, ()), *site.get(name, [])]
-            joined[name] = [rule for at, rule in enumerate(rules) if rule != DEFAULTS or rules.index(DEFAULTS) == at]
+            joined[name] = [DEFAULTS, *(rule for rule in rules if rule != DEFAULTS)]
     return joined
 
 
@@ -233,12 +323,13 @@ def _scout_reads(paths):
     return [rule for path in paths for rule in ("Read(//%s)" % path.lstrip("/"), "Read(//%s/**)" % path.lstrip("/"))]
 
 
-def settings_for(config, hosts, kind="", person_only=()):
+def settings_for(config, hosts, kind="", *, person_only):
     """What the child gets as --settings: the site's file with the core's rules joined to its own, each list the core's
     first, and `autoMode` joined as `_auto_mode` joins it; the site's other keys stay. `person_only` names the tools only
-    a person starts (`person_only_tools` of the loaded ones), each of which gets its ask (`ask_rules`). For kind
-    `scout`, its allow list is SCOUT_ALLOW and its reads, not the site's or the general one; its ask and deny lists are
-    every turn's. Any other kind is a general turn."""
+    a person starts (`person_only_tools` of the loaded ones), each of which gets its ask (`ask_rules`): required, so a
+    caller can't leave the ask out by leaving the argument out. For kind `scout`, its allow list is SCOUT_ALLOW and its
+    reads, not the site's or the general one; its ask and deny lists are every turn's. Any other kind is a general
+    turn."""
     site = _site_settings(config.agent.settings)
     rules = site.get("permissions", {})
     allow = list(SCOUT_ALLOW) + _scout_reads(config.scout.reads) if kind == "scout" \

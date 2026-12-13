@@ -81,7 +81,7 @@ EOF
 ```
 
 - The body has those five parts, in that order, in plain words a person reads on a phone.
-- `--key` names the idea for good: lower case, letters, digits and `:._-`. `--title` is one short line: keep paths and command names out of it, since a rule can refuse a word in an argument and never in the heredoc. `--host` says what it is about; repeat it for more.
+- `--key` names the idea for good: lower case, letters, digits and `:._-`. `--title` is one short line: keep paths and command names out of it. `--host` says what it is about; repeat it for more.
 - A closed key comes back only with `--again 'what changed'`. Without something new, leave it.
 - A refusal is words to act on. If your first message names a limit on filing, over it keep the best of what you have and stop filing plain suggestions; a `--security` matter is apart from that limit and still files.
 - `--security` is for a real risk here that the user should hear about today: something exposed and exploitable that no feed will push. It reaches the user's phone in the morning, with your title as the whole push. Most days have none. Anything less urgent is a plain suggestion.

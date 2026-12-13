@@ -2060,6 +2060,8 @@ def turn_srv(tmp_path):
 TURN_REBOOT = {"tool": "reboot", "host": "vps", "args": {}, "confirm": True, "by_hand": True}
 TURN_RESTART = {"tool": "unit-restart", "host": "vps", "args": {"unit": "night.service"}, "confirm": True,
                 "by_hand": True}
+# the command a person allows when it runs both: the window holds each tool its own `hk run` invocations run
+BOTH = "hk run reboot --host vps && hk run unit-restart --host vps unit=night.service"
 
 
 def turn_run(srv, body, cid):
@@ -2074,11 +2076,11 @@ def doors(srv):
 @pytest.mark.parametrize("route", ["page", "push", "hk"])
 def test_a_turns_run_a_person_allowed_is_by_hand_until_the_calls_result(turn_srv, route):
     """R103: the user allowed a turn's `hk run reboot` on its prompt, and the door refused it. While the call a person
-    allowed runs, a run that names its case is by hand: a `person_only` tool and a unit on the no-restart list run,
-    and neither before the Allow nor after the call's result."""
+    allowed runs, a run of a tool that call's command runs, naming its case, is by hand: a `person_only` tool and a unit
+    on the no-restart list run (this command runs both), and neither before the Allow nor after the call's result."""
     srv = turn_srv
     done, after = srv.base / "done", srv.base / "after"
-    cid, prompt = ask_and_wait_prompt(srv, [{"ask": {"tool": "Bash", "input": {"command": "hk run reboot --host vps"}},
+    cid, prompt = ask_and_wait_prompt(srv, [{"ask": {"tool": "Bash", "input": {"command": BOTH}},
                                              "until": str(done)}, {"wait_file": str(after)}, GOOD_END])
     assert turn_run(srv, TURN_REBOOT, cid) == 400 and turn_run(srv, TURN_RESTART, cid) == 400    # still asked
     code = srv.store.prompt(prompt["id"])["code"]
@@ -2090,7 +2092,7 @@ def test_a_turns_run_a_person_allowed_is_by_hand_until_the_calls_result(turn_srv
     assert turn_run(srv, TURN_REBOOT, cid) == 200 and turn_run(srv, TURN_RESTART, cid) == 200
     assert doors(srv) == ["reboot", "unit-restart"]
     done.touch()    # the call's result
-    wait_until(lambda: not srv.engine.agent.person_allowed(cid))
+    wait_until(lambda: not srv.engine.agent.person_allowed(cid, "reboot"))
     assert turn_run(srv, TURN_REBOOT, cid) == 400 and turn_run(srv, TURN_RESTART, cid) == 400
     assert doors(srv) == ["reboot", "unit-restart"]
     after.touch()
@@ -2115,7 +2117,7 @@ def test_a_subagents_run_a_person_allowed_is_by_hand_until_that_calls_result(tur
     cid, prompt = ask_and_wait_prompt(srv, [
         {"event": {"type": "assistant", "parent_tool_use_id": None, "message": {"content": [agent_call]}}},
         {"task": {"id": "task_a7", "tool_use_id": "toolu_agent", "description": "reboot it"}},
-        {"ask": {"tool": "Bash", "input": {"command": "hk run reboot --host vps"}, "agent_id": "task_a7",
+        {"ask": {"tool": "Bash", "input": {"command": BOTH}, "agent_id": "task_a7",
                  "parent": "toolu_agent"}, "until": str(done)},
         {"wait_file": str(after)},
         {"event": {"type": "user", "parent_tool_use_id": None, "message": {"content": [agent_result]}}}, GOOD_END])
@@ -2126,7 +2128,7 @@ def test_a_subagents_run_a_person_allowed_is_by_hand_until_that_calls_result(tur
     assert turn_run(srv, TURN_REBOOT, cid) == 200 and turn_run(srv, TURN_RESTART, cid) == 200
     assert doors(srv) == ["reboot", "unit-restart"]
     done.touch()    # the subagent's call's result
-    wait_until(lambda: not srv.engine.agent.person_allowed(cid))
+    wait_until(lambda: not srv.engine.agent.person_allowed(cid, "reboot"))
     assert running(srv, cid, "Agent: reboot it")    # its Agent call goes on
     assert turn_run(srv, TURN_REBOOT, cid) == 400 and turn_run(srv, TURN_RESTART, cid) == 400
     assert doors(srv) == ["reboot", "unit-restart"]
@@ -2150,6 +2152,55 @@ def test_an_allowed_calls_result_that_reads_as_a_denial_ends_its_allow(turn_srv)
     wait_until(lambda: (running(srv, cid, "Bash: hk run reboot --host vps") or {}).get("output") == denial)
     assert turn_run(srv, TURN_REBOOT, cid) == 400 and turn_run(srv, TURN_RESTART, cid) == 400
     assert doors(srv) == ["reboot"]
+    after.touch()
+    turn_ends(srv, cid)
+
+
+@pytest.mark.parametrize("command, passes", [
+    ("hk run reboot --host vps", ["reboot"]),
+    ("hk run unit-restart --host vps unit=night.service", ["unit-restart"]),
+    ("cd /tmp && timeout 30 /usr/local/bin/hk run Reboot --host vps 2>&1", ["reboot"]),    # a tool by name in any case
+    ("hk run reboot --host vps; hk run unit-restart --host vps unit=night.service", ["reboot", "unit-restart"]),
+    ("hk tell 'hk run reboot --host vps'", []),    # a command that only says it runs nothing
+    ("hk run update-retry --host vps note=reboot", []),    # the word in another run's arguments
+    ("hk settle - <<'EOF'\nrun hk run reboot --host vps\nEOF", []),
+    ("sh ./fix.sh", []),
+], ids=["the reboot", "the restart", "a wrapper, a path, a name's case", "both", "a message", "an argument", "a heredoc",
+        "a script"])
+def test_a_person_allowed_run_window_holds_only_the_tools_its_command_runs(turn_srv, command, passes):
+    """The user, 2026-12-06: "when I clicked approve for you to do that, you should be able to." What they allowed is
+    the command they read: a subagent's `hk run unit-restart <a unit on the site's list>` beside an allowed `hk run
+    reboot` is no part of it, and is refused as a turn's (the door's words), as is the reboot beside an allowed
+    restart. A command that only says a run (a message, an argument, a heredoc) opens nothing."""
+    srv = turn_srv
+    done, after = srv.base / "done", srv.base / "after"
+    cid, prompt = ask_and_wait_prompt(srv, [{"ask": {"tool": "Bash", "input": {"command": command}},
+                                             "until": str(done)}, {"wait_file": str(after)}, GOOD_END])
+    assert page_post(srv, "/api/prompts/%d" % prompt["id"], {"allow": True})[0] == 200
+    assert wait_until(lambda: control_responses(srv))[0]["behavior"] == "allow"
+    runs = {"reboot": TURN_REBOOT, "unit-restart": TURN_RESTART}
+    assert {name: turn_run(srv, body, cid) for name, body in runs.items()} == {
+        name: 200 if name in passes else 400 for name in runs}
+    assert sorted(doors(srv)) == sorted(passes)
+    done.touch()    # the call's result
+    wait_until(lambda: not srv.engine.agent.person_allowed(cid, "reboot") and not srv.engine.agent.person_allowed(
+        cid, "unit-restart"))
+    assert turn_run(srv, TURN_REBOOT, cid) == 400 and turn_run(srv, TURN_RESTART, cid) == 400
+    after.touch()
+    turn_ends(srv, cid)
+
+
+def test_a_person_allowed_file_tool_call_opens_no_window(turn_srv):
+    """An Allow of any other tool (an edit) is no word on a run: only a Bash command's own `hk run` counts."""
+    srv = turn_srv
+    done, after = srv.base / "done", srv.base / "after"
+    cid, prompt = ask_and_wait_prompt(srv, [{"ask": {"tool": "Write", "input": {"file_path": "/tmp/x", "content": "hk run reboot"}},
+                                             "until": str(done)}, {"wait_file": str(after)}, GOOD_END])
+    assert page_post(srv, "/api/prompts/%d" % prompt["id"], {"allow": True})[0] == 200
+    assert wait_until(lambda: control_responses(srv))[0]["behavior"] == "allow"
+    assert turn_run(srv, TURN_REBOOT, cid) == 400 and turn_run(srv, TURN_RESTART, cid) == 400
+    assert doors(srv) == []
+    done.touch()
     after.touch()
     turn_ends(srv, cid)
 

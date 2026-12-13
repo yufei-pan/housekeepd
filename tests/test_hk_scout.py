@@ -333,11 +333,26 @@ def test_runs_dont_ask_with_its_own_rules_and_prompt(runner, fake, clock):
     rules = json.loads(flag(argv, "--settings"))["permissions"]
     assert rules["allow"][:len(agentrules.SCOUT_ALLOW)] == list(agentrules.SCOUT_ALLOW)
     assert "Read(//srv/docs/**)" in rules["allow"] and rules["ask"] == []    # no tool only a person starts is loaded
-    assert "Bash(*HK_CASE*)" in rules["deny"]    # every turn's denies
+    assert "Bash(*find / *)" in rules["deny"] and "Bash(*HK_CASE*)" not in rules["deny"]    # every turn's denies
     prompt = flag(argv, "--append-system-prompt")
     assert agentrules.SCOUT_FILE.read_text().strip() in prompt and NOTES in prompt and GENERAL_NOTES not in prompt
     assert (flag(argv, "--model"), flag(argv, "--effort")) == ("scout-model", "high")
     assert flag(argv, "--tools") == "Bash,Read,WebSearch,WebFetch" and "--strict-mcp-config" in argv    # `--tools` leaves MCP tools alone
+
+
+def test_the_scouts_real_ask_is_the_run_of_a_tool_only_a_person_starts(runner, fake, clock):
+    """Every spawn passes the loaded tools only a person starts, the scout's too: a run of one asks there as anywhere,
+    and a tool loaded after the first spawn is in the next."""
+    from test_hk_agent import person_only
+    play(fake, GOOD, GOOD)
+    runner.maybe_scout(clock.t)
+    looked(runner, clock)
+    person_only(runner, "reboot")
+    clock.t += DAY
+    runner.maybe_scout(clock.t)
+    looked(runner, clock)
+    asks = [json.loads(flag(spawn["argv"], "--settings"))["permissions"]["ask"] for spawn in fake.spawns()]
+    assert asks == [[], ["Bash(*hk run *reboot*)"]]
 
 
 def test_no_model_or_effort_set_passes_neither(build, fake, clock):
@@ -350,7 +365,7 @@ def test_no_model_or_effort_set_passes_neither(build, fake, clock):
     assert "--model" not in argv and "--effort" not in argv
 
 
-def test_general_turn_is_unchanged(runner, fake, clock):
+def test_a_general_turn_gets_the_general_rules_prompt_and_tools_not_the_scouts(runner, fake, clock):
     play(fake, GOOD)
     note = runner.cases.open_note("a note", now=clock.t, host="hub")
     runner.look(note, clock.t)
@@ -358,7 +373,7 @@ def test_general_turn_is_unchanged(runner, fake, clock):
     argv = fake.spawns()[0]["argv"]
     assert flag(argv, "--permission-mode") == "auto"    # a person's look, strict in `turn_mode` (here auto)
     rules = json.loads(flag(argv, "--settings"))["permissions"]
-    assert rules["allow"] == list(agentrules.ALLOW) and rules["ask"] == [] and "Bash(*HK_CASE*)" in rules["deny"]
+    assert rules["allow"] == list(agentrules.ALLOW) and rules["ask"] == [] and "Bash(*find / *)" in rules["deny"]
     prompt = flag(argv, "--append-system-prompt")
     assert agentrules.SYSTEM_FILE.read_text().strip() in prompt and GENERAL_NOTES in prompt and NOTES not in prompt
     assert "--model" not in argv and "--effort" not in argv

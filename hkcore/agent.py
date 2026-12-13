@@ -137,9 +137,9 @@ NO_REASON = "Claude Code gave no reason"
 # What a block's line (`_blocked`) says before Claude Code's reason for it, its event's own fields read as a prompt's are
 BLOCK_WHY_LEAD = " \u2014 Claude Code's reason: "
 # Why a turn's prompt asked when it came from the core's ask rule on a run of a tool only a person starts
-# (agentrules.ask_rules), filled with the tool's name: the door's own first words. Claude Code names no rule there (the
-# 2026-11-04 probe's ask-rule requests: type `rule`, no text)
-PERSON_ONLY_ASKED = toolspec.PERSON_ONLY_WHO + ": housekeepd's rule asks you, and your Allow lets this command run it"
+# (agentrules.ask_rules): the door's own first words for each tool the command's own `hk run` runs, then what the Allow
+# does. Claude Code gives no rule text there (the 2026-11-04 probe's ask-rule requests: type `rule`, no text)
+PERSON_ONLY_ASKED = ": housekeepd's rule asks you, and your Allow lets this command run it"
 _BIDI_CHARS = re.compile("[%s]" % BIDI)
 
 
@@ -150,6 +150,15 @@ def bidi_escaped(text):
     stored, and every client shows the same words. Not `visible`: that would escape every accent and dash in Claude
     Code's own sentences."""
     return _BIDI_CHARS.sub(lambda m: m.group().encode("unicode_escape").decode(), text)
+
+
+BLOCKED_BY = {"classifier": "blocked by the classifier", "hook": "stopped by a hook", "mode": "blocked by the permission mode"}
+
+
+def _blocked_by(fields):
+    """Who stopped a call, in a block line's words, from the event's or the denial's own `decision_reason_type`: the
+    classifier, a hook, the permission mode (`dontAsk` refuses what would have asked), else a rule."""
+    return BLOCKED_BY.get(fields.get("decision_reason_type"), "blocked by a rule")
 
 
 def prompt_why(request):
@@ -249,6 +258,11 @@ def _ran_a_turn(result):
     turn a `--resume` begins with, or a failed `--resume`'s error (`_on_result`). One without the key counts as a
     turn."""
     return result.get("num_turns") != 0
+
+
+def _tool_key(name):
+    """A tool's name as the door reads it (`Engine._tool_named`: stripped, in any case)."""
+    return str(name).strip().lower()
 
 
 def _blocks(event):
@@ -531,11 +545,11 @@ class _Process:
         self.live_text = ""
         self.subagents = {}    # task id -> its description
         self.prompted = set()    # tool_use ids that had a prompt: a denial of one is ours, not a block
-        # tool_use ids a person allowed on their prompt (`_settle`), until that call's result at any depth (`_on_event`),
-        # the turn's end (`_tools_end`) or the process's end (`_finish`): while one is here, a run its case asks for is
-        # that person's own word
-        # (`person_allowed`)
-        self.allowed = set()
+        # tool_use id -> the tools (names in lower case) the `hk run` invocations of the command a person allowed on their
+        # prompt run (`_settle`: `agentrules.hk_run_tools`), until that call's result at any depth (`_on_event`), the
+        # turn's end (`_tools_end`) or the process's end (`_finish`): while one is here, a run of one of those tools
+        # that its case asks for is that person's own word (`person_allowed`)
+        self.allowed = {}
         self.blocked = set()    # tool_use ids with a block's line
         self.stop_at = None    # when this process began to be stopped
         self.termed = False
@@ -606,12 +620,14 @@ class AgentRunner:
     def _rules(self, kind=""):
         """(settings JSON, system prompt) for a spawn of this kind, read fresh. RulesError when a file they need can't be
         used."""
-        settings = agentrules.settings_for(self.config, self.hosts, kind, self._person_only())
+        settings = agentrules.settings_for(self.config, self.hosts, kind, person_only=self._person_only())
         return json.dumps(settings), agentrules.system_prompt(self.config, self.hosts, kind)
 
     def _person_only(self):
         """The loaded tools only a person starts, read now from the one shared dict the engine reloads in place: a tool
-        that comes or goes after a spawn is in the next spawn's rules, and a run the rules miss is the door's to refuse."""
+        that comes or goes after a spawn is in the next spawn's rules. A run the rules miss (`hk  run reboot`, with two
+        spaces) is the door's to refuse: it names its case (`hk run` refuses a turn's run that doesn't), and no command a
+        person allowed runs that tool."""
         return agentrules.person_only_tools(self.cases.tools)
 
     def off_reason(self):
@@ -1489,8 +1505,11 @@ class AgentRunner:
         proc = asked["proc"]
         # before the CLI hears it: the call's `hk run` comes at once. A request with no id has no result to end it
         if state == "allowed" and row["kind"] == "tool" and asked["tool_use_id"] is not None:
-            with self._lock:
-                proc.allowed.add(asked["tool_use_id"])
+            command = asked["input"].get("command") if row["tool"] == "Bash" and isinstance(asked["input"], dict) else None
+            runs = frozenset(_tool_key(name) for name in agentrules.hk_run_tools(command))
+            if runs:    # a call whose command runs no `hk run` lets no run by hand
+                with self._lock:
+                    proc.allowed[asked["tool_use_id"]] = runs
         try:
             if state == "denied":
                 with self._lock:
@@ -1504,13 +1523,15 @@ class AgentRunner:
             self._arm_close(proc)
         return row
 
-    def person_allowed(self, case_id):
-        """Whether the case's live process runs a call a person allowed on its prompt, from the Allow until that call's
-        result, its turn's end or the process's end: `/api/run` then takes any run that names the case as by hand, not
-        matched to the command. The rule, and what it does not follow: design.md, "A turn's run a person allowed"."""
+    def person_allowed(self, case_id, tool):
+        """Whether the case's live process runs a call a person allowed on its prompt whose command's own `hk run`
+        invocations run `tool` (a name in any case), from the Allow until that call's result, its turn's end or the
+        process's end: `/api/run` then takes that run, naming the case, as by hand, and no other tool's. The rule, and
+        what it does not follow: design.md, "A turn's run a person allowed"."""
+        wanted = _tool_key(tool)
         with self._lock:
             proc = self._procs.get(case_id)
-            return proc is not None and bool(proc.allowed)
+            return proc is not None and any(wanted in runs for runs in proc.allowed.values())
 
     def _prompt_over(self, id, asked, outcome):
         """Memory forgets it, its `asked` line, a push still queued is withdrawn, and the case goes back to `running` when
@@ -1581,23 +1602,27 @@ class AgentRunner:
             self._say(proc, "agent", "Claude Code asked about %s after its input closed: stopping it" % tool)
 
     def _why(self, fields):
-        """`prompt_why`'s line of `fields` (a request's, or a `permission_denied` event's), in the form a row or a line
-        keeps: read to at most 4 * PROMPT_WHY_MAX bytes, redacted, cut to PROMPT_WHY_MAX characters, its bidi characters
-        escaped (`_open_prompt` says why in that order)."""
+        """`prompt_why`'s line of `fields` (a request's, or a `permission_denied` event's or a denial's), in the form a
+        row or a line keeps: read to at most 4 * PROMPT_WHY_MAX bytes, redacted, its bidi characters escaped, and then
+        cut to PROMPT_WHY_MAX characters at a word, so the cut counts what shows (`_open_prompt` says why each step
+        comes where it does)."""
         known = self.config.secrets()
         return _words_cut(bidi_escaped(self._seen(scrub.cut(prompt_why(fields), 4 * PROMPT_WHY_MAX, known))),
                           PROMPT_WHY_MAX)
 
     def _asked_fields(self, request, kind, name, tool_input):
-        """The request's reason fields, with `PERSON_ONLY_ASKED` as its reason when the request says an ask rule asked
-        (type `rule`) and gives no text, and its Bash command holds a run of a tool only a person starts: that rule is
-        the core's, and its prompt is how a person lets the turn run the tool."""
+        """The request's reason fields, with the door's words for the tools named as its reason when the request says an
+        ask rule asked (type `rule`) and gives no text, and its Bash command's own `hk run` invocations run tools only
+        a person starts (`agentrules.person_only_runs`: not a command that only says the name): that rule is the core's,
+        and its prompt is how a person lets the turn run them. Any other prompt on a rule keeps Claude Code's fields
+        alone."""
         if kind != "tool" or name != "Bash" or request.get("decision_reason_type") != "rule" \
                 or (isinstance(request.get("decision_reason"), str) and request["decision_reason"].strip()) \
                 or not isinstance(tool_input, dict):
             return request
-        run = agentrules.person_only_run(tool_input.get("command"), self._person_only())
-        return request if run is None else {**request, "decision_reason": PERSON_ONLY_ASKED % run}
+        runs = agentrules.person_only_runs(tool_input.get("command"), self._person_only())
+        why = "; ".join(toolspec.PERSON_ONLY_WHO % run for run in runs) + PERSON_ONLY_ASKED
+        return {**request, "decision_reason": why} if runs else request
 
     def _shown_questions(self, tool_input):
         """A question prompt's `questions`, each string redacted by itself, so what comes back from a client can be matched."""
@@ -1661,7 +1686,8 @@ class AgentRunner:
                 self._note("a permission_denials entry carries the keys: %s" % key_names(denial))
             id = denial.get("tool_use_id") if isinstance(denial, dict) else None
             if open_stdin and isinstance(id, str) and id not in proc.prompted:
-                self._blocked(proc, id, self._tool_label(denial.get("tool_name"), denial.get("tool_input")))
+                self._blocked(proc, id, self._tool_label(denial.get("tool_name"), denial.get("tool_input")),
+                              _blocked_by(denial), self._why(denial))
 
     # -- a spawn ------------------------------------------------------------------------------------------
 
@@ -2012,7 +2038,8 @@ class AgentRunner:
                      if b.get("type") == "tool_result" and isinstance(b.get("tool_use_id"), str)}
             if ended:
                 with self._lock:
-                    proc.allowed -= ended
+                    for tool_use_id in ended:
+                        proc.allowed.pop(tool_use_id, None)
         if handler is None or event.get("parent_tool_use_id"):
             return
         # before the stop check: a process that took its words at a stop need not be given them again. A `result`
@@ -2041,15 +2068,16 @@ class AgentRunner:
         subtype = event.get("subtype")
         if subtype == "permission_denied":
             id = event.get("tool_use_id")
-            by = {"classifier": "blocked by the classifier", "hook": "stopped by a hook"}.get(
-                event.get("decision_reason_type"), "blocked by a rule")
+            by = _blocked_by(event)
             name = event.get("tool_name")
             message = event.get("message")
             with self._lock:
                 known = id in proc.tools
             name = name if isinstance(name, str) else "tool"
-            if not known and isinstance(message, str):    # a subagent's call: its own words say what it was
-                name = "%s: %s" % (name, self._seen(one_line(message))[:LABEL_MAX])
+            if not known and isinstance(message, str):    # a subagent's call: its own words say what it was, shown as
+                # `_tool_label` shows a command (redacted, cut, then `visible`), so a mark in them can't end the label
+                # or fake the reason that follows it
+                name = "%s: %s" % (name, visible(self._seen(one_line(message))[:LABEL_MAX]))
             self._blocked(proc, id if isinstance(id, str) else None, name, by, self._why(event))
             return
         failed = None
