@@ -117,9 +117,9 @@ def test_escape_sequences_in_tool_text_are_defused():
         assert (plain(out) if color else out).count("\x1b") == 0    # only the renderer's own colour codes remain
 
 
-def test_bidi_and_mark_characters_are_defused():
+def test_bidi_and_mark_characters_are_written_out_as_escapes():
     planted = "a\u202eb\u2066c\u061cd\u200ee\u2069f"
-    assert safe(planted) == "a\ufffdb\ufffdc\ufffdd\ufffde\ufffdf"
+    assert safe(planted) == "a\\u202eb\\u2066c\\u061cd\\u200ee\\u2069f"    # as every client draws them
     for color in (False, True):
         out = render_stream("```status\nwarn %s\n```\n%s\n```log\n%s\n```\n" % (planted, planted, planted), 80, color)
         assert not re.search("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", out)
@@ -396,9 +396,10 @@ def test_safe():
     assert safe("a\tb") == "a    b" and "\x1b" not in safe("x\x1b[2Jy") and safe("ünï ✓") == "ünï ✓"
 
 
-def test_safe_clears_line_separators_and_tag_characters_and_keeps_emoji():
-    for bad in ("\u2028", "\u2029", "\U000e0000", "\U000e0041", "\U000e007f"):
-        assert safe("a%sb" % bad) == "a\ufffdb", repr(bad)
+def test_safe_writes_out_line_separators_and_tag_characters_and_keeps_emoji():
+    for bad, shown in (("\u2028", "\\u2028"), ("\u2029", "\\u2029"), ("\U000e0000", "\\U000e0000"),
+                       ("\U000e0041", "\\U000e0041"), ("\U000e007f", "\\U000e007f")):
+        assert safe("a%sb" % bad) == "a%sb" % shown, repr(bad)
     assert len(safe("a\u2028b\u2029c").splitlines()) == 1
     for fine in ("👍🏽", "👨\u200d👩\u200d👧", "❤\ufe0f", "é", "日本", "\u00a0", "\u200b"):
         assert safe("x%sy" % fine) == "x%sy" % fine, repr(fine)
@@ -738,7 +739,7 @@ def test_a_bidi_mark_in_a_prompts_why_or_description_is_drawn_as_the_server_wrot
     st = with_prompts(prompt_view(description=description, why=why, title="t"))
     assert prompt_lines(st)[2:] == ["  Claude's description: " + description, "  " + why]
     raw = with_prompts(prompt_view(why="Why Claude Code asked: open\u202e x"))    # never sent; the client's safe() all the same
-    assert prompt_lines(raw)[-1] == "  Why Claude Code asked: open\ufffd x"
+    assert prompt_lines(raw)[-1] == "  Why Claude Code asked: open\\u202e x"
 
 
 def test_a_plans_text_ends_a_line_where_the_page_and_the_push_end_a_plans():
@@ -1494,4 +1495,4 @@ def test_session_names_are_drawn_safe():
     st = claude_status([_session("evil\x1b]0;owned\x07\u202e", "waiting")])
     out = render_dashboard(st, 200, True)
     assert "\x1b]" not in out and "\x07" not in out and "\u202e" not in out
-    assert "evil�]0;owned��" in plain(out)
+    assert "evil�]0;owned�\\u202e" in plain(out)    # ESC and BEL U+FFFD, the bidi mark written out

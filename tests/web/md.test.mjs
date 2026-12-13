@@ -27,10 +27,10 @@ function onlyOwnTags(html) {
   for (const t of tags(html)) assert.ok(ALLOWED.has(t), `unexpected tag <${t}> in ${html}`);
 }
 
-test("esc escapes the five HTML characters and neutralises bidi and control characters", () => {
+test("esc escapes the five HTML characters, writes out bidi characters and neutralises control characters", () => {
   assert.equal(esc(`<a href="x" title='y'>&\`</a>`),
     "&lt;a href&#61;&quot;x&quot; title&#61;&#39;y&#39;&gt;&amp;&#96;&lt;/a&gt;");
-  assert.equal(esc("a\u202eb\u0007c\td\ne"), "a\ufffdb\ufffdc\td\ne");
+  assert.equal(esc("a\u202eb\u0007c\td\ne"), "a\\u202eb\ufffdc\td\ne");
   assert.equal(esc(null), "");
   assert.equal(esc(42), "42");
 });

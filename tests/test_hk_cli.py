@@ -538,7 +538,7 @@ def test_raw_on_a_tty_defuses_controls_but_a_pipe_gets_every_byte(srv):
     assert code == 0 and out == planted                  # not a tty: byte for byte
     base = ["--socket", srv.sock, "--token-file", srv.token_file]
     out = tty_run(base + ["run", "evil", "--raw"], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n")
-    assert out == "ok\ufffd]52;c;ZXZpbA==\ufffd \ufffd[2J \ufffd31m tab\there\nsecond \ufffd line\n"
+    assert out == "ok\ufffd]52;c;ZXZpbA==\ufffd \ufffd[2J \ufffd31m tab\there\nsecond \\u202e line\n"
 
 
 def test_a_failing_tool_says_why_on_stderr(srv):
