@@ -2269,3 +2269,28 @@ entries go last, in the same commit as the change:
   random (an ephemeral port) stands for its owner, not for a new thing; where the system says the range it draws from,
   read it there on every run. A name that stands for many owners (no process, a forwarder for others) keeps the value,
   so a decision about one never covers the next.
+
+## 2026-12-12 A prompt keeps why it was asked, and says when there was no reason
+- Changed: a prompt (`can_use_tool`) keeps one line on why Claude Code asked, made once where the request is read
+  (`prompt_why`, in `_open_prompt`) from the request's own fields: `auto_mode_unchecked` (or `autoModeUnchecked`)
+  exactly true, `blocked_path`, `decision_reason` and `decision_reason_type`, each only as a non-empty text, redacted
+  before its cut to 500 characters, one line. The store keeps it in a new column, `agent_prompts.why` (`''` when Claude
+  Code gave nothing; NULL in a row from before the column, not recorded). Every view of an open prompt (`/api/status`,
+  `GET /api/cases/<id>`) carries `why`, the server's line: "Why Claude Code asked: …", or "Claude Code gave no reason"
+  for a tool's call with none, or `""` on a question or a plan with none. The page (the case page and Needs you),
+  `hk prompts`, `hk ask`, `hk status`, the dashboard and `hk tui` show it under the description, and a prompt's push
+  ends with it, cut to 200 characters. `title` is not read into it: it is the prompt's own sentence ("Claude wants to
+  read foo.txt"), what is asked and not why. What gets asked and how it is answered are unchanged.
+- Why we had to change: the user, 2026-12-12, after 19 prompts from review subagents in one evening: "I cannot be
+  expected to be there and keep pressing allow. ... only ask me permission for stuff the classifier find potentially
+  dangerous. all permission prompt need a reason why does the classifier thinks this may need my approval." Nothing
+  kept said why any of the 19 had asked, so neither the person at the tap nor a later look at which prompts could go had
+  anything to judge by.
+- Original design was wrong because: the row kept what was asked (the command, Claude's description of it) and dropped
+  the request's own reason at the door, where Claude Code sends it. A person asked to approve with no reason in front of
+  them approves by habit (2026-11-07 "A tap nobody reads is no control"), and a reason not kept can't be had back to
+  tune what asks.
+- Lesson: when you pass a request for a person's approval on, keep the requester's own reason for asking at the door
+  where the request is read, store it with the request, and show it beside what is asked wherever the request is shown,
+  as one line the server builds; where the requester gave none, say so: "no reason" is itself evidence about what asks,
+  and an absence nobody shows reads as nothing to see.

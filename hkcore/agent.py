@@ -71,6 +71,12 @@ PUSH_COMMAND_MAX = 240    # a command longer than this, or with a run of three s
 PUSH_INPUT_KEYS = frozenset("command description timeout run_in_background".split())    # all a Bash Allow may carry
 LABEL_MAX = 200    # characters of a tool's argument on its line, Bash's command apart
 PUSH_DESCRIPTION_MAX = 200    # characters of a prompt's description on its push
+PROMPT_WHY_MAX = 500    # characters of a prompt's `why`, cut at a word: the 33 different reasons the auto mode
+# classifier gave in the maintainer's transcripts (to 2026-12-12) ran 18 to 91 characters, and the longest of Claude
+# Code's own fixed reason sentences seen in its 2.1.346 binary (a sample, not all) run to about 200, so this keeps them
+# whole beside a path and our labels, and is still a short paragraph on a phone
+PUSH_WHY_MAX = 200    # characters of the reason line on a prompt's push, its lead-in too: the longest classifier reason
+# measured (91) and the lead-in (23) fit with room for a path, and a push stays a few lines
 STDERR_WAIT_S = 1.0    # for the last of stderr once the process is gone
 KILL_WAIT_S = 1.0
 STRICT_MODE = "default"
@@ -113,6 +119,38 @@ class ScoutBusy(Exception):
 # and AgentRunner.answer refuses its Allow from every client.
 ALLOW_WHY = ("This command or plan holds what reads as a secret, which housekeepd shows to no one, so it can't be "
              "allowed. Deny it and ask Claude to read the secret from its file instead, so what it runs shows whole.")
+
+
+# Why Claude Code asked: the request's own reason fields as one line (`prompt_why`), and what every client shows of it
+# (`why_line`). Claude Code's words only ever show; nothing reads them for meaning.
+WHY_LEAD = "Why Claude Code asked: "
+NO_REASON = "Claude Code gave no reason"
+UNCHECKED = "auto mode's safety check did not run on this call"
+
+
+def prompt_why(request):
+    """Why Claude Code asked, as it says in a `can_use_tool` request, in one line, "" when it gives no reason: our words
+    for `auto_mode_unchecked` (exactly true; `autoModeUnchecked` read alike, the SDK's spelling of it), then the path
+    that set it off (`blocked_path`), the reason in Claude Code's words (`decision_reason`), and which of its checks
+    asked (`decision_reason_type`: `classifier`, `rule`, `mode`, …), each only when it is a non-empty text. Raw, not
+    redacted: `_open_prompt` redacts and cuts it. `title` is left out: it is the prompt's own sentence ("Claude wants to
+    read foo.txt"), which says what is asked and not why, and the command shows that already."""
+    parts = [UNCHECKED] if request.get("auto_mode_unchecked") is True or request.get("autoModeUnchecked") is True else []
+    for field, form in (("blocked_path", "the path that triggered it: %s"), ("decision_reason", "%s"),
+                        ("decision_reason_type", "source: %s")):
+        value = request.get(field)
+        if isinstance(value, str) and value.strip():
+            parts.append(form % value)
+    return "; ".join(parts)
+
+
+def why_line(kind, why):
+    """The line every client shows under a prompt for its row's `why`, built here and nowhere else. A command or a
+    tool's call with none says so, so the absence shows; a question or a plan, which asks the person by its nature,
+    shows one only when Claude Code gave a reason."""
+    if why:
+        return WHY_LEAD + why
+    return NO_REASON if kind == "tool" else ""
 
 
 class AllowRefused(ValueError):
@@ -357,10 +395,13 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
     notifier will show, checked as it will transform it, so a private key with its head in the command and its body in
     the description counts. Anything else is a link, and the command isn't on it. Never the command in a title: a title
     is cut and made one line. A question or a plan has no buttons, and its body is the first question or the plan's
-    first line, not the tool's name. The length comes first: `raw` can be megabytes, and the patterns would read it all."""
+    first line, not the tool's name. The length comes first: `raw` can be megabytes, and the patterns would read it all.
+    Last on every push comes why Claude Code asked (`why_line`), redacted with today's secrets before its cut to
+    PUSH_WHY_MAX, as every client shows it."""
     description = one_line(prompt["description"] or "")[:PUSH_DESCRIPTION_MAX]
     here = prompt.get("here") or prompt["host"]
-    body = "%s\n\n%s" % (raw, description) if description else raw
+    why = _words_cut(scrub.redact(why_line(prompt["kind"], prompt["why"]), config.secrets()), PUSH_WHY_MAX)
+    body = "\n\n".join([raw] + [part for part in (description, why) if part])
     if (config.page_url and prompt["kind"] == "tool" and prompt["tool"] == "Bash" and not requires_user
             and len(raw) <= PUSH_COMMAND_MAX and "   " not in raw and raw.isascii() and raw.isprintable()
             and isinstance(tool_input, dict) and isinstance(tool_input.get("command"), str)
@@ -373,8 +414,8 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
     asked = _words_cut(scrub.redact(scrub.cut(_asked_line(prompt.get("kind"), raw, tool_input), 4096, secrets), secrets),
                        PUSH_DESCRIPTION_MAX)
     said = one_line(scrub.redact(scrub.cut(prompt["description"] or "", 4096, secrets), secrets))[:PUSH_DESCRIPTION_MAX]
-    return {"title": "%s: Claude is waiting" % prompt["host"], "body": asked or said or prompt["tool"],
-            "buttons": False}
+    return {"title": "%s: Claude is waiting" % prompt["host"],
+            "body": "\n\n".join(part for part in (asked or said or prompt["tool"], why) if part), "buttons": False}
 
 
 class _Process:
@@ -1401,7 +1442,9 @@ class AgentRunner:
                 self.store.update_case(proc.case_id, agent_state="running")
 
     def _open_prompt(self, proc, request_id, request):
-        """A `can_use_tool` becomes a row and a memory entry. In `closing` nothing can answer it: the Stop path."""
+        """A `can_use_tool` becomes a row and a memory entry. In `closing` nothing can answer it: the Stop path. Its
+        `why` is `prompt_why`'s line, redacted before its cut to PROMPT_WHY_MAX (half a secret is one no redaction can
+        match), and read no further than that cut can show: a character is at most 4 bytes."""
         name = request.get("tool_name") if isinstance(request.get("tool_name"), str) else "tool"
         tool = self._seen(one_line(name))[:LABEL_MAX]
         kind = PROMPT_KINDS.get(name, "tool")
@@ -1413,6 +1456,8 @@ class AgentRunner:
         questions = self._shown_questions(tool_input) if kind == "question" else None
         subject = self._subject(kind, tool, shown, questions, tool_input)
         description = request.get("description")
+        known = self.config.secrets()
+        why = _words_cut(self._seen(scrub.cut(prompt_why(request), 4 * PROMPT_WHY_MAX, known)), PROMPT_WHY_MAX)
         with self._lock:
             closing = proc.stdin is None or self._case(proc.case_id)["agent_state"] == "closing"
             if not closing:
@@ -1421,7 +1466,7 @@ class AgentRunner:
                 id = self.store.add_prompt(
                     case_id=proc.case_id, kind=kind, tool=tool, shown=shown, differs=int(shown != raw),
                     description=self._seen(description) if isinstance(description, str) else "", subagent=subagent,
-                    questions=json.dumps(questions) if questions is not None else None,
+                    why=why, questions=json.dumps(questions) if questions is not None else None,
                     code=secrets.token_urlsafe(16), opened=self.clock())
                 self._asked[id] = {"proc": proc, "request_id": request_id, "tool_use_id": tool_use_id,
                                    "input": tool_input, "raw": raw, "subject": subject, "opened": self.clock(),
@@ -2216,7 +2261,8 @@ class AgentRunner:
         can't read as it runs shows as an escape, and `mark` says so (or is empty). `cut`, for the status that every
         client polls, cuts `shown` to SHOWN_MAX characters and says so (`cut`): a case's detail carries the whole of it.
         `differs`: the door changes what would run, so it can't be allowed, and `allow_why` (for a command or a plan;
-        "" otherwise) is the server's words for why, the same on every client."""
+        "" otherwise) is the server's words for why, the same on every client. `why` is the line that says why Claude
+        Code asked (`why_line`), which every client shows as it comes."""
         views, open_prompts = [], self.store.open_prompts(case_id)
         if case_id is None:    # the status sees every open prompt: the memo keeps those and no others
             self._differs_memo = {p["id"]: self._differs_memo[p["id"]] for p in open_prompts
@@ -2236,7 +2282,7 @@ class AgentRunner:
                           "tool": p["tool"], "say": _say_of(p["kind"], p["tool"], self._here),
                           "shown": shown[:SHOWN_MAX] if over else shown, "cut": over, "differs": differs,
                           "allow_why": ALLOW_WHY if differs and p["kind"] != "question" else "",
-                          "description": p["description"], "subagent": p["subagent"],
+                          "description": p["description"], "subagent": p["subagent"], "why": why_line(p["kind"], p["why"]),
                           "questions": json.loads(p["questions"]) if p["questions"] else [], "opened": p["opened"],
                           "mark": ESCAPED_MARK if marked else ""})
         return views

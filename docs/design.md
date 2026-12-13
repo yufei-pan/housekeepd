@@ -2016,6 +2016,21 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   `PromptGone`. Questions are redacted one string at a time, and an answer is checked against the options in their
   raw or their shown words (clients have only those), and sent in the raw ones. `say`, the lead-in every client shows,
   is built here. A subagent's prompt names the `description` of the task its `agent_id` is.
+- *Why a prompt asks.* The request's own reason fields become one line, `why`, once, where the request is read
+  (`prompt_why`, in `_open_prompt`): `auto_mode_unchecked` exactly `true` (or `autoModeUnchecked`, the SDK option's
+  spelling) as our words, "auto mode's safety check did not run on this call"; then `blocked_path` ("the path that
+  triggered it: …"); then `decision_reason` as Claude Code wrote it; then `decision_reason_type` ("source: classifier",
+  `rule`, `mode`, …). Each counts only as a non-empty text; any other type is ignored. `title` is left out: it is the
+  prompt's sentence ("Claude wants to read foo.txt"), what is asked and not why. The line is outside text: it is
+  redacted (`_seen`) before its cut to `PROMPT_WHY_MAX` characters at a word, made one line, and only ever shown;
+  nothing reads it for meaning. The row keeps it in `agent_prompts.why`: `''` when Claude Code gave nothing, NULL in a
+  row from before the column (not recorded). Every view's `why` is `why_line`'s, built here and nowhere else: "Why
+  Claude Code asked: " and the row's line, or "Claude Code gave no reason" for a tool's call with none, so the absence
+  shows; a question or a plan, which asks the person by its nature, has `""` there unless Claude Code gave a reason. The
+  page, `hk` (`hk prompts`, `hk ask`, `hk status`, the dashboard) and `hk tui` show it as it comes, under the
+  description; a push ends with it, redacted with today's secrets before its cut to `PUSH_WHY_MAX`. The names are from
+  Claude Code's SDK docs and its 2.1.346 binary's own text, not from a probe: they are not among the keys the 2.1.318
+  probes' requests had.
 - *How a prompt ends.* An answer; a `control_cancel_request`, which voids it with no answer sent; the process's end,
   which voids it; or, on a scout, the next day's look, which denies it with `TAKEN_OVER`. Nothing denies a prompt by
   time: on a note, a Look into it or a typed ask it waits for the user, a day or a week. An answer after an hour costs a

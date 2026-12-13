@@ -2029,6 +2029,19 @@ def test_prompts_lists_what_waits(cli_agent):
     idle(cli_agent, cid)
 
 
+def test_every_listing_of_a_prompt_says_why_claude_code_asked(cli_agent):
+    why = "  Why Claude Code asked: Path is outside allowed working directories; source: workingDir\n"
+    ask = {"ask": {**BASH_ASK["ask"], "decision_reason": "Path is outside allowed working directories",
+                   "decision_reason_type": "workingDir"}}
+    cid, row = start_prompt(cli_agent, [ask, GOOD_END])
+    for argv in (["prompts"], ["ask", "--case", str(cid), "--no-wait"], ["status"]):    # status: exit 1, it needs you
+        assert why in run_hk(argv, cli_agent)[1], argv
+    out = run_hk([], cli_agent)[1]    # the dashboard: one line each, cut to the terminal's 80 columns
+    assert "\n" + why[:79] + "\u2026\n" in out
+    assert run_hk(["prompt", str(row["id"]), "deny"], cli_agent)[0] == 0
+    idle(cli_agent, cid)
+
+
 def test_stop(cli_agent):
     cli_agent.play([{"tool": "Bash", "input": {"command": "sleep 30"}, "seconds": 30}, GOOD_END])
     proc = hk_popen(["ask", "go"], cli_agent)

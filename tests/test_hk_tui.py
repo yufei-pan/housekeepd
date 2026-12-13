@@ -481,6 +481,17 @@ def test_the_conversation_lines_say_what_runs_the_limit_and_why_the_agent_is_off
     assert tui.agent_lines(case_detail(23, agent={"state": "", "session": ""})) == []    # nothing to say: no lines
 
 
+def test_a_waiting_prompt_says_why_claude_code_asked_in_its_case_and_on_the_dashboard():
+    why = "Why Claude Code asked: Path is outside allowed working directories"
+    c = case_detail(24, agent={"state": "waiting", "prompts": [dict(PROMPT, why=why)]})
+    view = tui.CaseView(24)
+    view.c = c
+    assert "  " + why in texts(view.frame(_app(), 100, 40))    # the server's line, as it came
+    st = status()
+    st["agent"]["prompts"][0]["why"] = "Claude Code gave no reason"
+    assert "  Claude Code gave no reason" in texts(tui.DashView().frame(_app(st), 120, 30))
+
+
 def test_a_question_waiting_shows_its_text_and_how_to_answer_it_and_has_no_taps():
     c = case_detail(24, agent={"state": "waiting", "prompts": [QUESTION]})
     lines = texts(tui.agent_lines(c))

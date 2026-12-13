@@ -213,6 +213,11 @@ TOOLS = ["Task", "AskUserQuestion", "Bash", "CronCreate", "CronDelete", "CronLis
          "EnterWorktree", "ExitPlanMode", "ExitWorktree", "ListAgents", "LSP", "Monitor", "NotebookEdit", "PushNotification",
          "Read", "RemoteTrigger", "ReportFindings", "ScheduleWakeup", "SendMessage", "Skill", "TaskStop", "ToolSearch",
          "WebFetch", "WebSearch", "Workflow", "Write"]
+# Why Claude Code asks, on a `can_use_tool` (`do_ask`): sent as a step gives them. Not probed: Claude Code's SDK docs name
+# `decision_reason`, `blocked_path` and `title`, and the 2.1.346 binary's own text `decision_reason_type` and
+# `auto_mode_unchecked` (`autoModeUnchecked` is the SDK option's spelling, sent too so a test can try it).
+REASON_FIELDS = ("decision_reason", "decision_reason_type", "blocked_path", "auto_mode_unchecked", "autoModeUnchecked",
+                 "title")
 # What a call of a tool `--tools` left out gets: no rule, no prompt, no denial. The text is not captured: the scout's M17
 # recorded only "no such tool" for `ListAgents`, `SendMessage` and `CronList`.
 NO_SUCH_TOOL = "<tool_use_error>Error: No such tool available: %s</tool_use_error>"
@@ -996,12 +1001,14 @@ class Fake:
         return task
 
     def do_ask(self, step):
-        """"description" is sent only when given: Bash and Read requests had one, a question or plan none. "until" is a
-        file the call, once allowed, runs until (60 s at most), as `tool`'s does: a command that takes a while after its
+        """"description" is sent only when given: Bash and Read requests had one, a question or plan none. So are the
+        reason fields (`REASON_FIELDS`), whatever their values, which are not among the keys the 2.1.318 probes'
+        requests had: their names are from Claude Code's SDK docs and the 2.1.346 binary's own text. "until" is a file
+        the call, once allowed, runs until (60 s at most), as `tool`'s does: a command that takes a while after its
         Allow. An interrupt while it runs is not played (a test of one uses a `tool` step). "is_error" is its result's,
         as `tool`'s."""
         ask = step["ask"]
-        extra = {k: ask[k] for k in ("agent_id", "requires_user_interaction", "description") if k in ask}
+        extra = {k: ask[k] for k in ("agent_id", "requires_user_interaction", "description") + REASON_FIELDS if k in ask}
         id, allowed = self.prompt(ask["tool"], ask.get("input", {}), ask.get("parent"), ask.get("withdraw", False),
                                   **extra)
         if allowed is not None:

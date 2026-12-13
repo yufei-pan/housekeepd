@@ -677,6 +677,8 @@ def prompt_block(p, named=False):
         out.append("  " + safe("case %s on %s: %s" % (p.get("case"), p.get("host"), p["title"])))
     if p.get("description"):
         out += ["  " + safe(line) for line in str(p["description"]).splitlines()]
+    if p.get("why"):    # the server's one line on why Claude Code asked, as it sent it
+        out.append("  " + safe(p["why"]))
     note = _differs_note(p)
     if note:
         out.append(note)
@@ -790,6 +792,8 @@ def _head(status, host, width, compact=False, room=None):
             if p.get("title"):    # the case it is about: the case row below is not drawn for a case with a prompt
                 lines.append((clip("  " + safe("case %s on %s: %s" % (p.get("case"), p.get("host"), p["title"])), width),
                               "yellow"))
+            if p.get("why"):
+                lines.append((clip("  " + safe(p["why"]), width), "yellow"))
             note = _differs_note(p)
             if note:
                 lines.append((clip(note, width), "yellow"))

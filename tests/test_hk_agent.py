@@ -1595,6 +1595,59 @@ def test_a_command_with_nothing_to_hide_does_not_differ(runner, fake, clock):
     assert p["shown"] == "touch /srv/data/x" and p["differs"] == 0 and p["description"] == "make it"
 
 
+UNCHECKED = "auto mode's safety check did not run on this call"
+WHYS = [  # (what the request carries beside BASH's fields, the row's `why`)
+    ("a reason", {"decision_reason": "Path is outside allowed working directories"},
+     "Path is outside allowed working directories"),
+    ("a path", {"blocked_path": "/etc/shadow"}, "the path that triggered it: /etc/shadow"),
+    ("the check that asked", {"decision_reason_type": "classifier"}, "source: classifier"),
+    ("the flag", {"auto_mode_unchecked": True}, UNCHECKED),
+    ("the flag as the SDK spells it", {"autoModeUnchecked": True}, UNCHECKED),
+    ("all of them, in order", {"title": "Claude wants to run touch", "decision_reason_type": "rule",
+                               "decision_reason": "Permission rule 'Bash(touch:*)' requires approval",
+                               "blocked_path": "/srv/data/x", "auto_mode_unchecked": True},
+     UNCHECKED + "; the path that triggered it: /srv/data/x; Permission rule 'Bash(touch:*)' requires approval; "
+                 "source: rule"),
+    ("none", {}, ""),
+    ("a title alone, which says what is asked and not why", {"title": "Claude wants to run touch /srv/data/x"}, ""),
+    ("wrong types", {"decision_reason": 5, "blocked_path": ["/x"], "decision_reason_type": None,
+                     "auto_mode_unchecked": "true", "autoModeUnchecked": 1}, ""),
+    ("blank words", {"decision_reason": " \n ", "blocked_path": ""}, ""),
+    ("the flag false", {"auto_mode_unchecked": False, "decision_reason": "x"}, "x"),
+]
+
+
+@pytest.mark.parametrize("what, fields, why", WHYS, ids=[w for w, _, _ in WHYS])
+def test_why_claude_code_asked_is_one_line_from_the_requests_own_fields(runner, fake, clock, what, fields, why):
+    play(fake, [{"ask": {**BASH, **fields}}])
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    assert p["why"] == why
+    shown = "Why Claude Code asked: " + why if why else "Claude Code gave no reason"    # so the absence shows too
+    assert runner.status_part()["prompts"][0]["why"] == shown
+    assert runner.view(row(runner, cid))["prompts"][0]["why"] == shown
+
+
+def test_why_is_redacted_before_its_cut_and_one_line(runner, fake, clock):
+    reason = "first line\nsecond --token=%s " % TOKEN + "word " * 200
+    play(fake, [{"ask": {**BASH, "decision_reason": reason, "blocked_path": "/srv/\x1b[2Jdata"}}])
+    cid = runner.ask(None, "go", clock.t)
+    why = asked(runner, cid)["why"]
+    assert why.startswith("the path that triggered it: /srv/ [2Jdata; first line second --token=[redacted] word")
+    assert len(why) <= agent_module.PROMPT_WHY_MAX and why.endswith("word…") and TOKEN[:8] not in why
+    assert "\n" not in why and "\x1b" not in why
+
+
+@pytest.mark.parametrize("step", [{"question": QUESTIONS}, {"plan": PLAN}], ids=["question", "plan"])
+def test_a_question_or_a_plan_says_why_only_when_claude_code_gave_a_reason(runner, fake, clock, step):
+    play(fake, [step])
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    assert p["why"] == "" and runner.view(row(runner, cid))["prompts"][0]["why"] == ""    # it asks you by its nature
+    runner.store.update_prompt(p["id"], why="it asks")
+    assert runner.view(row(runner, cid))["prompts"][0]["why"] == "Why Claude Code asked: it asks"
+
+
 def test_a_lone_surrogate_is_storable_and_differs(runner, fake, clock):
     command = "echo \ud83d end"
     play(fake, [{"ask": {"tool": "Bash", "input": {"command": command}}}])
@@ -1633,7 +1686,7 @@ def test_view_of_a_prompt_the_door_changes_has_no_raw_and_the_servers_why(runner
             "kind": "tool", "tool": "Bash",
             "say": "Claude wants to run on hub", "shown": "deploy --token=[redacted] now", "differs": True,
             "allow_why": agent_module.ALLOW_WHY, "description": "ship", "subagent": "", "questions": [], "cut": False,
-            "opened": p["opened"], "mark": ""}
+            "opened": p["opened"], "mark": "", "why": "Claude Code gave no reason"}
     assert runner.view(row(runner, cid))["prompts"] == [want]
     assert runner.status_part()["prompts"] == [want]
     with pytest.raises(agent_module.AllowRefused, match="can't be allowed"):    # at the source, for every client
@@ -4993,7 +5046,7 @@ def real_notifier(runner, clock):
 def test_push_has_buttons_only_when_shown_equals_raw(command, runner, fake, clock):
     cid, _ = prompting(runner, fake, clock, bash(command))
     push = last_push(runner)
-    assert push["title"] == "hub: Claude is waiting" and push["body"] == "make it"
+    assert push["title"] == "hub: Claude is waiting" and push["body"] == "make it\n\nClaude Code gave no reason"
     assert push["actions"] is None and push["click"] == PAGE + "#case/%d" % cid
     from hkcore import scrub
     seen = scrub.redact(command, runner.config.secrets())
@@ -5006,7 +5059,7 @@ def test_plain_command_gets_allow_and_deny_with_the_command_in_the_body(runner, 
     cid, prompt = prompting(runner, fake, clock)
     push = last_push(runner)
     assert (push["kind"], push["title"], push["priority"]) == ("prompt", "hub: Claude wants to run on hub", 4)
-    assert push["body"] == "touch /srv/data/x\n\nmake it"
+    assert push["body"] == "touch /srv/data/x\n\nmake it\n\nClaude Code gave no reason"
     assert push["actions"] == [
         {"label": "Allow", "url": PAGE + "api/prompt/%s/allow" % prompt["code"], "method": "POST"},
         {"label": "Deny", "url": PAGE + "api/prompt/%s/deny" % prompt["code"], "method": "POST"}]
@@ -5016,15 +5069,44 @@ def test_plain_command_gets_allow_and_deny_with_the_command_in_the_body(runner, 
     assert len(runner.notifier.pushes) == 1    # once
 
 
+def test_the_push_says_why_claude_code_asked_or_that_it_gave_no_reason(runner, fake, clock):
+    runner.config.page_url = PAGE
+    play(fake, [{"ask": {**BASH, "decision_reason": "X", "decision_reason_type": "classifier"}}] + GOOD,
+         [{"ask": bash("ls\trm x")}] + GOOD)
+    pushes = []
+    for _ in range(2):
+        cid = runner.ask(None, "go", clock.t)
+        prompt = asked(runner, cid)
+        clock.t += runner.PROMPT_PUSH_S
+        runner.tick(clock.t)
+        push = last_push(runner)
+        pushes.append((push["body"], push["actions"] is not None))
+        runner.answer(prompt_id=prompt["id"], allow=False, who="hk", now=clock.t)
+        settle(runner, clock, cid)
+    # the line costs no button, as it is what the notifier shows; a link has no command on it, and the reason all the same
+    assert pushes == [("touch /srv/data/x\n\nmake it\n\nWhy Claude Code asked: X; source: classifier", True),
+                      ("make it\n\nClaude Code gave no reason", False)]
+
+
+def test_the_reason_on_a_push_is_one_short_line_redacted_with_todays_secrets(runner, clock):
+    runner.config.page_url = PAGE
+    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "", "why": "late-secret-1 " + "word " * 100}
+    runner.config.tokens["late"] = "late-secret-1"    # a secret added after the prompt opened
+    push = prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)
+    why = push["body"].split("\n\n")[-1]
+    assert why.startswith("Why Claude Code asked: [redacted] word") and why.endswith("word\u2026")
+    assert len(why) <= agent_module.PUSH_WHY_MAX and "late-secret" not in push["body"]
+
+
 def test_a_command_exactly_at_the_limit_fits_and_a_character_more_doesnt(runner, clock):
-    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": ""}
+    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "", "why": ""}
     runner.config.page_url = PAGE
     for command, buttons in (("x" * 240, True), ("x" * 241, False), ("a  b", True), ("a   b", False)):
         assert prompt_push(prompt, command, False, {"command": command}, runner.config)["buttons"] is buttons
 
 
 def test_only_a_bash_input_of_the_four_known_keys_gets_buttons(runner, fake, clock):
-    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": ""}
+    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "", "why": ""}
     runner.config.page_url = PAGE
     ok = {"command": "ls", "description": "d", "timeout": 5, "run_in_background": True}
     assert prompt_push(prompt, "ls", False, ok, runner.config)["buttons"] is True
@@ -5034,26 +5116,26 @@ def test_only_a_bash_input_of_the_four_known_keys_gets_buttons(runner, fake, clo
     cid, _ = prompting(runner, fake, clock, {"tool": "Bash", "input": {"command": "ls", "dangerouslyDisableSandbox": True},
                                               "description": "run it"})
     push = last_push(runner)    # Allow answers with the whole input, so one that carries more is a link
-    assert push["title"] == "hub: Claude is waiting" and push["actions"] is None and push["body"] == "run it"
+    assert push["title"] == "hub: Claude is waiting" and push["actions"] is None and push["body"] == "run it\n\nClaude Code gave no reason"
 
 
 def test_the_description_is_one_line_and_cut_on_the_push(runner, clock):
     runner.config.page_url = PAGE
-    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "a\nb " + "c" * 500}
+    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "a\nb " + "c" * 500, "why": ""}
     push = prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)
-    assert push["body"] == "ls\n\n" + ("a b " + "c" * 500)[:200] and push["buttons"] is True
+    assert push["body"] == "ls\n\n" + ("a b " + "c" * 500)[:200] + "\n\nClaude Code gave no reason" and push["buttons"] is True
 
 
 def test_no_description_is_the_command_alone_or_the_tools_name(runner, clock):
     runner.config.page_url = PAGE
-    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": ""}
-    assert prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)["body"] == "ls"
-    assert prompt_push(prompt, "ls\n", False, {"command": "ls\n"}, runner.config)["body"] == "Bash"
+    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "", "why": ""}
+    assert prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)["body"] == "ls\n\nClaude Code gave no reason"
+    assert prompt_push(prompt, "ls\n", False, {"command": "ls\n"}, runner.config)["body"] == "Bash\n\nClaude Code gave no reason"
 
 
 def test_pem_spanning_command_and_description_loses_the_buttons(runner, fake, clock):
     command = ": " + PEM_HEAD
-    plain = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "plain"}
+    plain = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "plain", "why": ""}
     runner.config.page_url = PAGE
     assert prompt_push(plain, command, False, {"command": command}, runner.config)["buttons"] is True    # each half alone would pass
     # the head here, an OpenSSH key's first body line there (built from pieces): alone it is no key (no head, no second
@@ -5082,12 +5164,12 @@ def test_question_plan_and_non_bash_are_links(runner, fake, clock):
         bodies.append(push["body"])
         runner.answer(prompt_id=prompt["id"], allow=False, who="hk", now=clock.t)
         settle(runner, clock, cid)
-    assert bodies == ["Which color?", "The plan", "read x", "make it"]    # what is asked, not the tool's name
+    assert bodies == ["Which color?", "The plan", "read x\n\nClaude Code gave no reason", "make it\n\nClaude Code gave no reason"]    # what is asked, not the tool's name
 
 
 def test_a_questions_and_a_plans_push_say_what_is_asked(runner, clock):
     runner.config.page_url = PAGE
-    question = {"host": "hub", "kind": "question", "tool": "AskUserQuestion", "description": ""}
+    question = {"host": "hub", "kind": "question", "tool": "AskUserQuestion", "description": "", "why": ""}
     push = prompt_push(question, "raw json", False, {"questions": QUESTIONS}, runner.config)
     assert (push["title"], push["body"], push["buttons"]) == ("hub: Claude is waiting", "Which color?", False)
     long = "Should I restart the unit " + "now and then check it again " * 20 + "?"
@@ -5096,7 +5178,7 @@ def test_a_questions_and_a_plans_push_say_what_is_asked(runner, clock):
     assert body.startswith("Should I restart the unit now and then") and long.startswith(body[:-1])
     two_lines = prompt_push(question, "x", False, {"questions": [{"question": "first\nsecond"}]}, runner.config)["body"]
     assert two_lines == "first second"
-    plan = {"host": "hub", "kind": "plan", "tool": "ExitPlanMode", "description": ""}
+    plan = {"host": "hub", "kind": "plan", "tool": "ExitPlanMode", "description": "", "why": ""}
     text = "\n## Plan: restart the thing\n\n1. Do it.\n2. Check."
     push = prompt_push(plan, text, False, {"plan": text}, runner.config)
     assert (push["body"], push["buttons"]) == ("Plan: restart the thing", False)
@@ -5110,7 +5192,7 @@ def test_a_secret_across_the_cut_of_a_question_or_a_description_is_redacted_whol
     secret = "KNOWNSECRET" * 6
     config = Config(page_url=PAGE, timezone="UTC", tokens={"vps": secret})
     text = "x" * 150 + "/" + secret + " tail"
-    question = {"host": "hub", "kind": "question", "tool": "AskUserQuestion", "description": ""}
+    question = {"host": "hub", "kind": "question", "tool": "AskUserQuestion", "description": "", "why": ""}
     body = prompt_push(question, "raw", False, {"questions": [{"question": text}]}, config)["body"]
     assert "KNOWN" not in shown_body(body, config.secrets())
     said = dict(question, description=text)
@@ -5125,7 +5207,7 @@ def test_without_a_page_there_are_no_buttons_and_no_command(runner, fake, clock)
     runner.tick(clock.t)
     push = last_push(runner)
     assert push["title"] == "hub: Claude is waiting" and push["actions"] is None and push["click"] is None
-    assert push["body"] == "make it"
+    assert push["body"] == "make it\n\nClaude Code gave no reason"
 
 
 def test_no_push_before_20_s_and_none_when_answered_first(runner, fake, clock):

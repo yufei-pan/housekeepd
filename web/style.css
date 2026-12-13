@@ -535,6 +535,7 @@ textarea.words-text {
 .prompt-say { font-weight: 600; }
 .prompt-title { font-size: 13px; color: var(--muted); }
 .prompt-sub, .prompt-desc, .q-header { font-size: 13px; }
+.prompt-why { font-size: 13px; overflow-wrap: anywhere; }    /* a path in it has no space to wrap at */
 .prompt-differs, .prompt-mark { color: var(--amber); font-size: 13px; }
 .prompt-plan { min-width: 0; overflow-wrap: anywhere; }
 .q { margin: 8px 0; }
