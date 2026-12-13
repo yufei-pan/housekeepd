@@ -2116,6 +2116,27 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-23, chief's decision C217 (not the user's words; the user may reverse it): Q66's option A, as
   written, with a README line.
 
+### A case's title and Claude's words outside a prompt are not written out as escapes
+- Kind: deferred.
+- What the operator sees: a bidi control, a line or paragraph separator or a tag character (`blocks.BIDI`) in these
+  texts is drawn as it came, so a reversing mark can have the eye read the words backwards and a tag character draws
+  nothing; the prompt's own texts (its tool's name, a subagent's label, a question, a plan, the prompt's case title, the
+  reason line and the description) are written out as escapes such as `\u202e` in every client.
+  - A case's title outside a prompt: the case list and a case page's heading, the Claude Code strip's chips, `hk cases`,
+    `hk show`, the suggestions list and the TUI's rows, all from the case's stored title (`CaseBook.brief()`), and the
+    turn titles.
+  - A case's title in a push or the daily digest (`notify._oneline` makes a control character a space and does nothing
+    for a bidi control or a tag character).
+  - Claude's words and a tool's output on the page, drawn by `web/md.js`: its own list of unsafe characters lacks
+    U+2028, U+2029 and the tag block, and shows the ones it has as U+FFFD, not as an escape.
+  - A tool's name on the live "Running:" line and on the timeline's lines for a denied or a blocked call.
+  - The echo of Claude's question tool in a timeline line's detail.
+- Why: pre-existing, and outside what the change to a prompt's own texts was for. One change for every other text is
+  simpler and safer than a patch for each: `bidi_escaped` moves into `hkcore/blocks.py` and is applied where each text
+  is served, and the page's list is built from `blocks.BIDI`. It changes what the API serves (a title, a line's text),
+  so it is an API change, with its lessons entry.
+- Revisit when: the next change to how a case's title or Claude's words are drawn; that change builds the fix.
+
 ### A refusal listed in permission_denials is labelled "blocked by a rule" whatever its kind
 - Kind: deferred.
 - What the operator sees: a tool call that Claude Code refused and then listed in a turn's `permission_denials` (a Read

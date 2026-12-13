@@ -2076,16 +2076,18 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   prompt that came from outside has its bidi controls, line and paragraph separators and tag characters
   (`blocks.BIDI`) written out as escapes such as `\u202e` (`bidi_escaped`) once, on the server, so the page, its
   markdown, the push, `hk` and the TUI draw the same words and none reads one reversed or hidden: the tool's name and a
-  subagent's label where the row is stored (the name is made one line there first, so a separator in it is a space,
-  as in a note's or an ask's case title); a plan's and a question's `shown`, and the case's `title`, where every view
-  is built (`_prompts`), since a plan's `shown` in the row is what an Allow is checked against; and a question's or a
+  subagent's label where the row is stored (the name is made one line after its escapes are written, so a newline in
+  it is a space and a separator an escape, as in every text); a plan's and a question's `shown`, and the prompt's case
+  `title` (only that one: the case's title elsewhere is deferred, docs/limitations.md), where every view is built
+  (`_prompts`), since a plan's `shown` in the row is what an Allow is checked against; and a question's or a
   plan's first line on a push, after its redaction and before its cut (a plan's lines end at `\n`, `\r\n` and `\r`
   alone, as the page's renderer ends them, so a separator in its first line is written out, not a line end). A
   question is answered by its words, so they can't carry the escape: each question and option in a view keeps
   `question` and `label` as the row has them (what an answer names, matched as before) and carries beside them `shown`,
   the escaped form every client draws (`_questions_view`); a `header` and an option's `description`, which no answer
-  names, come escaped in place. The `asked` line on the case quotes a question's words and the answers in that form
-  too, and the tool's name as stored. Escapes come after the redaction, never before.
+  names, come escaped in place. The `asked` line on the case quotes a question's words, the answers and a typed deny
+  reason in that form too, and the tool's name in it is escaped where it is stored. Escapes come after the
+  redaction, never before.
 - *Why a prompt asks.* The request's own reason fields become one line, `why`, once, where the request is read
   (`prompt_why`, in `_open_prompt`): `decision_reason` as Claude Code forwards it (its own sentence, or a PreToolUse
   hook's words when the hook asked); then `decision_reason_type` ("source: classifier", "source: rule", "source:
@@ -3596,8 +3598,9 @@ The reason belongs to deny, so only deny's form invites one. `hk prompt <id> ans
 and refuses any other kind of prompt, because the server would drop the answers and run the command. A label goes to the
 first question that offers it and can still take it, so two yes-or-no questions can be answered by label. Questions and
 options are drawn in the server's `shown` words; a label is read as the server stores it (`label`) and, only when no
-question can take it so, as drawn (`shown`, a bidi mark written out as `\u202e`), so a label copied off the screen is
-taken too, and the answer is sent in the stored words.
+question can take it so, as drawn (`shown`: a bidi control, a separator or a tag character written out as an
+escape, such as `\u202e`, or `\U000e0041` for a tag character, whose escape has eight hex digits), so a label
+copied off the screen is taken too, and the answer is sent in the stored words.
 
 Options end at the first word: in `hk ask`, `hk suggest`, and in the reason after `deny`, everything from the first word on is the text,
 so `hk ask why does rsync -a fail` and `hk prompt 7 deny use --dry-run first` keep their dashes (`split_options`'

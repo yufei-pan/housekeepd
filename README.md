@@ -338,11 +338,13 @@ Code gave no reason`; a question or a plan says it only when there is one; until
 Claude Code sends, a tool's prompt may say that for every call, and the journal has one line per request and per
 denial entry naming its keys and their types, never their values. A bidi control, a line or paragraph separator or a
 tag character in that line, in the description or in any other outside text of a prompt (its tool's name, a
-subagent's label, a question with its options, a plan, the case's title) is written out as an escape such as
+subagent's label, a question with its options, a plan, the prompt's case title) is written out as an escape such as
 `\u202e`, as in a command, so the page, the push, `hk` and `hk tui` show the same words and none reads reversed or
-hidden (in the tool's name and the case's title, made one line, a separator is a space). A question is still answered
-in its own words: the page and `hk prompt <id> answer` send a label as Claude wrote it, and hk also takes one typed as
-it is shown. **Allow** has no
+hidden. A question is still answered in its own words: the page and `hk prompt <id> answer` send a label as the row
+stores it (Claude's words, a secret redacted; the server gives Claude its own words), and hk also takes one typed as
+it is shown. A case's title anywhere else, Claude's words and a tool's output on the page, a tool's name on the live
+line and the timeline, and the case titles in a push and the digest are not yet written out so: `docs/limitations.md`
+lists this as deferred. **Allow** has no
 confirm: the tap is the approval. **Deny** takes an optional reason. A question shows each option as a button (toggles
 when several can be chosen) and an **Other** box for typed words; typing clears the choice and a tap clears the text. A
 lone single choice answers on its tap; otherwise Send, or Enter in the box, waits until every question has an answer. A
