@@ -309,6 +309,69 @@ def test_md_js_and_the_terminal_colour_the_same_spans():
         assert js == _term_spans(text), text
 
 
+NODE_BIDI = r"""
+import { bidiEscaped } from "%s";
+let input = "";
+process.stdin.setEncoding("utf8");
+for await (const chunk of process.stdin) input += chunk;
+process.stdout.write(JSON.stringify(JSON.parse(input).map((t) => bidiEscaped(t))));
+"""
+
+
+def test_md_js_writes_out_every_bidi_character_exactly_as_blocks_py_does():
+    """The page's copy of blocks.BIDI and of bidi_escaped (web/md.js bidiEscaped) against the core's, over every member
+    and the neighbours on each side of every range, and over every other code point (one text of all of them, the
+    surrogates left out): the same escape (lower-case hex, a backslash and U with eight digits for a tag character, never
+    JavaScript's braces), and nothing else touched."""
+    from hkcore.blocks import _BIDI_CHARS, bidi_escaped
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    members = [chr(c) for c in range(0x110000) if _BIDI_CHARS.fullmatch(chr(c))]
+    assert len(members) == 142
+    neighbours = [chr(c) for c in (0x061B, 0x061D, 0x200B, 0x200D, 0x2027, 0x202F, 0x2065, 0x206A, 0xDFFFF, 0xE0080,
+                                   0x1F44D, 0xE9, 0xFFFD, 0x85, 0x0A)] + [chr(92), chr(92) + "u202e", chr(92) + "U000e0041"]
+    texts = members + neighbours + ["a%sb" % c for c in members] + ["".join(members + neighbours)]
+    everything = "".join(chr(c) for c in range(0x110000) if not 0xD800 <= c <= 0xDFFF)    # one text, every code point
+    r = subprocess.run([node, "--input-type=module", "-e", NODE_BIDI % (WEB / "md.js").as_uri()],
+                       input=json.dumps(texts + [everything]), capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    got = json.loads(r.stdout)
+    whole = got.pop()
+    assert len(got) == len(texts)
+    want = bidi_escaped(everything)
+    if whole != want:    # the first place the page's class and the core's list part
+        at = next((i for i, (a, b) in enumerate(zip(whole, want)) if a != b), min(len(whole), len(want)))
+        pytest.fail("every code point: the page and the core part at %d: %r against %r"
+                    % (at, whole[max(0, at - 12):at + 12].encode("unicode_escape"),
+                       want[max(0, at - 12):at + 12].encode("unicode_escape")))
+    for text, js in zip(texts, got):
+        assert js == bidi_escaped(text), (text.encode("unicode_escape"), js)
+    for c, js in zip(members, got):
+        assert js.isascii() and js != c, c.encode("unicode_escape")
+    for c, js in zip(neighbours, got[len(members):]):
+        assert js == c, c.encode("unicode_escape")
+
+
+def test_every_text_the_page_writes_itself_goes_through_set_text_and_every_confirm_through_ask():
+    """app.js writes a text into a node only in setText(), asks a confirm only in ask() and sets the tab's title only
+    through bidiEscaped, as el() writes a string child (the fake-DOM tests show what each draws): a bare write anywhere
+    else would draw outside text as it came, and pinning every write here means no review has to find them. A text node
+    made by hand is no way of the page's at all."""
+    code = _without_comments("app.js", (WEB / "app.js").read_text())
+    for sink, own in ((r"\.(?:textContent|innerText|outerText|nodeValue)\s*\+?=(?!=)", "setText"),
+                      (r"(?<![\w$])confirm\s*\(", "ask")):
+        body = re.search(r"\nfunction %s\([^)]*\) \{\n.*?\n\}\n" % own, code, re.S)
+        assert body, own
+        stray = [code[max(0, m.start() - 60):m.end() + 20] for m in re.finditer(sink, code)
+                 if not body.start() <= m.start() < body.end()]
+        assert not stray, (own, stray)
+        assert re.search(sink, body.group()) and "bidiEscaped(" in body.group(), own
+    titles = re.findall(r"\bdocument\.title\s*\+?=(?!=)([^;]*);", code)
+    assert titles and all("bidiEscaped(" in t for t in titles), titles
+    assert not re.search(r"\bcreateTextNode\s*\(", code)
+
+
 def test_the_page_has_the_cases_section_and_no_text_under_13px():
     html = (WEB / "index.html").read_text()
     for ident in ("cases", "cases-open", "cases-closed"):

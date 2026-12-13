@@ -286,7 +286,8 @@ takes out the exact contents of the files under `secret_paths` (your key folder,
 SSH public key's blob, a whole certificate or public-key block, a `.ppk`'s public lines), and the same redaction runs on
 everything the triage model is sent, so it never reads a key and can't pass one on. housekeepd's answers are
 redacted too: a key in a log reads `[redacted]` on the page, in `hk` and to Claude Code, while the store keeps the text
-as it came. A private key is hidden in the shapes it is printed in: with something before every line (journal
+as it came (a few texts are stored in another form: docs/design.md has one table of every outside text's stored,
+served and drawn form). A private key is hidden in the shapes it is printed in: with something before every line (journal
 timestamps, `> ` quotes, a colour code), in journal and log formats and journalctl's JSON, verbose and export forms,
 re-wrapped as narrow as 40 columns, cut short at either end or without its BEGIN line, and as a DER or OpenSSH key's
 base64 with no head, on one line too; so is a value or key split by
@@ -343,9 +344,11 @@ subagent's label, a question with its options, a plan, the prompt's case title) 
 `\u202e`, as in a command, so each client that shows one of these texts (the page, the push, `hk` and `hk tui`; the
 subagent's label only the page) shows the same words and none reads reversed or hidden. A question is still
 answered in its own words: the page and `hk prompt <id> answer` send a label as the row stores it (Claude's words, a
-secret redacted; the server gives Claude its own words), and hk also takes one typed as it is shown. Outside text
-elsewhere (a case's title outside a prompt, Claude's words and a tool's output, a tool's name on the live line and the
-timeline, and more) is not yet written out so: `docs/limitations.md` lists this as deferred. **Allow** has no
+secret redacted; the server gives Claude its own words), and hk also takes one typed as it is shown. Every client
+writes these characters out the same way wherever it draws outside text (a case's title, a finding, Claude's words, a
+tool's output). `--json` and a piped `hk run` or `hk read` (with or without `--raw`) keep the other outside text as it came; a prompt's own texts come
+escaped, but for a question's words and an option's label, which come as the row has them with the drawn form (`shown`)
+beside each (the table in docs/design.md lists every outside text). **Allow** has no
 confirm: the tap is the approval. **Deny** takes an optional reason. A question shows each option as a button (toggles
 when several can be chosen) and an **Other** box for typed words; typing clears the choice and a tap clears the text. A
 lone single choice answers on its tap; otherwise Send, or Enter in the box, waits until every question has an answer. A

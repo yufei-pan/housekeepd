@@ -532,13 +532,15 @@ class FakeTTY:
 
 
 def test_raw_on_a_tty_defuses_controls_but_a_pipe_gets_every_byte(srv):
-    planted = "ok\x1b]52;c;ZXZpbA==\x07 \x1b[2J \x9b31m tab\there\nsecond \u202e line\n"
+    planted = "ok\x1b]52;c;ZXZpbA==\x07 \x1b[2J \x9b31m tab\there\nsecond \u202e\u2028\U000e0041 line\n"
     srv.engine.runs["evil"] = FakeRun(lines=[planted[:11], planted[11:]], exit=0)
-    code, out, _ = run_hk(["run", "evil"], srv)
-    assert code == 0 and out == planted                  # not a tty: byte for byte
+    for argv in (["run", "evil"], ["run", "evil", "--raw"]):
+        code, out, _ = run_hk(argv, srv)
+        assert code == 0 and out == planted, argv        # not a tty: byte for byte, --raw or not
     base = ["--socket", srv.sock, "--token-file", srv.token_file]
     out = tty_run(base + ["run", "evil", "--raw"], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n")
-    assert out == "ok\ufffd]52;c;ZXZpbA==\ufffd \ufffd[2J \ufffd31m tab\there\nsecond \ufffd line\n"
+    assert out == ("ok\ufffd]52;c;ZXZpbA==\ufffd \ufffd[2J \ufffd31m tab\there\nsecond \\u202e\\u2028\\U000e0041 "
+                   "line\n")    # blocks.BIDI written out, as every client draws it; the pipe above keeps it
 
 
 def test_a_failing_tool_says_why_on_stderr(srv):
@@ -804,6 +806,25 @@ def test_hk_cases_lines_and_json(srv, book):
     assert code == 0 and {c["id"] for c in json.loads(out)["cases"]} == {rule, note, gone}
     assert len(json.loads(run_hk(["cases", "--open", "--json"], srv)[1])["cases"]) == 2
 
+
+
+def test_the_api_and_json_keep_bidi_characters_as_stored_and_hk_draws_them_written_out(srv, book):
+    """Every client writes blocks.BIDI out where it draws; what is served stays as stored, so nothing a client parses,
+    matches or sends back carries the escape: the case list and a case (CaseBook.brief and detail), the status, and
+    `--json` of each."""
+    from hk_testlib import unix_request
+    odd = "a" + chr(0x202E) + "b" + chr(0x2028) + "c" + chr(0xE0041) + "d"
+    shown = "a" + chr(92) + "u202eb" + chr(92) + "u2028c" + chr(92) + "U000e0041d"
+    cid = _rule_case(book, title="restic " + odd)
+    code, out, _ = run_hk(["cases", "--json"], srv)
+    assert code == 0 and next(c for c in json.loads(out)["cases"] if c["id"] == cid)["title"] == "restic " + odd
+    code, out, _ = run_hk(["case", str(cid), "--json"], srv)
+    assert code == 0 and json.loads(out)["title"] == "restic " + odd
+    code, out, _ = run_hk(["cases"], srv)
+    assert code == 0 and "%d open hub rule 12m ago restic %s — restic could not lock the repo:" % (cid, shown) in out
+    srv.engine.status_result["findings"][0]["text"] = odd
+    code, _, body = unix_request(srv.sock, "GET", "/api/status", headers={"Authorization": "Bearer " + TOKEN})
+    assert code == 200 and json.loads(body)["findings"][0]["text"] == odd
 
 def test_hk_case_folds_tool_output(srv, book):
     cid = _rule_case(book)

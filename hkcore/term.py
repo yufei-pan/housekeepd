@@ -12,8 +12,8 @@ import time
 import unicodedata
 from types import SimpleNamespace
 
-from hkcore.blocks import (_LINES, BIDI, DESCRIPTION_LEAD, SPAN, SPAN_LEVELS, Settler, parse, segments, span_level,
-                           verdict_text)
+from hkcore.blocks import (DESCRIPTION_LEAD, SPAN, SPAN_LEVELS, Settler, bidi_escaped, lines, parse, segments,
+                           span_level, verdict_text)
 from hkcore.config import find_host
 
 SPARKS = "▁▂▃▄▅▆▇█"
@@ -39,20 +39,21 @@ _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
 # SPAN_LEVELS). They are noncharacters, take no columns, and come only from _mark(): safe() replaces any in tool text.
 _MARK_OPEN, _MARK_CLOSE = 0xFDD0, 0xFDE0
 _MARKS = re.compile("[\ufdd0-\ufdef]")
-_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f%s\ufdd0-\ufdef]" % BIDI)
-_CONTROL_KEEP_LAYOUT = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f%s\ufdd0-\ufdef]" % BIDI)    # all but \n and \t
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\ufdd0-\ufdef]")    # blocks.BIDI is written out before these
+_CONTROL_KEEP_LAYOUT = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\ufdd0-\ufdef]")    # all but \n and \t
 _CODE_SPAN = re.compile(r"(`+)(?!`)(.*?[^`])\1(?!`)|`+")    # web/md.js inline(): a run closes on a run as long
 
 
 def safe(text):
-    """`text` with tabs expanded and every control character (ESC, BEL, C1, bidi marks and overrides, U+2028 and U+2029,
-    the tag block) replaced by U+FFFD."""
-    return _CONTROL.sub("\ufffd", str(text).replace("\t", "    "))
+    """`text` as a terminal may draw it: first blocks.BIDI's characters (bidi marks and overrides, U+2028 and U+2029, the
+    tag block) written out as escapes (bidi_escaped, as every client draws them), then tabs expanded, then every other
+    control character (ESC, BEL, C1, a colour mark) replaced by U+FFFD."""
+    return _CONTROL.sub("\ufffd", bidi_escaped(str(text)).replace("\t", "    "))
 
 
 def defuse(text):
     """Like safe(), but newlines and tabs stay: tool output shown as it is (`hk run --raw` on a terminal)."""
-    return _CONTROL_KEEP_LAYOUT.sub("\ufffd", text)
+    return _CONTROL_KEEP_LAYOUT.sub("\ufffd", bidi_escaped(text))
 
 
 def _paint(text, style, color):
@@ -650,16 +651,6 @@ def _question_lines(p):
     return out
 
 
-def _prompt_lines(text):
-    """A plan's `text` in lines, ending them where the page's renderer and the push end a plan's (blocks._LINES: `\\n`,
-    `\\r\\n`, `\\r`), not as str.splitlines() does, which also breaks at a form feed, NEL and the rest; no line after
-    a last line ending. A description is one line (`_open_prompt`) and has none of this."""
-    lines = _LINES.split(text)
-    if not lines[-1]:
-        lines.pop()
-    return lines
-
-
 def _differs_note(p):
     """The server's words for why a prompt can't be allowed, or None."""
     return "  " + safe(p["allow_why"]) if p.get("allow_why") else None
@@ -673,7 +664,7 @@ def prompt_block(p, named=False):
     if p.get("kind") == "question":
         out = [safe("%s %s" % (_prompt_lead(p), _prompt_form(p)))] + _question_lines(p)
     else:
-        shown = _prompt_lines(str(p.get("shown") or "")) or [""]
+        shown = lines(str(p.get("shown") or "")) or [""]
         tail = _cut_tail(p) if p.get("cut") else None
         if len(shown) > 1:
             out = [safe(_prompt_lead(p) + ("" if tail else " " + _prompt_form(p)))]

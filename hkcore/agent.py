@@ -30,7 +30,7 @@ import urllib.parse
 import uuid
 
 from hkcore import agentrules, scrub, triage
-from hkcore.blocks import _LINES, BIDI, DESCRIPTION_LEAD, one_line, strip_spans
+from hkcore.blocks import _LINES, DESCRIPTION_LEAD, bidi_escaped, one_line, strip_spans
 from hkcore.cases import IDLE_STATES, REPLACED, look_on
 from hkcore.notify import PRIORITY, clean_text, shown_body
 
@@ -134,17 +134,6 @@ ALLOW_WHY = ("This command or plan holds what reads as a secret, which housekeep
 # decides its Allow and Deny buttons (`prompt_push`) and so reads this line as text, not as a reason.
 WHY_LEAD = "Why Claude Code asked: "
 NO_REASON = "Claude Code gave no reason"
-_BIDI_CHARS = re.compile("[%s]" % BIDI)
-
-
-def bidi_escaped(text):
-    """`text` with each character of blocks.BIDI (the bidi controls, the line and paragraph separators and the tag
-    characters) written out as `visible`'s escape (`\\u202e`): outside text that a client draws as it is would have the
-    eye read it reversed, and the terminal shows such a character as U+FFFD, so this is made once, where the text is
-    stored or served, and every client shows the same words. Display only: a text an answer names (a question's, an
-    option's label) is sent as it is stored too. Not `visible`: that would escape every accent and dash in Claude
-    Code's own sentences."""
-    return _BIDI_CHARS.sub(lambda m: m.group().encode("unicode_escape").decode(), text)
 
 
 def prompt_why(request):

@@ -5617,6 +5617,19 @@ def test_the_description_is_one_line_and_cut_on_the_push(runner, clock):
     assert push["body"] == "ls\n\nClaude's description: " + ("a b " + "c" * 500)[:200] + "\n\nClaude Code gave no reason" and push["buttons"] is True
 
 
+def test_a_description_that_holds_a_bidi_character_costs_the_buttons(runner, clock):
+    """A stored description has its characters of blocks.BIDI written out already, so none reaches the push in real use.
+    One that does (a hand-made prompt) would be written out by the sender (shown_body), so the body Allow was checked
+    against is not the body the phone shows: the push goes out as a link, with no Allow and Deny. (A line or paragraph
+    separator is a space by then: the description is made one line first.)"""
+    runner.config.page_url = PAGE
+    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "a b", "why": ""}
+    assert prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)["buttons"] is True
+    for member in (chr(0x202E), chr(0x061C), chr(0xE0041)):
+        prompt["description"] = "a" + member + "b"
+        assert prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)["buttons"] is False, hex(ord(member))
+
+
 def test_no_description_is_the_command_or_the_tools_name_and_then_the_reason_line(runner, clock):
     runner.config.page_url = PAGE
     prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "", "why": ""}

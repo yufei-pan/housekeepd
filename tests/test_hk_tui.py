@@ -24,8 +24,9 @@ import pytest
 
 from hk_testlib import HK
 from hkcore import cli, sessions, term, tui
+from hkcore.blocks import BIDI
 from hkcore.tui import App    # by name: the private leak gate reads the module's name and this one as a domain
-from test_hk_term import NOW, host_status
+from test_hk_term import NOW, ODD, ODD_SHOWN, host_status, written_out
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 TOKEN = "tui-test-token"
@@ -340,6 +341,70 @@ def test_a_fix_button_posts_what_the_page_posts():
     assert tui.confirm_words(dict(a, fix_label=None), tools) == "Run unit-restart on hub with unit=smbd?"
     assert tui.confirm_words({"tool": "reboot", "host": "hub", "args": {}}) == "Run reboot on hub?"
 
+
+
+def test_a_fix_confirm_makes_a_control_or_separator_a_space_first_then_writes_out_the_rest_as_the_page_does():
+    ls, rlo, tag = chr(0x2028), chr(0x202E), chr(0xE0041)
+    a = {"tool": "t" + ls + rlo + "x", "host": "h" + tag, "args": {"k\x07": "v" + ls + ls + " w" + chr(0x2066)}}
+    assert tui.confirm_words(a) == "Run t %sx on h%s with k=v w%s?" % (written_out(rlo), written_out(tag),
+                                                                       written_out(chr(0x2066)))
+    tools = [{"name": "t" + ls + rlo + "x", "description": "does" + tag + "\nthis"}]
+    assert tui.confirm_words(dict(a, fix_label="Restart" + ls + rlo + "it"), tools) == (
+        "Restart %sit on h%s?\ndoes%s this" % (written_out(rlo), written_out(tag), written_out(tag)))
+
+
+def test_a_case_draws_bidi_characters_written_out_in_hk_show_and_its_row_and_a_separator_ends_no_line():
+    c = case_detail(23, title="t " + ODD, evidence="first " + ODD + "\nsecond",
+                    lines=[{"id": 1, "ts": NOW, "kind": "tool", "text": "ran " + ODD + "\nmore", "detail": "out " + ODD + "\nend"}])
+    whole = cli.case_text(c, detail=True)
+    assert not re.search("[%s]" % BIDI, whole)
+    assert "\nt %s\n" % ODD_SHOWN in whole and "\nEvidence:\n  first %s\n  second\n" % ODD_SHOWN in whole
+    assert "ran %s\n" % ODD_SHOWN in whole and " more\n" in whole and " out %s\n" % ODD_SHOWN in whole
+    assert "\u25b8 2 lines of output folded" in cli.case_text(c)    # the separator in the output ends no line
+    st = status()
+    next(x for x in st["open_cases"] if x["id"] == 25)["title"] = ODD
+    line = tui.row_line(next(r for r in tui.rows_of(st) if r.key == "c:25"), 200)[0]
+    assert ODD_SHOWN in line and not re.search("[%s]" % BIDI, line)
+
+def test_every_place_hk_and_the_tui_split_a_text_into_lines_ends_a_line_at_a_newline_only(capsys):
+    """term.lines, not str.splitlines: a line separator is drawn as its escape on its line, never a line break. One row
+    for each place that splits a text: the notes view, a timeline line and its output count in `hk ask`, the running
+    line of `hk ask` (and its --json value), the TUI's note rows, the words over a typed line, running line and tool
+    description; and the prompt and turn rows, which write a separator out with term.safe. The three splits of `hk
+    show` (cli._indented, and case_text's timeline text and its count of folded output lines) have no row: the test
+    above, of `hk show` and the case's row, covers them."""
+    ls = chr(0x2028)
+    odd, esc = "a" + ls + "b", chr(92) + "u2028"
+    shown = "a" + esc + "b"
+
+    class Client:
+        def get_json(self, path):
+            return {"lines": [], "agent": {"state": "running", "live": {"tool": {"id": 1, "text": odd}}}}
+
+    def follow(as_json):
+        cli._follow(Client(), 7, 0, False, as_json, True)
+        return capsys.readouterr().out
+
+    form = tui.FormView({"name": "t", "description": odd, "params": {}}, ["hub"])
+    prompt = tui.Row("p:31", "prompt", tui.NEED, dict(PROMPT, say="wants " + odd, title="t" + odd))
+    turn = tui.Row("t:24", "turn", tui.TURNS, {"case": 24, "words": "waits" + odd, "title": "t" + odd})
+    live = {"agent": {"state": "running", "live": {"tool": {"text": odd}}}}
+    table = [
+        ("hk notes", cli._shown("n" + ls + "m\n"), "n" + esc + "m\n"),
+        ("hk ask: a timeline line", cli._line_text({"kind": "tool", "text": odd, "detail": odd}, 7),
+         "tool: %s\n    \u25b8 1 line of output (hk case 7 --detail)\n" % shown),
+        ("hk ask: running", follow(False), "running: %s\n" % shown),
+        ("hk ask --json: running", json.loads(follow(True).split("\n")[0])["running"], odd),
+        ("tui: a note", tui.note_rows(odd, 80, 10), [(shown, "yellow")]),
+        ("tui: the words over a typed line", texts(tui.AskView(odd, lambda app, t: None).frame(_app(), 80, 20))[0], shown),
+        ("tui: running", [t for t, _ in tui.agent_lines(live) if t.startswith("running")], ["running: " + shown]),
+        ("tui: a tool's description", texts(form.frame(_app(), 80, 20))[1], shown),
+        ("tui: a prompt row", ls in tui.row_line(prompt, 300)[0], False),
+        ("tui: a turn row", ls in tui.row_line(turn, 300)[0], False),
+    ]
+    for name, got, want in table:
+        assert got == want, (name, got)
+    assert shown in tui.row_line(prompt, 300)[0] and shown in tui.row_line(turn, 300)[0]
 
 def test_the_tools_form_posts_what_the_page_posts():
     t = {"name": "journal", "params": {"unit": {"type": "text", "default": "all"}, "grep": {"type": "text", "default": ""},

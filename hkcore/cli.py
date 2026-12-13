@@ -1533,7 +1533,7 @@ def cmd_expected(client, argv):
 
 
 def _indented(text, lead="  "):
-    return "".join(lead + term.safe(line) + "\n" for line in str(text).splitlines() or [""])
+    return "".join(lead + term.safe(line) + "\n" for line in term.lines(str(text)) or [""])
 
 
 def _show_case(client, cid, as_json, detail):
@@ -1580,7 +1580,7 @@ def case_text(c, detail=False, unfold="--detail"):
     if lines:
         out.append("\nTimeline:\n")
     for ln in lines:
-        text = str(ln.get("text") or "").splitlines() or [""]
+        text = term.lines(str(ln.get("text") or "")) or [""]
         kind = str(ln.get("kind") or "")    # a line whose text is, or starts with the word(s) of, its kind (`kept quiet by …`) reads once
         once = text[0] == kind or text[0].startswith(kind + " ")    # at a word boundary: "your backup" keeps its `you:`
         what = "%s: %s" % (kind, text[0]) if kind and not once else text[0]
@@ -1590,7 +1590,7 @@ def case_text(c, detail=False, unfold="--detail"):
             if detail:
                 out.append(_indented(ln["detail"], " " * 15))
             else:
-                n = len(str(ln["detail"]).splitlines())
+                n = len(term.lines(str(ln["detail"])))
                 out.append(" " * 15 + "▸ %d line%s of output folded (%s shows them)\n"
                            % (n, "" if n == 1 else "s", unfold))
     return "".join(out)
@@ -1761,7 +1761,7 @@ def _notes_read(name):
 
 def _shown(notes):
     """A host's notes as `hk notes HOST` prints them."""
-    return "".join(term.safe(line) + "\n" for line in notes.splitlines())
+    return "".join(term.safe(line) + "\n" for line in term.lines(notes))
 
 
 def cmd_notes(client, argv):
@@ -1989,12 +1989,12 @@ _PROMPT_VERBS = {"allow": "allow", "yes": "allow", "deny": "deny", "no": "deny",
 
 def _line_text(line, cid):
     """A timeline line as text: only its first line starts at the left edge, so nothing in it can pass for a prompt."""
-    words = str(line.get("text") or "").splitlines() or [""]
+    words = term.lines(str(line.get("text") or "")) or [""]
     who = line.get("kind") or "?"
     out = [term.safe("%s: %s" % (ASK_WHO.get(who, who), words[0])) + "\n"]
     out += [("    " + term.safe(w)).rstrip() + "\n" for w in words[1:]]
     if line.get("detail"):
-        n = len(str(line["detail"]).splitlines())
+        n = len(term.lines(str(line["detail"])))
         out.append("    ▸ %d line%s of output (hk case %d --detail)\n" % (n, "" if n == 1 else "s", cid))
     return "".join(out)
 
@@ -2050,7 +2050,7 @@ def _follow(client, cid, after, wait, as_json, asked):
         elif (tool.get("id") or tool.get("text")) != running:    # the call's id; `started` is no key: it moves to
             running = tool.get("id") or tool.get("text")    # a prompt's answer. A long command is not a silent wait
             said, quiet = False, 0
-            first = (str(tool.get("text") or "").splitlines() or [""])[0]
+            first = (term.lines(str(tool.get("text") or "")) or [""])[0]
             say(json.dumps({"running": first}) + "\n" if as_json else term.safe("running: %s" % first) + "\n")
         working = agent.get("working")    # the server's words for a turn that shows nothing: said once per silence
         quiet += 1
