@@ -250,7 +250,8 @@ folders in `housekeepd.toml`:
 **Off-limits paths.** Some paths must never be touched, such as a pooled mount whose `statvfs` would wake every
 sleeping disk behind it. List them per host in `hosts.toml`, as `off_limits = ["/srv/pool*", "/srv/parity"]`.
 housekeepd sends the host's list with every tool run, and the `host`, `setuid` and `inventory` tools never stat a listed
-path or anything under it. The start log names each list: `off-limits: hub: /srv/pool*, /srv/parity`.
+path or anything under it. The start log names each list: `off-limits: hub: /srv/pool*, /srv/parity`. A Claude turn
+is refused any command that names one, or names its parent folder whole (`ls /srv`), since a walk there reaches it.
 
 ## Cases and what pushes
 
@@ -561,7 +562,19 @@ Claude no longer has starts a new one with the case's evidence again, and that a
 starting (after the message that started it) starts `--resume` with that message when it ends before its first `init`. Words you sent that a failed turn may have read wait
 for your next message (a line says so), behind a note telling Claude to check what was done before repeating anything. `/api/status` says whether the agent is on, and
 why not. A turn has only the built-in tools housekeepd names for it (`--tools`, `AGENT_TOOLS` in `hkcore/agentrules.py`), whatever its
-permission rules say: no crons, no routines; messaging your other live sessions is allowed (the scout's turn has neither tool); a built-in tool a new Claude Code adds stays out until it is added there. `--tools` does not name MCP tools: the scout passes `--strict-mcp-config` and has none, and other turns keep yours, which take a tap in their strict rules.
+permission rules say: no crons, no routines; messaging your other live sessions is allowed (the scout's turn has neither tool); a built-in tool a new Claude Code adds stays out until it is added there. `--tools` does not name MCP tools: the scout passes `--strict-mcp-config` and has none, and other turns keep yours, which no rule of housekeepd's allows: the mode decides them (a tap in `default`).
+
+**What a turn may do.** A turn's settings ask you only where your word is what lets it act, refuse what is never right,
+and leave the rest to the mode, the classifier in `auto` (the user's words, 2026-12-12: "only ask me permission for stuff
+the classifier find potentially dangerous"): a prompt nobody reads guards nothing. The one ask is a run of a tool only a person starts (`hk run
+reboot`): your Allow there lets that command run it. Refused with no prompt: each host's off-limits paths, `find /`,
+`/*`, a command that names an off-limits path's parent folder whole (`ls /srv`), any command that says `HK_CASE`, and
+`hk ask`, `prompt`, `prompts`, `tui`, `tool approve` and `tool reject`; a deny matches words, so a command whose text
+holds them only to search or to say them is refused too, and the turn rewords it. Everything else, every other `hk`
+command among them, goes to the mode. The classifier is told (`autoMode`) to block a change to housekeepd's standing
+decisions that your message didn't ask for (approving or pausing a safe-list entry, Expected, a host's notes, turning
+off or removing a tool, closing another case); whether Claude Code's server-side classifier reads that is not yet
+known. A block's line on the case ends with Claude Code's own reason for it. Your `[agent] settings` file joins its `permissions` and `autoMode` lists after the core's.
 
 Typed words always start at once, and so do turns nobody asked for at that moment (a note picked up, a tool's verdict,
 a carry-on): there is no cap on how many run at once. A config that sets `[agent] max_running` still caps those: over it
@@ -576,8 +589,8 @@ take effect within the hour with nothing typed; going `limited` again says nothi
 credits is not out of limit. A typed reply starts it at once, and Stop cancels it.
 
 A note the model couldn't settle starts a strict turn by itself, urgent and security notes first and then oldest
-first, with no daily cap and, unless `max_running` is set, no cap at once; none starts while out of limit. It changes nothing
-without a tap. If Claude settles the note, that is one Inbox line in the digest and no push. If it needs you, its
+first, with no daily cap and, unless `max_running` is set, no cap at once; none starts while out of limit. What it
+changes the mode decides: the classifier in `auto`, a tap in `default`. If Claude settles the note, that is one Inbox line in the digest and no push. If it needs you, its
 prompt pushes. If it ends with the note open, the note stays under "Needs you", labelled `Claude looked`, and an
 urgent or security note pushes the result. One try only: a pick-up that fails stays there too, labelled `for Claude
 Code`, and Ask Claude tries again. After a failed turn nobody typed, no note is picked up for an hour, with one push
@@ -749,7 +762,8 @@ It never pushes, and it doesn't count in "needs you" or in `hk status`'s exit. T
 `All good · 3 suggestions`, and `hk`'s dashboard has one dim line pointing at them. Its taps are **Accept**, **Make it a
 task** (it leaves the list and stays, with no expiry, until you Accept or Dismiss it) and **Dismiss**, with an optional
 reason, which the scout reads. A suggestion's page shows its body as plain words and code: nothing in it can draw a button, a colour or an image. **Accept** starts Claude at once, whatever the limit on background turns. Every turn on a
-suggestion is strict, a reply you type on it included, so each change takes a tap; Accept during a turn tells that turn.
+suggestion runs in `turn_mode`, a reply you type on it included, as a turn nobody typed (a tap for each change in
+`default`); Accept during a turn tells that turn.
 If Accept's turn fails, Accept is offered again. Its title and body reach Claude quoted as data, so what a suggestion says to run comes to you as
 the exact command, with Deny beside it. With the agent off Accept is refused and the idea stays as it was. An accepted one closes `done` by **Done** on its page (`hk case <id> dismiss` is the same verb; your reason is kept: `done: <reason>`), or after 7 days idle (`expired`, if its last turn failed and nobody tried again: the read is of the last turn only, so Accept's own turn may have gone well before a later one failed). One left waiting
 closes `expired` 30 days after it was filed or last talked about, and it may come back. housekeepd remembers every key, on all hosts, with no end: an
@@ -770,7 +784,7 @@ holds a container with `hk hold`. Its first task is the weigh: for each host its
 holds, `hk read container-updates <host>`, each container listed set against upstream's notes and install file; it holds
 one only when installing it that night would lose data or leave it down, and files the work to do first as a
 suggestion (see "Holding a container back"). A public image's `source` and `revision` labels are the one thing read on
-a host it may put into an address, a fetch of that public repository. Anything else goes to the mode (the classifier in `auto`), and a write takes your tap, as on any turn. Its web reads (WebSearch, WebFetch) are in no allow list, so in `default` each waits for a tap, and a look that waits for one past the night's run holds nothing: the weigh wants `turn_mode = "auto"`. A word you type while the look is running (or waiting for a slot or a limit) joins it, under the same rules; a reply once it has ended is an ordinary turn in `typed_mode`. A `[scout] notes` file that can't be read stops only the scout (`hk scout` and `status.scout.why` say so), not your other turns. A look that failed with no `[scout] at` to retry it closes after 7 days idle. Its system prompt is `hkcore/agent-scout.md` and the `[scout] notes` file, in place of the
+a host it may put into an address, a fetch of that public repository. Anything else goes to the mode (the classifier in `auto`), as on any turn, and a run of a tool only a person starts takes your tap. Its web reads (WebSearch, WebFetch) are in no allow list, so in `default` each waits for a tap, and a look that waits for one past the night's run holds nothing: the weigh wants `turn_mode = "auto"`. A word you type while the look is running (or waiting for a slot or a limit) joins it, under the same rules; a reply once it has ended is an ordinary turn in `typed_mode`. A `[scout] notes` file that can't be read stops only the scout (`hk scout` and `status.scout.why` say so), not your other turns. A look that failed with no `[scout] at` to retry it closes after 7 days idle. Its system prompt is `hkcore/agent-scout.md` and the `[scout] notes` file, in place of the
 agent's. Its first message says how many it may file today, and quotes what it already said (each dismissal with your
 reason, whatever its age), what its last seven runs ended with and what the inventory shows changed since. Until each
 host has a suggestion under the key `listeners:<host>`, it also asks for a review of that host's expected listeners still
@@ -863,14 +877,14 @@ command runs, one `running:` line names it. `hk status` and the dashboard list w
 
 Claude Code's own `hk` has `HK_AGENT` set, and there `hk` refuses `ask`, `prompt`, `prompts`, `tui`, `tool approve` and
 `tool reject` (either word anywhere after `tool`, a reason included, except after `tool propose`), a verb not in lower case
-and an option before the verb: exit 2, with the reason. On a note it works on,
+and an option before the verb: exit 2, with the reason. The turn's deny rules refuse the same verbs before `hk` runs. On a note it works on,
 `hk settle <answer>` (with `HK_CASE`; `-` reads stdin, `--` goes before an answer that starts with a dash) closes the
 note with its answer: one Inbox line in the digest and no push. In a conversation the reply itself is the answer, so
 `settle` is only for a note.
 It is refused for a security note, for anything but a note, and when Claude isn't running on the case.
 `hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] (- | BODY...)` is how a scout turn files one
 idea (`HK_CASE` names its case; `-` reads stdin, so a heredoc keeps the body whole). Only the scout's rules allow it: in any
-other turn it takes a tap, and the server then refuses it. Exit 2 prints the server's words.
+other turn it goes to the mode (a tap in `default`), and the server then refuses it. Exit 2 prints the server's words.
 `hk hold [--json] HOST CONTAINER (- | REASON...)` is how a scout turn holds one container out of tonight's update (see
 "Holding a container back"), the same way: `HK_CASE` names its case, `-` reads the reason from stdin, only the scout's
 rules allow it, and the server decides the rest. It posts `{case, host, container, reason}` to `POST /api/hold` (CLI
