@@ -1800,7 +1800,7 @@ change takes it. Reviewers read this first and don't raise these again.
   kernel, or a real run names a why of an answer the rule can't read (a state not known, a fix whose version isn't
   read, an entry of an unknown shape).
 - Approved: 2026-12-12, the user's Accept of the suggestion whose step 1 reads: Where Red Hat gives no answer, say "not
-  judged", as the Arch hosts do. And 2026-12-13, the user's pick in case 1254, "Yes, count them not judged
+  judged", as the Arch hosts do. And 2026-12-13, the user's pick, "Yes, count them not judged
   (Recommended)", on the question whether "Where Red Hat gives no answer, say 'not judged', as the Arch hosts do" covers
   an answer the rule can't read (a state word it doesn't know, a fix version it can't parse, an entry of an unknown
   shape).
@@ -1814,7 +1814,7 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: Rocky and Alma follow only the main product; reading the extended-support products made a Rocky host on an
   older minor kernel name a build Rocky never ships; the watch can't see a RHEL host's subscription.
 - Revisit when: a RHEL host on an extended-support release joins the watched hosts.
-- Approved: 2026-12-13, the user's pick in case 1254, "Main product only (Recommended)".
+- Approved: 2026-12-13, the user's pick, "Main product only (Recommended)".
 
 ### After a Retry, the notes of the steps it didn't rerun are gone until the next nightly run
 - Kind: known limitation.
