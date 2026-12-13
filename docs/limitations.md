@@ -1784,13 +1784,14 @@ change takes it. Reviewers read this first and don't raise these again.
 
 ### On a RHEL-family host a known-exploited kernel bug Red Hat's records don't judge for its release is not judged
 - Kind: known limitation.
-- What the operator sees: on a host built from Red Hat Enterprise Linux (RHEL, Rocky, Alma; not CentOS Stream, whose
-  kernels are numbered apart, so its running kernel stays in Not asked) the card counts the known-exploited list's
-  kernel entries that Red Hat's record can't judge for the host's major release ("12 kernel CVEs not judged" in its
-  summary on a Rocky 9 host on 2026-12-12, and in its detail the kernel line's "12 more are not judged"), `--detail`
-  names them by why (Red Hat has no record; no kernel entry for this release; and, for an answer the rule can't read: a
-  state not known, a fix whose version isn't read, an entry of an unknown shape), and none of them can push. A record
-  that stops judging an entry moves it to not judged, and an open finding on it closes.
+- What the operator sees: on a host built from Red Hat Enterprise Linux (RHEL, Rocky, Alma, whose os-release `VERSION_ID`
+  is a major and a minor release; a host with no minor release, such as CentOS Stream, whose kernels are numbered apart,
+  or one that isn't RHEL-family, such as Fedora, has its running kernel named in Not asked) the card counts the
+  known-exploited list's kernel entries that Red Hat's record can't judge for the host's major release ("12 kernel CVEs
+  not judged" in its summary on a Rocky 9 host on 2026-12-12, and in its detail the kernel line's "12 more are not
+  judged"), `--detail` names them by why (Red Hat has no record; no kernel entry for this release; and, for an answer the
+  rule can't read: a state not known, a fix whose version isn't read, an entry of an unknown shape), and none of them
+  can push. A record that stops judging an entry moves it to not judged, and an open finding on it closes.
 - Why: on 2026-12-12 all 12 were from before RHEL 9 or had no Red Hat record: 11 bugs from 2010 to 2019 for which Red
   Hat lists no RHEL 9 entry (we infer they were fixed before RHEL 9's 5.14 base; the records only show no entry), and
   CVE-2020-0041, an Android bug Red Hat has no record of. None of the 38 records was an answer the rule can't read.
@@ -1799,7 +1800,21 @@ change takes it. Reviewers read this first and don't raise these again.
   kernel, or a real run names a why of an answer the rule can't read (a state not known, a fix whose version isn't
   read, an entry of an unknown shape).
 - Approved: 2026-12-12, the user's Accept of the suggestion whose step 1 reads: Where Red Hat gives no answer, say "not
-  judged", as the Arch hosts do.
+  judged", as the Arch hosts do. And 2026-12-13, the user's pick in case 1254, "Yes, count them not judged
+  (Recommended)", on the question whether "Where Red Hat gives no answer, say 'not judged', as the Arch hosts do" covers
+  an answer the rule can't read (a state word it doesn't know, a fix version it can't parse, an entry of an unknown
+  shape).
+
+### A RHEL host on an extended-support release may see a kernel flaw it already fixed shown as open
+- Kind: known limitation.
+- What the operator sees: on a RHEL host that stays on an older minor release under Red Hat's Extended Update Support
+  (or AUS, E4S, TUS), a known-exploited kernel CVE whose fix for that release Red Hat lists only under the
+  extended-support product reads open, with a push naming the main release's newer build, until the host runs that
+  build or newer.
+- Why: Rocky and Alma follow only the main product; reading the extended-support products made a Rocky host on an
+  older minor kernel name a build Rocky never ships; the watch can't see a RHEL host's subscription.
+- Revisit when: a RHEL host on an extended-support release joins the watched hosts.
+- Approved: 2026-12-13, the user's pick in case 1254, "Main product only (Recommended)".
 
 ### After a Retry, the notes of the steps it didn't rerun are gone until the next nightly run
 - Kind: known limitation.
