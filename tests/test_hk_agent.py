@@ -1771,11 +1771,9 @@ def test_bidi_characters_are_written_out_once_for_the_row_the_page_and_the_push(
 
 
 # A bidi override, a line separator and a tag character (built from escapes), and how every client gets them: written out
-# as escapes once, by the server (agent.bidi_escaped); in a text made one line where it is stored, the separator is a
-# space there.
+# as escapes once, by the server (agent.bidi_escaped), in every field alike, a tool's name and a case's title too.
 ODD = "a\u202eb\u2028c\U000e0041d"
 ODD_SHOWN = "a\\u202eb\\u2028c\\U000e0041d"
-ODD_ONE_LINE = "a\\u202eb c\\U000e0041d"
 
 
 def no_bidi(*sent):
@@ -1786,7 +1784,7 @@ def no_bidi(*sent):
 
 def test_a_tools_name_shows_its_bidi_characters_as_escapes_on_the_page_the_push_and_in_hk(runner, fake, clock):
     cid, prompt = prompting(runner, fake, clock, {"tool": "mcp__x__" + ODD, "input": {"path": "/srv/a"}})
-    name = "mcp__x__" + ODD_ONE_LINE
+    name = "mcp__x__" + ODD_SHOWN
     say = "Claude wants to use %s on %s" % (name, runner._here)
     assert prompt["tool"] == name    # stored so, for every client and line
     views = (runner.view(row(runner, cid))["prompts"][0], runner.status_part()["prompts"][0])
@@ -1817,7 +1815,9 @@ def test_a_subagents_label_shows_its_bidi_characters_as_escapes(runner, fake, cl
     settle(runner, clock, cid)
 
 
-def test_a_questions_words_show_their_bidi_characters_as_escapes_and_it_is_answered_in_its_own(runner, fake, clock):
+@pytest.mark.parametrize("typed", [False, True], ids=["an option", "typed words"])
+def test_a_questions_words_show_their_bidi_characters_as_escapes_and_it_is_answered_in_its_own(runner, fake, clock,
+                                                                                                typed):
     question = {"question": "Pick " + ODD, "header": "H" + ODD, "multiSelect": False,
                 "options": [{"label": "yes " + ODD, "description": "d" + ODD}, {"label": "no", "description": ""}]}
     runner.config.page_url = PAGE
@@ -1838,12 +1838,16 @@ def test_a_questions_words_show_their_bidi_characters_as_escapes_and_it_is_answe
     assert drawn[1:4] == ["  Pick %s (pick one)" % ODD_SHOWN, "    yes %s: d%s" % (ODD_SHOWN, ODD_SHOWN), "    no"]
     dashboard = term._compact_prompt(views[1], 200)
     assert dashboard.startswith("prompt %d: Claude asks `Pick %s` " % (p["id"], ODD_SHOWN))
+    answer, said_answer = ({"text": "own " + ODD}, "own " + ODD_SHOWN) if typed else (sent["options"][0]["label"],
+                                                                                    "yes " + ODD_SHOWN)
     runner.answer(prompt_id=p["id"], allow=True, who="page", now=clock.t,
-                  answers={sent["question"]: sent["options"][0]["label"]})    # as every client sends it
+                  answers={sent["question"]: answer})    # as every client sends it
     settle(runner, clock, cid)
-    assert responses(fake)[0]["response"]["updatedInput"]["answers"] == {"Pick " + ODD: "yes " + ODD}    # Claude's own
+    updated = responses(fake)[0]["response"]["updatedInput"]
+    assert updated["answers"] == {"Pick " + ODD: "own " + ODD if typed else "yes " + ODD}    # Claude's own words, typed too
+    assert updated["questions"] == [question]    # what Claude asked comes back as it asked it
     said = texts(runner, cid, "asked")
-    assert said == ["Claude asked `Pick %s`: yes %s (page)" % (ODD_SHOWN, ODD_SHOWN)]
+    assert said == ["Claude asked `Pick %s`: %s (page)" % (ODD_SHOWN, said_answer)]
     drawn_views = [{**v, "questions": [{**q, "question": "", "options": [{**o, "label": ""} for o in q["options"]]}
                                        for q in v["questions"]]} for v in views]
     no_bidi(drawn_views, push, drawn, dashboard, said)    # all but the words an answer names, which no client draws
@@ -1874,15 +1878,92 @@ def test_a_plans_words_show_their_bidi_characters_as_escapes_and_it_is_still_all
 
 def test_the_cases_title_on_a_prompt_shows_its_bidi_characters_as_escapes(runner, fake, clock):
     cid, prompt = prompting(runner, fake, clock)
-    # a note's or an ask's title is made one line where it is stored; a finding's title is its text, which a line or
-    # paragraph separator does not end (blocks._LINES)
-    runner.store.update_case(cid, title="look " + ODD)
-    title = "look " + ODD_ONE_LINE
+    runner.store.update_case(cid, title="look " + ODD)    # a finding's title is its text, with whatever it holds
+    title = "look " + ODD_SHOWN
     views = (runner.view(row(runner, cid))["prompts"][0], runner.status_part()["prompts"][0])
     assert [v["title"] for v in views] == [title] * 2    # the page's Needs you row, the TUI's, hk's
     drawn = term.prompt_block(views[1], named=True)
     assert "  case %d on %s: %s" % (cid, views[1]["host"], title) in drawn
     no_bidi(views, drawn)
+    runner.answer(prompt_id=prompt["id"], allow=False, who="page", now=clock.t)
+    settle(runner, clock, cid)
+
+
+# Members of blocks.BIDI by code point (not read from the list): the bidi marks, the separators, the overrides and
+# isolates, and the tag block's first, an ordinary one and its last. Written out, in the form the code writes them.
+BIDI_POINTS = (0x061C, 0x200E, 0x200F, 0x2028, 0x2029, *range(0x202A, 0x202F), *range(0x2066, 0x206A), 0xE0000, 0xE0041,
+               0xE007F)
+EVERY = "".join("p" + chr(cp) for cp in BIDI_POINTS)
+EVERY_SHOWN = "".join("p" + chr(92) + ("u%04x" if cp < 0x10000 else "U%08x") % cp for cp in BIDI_POINTS)
+
+
+def one_question(words):
+    return {"question": "Q" + words, "header": "", "multiSelect": False,
+            "options": [{"label": "L" + words, "description": ""}, {"label": "no", "description": ""}]}
+
+
+def subagent_asks(words):
+    return [{"tool": "Agent", "id": "toolu_agent", "seconds": 0, "input": {"description": words}},
+            {"task": {"id": "task_a7", "tool_use_id": "toolu_agent", "description": words}},
+            {"ask": {**BASH, "agent_id": "task_a7", "parent": "toolu_agent"}, "output": "sub"}]
+
+
+BIDI_FIELDS = [   # (a field of a prompt that comes from outside, the steps that open one holding `words` in it, what a
+    # view carries of it, what comes before the words in it)
+    ("a question's text", lambda words: [{"question": [one_question(words)]}], lambda v: v["questions"][0]["shown"], "Q"),
+    ("an option's label", lambda words: [{"question": [one_question(words)]}],
+     lambda v: v["questions"][0]["options"][0]["shown"], "L"),
+    ("a plan", lambda words: [{"plan": "# " + words}], lambda v: v["shown"], "# "),
+    ("a subagent's label", subagent_asks, lambda v: v["subagent"], ""),
+    ("the tool's name", lambda words: [{"ask": {"tool": "mcp__x__" + words, "input": {"path": "/srv/a"}}}],
+     lambda v: v["tool"], "mcp__x__"),
+    ("the case's title", lambda words: [{"ask": BASH}], lambda v: v["title"], "look "),
+]
+
+
+def test_blocks_bidi_holds_every_character_the_prompts_write_out():
+    from hkcore.blocks import BIDI
+    assert [cp for cp in BIDI_POINTS if not re.match("[%s]" % BIDI, chr(cp))] == []
+
+
+@pytest.mark.parametrize("field, steps, drawn, before", BIDI_FIELDS, ids=[f[0] for f in BIDI_FIELDS])
+def test_every_bidi_character_shows_as_its_escape_in_every_field_of_a_prompt(runner, fake, clock, field, steps, drawn,
+                                                                              before):
+    play(fake, steps(EVERY) + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    if field == "the case's title":
+        runner.store.update_case(cid, title=before + EVERY)
+    views = (runner.view(row(runner, cid))["prompts"][0], runner.status_part()["prompts"][0])
+    assert [drawn(v) for v in views] == [before + EVERY_SHOWN] * 2    # each one as its own escape, on the page and in hk
+    runner.answer(prompt_id=p["id"], allow=False, who="page", now=clock.t)
+    settle(runner, clock, cid)
+
+
+def test_a_typed_deny_reason_shows_its_bidi_characters_as_escapes_on_the_asked_line_and_reaches_claude_as_typed(
+        runner, fake, clock):
+    play(fake, [{"ask": BASH, "output": "never"}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    runner.answer(prompt_id=p["id"], allow=False, message="not " + ODD, who="hk", now=clock.t)
+    settle(runner, clock, cid)
+    assert responses(fake)[0]["response"] == {"behavior": "deny", "message": "not " + ODD}    # Claude reads what was typed
+    said = texts(runner, cid, "asked")
+    assert said == ["Claude asked to run `touch /srv/data/x`: denied (hk): not " + ODD_SHOWN]    # the line every client draws
+    no_bidi(said)
+
+
+def test_a_descriptions_and_a_reasons_odd_characters_are_drawn_as_escapes_by_hk_and_on_the_dashboard(runner, fake, clock):
+    cid, prompt = prompting(runner, fake, clock, {**BASH, "description": "show " + ODD, "decision_reason": "open " + ODD})
+    views = (runner.view(row(runner, cid))["prompts"][0], runner.status_part()["prompts"][0])
+    assert [v["description"] for v in views] == ["show " + ODD_SHOWN] * 2
+    drawn = [line for v in views for line in term.prompt_block(v, named=True)]
+    assert drawn.count("  show " + ODD_SHOWN) == 2 and drawn.count("  Why Claude Code asked: open " + ODD_SHOWN) == 2
+    status = {"verdict": {"text": "1 thing needs you", "need_you": 1, "notes": 0}, "generated": clock.t, "findings": [],
+              "open_cases": [], "agent": runner.status_part()}
+    dashboard = term.render_dashboard(status, 200, False, host=None, hide=set()).splitlines()
+    assert "  Why Claude Code asked: open " + ODD_SHOWN in dashboard    # the dashboard draws the reason, not the description
+    no_bidi(views, drawn, dashboard)
     runner.answer(prompt_id=prompt["id"], allow=False, who="page", now=clock.t)
     settle(runner, clock, cid)
 

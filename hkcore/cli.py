@@ -1971,7 +1971,9 @@ Every allow covers that one call. The id and the verb may come in either order.
   deny [reason]    don't (also: no). Options go before the reason, which keeps any dashes in it.
   answer           for a question: each label goes to the first question that offers it (any case) and can still take it;
                    each --other TEXT is free text for the next question with no answer, in question order. Quote a label
-                   with spaces. Every question needs an answer.
+                   with spaces. A label typed as `hk prompts` draws it is taken too, when no question takes it as
+                   stored: a bidi mark is drawn as an escape such as \\u202e, so quote that label or the shell drops
+                   the backslash. Every question needs an answer.
 --json prints housekeepd's answer. Exit: 0 answered, 2 a wrong command line, or no such prompt waiting, 3 housekeepd not
 answering."""
 
@@ -2326,15 +2328,17 @@ def answers_from_labels(questions, labels, others=()):
 
 
 def _takers(questions, picked, word, form):
-    """(question, label) for each question, in order, that can still take `word`: its first option whose `form`
-    (`label` or `shown`) is `word` in any case, not taken yet, where a single choice has none."""
+    """(question, label) for each question, in order, that can still take `word`: its first option, not taken yet,
+    whose `form` (`label` or `shown`) is `word` in any case; none from a single choice that has an answer."""
     for q in questions:
+        taken = picked.get(q["question"], [])
+        if taken and not q.get("multiSelect"):
+            continue
         options = q.get("options") if isinstance(q.get("options"), list) else []
         offered = [o for o in options if isinstance(o, dict) and isinstance(o.get("label"), str)]
-        match = next((o["label"] for o in offered if isinstance(o.get(form), str) and o[form].lower() == word.lower()),
-                     None)
-        taken = picked.get(q["question"], [])
-        if match is not None and match not in taken and (q.get("multiSelect") or not taken):
+        match = next((o["label"] for o in offered if o["label"] not in taken and isinstance(o.get(form), str)
+                      and o[form].lower() == word.lower()), None)
+        if match is not None:
             yield q["question"], match
 
 

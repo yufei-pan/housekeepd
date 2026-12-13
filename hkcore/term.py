@@ -12,7 +12,7 @@ import time
 import unicodedata
 from types import SimpleNamespace
 
-from hkcore.blocks import BIDI, SPAN, SPAN_LEVELS, Settler, parse, segments, span_level, verdict_text
+from hkcore.blocks import _LINES, BIDI, SPAN, SPAN_LEVELS, Settler, parse, segments, span_level, verdict_text
 from hkcore.config import find_host
 
 SPARKS = "▁▂▃▄▅▆▇█"
@@ -649,6 +649,15 @@ def _question_lines(p):
     return out
 
 
+def _prompt_lines(text):
+    """`text`'s lines as the page's renderer and the push end them (blocks._LINES: `\\n`, `\\r\\n`, `\\r`), not as
+    str.splitlines() does, which also breaks at a form feed, NEL and the rest; no line after a last line ending."""
+    lines = _LINES.split(text)
+    if not lines[-1]:
+        lines.pop()
+    return lines
+
+
 def _differs_note(p):
     """The server's words for why a prompt can't be allowed, or None."""
     return "  " + safe(p["allow_why"]) if p.get("allow_why") else None
@@ -662,7 +671,7 @@ def prompt_block(p, named=False):
     if p.get("kind") == "question":
         out = [safe("%s %s" % (_prompt_lead(p), _prompt_form(p)))] + _question_lines(p)
     else:
-        shown = str(p.get("shown") or "").splitlines() or [""]
+        shown = _prompt_lines(str(p.get("shown") or "")) or [""]
         tail = _cut_tail(p) if p.get("cut") else None
         if len(shown) > 1:
             out = [safe(_prompt_lead(p) + ("" if tail else " " + _prompt_form(p)))]
@@ -675,7 +684,7 @@ def prompt_block(p, named=False):
     if named and p.get("title"):    # which conversation it is, before anyone answers
         out.append("  " + safe("case %s on %s: %s" % (p.get("case"), p.get("host"), p["title"])))
     if p.get("description"):
-        out += ["  " + safe(line) for line in str(p["description"]).splitlines()]
+        out += ["  " + safe(line) for line in _prompt_lines(str(p["description"]))]
     if p.get("why"):    # the server's one line on why Claude Code asked, as it sent it
         out.append("  " + safe(p["why"]))
     note = _differs_note(p)

@@ -741,6 +741,20 @@ def test_a_bidi_mark_in_a_prompts_why_or_description_is_drawn_as_the_server_wrot
     assert prompt_lines(raw)[-1] == "  Why Claude Code asked: open\ufffd x"
 
 
+def test_a_prompts_text_ends_a_line_where_the_page_and_the_push_end_it():
+    # str.splitlines() also breaks at a vertical tab, a form feed, the file, group and record separators and NEL; the
+    # page's renderer and the push (blocks._LINES) end a line at \n, \r\n and \r only, so hk draws one line there
+    fffd = chr(0xFFFD)    # what safe() shows for each of them
+    odd = "a\x0bb\x0cc\x1cd\x1de\x1ef\x85g"
+    one = fffd.join("abcdefg")
+    plan = prompt_view(kind="plan", say="Claude proposes a plan", shown=odd)
+    assert term.prompt_block(plan) == ["prompt 7: Claude proposes a plan `%s` (hk prompt 7 allow, or deny [reason])" % one]
+    assert term.prompt_block(prompt_view(shown="x\r\ny\rz\n")) == [    # the last line's ending starts no line
+        "prompt 7: Claude wants to run (hk prompt 7 allow, or deny [reason])", "    x", "    y", "    z"]
+    assert term.prompt_block(prompt_view(description=odd + "\nh\r\n")) == [
+        "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow, or deny [reason])", "  " + one, "  h"]
+
+
 def test_a_prompt_with_escapes_says_so_and_keeps_its_allow_form():
     mark = "Not printable ASCII is shown as an escape."
     st = with_prompts(prompt_view(shown="echo hi \\u202e; rm x", mark=mark))
@@ -1458,7 +1472,7 @@ def test_none_open_and_what_could_not_be_read_are_said():
 
 
 def test_session_names_are_drawn_safe():
-    st = claude_status([_session("evil\x1b]0;owned\x07‮", "waiting")])
+    st = claude_status([_session("evil\x1b]0;owned\x07\u202e", "waiting")])
     out = render_dashboard(st, 200, True)
-    assert "\x1b]" not in out and "\x07" not in out and "‮" not in out
+    assert "\x1b]" not in out and "\x07" not in out and "\u202e" not in out
     assert "evil�]0;owned��" in plain(out)

@@ -1390,10 +1390,12 @@ class AgentRunner:
             raise AllowRefused(ALLOW_WHY)    # at the source: an old page, the API and a typed allow read redacted text too
         if not allow:
             typed = str(message) if message is not None and str(message).strip() else ""
-            outcome = "denied (%s): %s" % (who, typed) if typed else "denied (%s)" % who
+            seen = self._seen(typed)
+            # the asked line is one line every client draws: the reason shows as escapes there, as a typed answer does
+            outcome = "denied (%s): %s" % (who, bidi_escaped(seen)) if typed else "denied (%s)" % who
             sent = scrub.redact(typed, self.config.secrets())    # a deny reason reaches Claude: through the door
             return self._settle(row["id"], asked, "denied", {"behavior": "deny", "message": sent or DENIED},
-                                self._seen(typed), who, now, outcome)
+                                seen, who, now, outcome)
         updated, picked = asked["input"], {}
         if row["kind"] == "question":
             chosen = self._chosen(updated, answers)
@@ -1550,7 +1552,9 @@ class AgentRunner:
         secrets early in it that shrink the rest below PROMPT_WHY_MAX characters, shows a shorter line, its end gone,
         with no ellipsis: rare, and nothing a redaction hides shows."""
         name = request.get("tool_name") if isinstance(request.get("tool_name"), str) else "tool"
-        tool = bidi_escaped(self._seen(one_line(name)))[:LABEL_MAX]    # escaped where stored, as `why`: every client
+        # escaped where stored, as `why`, so every client shows the same: a separator is written out before the name is
+        # made one line, not turned into a space by it
+        tool = one_line(bidi_escaped(self._seen(name)))[:LABEL_MAX]
         kind = PROMPT_KINDS.get(name, "tool")
         tool_input = request.get("input", {})
         raw = _raw_of(kind, name, tool_input)
@@ -2377,7 +2381,8 @@ class AgentRunner:
         Code asked (`why_line`), which every client shows as it comes. A plan's and a question's `shown`, the case's
         `title` and what clients draw of each question (`_questions_view`) have their characters of blocks.BIDI written
         out as escapes (`bidi_escaped`), as `tool`, `description`, `subagent` and `why` have where they are stored, so
-        every client draws the words as sent and none reads one reversed or hidden."""
+        every client draws the words as sent and none reads one reversed or hidden. A separator in the title is written
+        out before the title is made one line, as in every other text, and not turned into a space."""
         views, open_prompts = [], self.store.open_prompts(case_id)
         if case_id is None:    # the status sees every open prompt: the memo keeps those and no others
             self._differs_memo = {p["id"]: self._differs_memo[p["id"]] for p in open_prompts
@@ -2393,9 +2398,8 @@ class AgentRunner:
             over = cut and len(shown) > SHOWN_MAX
             case = self._case(p["case_id"])
             views.append({"id": p["id"], "case": p["case_id"], "host": case["host"],
-                          "title": bidi_escaped(self._seen(one_line(case["title"] or "")))[:LABEL_MAX],
-                          "kind": p["kind"],
-                          "tool": p["tool"], "say": _say_of(p["kind"], p["tool"], self._here),
+                          "title": one_line(bidi_escaped(self._seen(case["title"] or "")))[:LABEL_MAX],
+                          "kind": p["kind"], "tool": p["tool"], "say": _say_of(p["kind"], p["tool"], self._here),
                           "shown": shown[:SHOWN_MAX] if over else shown, "cut": over, "differs": differs,
                           "allow_why": ALLOW_WHY if differs and p["kind"] != "question" else "",
                           "description": p["description"], "subagent": p["subagent"], "why": why_line(p["kind"], p["why"]),
