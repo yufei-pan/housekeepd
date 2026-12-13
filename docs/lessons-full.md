@@ -2367,13 +2367,18 @@ entries go last, in the same commit as the change:
   by a new exported `bidiEscaped` from a class equal to `blocks.BIDI`, held to `blocks.bidi_escaped` by a test over
   every code point (all 142 members, the neighbours of each range, and one text of all the rest). `term.safe()` and
   `defuse()` write them out where they showed U+FFFD, then make every other control character U+FFFD (`defuse()` keeps
-  `\n` and `\t`); `hk` and the TUI end a multi-line part's lines at `\n`, `\r\n` and `\r` only
-  (`term.lines`), so a separator, a vertical tab, a form feed, NEL and U+001C to U+001E no longer break a line there. A
+  `\n` and `\t`); `hk` and the TUI end a multi-line part's lines, and the server a proposed tool's diff's, at `\n`, `\r\n` and
+  `\r` only (`blocks.lines`, named `term.lines` in the terminal code), so a separator, a vertical tab, a form feed,
+  NEL and U+001C to U+001E no longer break a line there. A title or a why that the server takes as a text's first
+  line, and the first lines of a settled note's why, still end at any line break `str.splitlines()` knows: a title is
+  its text's first line by design, and the detail holds the whole text. A
   push's title, body and button labels are written out after the redaction (a separator in a one-line form is a space,
   as before). A button's `data-action`, a chart's `data-spec` and a link's or an image's target get the markup escape
   alone, so a bidi control in a button's argument is sent as the tool wrote it, no longer as U+FFFD, and an edit box
   holds the text as stored. `bidi_escaped` moves to `blocks.py` beside `BIDI` (`agent.bidi_escaped` still resolves).
-  What the API serves stays as stored (the table of every outside text's forms is in docs/design.md). The line a Noise
+  What the API serves stays as stored, but for the server-side escapes the Lesson names (a prompt's own stored texts,
+  its case title, a question's header and an option's description, and `shown`); the table of every outside text's
+  forms is in docs/design.md. The line a Noise
   or Should have pushed tap writes into a host's notes and the case's timeline (`quoted_title`) gets a space for each of
   these characters, as it does for a control character; it is neither written out nor redacted there, and the door
   redacts the notes where they are served, as for every text. `hk`'s and the TUI's printed text, a push's text and a
@@ -2400,11 +2405,12 @@ entries go last, in the same commit as the change:
 - Lesson: a rewrite that only changes how characters show is made by the functions each client already draws outside
   text through, one per language from one list, the page's copy held to the list by a test over every code point; the
   API serves text as stored, so nothing a client parses, matches or sends back carries the rewrite, and a text nobody
-  listed is covered. 2026-11-03's "computed once by the server and sent as data" holds wherever the server can send
+  listed is covered. 2026-11-03's "computed once by the server and shipped as data" holds wherever the server can send
   the result; where a client must parse the text itself, it uses one list held by a parity test, and plain fields use
-  that same function rather than a second mechanism. A client that parses a text (markdown emphasis, colour spans)
-  reads it as it came and writes the escape last: parse, then escape, since an escape ends in a hex digit, a word
-  character, and moves where an emphasis opens or closes. What the page reads back as data (a data attribute, a link's
+  that same function rather than a second mechanism. The page's markdown (its emphasis and colour spans) reads a
+  text as it came and writes the escape last: parse, then escape, since an escape ends in a hex digit, a word
+  character, and moves where an emphasis opens or closes. The terminal's colour spans and code spans come out the same
+  either way: their patterns have no boundary rule, and an escape holds none of their delimiters. What the page reads back as data (a data attribute, a link's
   target, an edit box) is not drawn and keeps the text. The clients' and the push sender's one-line forms flatten
   first (a control character or a separator a space) and rewrite after; a prompt's stored fields are the exception:
   they are written out before they are made one line (2026-12-13 "A text a client draws and sends back is two
