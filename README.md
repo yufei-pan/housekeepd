@@ -1413,7 +1413,9 @@ Each is explained in `docs/limitations.md`.
   opens in that range doesn't push; before a tap, once that key has pushed, its later ports there come back amber with
   no push. An unlisted fixed UDP port inside the range is keyed with them.
 - A site `tool.toml` that sets `[params]` replaces the public tool's whole `[params]` table.
-- Every turn in `auto`, the scout's included, has only the model's judgment and the classifier against planted text.
+- Every turn in `auto`, the scout's included, has only the model's judgment and the classifier against planted text;
+  an `hk` command that changes something takes no tap there: the classifier judges it, a turn's reboot included (it is
+  told to block a reboot your message didn't ask for).
 - In a `secret_paths` file, a password marked only by its section or parent name, or one that doesn't look like a key
   under a plain name, is redacted only as its whole line: keep it under a password, token or secret name.
 - A `secret_paths` value that looks like a key and starts or ends with a word (`Password...`) hides that word in other
@@ -1474,7 +1476,13 @@ Each is explained in `docs/limitations.md`.
   page shows the why once it lands.
 - Every agent turn, the scout's included, runs as root. Its rules narrow what it does, but they don't wall it in. Your
   own Claude Code settings apply to its turns too, so a rule that blocks reads of your key folder holds there; other
-  secret files, and routes your rules don't name, stay open to it.
+  secret files, and routes your rules don't name, stay open to it. A walk of the root by a bare ` /` (`du /`, `grep -r
+  x /`) is stopped by no rule of ours, so the turn's mode decides: in `auto` it can wait for the classifier's review
+  (Claude Code's permissions page, "Read-only commands", doesn't say when it doesn't), in `default`, as far as that page
+  says, a prompt (it says the built-in read-only set runs without one on paths in the working folders; neither is seen
+  on a real walk). The agent's instructions tell the turn not to, since the walk would wake the disks behind an
+  off-limits path. A turn that clears the whole environment (`env -i`, `sudo`), or posts to `/api/run` itself with the
+  CLI token it can read, reaches housekeepd as if you had typed it.
 - Turns taken in a terminal with `claude --resume` are in Claude's session, but not in the case's timeline.
 - Resuming in a terminal during a page turn gives the session two writers, and a later resume may miss one branch.
 - On a bad network, a Send whose answer the page didn't hear and then a second Send sends the same words twice (two
@@ -1483,7 +1491,7 @@ Each is explained in `docs/limitations.md`.
   status row (never a button).
 - A script run by hand on the distro's own interpreter, with no unit, has no inventory row; its port shows on the
   interpreter's package row.
-- The agent's Claude can load a skill without a prompt; what the skill then does goes through the same rules and taps.
+- The agent's Claude can load a skill without a prompt; what the skill then does goes through the same rules.
 - An agent turn can message your other live Claude sessions with no tap; the receiver treats it as information, not orders.
 - A daily look can push the same matter as a `--security` filing held for the digest, half an hour before it, or as a
   security case a finding opened while the look ran.
@@ -1597,9 +1605,12 @@ Each is explained in `docs/limitations.md`.
 - A hog's note has no Dismiss: it goes by itself once the process calms down.
 - A look opened at a disk-trend warn ("fills in about N h") becomes the detector's case: it has no Dismiss, and
   Resolve does not close it while the warn shows.
-- A Claude turn's `hk run` of a `person_only` tool or a restart that is no fix is refused once the command you allowed
-  goes on in the background (started there, moved there after its timeout, or still running after its turn): the turn
-  can run it again in the foreground, which asks you again.
+- A Claude turn's restart that is no fix (a unit that stops or isolates the host, a unit on your no-restart list, any
+  unit while that list can't be read) is refused with the door's words, even if a prompt of Claude Code's own comes up
+  for it and you allow it (none seen: the only prompts seen for such a restart came from an ask rule the core no longer
+  has), and you run it yourself (`hk run`, or the page's Tools list); written so the environment is cleared (`env -i`,
+  `sudo`), or posted to `/api/run` with the CLI token a root turn can read, it reaches housekeepd as if you had typed it
+  and runs.
 - The scout reads the web as every turn can, so planted text could steer it as it could any turn in `auto`: only the
   model and the classifier stand in the way (see Known limits).
 - A session's `shell` link opens its zellij session on whatever tab zellij last showed, not the session's own tab:
