@@ -16,7 +16,8 @@ import time
 
 import pytest
 
-from hk_testlib import HK, KERNEL_CANARY, FakeFeeds, kernel_entries, kernel_records, load_run, make_tool, py39
+from hk_testlib import (HK, KERNEL_CANARY, FakeFeeds, kernel_entries, kernel_records, load_run, make_tool, py39,
+                        redhat_entries, redhat_records, rpm_vercmp)
 import hkinv
 from hkinv import OsInfo
 from hkcore import blocks
@@ -140,7 +141,24 @@ class Host(World):
         if argv[:2] == ["dpkg-query", "-L"]:
             self.calls.append(list(argv))
             return 0, "".join("%s\n" % f for n in argv[2:] for f in self.files.get(n, ())), ""
+        if argv[:2] == ["rpm", "--eval"] and ("rpm", "--eval") not in self.answers:
+            self.calls.append(list(argv))
+            return 0, "%d\n" % rpm_said(argv[2]), ""
         return super().__call__(argv, timeout, errors)
+
+
+RPM_ASKED = re.compile(r'%\{lua: local c = rpm\.vercmp\("(.*)", "(.*)"\) if c == 0 then c = rpm\.vercmp\("(.*)", "(.*)"\) end '
+                       r'print\(c\)\}')
+
+
+def rpm_said(text):
+    """What a real rpm printed for the CVE tool's question (rpm_vercmp: rpm 4.14, 4.16 and 4.19 alike); a pair none was
+    asked is the test's own mistake, so it fails it."""
+    va, vb, ra, rb = RPM_ASKED.fullmatch(text).groups()
+    pair = ("%s-%s" % (va, ra), "%s-%s" % (vb, rb))
+    said = rpm_vercmp()
+    assert pair in said, "no real rpm answer for %s against %s: read it (tests/fixtures/cve/rpm-vercmp.json)" % pair
+    return said[pair]
 
 
 def kev_key(carrier, cve=A):
@@ -224,7 +242,8 @@ def host(tmp_path):
 
 def go(tool, host, fake, argv=(), **feeds):
     out = io.StringIO()
-    made = cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, tracker=fake.tracker, ubuntu=fake.ubuntu, pause=lambda s: None, **feeds)
+    made = cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, tracker=fake.tracker, ubuntu=fake.ubuntu, redhat=fake.redhat,
+                          pause=lambda s: None, **feeds)
     rc = tool.main(list(argv), run=host, feeds=made, out=out, root=str(host.root))
     return Out(rc, out.getvalue())
 
@@ -1764,10 +1783,12 @@ def test_a_kernel_no_package_owns_is_named_not_asked(tool, host, fake):
     assert r.not_asked() == ["the running kernel"] and "; 1 more not asked; " in r.card[0]
 
 
-RPM_OWNERS = "kernel-core\t/lib/modules/%s/vmlinuz\nsystemd\t/usr/lib/systemd/systemd\n" % RELEASE
+ROCKY_KERNEL = "5.14.0-687.55.1.el9_8"    # below the fixture's dnf notice (687.59.1) and past both canaries' fixes
+ROCKY_RELEASE = ROCKY_KERNEL + ".x86_64"    # `uname -r` of kernel-core at that version (checked in rockylinux:9)
+RPM_OWNERS = "kernel-core\t/lib/modules/%s/vmlinuz\nsystemd\t/usr/lib/systemd/systemd\n" % ROCKY_RELEASE
 
 
-RPM_QA = ("kernel-core\t0:5.14.0-1\tkernel-5.14.0-1.src.rpm\nopenssl\t1:3.0.7-1\topenssl-3.0.7-1.src.rpm\n"
+RPM_QA = ("kernel-core\t0:%s\tkernel-%s.src.rpm\nopenssl\t1:3.0.7-1\topenssl-3.0.7-1.src.rpm\n" % (ROCKY_KERNEL, ROCKY_KERNEL) +
           "docker-ce\t0:27.0-1\tdocker-ce-27.0-1.src.rpm\nvpn-client\t0:1.8-1\tvpn-client-1.8-1.src.rpm\n"
           "epel-extra\t0:2.0-1\tepel-extra-2.0-1.src.rpm\nmedia-tool\t0:1.0-1\tmedia-tool-1.0-1.src.rpm\n"
           "local-app\t0:0.1-1\t(none)\nwebd\t0:1.0-1\twebd-1.0-1.src.rpm\n")
@@ -1775,70 +1796,78 @@ UPDATEINFO = ("baseos", "appstream", "epel", "docker-ce-stable")    # their cach
 NO_UPDATEINFO = ("vpn-stable",)    # `minimal` (install media) has no cache folder at all
 
 
-def rocky(host, age_days=0, updateinfo=UPDATEINFO, no_updateinfo=NO_UPDATEINFO):
-    host.put("etc/os-release", 'ID=rocky\nVERSION_ID=9.8\nID_LIKE="rhel centos fedora"\nPRETTY_NAME="Rocky Linux 9.8"\n')
+def rocky(host, fake, age_days=0, updateinfo=UPDATEINFO, no_updateinfo=NO_UPDATEINFO, kernel=ROCKY_KERNEL, release="9.8"):
+    """A Rocky host of `release` running kernel-core at `kernel`, and the list holding Red Hat's canary for RHEL 8 and 9,
+    as the real list does (the fake holds its real record)."""
+    host.put("etc/os-release", 'ID=rocky\nVERSION_ID=%s\nID_LIKE="rhel centos fedora"\nPRETTY_NAME="Rocky Linux %s"\n'
+             % (release, release))
     when = time.time() - age_days * 86400
     for repo, files in [(r, ("repomd.xml", "ab12-updateinfo.xml.zck")) for r in updateinfo] + \
             [(r, ("repomd.xml", "cd34-primary.xml.zck")) for r in no_updateinfo]:
         cache_repo(host.root, repo + "-0123456789abcdef", files, when)
-    host.answers[("rpm", "-qa")] = (0, RPM_QA, "")
-    host.answers[("rpm", "-qf")] = (0, RPM_OWNERS, "")
+    host.answers[("uname",)] = (0, kernel + ".x86_64\n", "")
+    host.answers[("rpm", "-qa")] = (0, RPM_QA.replace(ROCKY_KERNEL, kernel), "")
+    host.answers[("rpm", "-qf", "--qf", hkinv.RPM_FORMAT)] = (0, "kernel-core\t0:%s\tkernel-%s.src.rpm\n" % (kernel, kernel), "")
+    host.answers[("rpm", "-qf")] = (0, RPM_OWNERS.replace(ROCKY_KERNEL, kernel), "")    # after rpm's own record of the
+    #   kernel's package, which asks with the same two words
     host.answers[("rpm", "-ql")] = (0, "/usr/lib/modules/x\n", "")
     host.answers[("rpm", "-q", "--qf")] = (0, "".join("%s\tx86_64\n" % line.split("\t")[0] for line in RPM_QA.splitlines())
                                            + "kernel\tx86_64\n", "")    # dnf's notices name `kernel`, rpm's list
+    redhat_list(fake, "CVE-2024-1086")
     host.answers[("dnf", "-C", "-q", "updateinfo", "list")] = (0, (HK / "tests/fixtures/cve/dnf-list.txt").read_text(), "")
     host.answers[("dnf", "-C", "-q", "updateinfo", "info")] = (0, (HK / "tests/fixtures/cve/dnf-info.txt").read_text(), "")
     host.answers[("dnf", "-C", "-q", "repoquery")] = (0, (HK / "tests/fixtures/cve/dnf-repoquery.txt").read_text(), "")
 
 
 def test_rocky_uses_dnf_not_osv(tool, host, fake):
-    rocky(host)
+    rocky(host, fake)
     fake.add_kev("CVE-2026-52935", "Linux", "Kernel")
     r = go(tool, host, fake)
     assert not fake.batches() and not osv_bodies(fake)
     # dnf's update names the fix; the installed version is rpm's, its epoch 0 left out as dnf leaves it
-    assert r.findings[kev_key("kernel", "CVE-2026-52935")].text.endswith("kernel-core 5.14.0-1; fixed in 5.14.0-687.59.1.el9_8")
+    assert r.findings[kev_key("kernel", "CVE-2026-52935")].text.endswith(
+        "kernel-core %s; fixed in 5.14.0-687.59.1.el9_8" % ROCKY_KERNEL)
     assert r.rc == 0, r.text
     assert "Asked 7 of 8" in r
 
 
 def test_a_dnf_update_with_no_machine_names_no_fix_version_and_kernels_side_by_side_no_version(tool, host, fake):
-    rocky(host)
-    host.answers[("rpm", "-qa")] = (0, RPM_QA + "kernel-core\t0:5.14.0-2\tkernel-5.14.0-2.src.rpm\n", "")
+    rocky(host, fake)
+    host.answers[("rpm", "-qa")] = (0, RPM_QA + "kernel-core\t0:5.14.0-687.50.1.el9_8\tkernel-5.14.0-687.50.1.el9_8.src.rpm\n", "")
     host.answers[("dnf", "-C", "-q", "updateinfo", "list")] = (0, "RLSA-2026:86033 Important/Sec. kernel-core-5.14.0-687.59.1.el9_8\n", "")
     fake.add_kev("CVE-2026-52935", "Linux", "Kernel")
     assert go(tool, host, fake).findings[kev_key("kernel", "CVE-2026-52935")].text.endswith("): kernel-core; a fix exists")
 
 
 def test_a_dnf_update_with_an_epoch_names_it_on_both_versions(tool, host, fake):
-    rocky(host)
+    rocky(host, fake)
     host.answers[("rpm", "-qa")] = (0, RPM_QA.replace("kernel-core\t0:", "kernel-core\t1:"), "")
     host.answers[("dnf", "-C", "-q", "updateinfo", "list")] = (
         0, "RLSA-2026:86033 Important/Sec. kernel-core-1:5.14.0-687.59.1.el9_8.x86_64\n", "")
     fake.add_kev("CVE-2026-52935", "Linux", "Kernel")
     text = go(tool, host, fake).findings[kev_key("kernel", "CVE-2026-52935")].text
-    assert text.endswith("): kernel-core 1:5.14.0-1; fixed in 1:5.14.0-687.59.1.el9_8")
+    assert text.endswith("): kernel-core 1:%s; fixed in 1:5.14.0-687.59.1.el9_8" % ROCKY_KERNEL)
 
 
 def test_two_binaries_of_one_source_rpm_are_one_carrier(tool, host, fake):
     """dnf lists each notice once per binary (kernel and kernel-core, both built from the kernel's source RPM): one update
     fixes both, so they are one member named by the source, its words naming both."""
-    rocky(host)
-    host.answers[("rpm", "-qa")] = (0, RPM_QA + "kernel\t0:5.14.0-1\tkernel-5.14.0-1.src.rpm\n", "")
+    rocky(host, fake)
+    host.answers[("rpm", "-qa")] = (0, RPM_QA + "kernel\t0:%s\tkernel-%s.src.rpm\n" % (ROCKY_KERNEL, ROCKY_KERNEL), "")
     host.running(60, "/usr/sbin/webd", maps=["/usr/lib/modules/x"])    # the one file every package lists: both run
     host.answers[("rpm", "-qf")] = (0, RPM_OWNERS + "webd\t/usr/sbin/webd\n", "")
     fake.add_kev("CVE-2026-52935", "Linux", "Kernel")
     r = go(tool, host, fake)
     key = kev_key("kernel", "CVE-2026-52935")
     assert set(r.findings) == {key} and r.findings[key].group == "cve:kev/kernel"
-    assert "kernel 5.14.0-1" in r.findings[key].text and "kernel-core 5.14.0-1" in r.findings[key].text
+    assert "kernel %s" % ROCKY_KERNEL in r.findings[key].text and "kernel-core %s" % ROCKY_KERNEL in r.findings[key].text
     assert r.findings[key].head == "CVEs known exploited: kernel, kernel-core"
 
 
 def test_an_exposed_binary_of_a_source_rpm_is_the_source_carrier_on_the_network_tier(tool, host, fake):
     """The same rule as the known-exploited tier's: sshd runs from openssh-server, built from the source RPM openssh, so its
     member is `cve:net/openssh:<ID>` (not the binary package's name), and one update of that source is one case."""
-    rocky(host)
+    rocky(host, fake)
     host.answers[("rpm", "-qa")] = (0, RPM_QA + "openssh-server\t0:9.0-1\topenssh-9.0-1.src.rpm\n", "")
     host.answers[("rpm", "-q", "--qf")] = (0, host.answers[("rpm", "-q", "--qf")][1] + "openssh-server\tx86_64\n", "")
     host.answers[("dnf", "-C", "-q", "updateinfo", "list")] = (0, "RLSA-2026:86033 Important/Sec. openssh-server-9.0-2.el9.x86_64\n", "")
@@ -1852,7 +1881,7 @@ def test_an_exposed_binary_of_a_source_rpm_is_the_source_carrier_on_the_network_
 
 
 def test_rocky_severity_rates_an_exposed_program(tool, host, fake):
-    rocky(host)
+    rocky(host, fake)
     host.answers[("dnf", "-C", "-q", "updateinfo", "list")] = (0, "RLSA-2026:86033 Important/Sec. webd-1.0-2.el9.x86_64\n"
                                                                   "RLSA-2026:93930 Moderate/Sec.  webd-1.0-3.el9.x86_64\n", "")
     host.proc(50, "/usr/sbin/webd")
@@ -1864,7 +1893,7 @@ def test_rocky_severity_rates_an_exposed_program(tool, host, fake):
 
 
 def test_stale_dnf_cache_is_not_answered_exit_3(tool, host, fake):
-    rocky(host, age_days=4)
+    rocky(host, fake, age_days=4)
     r = go(tool, host, fake)
     assert r.rc == 3 and not [c for c in host.calls if c[0] == "dnf"]
     f = r.findings["cve:not-asked"]
@@ -1873,20 +1902,20 @@ def test_stale_dnf_cache_is_not_answered_exit_3(tool, host, fake):
 
 
 def test_no_dnf_cache_is_not_answered(tool, host, fake):
-    rocky(host, updateinfo=(), no_updateinfo=())
+    rocky(host, fake, updateinfo=(), no_updateinfo=())
     r = go(tool, host, fake)
     assert r.rc == 3 and "dnf's cache holds no repository" in r.findings["cve:not-asked"].text
 
 
 def test_a_cache_with_no_updateinfo_anywhere_is_not_answered(tool, host, fake):
-    rocky(host, updateinfo=(), no_updateinfo=("baseos", "appstream"))
+    rocky(host, fake, updateinfo=(), no_updateinfo=("baseos", "appstream"))
     r = go(tool, host, fake)
     assert r.rc == 3 and "dnf's cache holds no updateinfo" in r.findings["cve:not-asked"].text
     assert not [c for c in host.calls if c[:4] == ["dnf", "-C", "-q", "updateinfo"]]
 
 
 def test_rpm_says_only_what_was_asked(tool, host, fake):
-    rocky(host)
+    rocky(host, fake)
     r = go(tool, host, fake, ["--detail"])
     assert "Asked 7 of 8" in r and r.not_asked()[0] == "1 vpn-stable"    # a repository whose cache has no updateinfo
     assert "1 package no repository has" in r    # @commandline; the install media's `minimal` counts as the distribution's
@@ -1894,14 +1923,14 @@ def test_rpm_says_only_what_was_asked(tool, host, fake):
 
 
 def test_rpm_repositories_with_no_updateinfo_are_each_labelled(tool, host, fake):
-    rocky(host, updateinfo=("baseos", "appstream"), no_updateinfo=("epel", "docker-ce-stable", "vpn-stable"))
+    rocky(host, fake, updateinfo=("baseos", "appstream"), no_updateinfo=("epel", "docker-ce-stable", "vpn-stable"))
     r = go(tool, host, fake, ["--detail"])
     assert "Asked 5 of 8" in r
     assert all(("1 " + repo) in r.text for repo in ("epel", "docker-ce-stable", "vpn-stable"))
 
 
 def test_a_repoquery_that_fails_is_not_answered_but_keeps_the_notices(tool, host, fake):
-    rocky(host)
+    rocky(host, fake)
     fake.add_kev("CVE-2026-52935", "Linux", "Kernel")
     host.answers[("dnf", "-C", "-q", "repoquery")] = (1, "", "Cache-only enabled but no cache\n")
     r = go(tool, host, fake, ["--detail"])
@@ -1912,21 +1941,21 @@ def test_a_repoquery_that_fails_is_not_answered_but_keeps_the_notices(tool, host
 
 
 def test_a_package_dnf_does_not_list_is_counted_not_assumed(tool, host, fake):
-    rocky(host)
+    rocky(host, fake)
     host.answers[("rpm", "-qa")] = (0, RPM_QA + "stray-pkg\t0:abcd-1\t(none)\n", "")
     r = go(tool, host, fake, ["--detail"])
     assert "Asked 7 of 9" in r and "1 origin not known" in r
 
 
 def test_gpg_pubkey_is_a_key_not_a_package(tool, host, fake):
-    rocky(host)
+    rocky(host, fake)
     host.answers[("rpm", "-qa")] = (0, RPM_QA + "gpg-pubkey\t0:abcd-1\t(none)\ngpg-pubkey\t0:ef01-2\t(none)\n", "")
     r = go(tool, host, fake, ["--detail"])
     assert "Asked 7 of 8" in r and "origin not known" not in r and r.rc == 0
 
 
 def test_a_package_installed_outside_dnf_has_no_repository_not_a_failed_read(tool, host, fake):
-    rocky(host)
+    rocky(host, fake)
     host.answers[("rpm", "-qa")] = (0, RPM_QA + "vendor-rpm\t0:1.0-1\t(none)\n", "")
     host.answers[("dnf", "-C", "-q", "repoquery")] = (0, (HK / "tests/fixtures/cve/dnf-repoquery.txt").read_text() + "\nvendor-rpm\t\n\n", "")
     r = go(tool, host, fake, ["--detail"])
@@ -1935,7 +1964,7 @@ def test_a_package_installed_outside_dnf_has_no_repository_not_a_failed_read(too
 
 
 def test_dnf_that_fails_is_not_answered(tool, host, fake):
-    rocky(host)
+    rocky(host, fake)
     host.answers[("dnf", "-C", "-q", "updateinfo", "list")] = (1, "", "Cache-only enabled but no cache\n")
     r = go(tool, host, fake)
     assert r.rc == 3 and "dnf did not answer" in r.findings["cve:not-asked"].text
@@ -2235,14 +2264,14 @@ def test_a_pacman_uname_that_fails_is_the_running_kernel_not_answering(tool, hos
     assert kernel_reads(fake) == []
 
 
-def test_a_debian_or_dnf_host_reads_no_kernel_record(tool, host, fake):
+def test_a_debian_host_reads_no_kernel_record_and_a_rocky_host_reads_red_hats_not_osvs(tool, host, fake):
     kernel_list(fake)
     r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and kernel_reads(fake) == [] and "Running kernel" not in r
-    rocky(host)
+    assert r.rc == 0 and kernel_reads(fake) == [] and "Running kernel" not in r and not redhat_reads(fake)
+    rocky(host, fake)
     fake.requests.clear()
     r = go(tool, host, fake, ["--detail"])
-    assert kernel_reads(fake) == [] and "Running kernel" not in r
+    assert kernel_reads(fake) == [] and "Running kernel %s: " % ROCKY_KERNEL in r and redhat_reads(fake)
 
 
 def test_an_expected_kernel_member_prints_no_finding_and_counts(tool, host, fake):
@@ -2261,6 +2290,306 @@ def test_the_kernels_records_are_read_before_a_batch_that_spends_the_budget(tool
     assert r.rc == 3 and "budget" in r.findings["cve:not-asked"].text
     assert CANARY_KEY in r.findings and "Running kernel 6.19.10: 1 of the 1" in r
     assert [q[1] for q in fake.requests][:4] == ["/kev", "/tracker", "/v1/vulns/" + KERNEL_CANARY, "/v1/querybatch"]
+
+
+# -- the running kernel of a RHEL-family host, by Red Hat's record of each of the list's kernel entries ----------------
+
+def redhat_list(fake, *cves):
+    """KEV holds the real kernel entries `cves` as read 2026-12-12 (all 38 when none is named), and Red Hat their real
+    records."""
+    entries, records = redhat_entries(), redhat_records()
+    listed = {e["cveID"] for e in fake.kev_doc["vulnerabilities"]}
+    for cve in cves or sorted(records):
+        if cve not in listed:
+            fake.kev_doc["vulnerabilities"].append(entries[cve])
+        fake.redhat_records[cve] = records[cve]
+    fake.kev_doc["count"] = len(fake.kev_doc["vulnerabilities"])
+
+
+def redhat_reads(fake):
+    return [q[1][len("/redhat/"):].rsplit(".json", 1)[0] for q in fake.requests if q[1].startswith("/redhat/")]
+
+
+def quiet_dnf(host):
+    """dnf lists no notice: on 2026-12-12 the Rocky 9 host's distribution had not shipped Red Hat's fix."""
+    host.answers[("dnf", "-C", "-q", "updateinfo", "list")] = (0, "", "")
+    host.answers[("dnf", "-C", "-q", "updateinfo", "info")] = (0, "", "")
+
+
+BUG = "CVE-2026-52910"    # the kernel bug the list added on 2026-12-09, which started this
+BUG_KEY = kev_key("kernel", BUG)
+BUG_TEXT = BUG + " known exploited (Linux Kernel): "
+TODAY = "5.14.0-741.33.1.el9_9"    # what the Rocky 9 host ran on 2026-12-12
+RHEL9 = "Red Hat Enterprise Linux 9"
+
+
+def rhel9_only(record, released=(), states=()):
+    """`record` (a real one) with its RHEL 9 entries replaced by `released` package NEVRs and `states` (package, word)
+    pairs, each in the record's own shape."""
+    fix = dict(next(e for e in record["affected_release"] if e["product_name"] == RHEL9))
+    return dict(record, affected_release=[e for e in record["affected_release"] if e["product_name"] != RHEL9]
+                + [dict(fix, package=p) for p in released],
+                package_state=[e for e in record.get("package_state", []) if e["product_name"] != RHEL9]
+                + [{"product_name": RHEL9, "fix_state": w, "package_name": n, "cpe": "cpe:/o:redhat:enterprise_linux:9"}
+                   for n, w in states])
+
+
+def deferred():
+    """Red Hat's record of BUG as read on 2026-12-10: no RHEL 9 fix yet, its word `Fix deferred`."""
+    return rhel9_only(redhat_records()[BUG], states=[("kernel", "Fix deferred")])
+
+
+def kernel_detail(r):
+    return r.text.split("**The running kernel, by the known-exploited list**")[1].split("**")[0]
+
+
+def test_the_rocky_9_host_on_12_12_has_one_finding_naming_red_hats_fix(tool, host, fake):
+    """The real list and Red Hat's real records: of the 38 kernel entries, the bug that started this is open, fixed in
+    Red Hat's 741.35.1 that Rocky had not shipped; 12 are not judged, all from before RHEL 9 or with no record."""
+    rocky(host, fake, kernel=TODAY)
+    quiet_dnf(host)
+    redhat_list(fake)
+    r = go(tool, host, fake, ["--detail"])
+    f = r.findings[BUG_KEY]
+    assert r.rc == 0 and list(r.findings) == [BUG_KEY]
+    assert (f.level, f.kind, f.group) == ("warn", "security", "cve:kev/kernel")
+    assert f.text == BUG_TEXT + "kernel-core %s; fixed in 5.14.0-741.35.1.el9_9" % TODAY
+    assert "warn [cve:kev/kernel] CVEs known exploited: kernel-core" in r
+    assert "; 1 known exploited, 1 of them running; " in r.card[0] and "; 12 kernel CVEs not judged" in r.card[0]
+    assert ("Running kernel %s: 1 of the 26 known-exploited kernel CVEs Red Hat judges for this release is open; 12 more "
+            "are not judged" % TODAY) in r
+    detail = kernel_detail(r)
+    assert ("kernel-core %s holds the release %s.x86_64, judged by Red Hat's records for %s" % (TODAY, TODAY, RHEL9)) in detail
+    assert "- Open: %s (fixed in 5.14.0-741.35.1.el9_9)\n" % BUG in detail
+    assert len(detail.split("- Not open: ")[1].split("\n")[0].split(", ")) == 15 and "CVE-2026-31431" in detail
+    assert len(detail.split("- Red Hat says not affected: ")[1].split("\n")[0].split(", ")) == 10
+    assert "- Not judged, Red Hat has no record: CVE-2020-0041\n" in detail
+    assert len(detail.split("- Not judged, no kernel entry for this release: ")[1].split("\n")[0].split(", ")) == 11
+    reads = redhat_reads(fake)
+    assert reads[0] == "CVE-2024-1086" and sorted(reads) == sorted(redhat_records()) and not kernel_reads(fake)
+    assert all(q[0] == "GET" and q[3] == "" for q in fake.requests if q[1].startswith("/redhat/"))    # the ID alone leaves
+
+
+def test_with_red_hats_record_of_12_10_the_same_key_says_no_fix_yet_in_red_hats_word(tool, host, fake):
+    rocky(host, fake, kernel=TODAY)
+    quiet_dnf(host)
+    redhat_list(fake)
+    fake.redhat_records[BUG] = deferred()
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 0 and list(r.findings) == [BUG_KEY]
+    assert r.findings[BUG_KEY].text == BUG_TEXT + "kernel-core %s; no fix yet (Red Hat: fix deferred)" % TODAY
+    assert "- Open: %s (no fix yet, Red Hat: fix deferred)\n" % BUG in kernel_detail(r)
+    assert "1 of the 26 known-exploited kernel CVEs Red Hat judges for this release is open" in r
+
+
+@pytest.mark.parametrize("kernel", ["5.14.0-741.35.1.el9_9", "5.14.0-741.36.1.el9_9"])
+def test_a_rocky_9_kernel_at_or_past_red_hats_fix_has_no_finding(tool, host, fake, kernel):
+    rocky(host, fake, kernel=kernel)
+    quiet_dnf(host)
+    redhat_list(fake)
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 0 and not r.findings and "none known exploited" in r
+    assert "Running kernel %s: none of the 26 known-exploited kernel CVEs Red Hat judges for this release is open" % kernel in r
+
+
+DNF_CVE = "CVE-2026-52935"    # a CVE of the real dnf fixture's kernel notice RLSA-2026:86033 (kernel-core 687.59.1)
+
+
+def dnf_cve_record():
+    """Red Hat's record of DNF_CVE, made from BUG's real one: its RHEL 9 fix is the notice's."""
+    return dict(rhel9_only(redhat_records()[BUG], ["kernel-0:5.14.0-687.59.1.el9_8"]), name=DNF_CVE)
+
+
+def real_dnf(host, on=True):
+    """dnf's real notices (tests/fixtures/cve), or none: the fix is installed, so dnf lists nothing."""
+    for verb in ("list", "info"):
+        host.answers[("dnf", "-C", "-q", "updateinfo", verb)] = (
+            0, (HK / ("tests/fixtures/cve/dnf-%s.txt" % verb)).read_text() if on else "", "")
+
+
+def test_dnfs_own_notice_and_red_hats_verdict_are_one_member_through_the_fix_and_the_reboot(tool, host, fake):
+    """One key, `cve:kev/kernel:<ID>`, from Red Hat's fix to the reboot: before the distribution ships it (Red Hat alone),
+    once it does (dnf's real notice beside Red Hat), with the fix installed and not booted (dnf lists nothing again), and
+    none once the host runs it. The words name the fix once."""
+    def run(kernel, installed, dnf):
+        rocky(host, fake, kernel=kernel)
+        host.answers[("rpm", "-qa")] = (0, RPM_QA.replace(ROCKY_KERNEL, kernel) + "".join(
+            "kernel-core\t0:%s\tkernel-%s.src.rpm\n" % (v, v) for v in installed), "")
+        real_dnf(host, dnf)
+        return go(tool, host, fake)
+    fake.add_kev(DNF_CVE, "Linux", "Kernel")
+    fake.redhat_records[DNF_CVE] = dnf_cve_record()
+    key, fix = kev_key("kernel", DNF_CVE), "fixed in 5.14.0-687.59.1.el9_8"
+    before, shipped = run(ROCKY_KERNEL, (), False), run(ROCKY_KERNEL, (), True)
+    side_by_side = run(ROCKY_KERNEL, ("5.14.0-687.50.1.el9_8",), True)
+    installed, rebooted = run(ROCKY_KERNEL, ("5.14.0-687.59.1.el9_8",), False), run("5.14.0-687.59.1.el9_8", (ROCKY_KERNEL,), False)
+    for r in (before, shipped, side_by_side, installed):
+        assert r.rc == 0 and set(r.findings) == {key}
+    assert before.findings[key].text.endswith("): kernel-core %s; %s" % (ROCKY_KERNEL, fix))
+    assert shipped.findings[key].text.endswith("): kernel-core %s; %s" % (ROCKY_KERNEL, fix))    # dnf's and Red Hat's one
+    assert side_by_side.findings[key].text.endswith("): kernel-core; " + fix)    # dnf's line, with no version, once
+    assert installed.findings[key].text == before.findings[key].text
+    assert rebooted.rc == 0 and not rebooted.findings
+
+
+def test_dnfs_notice_alone_gives_the_same_key_as_with_red_hats_verdict(tool, host, fake):
+    rocky(host, fake)
+    real_dnf(host)
+    fake.add_kev(DNF_CVE, "Linux", "Kernel")    # Red Hat has no record of it: not judged, and dnf's notice stands alone
+    alone = go(tool, host, fake, ["--detail"])
+    fake.redhat_records[DNF_CVE] = dnf_cve_record()
+    both = go(tool, host, fake, ["--detail"])
+    assert set(alone.findings) == set(both.findings) == {kev_key("kernel", DNF_CVE)}
+    assert "Not judged, Red Hat has no record: %s" % DNF_CVE in alone and "Open: %s" % DNF_CVE in both
+
+
+def test_a_rocky_8_kernel_is_judged_by_rhel_8s_records(tool, host, fake):
+    rocky(host, fake, kernel="4.18.0-553.190.1.el8_10", release="8.10")
+    quiet_dnf(host)
+    redhat_list(fake)
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 0 and list(r.findings) == [BUG_KEY]
+    assert r.findings[BUG_KEY].text == BUG_TEXT + "kernel-core 4.18.0-553.190.1.el8_10; fixed in 4.18.0-553.197.1.el8_10"
+    assert "judged by Red Hat's records for Red Hat Enterprise Linux 8" in r and redhat_reads(fake)[0] == "CVE-2024-1086"
+
+
+def test_an_alma_10_kernel_with_red_hats_affected_and_no_fix_is_a_finding_in_its_word(tool, host, fake):
+    """RHEL 10's record of the bug has no fix and says `Affected`: the user's "affected, no fix yet"."""
+    rocky(host, fake, kernel="6.12.0-211.40.1.el10_2")
+    host.put("etc/os-release", 'ID="almalinux"\nVERSION_ID="10.2"\nID_LIKE="rhel centos fedora"\nPRETTY_NAME="AlmaLinux 10.2"\n')
+    quiet_dnf(host)
+    redhat_list(fake)
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 0 and set(r.findings) == {BUG_KEY, kev_key("kernel", "CVE-2025-39964"), kev_key("kernel", "CVE-2026-53266")}
+    assert r.findings[BUG_KEY].text == BUG_TEXT + "kernel-core 6.12.0-211.40.1.el10_2; no fix yet (Red Hat: affected)"
+    assert r.findings[kev_key("kernel", "CVE-2026-53266")].text.endswith("; fixed in 6.12.0-211.59.1.el10_2")
+    assert redhat_reads(fake)[0] == "CVE-2026-31431"    # RHEL 10's canary
+
+
+def test_red_hat_not_answering_is_exit_3_and_keeps_the_hits_judged_before(tool, host, fake):
+    rocky(host, fake, kernel=TODAY)
+    quiet_dnf(host)
+    redhat_list(fake, BUG, "CVE-2026-53362")    # read after the canary and CVE-2026-31431, in that order
+    fake.replies["/redhat"] = [("pass",)] * 3 + [("status", 500)] * 3
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 3 and r.findings["cve:not-asked"].text == "Red Hat did not answer (HTTP 500)"
+    assert r.findings["cve:not-asked"].level == "note" and "Not answered: Red Hat did not answer (HTTP 500)" in r.card
+    assert BUG_KEY in r.findings and "Running kernel" not in r and not r.metrics
+    assert redhat_reads(fake) == ["CVE-2024-1086", "CVE-2026-31431", BUG] + ["CVE-2026-53362"] * 3
+
+
+@pytest.mark.parametrize("change", ["off the list", "renamed", "no record", "no fix listed", "another fix", "a state"])
+def test_red_hats_kernel_canary_failing_is_not_answered_and_prints_no_verdict(tool, host, fake, change):
+    rocky(host, fake, kernel=TODAY)
+    quiet_dnf(host)
+    redhat_list(fake)
+    entries, canary = fake.kev_doc["vulnerabilities"], "CVE-2024-1086"
+    real = redhat_records()[canary]
+    if change == "off the list":
+        entries[:] = [e for e in entries if e["cveID"] != canary]
+        fake.kev_doc["count"] = len(entries)
+    elif change == "renamed":
+        next(e for e in entries if e["cveID"] == canary)["product"] = "Linux Kernel"
+    elif change == "no record":
+        del fake.redhat_records[canary]
+    elif change == "no fix listed":
+        fake.redhat_records[canary] = rhel9_only(real)
+    elif change == "another fix":
+        fake.redhat_records[canary] = rhel9_only(real, ["kernel-0:5.14.0-427.13.2.el9_4"])
+    else:
+        fake.redhat_records[canary] = rhel9_only(real, states=[("kernel", "Affected")])
+    r = go(tool, host, fake, ["--detail"])
+    why = " is not a kernel entry on the list" if change in ("off the list", "renamed") else \
+        "'s record does not list the kernel fix 5.14.0-427.13.1.el9_4 for Red Hat Enterprise Linux 9"
+    assert r.rc == 3 and "Not answered: Red Hat's kernel records did not answer (%s%s)" % (canary, why) in r.card
+    assert list(r.findings) == ["cve:not-asked"] and "Running kernel" not in r
+    assert redhat_reads(fake) == ([] if change in ("off the list", "renamed") else [canary])
+
+
+def test_each_reason_red_hat_can_not_tell_is_named_and_counted(tool, host, fake):
+    rocky(host, fake, kernel=TODAY)
+    quiet_dnf(host)
+    real = redhat_records()[BUG]
+    odd = {"CVE-2026-1001": rhel9_only(real, ["kernel-0:5.14.0-741.35.1.el9_9"], [("kernel", "Affected")]),
+           "CVE-2026-1002": rhel9_only(real, states=[("kernel", "Fixed")]),
+           "CVE-2026-1003": rhel9_only(real, ["kernel-1:5.14.0-741.35.1.el9_9"]),
+           "CVE-2026-1004": dict(real, affected_release=real["affected_release"] + [{"product_name": RHEL9, "package": 9}])}
+    for cve, record in odd.items():
+        fake.add_kev(cve, "Linux", "Kernel")
+        fake.redhat_records[cve] = dict(record, name=cve)
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 0 and not r.findings and "; 4 kernel CVEs not judged" in r.card[0]
+    detail = kernel_detail(r)
+    for cve, why in zip(odd, ("entries that disagree", "a state not known", "a fix whose version isn't read",
+                              "an entry of an unknown shape")):
+        assert "- Not judged, %s: %s\n" % (why, cve) in detail
+
+
+def test_a_kernel_red_hat_does_not_build_is_not_asked(tool, host, fake):
+    """A kernel built from another source (ELRepo's kernel-ml) is no version of Red Hat's `kernel`: Not asked."""
+    rocky(host, fake)
+    redhat_list(fake)
+    host.answers[("rpm", "-qf", "--qf", hkinv.RPM_FORMAT)] = (
+        0, "kernel-ml-core\t0:6.12.1-1.el9.elrepo\tkernel-ml-6.12.1-1.el9.elrepo.src.rpm\n", "")
+    host.answers[("rpm", "-qf")] = (0, RPM_OWNERS.replace("kernel-core", "kernel-ml-core"), "")
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 0 and "the running kernel" in r.not_asked() and not redhat_reads(fake) and "Running kernel" not in r
+
+
+@pytest.mark.parametrize("os_release", ['ID=centos\nVERSION_ID="7"\nID_LIKE="rhel fedora"\n',    # no canary for 7
+                                        'ID=rocky\nVERSION_ID=\nID_LIKE="rhel centos fedora"\n'])
+def test_a_rhel_family_release_with_no_canary_is_not_asked(tool, host, fake, os_release):
+    rocky(host, fake)
+    host.put("etc/os-release", os_release)
+    redhat_list(fake)
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 0 and "the running kernel" in r.not_asked() and not redhat_reads(fake)
+    assert not [c for c in host.calls if c[:2] == ["rpm", "--eval"]]
+
+
+def test_a_fedora_host_asks_red_hat_nothing(tool, host, fake):
+    rocky(host, fake)
+    host.put("etc/os-release", 'ID=fedora\nVERSION_ID=43\nPRETTY_NAME="Fedora Linux 43"\n')
+    redhat_list(fake)
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 0 and not redhat_reads(fake) and "Running kernel" not in r and "the running kernel" not in r.text
+    assert not [c for c in host.calls if c[:4] == ["rpm", "-qf", "--qf", hkinv.RPM_FORMAT]]
+
+
+def test_rpm_that_cannot_compare_is_not_answered(tool, host, fake):
+    rocky(host, fake, kernel=TODAY)
+    host.answers[("rpm", "--eval")] = (1, "", "error: lua script failed")
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 3 and "Not answered: rpm did not answer (its version compare failed)" in r
+    assert "Running kernel" not in r and list(r.findings) == ["cve:not-asked"]
+
+
+def test_each_pair_is_compared_once_with_version_and_release_apart(tool, host, fake):
+    rocky(host, fake, kernel=TODAY)
+    quiet_dnf(host)
+    redhat_list(fake)
+    go(tool, host, fake)
+    asked = [c[2] for c in host.calls if c[:2] == ["rpm", "--eval"]]
+    assert len(asked) == len(set(asked)) == 16    # RHEL 9's 16 fixes: CVE-2026-31431's two among them, and one that
+    #   CVE-2024-50302 and CVE-2024-53197 share, asked once
+    assert ('%{lua: local c = rpm.vercmp("5.14.0", "5.14.0") if c == 0 then c = rpm.vercmp("741.33.1.el9_9", '
+            '"741.35.1.el9_9") end print(c)}') in asked
+
+
+def test_rpm_that_cannot_name_the_kernels_package_is_the_running_kernel_not_answering(tool, host, fake):
+    rocky(host, fake)
+    host.answers[("rpm", "-qf", "--qf", hkinv.RPM_FORMAT)] = (1, "", "error: rpmdb open failed")
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 3 and "the running kernel did not answer (rpm's record of its package not read)" in r
+    assert not redhat_reads(fake)
+
+
+def test_an_expected_rhel_kernel_member_prints_no_finding_and_counts(tool, host, fake):
+    rocky(host, fake, kernel=TODAY)
+    quiet_dnf(host)
+    redhat_list(fake, BUG)
+    r = go(tool, host, fake, ["expected=" + BUG_KEY])
+    assert r.rc == 0 and not r.findings and "1 expected" in r
 
 
 def test_vercmp_that_fails_is_the_tracker_not_answering(tool, host, fake):
@@ -4083,8 +4412,8 @@ def told_facts(tool, n=2):
     one in its triage, one not read, one that says the flaw stands), and a known-exploited package Debian rates
     unimportant, which a service runs. With n=2 the unrated records are three, one of them exposed by both programs, one
     tunnel has two reasons, and the exposure not known is three entries, one program's on two ports."""
-    k = tool.Kernel("7.3.6-arch1-1", "7.3.6", not_open=["CVE-2024-36971"], no_ranges=["CVE-2016-5195"],
-                    no_record=["CVE-2010-3904"][:n - 1])
+    k = tool.Kernel("7.3.6-arch1-1", "7.3.6", not_open=["CVE-2024-36971"],
+                    not_judged={tool.OSV_NO_RANGES: ["CVE-2016-5195"], tool.OSV_NO_RECORD: ["CVE-2010-3904"][:n - 1]})
     webd = tool.Subject("webd", UBUNTU, "1.0-1", packages={"webd"}, orphans={"webd"}, runs=True,
                         exposed={("", "webd"): {"tcp/8443"}})
     with_ubuntu(webd, A, "not-affected")

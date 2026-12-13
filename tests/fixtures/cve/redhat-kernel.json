@@ -1,0 +1,1774 @@
+{
+ "note": "Red Hat's record of each of the known-exploited list's 38 kernel entries, read 2026-12-12 through GET https://access.redhat.com/hydra/rest/securitydata/cve/<CVE>.json: `name`, `threat_severity` and `public_date` kept, the other top-level keys left out, and of `affected_release` and `package_state` the entries of Red Hat Enterprise Linux 8, 9 and 10 and of 9.6 Extended Update Support, each whole. CVE-2020-0041 is Red Hat's 404, whose body was a JSON string, kept as it came. `kev` is the list's one kernel entry added since kev-kernel.json was cut (2026-12-09), cut the same way.",
+ "kev": [
+  {
+   "cveID": "CVE-2026-52910",
+   "vendorProject": "Linux",
+   "product": "Kernel",
+   "vulnerabilityName": "Linux Kernel BPF Reuseport Race Condition Vulnerability",
+   "dateAdded": "2026-12-09",
+   "shortDescription": "Linux Kernel contains a race condition in the BPF reuseport ",
+   "requiredAction": "Apply mitigations in accordance with vendor instructions.",
+   "dueDate": "2026-12-12",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "Yes",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2026-52910",
+   "cwes": [
+    "CWE-362"
+   ]
+  }
+ ],
+ "records": {
+  "CVE-2010-3904": {
+   "name": "CVE-2010-3904",
+   "threat_severity": "Important",
+   "public_date": "2010-10-19T00:00:00Z",
+   "affected_release": []
+  },
+  "CVE-2013-2094": {
+   "name": "CVE-2013-2094",
+   "threat_severity": "Important",
+   "public_date": "2013-05-14T00:00:00Z",
+   "affected_release": [],
+   "package_state": []
+  },
+  "CVE-2013-2596": {
+   "name": "CVE-2013-2596",
+   "threat_severity": "Important",
+   "public_date": "2013-04-09T00:00:00Z",
+   "affected_release": [],
+   "package_state": []
+  },
+  "CVE-2013-6282": {
+   "name": "CVE-2013-6282"
+  },
+  "CVE-2014-0196": {
+   "name": "CVE-2014-0196",
+   "threat_severity": "Important",
+   "public_date": "2014-05-01T00:00:00Z",
+   "affected_release": [],
+   "package_state": []
+  },
+  "CVE-2014-3153": {
+   "name": "CVE-2014-3153",
+   "threat_severity": "Important",
+   "public_date": "2014-06-04T00:00:00Z",
+   "affected_release": [],
+   "package_state": []
+  },
+  "CVE-2016-5195": {
+   "name": "CVE-2016-5195",
+   "threat_severity": "Important",
+   "public_date": "2016-10-19T00:00:00Z",
+   "affected_release": [],
+   "package_state": []
+  },
+  "CVE-2017-1000253": {
+   "name": "CVE-2017-1000253",
+   "threat_severity": "Important",
+   "public_date": "2017-09-26T00:00:00Z",
+   "affected_release": [],
+   "package_state": []
+  },
+  "CVE-2018-14634": {
+   "name": "CVE-2018-14634",
+   "threat_severity": "Important",
+   "public_date": "2018-09-25T17:00:00Z",
+   "affected_release": [],
+   "package_state": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8"
+    }
+   ]
+  },
+  "CVE-2019-13272": {
+   "name": "CVE-2019-13272",
+   "threat_severity": "Important",
+   "public_date": "2019-07-16T00:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2019-08-07T00:00:00Z",
+     "advisory": "RHSA-2019:2405",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-80.7.2.rt9.154.el8_0"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2019-08-07T00:00:00Z",
+     "advisory": "RHSA-2019:2405",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-80.7.2.rt9.154.el8_0"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2019-08-07T00:00:00Z",
+     "advisory": "RHSA-2019:2411",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-80.7.2.el8_0"
+    }
+   ],
+   "package_state": []
+  },
+  "CVE-2019-2215": {
+   "name": "CVE-2019-2215",
+   "threat_severity": "Moderate",
+   "public_date": "2019-10-16T00:00:00Z",
+   "package_state": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "fix_state": "Not affected",
+     "package_name": "kernel-rt",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8"
+    }
+   ]
+  },
+  "CVE-2020-0041": "{\"message\":\"Not Found\"}",
+  "CVE-2021-0920": {
+   "name": "CVE-2021-0920",
+   "threat_severity": "Important",
+   "public_date": "2021-07-28T00:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2022-03-10T00:00:00Z",
+     "advisory": "RHSA-2022:0819",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-348.20.1.rt7.150.el8_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2022-03-10T00:00:00Z",
+     "advisory": "RHSA-2022:0819",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-348.20.1.rt7.150.el8_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2022-03-10T00:00:00Z",
+     "advisory": "RHSA-2022:0825",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-348.20.1.el8_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2022-03-14T00:00:00Z",
+     "advisory": "RHSA-2022:0849",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kpatch-patch"
+    }
+   ],
+   "package_state": [
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9"
+    }
+   ]
+  },
+  "CVE-2021-1048": {
+   "name": "CVE-2021-1048",
+   "threat_severity": "Important",
+   "public_date": "2021-09-02T00:00:00Z",
+   "package_state": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "fix_state": "Not affected",
+     "package_name": "kernel-rt",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9"
+    }
+   ]
+  },
+  "CVE-2021-22555": {
+   "name": "CVE-2021-22555",
+   "threat_severity": "Important",
+   "public_date": "2021-07-07T00:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2021-08-10T00:00:00Z",
+     "advisory": "RHSA-2021:3088",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-305.12.1.rt7.84.el8_4"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2021-08-10T00:00:00Z",
+     "advisory": "RHSA-2021:3088",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-305.12.1.rt7.84.el8_4"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2021-08-10T00:00:00Z",
+     "advisory": "RHSA-2021:3044",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kpatch-patch"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2021-08-10T00:00:00Z",
+     "advisory": "RHSA-2021:3057",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-305.12.1.el8_4"
+    }
+   ],
+   "package_state": [
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9"
+    }
+   ]
+  },
+  "CVE-2021-22600": {
+   "name": "CVE-2021-22600",
+   "threat_severity": "Moderate",
+   "public_date": "2021-12-15T00:00:00Z",
+   "package_state": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "fix_state": "Not affected",
+     "package_name": "kernel-rt",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "fix_state": "Not affected",
+     "package_name": "kernel-rt",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9"
+    }
+   ]
+  },
+  "CVE-2021-3493": {
+   "name": "CVE-2021-3493",
+   "threat_severity": "Moderate",
+   "public_date": "2021-04-16T00:00:00Z",
+   "package_state": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "fix_state": "Not affected",
+     "package_name": "kernel-rt",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9"
+    }
+   ]
+  },
+  "CVE-2022-0185": {
+   "name": "CVE-2022-0185",
+   "threat_severity": "Important",
+   "public_date": "2022-01-18T18:41:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2022-01-19T00:00:00Z",
+     "advisory": "RHSA-2022:0176",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-348.12.2.rt7.143.el8_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2022-01-19T00:00:00Z",
+     "advisory": "RHSA-2022:0176",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-348.12.2.rt7.143.el8_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2022-01-19T00:00:00Z",
+     "advisory": "RHSA-2022:0188",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-348.12.2.el8_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2022-01-24T00:00:00Z",
+     "advisory": "RHSA-2022:0232",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kpatch-patch"
+    }
+   ],
+   "package_state": [
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "fix_state": "Not affected",
+     "package_name": "kernel-rt",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9"
+    }
+   ]
+  },
+  "CVE-2022-0492": {
+   "name": "CVE-2022-0492",
+   "threat_severity": "Important",
+   "public_date": "2022-02-07T00:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2022-03-10T00:00:00Z",
+     "advisory": "RHSA-2022:0819",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-348.20.1.rt7.150.el8_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2022-03-10T00:00:00Z",
+     "advisory": "RHSA-2022:0819",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-348.20.1.rt7.150.el8_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2022-03-10T00:00:00Z",
+     "advisory": "RHSA-2022:0825",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-348.20.1.el8_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2022-03-14T00:00:00Z",
+     "advisory": "RHSA-2022:0849",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kpatch-patch"
+    }
+   ],
+   "package_state": [
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "fix_state": "Not affected",
+     "package_name": "kernel-rt",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9"
+    }
+   ]
+  },
+  "CVE-2022-0847": {
+   "name": "CVE-2022-0847",
+   "threat_severity": "Important",
+   "public_date": "2022-03-07T12:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2022-03-10T00:00:00Z",
+     "advisory": "RHSA-2022:0819",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-348.20.1.rt7.150.el8_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2022-03-10T00:00:00Z",
+     "advisory": "RHSA-2022:0819",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-348.20.1.rt7.150.el8_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2022-03-10T00:00:00Z",
+     "advisory": "RHSA-2022:0825",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-348.20.1.el8_5"
+    }
+   ],
+   "package_state": [
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "fix_state": "Not affected",
+     "package_name": "kernel-rt",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9"
+    }
+   ]
+  },
+  "CVE-2022-0995": {
+   "name": "CVE-2022-0995",
+   "threat_severity": "Important",
+   "public_date": "2022-03-11T05:30:00Z",
+   "package_state": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "fix_state": "Not affected",
+     "package_name": "kernel-rt",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "fix_state": "Not affected",
+     "package_name": "kernel-rt",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9"
+    }
+   ]
+  },
+  "CVE-2022-2586": {
+   "name": "CVE-2022-2586",
+   "threat_severity": "Moderate",
+   "public_date": "2022-08-09T17:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2022-11-08T00:00:00Z",
+     "advisory": "RHSA-2022:7444",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-425.3.1.rt7.213.el8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2022-11-08T00:00:00Z",
+     "advisory": "RHSA-2022:7444",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-425.3.1.rt7.213.el8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2022-11-08T00:00:00Z",
+     "advisory": "RHSA-2022:7683",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-425.3.1.el8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2022-11-15T00:00:00Z",
+     "advisory": "RHSA-2022:8267",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-162.6.1.el9_1"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2022-11-15T00:00:00Z",
+     "advisory": "RHSA-2022:7933",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::nfv",
+     "package": "kernel-rt-0:5.14.0-162.6.1.rt21.168.el9_1"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2022-11-15T00:00:00Z",
+     "advisory": "RHSA-2022:7933",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::realtime",
+     "package": "kernel-rt-0:5.14.0-162.6.1.rt21.168.el9_1"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2022-11-15T00:00:00Z",
+     "advisory": "RHSA-2022:8267",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-162.6.1.el9_1"
+    }
+   ],
+   "package_state": []
+  },
+  "CVE-2023-0266": {
+   "name": "CVE-2023-0266",
+   "threat_severity": "Important",
+   "public_date": "2023-01-13T06:30:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2023-04-04T00:00:00Z",
+     "advisory": "RHSA-2023:1584",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-425.19.2.rt7.230.el8_7"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2023-04-04T00:00:00Z",
+     "advisory": "RHSA-2023:1584",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-425.19.2.rt7.230.el8_7"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2023-04-04T00:00:00Z",
+     "advisory": "RHSA-2023:1566",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-425.19.2.el8_7"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2023-04-05T00:00:00Z",
+     "advisory": "RHSA-2023:1659",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kpatch-patch"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2023-03-27T00:00:00Z",
+     "advisory": "RHSA-2023:1470",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-162.22.2.el9_1"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2023-03-27T00:00:00Z",
+     "advisory": "RHSA-2023:1469",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::nfv",
+     "package": "kernel-rt-0:5.14.0-162.22.2.rt21.186.el9_1"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2023-03-27T00:00:00Z",
+     "advisory": "RHSA-2023:1469",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::realtime",
+     "package": "kernel-rt-0:5.14.0-162.22.2.rt21.186.el9_1"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2023-03-27T00:00:00Z",
+     "advisory": "RHSA-2023:1470",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-162.22.2.el9_1"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2023-03-27T00:00:00Z",
+     "advisory": "RHSA-2023:1471",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kpatch-patch"
+    }
+   ],
+   "package_state": []
+  },
+  "CVE-2023-0386": {
+   "name": "CVE-2023-0386",
+   "threat_severity": "Important",
+   "public_date": "2023-01-24T10:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2023-04-04T00:00:00Z",
+     "advisory": "RHSA-2023:1584",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-425.19.2.rt7.230.el8_7"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2023-04-04T00:00:00Z",
+     "advisory": "RHSA-2023:1584",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-425.19.2.rt7.230.el8_7"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2023-04-04T00:00:00Z",
+     "advisory": "RHSA-2023:1566",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-425.19.2.el8_7"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2023-04-05T00:00:00Z",
+     "advisory": "RHSA-2023:1659",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kpatch-patch"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2023-04-11T00:00:00Z",
+     "advisory": "RHSA-2023:1703",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-162.23.1.el9_1"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2023-04-11T00:00:00Z",
+     "advisory": "RHSA-2023:1691",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::nfv",
+     "package": "kernel-rt-0:5.14.0-162.23.1.rt21.186.el9_1"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2023-04-11T00:00:00Z",
+     "advisory": "RHSA-2023:1691",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::realtime",
+     "package": "kernel-rt-0:5.14.0-162.23.1.rt21.186.el9_1"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2023-04-10T00:00:00Z",
+     "advisory": "RHSA-2023:1681",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kpatch-patch"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2023-04-11T00:00:00Z",
+     "advisory": "RHSA-2023:1703",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-162.23.1.el9_1"
+    }
+   ],
+   "package_state": []
+  },
+  "CVE-2024-1086": {
+   "name": "CVE-2024-1086",
+   "threat_severity": "Important",
+   "public_date": "2024-01-31T00:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2024-04-02T00:00:00Z",
+     "advisory": "RHSA-2024:1614",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-513.24.1.rt7.326.el8_9"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2024-04-02T00:00:00Z",
+     "advisory": "RHSA-2024:1614",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-513.24.1.rt7.326.el8_9"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2024-04-02T00:00:00Z",
+     "advisory": "RHSA-2024:1607",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-513.24.1.el8_9"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2024-04-30T00:00:00Z",
+     "advisory": "RHSA-2024:2394",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-427.13.1.el9_4"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2024-04-30T00:00:00Z",
+     "advisory": "RHSA-2024:2394",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::nfv",
+     "package": "kernel-0:5.14.0-427.13.1.el9_4"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2024-04-30T00:00:00Z",
+     "advisory": "RHSA-2024:2394",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::realtime",
+     "package": "kernel-0:5.14.0-427.13.1.el9_4"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2024-04-30T00:00:00Z",
+     "advisory": "RHSA-2024:2394",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-427.13.1.el9_4"
+    }
+   ],
+   "package_state": []
+  },
+  "CVE-2024-36971": {
+   "name": "CVE-2024-36971",
+   "threat_severity": "Important",
+   "public_date": "2024-06-10T00:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2024-08-08T00:00:00Z",
+     "advisory": "RHSA-2024:5102",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-553.16.1.rt7.357.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2024-08-08T00:00:00Z",
+     "advisory": "RHSA-2024:5102",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-553.16.1.rt7.357.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2024-08-08T00:00:00Z",
+     "advisory": "RHSA-2024:5101",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-553.16.1.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2024-08-20T00:00:00Z",
+     "advisory": "RHSA-2024:5522",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kpatch-patch"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2024-08-15T00:00:00Z",
+     "advisory": "RHSA-2024:5363",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-427.31.1.el9_4"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2024-08-15T00:00:00Z",
+     "advisory": "RHSA-2024:5363",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::nfv",
+     "package": "kernel-0:5.14.0-427.31.1.el9_4"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2024-08-15T00:00:00Z",
+     "advisory": "RHSA-2024:5363",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::realtime",
+     "package": "kernel-0:5.14.0-427.31.1.el9_4"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2024-08-15T00:00:00Z",
+     "advisory": "RHSA-2024:5363",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-427.31.1.el9_4"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2024-08-19T00:00:00Z",
+     "advisory": "RHSA-2024:5523",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kpatch-patch"
+    }
+   ],
+   "package_state": []
+  },
+  "CVE-2024-50302": {
+   "name": "CVE-2024-50302",
+   "threat_severity": "Moderate",
+   "public_date": "2024-11-19T00:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2025-03-10T00:00:00Z",
+     "advisory": "RHSA-2025:2474",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-553.44.1.rt7.385.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2025-03-10T00:00:00Z",
+     "advisory": "RHSA-2025:2474",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-553.44.1.rt7.385.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2025-03-10T00:00:00Z",
+     "advisory": "RHSA-2025:2473",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-553.44.1.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-03-11T00:00:00Z",
+     "advisory": "RHSA-2025:2627",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-503.31.1.el9_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-03-11T00:00:00Z",
+     "advisory": "RHSA-2025:2627",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::nfv",
+     "package": "kernel-0:5.14.0-503.31.1.el9_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-03-11T00:00:00Z",
+     "advisory": "RHSA-2025:2627",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::realtime",
+     "package": "kernel-0:5.14.0-503.31.1.el9_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-03-11T00:00:00Z",
+     "advisory": "RHSA-2025:2627",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-503.31.1.el9_5"
+    }
+   ],
+   "package_state": [
+    {
+     "product_name": "Red Hat Enterprise Linux 10",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:10"
+    }
+   ]
+  },
+  "CVE-2024-53104": {
+   "name": "CVE-2024-53104",
+   "threat_severity": "Moderate",
+   "public_date": "2024-12-02T00:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 10",
+     "release_date": "2025-05-26T00:00:00Z",
+     "advisory": "RHSA-2025:8137",
+     "cpe": "cpe:/o:redhat:enterprise_linux:10.0",
+     "package": "kernel-0:6.12.0-55.13.1.el10_0"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2025-02-10T00:00:00Z",
+     "advisory": "RHSA-2025:1230",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-553.40.1.rt7.381.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2025-02-10T00:00:00Z",
+     "advisory": "RHSA-2025:1230",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-553.40.1.rt7.381.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2025-02-11T00:00:00Z",
+     "advisory": "RHSA-2025:1266",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-553.40.1.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2025-02-18T00:00:00Z",
+     "advisory": "RHSA-2025:1657",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kpatch-patch"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-02-11T00:00:00Z",
+     "advisory": "RHSA-2025:1262",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-503.23.2.el9_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-02-11T00:00:00Z",
+     "advisory": "RHSA-2025:1262",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::nfv",
+     "package": "kernel-0:5.14.0-503.23.2.el9_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-02-11T00:00:00Z",
+     "advisory": "RHSA-2025:1262",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::realtime",
+     "package": "kernel-0:5.14.0-503.23.2.el9_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-02-11T00:00:00Z",
+     "advisory": "RHSA-2025:1262",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-503.23.2.el9_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-02-13T00:00:00Z",
+     "advisory": "RHSA-2025:1433",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kpatch-patch"
+    }
+   ]
+  },
+  "CVE-2024-53150": {
+   "name": "CVE-2024-53150",
+   "threat_severity": "Moderate",
+   "public_date": "2024-12-24T00:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2025-04-15T00:00:00Z",
+     "advisory": "RHSA-2025:3894",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-553.50.1.rt7.391.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2025-04-15T00:00:00Z",
+     "advisory": "RHSA-2025:3894",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-553.50.1.rt7.391.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2025-04-15T00:00:00Z",
+     "advisory": "RHSA-2025:3893",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-553.50.1.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-04-16T00:00:00Z",
+     "advisory": "RHSA-2025:3937",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-503.38.1.el9_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-04-16T00:00:00Z",
+     "advisory": "RHSA-2025:3937",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::nfv",
+     "package": "kernel-0:5.14.0-503.38.1.el9_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-04-16T00:00:00Z",
+     "advisory": "RHSA-2025:3937",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::realtime",
+     "package": "kernel-0:5.14.0-503.38.1.el9_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-04-16T00:00:00Z",
+     "advisory": "RHSA-2025:3937",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-503.38.1.el9_5"
+    }
+   ],
+   "package_state": [
+    {
+     "product_name": "Red Hat Enterprise Linux 10",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:10"
+    }
+   ]
+  },
+  "CVE-2024-53197": {
+   "name": "CVE-2024-53197",
+   "threat_severity": "Important",
+   "public_date": "2024-12-27T00:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2025-03-10T00:00:00Z",
+     "advisory": "RHSA-2025:2474",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-553.44.1.rt7.385.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2025-03-10T00:00:00Z",
+     "advisory": "RHSA-2025:2474",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-553.44.1.rt7.385.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2025-03-10T00:00:00Z",
+     "advisory": "RHSA-2025:2473",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-553.44.1.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-03-11T00:00:00Z",
+     "advisory": "RHSA-2025:2627",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-503.31.1.el9_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-03-11T00:00:00Z",
+     "advisory": "RHSA-2025:2627",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::nfv",
+     "package": "kernel-0:5.14.0-503.31.1.el9_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-03-11T00:00:00Z",
+     "advisory": "RHSA-2025:2627",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::realtime",
+     "package": "kernel-0:5.14.0-503.31.1.el9_5"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-03-11T00:00:00Z",
+     "advisory": "RHSA-2025:2627",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-503.31.1.el9_5"
+    }
+   ],
+   "package_state": [
+    {
+     "product_name": "Red Hat Enterprise Linux 10",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:10"
+    }
+   ]
+  },
+  "CVE-2025-38352": {
+   "name": "CVE-2025-38352",
+   "threat_severity": "Moderate",
+   "public_date": "2025-07-22T00:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 10",
+     "release_date": "2025-09-11T00:00:00Z",
+     "advisory": "RHSA-2025:15662",
+     "cpe": "cpe:/o:redhat:enterprise_linux:10.0",
+     "package": "kernel-0:6.12.0-55.32.1.el10_0"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2025-09-08T00:00:00Z",
+     "advisory": "RHSA-2025:15472",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-553.74.1.rt7.415.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2025-09-08T00:00:00Z",
+     "advisory": "RHSA-2025:15472",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-553.74.1.rt7.415.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2025-09-08T00:00:00Z",
+     "advisory": "RHSA-2025:15471",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-553.74.1.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2025-09-16T00:00:00Z",
+     "advisory": "RHSA-2025:15921",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kpatch-patch"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-09-11T00:00:00Z",
+     "advisory": "RHSA-2025:15661",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-570.42.2.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-09-11T00:00:00Z",
+     "advisory": "RHSA-2025:15661",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::nfv",
+     "package": "kernel-0:5.14.0-570.42.2.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-09-11T00:00:00Z",
+     "advisory": "RHSA-2025:15661",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::realtime",
+     "package": "kernel-0:5.14.0-570.42.2.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-09-11T00:00:00Z",
+     "advisory": "RHSA-2025:15661",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-570.42.2.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-09-15T00:00:00Z",
+     "advisory": "RHSA-2025:15798",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kpatch-patch"
+    }
+   ],
+   "package_state": []
+  },
+  "CVE-2025-39682": {
+   "name": "CVE-2025-39682",
+   "threat_severity": "Moderate",
+   "public_date": "2025-09-05T00:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 10",
+     "release_date": "2025-09-29T00:00:00Z",
+     "advisory": "RHSA-2025:16904",
+     "cpe": "cpe:/o:redhat:enterprise_linux:10.0",
+     "package": "kernel-0:6.12.0-55.37.1.el10_0"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-09-29T00:00:00Z",
+     "advisory": "RHSA-2025:16880",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-570.49.1.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-09-29T00:00:00Z",
+     "advisory": "RHSA-2025:16880",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::nfv",
+     "package": "kernel-0:5.14.0-570.49.1.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-09-29T00:00:00Z",
+     "advisory": "RHSA-2025:16880",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::realtime",
+     "package": "kernel-0:5.14.0-570.49.1.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2025-09-29T00:00:00Z",
+     "advisory": "RHSA-2025:16880",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-570.49.1.el9_6"
+    }
+   ],
+   "package_state": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "fix_state": "Not affected",
+     "package_name": "kernel-rt",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8"
+    }
+   ]
+  },
+  "CVE-2025-39964": {
+   "name": "CVE-2025-39964",
+   "threat_severity": "Moderate",
+   "public_date": "2025-10-13T00:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 10",
+     "release_date": "2026-09-23T00:00:00Z",
+     "advisory": "RHSA-2026:70498",
+     "cpe": "cpe:/o:redhat:enterprise_linux:10.2",
+     "package": "kernel-0:6.12.0-211.58.1.el10_2"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2026-09-22T00:00:00Z",
+     "advisory": "RHSA-2026:70403",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-553.166.1.rt7.507.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2026-09-22T00:00:00Z",
+     "advisory": "RHSA-2026:70403",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-553.166.1.rt7.507.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2026-09-22T00:00:00Z",
+     "advisory": "RHSA-2026:70402",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-553.166.1.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-09-23T00:00:00Z",
+     "advisory": "RHSA-2026:70459",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-687.50.1.el9_8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-09-23T00:00:00Z",
+     "advisory": "RHSA-2026:70459",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::nfv",
+     "package": "kernel-0:5.14.0-687.50.1.el9_8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-09-23T00:00:00Z",
+     "advisory": "RHSA-2026:70459",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::realtime",
+     "package": "kernel-0:5.14.0-687.50.1.el9_8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-09-23T00:00:00Z",
+     "advisory": "RHSA-2026:70459",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-687.50.1.el9_8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9.6 Extended Update Support",
+     "release_date": "2026-09-24T00:00:00Z",
+     "advisory": "RHSA-2026:71327",
+     "cpe": "cpe:/a:redhat:rhel_eus:9.6::crb",
+     "package": "kernel-0:5.14.0-570.143.1.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9.6 Extended Update Support",
+     "release_date": "2026-09-24T00:00:00Z",
+     "advisory": "RHSA-2026:71327",
+     "cpe": "cpe:/a:redhat:rhel_eus:9.6::nfv",
+     "package": "kernel-0:5.14.0-570.143.1.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9.6 Extended Update Support",
+     "release_date": "2026-09-24T00:00:00Z",
+     "advisory": "RHSA-2026:71327",
+     "cpe": "cpe:/a:redhat:rhel_eus:9.6::realtime",
+     "package": "kernel-0:5.14.0-570.143.1.el9_6"
+    }
+   ],
+   "package_state": []
+  },
+  "CVE-2026-31431": {
+   "name": "CVE-2026-31431",
+   "threat_severity": "Important",
+   "public_date": "2026-04-22T00:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 10",
+     "release_date": "2026-05-04T00:00:00Z",
+     "advisory": "RHSA-2026:13566",
+     "cpe": "cpe:/o:redhat:enterprise_linux:10.1",
+     "package": "kernel-0:6.12.0-124.55.1.el10_1"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 10",
+     "release_date": "2026-05-19T00:00:00Z",
+     "advisory": "RHSA-2026:19074",
+     "cpe": "cpe:/o:redhat:enterprise_linux:10.2",
+     "package": "kernel-0:6.12.0-211.7.3.el10_2"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2026-05-05T00:00:00Z",
+     "advisory": "RHSA-2026:13578",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-553.123.1.rt7.464.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2026-05-05T00:00:00Z",
+     "advisory": "RHSA-2026:13578",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-553.123.1.rt7.464.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2026-05-05T00:00:00Z",
+     "advisory": "RHSA-2026:13577",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-553.123.1.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2026-05-11T00:00:00Z",
+     "advisory": "RHSA-2026:15976",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kpatch-patch"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-05-04T00:00:00Z",
+     "advisory": "RHSA-2026:13565",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-611.54.1.el9_7"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-05-19T00:00:00Z",
+     "advisory": "RHSA-2026:19225",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-687.5.3.el9_8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-05-04T00:00:00Z",
+     "advisory": "RHSA-2026:13565",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::nfv",
+     "package": "kernel-0:5.14.0-611.54.1.el9_7"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-05-19T00:00:00Z",
+     "advisory": "RHSA-2026:19225",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::nfv",
+     "package": "kernel-0:5.14.0-687.5.3.el9_8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-05-04T00:00:00Z",
+     "advisory": "RHSA-2026:13565",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::realtime",
+     "package": "kernel-0:5.14.0-611.54.1.el9_7"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-05-19T00:00:00Z",
+     "advisory": "RHSA-2026:19225",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::realtime",
+     "package": "kernel-0:5.14.0-687.5.3.el9_8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-05-04T00:00:00Z",
+     "advisory": "RHSA-2026:13565",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-611.54.1.el9_7"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-05-11T00:00:00Z",
+     "advisory": "RHSA-2026:15978",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kpatch-patch"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-05-19T00:00:00Z",
+     "advisory": "RHSA-2026:19225",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-687.5.3.el9_8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9.6 Extended Update Support",
+     "release_date": "2026-05-06T00:00:00Z",
+     "advisory": "RHSA-2026:14339",
+     "cpe": "cpe:/a:redhat:rhel_eus:9.6::crb",
+     "package": "kernel-0:5.14.0-570.112.1.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9.6 Extended Update Support",
+     "release_date": "2026-05-06T00:00:00Z",
+     "advisory": "RHSA-2026:14339",
+     "cpe": "cpe:/a:redhat:rhel_eus:9.6::nfv",
+     "package": "kernel-0:5.14.0-570.112.1.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9.6 Extended Update Support",
+     "release_date": "2026-05-06T00:00:00Z",
+     "advisory": "RHSA-2026:14339",
+     "cpe": "cpe:/a:redhat:rhel_eus:9.6::realtime",
+     "package": "kernel-0:5.14.0-570.112.1.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9.6 Extended Update Support",
+     "release_date": "2026-05-11T00:00:00Z",
+     "advisory": "RHSA-2026:16018",
+     "cpe": "cpe:/o:redhat:rhel_eus:9.6",
+     "package": "kpatch-patch"
+    }
+   ],
+   "package_state": []
+  },
+  "CVE-2026-46300": {
+   "name": "CVE-2026-46300",
+   "threat_severity": "Important",
+   "public_date": "2026-05-13T12:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 10",
+     "release_date": "2026-05-20T00:00:00Z",
+     "advisory": "RHSA-2026:19569",
+     "cpe": "cpe:/o:redhat:enterprise_linux:10.2",
+     "package": "kernel-0:6.12.0-211.16.1.el10_2"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2026-05-20T00:00:00Z",
+     "advisory": "RHSA-2026:19664",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-553.125.1.rt7.466.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2026-05-20T00:00:00Z",
+     "advisory": "RHSA-2026:19664",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-553.125.1.rt7.466.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2026-05-20T00:00:00Z",
+     "advisory": "RHSA-2026:19666",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-553.125.1.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2026-06-04T00:00:00Z",
+     "advisory": "RHSA-2026:23470",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kpatch-patch"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-05-20T00:00:00Z",
+     "advisory": "RHSA-2026:19568",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-687.10.1.el9_8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-05-20T00:00:00Z",
+     "advisory": "RHSA-2026:19568",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::nfv",
+     "package": "kernel-0:5.14.0-687.10.1.el9_8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-05-20T00:00:00Z",
+     "advisory": "RHSA-2026:19568",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::realtime",
+     "package": "kernel-0:5.14.0-687.10.1.el9_8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-05-20T00:00:00Z",
+     "advisory": "RHSA-2026:19568",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-687.10.1.el9_8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9.6 Extended Update Support",
+     "release_date": "2026-05-21T00:00:00Z",
+     "advisory": "RHSA-2026:20129",
+     "cpe": "cpe:/a:redhat:rhel_eus:9.6::crb",
+     "package": "kernel-0:5.14.0-570.116.1.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9.6 Extended Update Support",
+     "release_date": "2026-05-21T00:00:00Z",
+     "advisory": "RHSA-2026:20129",
+     "cpe": "cpe:/a:redhat:rhel_eus:9.6::nfv",
+     "package": "kernel-0:5.14.0-570.116.1.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9.6 Extended Update Support",
+     "release_date": "2026-05-21T00:00:00Z",
+     "advisory": "RHSA-2026:20129",
+     "cpe": "cpe:/a:redhat:rhel_eus:9.6::realtime",
+     "package": "kernel-0:5.14.0-570.116.1.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9.6 Extended Update Support",
+     "release_date": "2026-06-04T00:00:00Z",
+     "advisory": "RHSA-2026:23468",
+     "cpe": "cpe:/o:redhat:rhel_eus:9.6",
+     "package": "kpatch-patch"
+    }
+   ],
+   "package_state": []
+  },
+  "CVE-2026-52910": {
+   "name": "CVE-2026-52910",
+   "threat_severity": "Important",
+   "public_date": "2026-06-19T00:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2026-12-11T00:00:00Z",
+     "advisory": "RHSA-2026:113722",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-553.197.1.rt7.538.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2026-12-11T00:00:00Z",
+     "advisory": "RHSA-2026:113722",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-553.197.1.rt7.538.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2026-12-11T00:00:00Z",
+     "advisory": "RHSA-2026:113721",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-553.197.1.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-12-11T00:00:00Z",
+     "advisory": "RHSA-2026:113789",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-741.35.1.el9_9"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-12-11T00:00:00Z",
+     "advisory": "RHSA-2026:113789",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::nfv",
+     "package": "kernel-0:5.14.0-741.35.1.el9_9"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-12-11T00:00:00Z",
+     "advisory": "RHSA-2026:113789",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::realtime",
+     "package": "kernel-0:5.14.0-741.35.1.el9_9"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-12-11T00:00:00Z",
+     "advisory": "RHSA-2026:113789",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-741.35.1.el9_9"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9.6 Extended Update Support",
+     "release_date": "2026-12-12T00:00:00Z",
+     "advisory": "RHSA-2026:113830",
+     "cpe": "cpe:/a:redhat:rhel_eus:9.6::crb",
+     "package": "kernel-0:5.14.0-570.165.1.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9.6 Extended Update Support",
+     "release_date": "2026-12-12T00:00:00Z",
+     "advisory": "RHSA-2026:113830",
+     "cpe": "cpe:/a:redhat:rhel_eus:9.6::nfv",
+     "package": "kernel-0:5.14.0-570.165.1.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9.6 Extended Update Support",
+     "release_date": "2026-12-12T00:00:00Z",
+     "advisory": "RHSA-2026:113830",
+     "cpe": "cpe:/a:redhat:rhel_eus:9.6::realtime",
+     "package": "kernel-0:5.14.0-570.165.1.el9_6"
+    }
+   ],
+   "package_state": [
+    {
+     "product_name": "Red Hat Enterprise Linux 10",
+     "fix_state": "Affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:10"
+    }
+   ]
+  },
+  "CVE-2026-53266": {
+   "name": "CVE-2026-53266",
+   "threat_severity": "Important",
+   "public_date": "2026-06-01T12:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 10",
+     "release_date": "2026-09-24T00:00:00Z",
+     "advisory": "RHSA-2026:71233",
+     "cpe": "cpe:/o:redhat:enterprise_linux:10.2",
+     "package": "kernel-0:6.12.0-211.59.1.el10_2"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 10",
+     "release_date": "2026-10-28T00:00:00Z",
+     "advisory": "RHSA-2026:92061",
+     "cpe": "cpe:/o:redhat:enterprise_linux:10.2",
+     "package": "kpatch-patch"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2026-07-14T00:00:00Z",
+     "advisory": "RHSA-2026:39082",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::nfv",
+     "package": "kernel-rt-0:4.18.0-553.143.1.rt7.484.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2026-07-14T00:00:00Z",
+     "advisory": "RHSA-2026:39082",
+     "cpe": "cpe:/a:redhat:enterprise_linux:8::realtime",
+     "package": "kernel-rt-0:4.18.0-553.143.1.rt7.484.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2026-07-14T00:00:00Z",
+     "advisory": "RHSA-2026:39083",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kernel-0:4.18.0-553.143.1.el8_10"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "release_date": "2026-10-28T00:00:00Z",
+     "advisory": "RHSA-2026:92062",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8",
+     "package": "kpatch-patch"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-07-08T00:00:00Z",
+     "advisory": "RHSA-2026:36645",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-687.23.1.el9_8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-07-08T00:00:00Z",
+     "advisory": "RHSA-2026:36645",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::nfv",
+     "package": "kernel-0:5.14.0-687.23.1.el9_8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-07-08T00:00:00Z",
+     "advisory": "RHSA-2026:36645",
+     "cpe": "cpe:/a:redhat:enterprise_linux:9::realtime",
+     "package": "kernel-0:5.14.0-687.23.1.el9_8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-07-08T00:00:00Z",
+     "advisory": "RHSA-2026:36645",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kernel-0:5.14.0-687.23.1.el9_8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "release_date": "2026-10-28T00:00:00Z",
+     "advisory": "RHSA-2026:91650",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9",
+     "package": "kpatch-patch"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9.6 Extended Update Support",
+     "release_date": "2026-09-24T00:00:00Z",
+     "advisory": "RHSA-2026:71327",
+     "cpe": "cpe:/a:redhat:rhel_eus:9.6::crb",
+     "package": "kernel-0:5.14.0-570.143.1.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9.6 Extended Update Support",
+     "release_date": "2026-09-24T00:00:00Z",
+     "advisory": "RHSA-2026:71327",
+     "cpe": "cpe:/a:redhat:rhel_eus:9.6::nfv",
+     "package": "kernel-0:5.14.0-570.143.1.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9.6 Extended Update Support",
+     "release_date": "2026-09-24T00:00:00Z",
+     "advisory": "RHSA-2026:71327",
+     "cpe": "cpe:/a:redhat:rhel_eus:9.6::realtime",
+     "package": "kernel-0:5.14.0-570.143.1.el9_6"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9.6 Extended Update Support",
+     "release_date": "2026-10-28T00:00:00Z",
+     "advisory": "RHSA-2026:91638",
+     "cpe": "cpe:/o:redhat:rhel_eus:9.6",
+     "package": "kpatch-patch"
+    }
+   ]
+  },
+  "CVE-2026-53362": {
+   "name": "CVE-2026-53362",
+   "threat_severity": "Important",
+   "public_date": "2026-06-21T00:00:00Z",
+   "affected_release": [
+    {
+     "product_name": "Red Hat Enterprise Linux 10",
+     "release_date": "2026-07-02T00:00:00Z",
+     "advisory": "RHSA-2026:34911",
+     "cpe": "cpe:/o:redhat:enterprise_linux:10.2",
+     "package": "kernel-0:6.12.0-211.30.1.el10_2"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 10",
+     "release_date": "2026-07-22T00:00:00Z",
+     "advisory": "RHSA-2026:43826",
+     "cpe": "cpe:/o:redhat:enterprise_linux:10.2",
+     "package": "kpatch-patch"
+    }
+   ],
+   "package_state": [
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 8",
+     "fix_state": "Not affected",
+     "package_name": "kernel-rt",
+     "cpe": "cpe:/o:redhat:enterprise_linux:8"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "fix_state": "Not affected",
+     "package_name": "kernel",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9"
+    },
+    {
+     "product_name": "Red Hat Enterprise Linux 9",
+     "fix_state": "Not affected",
+     "package_name": "kernel-rt",
+     "cpe": "cpe:/o:redhat:enterprise_linux:9"
+    }
+   ]
+  }
+ }
+}

@@ -671,7 +671,10 @@ class FakeFeeds(ThreadingHTTPServer):
     from the start (KERNEL_CANARY); an ID it lacks is a 404 whose body is the error shape OSV gives a 400: `code` and
     `message`. `endless` names packages /v1/query must never be asked for.
     `ubuntu_records` holds Ubuntu's records by CVE for GET <ubuntu>/<CVE>.json (replies key "/ubuntu"); a CVE it lacks is
-    Ubuntu's 404, `{"message": ...}`.
+    Ubuntu's 404, `{"message": ...}`. `redhat_records` holds Red Hat's by CVE for GET <redhat>/<CVE>.json (replies key
+    "/redhat"), those of both kernel canaries (RHEL 8's and 9's, and the pacman host's, which is RHEL 10's) from the start;
+    a CVE it lacks is Red Hat's 404, whose body is a JSON string holding `{"message":"Not Found"}`, and a record that is
+    no object (the fixture's own 404 body) is a 404 with that body.
 
     `replies[path]` goes first, one a request: ("status", code[, body]), ("json", value), ("raw", bytes),
     ("redirect", url), ("hang", seconds), ("drip", seconds between bytes, count) for a body that trickles,
@@ -689,10 +692,12 @@ class FakeFeeds(ThreadingHTTPServer):
         self.records = {}
         self.vulns = {KERNEL_CANARY: kernel_records()[KERNEL_CANARY]}
         self.ubuntu_records = {}
+        self.redhat_records = {c: redhat_records()[c] for c in REDHAT_CANARIES}
         self.endless = set()    # package names whose /v1/query fails: a real one for a kernel never ends
         self.page_size = 1000
         self.dead_pages = False
-        self.replies = {"/v1/querybatch": [], "/v1/query": [], "/v1/vulns": [], "/kev": [], "/tracker": [], "/ubuntu": []}
+        self.replies = {"/v1/querybatch": [], "/v1/query": [], "/v1/vulns": [], "/kev": [], "/tracker": [], "/ubuntu": [],
+                        "/redhat": []}
         self.kev_doc = padded_kev()
         self.tracker_doc = padded_tracker()
         self.requests = []
@@ -714,6 +719,10 @@ class FakeFeeds(ThreadingHTTPServer):
     @property
     def ubuntu(self):
         return self.osv + "/ubuntu"
+
+    @property
+    def redhat(self):
+        return self.osv + "/redhat"
 
     def add_kev(self, cve, vendor="VendorA", product="Widget", date="2020-01-02"):
         """One more known-exploited entry, the list's count kept true."""
@@ -801,7 +810,7 @@ class _FeedsHandler(BaseHTTPRequestHandler):
         self._json(result)
 
     def _answer(self, body):
-        path = "/v1/vulns" if self.path.startswith("/v1/vulns/") else "/ubuntu" if self.path.startswith("/ubuntu/") else self.path
+        path = next((p for p in ("/v1/vulns", "/ubuntu", "/redhat") if self.path.startswith(p + "/")), self.path)
         replies = self.server.replies.get(path)
         if replies is None:
             return self._send(404)
@@ -838,6 +847,11 @@ class _FeedsHandler(BaseHTTPRequestHandler):
             cve = self.path[len("/ubuntu/"):].rsplit(".json", 1)[0]
             record = self.server.ubuntu_records.get(cve)
             return self._json(record) if record else self._json({"message": "CVE with id '%s' does not exist" % cve}, 404)
+        if path == "/redhat":
+            record = self.server.redhat_records.get(self.path[len("/redhat/"):].rsplit(".json", 1)[0])
+            if isinstance(record, dict):
+                return self._json(record)
+            return self._json(record if record is not None else '{"message":"Not Found"}', 404)    # its 404 as it came
         if path == "/kev":
             return self._json(self.server.kev_doc)
         if path == "/tracker":
@@ -877,6 +891,33 @@ def kernel_records():
     """OSV's record of each of KEV's 37 kernel entries by CVE, None for OSV's 404, as read 2026-11-28
     (tests/fixtures/cve/osv-kernel.json says how it was cut)."""
     return feed_fixture("osv-kernel.json")["records"]
+
+
+REDHAT_CANARIES = ("CVE-2024-1086", "CVE-2026-31431")    # cvefeeds.REDHAT_CANARIES': 8's and 9's, then 10's
+
+
+def redhat_records():
+    """Red Hat's record of each of the list's 38 kernel entries by CVE (Red Hat's 404 body for the one it has none of,
+    CVE-2020-0041), as read 2026-12-12 (tests/fixtures/cve/redhat-kernel.json says how it was cut)."""
+    return feed_fixture("redhat-kernel.json")["records"]
+
+
+def redhat_entries():
+    """The list's kernel entries as read 2026-12-12 by CVE: kernel_entries' 37 and the one added on 2026-12-09."""
+    entries = {cve: e for cve, e in kernel_entries().items() if cve in redhat_records()}
+    entries.update((e["cveID"], e) for e in feed_fixture("redhat-kernel.json")["kev"])
+    return entries
+
+
+def rpm_vercmp():
+    """{(version-release a, version-release b): rpm's answer} from rpm 4.14, 4.16 and 4.19 alike, by the command the CVE
+    tool runs (tests/fixtures/cve/rpm-vercmp.json says how they were read); a pair two of them answer differently is
+    no pair."""
+    said = {}
+    for rows in feed_fixture("rpm-vercmp.json")["answers"].values():
+        for a, b, c in rows:
+            said.setdefault((a, b), set()).add(c)
+    return {pair: c.pop() for pair, c in said.items() if len(c) == 1}
 
 
 def padded_kev(size=1000):

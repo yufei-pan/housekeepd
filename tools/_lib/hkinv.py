@@ -295,15 +295,21 @@ def _pacman_host(run):
     return [p._replace(origin="" if p.name in foreign else "pacman") for p in pkgs], True
 
 
-def _rpm_host(run):
-    rc, out, _ = run(["rpm", "-qa", "--qf", RPM_FORMAT], COMMAND_S)
+def rpm_rows(text):
+    """Pkg rows, origin None, from rpm's lines in RPM_FORMAT; a package with no source RPM is its own source."""
     pkgs = []
-    for line in out.splitlines() if rc == 0 else ():
+    for line in text.splitlines():
         f = line.split("\t")
         if len(f) != 3:
             continue
         m = _SOURCE_RPM.fullmatch(f[2])
         pkgs.append(Pkg(f[0], f[1], m.group(1) if m else f[0], m.group(2) if m else f[1], None))
+    return pkgs
+
+
+def _rpm_host(run):
+    rc, out, _ = run(["rpm", "-qa", "--qf", RPM_FORMAT], COMMAND_S)
+    pkgs = rpm_rows(out) if rc == 0 else []
     return pkgs, bool(pkgs)
 
 

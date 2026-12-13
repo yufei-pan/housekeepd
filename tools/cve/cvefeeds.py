@@ -1,6 +1,7 @@
 """The public vulnerability feeds, for the CVE tool (Python 3.9; standard library only): OSV.dev, CISA's KEV list, the
-tracker, Ubuntu's own record of a CVE, and the text dnf prints; and the rule that judges a running kernel by the list's
-kernel entries, from OSV's record of each and the upstream version its release starts with.
+tracker, Ubuntu's and Red Hat's own records of a CVE, and the text dnf prints; and the rules that judge a running kernel
+by the list's kernel entries: from OSV's record of each and the upstream version its release starts with, or from Red
+Hat's record of each for one release of Red Hat Enterprise Linux.
 
 An absence counts only when the source was asked and answered, so every question here ends in an answer or NotAnswered:
 a timeout, any status but 200, text that isn't JSON, a key or shape we don't know, a page left unread, every canary of a
@@ -19,6 +20,9 @@ OSV_URL = "https://api.osv.dev"
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 TRACKER_URL = "https://security.archlinux.org/issues/all.json"
 UBUNTU_URL = "https://ubuntu.com/security/cves"    # + /<CVE>.json
+REDHAT_URL = "https://access.redhat.com/hydra/rest/securitydata/cve"    # + /<CVE>.json: Red Hat's Security Data API.
+#   The list's 38 kernel entries were 0.7 to 75 KB each, 415 KB in all, 0.04 to 0.28 s each (2026-12-12): Feeds' own
+#   timeout, tries, BODY_MAX and RUN_MAX hold them many times over
 USER_AGENT = "housekeepd-cve"
 
 BATCH_MAX = 1000    # queries OSV takes in one querybatch, canaries included: 1001 is a 400 [measured 2026-11-06]
@@ -63,6 +67,23 @@ TRACKER_SEVERITY = {"Critical", "High", "Medium", "Low", "Unknown"}
 TRACKER_NOT_OPEN = {"Not affected"}    # the tracker says so; an `Unknown` group is judged by its fix, in vercmp_open
 # Ubuntu's words for a source package in one release (docs/deps.md); any other is no answer
 UBUNTU_STATUSES = {"not-affected", "DNE", "needs-triage", "needed", "pending", "deferred", "released", "ignored"}
+# Red Hat's words for a package in a product its record lists no fix for (docs/deps.md, "Red Hat's CVE records"): `Not
+# affected` is no hit, and the rest say the flaw stands with no fix; any other word is not judged
+REDHAT_NOT_AFFECTED = "Not affected"
+REDHAT_STANDS = ("Affected", "Fix deferred", "Under investigation", "Will not fix", "Out of support scope")
+REDHAT_PACKAGE = "kernel"    # the one package read: `kernel-rt`, `kpatch-patch` and the rest are other builds
+REDHAT_PRODUCT = "Red Hat Enterprise Linux %s"    # a major release's base stream, which Rocky and Alma follow
+# A kernel entry on the list per major release whose record must list this `kernel` fix for REDHAT_PRODUCT, read
+# 2026-12-12: not so, and the list's naming or Red Hat's record shape changed, so Red Hat's kernel records were not asked.
+# A major release with none is not asked.
+REDHAT_CANARIES = {"8": ("CVE-2024-1086", "4.18.0-513.24.1.el8_9"), "9": ("CVE-2024-1086", "5.14.0-427.13.1.el9_4"),
+                   "10": ("CVE-2026-31431", "6.12.0-211.7.3.el10_2")}
+# Why Red Hat's record of an entry can't judge it, in our words (redhat_kernel raises each, the CVE tool names them)
+REDHAT_NO_ENTRY = "no kernel entry for this release"
+REDHAT_DISAGREE = "entries that disagree"
+REDHAT_WORD = "a state not known"
+REDHAT_VERSION = "a fix whose version isn't read"
+REDHAT_SHAPE = "an entry of an unknown shape"
 
 _CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}")    # ASCII digits: `\d` takes other scripts' too, and an ID goes into a URL
 _DISTRO_CVE = re.compile(r"(?:DEBIAN-|UBUNTU-|ALPINE-)?(CVE-[0-9]{4}-[0-9]{4,})")
@@ -78,6 +99,11 @@ _DNF_RULE = re.compile(r"={20,}")
 _DNF_LABEL = re.compile(r"\s*(Update ID|Type|Updated|Bugs|CVEs|Description|Severity|Rights|Files|Installed): ?(.*)")
 _DNF_MORE = re.compile(r"\s+: ?(.*)")    # a continuation line is dnf's colon, then its text
 _DEB_VERSION = re.compile(r"(?:[0-9]+:)?[0-9][A-Za-z0-9.+~-]*")    # dpkg's: [epoch:]upstream[-revision], a digit first
+_RPM_PART = r"[A-Za-z0-9._+~^]+"    # rpm's characters for a version or a release: neither holds a `-`, a quote or a `%`
+_RPM_VR = re.compile(r"(%s)-(%s)" % (_RPM_PART, _RPM_PART))
+_REDHAT_NAME = re.compile(r"(.+?)-[0-9]+:")    # a package's name, before `-<epoch>:`
+_REDHAT_NEVR = re.compile(r".+?-([0-9]+):(%s-%s)" % (_RPM_PART, _RPM_PART))    # name-epoch:version-release
+_REDHAT_LISTS = ("affected_release", "package_state")
 
 # The running kernel by the known-exploited list, where the distribution's own record doesn't follow the kernel as it
 # runs (pacman; docs/deps.md, "CISA KEV" and "OSV.dev"): each of the list's kernel entries, judged by OSV's record of it
@@ -98,6 +124,7 @@ _KERNEL_EVENTS = ("introduced", "fixed", "last_affected")
 Hit = namedtuple("Hit", "group cve_ids severity package fixed")
 UbuntuStatus = namedtuple("UbuntuStatus", "status fixed")    # fixed: the version of a `released`, else None
 KernelVerdict = namedtuple("KernelVerdict", "open fixed")    # fixed: the versions that end the spans holding it
+RedHatKernel = namedtuple("RedHatKernel", "fixes state")    # fixes: version-releases; state: Red Hat's word when none
 
 
 class NotAnswered(Exception):
@@ -244,7 +271,8 @@ def _at_floor(count):
 
 
 _ABSENT = object()    # the feed's own "no such record"
-NO_RECORD = _ABSENT    # Feeds.ubuntu_record's answer for Ubuntu's own 404: apart from any JSON, `null` included
+NO_RECORD = _ABSENT    # Feeds.ubuntu_record's and redhat_record's answer for the vendor's own 404: apart from any JSON,
+#   `null` included
 
 
 def _osv_absent(answer):
@@ -255,6 +283,17 @@ def _osv_absent(answer):
 def _ubuntu_absent(answer):
     """Ubuntu's no record of that CVE: an object of one key, `message` (its words are never shown)."""
     return isinstance(answer, dict) and set(answer) == {"message"} and isinstance(answer["message"], str)
+
+
+def _redhat_absent(answer):
+    """Red Hat's no record of that CVE: an object of one key, `message`, or a JSON string that holds one (both seen
+    2026-12-12, for a CVE the list names and for one made up). Its words are never shown."""
+    if isinstance(answer, str):
+        try:
+            answer = json.loads(answer)
+        except (ValueError, RecursionError):
+            return False
+    return _ubuntu_absent(answer)
 
 
 class Feeds:
@@ -269,8 +308,9 @@ class Feeds:
                  #   under 2.5 s and the slowest 26.7 s (a second ask of the four slowest took 0.5 to 3.6 s); 45 more cold
                  #   records, median 0.8 s, p95 3.4 s, max 4.6 s. The slow tail looks like a large record on a cold cache (an
                  #   inference from the timings, not measured), and the next try is fast
-                 tries=3, pause=time.sleep, budget=None, deadline=ANSWER_S, ubuntu=UBUNTU_URL):
+                 tries=3, pause=time.sleep, budget=None, deadline=ANSWER_S, ubuntu=UBUNTU_URL, redhat=REDHAT_URL):
         self.osv_url, self.kev_url, self.tracker_url, self.ubuntu_url = osv.rstrip("/"), kev, tracker, ubuntu.rstrip("/")
+        self.redhat_url = redhat.rstrip("/")
         self.timeout, self.tries, self.pause, self.deadline = timeout, tries, pause, deadline
         self.left = RUN_MAX if budget is None else budget
         self.control_silent = False    # set once a request had the control canary silent beside some that answered
@@ -454,6 +494,24 @@ class Feeds:
 
         def once():
             return self._fetch(url, absent=_ubuntu_absent)
+        return self._tried(once)
+
+    def redhat_record(self, cve):
+        """Red Hat's own record of one CVE: an object whose `name` is that CVE and whose `affected_release` and
+        `package_state`, where it has them, are lists (redhat_kernel reads their entries, so an entry of a shape we don't
+        know costs that CVE alone), or NO_RECORD when Red Hat says it has none: its 404, in its own shape. NotAnswered is
+        access.redhat.com not answering: no reply, a timeout, any other status, text that isn't JSON, an answer of
+        another shape."""
+        if not is_cve(cve):
+            raise ValueError("not a CVE ID: %r" % (cve,))
+        url = "%s/%s.json" % (self.redhat_url, cve)
+
+        def once():
+            answer = self._fetch(url, absent=_redhat_absent)
+            if answer is not _ABSENT and not (isinstance(answer, dict) and answer.get("name") == cve
+                                              and all(isinstance(answer.get(k, []), list) for k in _REDHAT_LISTS)):
+                raise NotAnswered("a record of an unknown shape")
+            return answer
         return self._tried(once)
 
     def _kev_once(self):
@@ -722,6 +780,57 @@ def ubuntu_status(record, cve, package, codename):
     if not is_version(description):
         raise NotAnswered("a fix with no version")
     return UbuntuStatus(status, description)
+
+
+def redhat_kernel(record, product):
+    """RedHatKernel(fixes, state) of package `kernel` in exactly `product` (`Red Hat Enterprise Linux 9`), by Red Hat's
+    record of a CVE (Feeds.redhat_record): the version-releases its `affected_release` lists as the fixes, in its order,
+    once each (one a minor release's stream when it lists several), spelled as dnf spells them, epoch 0 left out; or,
+    with none, its `package_state` word. A fix's package is the name before `-<epoch>:` (`kernel-0:5.14.0-…`), a
+    state's is `package_name`: `kernel-rt`, `kpatch-patch`, every other package and every other product (an Extended
+    Update Support stream's too) are never read. NotAnswered, its words one of REDHAT_NO_ENTRY and the rest, when the
+    record can't tell: an entry of a shape we don't know (any but objects of a text `product_name`, and, of the product,
+    a text `package`, or a text `package_name` and `fix_state`), no `kernel` entry for the product, a fix beside a state
+    or two states (entries that disagree), a word that is neither REDHAT_NOT_AFFECTED nor one of REDHAT_STANDS, a
+    `kernel` fix whose version isn't read (none, or an epoch but 0)."""
+    released, states = record.get("affected_release", []), record.get("package_state", [])
+    if not (_dicts(released) and _dicts(states) and all(isinstance(e.get("product_name"), str) for e in released + states)):
+        raise NotAnswered(REDHAT_SHAPE)
+    fixes, words = [], set()
+    for entry in released:
+        package = entry.get("package") if entry["product_name"] == product else ""
+        if not isinstance(package, str):
+            raise NotAnswered(REDHAT_SHAPE)
+        name = _REDHAT_NAME.match(package)
+        if (name.group(1) if name else package) != REDHAT_PACKAGE:
+            continue
+        nevr = _REDHAT_NEVR.fullmatch(package)
+        if not nevr or int(nevr.group(1)):
+            raise NotAnswered(REDHAT_VERSION)
+        if nevr.group(2) not in fixes:
+            fixes.append(nevr.group(2))
+    for entry in (e for e in states if e["product_name"] == product):
+        if not (isinstance(entry.get("package_name"), str) and isinstance(entry.get("fix_state"), str)):
+            raise NotAnswered(REDHAT_SHAPE)
+        if entry["package_name"] == REDHAT_PACKAGE:
+            words.add(entry["fix_state"])
+    if not (fixes or words):
+        raise NotAnswered(REDHAT_NO_ENTRY)
+    if len(words) > 1 or (fixes and words):
+        raise NotAnswered(REDHAT_DISAGREE)
+    if fixes:
+        return RedHatKernel(tuple(fixes), None)
+    word = words.pop()
+    if word != REDHAT_NOT_AFFECTED and word not in REDHAT_STANDS:
+        raise NotAnswered(REDHAT_WORD)
+    return RedHatKernel((), word)
+
+
+def rpm_vr(text):
+    """(version, release) of an rpm version-release with no epoch (`5.14.0-741.33.1.el9_9`), each of rpm's own characters
+    alone, so safe to hand to rpm as text; None for anything else."""
+    match = _RPM_VR.fullmatch(text) if isinstance(text, str) else None
+    return match.groups() if match else None
 
 
 def is_cve(text):
