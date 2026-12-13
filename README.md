@@ -1362,7 +1362,8 @@ Each is explained in `docs/limitations.md`.
 - `hk tell` works only on the hub, as root.
 - A listener that names itself, or its script, like a known program on that port doesn't push.
 - Once a program's UDP ports in the ephemeral range are Expected (`listen:udp/ephemeral:<program>`), a new UDP port it
-  opens in that range doesn't push.
+  opens in that range doesn't push; before a tap, once that key has pushed, its later ports there come back amber with
+  no push. An unlisted fixed UDP port inside the range is keyed with them.
 - A site `tool.toml` that sets `[params]` replaces the public tool's whole `[params]` table.
 - Every turn in `auto`, the scout's included, has only the model's judgment and the classifier against planted text.
 - In a `secret_paths` file, a password marked only by its section or parent name, or one that doesn't look like a key
