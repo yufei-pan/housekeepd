@@ -330,8 +330,9 @@ scrolled all stay.
 the screen, with a mark when part of it looks like a secret and a push would hide it. It says where it runs: the
 host the daemon is on, whatever host the case is about, for an Edit or a Write too. A command of several lines has
 its line numbers in the margin, so a wrap and a newline never draw alike. An Edit or a Write shows its path and its
-old and new text or its content, with real line breaks. Claude's own description is under it,
-labelled as Claude's words, and under that why Claude Code asked, in its own words where it gave them: the reason (a
+old and new text or its content, with real line breaks. Claude's own description is under it, as one line behind
+`Claude's description: ` (the same in a push and in `hk`, so it never reads as the line that says why Claude Code
+asked), and under that why Claude Code asked, in its own words where it gave them: the reason (a
 permission rule, a path outside the allowed folders, or a sentence of Claude Code's own), which of its checks asked and
 its code, what the hook that asked says, and last the path that set it off. A tool's call with none of that says `Claude
 Code gave no reason`; a question or a plan says it only when there is one; until a real request shows which fields
@@ -339,12 +340,12 @@ Claude Code sends, a tool's prompt may say that for every call, and the journal 
 denial entry naming its keys and their types, never their values. A bidi control, a line or paragraph separator or a
 tag character in that line, in the description or in any other outside text of a prompt (its tool's name, a
 subagent's label, a question with its options, a plan, the prompt's case title) is written out as an escape such as
-`\u202e`, as in a command, so the page, the push, `hk` and `hk tui` show the same words and none reads reversed or
-hidden. A question is still answered in its own words: the page and `hk prompt <id> answer` send a label as the row
-stores it (Claude's words, a secret redacted; the server gives Claude its own words), and hk also takes one typed as
-it is shown. A case's title anywhere else, Claude's words and a tool's output on the page, a tool's name on the live
-line and the timeline, and the case titles in a push and the digest are not yet written out so: `docs/limitations.md`
-lists this as deferred. **Allow** has no
+`\u202e`, as in a command, so each client that shows one of these texts (the page, the push, `hk` and `hk tui`; the
+subagent's label only the page) shows the same words and none reads reversed or hidden. A question is still
+answered in its own words: the page and `hk prompt <id> answer` send a label as the row stores it (Claude's words, a
+secret redacted; the server gives Claude its own words), and hk also takes one typed as it is shown. Outside text
+elsewhere (a case's title outside a prompt, Claude's words and a tool's output, a tool's name on the live line and the
+timeline, and more) is not yet written out so: `docs/limitations.md` lists this as deferred. **Allow** has no
 confirm: the tap is the approval. **Deny** takes an optional reason. A question shows each option as a button (toggles
 when several can be chosen) and an **Other** box for typed words; typing clears the choice and a tap clears the text. A
 lone single choice answers on its tap; otherwise Send, or Enter in the box, waits until every question has an answer. A
@@ -856,8 +857,8 @@ long. `hk` talks to the daemon over its root-only socket, so it runs as root on 
 `hk ask` prints each new line of the case as it comes (`you:`, `claude:`, `tool:`, `asked:`, `agent:`) and each prompt
 once, with how to answer it from another shell. Its exit is 0 when the turn ended well and 1 when it failed, was stopped
 or is out of limit, which says when it carries on. Ctrl-C leaves the turn running (exit 130). `hk ask`, `hk prompts` and
-`hk status` print each prompt with its description and why Claude Code asked; the dashboard shows that line under the
-case's own, and `hk tui` in a case's view. `hk` only ever reads the redacted form of a prompt, says when that isn't all
+`hk status` print each prompt with its description (behind `Claude's description: `) and why Claude Code asked; the
+dashboard shows that line under the case's own, and `hk tui` in a case's view. `hk` only ever reads the redacted form of a prompt, says when that isn't all
 of it, and shows a long command cut in `hk status` with no way to allow it there: `hk ask --case N` shows it whole. A
 command whose redacted form differs from what would run offers only deny, with the server's reason; ask Claude to read
 the secret from its file in the command instead. Options go before the words (`hk ask why does rsync -a fail`). While a

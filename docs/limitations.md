@@ -2116,26 +2116,36 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-23, chief's decision C217 (not the user's words; the user may reverse it): Q66's option A, as
   written, with a README line.
 
-### A case's title and Claude's words outside a prompt are not written out as escapes
+### Outside text outside a prompt is not written out as escapes
 - Kind: deferred.
-- What the operator sees: a bidi control, a line or paragraph separator or a tag character (`blocks.BIDI`) in these
-  texts is drawn as it came, so a reversing mark can have the eye read the words backwards and a tag character draws
-  nothing; the prompt's own texts (its tool's name, a subagent's label, a question, a plan, the prompt's case title, the
-  reason line and the description) are written out as escapes such as `\u202e` in every client.
-  - A case's title outside a prompt: the case list and a case page's heading, the Claude Code strip's chips, `hk cases`,
-    `hk show`, the suggestions list and the TUI's rows, all from the case's stored title (`CaseBook.brief()`), and the
-    turn titles.
-  - A case's title in a push or the daily digest (`notify._oneline` makes a control character a space and does nothing
-    for a bidi control or a tag character).
-  - Claude's words and a tool's output on the page, drawn by `web/md.js`: its own list of unsafe characters lacks
-    U+2028, U+2029 and the tag block, and shows the ones it has as U+FFFD, not as an escape.
-  - A tool's name on the live "Running:" line and on the timeline's lines for a denied or a blocked call.
-  - The echo of Claude's question tool in a timeline line's detail.
+- What the operator sees: outside text is anything that a host, Claude, a tool or a model wrote. A prompt's own such
+  texts (its tool's name, a subagent's label, a question, a plan, the prompt's case title, the reason line and the
+  description) have their bidi controls, line and paragraph separators and tag characters (`blocks.BIDI`) written out
+  as escapes such as `\u202e` where the prompt is shown. The same text drawn outside a prompt is not. The list is
+  examples, not every place:
+  - a case's title: the case list and a case page's heading, the Claude Code strip's chips, `hk cases`, `hk show`, the
+    suggestions list and the TUI's rows, all from the case's stored title (`CaseBook.brief()`), the turn titles, a push's
+    title and the daily digest;
+  - a case's why, which is the first line of Claude's last words (`agent_why`), and Claude's words in the timeline and in
+    the "Claude finished" and "Claude failed" pushes;
+  - a finding's text and why;
+  - a tool call's name, on the live "Running:" line and in the timeline's call, denied and blocked lines, and the message
+    Claude Code gives for a subagent's blocked call, which the blocked line quotes;
+  - Claude Code's tool output in the timeline;
+  - a suggestion's body, which is a model's words;
+  - the echo of Claude's question tool in a timeline line's detail.
+  What each client does with such a character: on the page a bidi control reverses the words it sits in and a tag
+  character draws nothing, and `web/md.js` (which draws housekeepd's own tool output and the card sections) writes
+  U+FFFD for a bidi control but not for a separator or a tag character; in a push's title and the digest a line or
+  paragraph separator becomes a space (`notify._oneline`) while a bidi control or a tag character passes as it came;
+  `hk` and the TUI draw U+FFFD for each. `web/md.js` draws only housekeepd's own output: Claude Code's tool output is
+  drawn as text in the timeline, as is a call's name.
 - Why: pre-existing, and outside what the change to a prompt's own texts was for. One change for every other text is
   simpler and safer than a patch for each: `bidi_escaped` moves into `hkcore/blocks.py` and is applied where each text
   is served, and the page's list is built from `blocks.BIDI`. It changes what the API serves (a title, a line's text),
   so it is an API change, with its lessons entry.
-- Revisit when: the next change to how a case's title or Claude's words are drawn; that change builds the fix.
+- Revisit when: the change that writes these out as escapes, planned as the next change to how outside text is drawn,
+  is built; it takes this entry.
 
 ### A refusal listed in permission_denials is labelled "blocked by a rule" whatever its kind
 - Kind: deferred.

@@ -2074,12 +2074,12 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   client shows, is built here. A subagent's prompt names the `description` of the task its `agent_id` is.
 - *A prompt's other outside text, drawn alike.* Besides the reason line and the description (below), every text of a
   prompt that came from outside has its bidi controls, line and paragraph separators and tag characters
-  (`blocks.BIDI`) written out as escapes such as `\u202e` (`bidi_escaped`) once, on the server, so the page, its
-  markdown, the push, `hk` and the TUI draw the same words and none reads one reversed or hidden: the tool's name and a
-  subagent's label where the row is stored (the name is made one line after its escapes are written, so a newline in
-  it is a space and a separator an escape, as in every text); a plan's and a question's `shown`, and the prompt's case
-  `title` (only that one: the case's title elsewhere is deferred, docs/limitations.md), where every view is built
-  (`_prompts`), since a plan's `shown` in the row is what an Allow is checked against; and a question's or a
+  (`blocks.BIDI`) written out as escapes such as `\u202e` (`bidi_escaped`) once, on the server, so each client that
+  draws one (the page, its markdown, the push, `hk` and the TUI; a subagent's label only the page) draws the same
+  words and none reads one reversed or hidden: the tool's name and a subagent's label where the row is stored (the
+  name is made one line after its escapes are written, so a newline in it is a space and a separator an escape, as in
+  the description); a plan's and a question's `shown`, and the prompt's case `title` (only that one: the case's title
+  elsewhere is deferred, docs/limitations.md), where every view is built (`_prompts`), since a plan's `shown` in the row is what an Allow is checked against; and a question's or a
   plan's first line on a push, after its redaction and before its cut (a plan's lines end at `\n`, `\r\n` and `\r`
   alone, as the page's renderer ends them, so a separator in its first line is written out, not a line end). A
   question is answered by its words, so they can't carry the escape: each question and option in a view keeps
@@ -2113,9 +2113,12 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   keep), and a redaction changes a text's length either way (a secret longer than `[redacted]`, 10 characters, shortens
   it; a known value of 6 to 9 characters lengthens it): a reason longer than the bytes read, with secrets early in it
   that shrink the rest below `PROMPT_WHY_MAX` characters, shows a shorter line, its end gone, with no ellipsis (rare).
-  The description gets the same escape where it is stored, so the page, the push and the terminal show the same
-  words. Not `visible` on the whole line, which would escape every accent and dash in Claude Code's own sentences,
-  and not inside `_seen`, whose result is what an Allow compares. The row keeps it in `agent_prompts.why`: `''` when
+  The description gets the same escape where it is stored, and is made one line after its escapes are written (as the
+  tool's name is), so no line of it can read as the line that says why Claude Code asked; the page, the push and the
+  terminal show the same words, each behind the lead `Claude's description: ` (`blocks.DESCRIPTION_LEAD`: the server's
+  push and `hk` use it, the page's `app.js` keeps its own copy of the words, which a test holds to it). Not `visible`
+  on the whole line, which would escape every accent and dash in Claude Code's own sentences, and not inside `_seen`,
+  whose result is what an Allow compares. The row keeps it in `agent_prompts.why`: `''` when
   Claude Code gave nothing, NULL in a row from before the column (the start voids that row's open prompt; one it could
   not void shows no line). Every view's `why` is `why_line`'s, built here and nowhere else: "Why Claude Code asked: "
   and the row's line, or "Claude Code gave no reason" for a tool's call with none, so the absence shows; a question or a
@@ -2628,14 +2631,15 @@ it; the scout reviews it, through `listeners:<host>`.
   instead), and `shown_body(body) == body` for the whole body (so a private key with its head in the command and its
   tail in the description counts). Then the title is `<host>:
   Claude wants to run on <here>` (`<here>` is the host the daemon is on, where the command runs) and the body the
-  command, a blank line, the description (one line, 200 characters) and, after a blank line, why Claude Code asked
+  command, a blank line, the description (one line, 200 characters, behind its lead, which is outside the cut) and,
+  after a blank line, why Claude Code asked
   (`why_line`: one line, redacted with today's secrets, cut at a word to `PUSH_WHY_MAX` characters with its lead-in; it
   is inside the body that `shown_body(body) == body` reads, so a colour span in it costs the buttons; a secret in it is
   `[redacted]` before that compare, and the marker doesn't).
   Otherwise the title is `<host>: Claude is waiting` and the body the first question of an `AskUserQuestion` or the first
-  line of a plan (cut at a word, 200 characters), else the description or the tool's name, with no command, and that
-  same why line after a blank line. A command is never in a title. The end of a prompt, by an answer, a cancel, a
-  stop, the next day's look replacing a scout's, or a restart, withdraws a push still queued; a tap on one already sent
+  line of a plan (cut at a word, 200 characters), else the description (behind its lead) or the tool's name, with no
+  command, and that same why line after a blank line. A command is never in a title. The end of a prompt, by an
+  answer, a cancel, a stop, the next day's look replacing a scout's, or a restart, withdraws a push still queued; a tap on one already sent
   is a 410. The tick queues under the lock that takes the prompt out of memory, so an answer either stops the push or
   finds its `push_id`.
 - **Ask Claude** (`CaseBook._ask_action`) goes on every case's push when there is room under `ACTIONS_MAX`, a tool case's
@@ -3587,7 +3591,7 @@ text and between events) gets one `Claude is working…` line (`agent.working`, 
 `term.prompt_block` draws one prompt (`_head` puts them under the verdict; there, and in `hk prompts`, an indented line
 names its case, `named`, and a case with a prompt is not listed again below; the dashboard puts the same words, clipped, under each
 prompt line, and the why line, clipped, under that; `prompt_block` draws the server's `why` under the description in a
-prompt's own block); `say`, `title`, `why` and `limit_text` are the
+prompt's own block, the description as one line behind `Claude's description: `); `say`, `title`, `why` and `limit_text` are the
 server's words. A prompt is never wrapped, because `wrap()` folds a run of spaces and this is what would run. No way to allow a
 prompt shows unless all of it, as it would run, does: the status's `shown` is cut at 400 characters (`cut`), so that line
 ends by naming `hk ask --case N`, and the dashboard does the same for one the width clips; and a prompt whose `shown`
