@@ -8,13 +8,15 @@ OS packages, running Go binaries, and uv, npm and cargo tools through OSV. Of th
 one is asked, on a dpkg host. On a pacman host the running kernel is judged by the known-exploited list's own kernel
 entries, each by OSV's record of it, against the upstream version `uname -r` starts with (the tracker asks of installed
 packages, the kernel's among them, like any other). On a host built from Red Hat Enterprise Linux (RHEL, Rocky, Alma:
-`rhel` in os-release's ID or ID_LIKE; CentOS Stream is not, its kernels being numbered apart) it is judged by the same
-entries, each by Red Hat's record of it for that major release, against the version-release of the package that holds
-the running kernel, in the host's own rpm's order, by the host's own stream (the dist tag of its release, `el9_7`): open
-when below the lowest fix Red Hat lists for that stream, or, where it lists none for it, when Red Hat's word says the
-flaw stands, or when a newer stream's fix is above it. dnf's notices list only what the distribution has fixed and the
-host hasn't installed, so a flaw with no fix yet, or a fix installed and not yet booted, shows only so. A package from
-a repository no feed covers is not asked: the card's `Asked N of M` leaves it out and --detail names it.
+`rhel` in os-release's ID or ID_LIKE, and a VERSION_ID of a major and a minor release, `9.3`; CentOS Stream and the like
+have no minor release and their kernels are numbered apart) it is judged by the same entries, each by Red Hat's record of
+it for the main product of that major release alone (the one Rocky and Alma follow), against the version-release of the
+package that holds the running kernel, in the host's own rpm's order, by the host's own stream (the dist tag of its
+release, `el9_7`): open when below the lowest fix Red Hat lists for that stream, or, where it lists none for it, when
+Red Hat's word says the flaw stands, or when a newer stream's fix is above it. dnf's notices list only what the
+distribution has fixed and the host hasn't installed, so a flaw with no fix yet, or a fix installed and not yet booted,
+shows only so. A package from a repository no feed covers is not asked: the card's `Asked N of M` leaves it out and
+--detail names it. The running kernel of an rpm host these don't judge is Not asked.
 
 The card is one summary line, the findings, and two lines where they apply: `Not answered: ...` and `Known exploited,
 Debian rates it unimportant: ...`. Every other line goes first in --detail ("About this run", or a section that holds
@@ -90,6 +92,8 @@ REDHAT = "Red Hat"    # the source of a RHEL-family host's kernel records, as `N
 REDHAT_RECORDS = "Red Hat's kernel records"    # the source a RHEL-family host's kernel canary vouches for
 REDHAT_WHYS = ("Red Hat has no record", cvefeeds.REDHAT_NO_ENTRY, cvefeeds.REDHAT_WORD, cvefeeds.REDHAT_VERSION,
                cvefeeds.REDHAT_SHAPE)    # why its entry is not judged, in --detail's order
+_REDHAT_VERSION_ID = re.compile(r"([0-9]+)\.[0-9]+")    # a RHEL-family host's: major and minor release; ASCII digits, as `\d`
+#   takes other scripts' too
 _KERNEL_RELEASE = re.compile(r"[A-Za-z0-9_+~-][A-Za-z0-9._+~-]*")    # a release as a path's part: `uname -r` is outside
 #   text, and goes into rpm's question
 
@@ -539,17 +543,19 @@ def kernel_subject(r, kev, release):
 
 
 def redhat_family(info):
-    """True for a host built from Red Hat Enterprise Linux whose kernels are numbered as RHEL's own (RHEL, Rocky, Alma),
-    by `rhel` in os-release's ID (RHEL: `ID=rhel`, `ID_LIKE=fedora`) or ID_LIKE (Rocky: `ID=rocky`; Alma: `ID=almalinux`),
-    read in their images 2026-12-12. Not CentOS Stream (`ID=centos`, whose ID_LIKE names rhel too): its kernels are
-    numbered apart (`5.14.0-760.el9`), so RHEL's fixes say nothing true of them. Fedora and the rest are not."""
-    return info.id != "centos" and "rhel" in [info.id] + info.like.split()
+    """True for a host Red Hat's records judge: built from Red Hat Enterprise Linux (`rhel` in os-release's ID or ID_LIKE:
+    RHEL's is `ID=rhel`, `ID_LIKE=fedora`, from Red Hat's documentation, no RHEL image being local; Rocky's `ID=rocky` and
+    Alma's `ID=almalinux`, with `rhel` in ID_LIKE, read in their images 2026-12-12) and with a VERSION_ID of a major and a
+    minor release (`9.3` on rockylinux:9, `8.9` on rockylinux:8, `10.2` on almalinux:10; RHEL's is `<major>.<minor>` too).
+    CentOS Stream (`VERSION_ID="9"`), AlmaLinux Kitten (`"10"`) and CentOS Linux 8 (`"8"`) have no minor release and their
+    kernels are numbered apart from RHEL's z-stream builds (`5.14.0-760.el9`), so RHEL's fixes say nothing true of them.
+    Fedora and the rest are not RHEL-family."""
+    return "rhel" in [info.id] + info.like.split() and bool(_REDHAT_VERSION_ID.fullmatch(info.version_id))
 
 
 def redhat_major(info):
-    """Its major release, VERSION_ID's first number (`9.8` is 9), or "" when it starts with none."""
-    m = re.match(r"([0-9]+)(?:\.|$)", info.version_id)
-    return m.group(1) if m else ""
+    """Its major release, VERSION_ID's first number (`9.8` is 9); redhat_family's hosts only."""
+    return _REDHAT_VERSION_ID.fullmatch(info.version_id).group(1)
 
 
 def rpm_compare(r):
@@ -593,12 +599,12 @@ def name_the_running_version(r, package, version):
 def redhat_kernel_subject(r, kev, release, package):
     """A RHEL-family host's running kernel (`redhat_family`), held by `package` (hkinv.kernel_package: `kernel-core` on
     EL8, EL9 and EL10), by the known-exploited list's own kernel entries (`cvefeeds.is_kernel_entry`): Red Hat's record
-    of each, read once a run, judged for its major release's product and package `kernel` (`cvefeeds.redhat_kernel`)
-    against the version-release rpm's own record gives the package that owns the running kernel's file, in the host's
-    rpm's order (`rpm_compare`). Only the entries' IDs leave the host, to access.redhat.com. Asked after dnf and before
-    the OSV batch, so a budget the batch spends can't take them. The canary of the major release
-    (`cvefeeds.REDHAT_CANARIES`) is read first: not a kernel entry on the list, or its record not listing its fix, and
-    Red Hat's kernel records did not answer, so no verdict is printed.
+    of each, read once a run, judged for its major release's main product and package `kernel`
+    (`cvefeeds.redhat_kernel`) against the version-release rpm's own record gives the package that owns the running
+    kernel's file, in the host's rpm's order (`rpm_compare`). Only the entries' IDs leave the host, to
+    access.redhat.com. Asked after dnf and before the OSV batch, so a budget the batch spends can't take them. The
+    canary of the major release (`cvefeeds.REDHAT_CANARIES`) is read first: not a kernel entry on the list, or its
+    record not listing its fix, and Red Hat's kernel records did not answer, so no verdict is printed.
 
     An entry is judged by the host's own stream (`cvefeeds.redhat_verdict`, whose rule docs/deps.md has): open when
     the running version-release is below the lowest fix Red Hat lists for the stream its release's dist tag names; else
@@ -606,13 +612,13 @@ def redhat_kernel_subject(r, kev, release, package):
     stream's fix is above it. An open entry is a hit on `package` at that version-release, which runs (the running
     kernel always does), from source `kernel`: its key is the one dnf's own notice of the CVE gives it
     (`cve:kev/kernel:<ID>`), so when the distribution ships the fix the two are one finding, and it stays until the
-    reboot onto it. Where dnf's notices already put the CVE on `package` (with no version when kernels sit side by
-    side, which is named here), the hit is taken there, so the finding names it once. `Not affected` is not open. A
-    record that can't tell (Red Hat has none, or redhat_kernel's whys, or a word not known with no fix above) is not
-    judged, counted on the card and named in --detail. A record read or an rpm compare that fails stops the reading
-    (`Run.ask`): hits judged before it stand, and the card prints no count of the kernel's. A release of a major with
-    no canary, one rpm's record names no version of, or a kernel built from another source than Red Hat's `kernel`
-    (another vendor's, or a source of its own), is Not asked; with no list nothing is asked."""
+    reboot onto it. dnf's subject of `package` (with no version when kernels sit side by side) is given the running
+    version first (`name_the_running_version`), so the hit lands on it and the finding names it once. `Not affected` is
+    not open. A record that can't tell (Red Hat has none, or redhat_kernel's whys, or a word not known with no fix
+    above) is not judged, counted on the card and named in --detail. A record read or an rpm compare that fails stops
+    the reading (`Run.ask`): hits judged before it stand, and the card prints no count of the kernel's. A release of a
+    major with no canary, one rpm's record names no version of, or a kernel built from another source than Red Hat's
+    `kernel` (another vendor's, or a source of its own), is Not asked; with no list nothing is asked."""
     major = redhat_major(r.info)
     canary = cvefeeds.REDHAT_CANARIES.get(major)
     if not (canary and _KERNEL_RELEASE.fullmatch(release)):
@@ -667,8 +673,7 @@ def redhat_kernel_subject(r, kev, release, package):
             k.not_affected.append(cve)
         else:
             k.open[cve] = (verdict.fix,) if verdict.fix else ()
-            s = next((s for s in r.subjects.values() if not s.ecosystem and s.name == package and cve in s.vulns), None) \
-                or r.subject("", package, version)
+            s = r.subject("", package, version)    # dnf's, where its notices name the package (name_the_running_version)
             s.packages.add(package)
             s.source, s.runs = cvefeeds.REDHAT_PACKAGE, True
             v = s.vuln(cve)
@@ -1216,8 +1221,8 @@ def gather(os_info, feeds, run, root="/", expected=()):
         kernel_subject(r, facts.kev, release)
     elif kernel and redhat_family(os_info):    # after dnf's notices: an open entry joins one of them (redhat_kernel_subject)
         redhat_kernel_subject(r, facts.kev, release, kernel)
-    elif kernel and os_info.id == "centos":    # CentOS Stream: RHEL's records say nothing true of its kernels (redhat_family)
-        r.named["the running kernel"] = 1
+    elif kernel and hkinv.package_manager(os_info) == "rpm":    # no minor release, or not RHEL-family (Stream, Kitten,
+        r.named["the running kernel"] = 1    #   Fedora): Red Hat's records don't judge it, so it must not read as checked
     if owners_ok:
         program_subjects(r, host_procs, owned, by_pid, serving)
     tools, tools_silent = hkinv.lang_tools(run, hkinv.homes(root), root)

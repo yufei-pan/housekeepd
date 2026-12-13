@@ -911,8 +911,8 @@ def redhat_entries():
 
 def rpm_vercmp():
     """{(version-release a, version-release b): rpm's answer} from rpm 4.14, 4.16 and 4.19 alike, by the command the CVE
-    tool runs (tests/fixtures/cve/rpm-vercmp.json says how they were read); a pair two of them answer differently is
-    no pair."""
+    tool runs (tests/fixtures/cve/rpm-vercmp.json says how they were read: every pair on all three); a pair two of them
+    answered differently would be no pair (none was)."""
     said = {}
     for rows in feed_fixture("rpm-vercmp.json")["answers"].values():
         for a, b, c in rows:

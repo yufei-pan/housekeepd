@@ -21,8 +21,8 @@ KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulner
 TRACKER_URL = "https://security.archlinux.org/issues/all.json"
 UBUNTU_URL = "https://ubuntu.com/security/cves"    # + /<CVE>.json
 REDHAT_URL = "https://access.redhat.com/hydra/rest/securitydata/cve"    # + /<CVE>.json: Red Hat's Security Data API.
-#   The list's 38 kernel entries were 0.7 to 75 KB each, 415 KB in all, 0.04 to 0.28 s each (2026-12-12): Feeds' own
-#   timeout, tries, BODY_MAX and RUN_MAX hold them many times over
+#   The list's 38 kernel entries were answered with 29 bytes (a 404) to 75 KB, the smallest record 0.7 KB, 415 KB in all,
+#   0.04 to 0.28 s each (2026-12-12): Feeds' own timeout, tries, BODY_MAX and RUN_MAX hold them many times over
 USER_AGENT = "housekeepd-cve"
 
 BATCH_MAX = 1000    # queries OSV takes in one querybatch, canaries included: 1001 is a 400 [measured 2026-11-06]
@@ -74,16 +74,17 @@ REDHAT_NOT_AFFECTED = "Not affected"
 REDHAT_RULED_OUT = ("Will not fix", "Out of support scope")
 REDHAT_STANDS = ("Affected", "Fix deferred", "Under investigation") + REDHAT_RULED_OUT
 REDHAT_PACKAGE = "kernel"    # the one package read: `kernel-rt`, `kpatch-patch` and the rest are other builds
-REDHAT_PRODUCT = "Red Hat Enterprise Linux %s"    # a major release's base product, which Rocky and Alma follow; a minor
-#   release's products (`Red Hat Enterprise Linux 9.6 Extended Update Support`) carry their own streams' fixes
-# A kernel entry on the list per major release whose record must list this `kernel` fix for REDHAT_PRODUCT, read
+REDHAT_PRODUCT = "Red Hat Enterprise Linux %s"    # a major release's base product, the one product read: Rocky and Alma
+#   follow it alone, so a minor release's products (`Red Hat Enterprise Linux 9.6 Extended Update Support`, whose fixes
+#   name an extended-support stream's builds, which neither ships) are never read (docs/deps.md)
+# A kernel entry on the list per major release whose record must list this `kernel` fix under REDHAT_PRODUCT, read
 # 2026-12-12: not so, and the list's naming or Red Hat's record shape changed, so Red Hat's kernel records were not asked.
 # A major release with none is not asked.
 REDHAT_CANARIES = {"8": ("CVE-2024-1086", "4.18.0-513.24.1.el8_9"), "9": ("CVE-2024-1086", "5.14.0-427.13.1.el9_4"),
                    "10": ("CVE-2026-31431", "6.12.0-211.7.3.el10_2")}
 # Why Red Hat's record of an entry can't judge it, in our words (redhat_kernel raises each of them but REDHAT_WORD, which
 # the caller names when redhat_verdict returns None; the CVE tool counts and shows them)
-REDHAT_NO_ENTRY = "no kernel entry for this release"
+REDHAT_NO_ENTRY = "no kernel entry for this release"    # none in the base product, a fix or a state
 REDHAT_WORD = "a state not known"
 REDHAT_VERSION = "a fix whose version isn't read"
 REDHAT_SHAPE = "an entry of an unknown shape"
@@ -129,8 +130,8 @@ _KERNEL_EVENTS = ("introduced", "fixed", "last_affected")
 Hit = namedtuple("Hit", "group cve_ids severity package fixed")
 UbuntuStatus = namedtuple("UbuntuStatus", "status fixed")    # fixed: the version of a `released`, else None
 KernelVerdict = namedtuple("KernelVerdict", "open fixed")    # fixed: the versions that end the spans holding it
-RedHatKernel = namedtuple("RedHatKernel", "fixes states")    # fixes: version-releases, of the base product and of the
-#   minor releases' products; states: the base product's words (sorted, once each)
+RedHatKernel = namedtuple("RedHatKernel", "fixes states")    # fixes: the base product's version-releases; states: its
+#   words (sorted, once each)
 RedHatVerdict = namedtuple("RedHatVerdict", "kind fix words")    # kind: REDHAT_OPEN, REDHAT_FIXED or REDHAT_CLEAR; fix: the
 #   version-release of the fix that decided, or None; words: Red Hat's words of an open one with no fix
 REDHAT_OPEN, REDHAT_FIXED, REDHAT_CLEAR = "open", "fixed", "not affected"
@@ -799,25 +800,24 @@ def _redhat_name(package):
 
 
 def redhat_kernel(record, product):
-    """RedHatKernel(fixes, states) of package `kernel` for `product` (`Red Hat Enterprise Linux 9`), by Red Hat's record
-    of a CVE (Feeds.redhat_record). The fixes are the version-releases its `affected_release` lists for `product` and
-    for every product of one of its minor releases (`Red Hat Enterprise Linux 9.6 Extended Update Support`: a fix for
-    that minor release's stream, whose release carries that minor's tag, `el9_6`), in the record's order, once each,
-    spelled as dnf spells them with epoch 0 left out. The states are the words its `package_state` gives package
-    `kernel` for `product` itself alone: a minor release's product has none. A fix's package is the name before
-    `-<epoch>:` (`kernel-0:5.14.0-…`), a state's is `package_name`: `kernel-rt`, `kpatch-patch`, every other package and
-    every other product are never read. NotAnswered, its words one of REDHAT_NO_ENTRY and the rest, when the record
-    can't tell: an entry of a shape we don't know (any but objects of a text `product_name`, and, of those products,
-    a text `package`, or a text `package_name` and `fix_state`), no `kernel` entry for the product, a `kernel` fix whose
-    version isn't read (none, no epoch, or an epoch but 0). A state word is not judged here: redhat_verdict reads them."""
+    """RedHatKernel(fixes, states) of package `kernel` for `product` (the base product, `Red Hat Enterprise Linux 9`:
+    REDHAT_PRODUCT), by Red Hat's record of a CVE (Feeds.redhat_record). The fixes are the version-releases its
+    `affected_release` lists for `product`, in the record's order, once each, spelled as dnf spells them with epoch 0 left
+    out; the states are the words its `package_state` gives package `kernel` for `product`. Only the base product is read,
+    since Rocky and Alma follow it alone: a minor release's product (`Red Hat Enterprise Linux 9.6 Extended Update
+    Support`) lists an extended-support stream's builds, which neither ships, so its entries are never read
+    (docs/deps.md). A fix's package is the name before `-<epoch>:` (`kernel-0:5.14.0-…`), a state's is `package_name`:
+    `kernel-rt`, `kpatch-patch`, every other package and every other product are never read. NotAnswered, its words one of REDHAT_NO_ENTRY and the rest,
+    when the record can't tell: an entry of a shape we don't know (any but objects of a text `product_name`, and, of
+    `product`'s, a text `package`, or a text `package_name` and `fix_state`), no `kernel` entry for the product, a `kernel`
+    fix whose version isn't read (none, no epoch, or an epoch other than 0). A state word is not judged here:
+    redhat_verdict reads them."""
     released, states = record.get("affected_release", []), record.get("package_state", [])
     if not (_dicts(released) and _dicts(states) and all(isinstance(e.get("product_name"), str) for e in released + states)):
         raise NotAnswered(REDHAT_SHAPE)
-    minor = re.compile(re.escape(product) + r"\.[0-9]+ .+")
     fixes, words = [], set()
-    for entry in released:
-        name = entry["product_name"]
-        package = entry.get("package") if name == product or minor.fullmatch(name) else ""
+    for entry in (e for e in released if e["product_name"] == product):
+        package = entry.get("package")
         if not isinstance(package, str):
             raise NotAnswered(REDHAT_SHAPE)
         if _redhat_name(package) != REDHAT_PACKAGE:
@@ -858,12 +858,13 @@ def redhat_verdict(said, running, compare):
     """RedHatVerdict of the kernel at version-release `running`, by `said` (RedHatKernel, redhat_kernel), or None when
     the record can't tell (a state word that is neither REDHAT_NOT_AFFECTED nor one of REDHAT_STANDS, and nothing else
     deciding: REDHAT_WORD). `compare(a, b)` is below zero when a is older, by the host's own package manager. A stream's
-    builds are linear and a minor release's fixes carry its tag, so, in order:
+    builds are linear and each build's release carries its stream's tag, so, in order:
     1. fixes carrying the running kernel's own tag (`dist_tag`; none when the release has none): open iff below the
        lowest of them, which is the fix named, whatever the words say;
     2. else a word of REDHAT_STANDS: open, no fix for this stream, the words kept (sorted);
     3. else fixes of other streams: open iff below any, the newest named (a newer stream has the fix, this one none
-       listed; an older stream's fix is below any newer kernel); at or above all, fixed;
+       listed; an older stream's fix is below any newer kernel); at or above all, fixed, unless a state word of another
+       kind is listed (None, as 4 says);
     4. else, with a word of any other kind, None; else `Not affected` is REDHAT_CLEAR, and fixes at or above are
        REDHAT_FIXED. Words beside a fix decide only as 2 and 4 say."""
     tag = dist_tag(running)
