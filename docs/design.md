@@ -1394,7 +1394,12 @@ has `known=hide` and prints `again=warn`. A `known` item shows at its `known` le
 one not at all, whatever `again` says. The card's markdown (`status`' `sections[].markdown`, which the page and `hk` both draw) leaves
 out the line of an item the baseline rules that way (`_ruling`, shared with the findings), so no row is amber that the verdict does not count; the count in the
 tool's own prose stays, and `hk read`, `hk run` and the stored output keep the whole. A line with no item yet (still on its debounce) is drawn. A listener's key is its port and its program (`listen:tcp/9090:cockpit.socket`), so a different
-program on a known port is new.
+program on a known port is new. A UDP listener on a port in the host's ephemeral range (`ip_local_port_range`, read on
+every run) is keyed by its program alone, `listen:udp/ephemeral:<program>`: a port the kernel picked for a program that
+asked for any is a new number on every start, so the program's ports there are one finding, one push and one Expected
+tap (docs/limitations.md). Names that hold ports for many services (no process, `systemd`, `docker-proxy`, `frps`)
+keep the port in their key, as every port does when the range can't be read, and a list line matches by port either
+way. The card counts listening ports, so one such warn can stand for several.
 
 **Groups.** A `security` block with the word `group` is one thing. Its first line gives the group's key (our own rule,
 `GROUP_KEY`; a bad head is a bad word and every line reads as usual) and words. `_baseline` rules each member by the group's
