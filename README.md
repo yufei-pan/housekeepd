@@ -337,12 +337,12 @@ its code, what the hook that asked says, and last the path that set it off. A to
 Code gave no reason`; a question or a plan says it only when there is one; until a real request shows which fields
 Claude Code sends, a tool's prompt may say that for every call, and the journal has one line per request and per
 denial entry naming its keys and their types, never their values. A bidi control, a line or paragraph separator or a
-tag character in that line or in the description is written out as an escape such as `\u202e`, as in a command, so the
-page, the push and the terminal show the same words. In a prompt's other outside text (its tool's name, a subagent's
-label, a question, a plan) they are still shown as sent on the page (a plan's bidi controls as U+FFFD, through its
-markdown renderer) and in a push where it carries that text (a question's or a plan's first line, the tool's name),
-which makes a line or paragraph separator a space; the terminal shows U+FFFD for them (a plan's separator breaks its
-line there instead) and never a subagent's label. `docs/limitations.md` lists this as deferred. **Allow** has no
+tag character in that line, in the description or in any other outside text of a prompt (its tool's name, a
+subagent's label, a question with its options, a plan, the case's title) is written out as an escape such as
+`\u202e`, as in a command, so the page, the push, `hk` and `hk tui` show the same words and none reads reversed or
+hidden (in the tool's name and the case's title, made one line, a separator is a space). A question is still answered
+in its own words: the page and `hk prompt <id> answer` send a label as Claude wrote it, and hk also takes one typed as
+it is shown. **Allow** has no
 confirm: the tap is the approval. **Deny** takes an optional reason. A question shows each option as a button (toggles
 when several can be chosen) and an **Other** box for typed words; typing clears the choice and a tap clears the text. A
 lone single choice answers on its tap; otherwise Send, or Enter in the box, waits until every question has an answer. A
