@@ -12,7 +12,8 @@ import time
 import unicodedata
 from types import SimpleNamespace
 
-from hkcore.blocks import _LINES, BIDI, SPAN, SPAN_LEVELS, Settler, parse, segments, span_level, verdict_text
+from hkcore.blocks import (_LINES, BIDI, DESCRIPTION_LEAD, SPAN, SPAN_LEVELS, Settler, parse, segments, span_level,
+                           verdict_text)
 from hkcore.config import find_host
 
 SPARKS = "▁▂▃▄▅▆▇█"
@@ -650,8 +651,9 @@ def _question_lines(p):
 
 
 def _prompt_lines(text):
-    """`text`'s lines as the page's renderer and the push end them (blocks._LINES: `\\n`, `\\r\\n`, `\\r`), not as
-    str.splitlines() does, which also breaks at a form feed, NEL and the rest; no line after a last line ending."""
+    """A plan's `text` in lines, ending them where the page's renderer and the push end a plan's (blocks._LINES: `\\n`,
+    `\\r\\n`, `\\r`), not as str.splitlines() does, which also breaks at a form feed, NEL and the rest; no line after
+    a last line ending. A description is one line (`_open_prompt`) and has none of this."""
     lines = _LINES.split(text)
     if not lines[-1]:
         lines.pop()
@@ -683,8 +685,8 @@ def prompt_block(p, named=False):
             out = [safe("%s `%s` %s" % (_prompt_lead(p), shown[0], _prompt_form(p)))]
     if named and p.get("title"):    # which conversation it is, before anyone answers
         out.append("  " + safe("case %s on %s: %s" % (p.get("case"), p.get("host"), p["title"])))
-    if p.get("description"):
-        out += ["  " + safe(line) for line in _prompt_lines(str(p["description"]))]
+    if p.get("description"):    # Claude's words, one line, behind the lead: never a line that reads as the why line
+        out.append("  " + safe(DESCRIPTION_LEAD + str(p["description"])))
     if p.get("why"):    # the server's one line on why Claude Code asked, as it sent it
         out.append("  " + safe(p["why"]))
     note = _differs_note(p)

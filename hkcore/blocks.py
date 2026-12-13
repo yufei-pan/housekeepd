@@ -49,6 +49,11 @@ def strip_spans(text):
 # output and Claude's words it draws; a prompt's text reaches it escaped already.
 BIDI = "\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f"
 
+# What stands before Claude's own description of a tool call wherever it is drawn (a push, `hk`, the page's app.js, which
+# keeps these words as its own copy, held to them by a test): the description is Claude's words, so a client never shows
+# it as a line of its own, where it could pass for the server's "Why Claude Code asked:" line.
+DESCRIPTION_LEAD = "Claude's description: "
+
 
 def one_line(text):
     """`text` as one line: control characters (newlines too) become spaces, and runs of spaces one."""

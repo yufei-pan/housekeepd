@@ -1777,7 +1777,7 @@ def test_ask_prints_prompts_with_how_to_answer(cli_agent):
     seen = read_until(proc, "prompt ")
     first = wait_until(lambda: cli_agent.store.open_prompts())[0]["id"]
     assert seen[-1] == "prompt %d: Claude wants to run on hub `uptime` (hk prompt %d allow, or deny [reason])\n" % (first, first)
-    assert proc.stdout.readline() == "  how long is it up\n"    # the model's words, under the command
+    assert proc.stdout.readline() == "  Claude's description: how long is it up\n"    # the model's words, under the command
     assert run_hk(["prompt", str(first), "allow"], cli_agent)[0] == 0
     seen = read_until(proc, "Claude asks")
     second = wait_until(lambda: [p for p in cli_agent.store.open_prompts() if p["id"] != first])[0]["id"]
@@ -2018,6 +2018,17 @@ def test_answers_from_labels_takes_options_drawn_alike_one_word_each():
     with pytest.raises(cli.Fail) as e:    # the third word has no option left
         cli.answers_from_labels([alike], ["B" + drawn] * 3)
     assert e.value.code == 2 and "no question left takes B" in e.value.message
+
+
+def test_answers_from_labels_takes_a_label_as_stored_in_a_later_question_before_as_drawn_in_an_earlier_one():
+    # the first question's option is drawn like the word typed; the second's label is that word as stored: stored wins
+    # across every question, and the first question gets the free text
+    drawn, rlo = chr(92) + "u202e", chr(0x202E)
+    first = {"question": "First?", "shown": "First?", "multiSelect": False, "options": [{"label": "B" + rlo, "shown": "B" + drawn}]}
+    second = {"question": "Second?", "shown": "Second?", "multiSelect": False,
+              "options": [{"label": "B" + drawn, "shown": "B" + drawn}]}
+    assert cli.answers_from_labels([first, second], ["B" + drawn], ["free"]) == {"First?": {"text": "free"},
+                                                                               "Second?": ["B" + drawn]}
 
 
 @pytest.mark.parametrize("labels,others", [(["green"], ()), ([], ()), (["red", "blue"], ()), (["red"], ("too",)),

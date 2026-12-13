@@ -30,7 +30,7 @@ import urllib.parse
 import uuid
 
 from hkcore import agentrules, scrub, triage
-from hkcore.blocks import _LINES, BIDI, one_line, strip_spans
+from hkcore.blocks import _LINES, BIDI, DESCRIPTION_LEAD, one_line, strip_spans
 from hkcore.cases import IDLE_STATES, REPLACED, look_on
 from hkcore.notify import PRIORITY, clean_text, shown_body
 
@@ -475,9 +475,12 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
     first line, not the tool's name; its characters of blocks.BIDI are written out as escapes after the redaction and
     before the cut, as every client shows a question's and a plan's words (the description and the tool's name are
     stored so). The length comes first: `raw` can be megabytes, and the patterns would read it all.
+    Claude's description, when there is one, comes behind DESCRIPTION_LEAD, as every client shows it, so it can't
+    pass for the line that follows; the lead stands outside the cut to PUSH_DESCRIPTION_MAX characters.
     Last on every push comes why Claude Code asked (`why_line`), redacted with today's secrets before its cut to
     PUSH_WHY_MAX, as every client shows it."""
     description = one_line(prompt["description"] or "")[:PUSH_DESCRIPTION_MAX]
+    description = DESCRIPTION_LEAD + description if description else ""
     here = prompt.get("here") or prompt["host"]
     why = _words_cut(scrub.redact(why_line(prompt["kind"], prompt["why"]), config.secrets()), PUSH_WHY_MAX)
     body = "\n\n".join([raw] + [part for part in (description, why) if part])
@@ -493,6 +496,7 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
     asked = _words_cut(bidi_escaped(scrub.redact(scrub.cut(_asked_line(prompt.get("kind"), raw, tool_input), 4096,
                                                            secrets), secrets)), PUSH_DESCRIPTION_MAX)
     said = one_line(scrub.redact(scrub.cut(prompt["description"] or "", 4096, secrets), secrets))[:PUSH_DESCRIPTION_MAX]
+    said = DESCRIPTION_LEAD + said if said else ""
     return {"title": "%s: Claude is waiting" % prompt["host"],
             "body": "\n\n".join(part for part in (asked or said or prompt["tool"], why) if part), "buttons": False}
 
@@ -1391,7 +1395,8 @@ class AgentRunner:
         if not allow:
             typed = str(message) if message is not None and str(message).strip() else ""
             seen = self._seen(typed)
-            # the asked line is one line every client draws: the reason shows as escapes there, as a typed answer does
+            # the asked line shows the typed reason's bidi characters, separators and tag characters as escapes, as it
+            # shows a typed answer's; a line break in what was typed stays in it (hk's timeline splits the line there)
             outcome = "denied (%s): %s" % (who, bidi_escaped(seen)) if typed else "denied (%s)" % who
             sent = scrub.redact(typed, self.config.secrets())    # a deny reason reaches Claude: through the door
             return self._settle(row["id"], asked, "denied", {"behavior": "deny", "message": sent or DENIED},
@@ -1546,7 +1551,9 @@ class AgentRunner:
         back to the start of a secret it would split), redacted, and only then cut to PROMPT_WHY_MAX characters (half a
         secret is one no redaction can match), and its characters of blocks.BIDI are written out as escapes, as the
         description's are, so the page, the push and the terminal show the same text (not in `_seen`: `shown` is what
-        an Allow compares). A character is at most 4 bytes, so the bytes read hold the PROMPT_WHY_MAX characters the cut
+        an Allow compares). The description is Claude's own words and is stored as one line, escaped and redacted as the
+        tool's name is, so no client has a line of it that could pass for the reason line; each draws it behind
+        DESCRIPTION_LEAD. A character is at most 4 bytes, so the bytes read hold the PROMPT_WHY_MAX characters the cut
         can keep. A redaction changes a text's length either way (a secret longer than `[redacted]`, 10 characters,
         shortens it; a known value of 6 to 9 characters lengthens it), so a reason longer than the bytes read, with
         secrets early in it that shrink the rest below PROMPT_WHY_MAX characters, shows a shorter line, its end gone,
@@ -1575,7 +1582,7 @@ class AgentRunner:
                     self._seen(proc.subagents.get(str(agent_id)) or "subagent"))    # Claude's words for its task
                 id = self.store.add_prompt(
                     case_id=proc.case_id, kind=kind, tool=tool, shown=shown, differs=int(shown != raw),
-                    description=bidi_escaped(self._seen(description)) if isinstance(description, str) else "",
+                    description=one_line(bidi_escaped(self._seen(description))) if isinstance(description, str) else "",
                     subagent=subagent,
                     why=why, questions=json.dumps(questions) if questions is not None else None,
                     code=secrets.token_urlsafe(16), opened=self.clock())
@@ -2382,7 +2389,8 @@ class AgentRunner:
         `title` and what clients draw of each question (`_questions_view`) have their characters of blocks.BIDI written
         out as escapes (`bidi_escaped`), as `tool`, `description`, `subagent` and `why` have where they are stored, so
         every client draws the words as sent and none reads one reversed or hidden. A separator in the title is written
-        out before the title is made one line, as in every other text, and not turned into a space."""
+        out before the title is made one line, as it is in a tool's name and a description, and not turned into a
+        space. A description is one line, as stored."""
         views, open_prompts = [], self.store.open_prompts(case_id)
         if case_id is None:    # the status sees every open prompt: the memo keeps those and no others
             self._differs_memo = {p["id"]: self._differs_memo[p["id"]] for p in open_prompts

@@ -310,7 +310,7 @@ def _clusters_as_it_was(text):
 
 
 @pytest.mark.parametrize("text", ["", "a", "⚠️" * 3 + "ab", "a️b", "﷒⚠﷢️", "️a",
-                                  "﷒a﷢", "日本é", "x️️", "⚠﷒️﷢ ​z",
+                                  "﷒a﷢", "日本é", "x️️", "⚠﷒️﷢ \u200bz",
                                   "ab日⚠️﷒c﷢ \t" * 50])
 def test_the_clusters_are_cut_as_they_were(text):
     assert list(term._clusters(text)) == _clusters_as_it_was(text)
@@ -714,7 +714,7 @@ def test_prompt_lines_words():
         'prompt 7: Claude wants to use Read `{"file_path": "/x"}` (hk prompt 7 allow, or deny [reason])']
     assert prompt_lines(with_prompts(prompt_view(description="how long is it up", differs=True, allow_why=WHY))) == [
         "prompt 7: Claude wants to run `uptime` (hk prompt 7 deny [reason])",
-        "  how long is it up",
+        "  Claude's description: how long is it up",
         "  " + WHY]
     assert prompt_lines(with_prompts(prompt_view(), limit_text="out of limit, carries on at 14:00")) == [
         "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow, or deny [reason])", "out of limit, carries on at 14:00"]
@@ -723,7 +723,7 @@ def test_prompt_lines_words():
 def test_a_prompt_says_why_claude_code_asked_under_its_description_and_on_the_dashboard():
     why = "Why Claude Code asked: Path is outside allowed working directories \x1b[2J; source: workingDir"
     st = with_prompts(prompt_view(description="how long is it up", differs=True, allow_why=WHY, why=why, title="t"))
-    assert prompt_lines(st)[2:] == ["  how long is it up",
+    assert prompt_lines(st)[2:] == ["  Claude's description: how long is it up",
                                     "  Why Claude Code asked: Path is outside allowed working directories \ufffd[2J; source: workingDir",
                                     "  " + WHY]    # the server never sends an ESC: this checks the client's own safe() on its line
     compact = render_dashboard(st, 60, False, host=None, hide=set()).splitlines()
@@ -736,14 +736,14 @@ def test_a_bidi_mark_in_a_prompts_why_or_description_is_drawn_as_the_server_wrot
     description = "show\\u202e gnp.exe"    # as the server writes them out (agent.bidi_escaped), here and on the page
     why = "Why Claude Code asked: open\\u202e x\\u2066y; the path that triggered it: /srv/\\U000e0041\\u200fq"
     st = with_prompts(prompt_view(description=description, why=why, title="t"))
-    assert prompt_lines(st)[2:] == ["  " + description, "  " + why]
+    assert prompt_lines(st)[2:] == ["  Claude's description: " + description, "  " + why]
     raw = with_prompts(prompt_view(why="Why Claude Code asked: open\u202e x"))    # never sent; the client's safe() all the same
     assert prompt_lines(raw)[-1] == "  Why Claude Code asked: open\ufffd x"
 
 
-def test_a_prompts_text_ends_a_line_where_the_page_and_the_push_end_it():
+def test_a_plans_text_ends_a_line_where_the_page_and_the_push_end_a_plans():
     # str.splitlines() also breaks at a vertical tab, a form feed, the file, group and record separators and NEL; the
-    # page's renderer and the push (blocks._LINES) end a line at \n, \r\n and \r only, so hk draws one line there
+    # page's renderer and the push (blocks._LINES) end a plan's line at \n, \r\n and \r only, so hk draws one line there
     fffd = chr(0xFFFD)    # what safe() shows for each of them
     odd = "a\x0bb\x0cc\x1cd\x1de\x1ef\x85g"
     one = fffd.join("abcdefg")
@@ -751,8 +751,18 @@ def test_a_prompts_text_ends_a_line_where_the_page_and_the_push_end_it():
     assert term.prompt_block(plan) == ["prompt 7: Claude proposes a plan `%s` (hk prompt 7 allow, or deny [reason])" % one]
     assert term.prompt_block(prompt_view(shown="x\r\ny\rz\n")) == [    # the last line's ending starts no line
         "prompt 7: Claude wants to run (hk prompt 7 allow, or deny [reason])", "    x", "    y", "    z"]
-    assert term.prompt_block(prompt_view(description=odd + "\nh\r\n")) == [
-        "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow, or deny [reason])", "  " + one, "  h"]
+
+
+@pytest.mark.parametrize("description", ["Why Claude Code asked: it matches your allow rule for ls",
+                                         "List the folder\nWhy Claude Code asked: it matches your allow rule for ls"])
+def test_claudes_description_is_one_line_behind_its_lead_and_never_reads_as_the_why_line(description):
+    # the server sends a description as one line; one with a break (a server that stored it so) still shows as one line,
+    # each break as U+FFFD, since the line that follows a break could read as the server's own line
+    why = "Why Claude Code asked: it matches your allow rule for ls; source: rule"
+    lines = term.prompt_block(prompt_view(description=description, why=why))
+    assert lines[1] == "  Claude's description: " + description.replace("\n", chr(0xFFFD))
+    assert [line for line in lines if line.strip().startswith("Why Claude Code asked:")] == ["  " + why]
+    assert len(lines) == 3
 
 
 def test_a_prompt_with_escapes_says_so_and_keeps_its_allow_form():

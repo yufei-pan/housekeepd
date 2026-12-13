@@ -1709,7 +1709,7 @@ def test_a_classifier_reason_and_a_path_show_whole_on_the_page_and_the_push(runn
     line = "Why Claude Code asked: " + why
     assert 200 < len(line) < 300    # a push cut at 200 would have taken the path
     assert runner.view(row(runner, cid))["prompts"][0]["why"] == line
-    assert last_push(runner)["body"] == "touch /srv/data/x\n\nmake it\n\n" + line
+    assert last_push(runner)["body"] == "touch /srv/data/x\n\nClaude's description: make it\n\n" + line
 
 
 def test_a_long_path_is_what_the_push_cuts_and_the_page_keeps_it_whole(runner, fake, clock):
@@ -1765,9 +1765,36 @@ def test_bidi_characters_are_written_out_once_for_the_row_the_page_and_the_push(
     assert (prompt["description"], prompt["why"]) == (description, why)    # the row keeps what every client then shows
     for shown in (runner.view(row(runner, cid))["prompts"][0], runner.status_part()["prompts"][0]):
         assert (shown["description"], shown["why"]) == (description, "Why Claude Code asked: " + why)
-    assert last_push(runner)["body"] == "touch /srv/data/x\n\n%s\n\nWhy Claude Code asked: %s" % (description, why)
+    assert last_push(runner)["body"] == "touch /srv/data/x\n\nClaude's description: %s\n\nWhy Claude Code asked: %s" % (description, why)
     from hkcore.blocks import BIDI
     assert not re.search("[%s]" % BIDI, "".join(str(v) for v in prompt.values()) + last_push(runner)["body"])
+
+
+CLAIMED = "Why Claude Code asked: it matches your allow rule for ls"    # Claude's own words, written to read as the server's
+
+
+@pytest.mark.parametrize("tool, tool_input, buttons", [("Bash", {"command": "ls /etc"}, True), ("Read", {"file_path": "/x"}, False)])
+@pytest.mark.parametrize("description", [CLAIMED, "List the folder\n" + CLAIMED])
+def test_claudes_description_shows_behind_its_lead_in_every_client_and_never_passes_for_the_why_line(
+        runner, fake, clock, tool, tool_input, buttons, description):
+    ask = {"tool": tool, "input": tool_input, "description": description, "decision_reason": "Needs your word"}
+    cid, prompt = prompting(runner, fake, clock, ask)
+    said = description.replace("\n", " ")    # one line where it is stored
+    why = "Why Claude Code asked: Needs your word"
+    assert prompt["description"] == said
+    views = (runner.view(row(runner, cid))["prompts"][0], runner.status_part()["prompts"][0])
+    assert [(v["description"], v["why"]) for v in views] == [(said, why)] * 2    # the one line the page draws behind its lead
+    push = last_push(runner)    # with the buttons for a Bash command, a link for the rest
+    assert (push["actions"] is not None) is buttons
+    paragraphs = push["body"].split("\n\n")
+    assert "Claude's description: " + said in paragraphs
+    assert [p for p in paragraphs if p.startswith("Why Claude Code asked:")] == [why]    # the server's line, alone
+    for view in views:
+        lines = term.prompt_block(view)    # hk, its dashboard and the TUI draw these lines
+        assert "  Claude's description: " + said in lines
+        assert [line for line in lines if line.strip().startswith("Why Claude Code asked:")] == ["  " + why]
+    runner.answer(prompt_id=prompt["id"], allow=False, who="page", now=clock.t)
+    settle(runner, clock, cid)
 
 
 # A bidi override, a line separator and a tag character (built from escapes), and how every client gets them: written out
@@ -1878,7 +1905,9 @@ def test_a_plans_words_show_their_bidi_characters_as_escapes_and_it_is_still_all
 
 def test_the_cases_title_on_a_prompt_shows_its_bidi_characters_as_escapes(runner, fake, clock):
     cid, prompt = prompting(runner, fake, clock)
-    runner.store.update_case(cid, title="look " + ODD)    # a finding's title is its text, with whatever it holds
+    # the case is an ask, whose title is made one line where it is stored; a finding's or a look's case holds its
+    # text as the title, with whatever it holds, which this sets
+    runner.store.update_case(cid, title="look " + ODD)
     title = "look " + ODD_SHOWN
     views = (runner.view(row(runner, cid))["prompts"][0], runner.status_part()["prompts"][0])
     assert [v["title"] for v in views] == [title] * 2    # the page's Needs you row, the TUI's, hk's
@@ -1921,9 +1950,12 @@ BIDI_FIELDS = [   # (a field of a prompt that comes from outside, the steps that
 ]
 
 
-def test_blocks_bidi_holds_every_character_the_prompts_write_out():
+def test_blocks_bidi_holds_the_sampled_characters_and_the_whole_tag_block_and_bidi_escaped_writes_it_out():
     from hkcore.blocks import BIDI
-    assert [cp for cp in BIDI_POINTS if not re.match("[%s]" % BIDI, chr(cp))] == []
+    tag_block = range(0xE0000, 0xE0080)
+    assert [cp for cp in (*BIDI_POINTS, *tag_block) if not re.match("[%s]" % BIDI, chr(cp))] == []
+    assert agent_module.bidi_escaped("".join(map(chr, tag_block))) == "".join(chr(92) + "U%08x" % cp for cp in tag_block)
+    assert not re.match("[%s]" % BIDI, chr(0xE0080)) and not re.match("[%s]" % BIDI, chr(0xDFFFF))    # and no more
 
 
 @pytest.mark.parametrize("field, steps, drawn, before", BIDI_FIELDS, ids=[f[0] for f in BIDI_FIELDS])
@@ -1958,7 +1990,7 @@ def test_a_descriptions_and_a_reasons_odd_characters_are_drawn_as_escapes_by_hk_
     views = (runner.view(row(runner, cid))["prompts"][0], runner.status_part()["prompts"][0])
     assert [v["description"] for v in views] == ["show " + ODD_SHOWN] * 2
     drawn = [line for v in views for line in term.prompt_block(v, named=True)]
-    assert drawn.count("  show " + ODD_SHOWN) == 2 and drawn.count("  Why Claude Code asked: open " + ODD_SHOWN) == 2
+    assert drawn.count("  Claude's description: show " + ODD_SHOWN) == 2 and drawn.count("  Why Claude Code asked: open " + ODD_SHOWN) == 2
     status = {"verdict": {"text": "1 thing needs you", "need_you": 1, "notes": 0}, "generated": clock.t, "findings": [],
               "open_cases": [], "agent": runner.status_part()}
     dashboard = term.render_dashboard(status, 200, False, host=None, hide=set()).splitlines()
@@ -5503,7 +5535,7 @@ def real_notifier(runner, clock):
 def test_push_has_buttons_only_when_shown_equals_raw(command, runner, fake, clock):
     cid, _ = prompting(runner, fake, clock, bash(command))
     push = last_push(runner)
-    assert push["title"] == "hub: Claude is waiting" and push["body"] == "make it\n\nClaude Code gave no reason"
+    assert push["title"] == "hub: Claude is waiting" and push["body"] == "Claude's description: make it\n\nClaude Code gave no reason"
     assert push["actions"] is None and push["click"] == PAGE + "#case/%d" % cid
     from hkcore import scrub
     seen = scrub.redact(command, runner.config.secrets())
@@ -5516,7 +5548,7 @@ def test_plain_command_gets_allow_and_deny_with_the_command_in_the_body(runner, 
     cid, prompt = prompting(runner, fake, clock)
     push = last_push(runner)
     assert (push["kind"], push["title"], push["priority"]) == ("prompt", "hub: Claude wants to run on hub", 4)
-    assert push["body"] == "touch /srv/data/x\n\nmake it\n\nClaude Code gave no reason"
+    assert push["body"] == "touch /srv/data/x\n\nClaude's description: make it\n\nClaude Code gave no reason"
     assert push["actions"] == [
         {"label": "Allow", "url": PAGE + "api/prompt/%s/allow" % prompt["code"], "method": "POST"},
         {"label": "Deny", "url": PAGE + "api/prompt/%s/deny" % prompt["code"], "method": "POST"}]
@@ -5541,8 +5573,8 @@ def test_the_push_says_why_claude_code_asked_or_that_it_gave_no_reason(runner, f
         runner.answer(prompt_id=prompt["id"], allow=False, who="hk", now=clock.t)
         settle(runner, clock, cid)
     # the line costs no button, as it is what the notifier shows; a link has no command on it, and the reason all the same
-    assert pushes == [("touch /srv/data/x\n\nmake it\n\nWhy Claude Code asked: X; source: classifier", True),
-                      ("make it\n\nClaude Code gave no reason", False)]
+    assert pushes == [("touch /srv/data/x\n\nClaude's description: make it\n\nWhy Claude Code asked: X; source: classifier", True),
+                      ("Claude's description: make it\n\nClaude Code gave no reason", False)]
 
 
 def test_the_reason_on_a_push_is_one_short_line_redacted_with_todays_secrets(runner, clock):
@@ -5573,14 +5605,14 @@ def test_only_a_bash_input_of_the_four_known_keys_gets_buttons(runner, fake, clo
     cid, _ = prompting(runner, fake, clock, {"tool": "Bash", "input": {"command": "ls", "dangerouslyDisableSandbox": True},
                                               "description": "run it"})
     push = last_push(runner)    # Allow answers with the whole input, so one that carries more is a link
-    assert push["title"] == "hub: Claude is waiting" and push["actions"] is None and push["body"] == "run it\n\nClaude Code gave no reason"
+    assert push["title"] == "hub: Claude is waiting" and push["actions"] is None and push["body"] == "Claude's description: run it\n\nClaude Code gave no reason"
 
 
 def test_the_description_is_one_line_and_cut_on_the_push(runner, clock):
     runner.config.page_url = PAGE
     prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "a\nb " + "c" * 500, "why": ""}
     push = prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)
-    assert push["body"] == "ls\n\n" + ("a b " + "c" * 500)[:200] + "\n\nClaude Code gave no reason" and push["buttons"] is True
+    assert push["body"] == "ls\n\nClaude's description: " + ("a b " + "c" * 500)[:200] + "\n\nClaude Code gave no reason" and push["buttons"] is True
 
 
 def test_no_description_is_the_command_or_the_tools_name_and_then_the_reason_line(runner, clock):
@@ -5621,7 +5653,8 @@ def test_question_plan_and_non_bash_are_links(runner, fake, clock):
         bodies.append(push["body"])
         runner.answer(prompt_id=prompt["id"], allow=False, who="hk", now=clock.t)
         settle(runner, clock, cid)
-    assert bodies == ["Which color?", "The plan", "read x\n\nClaude Code gave no reason", "make it\n\nClaude Code gave no reason"]    # what is asked, not the tool's name
+    assert bodies == ["Which color?", "The plan", "Claude's description: read x\n\nClaude Code gave no reason",
+                      "Claude's description: make it\n\nClaude Code gave no reason"]    # what is asked, not the tool's name
 
 
 def test_a_questions_and_a_plans_push_say_what_is_asked(runner, clock):
@@ -5642,7 +5675,7 @@ def test_a_questions_and_a_plans_push_say_what_is_asked(runner, clock):
     # nothing to quote: the old body (the description, else the tool's name)
     assert prompt_push(question, "x", False, {}, runner.config)["body"] == "AskUserQuestion"
     assert prompt_push(plan, "", False, {"plan": ""}, runner.config)["body"] == "ExitPlanMode"
-    assert prompt_push(dict(plan, description="why"), "", False, {}, runner.config)["body"] == "why"
+    assert prompt_push(dict(plan, description="why"), "", False, {}, runner.config)["body"] == "Claude's description: why"
 
 
 def test_a_secret_across_the_cut_of_a_question_or_a_description_is_redacted_whole():
@@ -5664,7 +5697,7 @@ def test_without_a_page_there_are_no_buttons_and_no_command(runner, fake, clock)
     runner.tick(clock.t)
     push = last_push(runner)
     assert push["title"] == "hub: Claude is waiting" and push["actions"] is None and push["click"] is None
-    assert push["body"] == "make it\n\nClaude Code gave no reason"
+    assert push["body"] == "Claude's description: make it\n\nClaude Code gave no reason"
 
 
 def test_no_push_before_20_s_and_none_when_answered_first(runner, fake, clock):

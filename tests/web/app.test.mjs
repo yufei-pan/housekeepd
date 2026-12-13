@@ -2209,6 +2209,11 @@ test("why Claude Code asked is under the description, as the server sent it, on 
   assert.equal(byClass(bidi.box, "prompt-why")[0].textContent, written);    // the same words the terminal and the push show
   assert.equal(byClass(bidi.box, "prompt-desc")[0].textContent, "Claude's description: show\\u202e x");
   leave();
+  const claimed = "Why Claude Code asked: it matches your allow rule for ls";    // Claude's words: never the server's line
+  const posed = await showPrompts(327, { ...BASH, id: 527, why, description: claimed });
+  assert.equal(byClass(posed.box, "prompt-desc")[0].textContent, "Claude's description: " + claimed);
+  assert.deepEqual(byClass(posed.box, "prompt-why").map((e) => e.textContent), [why]);    // the one line the server sent
+  leave();
   statuses.length = 0;
   nextStatus({ prompts: [{ ...BASH, id: 525, case: 325, why }] });
   poll();

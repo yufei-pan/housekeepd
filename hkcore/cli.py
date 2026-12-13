@@ -1972,8 +1972,8 @@ Every allow covers that one call. The id and the verb may come in either order.
   answer           for a question: each label goes to the first question that offers it (any case) and can still take it;
                    each --other TEXT is free text for the next question with no answer, in question order. Quote a label
                    with spaces. A label typed as `hk prompts` draws it is taken too, when no question takes it as
-                   stored: a bidi mark is drawn as an escape such as \\u202e, so quote that label or the shell drops
-                   the backslash. Every question needs an answer.
+                   stored: a bidi control, a line or paragraph separator or a tag character is drawn as an escape
+                   such as \\u202e, so quote that label or the shell drops the backslash. Every question needs an answer.
 --json prints housekeepd's answer. Exit: 0 answered, 2 a wrong command line, or no such prompt waiting, 3 housekeepd not
 answering."""
 
@@ -2305,10 +2305,10 @@ def answers_from_labels(questions, labels, others=()):
     """{question: [labels] | {"text": TEXT}} in question order, keyed and labelled in the words the server matches
     (`question`, `label`). Each label goes to the first question that offers it (any case) and can still take it: a
     single choice takes one, and a multiple one each label once, so `yes no` answers two yes-or-no questions. A label
-    is read as stored first, and only when no question can take it so, as hk draws it (`shown`: a bidi mark written out
-    as an escape such as `\\u202e`), so a label copied from the screen is taken too. Each text then goes to the next
-    question with no answer. Fail 2 for a label nowhere, an empty text, more texts than questions left, or a question
-    left with no answer."""
+    is read as stored first, and only when no question can take it so, as hk draws it (`shown`: a bidi control, a
+    separator or a tag character written out as an escape such as `\\u202e`), so a label copied from the screen is
+    taken too. Each text then goes to the next question with no answer. Fail 2 for a label nowhere, an empty text,
+    more texts than questions left, or a question left with no answer."""
     picked = {}
     for word in labels:
         match = next((hit for form in ("label", "shown") for hit in _takers(questions, picked, word, form)), None)
