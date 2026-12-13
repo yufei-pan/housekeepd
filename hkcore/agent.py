@@ -130,7 +130,8 @@ ALLOW_WHY = ("This command or plan holds what reads as a secret, which housekeep
 
 
 # Why Claude Code asked: the request's own reason fields as one line (`prompt_why`), and what every client shows of it
-# (`why_line`). Claude Code's words only ever show; nothing reads them for meaning.
+# (`why_line`). Claude Code's words only ever show: nothing reads them for meaning but the check on a push's body, which
+# decides its Allow and Deny buttons (`prompt_push`) and so reads this line as text, not as a reason.
 WHY_LEAD = "Why Claude Code asked: "
 NO_REASON = "Claude Code gave no reason"
 _BIDI_CHARS = re.compile("[%s]" % BIDI)
@@ -1519,13 +1520,15 @@ class AgentRunner:
 
     def _open_prompt(self, proc, request_id, request):
         """A `can_use_tool` becomes a row and a memory entry. In `closing` nothing can answer it: the Stop path. Its
-        `why` is `prompt_why`'s line, redacted before its cut to PROMPT_WHY_MAX (half a secret is one no redaction can
-        match), and its characters of blocks.BIDI are written out as escapes, as the description's are, so the page,
-        the push and the terminal show the same text (not in `_seen`: `shown` is what an Allow compares). What is read
-        of it is bounded too: a character is at most 4 bytes, so the first 4 * PROMPT_WHY_MAX bytes hold at least the
-        PROMPT_WHY_MAX characters the cut can keep. A redaction shortens that text (fewer characters, not more), so a
-        reason much longer than that with a long secret early in it shows a shorter line, its end gone, with no
-        ellipsis: rare, and nothing a redaction hides shows."""
+        `why` is `prompt_why`'s line, read to at most 4 * PROMPT_WHY_MAX bytes (`scrub.cut`: never mid-character, and
+        back to the start of a secret it would split), redacted, and only then cut to PROMPT_WHY_MAX characters (half a
+        secret is one no redaction can match), and its characters of blocks.BIDI are written out as escapes, as the
+        description's are, so the page, the push and the terminal show the same text (not in `_seen`: `shown` is what
+        an Allow compares). A character is at most 4 bytes, so the bytes read hold the PROMPT_WHY_MAX characters the cut
+        can keep. A redaction changes a text's length either way (a secret longer than `[redacted]`, 10 characters,
+        shortens it; a known value of 6 to 9 characters lengthens it), so a reason longer than the bytes read, with
+        secrets early in it that shrink the rest below PROMPT_WHY_MAX characters, shows a shorter line, its end gone,
+        with no ellipsis: rare, and nothing a redaction hides shows."""
         name = request.get("tool_name") if isinstance(request.get("tool_name"), str) else "tool"
         tool = self._seen(one_line(name))[:LABEL_MAX]
         kind = PROMPT_KINDS.get(name, "tool")

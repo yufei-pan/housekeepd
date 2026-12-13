@@ -2079,15 +2079,19 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-23, chief's decision C217 (not the user's words; the user may reverse it): Q66's option A, as
   written, with a README line.
 
-### Bidi and tag characters in a prompt's other outside text show as sent on the page and the push
+### Bidi and tag characters in a prompt's other outside text are not written out as escapes
 - Kind: deferred.
 - What the operator sees: a bidi control, a line or paragraph separator or a tag character (`blocks.BIDI`) in a
-  prompt's tool name, its subagent's label (the task description Claude gave it), a question's text, a plan's text or
-  the case's title is drawn as it came on the page: a reversing mark can have the eye read the words backwards (a
-  plan goes through the markdown renderer, which shows its bidi controls, not its separators or tag characters, as
-  U+FFFD). A push carries only a question's or a plan's first line, or the tool's name when it has no description, so
-  only those can show it there, and a separator may break the push's line on a phone. The terminal shows U+FFFD for
-  each of them, and never a subagent's label. A command, the description and the line on why Claude Code asked are
+  prompt's subagent's label (the task description Claude gave it), a question's text or a plan's text, and a bidi
+  control or a tag character in its tool name or the case's title, is drawn as it came on the page: a reversing mark
+  can have the eye read the words backwards (a plan goes through the markdown renderer, which shows its bidi controls,
+  not its separators or tag characters, as U+FFFD). The tool's name and a note's or an ask's case title are made one
+  line where they are stored, so they hold no separator. A push carries only a question's or a plan's first line, or
+  the tool's name when it has no description, and shows a bidi control or a tag character in them as sent; no line or
+  paragraph separator reaches a push (it is made one line, which makes a separator a space, and a plan's first line
+  ends at one). The terminal shows U+FFFD for a bidi control, a tag character or a separator in a question or the case's
+  title, and for a bidi control or a tag character in a plan and in the tool's name; a separator in a plan breaks its
+  line there; it never shows a subagent's label. A command, the description and the line on why Claude Code asked are
   written out as escapes such as `\u202e` in every client.
 - Why: pre-existing, and outside the reason line, which was the change that made the escape. These texts reach the page
   and the push by several routes (`web/app.js`, the markdown's own escape list in `web/md.js`, the push's question and
@@ -2096,13 +2100,14 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: the next change to how the page, the terminal or the push draws outside text; that change builds the
   fix.
 
-### A refusal that auto mode could not check is labelled "blocked by a rule"
+### A refusal listed in permission_denials is labelled "blocked by a rule" whatever its kind
 - Kind: deferred.
 - What the operator sees: a tool call that Claude Code refused and then listed in a turn's `permission_denials` (a Read
   a rule stopped shows only there) gets one `agent` line, `blocked by a rule: ...`, whatever kind of refusal it was: a
-  call auto mode could not check, one its classifier stopped or one a hook stopped is worded the same. A refusal that
-  comes as its own `permission_denied` event is worded by its `decision_reason_type` (`blocked by the classifier`,
-  `stopped by a hook`).
+  call auto mode could not check, one its classifier stopped or one a hook stopped is worded the same. The line is
+  written only while stdin is open: once it has closed, a call that failed because no prompt could be sent is no block.
+  A refusal that comes as its own `permission_denied` event is worded by its `decision_reason_type` (`blocked by the
+  classifier`, `stopped by a hook`).
 - Why: the fields of a `permission_denials` entry are known only from Claude Code's text, and which of them says why
   the call was refused is not yet known, so the label would be a guess. The journal has a line with each entry's keys
   and their types (`key_names`), so the real list is read from the first turns that have entries.

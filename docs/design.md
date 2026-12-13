@@ -2033,9 +2033,12 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   lead-in), made one line (a control character in any of the fields, `blocked_path`'s too, becomes a space), its bidi
   controls, line and paragraph separators and tag characters (`blocks.BIDI`, which `term.safe` replaces
   too) written out as escapes such as `\u202e`, as `visible` writes a command's, and only ever shown; nothing reads it
-  for meaning. The text read is cut to the first `4 * PROMPT_WHY_MAX` bytes before the redaction (a character is at most
-  4 bytes, so they hold the `PROMPT_WHY_MAX` characters the cut can keep), and a redaction shortens its text: a reason
-  much longer than that with a long secret early in it shows a shorter line, its end gone, with no ellipsis (rare).
+  for meaning but the push's check that its body shows whole (below), which reads it as text. The text read is cut to
+  at most `4 * PROMPT_WHY_MAX` bytes before the redaction (`scrub.cut`: never mid-character, and back to the start of a
+  secret it would split; a character is at most 4 bytes, so they hold the `PROMPT_WHY_MAX` characters the cut can
+  keep), and a redaction changes a text's length either way (a secret longer than `[redacted]`, 10 characters, shortens
+  it; a known value of 6 to 9 characters lengthens it): a reason longer than the bytes read, with secrets early in it
+  that shrink the rest below `PROMPT_WHY_MAX` characters, shows a shorter line, its end gone, with no ellipsis (rare).
   The description gets the same escape where it is stored, so the page, the push and the terminal show the same
   words. Not `visible` on the whole line, which would escape every accent and dash in Claude Code's own sentences,
   and not inside `_seen`, whose result is what an Allow compares. The row keeps it in `agent_prompts.why`: `''` when
@@ -2046,16 +2049,19 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   page shows it under the description (the case page and Needs you); `hk prompts`, `hk ask` and `hk status` print it
   under the description; the dashboard, which has no description, has it under the case's own line; `hk tui` has it in
   a case's view and on its dashboard, not in a Needs-you list row, which points at the opened prompt; a push ends with
-  it, redacted with today's secrets before its cut to `PUSH_WHY_MAX`. `decision_reason`, `decision_reason_type` and
-  `blocked_path` were on the prompt requests of 2.1.318 in our probes (2026-11-04); `title` is in Claude Code's SDK
-  docs, and `decision_reason_code` and `hook_asked` are only in 2.1.346's own text, so a real request settles whether
-  they arrive: until one does, a tool's prompt may say "Claude Code gave no reason" for every call. The journal says
+  it, redacted with today's secrets before its cut to `PUSH_WHY_MAX`; the check that decides a push's Allow and Deny
+  buttons reads its whole body, this line too, so a colour span in a reason takes them away. `decision_reason`,
+  `decision_reason_type` and `blocked_path` were on the prompt requests of 2.1.318 in our probes (2026-11-04); `title`
+  is in Claude Code's SDK docs, and `decision_reason_code` and `hook_asked` are only in 2.1.346's own text, so a real
+  request settles whether they arrive: until one does, a tool's prompt may say "Claude Code gave no reason" for every call. The journal says
   which fields do arrive: for each `can_use_tool` request and each `permission_denials` entry, one line with its
   top-level keys (`key_names`: each as `name:type`, the type `str`, `num`, `bool`, `null`, `list` or `obj`, never a
   value; sorted, each name cut at `KEY_NAME_MAX` characters with any character outside `[A-Za-z0-9_]` shown as `?`, at
   most `KEYS_MAX` of them), so the field list and each field's type come from real requests and not from Claude Code's
-  text: a `hook_asked` that arrives as `bool` shows as that, not as no reason. The flag Claude Code sends for a call
-  that auto mode's safety check did not run on (`auto_mode_unchecked`) is not read: it sends it only to a host that
+  text: a `hook_asked` that arrives as `bool` is skipped by the reason line (a tool's prompt with nothing else says
+  "Claude Code gave no reason") and shows in the key line as `hook_asked:bool`. A line that cannot be written (a full
+  or closed stderr) is dropped: no request or turn waits on one. The flag Claude Code sends for a call that auto
+  mode's safety check did not run on (`auto_mode_unchecked`) is not read: it sends it only to a host that
   declared it at initialize, housekeepd declares nothing, and declaring it would turn calls auto mode could not check
   into prompts for the person (more asking, not less). A `permission_denials` entry, whatever it carries, is labelled
   `blocked by a rule` (deferred: `docs/limitations.md`).
@@ -2073,8 +2079,10 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   one `agent` line per `tool_use_id` (`blocked by a rule: …`, `blocked by the classifier: …`, `stopped by a hook: …`),
   and the tool has no `claude-tool` line. A subagent's call is named from the event's own message. A Read a rule stops
   has no such event: at `result`, an entry of `permission_denials` that wasn't seen and had no prompt gets one `agent`
-  line, always `blocked by a rule: …` (`_on_system` reads an event's `decision_reason_type` to say `classifier` or
-  `hook`; `_denials` reads none of the entry's own fields and uses the default). Since that comes after its
+  line, always `blocked by a rule: …`, and only while stdin is still open (once it has closed, a call that failed
+  because no prompt could be sent is no block) (`_on_system` reads an event's `decision_reason_type` to say
+  `classifier` or `hook`; `_denials` reads no reason field of an entry, only `tool_use_id`, `tool_name` and
+  `tool_input` to name the call, and uses the default label). Since that comes after its
   `tool_result`, a result that starts
   `<tool_use_error>` and says it was denied by a permission setting keeps its line back until then, and it is written
   at the turn's end if no denial names it. Any other failure shows at once.

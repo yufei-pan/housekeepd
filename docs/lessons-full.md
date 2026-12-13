@@ -2293,7 +2293,8 @@ entries go last, in the same commit as the change:
   The journal gets one line for each request and each `permission_denials` entry naming its top-level keys, each with
   its JSON type, never a value (`key_names`): the request's field names are known only from Claude Code's SDK docs and
   its binary's text, and a real request settles which of them it sends and of what type (a field that arrives as a
-  flag is no blank sentence).
+  flag where a sentence was read, `hook_asked` for one, is skipped by the reason line, so only its key line, as
+  `hook_asked:bool`, shows it).
 - Why we had to change: the user, 2026-12-12, after 19 prompts from review subagents in one evening: "I cannot be
   expected to be there and keep pressing allow. ... only ask me permission for stuff the classifier find potentially
   dangerous. all permission prompt need a reason why does the classifier thinks this may need my approval." Nothing
