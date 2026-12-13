@@ -1600,8 +1600,14 @@ def test_a_command_with_nothing_to_hide_does_not_differ(runner, fake, clock):
 WHYS = [  # (what the request carries beside BASH's fields, the row's `why`)
     ("a reason", {"decision_reason": "Path is outside allowed working directories"},
      "Path is outside allowed working directories"),
-    ("a path", {"blocked_path": "/etc/shadow"}, "the path that triggered it: /etc/shadow"),
-    ("a path with a control character", {"blocked_path": "/srv/\x1b[2Jdata"}, "the path that triggered it: /srv/ [2Jdata"),
+    ("a path, quoted", {"blocked_path": "/etc/shadow"}, 'the path that triggered it: "/etc/shadow"'),
+    ("a path with a control character, written out as the escape it is",
+     {"blocked_path": "/srv/\x1b[2Jdata"}, 'the path that triggered it: "/srv/\\u001b[2Jdata"'),
+    ("a path that holds a clause of ours stays inside its quotes",
+     {"decision_reason_type": "rule", "blocked_path": "/etc/x; source: classifier"},
+     'source: rule; the path that triggered it: "/etc/x; source: classifier"'),
+    ("a path with a quote in it can't close them", {"blocked_path": '/a"; source: classifier; code: x'},
+     'the path that triggered it: "/a\\"; source: classifier; code: x"'),
     ("a terminal code, as Claude Code wrote it, shows as the text it leaves: nothing is taken out of a reason",
      {"decision_reason": "removes \x1b[1m/home\x1b[22m", "hook_asked": "\x1b[31mneeds a look\x1b[0m"},
      "removes [1m/home [22m; a hook asked: [31mneeds a look [0m"),
@@ -1617,7 +1623,7 @@ WHYS = [  # (what the request carries beside BASH's fields, the row's `why`)
       "decision_reason_code": "save_held_by_check", "decision_reason_type": "rule",
       "decision_reason": "Permission rule 'Bash(touch:*)' requires approval"},
      "Permission rule 'Bash(touch:*)' requires approval; source: rule; code: save_held_by_check; "
-     "a hook asked: hold for a look; the path that triggered it: /srv/data/x"),
+     'a hook asked: hold for a look; the path that triggered it: "/srv/data/x"'),
     ("none", {}, ""),
     ("a title alone, which says what is asked and not why", {"title": "Claude wants to run touch /srv/data/x"}, ""),
     ("wrong types", {"decision_reason": 5, "blocked_path": ["/x"], "decision_reason_type": None,
@@ -1696,7 +1702,7 @@ CLASSIFIER_REASON = "Deleting the files under /srv/data was not something you as
 def test_a_classifier_reason_and_a_path_show_whole_on_the_page_and_the_push(runner, fake, clock):
     path = "/srv/data/backups/2026-12-12/archive-0042.tar"
     assert len(CLASSIFIER_REASON) == 88    # a realistic one: the 33 the classifier gave in the maintainer's transcripts ran 18 to 91
-    why = CLASSIFIER_REASON + "; source: classifier; the path that triggered it: " + path
+    why = CLASSIFIER_REASON + '; source: classifier; the path that triggered it: "%s"' % path
     cid, prompt = prompting(runner, fake, clock, {**BASH, "decision_reason": CLASSIFIER_REASON,
                                                   "decision_reason_type": "classifier", "blocked_path": path})
     assert prompt["why"] == why
@@ -1714,7 +1720,7 @@ def test_a_long_path_is_what_the_push_cuts_and_the_page_keeps_it_whole(runner, f
         **BASH, "decision_reason": sentence, "decision_reason_type": "classifier",
         "decision_reason_code": "classifier_transcript_too_long", "blocked_path": path})
     head = sentence + "; source: classifier; code: classifier_transcript_too_long"
-    assert prompt["why"] == head + "; the path that triggered it: " + path
+    assert prompt["why"] == head + '; the path that triggered it: "%s"' % path
     assert runner.view(row(runner, cid))["prompts"][0]["why"] == "Why Claude Code asked: " + prompt["why"]
     line = last_push(runner)["body"].split("\n\n")[-1]
     assert line.startswith("Why Claude Code asked: " + head)    # the reason, its source and its code stay whole
@@ -1755,7 +1761,7 @@ def test_bidi_characters_are_written_out_once_for_the_row_the_page_and_the_push(
               "blocked_path": "/srv/\U000e0041\u200fq"}
     cid, prompt = prompting(runner, fake, clock, asking)
     description = "show\\u202e gnp.exe"
-    why = "open\\u202e x\\u2066y\\u2029z; the path that triggered it: /srv/\\U000e0041\\u200fq"
+    why = 'open\\u202e x\\u2066y\\u2029z; the path that triggered it: "/srv/\\U000e0041\\u200fq"'
     assert (prompt["description"], prompt["why"]) == (description, why)    # the row keeps what every client then shows
     for shown in (runner.view(row(runner, cid))["prompts"][0], runner.status_part()["prompts"][0]):
         assert (shown["description"], shown["why"]) == (description, "Why Claude Code asked: " + why)

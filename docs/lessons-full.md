@@ -2274,7 +2274,8 @@ entries go last, in the same commit as the change:
 - Changed: a prompt (`can_use_tool`) keeps one line on why Claude Code asked, made once where the request is read
   (`prompt_why`, in `_open_prompt`) from the request's own fields, in this order: `decision_reason`,
   `decision_reason_type` ("source: ..."), `decision_reason_code` ("code: ..."), `hook_asked` ("a hook asked: ...") and,
-  last, `blocked_path`, each only as a non-blank text, and nothing taken out of them (a terminal code in a reason shows
+  last, `blocked_path` (written as a JSON string, so a path that holds "; source: x" can't read as a clause of ours), each
+  only as a non-blank text, and nothing taken out of them (a terminal code in a reason shows
   as the text it leaves in one line: a raw ESC is a space). The line is redacted before its cut to 500 characters (the
   stored line; the shown one adds its 23-character lead-in), one line, and its bidi controls, line and paragraph separators and tag
   characters (`blocks.BIDI`) are written out as escapes (the description's too), so the page, the push and the
