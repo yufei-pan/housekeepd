@@ -2992,8 +2992,8 @@ closed case with an open prompt (an open one is counted by `needs_you`), whateve
 (`shown` at 400 characters, `cut`), since a poll is not where a command is read: whoever shows a prompt on
 the page fetches the case without `after`, once per new prompt id, cut or not, for the whole of it (`hk` needs the fetch
 only for a cut one). A blank `after` means none, and anything but a line id is a
-400. `QUIET` matches on the
-path, not the whole request line, and a case's poll is in it: only a successful GET stays out of the journal.
+400. The journal gets a request's line only when its status is 400 or more (`_Handler.log_request`), so no poll is
+logged, whatever its path or query.
 
 `Engine.dismiss_cases` is what the Dismiss tap calls (`dismiss_case` for one id): `cases.dismiss`, then `agent.stop_turn`
 out of the case's locks, for each case this tap closed while it was open. So a Dismiss that closes a case during a turn
