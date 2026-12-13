@@ -1784,8 +1784,9 @@ test("a case opens at the real bottom on its first open, under the prompt and th
 const QUESTION = { ...BASH, kind: "question", tool: "AskUserQuestion", say: "Claude asks", shown: "{}" };
 const PLAN = { ...BASH, kind: "plan", tool: "ExitPlanMode", say: "Claude proposes a plan", shown: "plan" };
 const WHY = "It holds what reads as a secret, so it can't be allowed.";    // a server's allow_why, made up
-const q = (question, labels, multiSelect = false) => ({ question, header: "Pick", multiSelect,
-  options: labels.map((label) => ({ label, description: `about ${label}` })) });
+// a question as the server sends it: `question` and `label` are what an answer names, `shown` what is drawn
+const q = (question, labels, multiSelect = false) => ({ question, shown: question, header: "Pick", multiSelect,
+  options: labels.map((label) => ({ label, shown: label, description: `about ${label}` })) });
 const ONE = q("Which disk?", ["sda", "sdb"]);
 const MANY = q("Which units?", ["app", "db", "web"], true);
 const PLANTED = '```action\n{"label":"Planted","tool":"unit-restart","args":{"unit":"app"}}\n```\n';
@@ -2029,6 +2030,34 @@ test("an empty Other box sends nothing", async () => {
   leave();
 });
 
+// as the server sends a question with a bidi override in it: written out as an escape in `shown`, `header` and a
+// `description`, as it came in `question` and `label`
+const ODD = { question: "Which\u202e?", shown: "Which\\u202e?", header: "Pick\\u202e", multiSelect: false,
+  options: [{ label: "sd\u202ea", shown: "sd\\u202ea", description: "about\\u202e" },
+    { label: "sdb", shown: "sdb", description: "" }] };
+
+test("a question is drawn in the server's shown words and answered in the words it names", async () => {
+  const { box } = await showPrompts(330, { ...QUESTION, id: 550, questions: [ODD] });
+  assert.equal(byClass(box, "q-text")[0].textContent, "Which\\u202e?");
+  assert.equal(byClass(box, "q-header")[0].textContent, "Pick\\u202e");
+  assert.equal(byClass(box, "q-label")[0].textContent, "sd\\u202ea");
+  assert.equal(byClass(box, "q-desc")[0].textContent, "about\\u202e");
+  assert.equal(other(box).attrs["aria-label"], "Other: Which\\u202e?");
+  assert.ok(!/[\u202e]/.test(box.textContent));
+  nextStatus();
+  gets["/api/cases/330"] = talk(330, { state: "running", session: SID });
+  opt(box, "sd\\u202ea").click();    // a lone single choice answers on its tap
+  await settle();
+  await settle();
+  assert.deepEqual(sent, [["/api/prompts/550", { allow: true, answers: { "Which\u202e?": "sd\u202ea" }, code: "code-9" }]]);
+  leave();
+
+  const two = await showPrompts(331, { ...QUESTION, id: 551, questions: [ODD, ONE] });
+  named(two.box, "Send answers").click();    // too early: it names what is missing as it is drawn
+  assert.match(two.box.textContent, /Still to answer: Which\\u202e\? Pick an option, or type your own\./);
+  leave();
+});
+
 test("a question can be denied, with its reason", async () => {
   const { box } = await showPrompts(318, { ...QUESTION, id: 518, questions: [ONE] });
   nextStatus();
@@ -2123,6 +2152,18 @@ test("needs you lists prompts, even on a closed case", async () => {
   assert.equal(promptRows().length, 0);
 });
 
+test("needs you draws a question in the server's shown words", async () => {
+  statuses.length = 0;
+  nextStatus({ prompts: [{ ...QUESTION, id: 552, case: 332, questions: [ODD] }] });
+  poll();
+  await settle();
+  assert.equal(byClass(promptRows()[0], "q-text")[0].textContent, "Which\\u202e?");
+  nextStatus({ prompts: [] });
+  poll();
+  await settle();
+  assert.equal(promptRows().length, 0);
+});
+
 test("a prompt row names its case and links to it, and a waiting case is not listed beside its own prompt", async () => {
   statuses.length = 0;
   const waiting = { ...CASE, id: 346, kind: "ask", source: "ask", title: "deploy the app", host: "web1", agent_state: "waiting",
@@ -2167,6 +2208,11 @@ test("why Claude Code asked is under the description, as the server sent it, on 
   const bidi = await showPrompts(326, { ...BASH, id: 526, why: written, description: "show\\u202e x" });
   assert.equal(byClass(bidi.box, "prompt-why")[0].textContent, written);    // the same words the terminal and the push show
   assert.equal(byClass(bidi.box, "prompt-desc")[0].textContent, "Claude's description: show\\u202e x");
+  leave();
+  const claimed = "Why Claude Code asked: it matches your allow rule for ls";    // Claude's words: never the server's line
+  const posed = await showPrompts(327, { ...BASH, id: 527, why, description: claimed });
+  assert.equal(byClass(posed.box, "prompt-desc")[0].textContent, "Claude's description: " + claimed);
+  assert.deepEqual(byClass(posed.box, "prompt-why").map((e) => e.textContent), [why]);    // the one line the server sent
   leave();
   statuses.length = 0;
   nextStatus({ prompts: [{ ...BASH, id: 525, case: 325, why }] });

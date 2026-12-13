@@ -1416,6 +1416,8 @@ function drawLive(view, agent, now, lost = "") {
 
 // A question's form: each question's options as buttons, with an Other box beside them. A typed text and a chosen option
 // are exclusive for that question. A lone single choice answers on its tap; otherwise Send waits for every question.
+// What is drawn is the server's `shown` of a question and of an option (a bidi mark written out as an escape); what is
+// sent is its `question` and `label`, the words the server matches an answer by.
 // `send(answers)` posts; `changed()` says the form may have become ready; `warn(text)` says what is missing when Send is
 // tapped too early. Returns the elements, `ready()` and `submit()`.
 function questionsForm(p, send, changed, warn) {
@@ -1444,7 +1446,7 @@ function questionsForm(p, send, changed, warn) {
       return;
     }
     const left = rows.find((row) => answerOf(row) === null);
-    warn(`Still to answer: ${left.q.question} Pick an option, or type your own.`);
+    warn(`Still to answer: ${left.q.shown} Pick an option, or type your own.`);
     left.box.focus();
   };
   const draw = (row) => {
@@ -1453,7 +1455,7 @@ function questionsForm(p, send, changed, warn) {
   };
   const els = rows.map((row) => {
     const { q } = row;
-    row.box = el("input", { type: "text", class: "q-other", placeholder: "Other", "aria-label": `Other: ${q.question}`,
+    row.box = el("input", { type: "text", class: "q-other", placeholder: "Other", "aria-label": `Other: ${q.shown}`,
       autocomplete: "off", enterkeyhint: "send" });
     row.box.addEventListener("input", () => {
       if (row.box.value.trim()) row.picks.clear();
@@ -1466,7 +1468,8 @@ function questionsForm(p, send, changed, warn) {
     });
     for (const o of q.options) {
       const label = String(o.label ?? "");
-      const b = el("button", { type: "button", class: "q-opt", "aria-pressed": "false" }, el("span", { class: "q-label" }, label),
+      const b = el("button", { type: "button", class: "q-opt", "aria-pressed": "false" },
+        el("span", { class: "q-label" }, String(o.shown ?? "")),
         o.description ? el("span", { class: "q-desc" }, String(o.description)) : null);
       b.addEventListener("click", () => {
         row.box.value = "";
@@ -1481,7 +1484,7 @@ function questionsForm(p, send, changed, warn) {
       row.buttons.push([label, b]);
     }
     return el("div", { class: "q" }, q.header ? el("p", { class: "q-header dim" }, String(q.header)) : null,
-      el("p", { class: "q-text" }, String(q.question ?? "")),
+      el("p", { class: "q-text" }, String(q.shown ?? "")),
       el("div", { class: "q-opts" }, row.buttons.map(([, b]) => b)), row.box);
   });
   return { els, ready, submit, buttons: rows.flatMap((row) => row.buttons.map(([, b]) => b)) };
@@ -1519,7 +1522,7 @@ function promptEl(p, where) {
     // several lines get their numbers, as in the review: a wrap and a newline must not draw alike
     box.append(code.includes("\n") ? codeEl(code) : el("pre", { class: "tool-out" }, code));
   } else if (!onCase) {
-    for (const q of p.questions) box.append(el("p", { class: "q-text" }, String(q.question ?? "")));
+    for (const q of p.questions) box.append(el("p", { class: "q-text" }, String(q.shown ?? "")));
   }
   if (p.mark) box.append(el("p", { class: "prompt-mark" }, String(p.mark)));
   if (p.allow_why) box.append(el("p", { class: "prompt-differs" }, String(p.allow_why)));

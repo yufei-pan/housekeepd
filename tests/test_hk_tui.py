@@ -47,7 +47,8 @@ PROMPT = {"id": 31, "case": 24, "host": "gpu1", "title": "why is gpu1 slow", "ki
           "allow_why": "", "description": "Read the GPU's state", "subagent": "", "questions": [], "opened": NOW - 30,
           "mark": ""}
 QUESTION = dict(PROMPT, id=33, kind="question", tool="AskUserQuestion", say="Claude asks", shown="", questions=[
-    {"question": "Which disk?", "options": [{"label": "sda"}, {"label": "sdb", "description": "the new one"}]}])
+    {"question": "Which disk?", "shown": "Which disk?",
+     "options": [{"label": "sda", "shown": "sda"}, {"label": "sdb", "shown": "sdb", "description": "the new one"}]}])
 CHANGES = {"name": "unit-restart", "title": "Restart a unit", "order": 2, "changes": True, "hosts": ["hub"],
            "description": "Restarts a unit.",
            "params": {"unit": {"type": "text", "default": None, "choices": [], "description": "a unit"}}}

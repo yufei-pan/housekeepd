@@ -2116,26 +2116,37 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-23, chief's decision C217 (not the user's words; the user may reverse it): Q66's option A, as
   written, with a README line.
 
-### Bidi and tag characters in a prompt's other outside text are not written out as escapes
+### Outside text drawn outside a prompt is not written out as escapes
 - Kind: deferred.
-- What the operator sees: a bidi control, a line or paragraph separator or a tag character (`blocks.BIDI`) in a
-  prompt's subagent's label (the task description Claude gave it), a question's text or a plan's text, and a bidi
-  control or a tag character in its tool name or the case's title, is drawn as it came on the page: a reversing mark
-  can have the eye read the words backwards (a plan goes through the markdown renderer, which shows its bidi controls,
-  not its separators or tag characters, as U+FFFD). The tool's name and a note's or an ask's case title are made one
-  line where they are stored, so they hold no separator. A push carries only a question's or a plan's first line, or
-  the tool's name when it has no description, and shows a bidi control or a tag character in them as sent; no line or
-  paragraph separator reaches a push (it is made one line, which makes a separator a space, and a plan's first line
-  ends at one). The terminal shows U+FFFD for a bidi control, a tag character or a separator in a question or the case's
-  title, and for a bidi control or a tag character in a plan and in the tool's name; a separator in a plan breaks its
-  line there; it never shows a subagent's label. A command, the description and the line on why Claude Code asked are
-  written out as escapes such as `\u202e` in every client.
-- Why: pre-existing, and outside the reason line, which was the change that made the escape. These texts reach the page
-  and the push by several routes (`web/app.js`, the markdown's own escape list in `web/md.js`, the push's question and
-  plan line), and a question is answered by its raw text, so the escape must be display-only wherever a raw text is
-  matched. One change for every field is simpler and safer than a patch for each.
-- Revisit when: the next change to how the page, the terminal or the push draws outside text; that change builds the
-  fix.
+- What the operator sees: outside text is anything that a host, Claude, a tool or a model wrote. A prompt's own such
+  texts (its tool's name, a subagent's label, a question, a plan, the prompt's case title, the reason line and the
+  description) have their bidi controls, line and paragraph separators and tag characters (`blocks.BIDI`) written out
+  as escapes such as `\u202e` where the prompt is shown. The same text drawn outside a prompt is not. The list is
+  examples, not every place:
+  - a case's title: the case list and a case page's heading, the Claude Code strip's chips, `hk cases`, `hk show`, the
+    suggestions list and the TUI's rows, all from the case's stored title (`CaseBook.brief()`), the turn titles, a push's
+    title and the daily digest;
+  - a case's why (the first line of Claude's last words, `agent_why`, or else the triage verdict's first why line), and
+    Claude's words in the timeline and in the "Claude finished" push;
+  - a finding's text and why;
+  - a tool call's name, on the live "Running:" line and in the timeline's call, denied and blocked lines, and the message
+    Claude Code gives for a subagent's blocked call, which the blocked line quotes;
+  - Claude Code's tool output in the timeline;
+  - a suggestion's body, which is a model's words;
+  - the echo of Claude's question tool in a timeline line's detail.
+  What a client does with such a character depends on the client and the path, and the clients disagree: the page
+  draws a bidi control in plain text as it came, so it can reverse the words it sits in, and a tag character draws
+  nothing, while `web/md.js` (Claude's words, a suggestion's body, housekeepd's own tool output) writes U+FFFD for a
+  bidi control and passes a separator or a tag character; a push and the digest pass a bidi control or a tag
+  character as it came (a push's title and the digest make a separator a space); `hk` and the TUI show U+FFFD on a
+  one-line row, and a separator in their multi-line parts breaks the line there. Outside a prompt two texts are
+  written out already: the asked line on a case's timeline, and a tool call's arguments (not its name).
+- Why: pre-existing, and outside what the change to a prompt's own texts was for. One change for every other text is
+  simpler and safer than a patch for each: `bidi_escaped` moves into `hkcore/blocks.py` and is applied where each text
+  is served, and the page's list is built from `blocks.BIDI`. It changes what the API serves (a title, a line's text),
+  so it is an API change, with its lessons entry.
+- Revisit when: the change that writes these out as escapes, planned as the next change to how outside text is drawn,
+  is built; it takes this entry.
 
 ### A refusal listed in permission_denials is labelled "blocked by a rule" whatever its kind
 - Kind: deferred.

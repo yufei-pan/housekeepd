@@ -2070,8 +2070,24 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   gets `{question: "label, label"}` or `{question: "the text"}` as typed. Rule suggestions are ignored, so an Allow
   covers that one call. One `UPDATE … WHERE state='open'` decides who answered; everyone after gets
   `PromptGone`. Questions are redacted one string at a time, and an answer is checked against the options in their
-  raw or their shown words (clients have only those), and sent in the raw ones. `say`, the lead-in every client shows,
-  is built here. A subagent's prompt names the `description` of the task its `agent_id` is.
+  raw or their redacted words (the row's, which clients send back), and sent in the raw ones. `say`, the lead-in every
+  client shows, is built here. A subagent's prompt names the `description` of the task its `agent_id` is.
+- *A prompt's other outside text, drawn alike.* Besides the reason line and the description (below), every text of a
+  prompt that came from outside has its bidi controls, line and paragraph separators and tag characters
+  (`blocks.BIDI`) written out as escapes such as `\u202e` (`bidi_escaped`) once, on the server, so each client that
+  draws one (the page, its markdown, the push, `hk` and the TUI; a subagent's label only the page) draws the same
+  words and none reads one reversed or hidden: the tool's name and a subagent's label where the row is stored (the
+  name is made one line after its escapes are written, so a newline in it is a space and a separator an escape, as in
+  the description); a plan's and a question's `shown`, and the prompt's case `title` (only that one: the case's title
+  elsewhere is deferred, docs/limitations.md), where every view is built (`_prompts`), since a plan's `shown` in the row is what an Allow is checked against; and a question's or a
+  plan's first line on a push, after its redaction and before its cut (a plan's lines end at `\n`, `\r\n` and `\r`
+  alone, as the page's renderer ends them, so a separator in its first line is written out, not a line end). A
+  question is answered by its words, so they can't carry the escape: each question and option in a view keeps
+  `question` and `label` as the row has them (what an answer names, matched as before) and carries beside them `shown`,
+  the escaped form every client draws (`_questions_view`); a `header` and an option's `description`, which no answer
+  names, come escaped in place. The `asked` line on the case quotes a question's words, the answers and a typed deny
+  reason in that form too, and the tool's name in it is escaped where it is stored. Escapes come after the
+  redaction, never before.
 - *Why a prompt asks.* The request's own reason fields become one line, `why`, once, where the request is read
   (`prompt_why`, in `_open_prompt`): `decision_reason` as Claude Code forwards it (its own sentence, or a PreToolUse
   hook's words when the hook asked); then `decision_reason_type` ("source: classifier", "source: rule", "source:
@@ -2097,9 +2113,13 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   keep), and a redaction changes a text's length either way (a secret longer than `[redacted]`, 10 characters, shortens
   it; a known value of 6 to 9 characters lengthens it): a reason longer than the bytes read, with secrets early in it
   that shrink the rest below `PROMPT_WHY_MAX` characters, shows a shorter line, its end gone, with no ellipsis (rare).
-  The description gets the same escape where it is stored, so the page, the push and the terminal show the same
-  words. Not `visible` on the whole line, which would escape every accent and dash in Claude Code's own sentences,
-  and not inside `_seen`, whose result is what an Allow compares. The row keeps it in `agent_prompts.why`: `''` when
+  The description gets the same escape where it is stored, and is made one line after its escapes are written (as the
+  tool's name is), so no line of it can read as the line that says why Claude Code asked; the page, the push and the
+  terminal show the same words (a push cuts them at 200 characters), each behind the lead `Claude's description: `
+  (`blocks.DESCRIPTION_LEAD`: the server's push and `hk` use it, the page's `app.js` keeps its own copy of the words,
+  which a test holds to it). Not `visible` on the whole line, which would escape every accent and dash in Claude
+  Code's own sentences, and not inside `_seen`,
+  whose result is what an Allow compares. The row keeps the why in `agent_prompts.why`: `''` when
   Claude Code gave nothing, NULL in a row from before the column (the start voids that row's open prompt; one it could
   not void shows no line). Every view's `why` is `why_line`'s, built here and nowhere else: "Why Claude Code asked: "
   and the row's line, or "Claude Code gave no reason" for a tool's call with none, so the absence shows; a question or a
@@ -2612,14 +2632,15 @@ it; the scout reviews it, through `listeners:<host>`.
   instead), and `shown_body(body) == body` for the whole body (so a private key with its head in the command and its
   tail in the description counts). Then the title is `<host>:
   Claude wants to run on <here>` (`<here>` is the host the daemon is on, where the command runs) and the body the
-  command, a blank line, the description (one line, 200 characters) and, after a blank line, why Claude Code asked
+  command, a blank line, the description (one line, 200 characters, behind its lead, which is outside the cut) and,
+  after a blank line, why Claude Code asked
   (`why_line`: one line, redacted with today's secrets, cut at a word to `PUSH_WHY_MAX` characters with its lead-in; it
   is inside the body that `shown_body(body) == body` reads, so a colour span in it costs the buttons; a secret in it is
   `[redacted]` before that compare, and the marker doesn't).
   Otherwise the title is `<host>: Claude is waiting` and the body the first question of an `AskUserQuestion` or the first
-  line of a plan (cut at a word, 200 characters), else the description or the tool's name, with no command, and that
-  same why line after a blank line. A command is never in a title. The end of a prompt, by an answer, a cancel, a
-  stop, the next day's look replacing a scout's, or a restart, withdraws a push still queued; a tap on one already sent
+  line of a plan (cut at a word, 200 characters), else the description (behind its lead) or the tool's name, with no
+  command, and that same why line after a blank line. A command is never in a title. The end of a prompt, by an
+  answer, a cancel, a stop, the next day's look replacing a scout's, or a restart, withdraws a push still queued; a tap on one already sent
   is a 410. The tick queues under the lock that takes the prompt out of memory, so an answer either stops the push or
   finds its `push_id`.
 - **Ask Claude** (`CaseBook._ask_action`) goes on every case's push when there is room under `ACTIONS_MAX`, a tool case's
@@ -3207,7 +3228,8 @@ say what became of it. A prompt that is new, or has moved (the one above it went
 answered it), takes no tap for 600 ms, on both pages: a double tap can't answer the next prompt unread. The answer is
 `POST /api/prompts/<id>` with `allow` a JSON bool and `message` when a reason was typed; a 410 says `already answered` and
 redraws. A question sends `answers` of `{question: label | [labels] | {"text": text}}`, one per question: a typed text and
-a chosen option are exclusive. A plan is text-only markdown, and a fenced block in it (or in Claude's words) wraps like a command, so no line's tail is
+a chosen option are exclusive. A question and an option are drawn in the server's `shown` and sent in their `question`
+and `label`, the words the server matches. A plan is text-only markdown, and a fenced block in it (or in Claude's words) wraps like a command, so no line's tail is
 off the screen above Allow. Deny is on a question too, so one can be declined; the box over it then says "if you don't
 answer".
 
@@ -3570,7 +3592,7 @@ text and between events) gets one `Claude is working…` line (`agent.working`, 
 `term.prompt_block` draws one prompt (`_head` puts them under the verdict; there, and in `hk prompts`, an indented line
 names its case, `named`, and a case with a prompt is not listed again below; the dashboard puts the same words, clipped, under each
 prompt line, and the why line, clipped, under that; `prompt_block` draws the server's `why` under the description in a
-prompt's own block); `say`, `title`, `why` and `limit_text` are the
+prompt's own block, the description as one line behind `Claude's description: `); `say`, `title`, `why` and `limit_text` are the
 server's words. A prompt is never wrapped, because `wrap()` folds a run of spaces and this is what would run. No way to allow a
 prompt shows unless all of it, as it would run, does: the status's `shown` is cut at 400 characters (`cut`), so that line
 ends by naming `hk ask --case N`, and the dashboard does the same for one the width clips; and a prompt whose `shown`
@@ -3579,7 +3601,11 @@ something else) offers only `deny [reason]`, with the server's `allow_why` under
 refused by the server with the same words.
 The reason belongs to deny, so only deny's form invites one. `hk prompt <id> answer` reads the question from the status
 and refuses any other kind of prompt, because the server would drop the answers and run the command. A label goes to the
-first question that offers it and can still take it, so two yes-or-no questions can be answered by label.
+first question that offers it and can still take it, so two yes-or-no questions can be answered by label. Questions and
+options are drawn in the server's `shown` words; a label is read as the server stores it (`label`) and, only when no
+question can take it so, as drawn (`shown`: a bidi control, a separator or a tag character written out as an
+escape, such as `\u202e`, or `\U000e0041` for a tag character, whose escape has eight hex digits), so a label
+copied off the screen is taken too, and the answer is sent in the stored words.
 
 Options end at the first word: in `hk ask`, `hk suggest`, and in the reason after `deny`, everything from the first word on is the text,
 so `hk ask why does rsync -a fail` and `hk prompt 7 deny use --dry-run first` keep their dashes (`split_options`'

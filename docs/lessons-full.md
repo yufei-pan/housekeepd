@@ -2312,3 +2312,46 @@ entries go last, in the same commit as the change:
   see. Escape what a viewer can't draw alike once, where the text is stored, so the clients can't disagree. Where
   the requester's field names are known only from its docs, log the key names, each with its type (never the values), of
   the real requests from the first day, so the field list is read from them and not guessed.
+
+## 2026-12-13 A text a client draws and sends back is two fields
+- Changed: every view of an open prompt (`/api/status`, `GET /api/cases/<id>`, and so `hk prompts --json` and
+  `hk ask --json`) writes out the bidi controls, line and paragraph separators and tag characters (`blocks.BIDI`) of
+  the rest of a prompt's outside text as escapes such as `\u202e`, as the reason line and the description already were:
+  `tool` and `subagent` where the row is stored (and so `say`), a plan's and a question's `shown` and the case's
+  `title` where the view is built, a question's `header` and an option's `description` in place. Each question and
+  option gains `shown`, its words in that form, beside `question` and `label`, which stay as the row keeps them, as an
+  answer names them. The page, `hk` and `hk tui` draw `shown`; the page and `hk prompt <id> answer` send `question`
+  and `label`, and `hk prompt <id> answer` also takes a label typed as it is drawn, when no question can take the word
+  as stored. A push's question or plan
+  line gets the same escape after its redaction, and a plan's first line ends only at `\n`, `\r\n` or `\r`, as on the
+  page. The `asked` line on a case quotes a question's words, the answers and a typed deny reason in the escaped form.
+  A prompt's `description` is one line (made one line after its escapes), and the push and `hk` draw it behind
+  `Claude's description: ` as the page does (`blocks.DESCRIPTION_LEAD`).
+- Why we had to change: the reason line's change (2026-12-12 "A prompt keeps why it was asked") wrote its bidi
+  characters out once, on the server, and left the prompt's other outside text drawn as it came: a reversing mark in a
+  question, a plan, a tool's name, a subagent's label or a case's title could have the eye read words backwards on the
+  page, and in a push where one carried it (a question's or a plan's first line, the tool's name); a tag character
+  drew nothing, and the terminal showed U+FFFD for them. And Claude writes the description, which `hk` drew as lines of
+  its own with the reason line's indent and no lead, and a push drew it behind no lead either: a description
+  that read "Why Claude Code asked: ..." passed for the reason line, which is Claude Code's own words and not Claude's.
+- Original design was wrong because: a question's words and an option's label were one field with two jobs: what a
+  client draws, and the key it sends back, by which the server matches the answer. A display rewrite could not go into
+  that field without breaking the match, so the field could only be drawn as it came. The redaction had already met
+  this: the server matches an answer in raw or redacted words because clients had only the redacted ones.
+- Lesson: where a client both draws a text and sends it back as a key, send the key as stored and the drawn form beside
+  it from the first version, and have every client draw the one and send the other; a later display rewrite then
+  changes nothing that is matched. A client that takes typed words matches the key first and the drawn form only where
+  no question takes the word as a key, as a tool that edits text copied from a view does (LESSONS.md). That lesson asks
+  for exactly one match, and this code does not meet it: it takes the first match (the first question that can take the
+  word, its first option not taken yet), the stored form before the drawn form across every question, because two
+  options drawn alike are rare and each word typed still takes one of them. Outside commentary that sits among the
+  server's own lines (Claude's description, above the reason) is one line behind a lead that names who wrote it, so it
+  can't pass for the server's line; what is asked (a command, a question, a plan) is drawn whole in a frame of its own,
+  and the server's line comes last. This
+  refines 2026-12-12's "A prompt keeps why it was asked"
+  (what a viewer can't draw alike is escaped once, where it is stored): each field is escaped once, on the server,
+  where it is stored or, when the stored text is also matched or compared as it is (a plan's `shown`, a question's
+  and an option's words), where its view is built: the stored words stay raw there, and only the form built for the
+  view is escaped. This is 2026-11-04's "one field, one meaning" for a text with two
+  audiences, and LESSONS.md's "the machine's field is the default and the human's the extra": a client that forgets the
+  extra draws the raw text, where people notice, and still answers right.

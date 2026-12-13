@@ -310,7 +310,7 @@ def _clusters_as_it_was(text):
 
 
 @pytest.mark.parametrize("text", ["", "a", "⚠️" * 3 + "ab", "a️b", "﷒⚠﷢️", "️a",
-                                  "﷒a﷢", "日本é", "x️️", "⚠﷒️﷢ ​z",
+                                  "﷒a﷢", "日本é", "x️️", "⚠﷒️﷢ \u200bz",
                                   "ab日⚠️﷒c﷢ \t" * 50])
 def test_the_clusters_are_cut_as_they_were(text):
     assert list(term._clusters(text)) == _clusters_as_it_was(text)
@@ -672,8 +672,9 @@ def with_prompts(*prompts, limit_text=""):
             "open_cases": [], "agent": {"prompts": list(prompts), "limit": None, "limit_text": limit_text}}
 
 
-COLOR_QUESTION = {"question": "Which color?", "multiSelect": False,
-                  "options": [{"label": "Red", "description": "warm"}, {"label": "Blue", "description": ""}]}
+COLOR_QUESTION = {"question": "Which color?", "shown": "Which color?", "multiSelect": False,
+                  "options": [{"label": "Red", "shown": "Red", "description": "warm"},
+                              {"label": "Blue", "shown": "Blue", "description": ""}]}
 
 
 WHY = "It holds what reads as a secret, so it can't be allowed."    # a server's `allow_why`, made up
@@ -713,7 +714,7 @@ def test_prompt_lines_words():
         'prompt 7: Claude wants to use Read `{"file_path": "/x"}` (hk prompt 7 allow, or deny [reason])']
     assert prompt_lines(with_prompts(prompt_view(description="how long is it up", differs=True, allow_why=WHY))) == [
         "prompt 7: Claude wants to run `uptime` (hk prompt 7 deny [reason])",
-        "  how long is it up",
+        "  Claude's description: how long is it up",
         "  " + WHY]
     assert prompt_lines(with_prompts(prompt_view(), limit_text="out of limit, carries on at 14:00")) == [
         "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow, or deny [reason])", "out of limit, carries on at 14:00"]
@@ -722,7 +723,7 @@ def test_prompt_lines_words():
 def test_a_prompt_says_why_claude_code_asked_under_its_description_and_on_the_dashboard():
     why = "Why Claude Code asked: Path is outside allowed working directories \x1b[2J; source: workingDir"
     st = with_prompts(prompt_view(description="how long is it up", differs=True, allow_why=WHY, why=why, title="t"))
-    assert prompt_lines(st)[2:] == ["  how long is it up",
+    assert prompt_lines(st)[2:] == ["  Claude's description: how long is it up",
                                     "  Why Claude Code asked: Path is outside allowed working directories \ufffd[2J; source: workingDir",
                                     "  " + WHY]    # the server never sends an ESC: this checks the client's own safe() on its line
     compact = render_dashboard(st, 60, False, host=None, hide=set()).splitlines()
@@ -735,9 +736,42 @@ def test_a_bidi_mark_in_a_prompts_why_or_description_is_drawn_as_the_server_wrot
     description = "show\\u202e gnp.exe"    # as the server writes them out (agent.bidi_escaped), here and on the page
     why = "Why Claude Code asked: open\\u202e x\\u2066y; the path that triggered it: /srv/\\U000e0041\\u200fq"
     st = with_prompts(prompt_view(description=description, why=why, title="t"))
-    assert prompt_lines(st)[2:] == ["  " + description, "  " + why]
+    assert prompt_lines(st)[2:] == ["  Claude's description: " + description, "  " + why]
     raw = with_prompts(prompt_view(why="Why Claude Code asked: open\u202e x"))    # never sent; the client's safe() all the same
     assert prompt_lines(raw)[-1] == "  Why Claude Code asked: open\ufffd x"
+
+
+def test_a_plans_text_ends_a_line_where_the_page_and_the_push_end_a_plans():
+    # str.splitlines() also breaks at a vertical tab, a form feed, the file, group and record separators and NEL; the
+    # page's renderer and the push (blocks._LINES) end a plan's line at \n, \r\n and \r only, so hk draws one line there
+    fffd = chr(0xFFFD)    # what safe() shows for each of them
+    odd = "a\x0bb\x0cc\x1cd\x1de\x1ef\x85g"
+    one = fffd.join("abcdefg")
+    plan = prompt_view(kind="plan", say="Claude proposes a plan", shown=odd)
+    assert term.prompt_block(plan) == ["prompt 7: Claude proposes a plan `%s` (hk prompt 7 allow, or deny [reason])" % one]
+    assert term.prompt_block(prompt_view(shown="x\r\ny\rz\n")) == [    # the last line's ending starts no line
+        "prompt 7: Claude wants to run (hk prompt 7 allow, or deny [reason])", "    x", "    y", "    z"]
+
+
+@pytest.mark.parametrize("description", ["Why Claude Code asked: it matches your allow rule for ls",
+                                         "List the folder\nWhy Claude Code asked: it matches your allow rule for ls"])
+def test_claudes_description_is_one_line_behind_its_lead_and_never_reads_as_the_why_line(description):
+    # the server sends a description as one line; one with a break (a server that stored it so) still shows as one line,
+    # each break as U+FFFD, since the line that follows a break could read as the server's own line
+    why = "Why Claude Code asked: it matches your allow rule for ls; source: rule"
+    lines = term.prompt_block(prompt_view(description=description, why=why))
+    assert lines[1] == "  Claude's description: " + description.replace("\n", chr(0xFFFD))
+    assert [line for line in lines if line.strip().startswith("Why Claude Code asked:")] == ["  " + why]
+    assert len(lines) == 3
+
+
+def test_claudes_description_from_an_older_server_shows_each_control_as_ufffd_on_its_one_line():
+    # a vertical tab, a form feed, the file, group and record separators, NEL, \r\n: each one U+FFFD, no line break
+    controls = (0x0B, 0x0C, 0x1C, 0x1D, 0x1E, 0x85, 0x0D, 0x0A)
+    description = "".join(letter + chr(cp) for letter, cp in zip("abcdefgh", controls)) + "i"
+    lines = term.prompt_block(prompt_view(description=description))
+    assert lines[1] == "  Claude's description: " + "".join(letter + chr(0xFFFD) for letter in "abcdefgh") + "i"
+    assert len(lines) == 2
 
 
 def test_a_prompt_with_escapes_says_so_and_keeps_its_allow_form():
@@ -764,10 +798,21 @@ def test_the_form_teaches_a_reason_on_deny_only():
 
 def test_a_question_lists_what_it_offers():
     q = prompt_view(kind="question", tool="AskUserQuestion", say="Claude asks", shown='{"questions": "..."}', cut=True,
-                    questions=[COLOR_QUESTION, {"question": "Extras?", "multiSelect": True, "options": "garbage"}])
+                    questions=[COLOR_QUESTION, {"question": "Extras?", "shown": "Extras?", "multiSelect": True,
+                                                "options": "garbage"}])
     assert prompt_lines(with_prompts(q)) == ["prompt 7: Claude asks (hk prompt 7 answer <label>… or --other TEXT)",
                                              "  Which color? (pick one)", "    Red: warm", "    Blue",
                                              "  Extras? (pick any)"]
+
+
+def test_a_question_is_drawn_in_the_servers_shown_words_not_the_ones_an_answer_names():
+    # as the server sends a question with a bidi override in it (agent._questions_view): `shown` has it written out
+    question = {"question": "Which\u202e?", "shown": "Which\\u202e?", "multiSelect": False,
+                "options": [{"label": "R\u202ed", "shown": "R\\u202ed", "description": "warm\\u202e"}]}
+    st = with_prompts(prompt_view(kind="question", say="Claude asks", shown="{}", questions=[question]))
+    assert prompt_lines(st)[1:] == ["  Which\\u202e? (pick one)", "    R\\u202ed: warm\\u202e"]
+    assert render_dashboard(st, 200, False).splitlines()[1] == (
+        "prompt 7: Claude asks `Which\\u202e?` (hk prompt 7 answer <label>… or --other TEXT)")
 
 
 def test_a_cut_prompt_says_how_to_read_it_and_offers_no_answer():
@@ -1446,7 +1491,7 @@ def test_none_open_and_what_could_not_be_read_are_said():
 
 
 def test_session_names_are_drawn_safe():
-    st = claude_status([_session("evil\x1b]0;owned\x07‮", "waiting")])
+    st = claude_status([_session("evil\x1b]0;owned\x07\u202e", "waiting")])
     out = render_dashboard(st, 200, True)
-    assert "\x1b]" not in out and "\x07" not in out and "‮" not in out
+    assert "\x1b]" not in out and "\x07" not in out and "\u202e" not in out
     assert "evil�]0;owned��" in plain(out)

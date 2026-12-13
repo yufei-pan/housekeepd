@@ -1971,7 +1971,9 @@ Every allow covers that one call. The id and the verb may come in either order.
   deny [reason]    don't (also: no). Options go before the reason, which keeps any dashes in it.
   answer           for a question: each label goes to the first question that offers it (any case) and can still take it;
                    each --other TEXT is free text for the next question with no answer, in question order. Quote a label
-                   with spaces. Every question needs an answer.
+                   with spaces. A label typed as `hk prompts` draws it is taken too, when no question takes it as
+                   stored: a bidi control, a line or paragraph separator or a tag character is drawn as an escape
+                   such as \\u202e, so quote that label or the shell drops the backslash. Every question needs an answer.
 --json prints housekeepd's answer. Exit: 0 answered, 2 a wrong command line, or no such prompt waiting, 3 housekeepd not
 answering."""
 
@@ -2300,32 +2302,44 @@ def cmd_tool(client, argv):
 
 
 def answers_from_labels(questions, labels, others=()):
-    """{question: [labels] | {"text": TEXT}} in question order. Each label goes to the first question that offers it (any
-    case) and can still take it: a single choice takes one, and a multiple one each label once, so `yes no` answers two
-    yes-or-no questions. Each text then goes to the next question with no answer. Fail 2 for a label nowhere, an empty
-    text, more texts than questions left, or a question left with no answer."""
+    """{question: [labels] | {"text": TEXT}} in question order, keyed and labelled in the words the server matches
+    (`question`, `label`). Each label goes to the first question that offers it (any case) and can still take it: a
+    single choice takes one, and a multiple one each label once, so `yes no` answers two yes-or-no questions. A label
+    is read as stored first, and only when no question can take it so, as hk draws it (`shown`: a bidi control, a
+    separator or a tag character written out as an escape such as `\\u202e`), so a label copied from the screen is
+    taken too. Each text then goes to the next question with no answer. Fail 2 for a label nowhere, an empty text,
+    more texts than questions left, or a question left with no answer."""
     picked = {}
     for word in labels:
-        for q in questions:
-            options = q.get("options") if isinstance(q.get("options"), list) else []
-            offered = [o["label"] for o in options if isinstance(o, dict) and isinstance(o.get("label"), str)]
-            match = next((label for label in offered if label.lower() == word.lower()), None)
-            taken = picked.get(q["question"], [])
-            if match is not None and match not in taken and (q.get("multiSelect") or not taken):
-                picked[q["question"]] = taken + [match]
-                break
-        else:
+        match = next((hit for form in ("label", "shown") for hit in _takers(questions, picked, word, form)), None)
+        if match is None:
             raise Fail(2, "no question left takes %s; use --other TEXT for your own words" % word)
-    left = [q["question"] for q in questions if q["question"] not in picked]
+        picked[match[0]] = picked.get(match[0], []) + [match[1]]
+    left = [q for q in questions if q["question"] not in picked]
     for text in others:
         if not text.strip():
             raise Fail(2, "--other needs text")
         if not left:
             raise Fail(2, "more answers than questions")
-        picked[left.pop(0)] = {"text": text}
+        picked[left.pop(0)["question"]] = {"text": text}
     if left:
-        raise Fail(2, "no answer for: %s" % left[0])
+        raise Fail(2, "no answer for: %s" % left[0].get("shown", left[0]["question"]))
     return {q["question"]: picked[q["question"]] for q in questions}
+
+
+def _takers(questions, picked, word, form):
+    """(question, label) for each question, in order, that can still take `word`: its first option, not taken yet,
+    whose `form` (`label` or `shown`) is `word` in any case; none from a single choice that has an answer."""
+    for q in questions:
+        taken = picked.get(q["question"], [])
+        if taken and not q.get("multiSelect"):
+            continue
+        options = q.get("options") if isinstance(q.get("options"), list) else []
+        offered = [o for o in options if isinstance(o, dict) and isinstance(o.get("label"), str)]
+        match = next((o["label"] for o in offered if o["label"] not in taken and isinstance(o.get(form), str)
+                      and o[form].lower() == word.lower()), None)
+        if match is not None:
+            yield q["question"], match
 
 
 def _waiting_prompts(client):

@@ -12,7 +12,8 @@ import time
 import unicodedata
 from types import SimpleNamespace
 
-from hkcore.blocks import BIDI, SPAN, SPAN_LEVELS, Settler, parse, segments, span_level, verdict_text
+from hkcore.blocks import (_LINES, BIDI, DESCRIPTION_LEAD, SPAN, SPAN_LEVELS, Settler, parse, segments, span_level,
+                           verdict_text)
 from hkcore.config import find_host
 
 SPARKS = "▁▂▃▄▅▆▇█"
@@ -638,13 +639,25 @@ def _cut_tail(p):
 
 
 def _question_lines(p):
+    """Each question and its options as the server sends them to be drawn (`shown`: a bidi mark, a separator or a tag
+    character written out as an escape); `hk prompt N answer` takes a label in that form or as it is stored."""
     out = []
     for q in p.get("questions") or []:
-        out.append("  %s (%s)" % (safe(q.get("question")), "pick any" if q.get("multiSelect") else "pick one"))
+        out.append("  %s (%s)" % (safe(q.get("shown")), "pick any" if q.get("multiSelect") else "pick one"))
         options = q.get("options") if isinstance(q.get("options"), list) else []
         for o in (o for o in options if isinstance(o, dict) and isinstance(o.get("label"), str)):
-            out.append("    " + safe(o["label"] + (": %s" % o["description"] if o.get("description") else "")))
+            out.append("    " + safe(str(o.get("shown")) + (": %s" % o["description"] if o.get("description") else "")))
     return out
+
+
+def _prompt_lines(text):
+    """A plan's `text` in lines, ending them where the page's renderer and the push end a plan's (blocks._LINES: `\\n`,
+    `\\r\\n`, `\\r`), not as str.splitlines() does, which also breaks at a form feed, NEL and the rest; no line after
+    a last line ending. A description is one line (`_open_prompt`) and has none of this."""
+    lines = _LINES.split(text)
+    if not lines[-1]:
+        lines.pop()
+    return lines
 
 
 def _differs_note(p):
@@ -660,7 +673,7 @@ def prompt_block(p, named=False):
     if p.get("kind") == "question":
         out = [safe("%s %s" % (_prompt_lead(p), _prompt_form(p)))] + _question_lines(p)
     else:
-        shown = str(p.get("shown") or "").splitlines() or [""]
+        shown = _prompt_lines(str(p.get("shown") or "")) or [""]
         tail = _cut_tail(p) if p.get("cut") else None
         if len(shown) > 1:
             out = [safe(_prompt_lead(p) + ("" if tail else " " + _prompt_form(p)))]
@@ -672,8 +685,8 @@ def prompt_block(p, named=False):
             out = [safe("%s `%s` %s" % (_prompt_lead(p), shown[0], _prompt_form(p)))]
     if named and p.get("title"):    # which conversation it is, before anyone answers
         out.append("  " + safe("case %s on %s: %s" % (p.get("case"), p.get("host"), p["title"])))
-    if p.get("description"):
-        out += ["  " + safe(line) for line in str(p["description"]).splitlines()]
+    if p.get("description"):    # Claude's words, one line, behind the lead: never a line that reads as the why line
+        out.append("  " + safe(DESCRIPTION_LEAD + str(p["description"])))
     if p.get("why"):    # the server's one line on why Claude Code asked, as it sent it
         out.append("  " + safe(p["why"]))
     note = _differs_note(p)
@@ -740,7 +753,7 @@ def claude_line(claude):
 def _compact_prompt(p, width):
     """One line. The way to answer shows only when all of what it answers does; otherwise it says where to read it."""
     if p.get("kind") == "question":
-        text = '%s `%s`' % (_prompt_lead(p), " / ".join(str(q.get("question")) for q in p.get("questions") or []))
+        text = '%s `%s`' % (_prompt_lead(p), " / ".join(str(q.get("shown")) for q in p.get("questions") or []))
         tail = " " + _prompt_form(p)
     elif p.get("cut"):
         text, tail = "%s `%s" % (_prompt_lead(p), p.get("shown")), _cut_tail(p)
