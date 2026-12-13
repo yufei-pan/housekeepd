@@ -360,7 +360,7 @@ def test_every_text_the_page_writes_itself_goes_through_set_text_and_every_confi
     made by hand is no way of the page's at all."""
     code = _without_comments("app.js", (WEB / "app.js").read_text())
     for sink, own in ((r"\.(?:textContent|innerText|outerText|nodeValue)\s*\+?=(?!=)", "setText"),
-                      (r"(?<![\w$.])(?:window\.)?confirm\s*\(", "ask")):
+                      (r"(?<![\w$])confirm\s*\(", "ask")):
         body = re.search(r"\nfunction %s\([^)]*\) \{\n.*?\n\}\n" % own, code, re.S)
         assert body, own
         stray = [code[max(0, m.start() - 60):m.end() + 20] for m in re.finditer(sink, code)

@@ -20,7 +20,7 @@ import traceback
 import urllib.parse
 
 from hkcore import scrub
-from hkcore.blocks import bidi_escaped, one_line, strip_spans
+from hkcore.blocks import _BIDI_CHARS, one_line, strip_spans
 from hkcore.config import find_host
 from hkcore.notify import ACTIONS_MAX, BODY_MAX, LINE_MAX, PRIORITY, clean_text, cut_marked
 from hkcore.store import IDEA_PREFIX, MODEL
@@ -195,14 +195,13 @@ def resolve_verb(verb):
 
 
 def quoted_title(title, known=()):
-    """A case title as it goes into the user's trusted notes: its colour spans stripped, then redacted with the `known`
-    values, as the title came (a span joins a token it splits, and an escape written before the patterns read it can join
-    a token to its last hex digit), then plain one-line text (no control characters, a separator a space; a span that a
-    newline kept from being one is stripped now), no double quotes (so it cannot close its quotes), the rest of
-    blocks.BIDI written out as escapes (bidi_escaped, as every client draws outside text), at most TITLE_IN_NOTE
-    characters, cut outside any span the door hides with the `known` values (a title is outside text)."""
-    text = strip_spans(one_line(scrub.redact(strip_spans(title), known)))
-    text = bidi_escaped(text.replace('"', "'"))
+    """A case title as it goes into the user's trusted notes: plain one-line text (no spans, no control characters, and
+    each character of blocks.BIDI a space, as `one_line` makes a control character one: the notes are edited in a box,
+    where a reversing mark or a separator would be drawn as it is), no double quotes (so it cannot close its quotes), at
+    most TITLE_IN_NOTE characters, cut outside any span the door hides with the `known` values (a title is outside
+    text). It is not redacted or escaped here: the door redacts the notes when it serves them, and nothing stored holds
+    an escape that could join a token."""
+    text = strip_spans(one_line(_BIDI_CHARS.sub(" ", str(title)))).replace('"', "'")
     if len(text) <= TITLE_IN_NOTE:
         return text
     return text[:scrub.cut_back(text, TITLE_IN_NOTE - 1, known)].rstrip() + "…"

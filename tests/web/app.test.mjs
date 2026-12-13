@@ -4454,6 +4454,8 @@ test("a finding's fix button runs the tool with its arguments as stored, and its
   confirms.length = 0;
   runs.push({ lines: [{ out: "restarted\n" }, DONE] });
   statuses.push({ ...status(T + 60010, [odd]), run_code: "code-fix-odd" });    // the poll after the fix
+  const fix = button(document.getElementById("need").children[0]);
+  assert.ok(fix.attrs["data-action"].includes(ODD), fix.attrs["data-action"]);    // the button holds the text raw, before any tap
   tapFix();
   await settle();
   await settle();
