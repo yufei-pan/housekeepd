@@ -2148,6 +2148,37 @@ test("a prompt row names its case and links to it, and a waiting case is not lis
   await settle();
 });
 
+test("why Claude Code asked is under the description, as the server sent it, on the case page and in Needs you", async () => {
+  const why = "Why Claude Code asked: Path is outside allowed working directories";
+  const { box } = await showPrompts(322, { ...BASH, id: 522, description: "just lists files", why });
+  const row = box.children[0];
+  const desc = row.children.indexOf(byClass(row, "prompt-desc")[0]);
+  const line = row.children.indexOf(byClass(row, "prompt-why")[0]);
+  assert.ok(desc >= 0 && line === desc + 1);
+  assert.equal(row.children[line].textContent, why);
+  leave();
+  const none = await showPrompts(323, { ...BASH, id: 523, why: "Claude Code gave no reason" });
+  assert.equal(byClass(none.box, "prompt-why")[0].textContent, "Claude Code gave no reason");    // the absence shows
+  leave();
+  const bare = await showPrompts(324, { ...QUESTION, id: 524, questions: [ONE], why: "" });    // nothing sent, nothing drawn
+  assert.equal(byClass(bare.box, "prompt-why").length, 0);
+  leave();
+  const written = "Why Claude Code asked: open\\u202e gnp.exe; the path that triggered it: /srv/\\U000e0041";    // as the server writes them out
+  const bidi = await showPrompts(326, { ...BASH, id: 526, why: written, description: "show\\u202e x" });
+  assert.equal(byClass(bidi.box, "prompt-why")[0].textContent, written);    // the same words the terminal and the push show
+  assert.equal(byClass(bidi.box, "prompt-desc")[0].textContent, "Claude's description: show\\u202e x");
+  leave();
+  statuses.length = 0;
+  nextStatus({ prompts: [{ ...BASH, id: 525, case: 325, why }] });
+  poll();
+  await settle();
+  calm();
+  assert.equal(byClass(promptRows()[0], "prompt-why")[0].textContent, why);
+  nextStatus({ prompts: [] });
+  poll();
+  await settle();
+});
+
 test("a stale prompt on the home page says so until the next poll", async () => {
   statuses.length = 0;
   nextStatus({ prompts: [{ ...BASH, id: 535, case: 345 }] });

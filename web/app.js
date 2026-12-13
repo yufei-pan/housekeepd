@@ -1494,7 +1494,8 @@ const INERT_MS = 600;
 // what the eye reads is what runs only when it is not cut, so only then does it get Allow; otherwise, and for a
 // question or a plan, it is a link to the case page. A prompt that `differs` (the server's door changed what would run)
 // never gets Allow: it says the server's `allow_why` and offers Deny. What is drawn is the server's text and its
-// `mark`, as sent: a character the eye can't read as it runs is already an escape in it.
+// `mark`, as sent: a character the eye can't read as it runs is already an escape in it. Under Claude's description
+// is the server's line on why Claude Code asked (`why`), on the case page and in Needs you alike.
 // The tap on Allow is the approval, so it has no confirm. Everything here is text; only a plan goes through the
 // text-only renderer. `box.arm()` makes its taps inert for INERT_MS.
 function promptEl(p, where) {
@@ -1523,6 +1524,7 @@ function promptEl(p, where) {
   if (p.mark) box.append(el("p", { class: "prompt-mark" }, String(p.mark)));
   if (p.allow_why) box.append(el("p", { class: "prompt-differs" }, String(p.allow_why)));
   if (p.description) box.append(el("p", { class: "prompt-desc dim" }, `Claude's description: ${p.description}`));
+  if (p.why) box.append(el("p", { class: "prompt-why" }, String(p.why)));    // why Claude Code asked, as the server says it
   if (!onCase) {    // every row leads to its case, a plain one too, so there is always a way to why
     const words = p.kind === "question" ? "Answer on the case page" : p.kind === "plan" ? "Read the plan on the case page"
       : p.allow_why ? "Deny it on the case page" : toCase ? "Read the whole command on the case page" : "Open the case";

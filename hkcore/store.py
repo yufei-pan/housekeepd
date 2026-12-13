@@ -61,7 +61,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS safe_entries_rule ON safe_entries (host, tool,
 CREATE TABLE IF NOT EXISTS safe_runs (id INTEGER PRIMARY KEY, entry_id INTEGER, host TEXT, key TEXT, finding_id INTEGER, finding_first_seen REAL, case_id INTEGER, run_id INTEGER, started REAL, ended REAL, deadline REAL, result TEXT, reason TEXT, judged REAL);
 CREATE INDEX IF NOT EXISTS safe_runs_by_entry ON safe_runs (entry_id);
 CREATE INDEX IF NOT EXISTS safe_runs_by_problem ON safe_runs (host, key);
-CREATE TABLE IF NOT EXISTS agent_prompts (id INTEGER PRIMARY KEY, case_id INTEGER, kind TEXT, tool TEXT, shown TEXT, differs INTEGER, description TEXT, subagent TEXT, questions TEXT, code TEXT UNIQUE, opened REAL, state TEXT DEFAULT 'open', answer TEXT, who TEXT, answered REAL, push_id INTEGER);
+CREATE TABLE IF NOT EXISTS agent_prompts (id INTEGER PRIMARY KEY, case_id INTEGER, kind TEXT, tool TEXT, shown TEXT, differs INTEGER, description TEXT, subagent TEXT, questions TEXT, code TEXT UNIQUE, opened REAL, state TEXT DEFAULT 'open', answer TEXT, who TEXT, answered REAL, push_id INTEGER, why TEXT);
 CREATE INDEX IF NOT EXISTS agent_prompts_by_case ON agent_prompts (case_id);
 CREATE TABLE IF NOT EXISTS agent_tools (name TEXT PRIMARY KEY, digest TEXT, who TEXT, at REAL, case_id INTEGER, proposal_id INTEGER);
 CREATE TABLE IF NOT EXISTS tool_states (name TEXT PRIMARY KEY, off INTEGER, why TEXT, replaced_by TEXT, who TEXT, at REAL);
@@ -84,6 +84,9 @@ ADDED_COLUMNS = {
               ("agent_push_result", "INTEGER DEFAULT 0"), ("idea", "TEXT DEFAULT ''"), ("agent_reply", "INTEGER DEFAULT 0"),
               ("listed", "TEXT")),
     "proposals": (("notes", "TEXT"),),
+    # NULL in a row from before it (the start voids its open prompt; one it could not void shows no line); '' is a
+    # request that gave no reason
+    "agent_prompts": (("why", "TEXT"),),
     "timeline": (("run_id", "INTEGER"),),
     "items": (("changed", "REAL"), ("grp", "TEXT DEFAULT ''")),
     "fix_codes": (("id", "INTEGER"), ("kind", "TEXT DEFAULT 'fix'"), ("source", "TEXT DEFAULT ''"),
@@ -122,7 +125,7 @@ CASE_FIELDS = frozenset(("host", "source", "kind", "title", "ident", "finding_id
                          "agent_continued", "agent_held", "agent_why", "agent_last", "agent_resume_at",
                          "agent_push_result", "idea", "agent_reply", "listed"))
 PROMPT_FIELDS = frozenset(("case_id", "kind", "tool", "shown", "differs", "description", "subagent", "questions", "code",
-                           "opened", "state", "answer", "who", "answered", "push_id"))
+                           "opened", "state", "answer", "who", "answered", "push_id", "why"))
 PROPOSAL_FIELDS = frozenset(("name", "digest", "state", "case_id", "parent_case", "replaces", "created", "decided", "who",
                              "reason", "notes"))
 ENTRY_FIELDS = frozenset(("host", "tool", "key", "fix_tool", "fix_args", "card", "finding_text", "label",

@@ -30,7 +30,7 @@ import urllib.parse
 import uuid
 
 from hkcore import agentrules, scrub, triage
-from hkcore.blocks import one_line, strip_spans
+from hkcore.blocks import BIDI, one_line, strip_spans
 from hkcore.cases import IDLE_STATES, REPLACED, look_on
 from hkcore.notify import PRIORITY, clean_text, shown_body
 
@@ -71,6 +71,20 @@ PUSH_COMMAND_MAX = 240    # a command longer than this, or with a run of three s
 PUSH_INPUT_KEYS = frozenset("command description timeout run_in_background".split())    # all a Bash Allow may carry
 LABEL_MAX = 200    # characters of a tool's argument on its line, Bash's command apart
 PUSH_DESCRIPTION_MAX = 200    # characters of a prompt's description on its push
+PROMPT_WHY_MAX = 500    # characters of a prompt's `why`, cut at a word: the 33 different reasons the auto mode
+# classifier gave in the maintainer's transcripts (to 2026-12-12) ran 18 to 91 characters, and the longest of Claude
+# Code's own fixed reason sentences seen in its 2.1.346 binary (a sample, not all) run to about 200, so this keeps them
+# whole beside a path and our labels, and is still a short paragraph on a phone
+PUSH_WHY_MAX = 300    # characters of the reason line on a prompt's push, its lead-in too: a fixed reason sentence of Claude
+# Code's, about 200 (PROMPT_WHY_MAX's comment), with the 23-character lead-in and the source and the code beside it (about
+# 20 and 40 more) fits whole, so a cut takes the path, which comes last: the prompt's own input, which the case page and
+# `hk ask --case N` show whole (Needs you and `hk status` cut it), holds it, and on a push only a Bash command with
+# buttons carries that input (a push that is a link has none, so there a long reason can push the path out); and a
+# push stays a few lines
+KEY_NAME_MAX = 40    # characters of a request key's name in its journal line: the longest name in Claude Code's 2.1.346
+# text is `decision_reason_hook_plugin_id`, 30
+KEYS_MAX = 40    # key names in one journal line: about 25 request names are known in that text, so this keeps
+# every one, with room for what a later version adds
 STDERR_WAIT_S = 1.0    # for the last of stderr once the process is gone
 KILL_WAIT_S = 1.0
 STRICT_MODE = "default"
@@ -113,6 +127,93 @@ class ScoutBusy(Exception):
 # and AgentRunner.answer refuses its Allow from every client.
 ALLOW_WHY = ("This command or plan holds what reads as a secret, which housekeepd shows to no one, so it can't be "
              "allowed. Deny it and ask Claude to read the secret from its file instead, so what it runs shows whole.")
+
+
+# Why Claude Code asked: the request's own reason fields as one line (`prompt_why`), and what every client shows of it
+# (`why_line`). Claude Code's words only ever show: nothing reads them for meaning but the check on a push's body, which
+# decides its Allow and Deny buttons (`prompt_push`) and so reads this line as text, not as a reason.
+WHY_LEAD = "Why Claude Code asked: "
+NO_REASON = "Claude Code gave no reason"
+_BIDI_CHARS = re.compile("[%s]" % BIDI)
+
+
+def bidi_escaped(text):
+    """`text` with each character of blocks.BIDI (the bidi controls, the line and paragraph separators and the tag
+    characters) written out as `visible`'s escape (`\\u202e`): outside text that a client draws as it is would have the
+    eye read it reversed, and the terminal shows such a character as U+FFFD, so this is made once, where the text is
+    stored, and every client shows the same words. Not `visible`: that would escape every accent and dash in Claude
+    Code's own sentences."""
+    return _BIDI_CHARS.sub(lambda m: m.group().encode("unicode_escape").decode(), text)
+
+
+def prompt_why(request):
+    """Why Claude Code asked, as it says in a `can_use_tool` request, in one line, "" when it gives no reason: the
+    reason as Claude Code forwards it (`decision_reason`: its own sentence, or a PreToolUse hook's words when the hook
+    asked), then which of its checks asked (`decision_reason_type`: `classifier`, `rule`, `mode`, ...) and its code
+    (`decision_reason_code`: a code from Claude Code's own set, such as `classifier_transcript_too_long`; new values are
+    additive), what the hook that asked says when a PreToolUse hook asked with a rule or a check (`hook_asked`), and last
+    the path that set it off (`blocked_path`; the prompt's own input holds it too, so a cut takes it first). Each only
+    when it is a text with something in it. The path is outside text and is written as a JSON string (`json.dumps`:
+    quotes and backslashes escaped, a control character as `\\u001b`), so one that holds "; source: classifier" can't
+    read as a clause of ours. Raw otherwise, not redacted: `_open_prompt` redacts, makes it one line (a control
+    character in any other field becomes a space), escapes its bidi characters and cuts it. A terminal code
+    in it, as Claude Code or a hook wrote it, is not taken out: it shows as the text it leaves after the line is made
+    one (a raw ESC is a space, so `[1m` shows), the same in every client. `title` is left out: it is the prompt's own
+    sentence ("Claude wants to read foo.txt"), which says what is asked and not why, and the command shows that
+    already."""
+    parts = []
+    for field, form in (("decision_reason", "%s"), ("decision_reason_type", "source: %s"),
+                        ("decision_reason_code", "code: %s"), ("hook_asked", "a hook asked: %s"),
+                        ("blocked_path", "the path that triggered it: %s")):
+        value = request.get(field)
+        if isinstance(value, str) and value.strip():
+            parts.append(form % (json.dumps(value, ensure_ascii=False) if field == "blocked_path" else value))
+    return "; ".join(parts)
+
+
+_NOT_NAME = re.compile("[^A-Za-z0-9_]")
+
+
+def _json_type(value):
+    """The JSON type of a parsed value, in the short words of a key line (bool before num: `True` is an int)."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, (int, float)):
+        return "num"
+    if isinstance(value, str):
+        return "str"
+    return "list" if isinstance(value, list) else "obj"
+
+
+def key_names(value):
+    """The top-level keys of a `can_use_tool` request or a `permission_denials` entry as one text for the journal, each
+    as `name:type` (`str`, `num`, `bool`, `null`, `list` or `obj`; never a value): the request's fields are known only
+    from Claude Code's SDK docs and its binary's text, and this is how a real request shows which names it carries and
+    of what type (a field that arrives as a flag where a sentence was read would otherwise look like no reason). A name
+    is text from outside: sorted, cut at KEY_NAME_MAX characters, any character outside [A-Za-z0-9_] shown as `?`, and
+    at most KEYS_MAX of them with the rest counted, so what the line can hold of a key is at most KEYS_MAX names of
+    KEY_NAME_MAX word characters and a type each: no value, no control character, no line break."""
+    keys = sorted({(_NOT_NAME.sub("?", str(name)[:KEY_NAME_MAX]), _json_type(item))
+                   for name, item in value.items()})
+    text = ", ".join("%s:%s" % key for key in keys[:KEYS_MAX])
+    if len(keys) > KEYS_MAX:
+        text += ", and %d more" % (len(keys) - KEYS_MAX)
+    return text or "none"
+
+
+def why_line(kind, why):
+    """The line every client shows under a prompt for its row's `why`, built here and nowhere else. A command or a
+    tool's call with none says so, so the absence shows; a question or a plan, which asks the person by its nature,
+    shows one only when Claude Code gave a reason. A row from before the column (NULL) has no record of one, so it
+    shows nothing and can't claim there was none (the start voids such a row's open prompt; one it could not void shows
+    no line)."""
+    if why is None:
+        return ""
+    if why:
+        return WHY_LEAD + why
+    return NO_REASON if kind == "tool" else ""
 
 
 class AllowRefused(ValueError):
@@ -357,10 +458,13 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
     notifier will show, checked as it will transform it, so a private key with its head in the command and its body in
     the description counts. Anything else is a link, and the command isn't on it. Never the command in a title: a title
     is cut and made one line. A question or a plan has no buttons, and its body is the first question or the plan's
-    first line, not the tool's name. The length comes first: `raw` can be megabytes, and the patterns would read it all."""
+    first line, not the tool's name. The length comes first: `raw` can be megabytes, and the patterns would read it all.
+    Last on every push comes why Claude Code asked (`why_line`), redacted with today's secrets before its cut to
+    PUSH_WHY_MAX, as every client shows it."""
     description = one_line(prompt["description"] or "")[:PUSH_DESCRIPTION_MAX]
     here = prompt.get("here") or prompt["host"]
-    body = "%s\n\n%s" % (raw, description) if description else raw
+    why = _words_cut(scrub.redact(why_line(prompt["kind"], prompt["why"]), config.secrets()), PUSH_WHY_MAX)
+    body = "\n\n".join([raw] + [part for part in (description, why) if part])
     if (config.page_url and prompt["kind"] == "tool" and prompt["tool"] == "Bash" and not requires_user
             and len(raw) <= PUSH_COMMAND_MAX and "   " not in raw and raw.isascii() and raw.isprintable()
             and isinstance(tool_input, dict) and isinstance(tool_input.get("command"), str)
@@ -373,8 +477,8 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
     asked = _words_cut(scrub.redact(scrub.cut(_asked_line(prompt.get("kind"), raw, tool_input), 4096, secrets), secrets),
                        PUSH_DESCRIPTION_MAX)
     said = one_line(scrub.redact(scrub.cut(prompt["description"] or "", 4096, secrets), secrets))[:PUSH_DESCRIPTION_MAX]
-    return {"title": "%s: Claude is waiting" % prompt["host"], "body": asked or said or prompt["tool"],
-            "buttons": False}
+    return {"title": "%s: Claude is waiting" % prompt["host"],
+            "body": "\n\n".join(part for part in (asked or said or prompt["tool"], why) if part), "buttons": False}
 
 
 class _Process:
@@ -472,8 +576,24 @@ class AgentRunner:
         self._scout_start = threading.Lock()    # the check that none is on, through its claim: one runs at a time
 
     @staticmethod
+    def _journal(text):
+        """The one writer of the journal (stderr). A write that fails (a full or closed stderr: OSError, ValueError) is
+        dropped: no line is worth an answer, and the callers write one on the way to recording or denying a request
+        (`_on_control`), to closing a turn (`_on_result`, `_denials`) and to reading the next line, none of which it may
+        stop."""
+        try:
+            sys.stderr.write(text)
+        except (OSError, ValueError):
+            pass
+
+    @staticmethod
     def _log(what, exc):
-        sys.stderr.write("housekeepd: %s: %s\n%s" % (what, exc, "".join(traceback.format_exception(exc))))
+        AgentRunner._journal("housekeepd: %s: %s\n%s" % (what, exc, "".join(traceback.format_exception(exc))))
+
+    @staticmethod
+    def _note(text):
+        """A line for the journal that is no failure, in `_log`'s form."""
+        AgentRunner._journal("housekeepd: %s\n" % text)
 
     # -- on or off -----------------------------------------------------------------------------------
 
@@ -1401,7 +1521,16 @@ class AgentRunner:
                 self.store.update_case(proc.case_id, agent_state="running")
 
     def _open_prompt(self, proc, request_id, request):
-        """A `can_use_tool` becomes a row and a memory entry. In `closing` nothing can answer it: the Stop path."""
+        """A `can_use_tool` becomes a row and a memory entry. In `closing` nothing can answer it: the Stop path. Its
+        `why` is `prompt_why`'s line, read to at most 4 * PROMPT_WHY_MAX bytes (`scrub.cut`: never mid-character, and
+        back to the start of a secret it would split), redacted, and only then cut to PROMPT_WHY_MAX characters (half a
+        secret is one no redaction can match), and its characters of blocks.BIDI are written out as escapes, as the
+        description's are, so the page, the push and the terminal show the same text (not in `_seen`: `shown` is what
+        an Allow compares). A character is at most 4 bytes, so the bytes read hold the PROMPT_WHY_MAX characters the cut
+        can keep. A redaction changes a text's length either way (a secret longer than `[redacted]`, 10 characters,
+        shortens it; a known value of 6 to 9 characters lengthens it), so a reason longer than the bytes read, with
+        secrets early in it that shrink the rest below PROMPT_WHY_MAX characters, shows a shorter line, its end gone,
+        with no ellipsis: rare, and nothing a redaction hides shows."""
         name = request.get("tool_name") if isinstance(request.get("tool_name"), str) else "tool"
         tool = self._seen(one_line(name))[:LABEL_MAX]
         kind = PROMPT_KINDS.get(name, "tool")
@@ -1413,6 +1542,9 @@ class AgentRunner:
         questions = self._shown_questions(tool_input) if kind == "question" else None
         subject = self._subject(kind, tool, shown, questions, tool_input)
         description = request.get("description")
+        known = self.config.secrets()
+        why = _words_cut(bidi_escaped(self._seen(scrub.cut(prompt_why(request), 4 * PROMPT_WHY_MAX, known))),
+                         PROMPT_WHY_MAX)
         with self._lock:
             closing = proc.stdin is None or self._case(proc.case_id)["agent_state"] == "closing"
             if not closing:
@@ -1420,8 +1552,9 @@ class AgentRunner:
                 subagent = "" if agent_id is None else self._seen(proc.subagents.get(str(agent_id)) or "subagent")
                 id = self.store.add_prompt(
                     case_id=proc.case_id, kind=kind, tool=tool, shown=shown, differs=int(shown != raw),
-                    description=self._seen(description) if isinstance(description, str) else "", subagent=subagent,
-                    questions=json.dumps(questions) if questions is not None else None,
+                    description=bidi_escaped(self._seen(description)) if isinstance(description, str) else "",
+                    subagent=subagent,
+                    why=why, questions=json.dumps(questions) if questions is not None else None,
                     code=secrets.token_urlsafe(16), opened=self.clock())
                 self._asked[id] = {"proc": proc, "request_id": request_id, "tool_use_id": tool_use_id,
                                    "input": tool_input, "raw": raw, "subject": subject, "opened": self.clock(),
@@ -1489,11 +1622,15 @@ class AgentRunner:
 
     def _denials(self, proc, event):
         """A result's permission_denials: a Read a rule stopped shows only here. What a prompt led to isn't a block;
-        nor, once stdin has closed, is a call that failed because no prompt could be sent."""
+        nor, once stdin has closed, is a call that failed because no prompt could be sent. Each entry that is a dict
+        also writes its key line to the journal (`key_names`), whatever its tool_use_id says and whether stdin is open."""
         denials = event.get("permission_denials")
-        for denial in denials if isinstance(denials, list) and proc.stdin is not None else []:
+        open_stdin = proc.stdin is not None
+        for denial in denials if isinstance(denials, list) else []:
+            if isinstance(denial, dict):
+                self._note("a permission_denials entry carries the keys: %s" % key_names(denial))
             id = denial.get("tool_use_id") if isinstance(denial, dict) else None
-            if isinstance(id, str) and id not in proc.prompted:
+            if open_stdin and isinstance(id, str) and id not in proc.prompted:
                 self._blocked(proc, id, self._tool_label(denial.get("tool_name"), denial.get("tool_input")))
 
     # -- a spawn ------------------------------------------------------------------------------------------
@@ -2050,6 +2187,7 @@ class AgentRunner:
         request = event.get("request") if isinstance(event.get("request"), dict) else {}
         subtype = request.get("subtype")
         if subtype == "can_use_tool":
+            self._note("a can_use_tool request carries the keys: %s" % key_names(request))
             try:
                 self._open_prompt(proc, event.get("request_id"), request)
             except Exception as e:    # a prompt that was never recorded can't be answered by anyone: deny it, or it hangs
@@ -2216,7 +2354,8 @@ class AgentRunner:
         can't read as it runs shows as an escape, and `mark` says so (or is empty). `cut`, for the status that every
         client polls, cuts `shown` to SHOWN_MAX characters and says so (`cut`): a case's detail carries the whole of it.
         `differs`: the door changes what would run, so it can't be allowed, and `allow_why` (for a command or a plan;
-        "" otherwise) is the server's words for why, the same on every client."""
+        "" otherwise) is the server's words for why, the same on every client. `why` is the line that says why Claude
+        Code asked (`why_line`), which every client shows as it comes."""
         views, open_prompts = [], self.store.open_prompts(case_id)
         if case_id is None:    # the status sees every open prompt: the memo keeps those and no others
             self._differs_memo = {p["id"]: self._differs_memo[p["id"]] for p in open_prompts
@@ -2236,7 +2375,7 @@ class AgentRunner:
                           "tool": p["tool"], "say": _say_of(p["kind"], p["tool"], self._here),
                           "shown": shown[:SHOWN_MAX] if over else shown, "cut": over, "differs": differs,
                           "allow_why": ALLOW_WHY if differs and p["kind"] != "question" else "",
-                          "description": p["description"], "subagent": p["subagent"],
+                          "description": p["description"], "subagent": p["subagent"], "why": why_line(p["kind"], p["why"]),
                           "questions": json.loads(p["questions"]) if p["questions"] else [], "opened": p["opened"],
                           "mark": ESCAPED_MARK if marked else ""})
         return views

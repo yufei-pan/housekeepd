@@ -972,6 +972,33 @@ def test_add_prompt_reads_back_open(store):
         prompt(store, code="c1")
 
 
+def test_an_older_database_gains_the_prompts_why_column_and_keeps_its_rows(tmp_path):
+    path = tmp_path / "h.sqlite"
+    Store(path).close()
+    db = sqlite3.connect(str(path))
+    db.execute("ALTER TABLE agent_prompts DROP COLUMN why")
+    db.execute("INSERT INTO agent_prompts (case_id, kind, tool, shown, differs, description, subagent, code, opened) "
+               "VALUES (1, 'tool', 'Bash', 'ls', 0, 'list', '', 'old', 1.0)")
+    db.commit()
+    db.close()
+    s = Store(path)
+    old = s.prompt_by_code("old")
+    assert (old["shown"], old["description"], old["state"], old["why"]) == ("ls", "list", "open", None)    # not recorded
+    new = prompt(s, code="new", why="")    # recorded: Claude Code gave none
+    assert s.prompt(new)["why"] == ""
+    s.update_prompt(new, why="Path is outside allowed working directories")
+    assert s.prompt(new)["why"] == "Path is outside allowed working directories"
+    s.close()
+    Store(tmp_path / "new.sqlite").close()
+
+    def columns(at):
+        conn = sqlite3.connect(str(at))
+        out = [r[1:] for r in conn.execute("PRAGMA table_info(agent_prompts)")]
+        conn.close()
+        return out
+    assert columns(path) == columns(tmp_path / "new.sqlite")
+
+
 def test_open_prompts_lists_the_open_ones(store):
     a = prompt(store, case_id=1, code="a")
     b = prompt(store, case_id=2, code="b")

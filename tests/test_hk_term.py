@@ -661,10 +661,10 @@ def test_a_note_level_case_is_blue_as_on_the_page():
 # -- prompts ----------------------------------------------------------------------------------------------------------
 
 def prompt_view(id=7, case=3, host="hub", kind="tool", tool="Bash", say="Claude wants to run", shown="uptime", cut=False,
-                differs=False, description="", questions=(), mark="", title="", allow_why=""):
+                differs=False, description="", questions=(), mark="", title="", allow_why="", why=""):
     return {"id": id, "case": case, "host": host, "title": title, "kind": kind, "tool": tool, "say": say, "shown": shown, "cut": cut,
             "differs": differs, "allow_why": allow_why, "description": description, "subagent": "", "questions": list(questions), "opened": NOW,
-            "mark": mark}
+            "mark": mark, "why": why}
 
 
 def with_prompts(*prompts, limit_text=""):
@@ -717,6 +717,27 @@ def test_prompt_lines_words():
         "  " + WHY]
     assert prompt_lines(with_prompts(prompt_view(), limit_text="out of limit, carries on at 14:00")) == [
         "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow, or deny [reason])", "out of limit, carries on at 14:00"]
+
+
+def test_a_prompt_says_why_claude_code_asked_under_its_description_and_on_the_dashboard():
+    why = "Why Claude Code asked: Path is outside allowed working directories \x1b[2J; source: workingDir"
+    st = with_prompts(prompt_view(description="how long is it up", differs=True, allow_why=WHY, why=why, title="t"))
+    assert prompt_lines(st)[2:] == ["  how long is it up",
+                                    "  Why Claude Code asked: Path is outside allowed working directories \ufffd[2J; source: workingDir",
+                                    "  " + WHY]    # the server never sends an ESC: this checks the client's own safe() on its line
+    compact = render_dashboard(st, 60, False, host=None, hide=set()).splitlines()
+    at = compact.index("  case 3 on hub: t")
+    assert compact[at + 1] == "  Why Claude Code asked: Path is outside allowed working di\u2026"    # one line, cut to fit
+    assert "Why Claude" not in render_status(with_prompts(prompt_view()), 200, False)    # none sent, none drawn
+
+
+def test_a_bidi_mark_in_a_prompts_why_or_description_is_drawn_as_the_server_wrote_it():
+    description = "show\\u202e gnp.exe"    # as the server writes them out (agent.bidi_escaped), here and on the page
+    why = "Why Claude Code asked: open\\u202e x\\u2066y; the path that triggered it: /srv/\\U000e0041\\u200fq"
+    st = with_prompts(prompt_view(description=description, why=why, title="t"))
+    assert prompt_lines(st)[2:] == ["  " + description, "  " + why]
+    raw = with_prompts(prompt_view(why="Why Claude Code asked: open\u202e x"))    # never sent; the client's safe() all the same
+    assert prompt_lines(raw)[-1] == "  Why Claude Code asked: open\ufffd x"
 
 
 def test_a_prompt_with_escapes_says_so_and_keeps_its_allow_form():

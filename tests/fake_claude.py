@@ -213,6 +213,17 @@ TOOLS = ["Task", "AskUserQuestion", "Bash", "CronCreate", "CronDelete", "CronLis
          "EnterWorktree", "ExitPlanMode", "ExitWorktree", "ListAgents", "LSP", "Monitor", "NotebookEdit", "PushNotification",
          "Read", "RemoteTrigger", "ReportFindings", "ScheduleWakeup", "SendMessage", "Skill", "TaskStop", "ToolSearch",
          "WebFetch", "WebSearch", "Workflow", "Write"]
+# Why Claude Code asks, on a `can_use_tool` (`do_ask`, `do_question`, `do_plan`): sent as a step gives them. The 2.1.318
+# probes' prompt requests carried `decision_reason`, `decision_reason_type` and `blocked_path` (2026-11-04); Claude Code's
+# SDK docs name `title` too, and the 2.1.346 binary's own text `decision_reason_code` and `hook_asked`.
+REASON_FIELDS = ("decision_reason", "decision_reason_type", "decision_reason_code", "hook_asked", "blocked_path", "title")
+
+
+def reasons(step):
+    """The reason fields a step gives, to send on its request."""
+    return {k: step[k] for k in REASON_FIELDS if k in step}
+
+
 # What a call of a tool `--tools` left out gets: no rule, no prompt, no denial. The text is not captured: the scout's M17
 # recorded only "no such tool" for `ListAgents`, `SendMessage` and `CronList`.
 NO_SUCH_TOOL = "<tool_use_error>Error: No such tool available: %s</tool_use_error>"
@@ -996,12 +1007,14 @@ class Fake:
         return task
 
     def do_ask(self, step):
-        """"description" is sent only when given: Bash and Read requests had one, a question or plan none. "until" is a
-        file the call, once allowed, runs until (60 s at most), as `tool`'s does: a command that takes a while after its
-        Allow. An interrupt while it runs is not played (a test of one uses a `tool` step). "is_error" is its result's,
-        as `tool`'s."""
+        """"description" is sent only when given: Bash and Read requests had one, a question or plan none. So are the
+        reason fields (`REASON_FIELDS`), whatever their values, and the keys of "more_keys" (a dict), as given: what a
+        real request may carry that no probe showed. "until" is a file the call, once allowed, runs until
+        (60 s at most), as `tool`'s does: a command that takes a while after its Allow. An interrupt while it runs is
+        not played (a test of one uses a `tool` step). "is_error" is its result's, as `tool`'s."""
         ask = step["ask"]
-        extra = {k: ask[k] for k in ("agent_id", "requires_user_interaction", "description") if k in ask}
+        extra = {**{k: ask[k] for k in ("agent_id", "requires_user_interaction", "description") if k in ask},
+                 **reasons(ask), **ask.get("more_keys", {})}
         id, allowed = self.prompt(ask["tool"], ask.get("input", {}), ask.get("parent"), ask.get("withdraw", False),
                                   **extra)
         if allowed is not None:
@@ -1012,8 +1025,10 @@ class Fake:
 
     def do_question(self, step):
         """"until" is a file the call, once answered, holds its result until (60 s at most), as `ask`'s does. No probe
-        covers a held answer: a test's way to keep the call open after the pick."""
-        id, allowed = self.prompt("AskUserQuestion", {"questions": step["question"]}, requires_user_interaction=True)
+        covers a held answer: a test's way to keep the call open after the pick. The reason fields (`REASON_FIELDS`) may sit in
+        the step, as in an `ask`'s."""
+        id, allowed = self.prompt("AskUserQuestion", {"questions": step["question"]}, requires_user_interaction=True,
+                                  **reasons(step))
         if allowed is not None:
             if step.get("until"):
                 self.run_until(step["until"], time.monotonic() + 60)
@@ -1024,9 +1039,9 @@ class Fake:
 
     def do_plan(self, step):
         """"until" is a file the call, once approved, holds its result until (60 s at most), as `ask`'s does. No probe
-        covers a held answer: a test's way to keep the call open after the approval."""
+        covers a held answer: a test's way to keep the call open after the approval. The reason fields: as `question`'s."""
         input = {"plan": step["plan"], "planFilePath": os.path.join(os.getcwd(), "plan.md")}
-        id, allowed = self.prompt("ExitPlanMode", input, requires_user_interaction=True)
+        id, allowed = self.prompt("ExitPlanMode", input, requires_user_interaction=True, **reasons(step))
         if allowed is not None:
             if step.get("until"):
                 self.run_until(step["until"], time.monotonic() + 60)

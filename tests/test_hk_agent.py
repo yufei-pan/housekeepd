@@ -1,6 +1,7 @@
 """AgentRunner against the fake claude (tests/fake_claude.py): one conversation per case, its lines, its turn's edges.
 Deadlines move by the test clock and runner.tick; a real child is waited for with wait_until, never a fixed sleep."""
 import datetime
+import io
 import json
 import os
 import re
@@ -8,13 +9,14 @@ import shlex
 from pathlib import Path
 import sqlite3
 import stat
+import sys
 import threading
 
 import pytest
 
 from hkcore import agent as agent_module
 from hkcore import agentrules, notify
-from hkcore.agent import AgentOff, AgentRunner, prompt_push
+from hkcore.agent import AgentOff, AgentRunner, key_names, prompt_push
 from hkcore.agentrules import NO_WORDS
 from hkcore.cases import CaseBook, needs_you
 from hkcore.config import AgentConfig, Config, load_hosts
@@ -1595,6 +1597,312 @@ def test_a_command_with_nothing_to_hide_does_not_differ(runner, fake, clock):
     assert p["shown"] == "touch /srv/data/x" and p["differs"] == 0 and p["description"] == "make it"
 
 
+WHYS = [  # (what the request carries beside BASH's fields, the row's `why`)
+    ("a reason", {"decision_reason": "Path is outside allowed working directories"},
+     "Path is outside allowed working directories"),
+    ("a path, quoted", {"blocked_path": "/etc/shadow"}, 'the path that triggered it: "/etc/shadow"'),
+    ("a path with a control character, written out as the escape it is",
+     {"blocked_path": "/srv/\x1b[2Jdata"}, 'the path that triggered it: "/srv/\\u001b[2Jdata"'),
+    ("a path that holds a clause of ours stays inside its quotes",
+     {"decision_reason_type": "rule", "blocked_path": "/etc/x; source: classifier"},
+     'source: rule; the path that triggered it: "/etc/x; source: classifier"'),
+    ("a path with a quote in it can't close them", {"blocked_path": '/a"; source: classifier; code: x'},
+     'the path that triggered it: "/a\\"; source: classifier; code: x"'),
+    ("a terminal code, as Claude Code wrote it, shows as the text it leaves: nothing is taken out of a reason",
+     {"decision_reason": "removes \x1b[1m/home\x1b[22m", "hook_asked": "\x1b[31mneeds a look\x1b[0m"},
+     "removes [1m/home [22m; a hook asked: [31mneeds a look [0m"),
+    ("a code written out as text shows as sent, in a reason and in the hook's words",
+     {"decision_reason": "The command prints \\x1b[2J to clear", "hook_asked": "^[(feat|fix)/ branches only"},
+     "The command prints \\x1b[2J to clear; a hook asked: ^[(feat|fix)/ branches only"),
+    ("the check that asked", {"decision_reason_type": "classifier"}, "source: classifier"),
+    ("its code", {"decision_reason_code": "classifier_transcript_too_long"}, "code: classifier_transcript_too_long"),
+    ("the hook that asked", {"hook_asked": "Needs a person for anything under /srv"},
+     "a hook asked: Needs a person for anything under /srv"),
+    ("all of them, in order: the reason, its source and code, the hook, the path last",
+     {"title": "Claude wants to run touch", "blocked_path": "/srv/data/x", "hook_asked": "hold for a look",
+      "decision_reason_code": "save_held_by_check", "decision_reason_type": "rule",
+      "decision_reason": "Permission rule 'Bash(touch:*)' requires approval"},
+     "Permission rule 'Bash(touch:*)' requires approval; source: rule; code: save_held_by_check; "
+     'a hook asked: hold for a look; the path that triggered it: "/srv/data/x"'),
+    ("none", {}, ""),
+    ("a title alone, which says what is asked and not why", {"title": "Claude wants to run touch /srv/data/x"}, ""),
+    ("wrong types", {"decision_reason": 5, "blocked_path": ["/x"], "decision_reason_type": None,
+                     "decision_reason_code": {"a": 1}, "hook_asked": True}, ""),
+    ("blank words", {"decision_reason": " \n ", "blocked_path": "", "decision_reason_code": "  ", "hook_asked": "\t"}, ""),
+]
+
+
+@pytest.mark.parametrize("what, fields, why", WHYS, ids=[w for w, _, _ in WHYS])
+def test_why_claude_code_asked_is_one_line_from_the_requests_own_fields(runner, fake, clock, what, fields, why):
+    play(fake, [{"ask": {**BASH, **fields}}])
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    assert p["why"] == why
+    shown = "Why Claude Code asked: " + why if why else "Claude Code gave no reason"    # so the absence shows too
+    assert runner.status_part()["prompts"][0]["why"] == shown
+    assert runner.view(row(runner, cid))["prompts"][0]["why"] == shown
+
+
+def test_why_is_redacted_before_its_cut_and_one_line(runner, fake, clock):
+    reason = "first line\nsecond --token=%s " % TOKEN + "word " * 200
+    play(fake, [{"ask": {**BASH, "decision_reason": reason, "blocked_path": "/srv/data"}}])
+    cid = runner.ask(None, "go", clock.t)
+    why = asked(runner, cid)["why"]
+    assert why.startswith("first line second --token=[redacted] word word")
+    assert len(why) <= 500 and why.endswith("word\u2026") and TOKEN[:8] not in why    # the path, last, is what the cut took
+    assert "\n" not in why and "/srv/data" not in why
+
+
+def test_a_known_secret_across_the_cut_of_why_is_redacted_whole(runner, fake, clock):
+    secret = "KNOWNSECRET" * 6
+    runner.config.tokens["vps"] = secret
+    reason = "a" * 470 + secret + " word" * 20    # as sent, the 500 cut falls inside the secret
+    play(fake, [{"ask": {**BASH, "decision_reason": reason}}])
+    cid = runner.ask(None, "go", clock.t)
+    why = asked(runner, cid)["why"]
+    assert why.startswith("a" * 470 + "[redacted] word word") and why.endswith("word\u2026") and len(why) <= 500
+    assert "KNOWN" not in why
+    assert runner.view(row(runner, cid))["prompts"][0]["why"] == "Why Claude Code asked: " + why
+
+
+def test_a_known_secret_across_the_cut_of_the_reason_on_a_push_is_redacted_whole(runner, clock):
+    secret = "KNOWNSECRET" * 6
+    runner.config.page_url = PAGE
+    runner.config.tokens["vps"] = secret
+    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "",
+              "why": "a" * 250 + secret + " word" * 20}    # stored before the secret was known: the push redacts again
+    body = prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)["body"]
+    line = body.split("\n\n")[-1]
+    assert line.startswith("Why Claude Code asked: " + "a" * 250 + "[redacted] word word") and line.endswith("word\u2026")
+    assert len(line) <= 300 and "KNOWN" not in body
+
+
+def test_a_pattern_secret_across_the_cut_of_why_is_redacted_whole(runner, fake, clock):
+    reason = "a" * 470 + " " + SECRET + " word" * 20    # not a configured secret: only the scrubber's rules know it; as
+    play(fake, [{"ask": {**BASH, "decision_reason": reason}}])    # sent, the 500 cut falls inside it
+    cid = runner.ask(None, "go", clock.t)
+    why = asked(runner, cid)["why"]
+    assert why.startswith("a" * 470 + " [redacted] word word") and why.endswith("word\u2026") and len(why) <= 500
+    assert SECRET[:8] not in why
+
+
+def test_a_pattern_secret_across_the_cut_of_the_reason_on_a_push_is_redacted_whole(runner, clock):
+    runner.config.page_url = PAGE
+    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "",
+              "why": "a" * 250 + " " + SECRET + " word" * 20}    # the 300 cut, lead-in too, falls inside it as stored
+    body = prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)["body"]
+    line = body.split("\n\n")[-1]
+    assert line.startswith("Why Claude Code asked: " + "a" * 250 + " [redacted] word word") and line.endswith("word\u2026")
+    assert len(line) <= 300 and SECRET[:8] not in body
+
+
+CLASSIFIER_REASON = "Deleting the files under /srv/data was not something you asked for, so it needs approval"
+
+
+def test_a_classifier_reason_and_a_path_show_whole_on_the_page_and_the_push(runner, fake, clock):
+    path = "/srv/data/backups/2026-12-12/archive-0042.tar"
+    assert len(CLASSIFIER_REASON) == 88    # a realistic one: the 33 the classifier gave in the maintainer's transcripts ran 18 to 91
+    why = CLASSIFIER_REASON + '; source: classifier; the path that triggered it: "%s"' % path
+    cid, prompt = prompting(runner, fake, clock, {**BASH, "decision_reason": CLASSIFIER_REASON,
+                                                  "decision_reason_type": "classifier", "blocked_path": path})
+    assert prompt["why"] == why
+    line = "Why Claude Code asked: " + why
+    assert 200 < len(line) < 300    # a push cut at 200 would have taken the path
+    assert runner.view(row(runner, cid))["prompts"][0]["why"] == line
+    assert last_push(runner)["body"] == "touch /srv/data/x\n\nmake it\n\n" + line
+
+
+def test_a_long_path_is_what_the_push_cuts_and_the_page_keeps_it_whole(runner, fake, clock):
+    sentence = "Claude Code's own sentence about why this needs a person, " * 3 + "and it ends here."
+    assert 190 < len(sentence) < 210    # the longest of its fixed reason sentences run to about this
+    path = "/srv/" + "d" * 150
+    cid, prompt = prompting(runner, fake, clock, {
+        **BASH, "decision_reason": sentence, "decision_reason_type": "classifier",
+        "decision_reason_code": "classifier_transcript_too_long", "blocked_path": path})
+    head = sentence + "; source: classifier; code: classifier_transcript_too_long"
+    assert prompt["why"] == head + '; the path that triggered it: "%s"' % path
+    assert runner.view(row(runner, cid))["prompts"][0]["why"] == "Why Claude Code asked: " + prompt["why"]
+    line = last_push(runner)["body"].split("\n\n")[-1]
+    assert line.startswith("Why Claude Code asked: " + head)    # the reason, its source and its code stay whole
+    assert len(line) <= 300 and line.endswith("…") and "dddd" not in line
+
+
+def test_a_row_from_before_the_why_column_says_nothing_not_that_there_was_no_reason(runner, fake, clock):
+    play(fake, [{"ask": BASH}])
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    runner.store.update_prompt(p["id"], why=None)    # NULL, as a row the column was added to
+    assert runner.view(row(runner, cid))["prompts"][0]["why"] == ""
+    assert runner.status_part()["prompts"][0]["why"] == ""
+
+
+@pytest.mark.parametrize("step, asks", [({"question": QUESTIONS}, "Which color?"), ({"plan": PLAN}, "The plan")],
+                         ids=["question", "plan"])
+def test_a_question_or_a_plan_shows_the_reason_it_came_with_and_no_line_without_one(runner, fake, clock, step, asks):
+    runner.config.page_url = PAGE
+    play(fake, [{**step, "decision_reason": "Needs your word", "decision_reason_type": "mode"}] + GOOD, [step] + GOOD)
+    seen = []
+    for _ in range(2):
+        cid = runner.ask(None, "go", clock.t)
+        p = asked(runner, cid)
+        clock.t += runner.PROMPT_PUSH_S
+        runner.tick(clock.t)
+        seen.append((p["why"], runner.view(row(runner, cid))["prompts"][0]["why"],
+                     runner.status_part()["prompts"][0]["why"], last_push(runner)["body"]))
+        runner.answer(prompt_id=p["id"], allow=False, who="hk", now=clock.t)
+        settle(runner, clock, cid)
+    line = "Why Claude Code asked: Needs your word; source: mode"
+    assert seen == [("Needs your word; source: mode", line, line, asks + "\n\n" + line),    # the push ends with it
+                    ("", "", "", asks)]    # it asks you by its nature: no reason, no line
+
+
+def test_bidi_characters_are_written_out_once_for_the_row_the_page_and_the_push(runner, fake, clock):
+    asking = {**BASH, "description": "show\u202e gnp.exe", "decision_reason": "open\u202e x\u2066y\u2029z",
+              "blocked_path": "/srv/\U000e0041\u200fq"}
+    cid, prompt = prompting(runner, fake, clock, asking)
+    description = "show\\u202e gnp.exe"
+    why = 'open\\u202e x\\u2066y\\u2029z; the path that triggered it: "/srv/\\U000e0041\\u200fq"'
+    assert (prompt["description"], prompt["why"]) == (description, why)    # the row keeps what every client then shows
+    for shown in (runner.view(row(runner, cid))["prompts"][0], runner.status_part()["prompts"][0]):
+        assert (shown["description"], shown["why"]) == (description, "Why Claude Code asked: " + why)
+    assert last_push(runner)["body"] == "touch /srv/data/x\n\n%s\n\nWhy Claude Code asked: %s" % (description, why)
+    from hkcore.blocks import BIDI
+    assert not re.search("[%s]" % BIDI, "".join(str(v) for v in prompt.values()) + last_push(runner)["body"])
+
+
+def test_accents_and_dashes_in_claude_codes_words_are_kept(runner, fake, clock):
+    play(fake, [{"ask": {**BASH, "decision_reason": "Le chemin est hors du dossier autoris\u00e9 \u2014 v\u00e9rifiez"}}])
+    cid = runner.ask(None, "go", clock.t)
+    assert asked(runner, cid)["why"] == "Le chemin est hors du dossier autoris\u00e9 \u2014 v\u00e9rifiez"
+
+
+def test_a_request_key_the_code_does_not_read_is_logged_by_name_and_type_and_never_its_value(runner, fake, clock, capsys):
+    play(fake, [{"ask": {**BASH, "decision_reason": "REASON-WORDS", "hook_asked": True,
+                         "more_keys": {"novel_field": "VALUE-NOT-LOGGED", "nested": {"inner_name": "INNER-VALUE"},
+                                       "a_count": 3, "a_null": None, "a_list": ["LISTED-NOT-LOGGED"]}}}])
+    cid = runner.ask(None, "go", clock.t)
+    asked(runner, cid)
+    err = capsys.readouterr().err
+    keys = [line for line in err.splitlines() if line.startswith("housekeepd: a can_use_tool request carries the keys: ")]
+    assert keys == ["housekeepd: a can_use_tool request carries the keys: a_count:num, a_list:list, a_null:null, "
+                    "decision_reason:str, description:str, display_name:str, hook_asked:bool, input:obj, nested:obj, "
+                    "novel_field:str, subtype:str, tool_name:str, tool_use_id:str"]    # sorted; the request's own keys too
+    for value in ("VALUE-NOT-LOGGED", "inner_name", "INNER-VALUE", "REASON-WORDS", "touch /srv/data/x", "LISTED-NOT-LOGGED"):
+        assert value not in err
+
+
+def test_the_key_names_of_a_denial_entry_are_logged_with_their_types_and_never_their_values(runner, fake, clock, capsys):
+    denial = {"tool_use_id": "t1", "tool_name": "Bash", "tool_input": {"command": "echo COMMAND-NOT-LOGGED"},
+              "novel_field": "VALUE-NOT-LOGGED"}
+    play(fake, [{"event": {"type": "result", "subtype": "success", "is_error": False, "result": "done",
+                           "permission_denials": [denial, {"tool_use_id": "t2"}]}}])
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    err = capsys.readouterr().err
+    assert [line for line in err.splitlines() if "permission_denials entry" in line] == [
+        "housekeepd: a permission_denials entry carries the keys: novel_field:str, tool_input:obj, tool_name:str, "
+        "tool_use_id:str",
+        "housekeepd: a permission_denials entry carries the keys: tool_use_id:str"]
+    assert "NOT-LOGGED" not in err
+
+
+def test_key_names_are_sorted_typed_cut_and_counted_and_hold_no_value_control_character_or_line_break():
+    names = key_names({"b": 1, "a": 2.5, "x" * 100: True, "an odd\nname\x1b[2J": None, "tool_use_id": "t",
+                       "c": [1], "d": {"e": 1}})
+    assert names == ("a:num, an?odd?name??2J:null, b:num, c:list, d:obj, tool_use_id:str, " + "x" * 40 + ":bool")
+    many = key_names({"key%02d" % i: i for i in range(50)})
+    assert many == ", ".join("key%02d:num" % i for i in range(40)) + ", and 10 more"
+    assert key_names({}) == "none"
+    same = key_names({"a b": 1, "a?b": "x", "a\nb": None})    # three names that read alike keep their three types
+    assert same == "a?b:null, a?b:num, a?b:str"
+
+
+class FailingStderr:
+    """stderr as a full disk leaves it: every write fails with an OSError."""
+
+    def write(self, text):
+        raise OSError(28, "No space left on device")
+
+    def flush(self):
+        pass
+
+
+def _closed_stderr():
+    """stderr as a closed stream leaves it: every write fails with a ValueError."""
+    stream = io.StringIO()
+    stream.close()
+    return stream
+
+
+@pytest.fixture(params=[FailingStderr, _closed_stderr], ids=["oserror", "valueerror"])
+def broken_stderr(request):
+    """A stderr that can't be written, in each of the two ways a write fails (OSError, ValueError). A test sets it in its
+    own body (`monkeypatch.setattr(sys, "stderr", broken_stderr)`): pytest's capture puts its own stream back on
+    `sys.stderr` between a fixture's setup and the test, so a patch made in the fixture is gone by then."""
+    return request.param()
+
+
+def test_a_key_line_that_cannot_be_written_never_stops_a_request_being_answered(runner, fake, clock, monkeypatch,
+                                                                              broken_stderr):
+    monkeypatch.setattr(sys, "stderr", broken_stderr)
+    play(fake, [{"ask": BASH}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)    # the request was recorded, as it is when the journal can be written
+    assert p["tool"] == "Bash" and p["why"] == ""
+    assert runner.answer(prompt_id=p["id"], allow=True, who="hk", now=clock.t)["state"] == "allowed"
+    settle(runner, clock, cid)
+    assert responses(fake)[0]["response"]["behavior"] == "allow" and row(runner, cid)["agent_last"] == "ok"
+
+
+def test_a_key_line_that_cannot_be_written_never_stops_a_turn_closing_after_its_denials(runner, fake, clock,
+                                                                                      monkeypatch, broken_stderr):
+    monkeypatch.setattr(sys, "stderr", broken_stderr)
+    denials = [{"tool_name": "Read", "tool_use_id": "toolu_read", "tool_input": {"file_path": "/srv/data/x"}}]
+    play(fake, [{"result": "success", "text": "done", "denials": denials}])
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok"
+    assert texts(runner, cid, "agent").count("blocked by a rule: Read: /srv/data/x") == 1
+
+
+def test_a_failure_line_that_cannot_be_written_never_leaves_a_request_unanswered(runner, fake, clock, monkeypatch,
+                                                                                broken_stderr):
+    """The store fails on the request and the journal fails on the failure's own line: the deny is still written."""
+    monkeypatch.setattr(sys, "stderr", broken_stderr)
+    play(fake, [{"ask": BASH, "output": "never"}, {"text": "understood"}] + GOOD)
+
+    def broken(**fields):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(runner.store, "add_prompt", broken)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    wait_until(lambda: responses(fake))
+    assert responses(fake)[0]["response"] == {"behavior": "deny", "message": "housekeepd could not record this request"}
+    assert runner.store.open_prompts(cid) == [] and row(runner, cid)["agent_last"] == "ok"
+
+
+def test_a_failure_line_that_cannot_be_written_never_stops_a_turn_closing_after_a_failed_result(runner, fake, clock,
+                                                                                                monkeypatch,
+                                                                                                broken_stderr):
+    """The store fails on a result's lines and the journal fails on the failure's own line: the turn still closes."""
+    monkeypatch.setattr(sys, "stderr", broken_stderr)
+    play(fake, [{"tool": "Bash", "input": {"command": "ls"}, "output": "a"}] + GOOD)
+    real = runner._tools_end
+    boom = []
+
+    def broken(proc):
+        if not boom:    # the result's own lines fail once; the process's end writes them again
+            boom.append(1)
+            raise OSError("disk full")
+        real(proc)
+
+    monkeypatch.setattr(runner, "_tools_end", broken)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert boom and row(runner, cid)["agent_last"] == "ok"
+
+
 def test_a_lone_surrogate_is_storable_and_differs(runner, fake, clock):
     command = "echo \ud83d end"
     play(fake, [{"ask": {"tool": "Bash", "input": {"command": command}}}])
@@ -1633,7 +1941,7 @@ def test_view_of_a_prompt_the_door_changes_has_no_raw_and_the_servers_why(runner
             "kind": "tool", "tool": "Bash",
             "say": "Claude wants to run on hub", "shown": "deploy --token=[redacted] now", "differs": True,
             "allow_why": agent_module.ALLOW_WHY, "description": "ship", "subagent": "", "questions": [], "cut": False,
-            "opened": p["opened"], "mark": ""}
+            "opened": p["opened"], "mark": "", "why": "Claude Code gave no reason"}
     assert runner.view(row(runner, cid))["prompts"] == [want]
     assert runner.status_part()["prompts"] == [want]
     with pytest.raises(agent_module.AllowRefused, match="can't be allowed"):    # at the source, for every client
@@ -2386,13 +2694,16 @@ def test_prompt_in_closing_keeps_words_that_were_held(runner, fake, clock, gate)
     assert row(runner, cid)["agent_last"] == "ok"
 
 
-def test_a_denial_after_stdin_closed_is_not_called_a_block(runner, fake, clock):
-    """With stdin closed the CLI fails a call that would prompt, and lists it: no rule stopped it."""
+def test_a_denial_after_stdin_closed_is_not_called_a_block(runner, fake, clock, capsys):
+    """With stdin closed the CLI fails a call that would prompt, and lists it: no rule stopped it. Its keys still go to
+    the journal: the entry is real evidence of what a result carries, closed or open."""
     denials = [{"tool_name": "Bash", "tool_use_id": "t_late", "tool_input": {"command": "x"}}]
     play(fake, GOOD + [{"wait_eof": True}, {"result": "success", "text": "couldn't", "denials": denials}])
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
     assert not [t for t in texts(runner, cid, "agent") if "blocked" in t]
+    assert capsys.readouterr().err.splitlines().count(
+        "housekeepd: a permission_denials entry carries the keys: tool_input:obj, tool_name:str, tool_use_id:str") == 1
 
 
 # -- edges the first reviews found ------------------------------------------------------------------------------------
@@ -4993,7 +5304,7 @@ def real_notifier(runner, clock):
 def test_push_has_buttons_only_when_shown_equals_raw(command, runner, fake, clock):
     cid, _ = prompting(runner, fake, clock, bash(command))
     push = last_push(runner)
-    assert push["title"] == "hub: Claude is waiting" and push["body"] == "make it"
+    assert push["title"] == "hub: Claude is waiting" and push["body"] == "make it\n\nClaude Code gave no reason"
     assert push["actions"] is None and push["click"] == PAGE + "#case/%d" % cid
     from hkcore import scrub
     seen = scrub.redact(command, runner.config.secrets())
@@ -5006,7 +5317,7 @@ def test_plain_command_gets_allow_and_deny_with_the_command_in_the_body(runner, 
     cid, prompt = prompting(runner, fake, clock)
     push = last_push(runner)
     assert (push["kind"], push["title"], push["priority"]) == ("prompt", "hub: Claude wants to run on hub", 4)
-    assert push["body"] == "touch /srv/data/x\n\nmake it"
+    assert push["body"] == "touch /srv/data/x\n\nmake it\n\nClaude Code gave no reason"
     assert push["actions"] == [
         {"label": "Allow", "url": PAGE + "api/prompt/%s/allow" % prompt["code"], "method": "POST"},
         {"label": "Deny", "url": PAGE + "api/prompt/%s/deny" % prompt["code"], "method": "POST"}]
@@ -5016,15 +5327,44 @@ def test_plain_command_gets_allow_and_deny_with_the_command_in_the_body(runner, 
     assert len(runner.notifier.pushes) == 1    # once
 
 
+def test_the_push_says_why_claude_code_asked_or_that_it_gave_no_reason(runner, fake, clock):
+    runner.config.page_url = PAGE
+    play(fake, [{"ask": {**BASH, "decision_reason": "X", "decision_reason_type": "classifier"}}] + GOOD,
+         [{"ask": bash("ls\trm x")}] + GOOD)
+    pushes = []
+    for _ in range(2):
+        cid = runner.ask(None, "go", clock.t)
+        prompt = asked(runner, cid)
+        clock.t += runner.PROMPT_PUSH_S
+        runner.tick(clock.t)
+        push = last_push(runner)
+        pushes.append((push["body"], push["actions"] is not None))
+        runner.answer(prompt_id=prompt["id"], allow=False, who="hk", now=clock.t)
+        settle(runner, clock, cid)
+    # the line costs no button, as it is what the notifier shows; a link has no command on it, and the reason all the same
+    assert pushes == [("touch /srv/data/x\n\nmake it\n\nWhy Claude Code asked: X; source: classifier", True),
+                      ("make it\n\nClaude Code gave no reason", False)]
+
+
+def test_the_reason_on_a_push_is_one_short_line_redacted_with_todays_secrets(runner, clock):
+    runner.config.page_url = PAGE
+    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "", "why": "late-secret-1 " + "word " * 100}
+    runner.config.tokens["late"] = "late-secret-1"    # a secret added after the prompt opened
+    push = prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)
+    why = push["body"].split("\n\n")[-1]
+    assert why.startswith("Why Claude Code asked: [redacted] word") and why.endswith("word\u2026")
+    assert len(why) <= agent_module.PUSH_WHY_MAX and "late-secret" not in push["body"]
+
+
 def test_a_command_exactly_at_the_limit_fits_and_a_character_more_doesnt(runner, clock):
-    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": ""}
+    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "", "why": ""}
     runner.config.page_url = PAGE
     for command, buttons in (("x" * 240, True), ("x" * 241, False), ("a  b", True), ("a   b", False)):
         assert prompt_push(prompt, command, False, {"command": command}, runner.config)["buttons"] is buttons
 
 
 def test_only_a_bash_input_of_the_four_known_keys_gets_buttons(runner, fake, clock):
-    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": ""}
+    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "", "why": ""}
     runner.config.page_url = PAGE
     ok = {"command": "ls", "description": "d", "timeout": 5, "run_in_background": True}
     assert prompt_push(prompt, "ls", False, ok, runner.config)["buttons"] is True
@@ -5034,26 +5374,26 @@ def test_only_a_bash_input_of_the_four_known_keys_gets_buttons(runner, fake, clo
     cid, _ = prompting(runner, fake, clock, {"tool": "Bash", "input": {"command": "ls", "dangerouslyDisableSandbox": True},
                                               "description": "run it"})
     push = last_push(runner)    # Allow answers with the whole input, so one that carries more is a link
-    assert push["title"] == "hub: Claude is waiting" and push["actions"] is None and push["body"] == "run it"
+    assert push["title"] == "hub: Claude is waiting" and push["actions"] is None and push["body"] == "run it\n\nClaude Code gave no reason"
 
 
 def test_the_description_is_one_line_and_cut_on_the_push(runner, clock):
     runner.config.page_url = PAGE
-    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "a\nb " + "c" * 500}
+    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "a\nb " + "c" * 500, "why": ""}
     push = prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)
-    assert push["body"] == "ls\n\n" + ("a b " + "c" * 500)[:200] and push["buttons"] is True
+    assert push["body"] == "ls\n\n" + ("a b " + "c" * 500)[:200] + "\n\nClaude Code gave no reason" and push["buttons"] is True
 
 
-def test_no_description_is_the_command_alone_or_the_tools_name(runner, clock):
+def test_no_description_is_the_command_or_the_tools_name_and_then_the_reason_line(runner, clock):
     runner.config.page_url = PAGE
-    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": ""}
-    assert prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)["body"] == "ls"
-    assert prompt_push(prompt, "ls\n", False, {"command": "ls\n"}, runner.config)["body"] == "Bash"
+    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "", "why": ""}
+    assert prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)["body"] == "ls\n\nClaude Code gave no reason"
+    assert prompt_push(prompt, "ls\n", False, {"command": "ls\n"}, runner.config)["body"] == "Bash\n\nClaude Code gave no reason"
 
 
 def test_pem_spanning_command_and_description_loses_the_buttons(runner, fake, clock):
     command = ": " + PEM_HEAD
-    plain = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "plain"}
+    plain = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "plain", "why": ""}
     runner.config.page_url = PAGE
     assert prompt_push(plain, command, False, {"command": command}, runner.config)["buttons"] is True    # each half alone would pass
     # the head here, an OpenSSH key's first body line there (built from pieces): alone it is no key (no head, no second
@@ -5082,12 +5422,12 @@ def test_question_plan_and_non_bash_are_links(runner, fake, clock):
         bodies.append(push["body"])
         runner.answer(prompt_id=prompt["id"], allow=False, who="hk", now=clock.t)
         settle(runner, clock, cid)
-    assert bodies == ["Which color?", "The plan", "read x", "make it"]    # what is asked, not the tool's name
+    assert bodies == ["Which color?", "The plan", "read x\n\nClaude Code gave no reason", "make it\n\nClaude Code gave no reason"]    # what is asked, not the tool's name
 
 
 def test_a_questions_and_a_plans_push_say_what_is_asked(runner, clock):
     runner.config.page_url = PAGE
-    question = {"host": "hub", "kind": "question", "tool": "AskUserQuestion", "description": ""}
+    question = {"host": "hub", "kind": "question", "tool": "AskUserQuestion", "description": "", "why": ""}
     push = prompt_push(question, "raw json", False, {"questions": QUESTIONS}, runner.config)
     assert (push["title"], push["body"], push["buttons"]) == ("hub: Claude is waiting", "Which color?", False)
     long = "Should I restart the unit " + "now and then check it again " * 20 + "?"
@@ -5096,7 +5436,7 @@ def test_a_questions_and_a_plans_push_say_what_is_asked(runner, clock):
     assert body.startswith("Should I restart the unit now and then") and long.startswith(body[:-1])
     two_lines = prompt_push(question, "x", False, {"questions": [{"question": "first\nsecond"}]}, runner.config)["body"]
     assert two_lines == "first second"
-    plan = {"host": "hub", "kind": "plan", "tool": "ExitPlanMode", "description": ""}
+    plan = {"host": "hub", "kind": "plan", "tool": "ExitPlanMode", "description": "", "why": ""}
     text = "\n## Plan: restart the thing\n\n1. Do it.\n2. Check."
     push = prompt_push(plan, text, False, {"plan": text}, runner.config)
     assert (push["body"], push["buttons"]) == ("Plan: restart the thing", False)
@@ -5110,7 +5450,7 @@ def test_a_secret_across_the_cut_of_a_question_or_a_description_is_redacted_whol
     secret = "KNOWNSECRET" * 6
     config = Config(page_url=PAGE, timezone="UTC", tokens={"vps": secret})
     text = "x" * 150 + "/" + secret + " tail"
-    question = {"host": "hub", "kind": "question", "tool": "AskUserQuestion", "description": ""}
+    question = {"host": "hub", "kind": "question", "tool": "AskUserQuestion", "description": "", "why": ""}
     body = prompt_push(question, "raw", False, {"questions": [{"question": text}]}, config)["body"]
     assert "KNOWN" not in shown_body(body, config.secrets())
     said = dict(question, description=text)
@@ -5125,7 +5465,7 @@ def test_without_a_page_there_are_no_buttons_and_no_command(runner, fake, clock)
     runner.tick(clock.t)
     push = last_push(runner)
     assert push["title"] == "hub: Claude is waiting" and push["actions"] is None and push["click"] is None
-    assert push["body"] == "make it"
+    assert push["body"] == "make it\n\nClaude Code gave no reason"
 
 
 def test_no_push_before_20_s_and_none_when_answered_first(runner, fake, clock):
