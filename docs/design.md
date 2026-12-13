@@ -2017,32 +2017,40 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   raw or their shown words (clients have only those), and sent in the raw ones. `say`, the lead-in every client shows,
   is built here. A subagent's prompt names the `description` of the task its `agent_id` is.
 - *Why a prompt asks.* The request's own reason fields become one line, `why`, once, where the request is read
-  (`prompt_why`, in `_open_prompt`): `decision_reason` as Claude Code wrote it; then `decision_reason_type` ("source:
-  classifier", `rule`, `mode`, ...) and `decision_reason_code` ("code: ...", a closed set of Claude Code's own, such as
-  `classifier_transcript_too_long`); then `hook_asked` ("a hook asked: ...", what the hook that asked says when a hook
-  and a rule or a check both asked); and last `blocked_path` ("the path that triggered it: ..."), which the command
-  shows already, so a cut, which takes from the end, takes it first. Each counts only as a non-blank text; any other
-  type is ignored. `title` is left out: it is the prompt's sentence ("Claude wants to read foo.txt"), what is asked and
-  not why. The line is outside text: it is redacted (`_seen`) before its cut to `PROMPT_WHY_MAX` characters at a word
-  (the stored line; the shown one adds its lead-in), made one line, its bidi and format characters (`blocks.BIDI`, which
-  `term.safe` replaces too) written out as escapes such as `\u202e`, as `visible` writes a command's, and only ever
-  shown; nothing reads it for meaning. The description gets the same escape where it is stored, so the page, the push
-  and the terminal show the same words. Not `visible` on the whole line, which would escape every accent and dash in
-  Claude Code's own sentences, and not inside `_seen`, whose result is what an Allow compares. The row keeps it in
-  `agent_prompts.why`: `''` when Claude Code gave nothing, NULL in a row from before the column (the start voids that
-  row's open prompt, so none is shown). Every view's `why` is `why_line`'s, built here and nowhere else: "Why Claude
-  Code asked: " and the row's line, or "Claude Code gave no reason" for a tool's call with none, so the absence shows; a
-  question or a plan, which asks the person by its nature, has `""` there unless Claude Code gave a reason, and so has a
-  NULL row. The page shows it under the description (the case page and Needs you); `hk prompts`, `hk ask` and `hk
-  status` print it under the description; the dashboard, which has no description, has it under the case's own line; `hk
-  tui` has it in a case's view and on its dashboard, not in a Needs-you list row, which points at the opened prompt; a
-  push ends with it, redacted with today's secrets before its cut to `PUSH_WHY_MAX`. `decision_reason`,
-  `decision_reason_type` and `blocked_path` were on the prompt requests of 2.1.318 in our probes (2026-11-04); `title`
-  is in Claude Code's SDK docs, and `decision_reason_code` and `hook_asked` are only in 2.1.346's own text, so a real
-  request settles whether they arrive. The flag Claude Code sends for a call that auto mode's safety check did not run
-  on (`auto_mode_unchecked`) is not read: it sends it only to a host that declared it at initialize, housekeepd declares
-  nothing, and declaring it would turn calls auto mode could not check into prompts for the person (more asking, not
-  less).
+  (`prompt_why`, in `_open_prompt`): `decision_reason` as Claude Code forwards it (its own sentence, or a PreToolUse
+  hook's words when the hook asked); then `decision_reason_type` ("source: classifier", "source: rule", "source:
+  mode", ...) and `decision_reason_code` ("code: ...", one of Claude Code's own codes, such as
+  `classifier_transcript_too_long`; new values are additive); then `hook_asked` ("a hook asked: ...", what a PreToolUse
+  hook that asked says, when a hook and a rule or a check both asked); and last `blocked_path` ("the path that
+  triggered it: ..."), which the prompt's own input holds too (the page and `hk` show that input whole; on a push only a
+  Bash command with buttons carries it), so a cut, which takes from the end, takes it first. Each counts only as a
+  non-blank text; any other type is ignored. Terminal codes are taken out of `decision_reason` and `hook_asked`, the two
+  that are sentences (`scrub.ANSI_RUN`: a reason can carry `\x1b[1m` around a path, which a client would draw as
+  `[1m/home [22m`); `blocked_path` is data and stays as it came. `title` is left out: it is the prompt's sentence
+  ("Claude wants to read foo.txt"), what is asked and not why. The line is outside text: it is redacted (`_seen`)
+  before its cut to `PROMPT_WHY_MAX` characters at a word (the stored line; the shown one adds its lead-in), made one
+  line, its bidi controls, line and paragraph separators and tag characters (`blocks.BIDI`, which `term.safe` replaces
+  too) written out as escapes such as `\u202e`, as `visible` writes a command's, and only ever shown; nothing reads it
+  for meaning. The description gets the same escape where it is stored, so the page, the push and the terminal show the
+  same words. Not `visible` on the whole line, which would escape every accent and dash in Claude Code's own sentences,
+  and not inside `_seen`, whose result is what an Allow compares. The row keeps it in `agent_prompts.why`: `''` when
+  Claude Code gave nothing, NULL in a row from before the column (the start voids that row's open prompt; one it could
+  not void shows no line). Every view's `why` is `why_line`'s, built here and nowhere else: "Why Claude Code asked: "
+  and the row's line, or "Claude Code gave no reason" for a tool's call with none, so the absence shows; a question or a
+  plan, which asks the person by its nature, has `""` there unless Claude Code gave a reason, and so has a NULL row. The
+  page shows it under the description (the case page and Needs you); `hk prompts`, `hk ask` and `hk status` print it
+  under the description; the dashboard, which has no description, has it under the case's own line; `hk tui` has it in
+  a case's view and on its dashboard, not in a Needs-you list row, which points at the opened prompt; a push ends with
+  it, redacted with today's secrets before its cut to `PUSH_WHY_MAX`. `decision_reason`, `decision_reason_type` and
+  `blocked_path` were on the prompt requests of 2.1.318 in our probes (2026-11-04); `title` is in Claude Code's SDK
+  docs, and `decision_reason_code` and `hook_asked` are only in 2.1.346's own text, so a real request settles whether
+  they arrive: until one does, a tool's prompt may say "Claude Code gave no reason" for every call. The journal says
+  which fields do arrive: for each `can_use_tool` request and each `permission_denials` entry, one line with its
+  top-level key names (`key_names`: sorted, never a value, each name cut at `KEY_NAME_MAX` characters and kept to
+  `[A-Za-z0-9_]`, at most `KEYS_MAX` of them), so the field list comes from real requests and not from Claude Code's
+  text. The flag Claude Code sends for a call that auto mode's safety check did not run on (`auto_mode_unchecked`) is
+  not read: it sends it only to a host that declared it at initialize, housekeepd declares nothing, and declaring it
+  would turn calls auto mode could not check into prompts for the person (more asking, not less).
 - *How a prompt ends.* An answer; a `control_cancel_request`, which voids it with no answer sent; the process's end,
   which voids it; or, on a scout, the next day's look, which denies it with `TAKEN_OVER`. Nothing denies a prompt by
   time: on a note, a Look into it or a typed ask it waits for the user, a day or a week. An answer after an hour costs a
@@ -2530,13 +2538,14 @@ it; the scout reviews it, through `listeners:<host>`.
   Claude wants to run on <here>` (`<here>` is the host the daemon is on, where the command runs) and the body the
   command, a blank line, the description (one line, 200 characters) and, after a blank line, why Claude Code asked
   (`why_line`: one line, redacted with today's secrets, cut at a word to `PUSH_WHY_MAX` characters with its lead-in; it
-  is inside the body that `shown_body(body) == body` reads, so a secret it would carry costs the buttons, and never
-  shows).
+  is inside the body that `shown_body(body) == body` reads, so a colour span in it costs the buttons; a secret in it
+  doesn't, since the line is redacted before that compare and never shows).
   Otherwise the title is `<host>: Claude is waiting` and the body the first question of an `AskUserQuestion` or the first
   line of a plan (cut at a word, 200 characters), else the description or the tool's name, with no command, and that
-  same why line after a blank line. A command is never in a title. The end of a prompt, by an answer, a cancel, a stop, the next day's look replacing a scout's, or a restart, withdraws a
-  push still queued; a tap on one already sent is a 410. The tick queues under the lock that takes the prompt out of
-  memory, so an answer either stops the push or finds its `push_id`.
+  same why line after a blank line. A command is never in a title. The end of a prompt, by an answer, a cancel, a
+  stop, the next day's look replacing a scout's, or a restart, withdraws a push still queued; a tap on one already sent
+  is a 410. The tick queues under the lock that takes the prompt out of memory, so an answer either stops the push or
+  finds its `push_id`.
 - **Ask Claude** (`CaseBook._ask_action`) goes on every case's push when there is room under `ACTIONS_MAX`, a tool case's
   included, and on a fix's result push that isn't `worked`, when the agent is on and the page has a URL. Its `kind="ask"`
   code is minted per push and is no fix code: `case_fix_code` and `expire_fix_codes` don't see it, so it never reaches

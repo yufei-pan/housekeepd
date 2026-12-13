@@ -2078,3 +2078,16 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: the names change again.
 - Approved: 2026-11-23, chief's decision C217 (not the user's words; the user may reverse it): Q66's option A, as
   written, with a README line.
+
+### Bidi and tag characters in a prompt's other outside text show as sent on the page and the push
+- Kind: deferred.
+- What the operator sees: a bidi control, a line or paragraph separator or a tag character (`blocks.BIDI`) in a
+  prompt's tool name, its subagent's label (the task description Claude gave it), a question's text, a plan's text or
+  the case's title on the prompt is drawn as it came on the page and in a push: a reversing mark can have the eye read
+  the words backwards, and a separator breaks a push's line. The terminal shows U+FFFD there instead. A command, the
+  description and the line on why Claude Code asked are written out as escapes such as `‮` in every client.
+- Why: pre-existing, and outside the reason line, which was the change that made the escape. These texts reach the page
+  and the push by several routes (`web/app.js`, the markdown's own escape list in `web/md.js`, the push's question and
+  plan line), and a question is answered by its raw text, so the escape must be display-only wherever a raw text is
+  matched. One change for every field is simpler and safer than a patch for each.
+- Revisit when: the next change to how the page or the push draws outside text, which builds it.
