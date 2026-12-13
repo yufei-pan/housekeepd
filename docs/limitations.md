@@ -82,6 +82,23 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-03, "Add the script for interpreters (Recommended)", whose option said "Nothing that renames
   itself on purpose can be caught, and that gets written down as a known limitation."
 
+### A new UDP port in the ephemeral range of a program already expected there doesn't push
+- Kind: known limitation.
+- What the operator sees: once a program's UDP ports in the host's ephemeral range are Expected
+  (`listen:udp/ephemeral:<program>`), any other UDP port it opens in that range is quiet: no finding and no push. A
+  process that names itself like that program (the entry above) is quiet there too.
+- Why: a program that asks the kernel for any free port gets a new number from that range on each start, so a key per
+  port pushed on every start, and an Expected tap never settled it. Only the program stays the same. Names that hold
+  ports for many services (no process, `systemd`, `docker-proxy`, `frps`, rootless podman's and Docker's port holders)
+  keep a key per port.
+- Revisit when: an expected program is seen opening a port in the range that it shouldn't, or housekeepd can tell a
+  port the kernel picked from one the program chose.
+- Approved: 2026-11-26, by accepting the suggestion that proposed this keying, whose risk part said: "once a program is
+  expected, a new UDP port it opens in that range goes quiet. A program disguised as an expected one is already quiet
+  today (an approved limitation), so this widens that a little: UDP only, inside the ephemeral range, and only for
+  programs you've already approved." Built at the user's pick of 2026-12-12, "Build the general form" ("One finding and one
+  tap per program that uses random ports, on any host").
+
 ### A site `[params]` replaces the public tool's whole table
 - Kind: known limitation.
 - What the operator sees: a site `tool.toml` merges over the public one key by key, top-level keys only. One that

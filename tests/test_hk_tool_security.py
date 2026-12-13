@@ -1298,3 +1298,128 @@ def test_no_tunnel_programs_list_is_one_security_finding_and_a_line_and_the_run_
              read_cmdline=lambda pid: None, root=str(tmp_path))
     assert not blocks.parse(out.getvalue()).findings and hkinv.TUNNEL_NO_LIST in out.getvalue()    # a tap: the line stays
 
+
+
+# -- 2026-11-26: a program's UDP ports in the ephemeral range are one key -------------------------------------------
+
+SPAN = (32768, 60999)    # the kernel's default ip_local_port_range
+GAME = ss(udp("0.0.0.0:40123", u("gamed")), udp("0.0.0.0:52011", u("gamed")), udp("[::]:52011", u("gamed")),
+          udp("192.0.2.7:33001", u("gamed")))
+
+
+def eph(text, expected=(), tapped=(), span=SPAN):
+    return mod.judge(mod.parse_ss(text), list(expected), "h", SOCKET_UNITS, tapped, span=span)
+
+
+def range_root(tmp_path, text):
+    """A host's root where systemd is the init, whose ip_local_port_range reads `text`."""
+    root = tmp_path / "root"
+    shutil.copytree(BOOTED.name, str(root))
+    f = root / "proc" / "sys" / "net" / "ipv4" / "ip_local_port_range"
+    f.parent.mkdir(parents=True)
+    f.write_text(text, encoding="utf-8")
+    return str(root)
+
+
+@pytest.mark.parametrize("text,span", [
+    ("32768\t60999\n", (32768, 60999)), (" 1024 65535 ", (1024, 65535)), ("40000 40000\n", (40000, 40000)),
+    ("60999 32768\n", None), ("32768\n", None), ("0 60999\n", None), ("32768 65536\n", None), ("32768 60999 1\n", None),
+    ("3276８ 60999\n", None), ("", None), ("a b\n", None), ("-1 60999\n", None)])
+def test_the_port_range_is_two_ports_low_first_and_anything_else_is_none(tmp_path, text, span):
+    assert mod.read_port_range(range_root(tmp_path, text)) == span
+
+
+def test_no_port_range_file_is_none(tmp_path):
+    assert mod.read_port_range(str(tmp_path)) is None
+
+
+def test_a_programs_udp_ports_in_the_range_are_one_finding_naming_the_lowest_and_the_count():
+    assert [(f.level, f.key, f.text) for f in eph(GAME)] == [
+        ("warn", "listen:udp/ephemeral:gamed", "gamed listens on 0.0.0.0, 192.0.2.7, [::] port 33001/udp and 2 more ports in "
+         "the ephemeral range 32768-60999, not on the expected list")]
+    assert [f.text for f in eph(ss(udp("0.0.0.0:40123", u("gamed"))))] == [
+        "gamed listens on 0.0.0.0 port 40123/udp in the ephemeral range 32768-60999, not on the expected list"]
+    assert [f.text for f in eph(ss(udp("0.0.0.0:40123", u("gamed")), udp("0.0.0.0:40124", u("gamed"))))] == [
+        "gamed listens on 0.0.0.0 port 40123/udp and 1 more port in the ephemeral range 32768-60999, not on the "
+        "expected list"]
+    # the range named is the host's, not the kernel's default
+    assert [f.text for f in eph(ss(udp("0.0.0.0:40150", u("gamed"))), span=(40100, 40200))] == [
+        "gamed listens on 0.0.0.0 port 40150/udp in the ephemeral range 40100-40200, not on the expected list"]
+
+
+def test_a_port_outside_the_range_tcp_or_no_range_keeps_its_number():
+    text = ss(udp("0.0.0.0:32767", u("gamed")), udp("0.0.0.0:61000", u("gamed")), udp("0.0.0.0:32768", u("gamed")),
+              udp("0.0.0.0:60999", u("gamed")), tcp("0.0.0.0:40123", u("gamed")))
+    by_number = {"listen:udp/%d:gamed" % p for p in (32767, 61000, 32768, 60999)} | {"listen:tcp/40123:gamed"}
+    assert warn_keys(eph(text)) == {"listen:udp/32767:gamed", "listen:udp/61000:gamed", "listen:udp/ephemeral:gamed",
+                                    "listen:tcp/40123:gamed"}    # both ends of the range are in it
+    assert warn_keys(eph(text, span=None)) == by_number
+    # the host's own range decides, not the kernel's default
+    assert warn_keys(eph(text + udp("0.0.0.0:40150", u("gamed")) + "\n", span=(40100, 40200))) == \
+        by_number | {"listen:udp/ephemeral:gamed"}
+
+
+def test_two_programs_in_the_range_are_two_findings_and_a_tap_covers_one_in_the_range_only():
+    text = ss(udp("0.0.0.0:40123", u("gamed")), udp("0.0.0.0:40124", u("chatd")), udp("0.0.0.0:40125", u("gamed")))
+    assert warn_keys(eph(text)) == {"listen:udp/ephemeral:gamed", "listen:udp/ephemeral:chatd"}
+    tap = {"listen:udp/ephemeral:gamed"}
+    assert warn_keys(eph(text, tapped=tap)) == {"listen:udp/ephemeral:chatd"}
+    assert warn_keys(eph(ss(udp("0.0.0.0:20123", u("gamed"))), tapped=tap)) == {"listen:udp/20123:gamed"}
+    assert warn_keys(eph(ss(tcp("0.0.0.0:40123", u("gamed"))), tapped=tap)) == {"listen:tcp/40123:gamed"}
+    # a tap on one port of the range, made before, covers nothing now: the program's key is the range's
+    assert warn_keys(eph(text, tapped={"listen:udp/40123:gamed"})) == {"listen:udp/ephemeral:gamed",
+                                                                       "listen:udp/ephemeral:chatd"}
+    assert warn_keys(eph(ss(udp("0.0.0.0:40123", u("gamed"))), tapped={"listen:udp/40123:gamed"})) == \
+        {"listen:udp/ephemeral:gamed"}    # its only port too
+
+
+@pytest.mark.parametrize("users,who", [("", "kernel"), (u("systemd"), "systemd"), (u("docker-proxy"), "docker-proxy"),
+                                       (u("frps"), "frps"), (u("rootlessport"), "rootlessport"), (u("pasta"), "pasta"),
+                                       (u("pasta.avx2"), "pasta.avx2"), (u("slirp4netns"), "slirp4netns"),
+                                       (u("gamed", "docker-proxy"), "gamed")])    # any holder of the socket counts
+def test_a_name_that_holds_ports_for_many_services_keeps_each_port_in_the_range(users, who):
+    """A tap on one container's, frp client's or WireGuard's port must not cover the next one's."""
+    text = ss(udp("0.0.0.0:40123", users), udp("0.0.0.0:40124", users))
+    assert warn_keys(eph(text)) == {"listen:udp/40123:%s" % who, "listen:udp/40124:%s" % who}
+
+
+def test_a_list_line_still_matches_by_port_in_the_range():
+    text = ss(udp("0.0.0.0:40140", u("streamd")), udp("0.0.0.0:40141", u("streamd")))
+    assert [f.text for f in eph(text, expect("udp 40140 streamd"))] == [
+        "streamd listens on 0.0.0.0 port 40141/udp in the ephemeral range 32768-60999, not on the expected list"]
+    assert eph(text, expect("udp 40140 streamd", "udp 40141 streamd")) == []
+    assert eph(text, expect("udp * streamd")) == []
+
+
+def test_the_card_counts_the_ports_one_warn_stands_for():
+    exp = expect("tcp 22 sshd")
+    text = GAME + tcp("0.0.0.0:22", u("sshd")) + "\n"
+    m = mod.classify(mod.parse_ss(text), exp, span=SPAN)
+    assert plain_line(m) == "4 listening ports beyond loopback and the tailnet, 3 not expected"
+    assert strip_spans(mod.card_line(m, {"listen:udp/ephemeral:gamed"})) == \
+        "4 listening ports beyond loopback and the tailnet, all expected"
+    assert mod.detail_lines(m, {"listen:udp/ephemeral:gamed"})[0] == "tcp 0.0.0.0:22  sshd  = tcp 22 sshd"
+    assert "udp 0.0.0.0:40123  gamed  = expected in housekeepd" in mod.detail_lines(m, {"listen:udp/ephemeral:gamed"})
+
+
+def test_a_whole_run_reads_the_hosts_range_and_a_tap_on_the_key_ends_it(monkeypatch, tmp_path):
+    monkeypatch.setenv("HK_HOST", "vm1")
+    root = range_root(tmp_path, "32768\t60999\n")
+    from hkcore import blocks
+    for argv, keys in (([], ["listen:udp/ephemeral:gamed"]), (["expected=listen:udp/ephemeral:gamed"], [])):
+        rc, text = go("vm1", fixture("vm1") + GAME, argv, root=root)
+        parsed = blocks.parse(text)
+        assert rc == 0 and [f.key for f in parsed.findings] == keys and not parsed.bad_lines
+        assert all((f.kind, f.known) == ("security", "warn") for f in parsed.findings)
+    # the card agrees with the warns: the program's ports count until its key is tapped
+    lines = [strip_spans(go("vm1", fixture("vm1") + GAME, argv, root=root)[1].split("\n")[0])
+             for argv in ([], ["expected=listen:udp/ephemeral:gamed"])]
+    assert lines[0].endswith(", 3 not expected") and ", all expected" in lines[1]
+    # the host's own range: only 40123 is in 40100-40200
+    rc, text = go("vm1", fixture("vm1") + GAME, root=range_root(tmp_path / "narrow", "40100 40200\n"))
+    assert sorted(f.key for f in blocks.parse(text).findings) == [
+        "listen:udp/33001:gamed", "listen:udp/52011:gamed", "listen:udp/ephemeral:gamed"]
+    # without the file the run keys every port by its number, as before
+    rc, text = go("vm1", fixture("vm1") + GAME)
+    assert sorted(f.key for f in blocks.parse(text).findings) == [
+        "listen:udp/33001:gamed", "listen:udp/40123:gamed", "listen:udp/52011:gamed"]

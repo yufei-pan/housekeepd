@@ -33,7 +33,12 @@ units, and `list-sockets` isn't run: it would only say it can't operate.
 
 The warns are security findings (`status security known=warn`), keyed `listen:<proto>/<port>:<program>` (the socket unit,
 or the first process's name, plus `+<script>` for an interpreter: python3+http.server), or `tunnel:<address>/<port>` for a
-target: housekeepd pushes a new one once and keeps a known one amber, so a different program on a known port is new. Each
+target: housekeepd pushes a new one once and keeps a known one amber, so a different program on a known port is new. A
+UDP socket on a port in the host's ephemeral range (PORT_RANGE, where the kernel picks a port for a program that asks for
+any free one) is keyed by its program alone, `listen:udp/ephemeral:<program>`: a program's random ports are one finding
+and one push, and one Expected tap covers all of them in that range (so a new port there of a program already expected
+doesn't push: docs/limitations.md). A name that stands for many services (SHARED) keeps its port in the key, as does
+every port when the range can't be read; a list line still matches by port. Each
 names its first process's command line, masked (hktool.mask_cmdline). The `expected` parameter holds the keys
 housekeepd's Expected taps cover (the engine fills it on every run): they print no finding and count as expected on the
 card, like a line of the list."""
@@ -51,10 +56,22 @@ Finding = namedtuple("Finding", "level key text")
 Entry = namedtuple("Entry", "proto port process comment")    # port: int or "*"; process: "-" = any; a tunnel line's is
 #   its address (hkinv.target_address), or None for any address: a value no line can spell
 TUNNEL = "tunnel"    # the list's word for a target, and the key's prefix
-Match = namedtuple("Match", "sock unit entry prog")    # prog: the key's program part (program())
+Match = namedtuple("Match", "sock unit entry prog where")    # prog: the key's program part (program()); where: its
+#   port part (key_port(): the port, or EPHEMERAL)
 
 UNREVIEWED = re.compile(r"seeded (\d{4}-\d\d-\d\d), not reviewed")
 KEY_ODD = re.compile(r"[^\w.@+-]")
+
+PORT_RANGE = "/proc/sys/net/ipv4/ip_local_port_range"    # the kernel's range for a port nobody chose (bind to port 0),
+#   for IPv6 sockets too (the kernel has no IPv6 setting of its own; both take their port through the same range)
+EPHEMERAL = "ephemeral"    # a key's port part for a UDP port in that range
+SHARED = frozenset(("kernel", "systemd", "docker-proxy", "frps", "rootlessport", "pasta", "pasta.avx2", "slirp4netns"))
+#   names that hold ports for many services, so their ports keep their number in the key even in the range: an Expected
+#   tap on one service must not cover the next. kernel is a socket with no process (WireGuard's listen port, lockd);
+#   systemd holds a socket unit's configured port; docker-proxy holds the port a container published; frps holds the
+#   public port of each frp client's proxy; rootlessport, pasta (pasta.avx2 on CPUs with it) and slirp4netns hold the
+#   ports rootless podman and Docker publish, as docker-proxy does (named as their binaries). A socket any of these
+#   holds keeps its port, whoever else holds it too
 
 
 # -- readers ---------------------------------------------------------------------------------------------
@@ -121,6 +138,20 @@ def load_expected(path, errors=None):
         return None
 
 
+def read_port_range(root="/"):
+    """(low, high) from the host's PORT_RANGE, or None when it can't be read or isn't two ports, low first: then every
+    port keeps its number in the key, as before the range was read (more keys, never fewer)."""
+    try:
+        with open(at(root, PORT_RANGE), encoding="ascii", errors="replace") as f:
+            words = f.read().split()
+    except OSError:
+        return None
+    if len(words) != 2 or not all(w.isascii() and w.isdigit() for w in words):
+        return None
+    low, high = int(words[0]), int(words[1])
+    return (low, high) if 1 <= low <= high <= 65535 else None
+
+
 # -- judge -----------------------------------------------------------------------------------------------
 
 def entry_matches(entry, sock, unit="", prog=""):
@@ -146,9 +177,18 @@ def program(sock, unit, cmdline=lambda pid: None):
     return who + "+" + KEY_ODD.sub("_", clean_name(script)) if script else who
 
 
-def classify(socks, expected, sockets_text="", cmdline=lambda pid: None):
+def key_port(sock, span):
+    """The key's port part: EPHEMERAL for a UDP socket on a port in `span` (read_port_range's (low, high), or None) that
+    no name in SHARED holds, else the port."""
+    if span and sock.proto == "udp" and span[0] <= sock.port <= span[1] and not SHARED.intersection(sock.names):
+        return EPHEMERAL
+    return sock.port
+
+
+def classify(socks, expected, sockets_text="", cmdline=lambda pid: None, span=None):
     """[Match] for every distinct socket beyond loopback and the tailnet; entry is None when it is not expected.
-    `cmdline(pid)` gives a process's argv or None (for an interpreter's script in the key)."""
+    `cmdline(pid)` gives a process's argv or None (for an interpreter's script in the key); `span` is the host's
+    ephemeral range (read_port_range), or None."""
     units = parse_socket_units(sockets_text or "")
     merged = {}    # one socket per (proto, address, port), the users of all its lines together
     for s in socks:
@@ -166,7 +206,7 @@ def classify(socks, expected, sockets_text="", cmdline=lambda pid: None):
         unit = socket_unit(s, units) if s.names == ["systemd"] else ""
         prog = program(s, unit, cmdline)
         entry = next((e for e in expected or [] if entry_matches(e, s, unit, prog)), None)
-        matches.append(Match(s, unit, entry, prog))
+        matches.append(Match(s, unit, entry, prog, key_port(s, span)))
     return matches
 
 
@@ -174,13 +214,14 @@ def addr_text(sock):
     return sock.addr + ("%" + sock.iface if sock.iface else "")
 
 
-def listen_key(proto, port, prog):
-    """A listener's identity names who listens, not only where: a different program on a known port is new."""
-    return "listen:%s/%d:%s" % (proto, port, prog)
+def listen_key(proto, where, prog):
+    """A listener's identity names who listens, not only where: a different program on a known port is new. `where` is
+    the port, or EPHEMERAL for any port of the host's ephemeral range (key_port)."""
+    return "listen:%s/%s:%s" % (proto, where, prog)
 
 
 def match_key(m):
-    return listen_key(m.sock.proto, m.sock.port, m.prog)
+    return listen_key(m.sock.proto, m.where, m.prog)
 
 
 def unexpected(m, tapped):
@@ -188,15 +229,17 @@ def unexpected(m, tapped):
     return m.entry is None and match_key(m) not in tapped
 
 
-def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid: None):
-    """Findings: a warn per unexpected (proto, port, program), and a note when the host has no list (expected is None).
-    `tapped` holds housekeepd's Expected keys; `cmdline(pid)` gives a process's argv or None."""
+def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid: None, span=None):
+    """Findings: a warn per unexpected listener key (proto, port or EPHEMERAL, program), and a note when the host has no
+    list (expected is None). `tapped` holds housekeepd's Expected keys; `cmdline(pid)` gives a process's argv or None;
+    `span` is the host's ephemeral range (read_port_range), or None."""
     findings = []
     groups = {}
-    for m in classify(socks, expected, sockets, cmdline):
+    for m in classify(socks, expected, sockets, cmdline, span):
         if unexpected(m, tapped):
-            groups.setdefault((m.sock.proto, m.sock.port, m.prog), []).append(m)
-    for (proto, port, prog), ms in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][0], kv[0][2])):
+            groups.setdefault((m.sock.proto, m.where, m.prog), []).append(m)
+    for (proto, where, prog), ms in sorted(groups.items(),
+                                           key=lambda kv: (min(m.sock.port for m in kv[1]), kv[0][0], kv[0][2])):
         names = []
         for m in ms:
             for n in m.sock.names:
@@ -212,25 +255,32 @@ def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid:
             argv = cmdline(pid) if pid is not None else None
             if argv:
                 cmd = " (%s)" % hktool.mask_cmdline(argv, CMDLINE_MAX)
-        addrs = sorted(set(addr_text(m.sock) for m in ms))
-        findings.append(Finding("warn", listen_key(proto, port, prog),
-                                "%s listens on %s port %d/%s, not on the expected list%s" % (who, ", ".join(addrs), port, proto, cmd)))
+        addrs = ", ".join(sorted(set(addr_text(m.sock) for m in ms)))
+        if where == EPHEMERAL:
+            ports = sorted(set(m.sock.port for m in ms))
+            more = " and %d more port%s" % (len(ports) - 1, "" if len(ports) == 2 else "s") if len(ports) > 1 else ""
+            text = "%s listens on %s port %d/%s%s in the ephemeral range %d-%d, not on the expected list%s" % (
+                who, addrs, ports[0], proto, more, span[0], span[1], cmd)
+        else:
+            text = "%s listens on %s port %d/%s, not on the expected list%s" % (who, addrs, where, proto, cmd)
+        findings.append(Finding("warn", listen_key(proto, where, prog), text))
     if expected is None:
         findings.append(Finding("note", "no-list", "no expected list for %s" % host_name))
     return findings
 
 
 def card_line(matches, tapped=()):
-    """The card line, without the host name (the card heads each host's section). Counts are per listener key
-    (proto, port, program), the same unit as the warns, so `N not expected` equals the number of warns."""
-    ports = set(match_key(m) for m in matches)
-    bad = set(match_key(m) for m in matches if unexpected(m, tapped))
+    """The card line, without the host name (the card heads each host's section). Counts are per listening port
+    (proto, port, program), so a socket on two addresses counts once; a warn is one port, or one program's ports in the
+    ephemeral range, which its text counts, so `N not expected` is the sum of what the warns name."""
+    ports = set((m.sock.proto, m.sock.port, m.prog) for m in matches)
+    bad = set((m.sock.proto, m.sock.port, m.prog) for m in matches if unexpected(m, tapped))
     n = len(ports)
     if not n:
         return "no listening ports beyond loopback and the tailnet"
     head = "%d listening port%s beyond loopback and the tailnet" % (n, "" if n == 1 else "s")
     if bad:
-        return "%s, %s" % (head, color("warn", "%d not expected" % len(bad)))    # one warn each
+        return "%s, %s" % (head, color("warn", "%d not expected" % len(bad)))
     dates = sorted(set(d for m in matches if m.entry for d in UNREVIEWED.findall(m.entry.comment)))
     return "%s, %s%s" % (head, color("ok", "all expected"),
                          " " + color("dim", "(seeded %s, not reviewed)" % dates[0]) if dates else "")
@@ -425,7 +475,8 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
             argvs[pid] = read_cmdline(pid)
         return argvs[pid]
 
-    matches = classify(socks, expected, sockets_text, cmdline)
+    span = read_port_range(root)    # read once a run, so the card and the warns key a port alike
+    matches = classify(socks, expected, sockets_text, cmdline, span)
     tapped = expected_keys(hktool.args(argv).get("expected"))
     report = Report()
     report.md(card_line(matches, tapped))
@@ -439,7 +490,8 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
     if silent:
         report.md("Tunnels not read: " + ", ".join(silent))
     for f in list_findings(list_errors) + no_list_findings(tunnels, tapped) + unknown_findings(tunnels.unknown, tapped) + \
-            target_findings(tunnels, expected, tapped, socks, ctrs) + judge(socks, expected, name, sockets_text, tapped, cmdline):
+            target_findings(tunnels, expected, tapped, socks, ctrs) + \
+            judge(socks, expected, name, sockets_text, tapped, cmdline, span):
         if f.key.startswith(("listen:", TUNNEL + ":")):
             report.status(f.level, f.text, f.key, kind="security", known="warn")
         else:
