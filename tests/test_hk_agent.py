@@ -8,6 +8,7 @@ import shlex
 from pathlib import Path
 import sqlite3
 import stat
+import sys
 import threading
 
 import pytest
@@ -1600,11 +1601,12 @@ WHYS = [  # (what the request carries beside BASH's fields, the row's `why`)
      "Path is outside allowed working directories"),
     ("a path", {"blocked_path": "/etc/shadow"}, "the path that triggered it: /etc/shadow"),
     ("a path with a control character", {"blocked_path": "/srv/\x1b[2Jdata"}, "the path that triggered it: /srv/ [2Jdata"),
-    ("terminal codes in a reason", {"decision_reason": "removes \x1b[1m/home\x1b[22m"}, "removes /home"),
-    ("terminal codes in what the hook said", {"hook_asked": "\x1b[31mneeds a look\x1b[0m"},
-     "a hook asked: needs a look"),
-    ("a reason of nothing but terminal codes", {"decision_reason": "\x1b[1m\x1b[0m", "blocked_path": "/srv/data"},
-     "the path that triggered it: /srv/data"),
+    ("a terminal code, as Claude Code wrote it, shows as the text it leaves: nothing is taken out of a reason",
+     {"decision_reason": "removes \x1b[1m/home\x1b[22m", "hook_asked": "\x1b[31mneeds a look\x1b[0m"},
+     "removes [1m/home [22m; a hook asked: [31mneeds a look [0m"),
+    ("a code written out as text shows as sent, in a reason and in the hook's words",
+     {"decision_reason": "The command prints \\x1b[2J to clear", "hook_asked": "^[(feat|fix)/ branches only"},
+     "The command prints \\x1b[2J to clear; a hook asked: ^[(feat|fix)/ branches only"),
     ("the check that asked", {"decision_reason_type": "classifier"}, "source: classifier"),
     ("its code", {"decision_reason_code": "classifier_transcript_too_long"}, "code: classifier_transcript_too_long"),
     ("the hook that asked", {"hook_asked": "Needs a person for anything under /srv"},
@@ -1767,20 +1769,22 @@ def test_accents_and_dashes_in_claude_codes_words_are_kept(runner, fake, clock):
     assert asked(runner, cid)["why"] == "Le chemin est hors du dossier autoris\u00e9 \u2014 v\u00e9rifiez"
 
 
-def test_a_request_key_the_code_does_not_read_is_logged_by_name_and_never_its_value(runner, fake, clock, capsys):
-    play(fake, [{"ask": {**BASH, "decision_reason": "REASON-WORDS",
-                         "more_keys": {"novel_field": "VALUE-NOT-LOGGED", "nested": {"inner_name": "INNER-VALUE"}}}}])
+def test_a_request_key_the_code_does_not_read_is_logged_by_name_and_type_and_never_its_value(runner, fake, clock, capsys):
+    play(fake, [{"ask": {**BASH, "decision_reason": "REASON-WORDS", "hook_asked": True,
+                         "more_keys": {"novel_field": "VALUE-NOT-LOGGED", "nested": {"inner_name": "INNER-VALUE"},
+                                       "a_count": 3, "a_null": None, "a_list": ["LISTED-NOT-LOGGED"]}}}])
     cid = runner.ask(None, "go", clock.t)
     asked(runner, cid)
     err = capsys.readouterr().err
     keys = [line for line in err.splitlines() if line.startswith("housekeepd: a can_use_tool request carries the keys: ")]
-    assert keys == ["housekeepd: a can_use_tool request carries the keys: decision_reason, description, display_name, "
-                    "input, nested, novel_field, subtype, tool_name, tool_use_id"]    # sorted; the request's own keys too
-    for value in ("VALUE-NOT-LOGGED", "inner_name", "INNER-VALUE", "REASON-WORDS", "touch /srv/data/x"):
+    assert keys == ["housekeepd: a can_use_tool request carries the keys: a_count:num, a_list:list, a_null:null, "
+                    "decision_reason:str, description:str, display_name:str, hook_asked:bool, input:obj, nested:obj, "
+                    "novel_field:str, subtype:str, tool_name:str, tool_use_id:str"]    # sorted; the request's own keys too
+    for value in ("VALUE-NOT-LOGGED", "inner_name", "INNER-VALUE", "REASON-WORDS", "touch /srv/data/x", "LISTED-NOT-LOGGED"):
         assert value not in err
 
 
-def test_a_denial_entrys_key_names_are_logged_and_never_its_values(runner, fake, clock, capsys):
+def test_the_key_names_of_a_denial_entry_are_logged_with_their_types_and_never_their_values(runner, fake, clock, capsys):
     denial = {"tool_use_id": "t1", "tool_name": "Bash", "tool_input": {"command": "echo COMMAND-NOT-LOGGED"},
               "novel_field": "VALUE-NOT-LOGGED"}
     play(fake, [{"event": {"type": "result", "subtype": "success", "is_error": False, "result": "done",
@@ -1789,17 +1793,52 @@ def test_a_denial_entrys_key_names_are_logged_and_never_its_values(runner, fake,
     settle(runner, clock, cid)
     err = capsys.readouterr().err
     assert [line for line in err.splitlines() if "permission_denials entry" in line] == [
-        "housekeepd: a permission_denials entry carries the keys: novel_field, tool_input, tool_name, tool_use_id",
-        "housekeepd: a permission_denials entry carries the keys: tool_use_id"]
+        "housekeepd: a permission_denials entry carries the keys: novel_field:str, tool_input:obj, tool_name:str, "
+        "tool_use_id:str",
+        "housekeepd: a permission_denials entry carries the keys: tool_use_id:str"]
     assert "NOT-LOGGED" not in err
 
 
-def test_key_names_are_sorted_cut_and_counted_so_outside_text_cannot_flood_the_log():
-    names = key_names({"b": 1, "a": 2, "x" * 100: 3, "an odd\nname\x1b[2J": 4, "tool_use_id": 5})
-    assert names == "a, an?odd?name??2J, b, tool_use_id, " + "x" * 40
+def test_key_names_are_sorted_typed_cut_and_counted_and_hold_no_value_control_character_or_line_break():
+    names = key_names({"b": 1, "a": 2.5, "x" * 100: True, "an odd\nname\x1b[2J": None, "tool_use_id": "t",
+                       "c": [1], "d": {"e": 1}})
+    assert names == ("a:num, an?odd?name??2J:null, b:num, c:list, d:obj, tool_use_id:str, " + "x" * 40 + ":bool")
     many = key_names({"key%02d" % i: i for i in range(50)})
-    assert many == ", ".join("key%02d" % i for i in range(40)) + ", and 10 more"
+    assert many == ", ".join("key%02d:num" % i for i in range(40)) + ", and 10 more"
     assert key_names({}) == "none"
+    same = key_names({"a b": 1, "a?b": "x", "a\nb": None})    # three names that read alike keep their three types
+    assert same == "a?b:null, a?b:num, a?b:str"
+
+
+class FailingStderr:
+    """stderr as a full disk or a closed pipe leaves it: every write fails."""
+
+    def write(self, text):
+        raise OSError(28, "No space left on device")
+
+    def flush(self):
+        pass
+
+
+def test_a_key_line_that_cannot_be_written_never_stops_a_request_being_answered(runner, fake, clock, monkeypatch):
+    monkeypatch.setattr(sys, "stderr", FailingStderr())
+    play(fake, [{"ask": BASH}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)    # the request was recorded, as it is when the journal can be written
+    assert p["tool"] == "Bash" and p["why"] == ""
+    assert runner.answer(prompt_id=p["id"], allow=True, who="hk", now=clock.t)["state"] == "allowed"
+    settle(runner, clock, cid)
+    assert responses(fake)[0]["response"]["behavior"] == "allow" and row(runner, cid)["agent_last"] == "ok"
+
+
+def test_a_key_line_that_cannot_be_written_never_stops_a_turn_closing_after_its_denials(runner, fake, clock, monkeypatch):
+    monkeypatch.setattr(sys, "stderr", FailingStderr())
+    denials = [{"tool_name": "Read", "tool_use_id": "toolu_read", "tool_input": {"file_path": "/srv/data/x"}}]
+    play(fake, [{"result": "success", "text": "done", "denials": denials}])
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok"
+    assert texts(runner, cid, "agent").count("blocked by a rule: Read: /srv/data/x") == 1
 
 
 def test_a_lone_surrogate_is_storable_and_differs(runner, fake, clock):
@@ -2593,13 +2632,16 @@ def test_prompt_in_closing_keeps_words_that_were_held(runner, fake, clock, gate)
     assert row(runner, cid)["agent_last"] == "ok"
 
 
-def test_a_denial_after_stdin_closed_is_not_called_a_block(runner, fake, clock):
-    """With stdin closed the CLI fails a call that would prompt, and lists it: no rule stopped it."""
+def test_a_denial_after_stdin_closed_is_not_called_a_block(runner, fake, clock, capsys):
+    """With stdin closed the CLI fails a call that would prompt, and lists it: no rule stopped it. Its keys still go to
+    the journal: the entry is real evidence of what a result carries, closed or open."""
     denials = [{"tool_name": "Bash", "tool_use_id": "t_late", "tool_input": {"command": "x"}}]
     play(fake, GOOD + [{"wait_eof": True}, {"result": "success", "text": "couldn't", "denials": denials}])
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
     assert not [t for t in texts(runner, cid, "agent") if "blocked" in t]
+    assert capsys.readouterr().err.splitlines().count(
+        "housekeepd: a permission_denials entry carries the keys: tool_input:obj, tool_name:str, tool_use_id:str") == 1
 
 
 # -- edges the first reviews found ------------------------------------------------------------------------------------
