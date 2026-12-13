@@ -92,6 +92,21 @@ class Segment:
 
 
 _LINES = re.compile(r"\r\n|\r|\n")    # CommonMark line endings; not U+2028, \x0b, \x1c and the rest of splitlines()
+
+
+def lines(text):
+    """`text` in lines, ending them where the page's renderer and the push end a line (`_LINES`: `\\n`, `\\r\\n`, `\\r`), not
+    as str.splitlines() does, which also breaks at a form feed, NEL, U+2028 and the rest: those reach the clients' escaping
+    (bidi_escaped, term.safe) on their line and show there. No line after a last line ending. The one rule for ending a
+    line of outside text: hk and the TUI cut every multi-line part they draw with it (a plan; a case's evidence, timeline
+    and notes), and so does the server for a proposed tool's diff (proposals._diff), so a separator in a file is one line
+    of the diff, as the clients draw it. A description is one line (`_open_prompt`) and has none of this."""
+    out = _LINES.split(text)
+    if not out[-1]:
+        out.pop()
+    return out
+
+
 _OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 

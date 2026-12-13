@@ -2837,6 +2837,16 @@ test("a diff line that only starts +++ or --- is code and coloured, a file's hea
   leave();
 });
 
+test("a separator in a diff line stays on its line and is drawn written out", async () => {
+  const SEP = String.fromCodePoint(0x2028);    // the server keeps it in the line (blocks.lines), as stored
+  await showCase(toolCase(397, { ...REVIEW, diff: `@@ -1 +1 @@\n-some${SEP}help\n+some help`, replaces: [] }));
+  const pre = byClass(panelBody(), "review")[0].descendants()
+    .find((e) => e.tagName === "PRE" && e.textContent.startsWith("@@ -1 +1 @@"));
+  assert.deepEqual(pre.children.map((l) => l.textContent), ["@@ -1 +1 @@\n", "-some\\u2028help\n", "+some help"]);
+  assert.deepEqual(pre.children.map((l) => l.className), ["ln", "ln del", "ln add"]);
+  leave();
+});
+
 test("the sheet: a tool fold's grid can't widen the panel, Allow and Approve are outlined, the Off line is dim", () => {
   assert.match(CSS, /\.tl-tools \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);
   assert.match(CSS,

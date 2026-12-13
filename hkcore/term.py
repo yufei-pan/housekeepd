@@ -12,7 +12,7 @@ import time
 import unicodedata
 from types import SimpleNamespace
 
-from hkcore.blocks import (_LINES, DESCRIPTION_LEAD, SPAN, SPAN_LEVELS, Settler, bidi_escaped, parse, segments,
+from hkcore.blocks import (DESCRIPTION_LEAD, SPAN, SPAN_LEVELS, Settler, bidi_escaped, lines, parse, segments,
                            span_level, verdict_text)
 from hkcore.config import find_host
 
@@ -648,17 +648,6 @@ def _question_lines(p):
         options = q.get("options") if isinstance(q.get("options"), list) else []
         for o in (o for o in options if isinstance(o, dict) and isinstance(o.get("label"), str)):
             out.append("    " + safe(str(o.get("shown")) + (": %s" % o["description"] if o.get("description") else "")))
-    return out
-
-
-def lines(text):
-    """`text` in lines, ending them where the page's renderer and the push end a line (blocks._LINES: `\\n`, `\\r\\n`,
-    `\\r`), not as str.splitlines() does, which also breaks at a form feed, NEL, U+2028 and the rest: those reach safe() on
-    their line and show there. No line after a last line ending. hk and the TUI cut every multi-line part they draw here
-    (a plan; a case's evidence, timeline and notes). A description is one line (`_open_prompt`) and has none of this."""
-    out = _LINES.split(text)
-    if not out[-1]:
-        out.pop()
     return out
 
 

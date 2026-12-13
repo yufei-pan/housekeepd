@@ -495,6 +495,7 @@ test("emphasis reads a text, a link's label too, with its bidi characters as the
   const link = (label) => `<p><a href="https://example.org/" target="_blank" rel="noopener noreferrer">${label}</a></p>`;
   assert.equal(renderMarkdown(`[${CP(0x61c)}_x_ y](https://example.org/)`, {}), link(`${BS}u061c<em>x</em> y`));    // a link's label too
   assert.equal(renderMarkdown(`[a${CP(0x2066)}*b*](https://example.org/)`, {}), link(`a${BS}u2066<em>b</em>`));
+  assert.equal(renderMarkdown(`[${CP(0x61c)}_x_ y](javascript:void(0))`, {}), `<p>${BS}u061c<em>x</em> y</p>`);    // a refused target: the label alone, the same way
 });
 
 test("a button's action, a chart's spec and a link's target are data: they come back as the tool wrote them", () => {
