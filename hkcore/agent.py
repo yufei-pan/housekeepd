@@ -573,18 +573,24 @@ class AgentRunner:
         self._scout_start = threading.Lock()    # the check that none is on, through its claim: one runs at a time
 
     @staticmethod
+    def _journal(text):
+        """The one writer of the journal (stderr). A write that fails (a full or closed stderr: OSError, ValueError) is
+        dropped: no line is worth an answer, and the callers write one on the way to recording or denying a request
+        (`_on_control`), to closing a turn (`_on_result`, `_denials`) and to reading the next line, none of which it may
+        stop."""
+        try:
+            sys.stderr.write(text)
+        except (OSError, ValueError):
+            pass
+
+    @staticmethod
     def _log(what, exc):
-        sys.stderr.write("housekeepd: %s: %s\n%s" % (what, exc, "".join(traceback.format_exception(exc))))
+        AgentRunner._journal("housekeepd: %s: %s\n%s" % (what, exc, "".join(traceback.format_exception(exc))))
 
     @staticmethod
     def _note(text):
-        """A line for the journal that is no failure, in `_log`'s form. A write that fails (a full or closed stderr:
-        OSError, ValueError) is dropped: the line is never worth an answer, and the callers write it on the way to
-        recording or denying a request (`_on_control`) and to closing a turn (`_denials`), which it must not stop."""
-        try:
-            sys.stderr.write("housekeepd: %s\n" % text)
-        except (OSError, ValueError):
-            pass
+        """A line for the journal that is no failure, in `_log`'s form."""
+        AgentRunner._journal("housekeepd: %s\n" % text)
 
     # -- on or off -----------------------------------------------------------------------------------
 

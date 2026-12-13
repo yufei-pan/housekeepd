@@ -1,6 +1,7 @@
 """AgentRunner against the fake claude (tests/fake_claude.py): one conversation per case, its lines, its turn's edges.
 Deadlines move by the test clock and runner.tick; a real child is waited for with wait_until, never a fixed sleep."""
 import datetime
+import io
 import json
 import os
 import re
@@ -1811,7 +1812,7 @@ def test_key_names_are_sorted_typed_cut_and_counted_and_hold_no_value_control_ch
 
 
 class FailingStderr:
-    """stderr as a full disk or a closed pipe leaves it: every write fails."""
+    """stderr as a full disk leaves it: every write fails with an OSError."""
 
     def write(self, text):
         raise OSError(28, "No space left on device")
@@ -1820,8 +1821,24 @@ class FailingStderr:
         pass
 
 
-def test_a_key_line_that_cannot_be_written_never_stops_a_request_being_answered(runner, fake, clock, monkeypatch):
-    monkeypatch.setattr(sys, "stderr", FailingStderr())
+def _closed_stderr():
+    """stderr as a closed stream leaves it: every write fails with a ValueError."""
+    stream = io.StringIO()
+    stream.close()
+    return stream
+
+
+@pytest.fixture(params=[FailingStderr, _closed_stderr], ids=["oserror", "valueerror"])
+def broken_stderr(request):
+    """A stderr that can't be written, in each of the two ways a write fails (OSError, ValueError). A test sets it in its
+    own body (`monkeypatch.setattr(sys, "stderr", broken_stderr)`): pytest's capture puts its own stream back on
+    `sys.stderr` between a fixture's setup and the test, so a patch made in the fixture is gone by then."""
+    return request.param()
+
+
+def test_a_key_line_that_cannot_be_written_never_stops_a_request_being_answered(runner, fake, clock, monkeypatch,
+                                                                              broken_stderr):
+    monkeypatch.setattr(sys, "stderr", broken_stderr)
     play(fake, [{"ask": BASH}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)    # the request was recorded, as it is when the journal can be written
@@ -1831,14 +1848,53 @@ def test_a_key_line_that_cannot_be_written_never_stops_a_request_being_answered(
     assert responses(fake)[0]["response"]["behavior"] == "allow" and row(runner, cid)["agent_last"] == "ok"
 
 
-def test_a_key_line_that_cannot_be_written_never_stops_a_turn_closing_after_its_denials(runner, fake, clock, monkeypatch):
-    monkeypatch.setattr(sys, "stderr", FailingStderr())
+def test_a_key_line_that_cannot_be_written_never_stops_a_turn_closing_after_its_denials(runner, fake, clock,
+                                                                                      monkeypatch, broken_stderr):
+    monkeypatch.setattr(sys, "stderr", broken_stderr)
     denials = [{"tool_name": "Read", "tool_use_id": "toolu_read", "tool_input": {"file_path": "/srv/data/x"}}]
     play(fake, [{"result": "success", "text": "done", "denials": denials}])
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
     assert row(runner, cid)["agent_last"] == "ok"
     assert texts(runner, cid, "agent").count("blocked by a rule: Read: /srv/data/x") == 1
+
+
+def test_a_failure_line_that_cannot_be_written_never_leaves_a_request_unanswered(runner, fake, clock, monkeypatch,
+                                                                                broken_stderr):
+    """The store fails on the request and the journal fails on the failure's own line: the deny is still written."""
+    monkeypatch.setattr(sys, "stderr", broken_stderr)
+    play(fake, [{"ask": BASH, "output": "never"}, {"text": "understood"}] + GOOD)
+
+    def broken(**fields):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(runner.store, "add_prompt", broken)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    wait_until(lambda: responses(fake))
+    assert responses(fake)[0]["response"] == {"behavior": "deny", "message": "housekeepd could not record this request"}
+    assert runner.store.open_prompts(cid) == [] and row(runner, cid)["agent_last"] == "ok"
+
+
+def test_a_failure_line_that_cannot_be_written_never_stops_a_turn_closing_after_a_failed_result(runner, fake, clock,
+                                                                                                monkeypatch,
+                                                                                                broken_stderr):
+    """The store fails on a result's lines and the journal fails on the failure's own line: the turn still closes."""
+    monkeypatch.setattr(sys, "stderr", broken_stderr)
+    play(fake, [{"tool": "Bash", "input": {"command": "ls"}, "output": "a"}] + GOOD)
+    real = runner._tools_end
+    boom = []
+
+    def broken(proc):
+        if not boom:    # the result's own lines fail once; the process's end writes them again
+            boom.append(1)
+            raise OSError("disk full")
+        real(proc)
+
+    monkeypatch.setattr(runner, "_tools_end", broken)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert boom and row(runner, cid)["agent_last"] == "ok"
 
 
 def test_a_lone_surrogate_is_storable_and_differs(runner, fake, clock):
