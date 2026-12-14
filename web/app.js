@@ -916,9 +916,12 @@ function confirmFor(a, label) {
 // A button's run, after its one confirm. In a card's detail it runs in place: its line and output in a box right
 // under the button's row (the action fence's own element, md.js actionBlock), which a new tap in that row replaces;
 // the panel, its title and the rest of the detail stay, so the next button is a tap away, and the box says what
-// happened. It streams under the panel's signal, so closing the panel ends its stream, as it ends the detail's own
-// (the run goes on to its end on the server). Any other button (a finding's on the home page, one in a run's output)
-// opens the panel for its run.
+// happened. Once the detail's own run has ended nothing draws it again; a tap before then (milliseconds for the
+// shipped cards, whose tools print their whole detail as they exit) can lose its box when that run's stream draws
+// the detail once more, though the run happens. A button in an in-place run's output, with the detail still shown,
+// runs in place too, nested. It streams under the panel's signal, so closing the panel ends its stream, as it ends
+// the detail's own (the run goes on to its end on the server). Any other button (a finding's on the home page) opens
+// the panel for its run.
 async function runAction(a, button) {
   const question = confirmFor(a);
   if (!ask(question)) return;

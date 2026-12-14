@@ -4564,6 +4564,7 @@ test("a button in a card's detail runs in place, right under its row: the panel,
   assert.ok(byClass(box, "md")[0].html.includes("Recorded: you picked A."), byClass(box, "md")[0].html);
   assert.match(byClass(box, "run-foot")[0].textContent, /^Done in 0\.1 s\.$/);
   assert.equal(md.html, drawn);    // the detail is not drawn again: the box says what happened
+  assert.ok(panelBody().contains(md));    // nor into new elements: it is the one the panel held
   assert.equal(statuses.length, 0);    // and the cards were asked for again, as after any run
   assert.match(CSS, /\.run-in-place \.md \{ font-size: 1em; \}/);    // inside the detail's .md: its size, not 0.92 of it
 }));
@@ -4595,24 +4596,63 @@ test("a new tap in the same row replaces that row's run, its offer too; another 
 }));
 
 test("closing the panel stops a run in place: it runs under the panel's signal, and no poll follows", () => withQueues(async () => {
-  const { rows, signal } = await openWaiting();
-  runs.push({ lines: [{ out: "Recording…\n" }], hold: true });
-  tapAction(named(rows[1], "Done"));
-  await settle();
-  statuses.push({ ...status(T + 5, []), run_code: "code-wait", cards: [WAITING] });    // what a poll would take
-  const ran = runSignals.at(-1);
-  assert.equal(ran, signal);    // the panel's own signal, the one its detail ran under
-  assert.equal(ran.aborted, false);
   const panel = document.getElementById("panel");
-  document.getElementById("panel-close").click();
+  const hold = async () => {    // a run in place that goes on until its signal aborts
+    statuses.length = 0;
+    const { rows, signal } = await openWaiting();
+    runs.push({ lines: [{ out: "Recording…\n" }], hold: true });
+    tapAction(named(rows[1], "Done"));
+    await settle();
+    statuses.push({ ...status(T + 5, []), run_code: "code-wait", cards: [WAITING] });    // what a poll would take
+    const ran = runSignals.at(-1);
+    assert.equal(ran, signal);    // the panel's own signal, the one its detail ran under
+    assert.equal(ran.aborted, false);
+    return ran;
+  };
+  // the browser closes it itself (the Escape key): `close` fires, and that handler ends the run's stream
+  let ran = await hold();
+  panel.close();
   panel.on.close();    // the browser fires `close` after close()
   await settle();
   assert.equal(ran.aborted, true);
   assert.equal(panel.open, false);
   assert.equal(statuses.length, 1);    // nothing ended, so no poll asked for the cards
+  // the ✕ (or a tap on the backdrop): closePanel ends it before the close
+  ran = await hold();
+  document.getElementById("panel-close").click();
+  panel.on.close();
+  await settle();
+  assert.equal(ran.aborted, true);
+  assert.equal(panel.open, false);
+  assert.equal(statuses.length, 1);
 }));
 
-test("any other button opens the panel for its run, as before: a finding's, and one in a run's output", () => withQueues(async () => {
+test("a button in an in-place run's output, the detail still shown, runs in place too: in a box nested in the first, the title unchanged", () => withQueues(async () => {
+  const { md, rows } = await openWaiting();
+  const offered = '```action\n{"label": "Restart nmbd", "tool": "unit-restart", "args": {"unit": "nmbd"}}\n```\n';
+  await tapRun(named(rows[0], "A"), [{ out: "Recorded: you picked A.\n\n" + offered }, DONE]);
+  const first = md.children[2];
+  const out = byClass(first, "md")[0];
+  const [inner] = actionRows(out);    // the button the first run's output drew
+  posts.length = 0;
+  confirms.length = 0;
+  await tapRun(named(inner, "Restart nmbd"), [{ out: "restarted\n" }, DONE]);
+  assert.deepEqual(confirms, ["Run unit-restart on hub with unit=nmbd?"]);
+  assert.deepEqual(posts, [{ tool: "unit-restart", args: { unit: "nmbd" }, confirm: true, host: "hub", code: "code-wait" }]);
+  assert.equal(document.getElementById("panel").open, true);
+  assert.equal(document.getElementById("panel-title").textContent, "Waiting for you");    // the detail's, not that run's label
+  assert.deepEqual(kidClasses(md), ["", "actions", "run-in-place", "", "actions"]);    // the detail's rows and its one box
+  assert.equal(md.children[2], first);
+  assert.deepEqual(kidClasses(first), ["dim", "run"]);
+  assert.deepEqual(kidClasses(out), ["", "actions", "run-in-place"]);    // the nested box, right under that output's row
+  const nested = out.children[2];
+  assert.equal(nested.children[0].textContent, "Run unit-restart on hub with unit=nmbd");
+  assert.ok(byClass(nested, "md")[0].html.includes("restarted"), byClass(nested, "md")[0].html);
+  document.getElementById("panel").close();
+  document.getElementById("panel").on.close();
+}));
+
+test("any other button opens the panel for its run, as before: a finding's, and one in its run's output", () => withQueues(async () => {
   await openWaiting();
   const panel = document.getElementById("panel");
   panel.close();
