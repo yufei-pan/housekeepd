@@ -907,7 +907,7 @@ command runs, one `running:` line names it. `hk status` and the dashboard list w
 Claude Code's own `hk` has `HK_AGENT` set, and there `hk` refuses `ask`, `prompt`, `prompts`, `tui`, `tool approve` and
 `tool reject` (the verb as `hk tool` reads it, so `hk tool 7 approve` too): exit 2, with the reason, however the
 command writes them (in any case, quoted, after `--socket` or `--token-file`). Every other line runs as it does without
-`HK_AGENT` (a verb in any case, `--socket` before it, `hk tool <name> <verb>`, `approve` as a reason or a `--replaces`
+`HK_AGENT` (a verb in any case, `--socket` before it, `hk tool <name> off`, `approve` as a reason or a `--replaces`
 value), but its `hk run` refuses a run with no case number in `HK_CASE`. On a note it works on,
 `hk settle <answer>` (with `HK_CASE`; `-` reads stdin, `--` goes before an answer that starts with a dash) closes the
 note with its answer: one Inbox line in the digest and no push. In a conversation the reply itself is the answer, so

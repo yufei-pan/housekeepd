@@ -2524,25 +2524,25 @@ entries go last, in the same commit as the change:
   code passes is not). A caller passed by one property still has one way in.
 
 ## 2026-12-13 A check goes with the rule it served, once what else it held is known
-- Changed: under `HK_AGENT`, `hk` no longer refuses a verb not in lower case (`hk STATUS`, `hk tool Off x`), `--socket` or
-  `--token-file` before the verb, any option between `tool` and its verb, or `hk tool <name> <verb>`: each runs as it
-  does without `HK_AGENT`. `agent_refusal` now runs after `take_globals` and reads the verb from the line `main`
-  dispatches, so what it still refuses (`ask`, `prompt`, `prompts`, `tui`, `tool approve|reject`, in any case, however
-  quoted) is refused with `--socket` or `--token-file` anywhere. The agent's prompt still asks for each verb in lower
-  case straight after `hk`, now because the allow rules for the reads match that spelling (another may wait for a check
-  or a tap), and no longer says that `hk` refuses other spellings. A line where `approve` or `reject` is only the value
-  of `--socket` or `--token-file` (`hk tool 7 --socket approve`) is no longer refused by `agent_refusal`; `hk tool`
-  refuses it as a usage error, and nothing is approved. For `hk tool` the refusal reads the line as `cmd_tool` does
-  (`_tool_words`: the verb and the name in either order) and refuses when the verb is `approve` or `reject`, in any
-  case: its scan of every word, and its exemption after `propose`, are gone. So `hk tool off x approve` (a one-word
-  reason) and a propose whose `--replaces` value is `approve` run as they do without `HK_AGENT`, `hk tool --replaces
-  propose approve 1` is refused in the refusal's own words, and a line `_tool_words` refuses (a usage error) is not
-  refused here: `cmd_tool` raises the same error and nothing runs.
-- Why we had to change: the checks came with the first `agent_refusal` (2026-11-05), so that the ask rules on `hk`
-  verbs could not be dodged by respelling: Claude Code's rules match the words as written. The change "No ask rule of
-  ours where a judge that reads intent decides" (2026-12-13) removed those rules, after the user's words of 2026-12-12
-  ("only ask me permission for stuff the classifier finds potentially dangerous"), and from then on the checks refused a
-  turn's `hk STATUS` or `hk --socket=... status` (exit 2) for nothing a rule needed.
+- Changed: under `HK_AGENT`, `hk` no longer refuses a verb not in lower case (`hk STATUS`, `hk tool Off x`), `--socket`
+  or `--token-file` before the verb, any option between `tool` and its verb, or `hk tool <name> <verb>`: for any verb
+  but the user's, each runs as it does without `HK_AGENT`. `agent_refusal` now runs after `take_globals` and reads the
+  verb from the line `main` dispatches, so what it still refuses (`ask`, `prompt`, `prompts`, `tui`, `tool
+  approve|reject`, in any case, however quoted) is refused with `--socket` or `--token-file` anywhere. The agent's
+  prompt still asks for each verb in lower case straight after `hk`, now because the allow rules for the reads match
+  that spelling (another may wait for a check or a tap), and no longer says that `hk` refuses other spellings. A line
+  where `approve` or `reject` is only the value of `--socket` or `--token-file` (`hk tool 7 --socket approve`) is no
+  longer refused by `agent_refusal`; `hk tool` refuses it as a usage error, and nothing is approved. For `hk tool` the
+  refusal reads the line as `cmd_tool` does (`_tool_words`: the verb and the name in either order) and refuses when the
+  verb is `approve` or `reject`, in any case: its scan of every word, and its exemption after `propose`, are gone. So
+  `hk tool off x approve` (a one-word reason) and a propose whose `--replaces` value is `approve` run as they do without
+  `HK_AGENT`, `hk tool --replaces propose approve 1` is refused in the refusal's own words, and a line `_tool_words`
+  refuses (a usage error) is not refused here: `cmd_tool` raises the same error and nothing runs.
+- Why we had to change: the checks came with the first `agent_refusal` (2026-11-05), so that the ask rules on `hk` verbs
+  could not be dodged by respelling: Claude Code's rules match the words as written. The change "No ask rule of ours
+  where a judge that reads intent decides" (2026-12-13) removed those rules, after the user's words of 2026-12-12 ("only
+  ask me permission for stuff the classifier finds potentially dangerous"), and from then on the checks refused a turn's
+  `hk STATUS` or `hk --socket=... status` (exit 2) for nothing a rule needed.
 - Original design was wrong because: one check did two jobs, and only one was written down. The option-before-the-verb
   check was there for the ask rules, but it also kept the refusal of what is the user's sound: the refusal read the verb
   as the first word typed, while `main` dispatched from the line after `take_globals` had taken `--socket` and
@@ -2551,8 +2551,9 @@ entries go last, in the same commit as the change:
   suite's own servers). The gap between two readings of one line was held shut by a spelling check meant for something
   else. The tool branch had the same flaw in small: it scanned the raw words for `approve` or `reject`, with an
   exemption after `propose`, so `hk tool --replaces propose approve 1` passed the exemption and was stopped only by
-  `cmd_tool`'s unrelated `--replaces` guard, and a real propose with `--replaces approve` was refused.
-- Lesson: when a rule goes, the checks written for it go too, but first run every line each one refused through the
-  code without it and see what runs. A refusal reads the verb from the parse the dispatcher acts on (`take_globals`
-  for the line, `_tool_words` for `hk tool`, the parse `cmd_tool` reads), never from its own reading of the raw line:
-  where the two readings differ, some other check ends up holding the gap, and it goes with whatever it was written for.
+  `cmd_tool`'s unrelated `--replaces` guard, and a real propose written `hk tool --replaces approve propose <folder>`
+  was refused.
+- Lesson: when a rule goes, the checks written for it go too, but first run every line each one refused through the code
+  without it and see what runs. A refusal reads the verb from the parse the dispatcher acts on (`take_globals` for the
+  line, `_tool_words` for `hk tool`, the parse `cmd_tool` reads), never from its own reading of the raw line: where the
+  two readings differ, some other check ends up holding the gap, and it goes with whatever it was written for.
