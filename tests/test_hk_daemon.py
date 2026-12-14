@@ -302,7 +302,7 @@ def test_sigterm_mid_turn_continues_after_the_next_start(daemon, tmp_path):
     clean, and the next start continues the turn with --resume in `turn_mode`."""
     fake = make_fake_claude(tmp_path / "fake", [[{"text": "working"}], [{"text": "working again"}]])    # mid-turn
     with open(daemon.base / "hk.toml", "a") as f:
-        f.write('[agent]\ncommand = "%s"\n' % fake.path)
+        f.write('[agent]\ncommand = "%s"\nturn_mode = "auto"\n' % fake.path)    # not the default
     (daemon.base / "db").mkdir(exist_ok=True)
     store = Store(daemon.base / "db" / "h.sqlite")
     cid = store.add_case(source="note", host="hub", kind="note", ident="n1", title="a note", opened=time.time(),
@@ -333,7 +333,7 @@ def test_sigterm_mid_turn_continues_after_the_next_start(daemon, tmp_path):
     assert wait_for(lambda: ("claude", "working again") in case()[1], 10), daemon.log.read_text()
     argv = fake.spawns()[1]["argv"]
     assert argv[argv.index("--resume") + 1] == session
-    assert argv[argv.index("--permission-mode") + 1] == "default"
+    assert argv[argv.index("--permission-mode") + 1] == "auto"
     assert case()[0]["agent_continued"] == 1
     assert ("agent", "restarted: housekeepd restarted") in case()[1]
     daemon.proc.send_signal(signal.SIGTERM)
@@ -629,7 +629,7 @@ def test_paths_that_cant_be_made_arent_fatal(daemon):
 def test_the_daemon_has_a_scout_loop(daemon, tmp_path):
     fake = make_fake_claude(tmp_path / "fake", [[{"text": "Looked."}, {"result": "success", "text": "Looked."}]])
     with open(daemon.base / "hk.toml", "a") as config:
-        config.write('[agent]\ncommand = "%s"\n[scout]\nat = "00:00"\n' % fake.path)
+        config.write('[agent]\ncommand = "%s"\nturn_mode = "auto"\n[scout]\nat = "00:00"\n' % fake.path)
     daemon.start()
 
     def seen():
@@ -637,7 +637,7 @@ def test_the_daemon_has_a_scout_loop(daemon, tmp_path):
         return status["scout"]["last_at"] or any(c["kind"] == "scout" for c in status["open_cases"])
     assert wait_for(seen, 30), daemon.log.read_text()
     assert wait_for(lambda: daemon.get("/api/status")["scout"]["last_line"] == "Looked.", 30), daemon.log.read_text()
-    assert fake.mode(0) == "default"    # `[agent] turn_mode`, as every turn
+    assert fake.mode(0) == "auto"    # `[agent] turn_mode`, as every turn
 
 
 def test_a_queued_push_leaves_within_about_a_second(daemon):

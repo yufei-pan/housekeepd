@@ -726,6 +726,7 @@ def test_a_word_typed_to_a_live_scout_while_the_daemon_stops_stays_the_looks(run
         assert is_the_scouts(fake.spawns()[1])
         wait_until(lambda: said(fake, 1))
         assert said(fake, 1) == [agentrules.restart_message("also look at the backups")]
+        assert len(said(fake, 0)) == 1    # the old process, gone now, never took it: only the look's first message
         settle(again, clock, cid)
         assert row(again, cid)["close_reason"] == "looked" and row(again, cid)["agent_reply"] == 0
     finally:

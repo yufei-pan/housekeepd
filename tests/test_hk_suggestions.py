@@ -1024,6 +1024,25 @@ def test_every_spawn_on_a_suggestion_runs_in_turn_mode(live, tmp_path, road):
         assert sum(counts) == 1
 
 
+@pytest.mark.parametrize("kind", ["scout", "ask", "note", "security"])
+def test_a_typed_reply_on_any_other_case_runs_in_turn_mode(live, kind):
+    live.agent.config.agent.turn_mode = "auto"    # not the default, so the reply's spawn shows it took the key
+    live.play(GOOD, GOOD)
+    now = time.time()
+    if kind == "scout":
+        cid = live.cases.open_scout(now)
+    elif kind == "ask":
+        cid = live.cases.open_ask("what is this?", now)
+    elif kind == "note":
+        cid = live.cases.open_note("a note", now=now, host="hub")
+    else:    # a scout's own security matter is a case of its own kind, not a suggestion
+        cid = filed(live.cases, running_scout(live.cases, now), now=now, security=True)
+    assert live.store.case(cid)["kind"] == kind
+    live.agent.ask(cid, "why?", now)
+    turn_ended(live, cid)
+    assert [mode for _, mode in spawns_on(live, cid)] == ["auto"]
+
+
 def test_accept_after_a_conversation_resumes_it(live):
     live.play(GOOD, GOOD)
     cid = idea_in(live)
@@ -1136,6 +1155,7 @@ def wait_gone(live, cid):
 def test_accept_told_to_a_process_that_dies_before_it_reads_it_is_sent_again(live, tmp_path, monkeypatch, ending, after):
     """The process's last event was a good result (or a limit), so nothing proves the CLI took the words: a result older
     than they are proves nothing of them. Without this the row reads idle and ok, with no line and no retry."""
+    live.agent.config.agent.turn_mode = "auto"    # not the default, so the repeat shows it took the key
     live.agent.CLOSE_GRACE_S = 60    # the process stays open after its result, as a background task keeps it
     gate = tmp_path / "gate"
     result = {"emit": "limit"} if ending == "a limit" else {"emit": "good"}
@@ -1150,7 +1170,7 @@ def test_accept_told_to_a_process_that_dies_before_it_reads_it_is_sent_again(liv
     gate.write_text("")
     wait_until(lambda: any(e.get("spawn") == 1 and e.get("read") for e in log()))
     [again] = [e for e in log() if e.get("spawn") == 1]
-    assert ACCEPT_WORDS in again["read"] and again["mode"] == "default"    # a repeat, in `turn_mode` as every turn
+    assert ACCEPT_WORDS in again["read"] and again["mode"] == "auto"    # a repeat, in `turn_mode` as every turn
     wait_gone(live, cid)
 
 

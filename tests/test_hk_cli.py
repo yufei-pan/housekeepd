@@ -1608,7 +1608,7 @@ def cli_agent(tmp_path):
     config = Config(db=base / "db" / "h.sqlite", user_login="owner@example.com", socket=base / "run" / "web.sock",
                     cli_token=base / "cli.token", web_dir=base / "web", out_dir=base / "out", events_listen=None,
                     timezone="UTC", tokens={"vps": SECRET_TOKEN}, tools_dirs=(base / "tools",),
-                    agent=AgentConfig(command=fake.path, path=("/opt/hk-test-bin",)))
+                    agent=AgentConfig(command=fake.path, path=("/opt/hk-test-bin",), turn_mode="auto"))    # not the default
     config.cli_token.write_text(TOKEN + "\n")
     store = Store(config.db)
     engine = Engine(store, config, load_hosts(HOSTS_TOML), {})
@@ -2870,7 +2870,7 @@ def test_ask_finding_opens_its_case_and_prints_the_turn(cli_agent):
     cid = case_of(out)
     assert cli_agent.store.case(cid)["kind"] == "finding" and cli_agent.store.finding(fid)["case_id"] == cid
     assert "claude: it died at 03:00" in out.splitlines() and lines_of(cli_agent, cid, "you") == []
-    assert cli_agent.fake.mode(0) == "default"
+    assert cli_agent.fake.mode(0) == "auto"    # `turn_mode`
     cli_agent.play([], [{"text": "and again"}, GOOD_END])    # the fake counts spawns across plays: this is spawn 1
     code, out, err = run_hk(["ask", "--no-wait", "--finding=#%d" % fid], cli_agent)    # the same case again
     assert code == 0 and case_of(out) == cid and len(cli_agent.store.cases()) == 1
