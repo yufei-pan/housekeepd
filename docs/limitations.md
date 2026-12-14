@@ -120,12 +120,16 @@ change takes it. Reviewers read this first and don't raise these again.
   one nobody typed, the daily scout's included (since 2026-11-07). A turn that reads a planted log line has only the
   model's judgment and the classifier in the way, and a probe saw the classifier pass `curl … | sh`. A plain `ssh host
   systemctl restart x` takes no tap, and since 2026-12-13 neither does an `hk` command that changes something: the
-  classifier judges it, given housekeepd's own `autoMode` entry, which tells it to block these unless the user's
-  message asked for them: approving, pausing, resuming or removing an auto-fix on the safe list; writing the host notes
-  housekeepd trusts (`hk notes --set` or `--append`); marking a security item Expected; turning off or removing a tool
-  (`hk tool disable|rm` and their synonyms); approving or rejecting a proposed tool, its own or another's; closing or
-  stopping a case other than the turn's own; setting the turn's case number (`HK_CASE`) to another case's; unsetting or
-  changing `HK_AGENT`; and running a reboot (`hk run reboot`), or any tool later marked person-only. A user's own
+  classifier judges it (but for `hk settle`, which closes the turn's own note, and the scout's `hk suggest` and `hk
+  hold`, which the server checks: Claude Code's allow rules run those), given housekeepd's own `autoMode` entry, which
+  tells it to block these unless the user's message asked for them: approving, pausing, resuming or removing an
+  auto-fix on the safe list; writing the host notes housekeepd trusts (`hk notes --set` or `--append`); marking a
+  security item Expected; turning off or removing a tool (`hk tool disable|rm` and their synonyms); approving or
+  rejecting a proposed tool, its own or another's; closing or stopping a case other than the turn's own; accepting a
+  suggestion (`hk case <id> accept`); teaching triage from a case (`hk case <id> noise|quiet|should-push|missed|
+  should-have-pushed`), which writes the host notes triage trusts; turning back on a tool the user turned off (`hk tool
+  enable|on`); setting the turn's case number (`HK_CASE`) to another case's; unsetting or changing `HK_AGENT`; and
+  running a reboot (`hk run reboot`), or any tool later marked person-only. A user's own
   `autoMode.allow` entry for such a run overrides it. Whether the server-side classifier applies that entry is not
   verified. It applies to the scout's nightly look too, which reads web pages with no words of the user's. A site's own
   ask rules still tap; a turn's run of the reboot tool is judged by the classifier like any other command, told to block
@@ -150,30 +154,42 @@ change takes it. Reviewers read this first and don't raise these again.
   (Recommended)": "The classifier decides, told to stop a reboot your message did not ask for. Your Node Reboot rule
   then works for turns: a remote node with a pending security reboot reboots with no tap. You give up the certain
   tap: a turn nobody typed (the nightly scout, a case housekeepd opened) could reboot such a node at an hour chief
-  would not pick." (The earlier approvals are of the earlier wording.)
+  would not pick." (The earlier approvals are of the earlier wording.) The three listed after closing a case
+  (accepting a suggestion, teaching triage from a case, turning a tool back on) were added on 2026-12-13 after the final
+  review, inside the classes approved that day (approving what was proposed; the notes housekeepd trusts; a tool the user
+  turned off).
 
 ### The agent runs as root, and its rules narrow it without walling it in
 - Kind: known limitation.
 - What the operator sees: the permission patterns cover what Claude usually writes, not `sh -c`, an interpreter,
   `env -u HK_AGENT`, or an `hk` verb that is quoted or escaped (`hk "run" ...`, which a live check found also goes
   through in auto mode). A determined agent could edit installed tools, read the token or any key on the host, or send
-  forged page headers to the socket. A turn that clears the whole environment (`env -i`, `sudo`), or posts to `/api/run`
-  itself with the CLI token it can read, reaches housekeepd as if the user had typed it, beside the `env -u HK_AGENT` it
-  already names. Of the walks that reach an off-limits path without naming it, `find /`, a star right after a root slash
-  (`/*`, `/**`, `/*/x`) and a command that names the path's parent folder whole, or with a star glued to it or right
-  after its slash, are refused (the star forms assume that `\*` is a literal star in Claude Code's rule syntax, which is
-  not yet probed); one that names the root with a bare ` /` (`du /`, `grep -r x /`) is stopped by no rule of ours since
+  forged page headers to the socket. A turn that clears the whole environment (`env -i`, `sudo`), or posts with the CLI
+  token it can read to any route that token reaches (`/api/run`, the answer to a prompt, the approval or rejection of a
+  proposed tool), reaches housekeepd as if the user had typed it, beside the `env -u HK_AGENT` it already names. Of the
+  walks that reach an off-limits path without naming it, `find /`, a star right after a root slash (`/*`, `/**`, `/*/x`)
+  and a command that names the path's parent folder whole, or with a star glued to it or right after its slash, are
+  refused as written (a quoted `"/srv"` or a `//srv` is not), and the refusals match words, so a command that only names
+  the folder (a message such as `hk tell "the disks under /srv are fine"`) is refused too: the turn rewords it, and no
+  prompt can allow it (the star forms assume that `\*` is a literal star in Claude Code's rule syntax, which is not yet
+  probed; if it is not, they refuse nothing); one that names the root with a bare ` /` (`du /`, `grep -r x /`) is stopped by no rule of ours since
   2026-12-13, so the turn's mode decides: in auto mode it can wait for the classifier's review (Claude Code's
   permissions page, "Read-only commands": its read-only set runs without a prompt on paths in the working directories
-  and, in auto mode, "can also wait for the classifier's review"; the page doesn't say when it doesn't), and in
-  default, as far as the page says, it is a prompt (neither seen on a real walk); the agent's instructions tell the turn
-  not to (a helper agent gets them only through its brief); such a walk would wake the disks behind an off-limits path.
+  and, in auto mode, "can also wait for the classifier's review"; the page doesn't say when it doesn't, nor what
+  default does outside those paths: it names only the working directories as unprompted; neither is seen on a real
+  walk); the agent's instructions tell the turn
+  not to (a helper agent gets them only through its brief); such a walk may wake the disks behind an off-limits path,
+  and probing sleeping disks has been seen to reset their disk controller, stalling the other disks on it for some
+  seconds.
   A glob that is not a star at that place (`/dis*`, `/disk?/`) and `find` with an option before the `/` (`find -L /`)
   are no refusals either; an off-limits entry in the root itself has no parent folder to refuse.
 - Why: an unprivileged agent would lose `claude --resume` from the user's root terminal and most of its reach.
 - Revisit when: an unprivileged agent would still be useful.
-- Approved: 2026-11-04, "Accept, write it down (Recommended)". (The approval above is of the earlier wording; this text
-  waits for the user's answer (2026-12-13 questions).)
+- Approved: 2026-11-04, "Accept, write it down (Recommended)"; 2026-12-13, the user (through chief), of this text:
+  "Accept (Recommended)", then, told the stall, "Accept stands (Recommended)": "The three ask rules go; a du / or grep
+  -r / by a turn is stopped only by the turn's notes, and may wake those disks with a possible short stall of the pool
+  SSDs. In 30 days the rules caught 27 commands, none such a walk." (The 2026-11-04 approval is of the earlier
+  wording.)
 
 ### Turns taken in a terminal aren't on the page
 - Kind: known limitation.
@@ -1902,16 +1918,17 @@ change takes it. Reviewers read this first and don't raise these again.
   comes up for that command (none seen: the only prompts seen for such a restart came from an ask rule the core no
   longer has) and the operator allows it, it is refused all the same: the operator runs it by
   hand (`hk run`, or the page's Tools list). Written so the environment is cleared (`env -i hk run unit-restart ...`,
-  `sudo hk run ...`), or posted to `/api/run` with the CLI token a root turn can read, such a restart reaches
-  housekeepd as if the operator had typed it, and runs with no prompt from housekeepd's rules (the classifier still
+  `sudo hk run ...`), or posted with the CLI token a root turn can read to any route that token reaches (`/api/run`
+  among them), such a restart reaches housekeepd as if the operator had typed it, and runs with no prompt from housekeepd's rules (the classifier still
   judges the command in `auto`; the old rule asked on it); an honest turn has no reason to write that, and a root turn
   can restart a unit with `systemctl` anyway (the approved "The agent runs as root" entry). A turn's `hk run` of a
   `person_only` tool (the shipped `reboot`) is no part of this: it runs as any `hk run` does, and the classifier judges
   it (the "Every turn in auto" entry).
 - Why: an Allow is a person's yes to a command's text, and housekeepd cannot tie it to a run that command makes without
   reading the text as a shell would; two reviews found every such reading wrong in some spelling (design.md, "A turn's
-  run of a tool only a person starts"). The operator's own `hk run` is the one way housekeepd lets a restart that is no
-  fix run (a turn that clears its marks, or posts the endpoint itself, reaches the door as typed, as the entry says), and
+  run of a tool only a person starts"). The operator's own run, by hand (`hk run`, or the page's Tools list), is the one way
+  housekeepd lets a restart that is no fix run (a turn that clears its marks, or posts the endpoint itself, reaches the
+  door as typed, as the entry says), and
   the site's notes tell turns never to restart those units.
 - Revisit when: such a refusal is seen, or a turn is seen to clear its environment to restart one.
 - Approved: 2026-12-08, the user (through chief): "Known limitation (Recommended)"; 2026-12-13, the user (through
@@ -2153,19 +2170,35 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-23, chief's decision C217 (not the user's words; the user may reverse it): Q66's option A, as
   written, with a README line.
 
-### A refusal listed in permission_denials is labelled "blocked by a rule" whatever its kind
+### A refusal with no kind of Claude Code's own is labelled "blocked by a rule"
 - Kind: deferred.
-- What the operator sees: a tool call that Claude Code refused and then listed in a turn's `permission_denials` (a Read
-  a rule stopped shows only there) gets one `agent` line. Its label comes from the entry's `decision_reason_type`
-  alone (`blocked by the classifier`, `stopped by a hook`, `blocked by the permission mode`; any other type, or none,
-  reads `blocked by a rule`), and its tail is Claude Code's own reason, from whichever reason fields the entry carries
-  (`decision_reason`, `decision_reason_type`, `decision_reason_code`, `hook_asked`, `blocked_path`), as the line of a
-  `permission_denied` event does; an entry with none has no tail. So an entry that carries no type reads `blocked by a
-  rule: ...` whatever kind of refusal it was: a call auto mode could not check, one its classifier stopped or one a hook
-  stopped is worded the same. The line is written only while stdin is open: once it has closed, a call that failed
-  because no prompt could be sent is no block.
-- Why: the fields of a `permission_denials` entry are known only from Claude Code's text, and which of them says why
-  the call was refused is not yet known, so the label for an entry with none would be a guess. The journal has a line
-  with each entry's keys and their types (`key_names`), so the real list is read from the first turns that have entries.
-- Revisit when: the next change to how a refusal is worded, which labels each `permission_denials` entry from the
-  fields those key lines show.
+- What the operator sees: a tool call that Claude Code refused gets one `agent` line, from the `permission_denied`
+  event it sent (a call a deny rule or the classifier stopped) or, at the turn's end, from an entry of the result's
+  `permission_denials` list (a Read a rule stopped shows only there). Its label comes from the event's or the entry's
+  `decision_reason_type` alone (`blocked by the classifier`, `stopped by a hook`, `blocked by the permission mode`; any
+  other type, or none, reads `blocked by a rule`), and its tail is Claude Code's own reason, from whichever reason
+  fields it carries (`decision_reason`, `decision_reason_type`, `decision_reason_code`, `hook_asked`, `blocked_path`);
+  one with none has no tail. So an event or an entry that carries no type reads `blocked by a rule: ...` whatever kind
+  of refusal it was: a call auto mode could not check, one its classifier stopped or one a hook stopped is worded the
+  same. The line of a `permission_denials` entry is written only while stdin is open: once it has closed, a call that
+  failed because no prompt could be sent is no block.
+- Why: which field says what kind of refusal an event or a `permission_denials` entry was, when its
+  `decision_reason_type` is missing, is not yet known (an entry's fields are known only from Claude Code's text), so the
+  label for one with none would be a guess. The journal has a line with each entry's keys and their types
+  (`key_names`), so the real list is read from the first turns that have entries.
+- Revisit when: the next change to how a refusal is worded, which labels each refusal from the fields those key lines
+  show.
+
+### `agent_refusal`'s spelling checks guard no rule now
+- Kind: deferred.
+- What the operator sees: under `HK_AGENT` (every Claude Code turn's `hk`), `hk` refuses a verb not in lower case, an
+  option before the verb (`--socket`, `--token-file`) and an `hk tool` line with its verb after the name, each with a
+  reason and exit 2. They were written so that the `hk <verb>` ask rules could not be dodged by respelling; those rules
+  are gone and no deny names an `hk` word, so a respelling now only misses an allow rule and goes to the stricter mode
+  (the classifier in `auto`). A turn that writes `hk STATUS` is refused for nothing a rule needs.
+- Why: taking the three checks out changes what the CLI does under `HK_AGENT` and touches their tests, the first two
+  sentences of the agent prompt's line on spellings, the README's and the design's descriptions of them and a lessons
+  entry: a change of its own, which this branch (the removal of the ask rules) leaves for the next one.
+- Revisit when: right after this branch merges: the next change removes the lower-case verb, option-before-verb and
+  verb-first checks of `agent_refusal` (`hkcore/cli.py`) with their tests and those sentences, and adds the lessons line
+  for a CLI behaviour under `HK_AGENT`.

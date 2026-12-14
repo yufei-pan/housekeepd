@@ -1039,6 +1039,9 @@ entries go last, in the same commit as the change:
 - Lesson: ask a rule at the one place an action starts and again wherever the thing it forbids is drawn, and store no answer
   to it: a stored answer outlives the rule and goes stale. "By hand" is said by the request that is the user's own word,
   never read from what a request lacks, and an argument that carries a safety rule has no default.
+- Amended 2026-12-06 and 2026-12-13: a run that names a case was taken as by hand from 2026-12-06 while a command a
+  person allowed ran, and is not any more ("An Allow on a command's text can't be bound to a run: one gate judges the
+  command", 2026-12-13); a restart that is no fix is refused for any run that names a case.
 
 ## 2026-11-14 A record remembered per thing but shown grouped carries its group in its key
 - Changed: the CVE watch's item keys gained their carrier, the thing you fix: `cve:<tier>:<ID>` became
@@ -1463,6 +1466,9 @@ entries go last, in the same commit as the change:
   closed, so a caller that forgets it is refused. A door this way is no wall against a process that can use that channel
   itself (a root process on the host): say so where the door is described. Sharpens 2026-11-13 "The no-restart list is
   asked at the one door..." ("By hand" is said by the request that is the user's own word).
+- Superseded in part 2026-12-13: the `person_only` half. A turn's `hk run` of a `person_only` tool (the reboot) passes
+  the door as any `hk run` does, and the permission mode judges the command ("An Allow on a command's text can't be bound
+  to a run: one gate judges the command"); the `page_only` mark stands as written here.
 
 ## 2026-11-17 A word leaves the held list when Claude Code says it started it
 - Changed: housekeepd reads one `command_lifecycle` frame, state `started`, for a uuid it gave one of its lines (probed
@@ -2215,6 +2221,8 @@ entries go last, in the same commit as the change:
 - Lesson: before a door refuses a whole class of caller, look for an approval some of its requests already carry, from
   a control the program drew itself, and let the door read that approval while the act it was given for runs, rather
   than the caller's class.
+- Superseded 2026-12-13 by "An Allow on a command's text can't be bound to a run: one gate judges the command": the
+  window is gone, and so is the door's reading of what a person allowed.
 
 ## 2026-12-06 A person's own look closes on their word
 - Changed: a `finding` case that a person's Look into it opened on a warn or a fail, while it is still linked to that
@@ -2297,8 +2305,8 @@ entries go last, in the same commit as the change:
   flag where a sentence was read, `hook_asked` for one, is skipped by the reason line, so only its key line, as
   `hook_asked:bool`, shows it).
 - Why we had to change: the user, 2026-12-12, after 19 prompts from review subagents in one evening: "I cannot be
-  expected to be there and keep pressing allow. ... only ask me permission for stuff the classifier finds potentially
-  dangerous. all permission prompts need a reason why the classifier thinks this may need my approval." Nothing
+  expected to be there and keep pressing allow. ... only ask me permission for stuff the classifier find potentially
+  dangerous. all permission prompt need a reason why does the classifier thinks this may need my approval." Nothing
   kept said why any of the 19 had asked, so neither the person at the tap nor a later look at which prompts could go had
   anything to judge by.
 - Original design was wrong because: the row kept what was asked (the command, Claude's description of it) and dropped
@@ -2432,10 +2440,15 @@ entries go last, in the same commit as the change:
   it or right after its slash (asked before). What is the user's stays with the CLI, for every way of writing it
   (`agent_refusal`: `ask`, `prompt`, `prompts`, `tui`, `tool approve|reject`), and so does a run that names no case
   (`hk run` with `HK_AGENT` set and no case number in `HK_CASE` is refused): a deny on those words refused a harmless
-  search for them and passed a spelling it hadn't thought of. A new key, `autoMode`, gives Claude Code's auto mode
+  search for them and passed a spelling it hadn't thought of. A turn that clears `HK_AGENT` (`env -u`, `env -i`,
+  `sudo`) or posts to the server with the CLI token it can read reaches the CLI or the server as a typed command and
+  can answer its own prompt: the approved root class, with no ask rule left, and the classifier is told of it
+  (unsetting or changing `HK_AGENT`). A new key, `autoMode`, gives Claude Code's auto mode
   classifier its own rules (`$defaults`) and one `soft_deny` entry for housekeepd's standing changes (a safe-list
-  approval, an Expected, the trusted host notes, turning off or removing a tool, approving or rejecting a proposed
-  one, closing another case, `HK_AGENT`), unless the user's own message asked for it. A site settings file's `autoMode`
+  approval, an Expected, the trusted host notes, which teaching triage from a case also writes, accepting a suggestion,
+  turning a tool off, removing it or back on, approving or rejecting a proposed one, closing another case, setting
+  `HK_CASE` to another case's number, unsetting or changing `HK_AGENT`, and running a reboot or any tool later marked
+  person-only), unless the user's own message asked for it. A site settings file's `autoMode`
   is checked for its shape as its rule lists are (an object; each of `environment`, `allow`, `soft_deny` and
   `hard_deny` a list of strings) and joined list by list after the core's, with `$defaults` once at the front of each
   (a list without it would replace Claude Code's own): before, the key passed through as the site gave it, and
@@ -2444,7 +2457,7 @@ entries go last, in the same commit as the change:
   prompt's reason is.
 - Why we had to change: the user, 2026-12-12: "I cannot be expected to be there and keep pressing allow. as
   realistically I don't have time to read 120 lines of python and approve every 5 seconds. I am just going to press
-  allow. So this design must not continue. only ask me permission for stuff the classifier finds potentially
+  allow. So this design must not continue. only ask me permission for stuff the classifier find potentially
   dangerous." In the 30 days to 2026-12-13 housekeepd's turns raised 137 prompts (87 commands, 50 questions); of the 87
   command prompts 80 were allowed, and about 71 came from housekeepd's own ask rules (27 from the rules on the root,
   all from subagents: a `cd /` and " / " inside a search pattern; 44 from `hk` words, such as `hk case 12` and `hk tell
@@ -2493,11 +2506,11 @@ entries go last, in the same commit as the change:
   needs a parse of text, the approval is the wrong thing to read.
 
 ## 2026-12-13 A door that passes a caller on one property also refuses the routes that skip the rest
-- Changed: `Engine.run_now`'s hold door refuses a run of the hold tool that names a case when the run is `by_hand`
-  (`hk run update-hold` from any turn, the scout's own included), as well as when the case is no running scout turn's
-  (`no_scout_turn`, the code kept; the words for the first say that a turn holds with `hk hold`, which gives the weigh's
-  start itself). A typed run names no case and is as before; `Engine.hold`'s own run names the scout's case and is not
-  `by_hand`, so it is unchanged.
+- Changed: `Engine.run_now`'s hold door refuses every run of the hold tool that names a case but `Engine.hold`'s own
+  (`hk run update-hold` from any turn, the scout's own included, `by_hand` or not: `no_scout_turn`, the code kept; the
+  words say that a turn holds with `hk hold`, which gives the weigh's start itself). A typed run names no case and is as
+  before; `Engine.hold`'s own run names the scout's case and says so with `via_hold`, a keyword only it sets, so it is
+  unchanged.
 - Why we had to change: the door passed any run that named the running scout turn's case, so the scout's
   `hk run update-hold ... weigh_start=<now>` wrote a hold after that night's run had begun, skipping what `Engine.hold`
   does for a turn's hold: the `[scout] at` check, the redaction of the reason, and the weigh's start, which is the
@@ -2506,5 +2519,6 @@ entries go last, in the same commit as the change:
   route the run came by; the rest of the checks lived in one route only, so every other route to the tool passed the
   door and missed them.
 - Lesson: where a rule's checks sit in one route (`Engine.hold`), let the door refuse every other route to the tool for
-  that kind of caller, not only the callers that fail the test it asks. A caller passed by one property still has one
-  way in.
+  that kind of caller, not only the callers that fail the test it asks, and tell the route by what a request can't send,
+  not by a field it sets (a `by_hand` or a case a request carries is the request's word; a keyword only the route's own
+  code passes is not). A caller passed by one property still has one way in.
