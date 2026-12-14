@@ -1,6 +1,8 @@
-"""`make install` (the public Makefile), staged into a DESTDIR. These tests never touch the live system: _make checks
-the dry run before every real run (every absolute path it would write is under DESTDIR), and a systemctl that always
-fails is first on PATH, so a call that slipped through could not reload or restart anything."""
+"""`make install` (the public Makefile), staged into a DESTDIR. These tests aim never to touch the live system: _make
+checks the dry run before every real run (each absolute path `make -n` prints is under DESTDIR), and a systemctl that
+always fails is first on PATH, so a call that slipped through could not reload or restart anything. The check reads only
+the printed absolute paths: a relative write, a path built at run time (`"$$P"/y`) or `DESTDIR/../x` is beyond it. The
+complete guard is a read-only root; until then run this suite in a container, as nobody."""
 import os
 from pathlib import Path
 import re
@@ -19,23 +21,26 @@ def _env(tmp_path, **extra):
     log = tmp_path / "systemctl.log"
     (stub / "systemctl").write_text('#!/bin/sh\necho "$@" >> %s\nexit 1\n' % shlex.quote(str(log)))
     (stub / "systemctl").chmod(0o755)
-    env = dict(os.environ, PATH="%s:%s" % (stub, os.environ.get("PATH", "/usr/bin:/bin")), **extra)
+    # GIT_OPTIONAL_LOCKS=0: without it the Makefile's `git status` refreshes (rewrites) the checkout's .git/index,
+    # which as root on the host changes the live checkout
+    path = "%s:%s" % (stub, os.environ.get("PATH", "/usr/bin:/bin"))
+    env = dict(os.environ, PATH=path, GIT_OPTIONAL_LOCKS="0", **extra)
     return env, log
 
 
 def _make(dest, env, *args):
-    """`make [args] install DESTDIR=dest`. Every real run (no -n) is made only after the dry run has shown that each
-    path it would write is under dest, so no test can skip the check: a recipe line that lost its $(DESTDIR) would
-    otherwise write the live install when the suite runs as root."""
+    """`make [args] install DESTDIR=dest`. Every real run (no -n) is made only after a dry run with the same args has
+    shown that each absolute path `make -n` prints is under dest, so no test can skip the check: a recipe line that lost
+    its $(DESTDIR) would otherwise write the live install when the suite runs as root."""
     if "-n" not in args:
-        _dry_run_stays_under(dest, env)
+        _dry_run_stays_under(dest, env, *args)
     return subprocess.run(["make", "--no-print-directory", "-C", str(HK), *args, "install", "DESTDIR=%s" % dest],
                           env=env, capture_output=True, text=True, timeout=120)
 
 
-def _dry_run_stays_under(dest, env):
-    """`make -n install` prints only paths under DESTDIR (and /dev/null for silenced git errors)."""
-    r = _make(dest, env, "-n")
+def _dry_run_stays_under(dest, env, *args):
+    """`make -n install` prints only absolute paths under DESTDIR (and /dev/null for silenced git errors)."""
+    r = _make(dest, env, "-n", *args)
     assert r.returncode == 0, r.stderr
     words = re.split(r"[\s;|&<>(){}\"'=]+", r.stdout)
     outside = [w for w in words if w.startswith("/") and w not in ("/dev/null", str(dest))
