@@ -1542,7 +1542,7 @@ def test_what_an_agent_needs_is_not_refused():
     (["--socket={sock}", "--token-file={token}", "LIST"], 0), (["--token-file", "{token}", "ls"], 0),
     (["RUN", "x"], 0), (["--socket={sock}", "run", "x"], 0), (["Run", "nope"], 2)])    # 1: status's "needs you"
 def test_a_verb_in_any_case_or_after_an_option_runs_under_hk_agent_as_without_it(srv, argv, code):
-    """No permission rule names an `hk` verb that a respelling could dodge, so under `HK_AGENT` a verb not in lower case
+    """No ask or deny rule names an `hk` verb, so under `HK_AGENT` a verb not in lower case
     and `--socket` or `--token-file` before the verb reach the command, which answers as it does without `HK_AGENT`."""
     srv.engine.runs["x"] = FakeRun(lines=["ran\n"])
     argv = [a.format(sock=srv.sock, token=srv.token_file) for a in argv]

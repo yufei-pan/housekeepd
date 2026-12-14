@@ -2524,7 +2524,7 @@ entries go last, in the same commit as the change:
   code passes is not). A caller passed by one property still has one way in.
 
 ## 2026-12-13 A check goes with the rule it served, once what else it held is known
-- Changed: under `HK_AGENT`, `hk` no longer refuses a verb not in lower case (`hk RUN x`, `hk tool Off x`), `--socket` or
+- Changed: under `HK_AGENT`, `hk` no longer refuses a verb not in lower case (`hk STATUS`, `hk tool Off x`), `--socket` or
   `--token-file` before the verb, any option between `tool` and its verb, or `hk tool <name> <verb>`: each runs as it
   does without `HK_AGENT`. `agent_refusal` now runs after `take_globals` and reads the verb from the line `main`
   dispatches, so what it still refuses (`ask`, `prompt`, `prompts`, `tui`, `tool approve|reject`, in any case, however

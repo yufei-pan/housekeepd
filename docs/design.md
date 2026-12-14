@@ -3785,7 +3785,7 @@ so an option before the verb hides nothing (`hk --socket "$HK_SOCKET" tool appro
 that refuses them, for every way of writing them (a wrapper, a path, a quote, a case): the turn's deny rules name none
 of these words, since a rule on words refuses a harmless search for them and passes a spelling it did not think of.
 Every other spelling runs as it does without `HK_AGENT` (`hk STATUS`, `hk --socket=... status`, `hk tool <name> off`):
-no permission rule names an `hk` verb that a respelling could dodge, and a respelled read only misses its allow rule
+no ask or deny rule names an `hk` verb, and a respelled read only misses its allow rule
 and goes to the mode. `env -u HK_AGENT` clears the mark this checks, and
 docs/limitations.md says so (the approved "The agent runs as root" class). `hk run` and the other verbs that change
 something are not refused: whether one asks is Claude Code's rule, not `hk`'s, except that `cmd_run` itself refuses
