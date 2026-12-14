@@ -359,6 +359,11 @@ html:has(dialog.panel[open]) { overflow: hidden; }
 .prun h3 { margin: 14px 0 0; font-size: 1em; }
 .run-foot { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
 .run-foot.bad { color: var(--red); }
+/* A button's run in a card's detail, right under its row: a line at its left (3px and 10px, as a safe offer's) sets it
+   apart from the detail around it; 6px over it, as over an offer's row, and 10px under it, as over a detail's heading.
+   Its output is a .md inside the detail's own, so it keeps the detail's size, not 0.92 of it again. */
+.run-in-place { border-left: 3px solid var(--line); padding: 0 10px; margin: 6px 0 10px; }
+.run-in-place .md { font-size: 1em; }
 
 /* -- cases ------------------------------------------------------------------------------------------- */
 
