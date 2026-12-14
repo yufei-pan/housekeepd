@@ -180,8 +180,8 @@ def flag(argv, name):
 
 
 def modes(fake):
-    """Each spawn's `--permission-mode`, in order. A test that claims a spawn's mode runs with `turn_mode` "auto", which
-    is not the default: the built-in value also read as "the mode it was typed in" before `typed_mode` went."""
+    """Each spawn's `--permission-mode`, in order. A test that claims a spawn's mode sets `turn_mode` to "auto", not the
+    built-in "default", so a spawn that runs in "default" fails the check."""
     return [flag(s["argv"], "--permission-mode") for s in fake.spawns()]
 
 
@@ -228,7 +228,9 @@ def test_argv_and_env_are_exact(runner, fake, clock, tmp_path):
 def test_an_ask_a_look_a_tell_a_pick_up_and_a_reply_each_start_in_turn_mode(tmp_path, fake, clock, marks, mode):
     """One mode for every turn: typed words, a person's look, a tell, a pick-up and a typed reply's resume all run in
     `turn_mode`; only the person mark tells the typed ones apart. The other starts (a restart, a carry-on at the limit's
-    reset, a held word at a close, a dequeue, a scout's look) are pinned where they are tested, in `auto`."""
+    reset, a held word at a close, a dequeue, a scout's look) are pinned where they are tested, in `auto`. The `auto` arm
+    is the one the old code fails (its typed words ran in `typed_mode`); the `default` arm guards a spawn hard-coded to
+    `auto`."""
     runner = make_runner(tmp_path, fake.path, clock, turn_mode=mode)
     runner.cases.agent = runner
     play(fake, GOOD, GOOD, GOOD, GOOD, GOOD)

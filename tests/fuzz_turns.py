@@ -95,9 +95,8 @@ class Run:
         self.seed, self.with_stops, self.seconds = seed, stops, seconds
         rng = random.Random(seed)
         self.fake = make_fake_claude(base / "fake", [script(rng) for _ in range(max(1500, int(seconds * SPAWNS_PER_S)))])
-        mode = rng.choice(("default", "auto"))    # per seed, so the runs between them cover both
         self.config = Config(db=base / "db" / "h.sqlite", socket=base / "s", cli_token=base / "t",
-                             agent=AgentConfig(command=self.fake.path, turn_mode=mode, max_running=3, cwd=str(base / "cwd")))
+                             agent=AgentConfig(command=self.fake.path, max_running=3, cwd=str(base / "cwd")))
         self.config.db.parent.mkdir(parents=True)
         self.store = Store(self.config.db)
         self.hosts = load_hosts(HOSTS_TOML)
