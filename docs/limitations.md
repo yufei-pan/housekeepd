@@ -175,9 +175,9 @@ change takes it. Reviewers read this first and don't raise these again.
   probed; if it is not, they refuse nothing); one that names the root with a bare ` /` (`du /`, `grep -r x /`) is stopped by no rule of ours since
   2026-12-13, so the turn's mode decides: in auto mode it can wait for the classifier's review (Claude Code's
   permissions page, "Read-only commands": its read-only set runs without a prompt on paths in the working directories
-  and, in auto mode, "can also wait for the classifier's review"; the page doesn't say when it doesn't, nor what
-  default does outside those paths: it names only the working directories as unprompted; neither is seen on a real
-  walk); the agent's instructions tell the turn
+  and, in auto mode, "can also wait for the classifier's review"; the page doesn't say when it doesn't; for default
+  (Manual mode) it says most of these commands prompt on paths outside the working directories, and doesn't say which
+  (`du` is in the set); neither is seen on a real walk); the agent's instructions tell the turn
   not to (a helper agent gets them only through its brief); such a walk may wake the disks behind an off-limits path,
   and probing sleeping disks has been seen to reset their disk controller, stalling the other disks on it for some
   seconds.
@@ -190,7 +190,10 @@ change takes it. Reviewers read this first and don't raise these again.
   by the turn's notes, and may wake those disks with a possible short stall of the pool SSDs. In 30 days the rules
   caught 27 commands, none such a walk." (Their first "Accept (Recommended)" that day was on wording since withdrawn,
   so it is no approval of this text; the 2026-11-04 approval is of the earlier wording. The routes the CLI token
-  reaches follow that 2026-11-04 approval, whose text says a turn could "read the token".)
+  reaches follow that 2026-11-04 approval, whose text says a turn could "read the token".) The sentence on a glob that
+  only expands to an off-limits path (`ls -d /srv/p*`) was added on 2026-12-13, after "Accept stands", by the main
+  session and not by the user: the question the user answered named none, and it sits inside the class it approved (a
+  command no rule of ours stops, left to the mode and the notes).
 
 ### Turns taken in a terminal aren't on the page
 - Kind: known limitation.
