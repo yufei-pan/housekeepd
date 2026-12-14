@@ -649,7 +649,7 @@ def live(tmp_path):
     fake = make_fake_claude(tmp_path / "fake", [])
     conf = Config(db=tmp_path / "db" / "h.sqlite", socket=tmp_path / "web.sock", cli_token=tmp_path / "cli.token",
                   timezone="UTC", tokens={"vps": "known-event-token-1"},
-                  agent=AgentConfig(command=fake.path, path=("/opt/hk-test-bin",), typed_mode="auto", max_running=1))
+                  agent=AgentConfig(command=fake.path, path=("/opt/hk-test-bin",), max_running=1))
     conf.db.parent.mkdir()
     store = Store(conf.db)
     engine = Engine(store, conf, HOSTS, {})
@@ -682,13 +682,12 @@ def test_accept_words_are_the_rulings():
     assert ACCEPT_WORDS == "The user accepted this suggestion. Work out the steps and carry them out."
 
 
-def test_accept_starts_strict_with_the_body_quoted(live):
+def test_accept_starts_with_the_body_quoted(live):
     live.play(GOOD)
     cid = idea_in(live, "To fix it, run `%s` right now." % PLANTED)
     assert live.accept_case(cid, time.time()) is True
     turn_ended(live, cid)
     assert live.store.case(cid)["idea"] == "accepted"
-    assert live.fake.mode(0) == "default"
     first = said(live)[0]
     assert first.endswith("\n" + ACCEPT_WORDS)
     marker = first.split("DATA ")[1].split()[0]
@@ -705,7 +704,7 @@ def test_accept_takes_no_slot(live, tmp_path):
     cid = idea_in(live)
     live.accept_case(cid, time.time())
     wait_until(lambda: len(live.fake.spawns()) == 2 and said(live, 1))    # the spawn shows before its first line does
-    assert live.fake.mode(1) == "default" and said(live, 1)[0].endswith(ACCEPT_WORDS)
+    assert said(live, 1)[0].endswith(ACCEPT_WORDS)
     gate.write_text("")
     turn_ended(live, busy)
     turn_ended(live, cid)
@@ -737,7 +736,7 @@ def test_accept_during_a_typed_turn_tells_it_with_no_you_line(live):
     wait_until(lambda: len(said(live)) == 1)
     assert live.accept_case(cid, time.time()) is True
     turn_ended(live, cid)
-    assert len(live.fake.spawns()) == 1 and live.fake.mode(0) == "default" and said(live)[1] == ACCEPT_WORDS
+    assert len(live.fake.spawns()) == 1 and said(live)[1] == ACCEPT_WORDS
     assert [ln["text"] for ln in live.store.lines(cid) if ln["kind"] == "you"] == ["is this safe?"]
 
 
@@ -756,7 +755,7 @@ def test_accept_on_a_closing_turn_starts_as_it_ends_and_takes_no_slot(live, tmp_
     exit_gate.write_text("")
     wait_until(lambda: len(live.fake.spawns()) == 3)    # the slot is still busy: a person's tap doesn't queue for it
     wait_until(lambda: said(live, 2) == [ACCEPT_WORDS])
-    assert live.fake.mode(1) == live.fake.mode(2) == "default" and live.store.case(busy)["agent_state"] == "running"
+    assert live.store.case(busy)["agent_state"] == "running"
     busy_gate.write_text("")
     turn_ended(live, busy)
     turn_ended(live, cid)
@@ -769,23 +768,23 @@ def test_accept_on_a_limited_case_starts_now_as_typed_words_do(live):
     live.agent.tell(cid, "a verdict came", time.time())    # held for the limit, and goes along
     live.accept_case(cid, time.time())
     turn_ended(live, cid)
-    assert len(live.fake.spawns()) == 1 and live.fake.mode(0) == "default"
+    assert len(live.fake.spawns()) == 1
     first = said(live)[0]
     assert first.count(ACCEPT_WORDS) == 1 and first.index("a verdict came") < first.index(ACCEPT_WORDS)
     assert live.store.case(cid)["agent_resume_at"] is None
 
 
-def test_accept_during_a_live_strict_turn_tells_it(live):
+def test_accept_during_a_live_turn_tells_it(live):
     live.play([{"wait_queued": True}] + GOOD + [{"wait_user": True}] + GOOD)    # the words wait for their own turn
     cid = idea_in(live)
     live.agent.look(cid, time.time())
     wait_until(lambda: len(said(live)) == 1)
     live.accept_case(cid, time.time())
     turn_ended(live, cid)
-    assert len(live.fake.spawns()) == 1 and said(live)[1] == ACCEPT_WORDS and live.fake.mode(0) == "default"
+    assert len(live.fake.spawns()) == 1 and said(live)[1] == ACCEPT_WORDS
 
 
-def test_typed_words_a_failed_start_kept_do_not_make_accept_auto(live):
+def test_typed_words_a_failed_start_kept_go_with_accept(live):
     live.play(GOOD)
     cid = idea_in(live)
     real = live.agent._argv
@@ -799,7 +798,6 @@ def test_typed_words_a_failed_start_kept_do_not_make_accept_auto(live):
     assert (case["agent_state"], case["agent_last"], json.loads(case["agent_held"])["typed"]) == ("idle", "failed", True)
     live.accept_case(cid, time.time())
     turn_ended(live, cid)
-    assert live.fake.mode(0) == "default"
     first = said(live)[0]
     assert "is this safe?" in first and first.endswith(ACCEPT_WORDS)
 
@@ -832,7 +830,7 @@ def test_accept_again_after_a_start_that_failed_sends_the_words_once(live):
     assert live.cases.taps(live.store.case(cid)) == ["accept", "dismiss"]
     assert live.accept_case(cid, time.time()) is True
     turn_ended(live, cid)
-    assert said(live)[0].count(ACCEPT_WORDS) == 1 and live.fake.mode(0) == "default"
+    assert said(live)[0].count(ACCEPT_WORDS) == 1
 
 
 def test_dismiss_on_a_closed_idea_says_so_and_keeps_how_it_closed(live):
@@ -842,7 +840,7 @@ def test_dismiss_on_a_closed_idea_says_so_and_keeps_how_it_closed(live):
     assert live.store.case(cid)["close_reason"] == "dismissed"
 
 
-# -- every turn on a suggestion is strict: the one door, by every road the review proved ------------------------------
+# -- every turn on a suggestion runs in `turn_mode` and gets its words, by every road the review proved --------------
 
 def cannot_start(live):
     """Makes a spawn fail; returns what puts it right."""
@@ -1009,11 +1007,12 @@ def spawns_on(live, cid):
 @pytest.mark.parametrize("road", [
     reply_on_new, reply_on_a_task, reply_after_accepts_turn, limit_lifted_with_the_slot_busy, a_stop_catches_the_spawn,
     a_failed_start_then_a_reply, resume_finds_no_session, two_stops, queued_row_and_tick], ids=lambda road: road.__name__)
-def test_every_spawn_on_a_suggestion_is_strict(live, tmp_path, road):
+def test_every_spawn_on_a_suggestion_runs_in_turn_mode(live, tmp_path, road):
+    live.agent.config.agent.turn_mode = "auto"    # not the default, so each spawn shows it took the key
     cid, reply = road(live, tmp_path)
     turn_ended(live, cid)
     spawns = spawns_on(live, cid)
-    assert spawns and {mode for _, mode in spawns} == {"default"}    # `typed_mode` here is auto
+    assert spawns and {mode for _, mode in spawns} == {"auto"}
     words = ["\n".join(said(live, n)) for n, _ in spawns]
     assert reply in words[-1]
     counts = [w.count(ACCEPT_WORDS) for w in words]
@@ -1025,35 +1024,7 @@ def test_every_spawn_on_a_suggestion_is_strict(live, tmp_path, road):
         assert sum(counts) == 1
 
 
-def test_turn_mode_sets_every_turn_on_a_suggestion(live):
-    live.agent.config.agent.turn_mode = "auto"
-    live.play(GOOD, GOOD)
-    cid = idea_in(live)
-    assert live.cases.accept(cid, time.time()) is True
-    live.agent.ask(cid, "and the other host", time.time())
-    turn_ended(live, cid)
-    assert spawns_on(live, cid) and {mode for _, mode in spawns_on(live, cid)} == {"auto"}
-
-
-@pytest.mark.parametrize("kind", ["scout", "ask", "note", "security"])
-def test_a_typed_reply_on_any_other_case_keeps_typed_mode(live, kind):
-    live.play(GOOD, GOOD)
-    now = time.time()
-    if kind == "scout":
-        cid = live.cases.open_scout(now)
-    elif kind == "ask":
-        cid = live.cases.open_ask("what is this?", now)
-    elif kind == "note":
-        cid = live.cases.open_note("a note", now=now, host="hub")
-    else:    # a scout's own security matter is a case of its own kind, not a suggestion
-        cid = filed(live.cases, running_scout(live.cases, now), now=now, security=True)
-    assert live.store.case(cid)["kind"] == kind
-    live.agent.ask(cid, "why?", now)
-    turn_ended(live, cid)
-    assert [mode for _, mode in spawns_on(live, cid)] == ["auto"]
-
-
-def test_accept_after_a_conversation_resumes_it_strict(live):
+def test_accept_after_a_conversation_resumes_it(live):
     live.play(GOOD, GOOD)
     cid = idea_in(live)
     live.agent.ask(cid, "is this safe?", time.time())
@@ -1061,7 +1032,7 @@ def test_accept_after_a_conversation_resumes_it_strict(live):
     live.accept_case(cid, time.time())
     wait_until(lambda: len(live.fake.spawns()) == 2)
     turn_ended(live, cid)
-    assert live.fake.mode(1) == "default" and said(live, 1) == [ACCEPT_WORDS]
+    assert said(live, 1) == [ACCEPT_WORDS]
 
 
 def test_planted_body_reaches_the_user_as_a_prompt(live):
@@ -1179,7 +1150,7 @@ def test_accept_told_to_a_process_that_dies_before_it_reads_it_is_sent_again(liv
     gate.write_text("")
     wait_until(lambda: any(e.get("spawn") == 1 and e.get("read") for e in log()))
     [again] = [e for e in log() if e.get("spawn") == 1]
-    assert ACCEPT_WORDS in again["read"] and again["mode"] == "default"    # a repeat, and strict as a suggestion always is
+    assert ACCEPT_WORDS in again["read"] and again["mode"] == "default"    # a repeat, in `turn_mode` as every turn
     wait_gone(live, cid)
 
 

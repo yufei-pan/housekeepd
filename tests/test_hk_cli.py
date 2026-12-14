@@ -1608,7 +1608,7 @@ def cli_agent(tmp_path):
     config = Config(db=base / "db" / "h.sqlite", user_login="owner@example.com", socket=base / "run" / "web.sock",
                     cli_token=base / "cli.token", web_dir=base / "web", out_dir=base / "out", events_listen=None,
                     timezone="UTC", tokens={"vps": SECRET_TOKEN}, tools_dirs=(base / "tools",),
-                    agent=AgentConfig(command=fake.path, path=("/opt/hk-test-bin",), typed_mode="auto"))
+                    agent=AgentConfig(command=fake.path, path=("/opt/hk-test-bin",)))
     config.cli_token.write_text(TOKEN + "\n")
     store = Store(config.db)
     engine = Engine(store, config, load_hosts(HOSTS_TOML), {})

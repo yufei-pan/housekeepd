@@ -348,7 +348,7 @@ def main():
                         cli_token=base / "cli.token", web_dir=HK / "web", out_dir=base / "out", events_listen=None,
                         tools_dirs=(base / "tools",), tokens={"vps": TEST_TOKEN},
                         zellij_url="https://zellij.example/main",
-                        agent=AgentConfig(command=fake.path, typed_mode="auto", max_running=32),
+                        agent=AgentConfig(command=fake.path, max_running=32),
                         scout=ScoutConfig(at=datetime.time(6, 0), max_new=10))    # only the daemon's loop looks at `at`
         config.db.parent.mkdir()
         config.out_dir.mkdir()

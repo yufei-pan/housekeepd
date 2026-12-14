@@ -299,7 +299,7 @@ def test_daemon_exits_cleanly_on_sigterm_and_kills_tools(daemon):
 
 def test_sigterm_mid_turn_continues_after_the_next_start(daemon, tmp_path):
     """A real SIGTERM: the child, in its own group, is ended within the grace, the row stays `running`, the exit is
-    clean, and the next start continues the turn with --resume in strict mode."""
+    clean, and the next start continues the turn with --resume in `turn_mode`."""
     fake = make_fake_claude(tmp_path / "fake", [[{"text": "working"}], [{"text": "working again"}]])    # mid-turn
     with open(daemon.base / "hk.toml", "a") as f:
         f.write('[agent]\ncommand = "%s"\n' % fake.path)
@@ -637,7 +637,7 @@ def test_the_daemon_has_a_scout_loop(daemon, tmp_path):
         return status["scout"]["last_at"] or any(c["kind"] == "scout" for c in status["open_cases"])
     assert wait_for(seen, 30), daemon.log.read_text()
     assert wait_for(lambda: daemon.get("/api/status")["scout"]["last_line"] == "Looked.", 30), daemon.log.read_text()
-    assert fake.mode(0) == "default"    # `[agent] turn_mode`, like every turn nobody typed
+    assert fake.mode(0) == "default"    # `[agent] turn_mode`, as every turn
 
 
 def test_a_queued_push_leaves_within_about_a_second(daemon):

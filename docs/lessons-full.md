@@ -2522,3 +2522,32 @@ entries go last, in the same commit as the change:
   that kind of caller, not only the callers that fail the test it asks, and tell the route by what a request can't send,
   not by a field it sets (a `by_hand` or a case a request carries is the request's word; a keyword only the route's own
   code passes is not). A caller passed by one property still has one way in.
+
+## 2026-12-13 One permission mode for every turn: the typed mark says only that a person typed
+- Changed: `[agent] turn_mode` is the permission mode of every turn, whatever started it: typed words, a look, a `tell`,
+  a pick-up, a carry-on, the scout's own turn. `typed_mode`, which set the mode of a spawn from typed words, is read as
+  nothing: a config that has it still loads, whatever its value, as if it were not there. `_claim`'s rule that kept
+  every turn on a suggestion in `turn_mode` (2026-11-06, "A rule that must hold on every path goes at the door they all
+  pass") goes with it, since every turn is in that mode now. A word's typed mark keeps its other jobs (a turn it starts
+  begins at once and takes no slot, a turn it starts or reaches pushes its result past `TYPED_PUSH_S` and its failure is
+  no note outage, and a word that reaches the scout's look is the look's), and it is no longer stripped from a reply to
+  a turn in `default`: such a reply keeps its mark across a stop or a restart. On a config with both keys `auto`
+  nothing changes; on `default` for both, only that kept mark; a mixed config's typed turns now run in `turn_mode`.
+- Why we had to change: one mark per word carried two jobs, "a person typed this" and "the next spawn this word starts
+  may run in `typed_mode`", and to stop a reply lifting a strict turn the code stripped the whole mark wherever a word
+  reached a process in `default`. Three review rounds in a row found places where one of the two jobs should have been
+  kept and the other dropped: a typed reply to a strict turn lost its slot exemption and its push, and after a lost
+  session the new start held the reply with its raw mark, so an early end of that start lifted the next turn into
+  `typed_mode`. A step back found no words of the user's asking for the split, the core's
+  own example calling `default` unworkable (and the scout needing `turn_mode = "auto"`), and the classifier in `auto`
+  already judging each action against the user's message.
+- Original design was wrong because: 2026-11-05's "A spawn's trigger decides its permission mode" chose a mode per spawn
+  from the trigger, and the trigger was read off the same per-word mark that says who typed the words, so that mark
+  became authority as well; beside a judge that reads intent, a mode chosen per spawn is a second gate that only
+  duplicates it, which the 2026-12-13 lessons "No ask rule of ours where a judge that reads intent decides" and "An
+  Allow on a command's text can't be bound to a run" already removed elsewhere.
+- Lesson: where one gate judges every action against the person's own words, every turn gets the same mode, and what
+  started a turn decides only whose it is (when it starts, what it pushes, what its failure counts as). A mark that says
+  a person typed something never also says how much the turn may do: a mark with two jobs is stripped for one and loses
+  the other. This sharpens 2026-11-05 "A spawn's trigger decides its permission mode": authority per action comes from
+  the gate that reads intent, and a per-spawn mode is only for where no such gate stands.

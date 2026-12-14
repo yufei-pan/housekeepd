@@ -68,7 +68,7 @@ def test_example_config_documents_every_agent_key():
     assert "[agent]" in lines
     agent = lines[lines.index("[agent]"):]
     agent = agent[:next(i for i, ln in enumerate(agent) if ln == "[paths]")]
-    for key in ("command", "cwd", "path", "typed_mode", "max_running", "notes", "settings"):
+    for key in ("command", "cwd", "path", "turn_mode", "max_running", "notes", "settings"):
         assert any(ln.startswith("# %s = " % key) for ln in agent), key
     paths = lines[lines.index("[paths]"):]
     for key in ("agent_tools", "proposals"):

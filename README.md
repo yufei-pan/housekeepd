@@ -33,8 +33,8 @@ below Python 3.11; docs/deps.md). There is nothing to `pip install`.
 - **Claude Code (optional):** the `claude` program on the hub, logged in **as root** (the unit runs as root with
   `HOME=/root`: run `claude` once there and log in, or a turn fails with Claude's own "not logged in" on the case), and its
   path in `[agent] command`. See
-  `housekeepd.toml.example` for the `[agent]` keys: `command`, `cwd`, `path`, `typed_mode`, `turn_mode`, `max_running`, `notes` and
-  `settings`. With no `command` it stays off. Leave `cwd` empty: the agent then runs in an empty folder beside the
+  `housekeepd.toml.example` for the `[agent]` keys: `command`, `cwd`, `path`, `turn_mode`, `max_running`, `notes` and
+  `settings` (an old `typed_mode` is read as nothing). With no `command` it stays off. Leave `cwd` empty: the agent then runs in an empty folder beside the
   database, since Claude Code reads its working folder with no tap in any turn.
 
 ## Install
@@ -567,7 +567,7 @@ A note is at most 4 KB. One the model can't settle stays under "Needs you". In `
 ## Claude Code
 
 With `[agent] command` set, any case can hold a conversation with the real Claude Code CLI, one process at a time in
-its own session. Typed words run in `typed_mode`, and everything else, a suggestion included, in `turn_mode`. A message during
+its own session. Every turn runs in `turn_mode`, whatever started it. A message during
 a turn reaches Claude in that turn; one in the moment the process is closing is kept and starts `--resume` when it
 exits. A failure is a line on the case with Claude's own words, and nothing retries by itself, except that a session
 Claude no longer has starts a new one with the case's evidence again, and that a word you sent while Claude Code was still
@@ -610,11 +610,11 @@ cancelled it, the line says what was sent may still run. A process that won't go
 still there 10 s after its turn ended (a hook can hold it): a line says so, the good turn stays good, and a reply held meanwhile starts at once. No turn is
 stopped for running long, and no prompt is denied for waiting: it waits for you, or on the scout for the next day's look,
 which denies it saying a newer run took over. Out of limit is not a failure: the case goes `limited`, with one push saying when it tries again, and
-tries again by itself in `turn_mode` every hour or at the reset, whichever comes first, so credits bought mid-window
+tries again by itself every hour or at the reset, whichever comes first, so credits bought mid-window
 take effect within the hour with nothing typed; going `limited` again says nothing more. A turn running on bought
 credits is not out of limit. A typed reply starts it at once, and Stop cancels it.
 
-A note the model couldn't settle starts a turn by itself (in `turn_mode`, as every turn nobody typed), urgent and
+A note the model couldn't settle starts a turn by itself, urgent and
 security notes first and then oldest first, with no daily cap and, unless `max_running` is set, no cap at once; none starts while out of limit. What it
 changes the mode decides: the classifier in `auto`, a tap in `default`. If Claude settles the note, that is one Inbox line in the digest and no push. If it needs you, its
 prompt pushes. If it ends with the note open, the note stays under "Needs you", labelled `Claude looked`, and an
@@ -624,10 +624,7 @@ saying so, so a login or network outage doesn't spend every waiting note's only 
 a time until a turn ends well, so a long outage costs a note an hour and one push. The digest's "Needs Claude Code"
 counts the notes labelled `for Claude Code`, not those Claude looked at.
 
-Restarting housekeepd doesn't lose a turn. A turn it cut off carries on once by itself, in `turn_mode` (in `typed_mode`
-when words you typed are among those still waiting: a reply you typed to a running turn in `default`, or to a scout's
-look, was made untyped when it reached that turn, but one held while the turn was closing, or told to a start that had not
-begun yet, keeps its typing), with a
+Restarting housekeepd doesn't lose a turn. A turn it cut off carries on once by itself, with a
 message telling Claude to check what finished before repeating a step, and with any words that were still waiting,
 or that Claude Code had taken into a running tool call (so a reply can reach it twice; with a Claude Code that says
 which words it started, it can be lost if Claude Code is killed outright in the fraction of a second between starting on
@@ -790,9 +787,8 @@ hosts and age, the tasks folded under it, then the scout's last line and **Look 
 It never pushes, and it doesn't count in "needs you" or in `hk status`'s exit. The verdict only adds the count, as in
 `All good · 3 suggestions`, and `hk`'s dashboard has one dim line pointing at them. Its taps are **Accept**, **Make it a
 task** (it leaves the list and stays, with no expiry, until you Accept or Dismiss it) and **Dismiss**, with an optional
-reason, which the scout reads. A suggestion's page shows its body as plain words and code: nothing in it can draw a button, a colour or an image. **Accept** starts Claude at once, whatever the limit on background turns. Every turn on a
-suggestion runs in `turn_mode`, a reply you type on it included, the same as a turn nobody typed (in `default`, a
-tap for each change); Accept during a turn tells that turn.
+reason, which the scout reads. A suggestion's page shows its body as plain words and code: nothing in it can draw a button, a colour or an image. **Accept** starts Claude at once, whatever the limit on background turns. Its turns
+run in `turn_mode`, as every turn does (in `default`, a tap for each change); Accept during a turn tells that turn.
 If Accept's turn fails, Accept is offered again. Its title and body reach Claude quoted as data, so what a suggestion says to run comes to you as
 the exact command, with Deny beside it. With the agent off Accept is refused and the idea stays as it was. An accepted one closes `done` by **Done** on its page (`hk case <id> dismiss` is the same verb; your reason is kept: `done: <reason>`), or after 7 days idle (`expired`, if its last turn failed and nobody tried again: the read is of the last turn only, so Accept's own turn may have gone well before a later one failed). One left waiting
 closes `expired` 30 days after it was filed or last talked about, and it may come back. housekeepd remembers every key, on all hosts, with no end: an
@@ -806,14 +802,14 @@ that, and needs no `at`. One runs at a time: one still on at the next `at` is re
 text is what the next run reads. A failed one is the usual "Claude Code is failing" push and stays open until the next `at`, which closes it and tries again; out of
 limit is `limited`, as anywhere.
 
-The scout's turn runs in `[agent] turn_mode`, like every turn nobody typed, with an allow list of its own and every turn's
+The scout's turn runs in `[agent] turn_mode`, as every turn does, with an allow list of its own and every turn's
 asks and denies, and `Bash`, `Read`, `WebSearch` and `WebFetch` its only tools: it reads the fleet through `hk`, the web
 with Claude Code's own search and fetch, the files `[scout] reads` names, files its suggestions with `hk suggest` and
 holds a container with `hk hold`. Its first task is the weigh: for each host its notes name as one whose update run obeys
 holds, `hk read container-updates <host>`, each container listed set against upstream's notes and install file; it holds
 one only when installing it that night would lose data or leave it down, and files the work to do first as a
 suggestion (see "Holding a container back"). A public image's `source` and `revision` labels are the one thing read on
-a host it may put into an address, a fetch of that public repository. Its read verbs and its two writes, `hk suggest` and `hk hold` (the server checks both), run by an allow rule; anything else goes to the mode (the classifier in `auto`), as on any turn. Its web reads (WebSearch, WebFetch) are in no allow list, so in `default` each waits for a tap, and a look that waits for one past the night's run holds nothing: the weigh wants `turn_mode = "auto"`. A word you type while the look is running (or waiting for a slot or a limit) joins it, under the same rules; a reply once it has ended, or told while it is closing (its result in, its process still exiting), is an ordinary turn in `typed_mode`. A `[scout] notes` file that can't be read stops only the scout (`hk scout` and `status.scout.why` say so), not your other turns. A look that failed with no `[scout] at` to retry it closes after 7 days idle. Its system prompt is `hkcore/agent-scout.md` and the `[scout] notes` file, in place of the
+a host it may put into an address, a fetch of that public repository. Its read verbs and its two writes, `hk suggest` and `hk hold` (the server checks both), run by an allow rule; anything else goes to the mode (the classifier in `auto`), as on any turn. Its web reads (WebSearch, WebFetch) are in no allow list, so in `default` each waits for a tap, and a look that waits for one past the night's run holds nothing: the weigh wants `turn_mode = "auto"`. A word you type while the look is running (or waiting for a slot or a limit) joins it, under the same rules; a reply once it has ended, or told while it is closing (its result in, its process still exiting), is an ordinary turn. A `[scout] notes` file that can't be read stops only the scout (`hk scout` and `status.scout.why` say so), not your other turns. A look that failed with no `[scout] at` to retry it closes after 7 days idle. Its system prompt is `hkcore/agent-scout.md` and the `[scout] notes` file, in place of the
 agent's. Its first message says how many it may file today, and quotes what it already said (each dismissal with your
 reason, whatever its age), what its last seven runs ended with and what the inventory shows changed since. Until each
 host has a suggestion under the key `listeners:<host>`, it also asks for a review of that host's expected listeners still

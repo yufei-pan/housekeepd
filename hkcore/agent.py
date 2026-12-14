@@ -87,7 +87,6 @@ KEYS_MAX = 40    # key names in one journal line: about 25 request names are kno
 # every one, with room for what a later version adds
 STDERR_WAIT_S = 1.0    # for the last of stderr once the process is gone
 KILL_WAIT_S = 1.0
-STRICT_MODE = "default"
 LIMIT_KEY = "agent_limit"    # meta: the last rate_limit_event, as JSON, so the hold survives a restart
 FAILING_KEY = "agent_failing"    # meta: when a turn nobody typed last failed, until one ends well: pick-ups wait
 # LIMIT_RETRY_S from then, and then go one at a time
@@ -383,9 +382,9 @@ def _held_text(told, at):
 
 
 def _typed_to(proc, typed):
-    """What a word told to this process keeps of `typed`: a process with no taps makes the word its own, so a reply can't
-    lift a strict turn, and a word to a look stays the look's. The rule itself; each caller knows the word was told to it."""
-    return bool(typed) and proc.mode != STRICT_MODE and not proc.scout
+    """What a word told to this process keeps of `typed`: a word to a scout's look is the look's, so whatever carries the
+    look on is the look again; any other keeps its mark. The rule itself; each caller knows the word was told to it."""
+    return bool(typed) and not proc.scout
 
 
 def _left(proc, given, held, *, goes_on=False, outbox=None):
@@ -400,7 +399,7 @@ def _left(proc, given, held, *, goes_on=False, outbox=None):
 
 def _unproved(given):
     """`given` after an end that proves nothing of it: one message that says so, never typed, so a look or a tell that
-    carries it stays what it is, and a person's next word decides the mode as it does anyway."""
+    carries it stays what it is, and a person's next word marks the turn typed as it does anyway."""
     words = _joined(*(w for w, _ in given))
     return [(agentrules.unproved_message(words), False)] if words else []
 
@@ -521,8 +520,8 @@ class _Process:
     that end), and cleared at every `init`, as `task_ended` is. Where the runner says a last turn "had ended well", it
     means `over`. Only the reader thread touches them."""
 
-    def __init__(self, case_id, session, mode, resumed, words, typed):
-        self.case_id, self.session, self.mode, self.resumed = case_id, session, mode, resumed
+    def __init__(self, case_id, session, resumed, words, typed):
+        self.case_id, self.session, self.resumed = case_id, session, resumed
         self.no_words = not typed    # what started it, which never changes: a slot is taken for its whole life
         self.scout = False    # a scout's own turn: its tools, rules, prompt and first message. Set by `_claim`
         self.started = None    # when it was claimed: set by `_claim`
@@ -686,8 +685,8 @@ class AgentRunner:
 
     def _after_restart(self, case, why, now):
         """One case the last stop left with no process. Words it holds are never dropped here: they stay held when it
-        goes idle, and go along when it carries on, in typed mode only if they were typed to a process that was not
-        strict (one in `default`): a reply to a strict process stays strict. Carried on, they hold the note's place in `unseen` until
+        goes idle, and go along when it carries on, with their marks: a word typed to a scout's look was made the look's
+        (`_typed_to`), so the look carries on as the look. Carried on, they hold the note's place in `unseen` until
         `_Process`'s rules take it, so a second stop before then holds them again, and a daemon killed outright leaves
         them in the row (`_hold_words`)."""
         cid, held = case["id"], _held_of(case)
@@ -857,16 +856,16 @@ class AgentRunner:
         return cid
 
     def tell(self, case_id, text, now):
-        """A message nobody typed, with its own text: delivered as `ask` is, but in `turn_mode` (`typed_mode` when a typed
-        reply held for the case goes along), with no `you` line."""
+        """A message nobody typed, with its own text: delivered as `ask` is, but untyped, so a turn it starts goes through
+        the slots unless a typed reply held for the case goes along, and with no `you` line."""
         self._require_on()
         self._deliver(self._case(case_id)["id"], str(text), False, now)
 
     def look(self, case_id, now, *, push_result=False, pickup=False, words=""):
         """The no-words start: find out what happened. A live turn, or a case waiting for the limit to lift, makes it a
         no-op, but `push_result` (a tap on a push) still counts: that turn's end pushes its result. It is kept in the
-        row, so a restart keeps it. A person's look (every caller but `_pick_up`) starts at once, in `turn_mode`
-        (`typed_mode` when a typed reply held for the case goes along), and takes no slot: `max_running` limits only the
+        row, so a restart keeps it. A person's look (every caller but `_pick_up`) starts at once, typed only when a typed
+        reply held for the case goes along, and takes no slot: `max_running` limits only the
         starts nobody asked for at that moment. A case queued for a slot starts now, with what it holds. `pickup` is
         `_pick_up`'s: it starts only a note still open and untouched, only into a free slot, and an urgent or security
         note says in the row that its turn's end pushes. `words` take NO_WORDS' place in the first message. False when no
@@ -890,7 +889,7 @@ class AgentRunner:
             if pickup:
                 proc = self._admit(case, words, typed, now)
             else:
-                proc = self._claim(case, words, self._mode(case, typed), typed=typed)
+                proc = self._claim(case, words, typed=typed)
                 proc.no_words = False
         if proc is not None:
             self._launch(proc, now)
@@ -903,11 +902,6 @@ class AgentRunner:
         says whose turn it was, since `init` takes the words' marks away."""
         return case["kind"] == "scout" and not case["agent_reply"] and (
             not typed or case["agent_state"] in HOLDING_STATES and not (_held_of(case) or {}).get("typed"))
-
-    def _mode(self, case, typed):
-        if self._scouts(case, typed):
-            return self.config.agent.turn_mode    # like every turn nobody typed: its rules and tools are its own
-        return self.config.agent.typed_mode if typed else self.config.agent.turn_mode
 
     def _deliver(self, case_id, text, typed, now):
         """By state: a live process's stdin; held while it closes, or for a queued or limited case (typed words don't
@@ -922,13 +916,10 @@ class AgentRunner:
             case = self._case(case_id)
             proc = self._procs.get(case_id)
             if proc is not None and case["agent_state"] != "closing":
-                stopping = self._stopping()
-                if not stopping:
+                if not self._stopping():    # else it waits unwritten, and `_hold_words` holds it for the restart
                     if proc.saw_init:    # the word starts a turn, whose result closes again; before an init it is written
                         proc.close_at = None    # to nobody, so a close that waits (a result with no init) must not be lost
                     send = proc
-                else:    # a reply to a live strict process stays strict, the prompt gone or not
-                    typed = _typed_to(proc, typed)
                 proc.outbox.append((text, typed))
                 self._hold_words(proc, True)
             elif proc is not None or (not typed and case["agent_state"] in HOLDING_STATES):
@@ -953,7 +944,7 @@ class AgentRunner:
         """Under the lock: a claimed process, or None when a no-words start has to wait its turn. Typed words never
         wait and take no slot. Someone already queued goes first, even with a slot just freed."""
         if typed or (self._free_slots() > 0 and not self.store.agent_cases(("queued",))):
-            return self._claim(case, words, self._mode(case, typed), typed=typed)
+            return self._claim(case, words, typed=typed)
         at = (_held_of(case) or {}).get("at", now)
         self.store.update_case(case["id"], agent_state="queued", agent_resume_at=None,
                                agent_held=json.dumps({"text": words, "typed": False, "at": at}))
@@ -972,7 +963,7 @@ class AgentRunner:
             if not queued:
                 return None
             words, typed = _words_for(queued[0], "", False)
-            return self._claim(queued[0], words, self._mode(queued[0], typed), typed=typed)
+            return self._claim(queued[0], words, typed=typed)
 
     def _slot_for_a_note(self):
         """A slot is free and nobody is queued, so `_admit` would claim: a note never joins the queue."""
@@ -1660,13 +1651,12 @@ class AgentRunner:
 
     # -- a spawn ------------------------------------------------------------------------------------------
 
-    def _claim(self, case, words, mode, *, typed=False, fresh=False, scout=None):
+    def _claim(self, case, words, *, typed=False, fresh=False, scout=None):
         """Under the lock: the case is `running`, and has a process that doesn't exist yet. From here a message waits
         in its outbox. `fresh`, or no session yet: a new session. `scout` is given by a spawn that replaces a process of
         its own turn; else `_scouts` decides. The row records a reply (`agent_reply`) for every later turn."""
-        mode = self.config.agent.turn_mode if case["kind"] == "suggestion" else mode    # the one door: every turn on one, however it came
         session = "" if fresh else case["agent_session"]
-        proc = _Process(case["id"], session or str(uuid.uuid4()), mode, bool(session), words, typed)
+        proc = _Process(case["id"], session or str(uuid.uuid4()), bool(session), words, typed)
         proc.started = self.clock()
         proc.typed_at = proc.started if typed else None
         proc.scout = self._scouts(case, typed) if scout is None else scout
@@ -1702,7 +1692,8 @@ class AgentRunner:
                   *(("--effort", scout.effort) if scout.effort else ())] if proc.scout else []
         return [self.config.agent.command, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
                 "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio",
-                "--resume" if proc.resumed else "--session-id", proc.session, "--permission-mode", proc.mode,
+                "--resume" if proc.resumed else "--session-id", proc.session,
+                "--permission-mode", self.config.agent.turn_mode,    # every turn's, whatever started it
                 "--settings", settings, "--append-system-prompt", prompt,
                 "--tools", ",".join(agentrules.SCOUT_TOOLS if proc.scout else agentrules.AGENT_TOOLS),
                 *(("--strict-mcp-config",) if proc.scout else ()),    # `--tools` doesn't touch MCP tools: this drops them
@@ -2323,10 +2314,10 @@ class AgentRunner:
             words = _joined(*(w for w, _ in told))
             if missing:
                 # a person's word that waited in the outbox for an init that never came marks the turn typed (`typed_at`,
-                # the push after TYPED_PUSH_S), though `goes_on` leaves the look a look: that is the mode, not the mark
+                # the push after TYPED_PUSH_S), though `goes_on` made it the look's, so the look stays a look: `typed`
+                # says whose turn it is, `person` whether a person typed into it
                 person = typed or proc.typed_at is not None or any(t for _, t in proc.outbox)
-                spawn = self._claim(case, words, self._mode(case, True) if typed else proc.mode, typed=person,
-                                    fresh=True, scout=proc.scout and not typed)
+                spawn = self._claim(case, words, typed=person, fresh=True, scout=proc.scout and not typed)
                 spawn.sent = [*proc.sent, words]
                 # the old process took none of its words, so they all lead the one first line; its one `init` takes that
                 # line whole, so they are one entry here (as in `_after_restart`), never one per message: a copy that

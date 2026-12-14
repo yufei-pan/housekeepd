@@ -340,7 +340,7 @@ def test_the_status_lists_the_sessions_and_the_running_turn_as_the_agents(tmp_pa
                                                  {"result": "success", "text": "done"}]])
     config = Config(timezone="UTC", db=tmp_path / "db" / "h.sqlite", socket=tmp_path / "web.sock",
                     cli_token=tmp_path / "cli.token", tools_dirs=(tmp_path / "tools",), zellij_url=ZELLIJ,
-                    agent=AgentConfig(command=fake.path, typed_mode="auto"))
+                    agent=AgentConfig(command=fake.path))
     config.db.parent.mkdir()
     (tmp_path / "tools").mkdir()
     store = Store(config.db)
@@ -396,7 +396,7 @@ def test_a_turn_started_on_an_older_case_comes_last_in_the_status(tmp_path):
     fake = make_fake_claude(tmp_path / "fake", [ask, ask])
     config = Config(timezone="UTC", db=tmp_path / "db" / "h.sqlite", socket=tmp_path / "web.sock",
                     cli_token=tmp_path / "cli.token", tools_dirs=(tmp_path / "tools",),
-                    agent=AgentConfig(command=fake.path, typed_mode="auto"))
+                    agent=AgentConfig(command=fake.path))
     config.db.parent.mkdir()
     (tmp_path / "tools").mkdir()
     store = Store(config.db)

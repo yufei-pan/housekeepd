@@ -72,12 +72,10 @@ secret_paths = []
 #     empty: Claude Code reads its working folder with no tap in any turn, so a folder with files in it is open to
 #     whatever steers the turn. Other paths are reached by their full names
 # path = []              # folders added to its PATH: a list, or one string with `:` between them
-# typed_mode = "default" # the permission mode when you typed the words, but on a suggestion
-#     default, auto, acceptEdits, plan, dontAsk, bypassPermissions, in any case; manual means default
-# turn_mode = "default"  # the same for every other turn: a Look, Ask Claude, a note's pick-up, the scout's daily look, and any
-#     turn on a suggestion.
+# turn_mode = "default"  # the permission mode of every turn: words you typed, a Look, Ask Claude, a note's pick-up, the
+#     scout's daily look. default, auto, acceptEdits, plan, dontAsk, bypassPermissions, in any case; manual means default.
 #     `default` asks a tap for each command that isn't on the allow list, which is many: `auto` is the one to use once you
-#     have read "Every turn in auto" in docs/limitations.md
+#     have read "Every turn in auto" in docs/limitations.md. An old `typed_mode` key is read as nothing
 # max_running = 3        # absent (the default): no cap on turns no words started. Set, at least 1, that many run at once and
 #     the rest queue; typed words never wait. A prompt nobody answers keeps its slot until it is answered
 # notes = ""             # a file appended to its system prompt
