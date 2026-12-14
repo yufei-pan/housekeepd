@@ -2506,16 +2506,21 @@ AGENT_REFUSED = {"ask": "an agent doesn't type as the user: hk ask is the user's
 def agent_refusal(argv, env):
     """Why Claude Code's own `hk` won't run this command line (`HK_AGENT` set), or None: the verbs that are the user's
     (AGENT_REFUSED, and `hk tool approve|reject`), in any case, however wrapped or quoted. `argv` is the line as `main`
-    dispatches it, `--socket` and `--token-file` already taken (`take_globals`), so no option before the verb hides it.
-    Any other spelling runs as it would without `HK_AGENT`. This narrows an agent; it doesn't wall it in."""
+    dispatches it, `--socket` and `--token-file` already taken (`take_globals`), and a tool line is read as `cmd_tool`
+    reads it (`_tool_words`: the verb and the name in either order), so no option or spelling hides a verb. Any other
+    spelling runs as it would without `HK_AGENT` (a verb in any case, an option before it); `cmd_run` itself refuses a
+    run with no case number in `HK_CASE`. This narrows an agent; it doesn't wall it in."""
     if "HK_AGENT" not in env or not argv:
         return None
     verb = argv[0].lower()
     if verb in AGENT_REFUSED:
         return AGENT_REFUSED[verb]
     if verb == "tool":
-        words = [w.lower() for w in argv[1:] if not w.startswith("-")]    # anywhere: `hk tool 7 --replaces x approve`
-        if words and words[0] != "propose" and not {"approve", "reject"}.isdisjoint(words):
+        try:
+            positional = _tool_words(argv[1:])[1]
+        except UsageError:    # a line `cmd_tool` refuses with the same error: nothing runs
+            return None
+        if positional and positional[0].lower() in ("approve", "reject"):
             return "an agent approves no tool, its own or another's: that is the user's"
     return None
 

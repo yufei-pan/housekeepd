@@ -3779,11 +3779,13 @@ refusal (exit 2) is the answer. Option values that are not UTF-8 are replaced as
 
 Under `HK_AGENT`, `agent_refusal` runs once `take_globals` has taken `--socket` and `--token-file`, before any command,
 and exits 2 with the reason. It refuses what is the user's (`ask`, `prompt`, `prompts`, `tui`, `tool approve`, `tool
-reject`, in any case: either word as a whole argument anywhere after `tool`, so a reason that is that one word is refused
-too, except after `tool propose`, whose folder may have any name). It reads the verb from the line `main` dispatches,
-so an option before the verb hides nothing (`hk --socket "$HK_SOCKET" tool approve 7` is refused). It is the one place
-that refuses them, for every way of writing them (a wrapper, a path, a quote, a case): the turn's deny rules name none
-of these words, since a rule on words refuses a harmless search for them and passes a spelling it did not think of.
+reject`, in any case). It reads the verb from the line `main` dispatches, so an option before the verb hides nothing
+(`hk --socket "$HK_SOCKET" tool approve 7` is refused), and for `hk tool` the verb as `cmd_tool` reads it
+(`_tool_words`: the verb and the name in either order, an option's value no word): `hk tool 7 approve` is refused, while
+`approve` as a reason (`hk tool off x approve`) or as a `--replaces` value is no verb. A line `_tool_words` refuses is
+not refused here: `cmd_tool` raises the same usage error and nothing runs. It is the one place that refuses them, for
+every way of writing them (a wrapper, a path, a quote, a case): the turn's deny rules name none of these words, since a
+rule on words refuses a harmless search for them and passes a spelling it did not think of.
 Every other spelling runs as it does without `HK_AGENT` (`hk STATUS`, `hk --socket=... status`, `hk tool <name> off`):
 no ask or deny rule names an `hk` verb, and a respelled read only misses its allow rule
 and goes to the mode. `env -u HK_AGENT` clears the mark this checks, and
