@@ -2305,8 +2305,8 @@ entries go last, in the same commit as the change:
   flag where a sentence was read, `hook_asked` for one, is skipped by the reason line, so only its key line, as
   `hook_asked:bool`, shows it).
 - Why we had to change: the user, 2026-12-12, after 19 prompts from review subagents in one evening: "I cannot be
-  expected to be there and keep pressing allow. ... only ask me permission for stuff the classifier find potentially
-  dangerous. all permission prompt need a reason why does the classifier thinks this may need my approval." Nothing
+  expected to be there and keep pressing allow. ... only ask me permission for stuff the classifier finds potentially
+  dangerous. all permission prompts need a reason why does the classifier think this may need my approval." Nothing
   kept said why any of the 19 had asked, so neither the person at the tap nor a later look at which prompts could go had
   anything to judge by.
 - Original design was wrong because: the row kept what was asked (the command, Claude's description of it) and dropped
@@ -2457,11 +2457,11 @@ entries go last, in the same commit as the change:
   prompt's reason is.
 - Why we had to change: the user, 2026-12-12: "I cannot be expected to be there and keep pressing allow. as
   realistically I don't have time to read 120 lines of python and approve every 5 seconds. I am just going to press
-  allow. So this design must not continue. only ask me permission for stuff the classifier find potentially
+  allow. So this design must not continue. only ask me permission for stuff the classifier finds potentially
   dangerous." In the 30 days to 2026-12-13 housekeepd's turns raised 137 prompts (87 commands, 50 questions); of the 87
   command prompts 80 were allowed, and about 71 came from housekeepd's own ask rules (27 from the rules on the root,
   all from subagents: a `cd /` and " / " inside a search pattern; 44 from `hk` words, such as `hk case 12` and `hk tell
-  --help`), 4 from the site's, and 12 matched no rule of ours (their source is not known yet).
+  --help`), 4 from the site's (2 `smartctl`, 2 `git push`), and 12 matched no rule of ours (their source is not known yet).
 - Original design was wrong because: an ask rule matches text, not what a command does, and in auto mode it still
   prompts on every match ("An ask rule like `Bash(git clean *)` still prompts you for `cd /tmp && git clean -f` or
   `echo "$(git clean -f)"`, even in auto mode", Claude Code's permissions docs, section "Compound commands",

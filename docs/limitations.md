@@ -155,9 +155,9 @@ change takes it. Reviewers read this first and don't raise these again.
   then works for turns: a remote node with a pending security reboot reboots with no tap. You give up the certain
   tap: a turn nobody typed (the nightly scout, a case housekeepd opened) could reboot such a node at an hour chief
   would not pick." (The earlier approvals are of the earlier wording.) The three listed after closing a case
-  (accepting a suggestion, teaching triage from a case, turning a tool back on) were added on 2026-12-13 after the final
-  review, inside the classes approved that day (approving what was proposed; the notes housekeepd trusts; a tool the user
-  turned off).
+  (accepting a suggestion, teaching triage from a case, turning a tool back on) were added on 2026-12-13, after the final
+  review, by the main session and not by the user: the question the user answered named none of them, and they sit
+  inside the classes it approved (approving what was proposed; the notes housekeepd trusts; a tool the user turned off).
 
 ### The agent runs as root, and its rules narrow it without walling it in
 - Kind: known limitation.
@@ -181,15 +181,16 @@ change takes it. Reviewers read this first and don't raise these again.
   not to (a helper agent gets them only through its brief); such a walk may wake the disks behind an off-limits path,
   and probing sleeping disks has been seen to reset their disk controller, stalling the other disks on it for some
   seconds.
-  A glob that is not a star at that place (`/dis*`, `/disk?/`) and `find` with an option before the `/` (`find -L /`)
-  are no refusals either; an off-limits entry in the root itself has no parent folder to refuse.
+  A glob that is not a star at that place (`/dis*`, `/disk?/`), a glob that only expands to an off-limits path
+  (`ls -d /srv/p*`) and `find` with an option before the `/` (`find -L /`) are no refusals either; an off-limits entry in the root itself has no parent folder to refuse.
 - Why: an unprivileged agent would lose `claude --resume` from the user's root terminal and most of its reach.
 - Revisit when: an unprivileged agent would still be useful.
-- Approved: 2026-11-04, "Accept, write it down (Recommended)"; 2026-12-13, the user (through chief), of this text:
-  "Accept (Recommended)", then, told the stall, "Accept stands (Recommended)": "The three ask rules go; a du / or grep
-  -r / by a turn is stopped only by the turn's notes, and may wake those disks with a possible short stall of the pool
-  SSDs. In 30 days the rules caught 27 commands, none such a walk." (The 2026-11-04 approval is of the earlier
-  wording.)
+- Approved: 2026-11-04, "Accept, write it down (Recommended)"; 2026-12-13, the user (through chief), of this text,
+  told the stall: "Accept stands (Recommended)": "The three ask rules go; a du / or grep -r / by a turn is stopped only
+  by the turn's notes, and may wake those disks with a possible short stall of the pool SSDs. In 30 days the rules
+  caught 27 commands, none such a walk." (Their first "Accept (Recommended)" that day was on wording since withdrawn,
+  so it is no approval of this text; the 2026-11-04 approval is of the earlier wording. The routes the CLI token
+  reaches follow that 2026-11-04 approval, whose text says a turn could "read the token".)
 
 ### Turns taken in a terminal aren't on the page
 - Kind: known limitation.
@@ -1934,7 +1935,8 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-12-08, the user (through chief): "Known limitation (Recommended)"; 2026-12-13, the user (through
   chief), of this text: "Accept (Recommended)", the option's text: "Accept as a known limitation naming both: the
   plain refusal and the two routes around housekeepd's own rules." (The 2026-12-08 approval is of the earlier
-  wording.)
+  wording. The list of routes the CLI token reaches is no new approval: it follows the approved "The agent runs as root"
+  entry's 2026-11-04 approval, whose text says a turn could "read the token".)
 
 ### Only the compose containers of a host whose update script reads holds are weighed and can be held
 - Kind: known limitation.
@@ -2186,16 +2188,17 @@ change takes it. Reviewers read this first and don't raise these again.
   `decision_reason_type` is missing, is not yet known (an entry's fields are known only from Claude Code's text), so the
   label for one with none would be a guess. The journal has a line with each entry's keys and their types
   (`key_names`), so the real list is read from the first turns that have entries.
-- Revisit when: the next change to how a refusal is worded, which labels each refusal from the fields those key lines
-  show.
+- Revisit when: the change that logs those key lines is live and a week of them is in the journal: read the
+  `permission_denials` key lines, then label each refusal from the real fields.
 
 ### `agent_refusal`'s spelling checks guard no rule now
 - Kind: deferred.
 - What the operator sees: under `HK_AGENT` (every Claude Code turn's `hk`), `hk` refuses a verb not in lower case, an
   option before the verb (`--socket`, `--token-file`) and an `hk tool` line with its verb after the name, each with a
   reason and exit 2. They were written so that the `hk <verb>` ask rules could not be dodged by respelling; those rules
-  are gone and no deny names an `hk` word, so a respelling now only misses an allow rule and goes to the stricter mode
-  (the classifier in `auto`). A turn that writes `hk STATUS` is refused for nothing a rule needs.
+  are gone and no deny names an `hk` word. A verb that is quoted or escaped reaches the CLI as the same verb, so it
+  only misses an allow rule and goes to the mode (the classifier in `auto`); the three that the CLI checks are refused
+  with exit 2: a turn that writes `hk STATUS` is refused for nothing a rule needs.
 - Why: taking the three checks out changes what the CLI does under `HK_AGENT` and touches their tests, the first two
   sentences of the agent prompt's line on spellings, the README's and the design's descriptions of them and a lessons
   entry: a change of its own, which this branch (the removal of the ask rules) leaves for the next one.
