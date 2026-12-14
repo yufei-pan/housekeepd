@@ -117,7 +117,7 @@ def deny_rules(hosts):
     (`ROOT_WALKS`) and of each off_limits parent (`whole_tree_rules`): those walls are word spellings (their docstring
     says which a respelling passes). No rule names an `hk` verb: the CLI refuses what is the user's
     (`cli.agent_refusal`, and a run that names no case, `cli.cmd_run`) at the source, while `HK_AGENT` is set, however
-    the command is wrapped or quoted. Every rule appears once."""
+    the verb is quoted or escaped. Every rule appears once."""
     rules = {}
     for host in hosts:
         for glob in host.off_limits:

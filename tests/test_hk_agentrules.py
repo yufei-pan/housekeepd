@@ -406,7 +406,7 @@ def test_system_file_says_what_is_the_users_what_is_refused_and_what_a_subagent_
     text = " ".join((HK / "hkcore" / "agent-system.md").read_text().split())
     assert "takes a tap from the user" not in text and "each takes a tap" not in text
     for needle in ("the user's standing decisions", "only when the user's words ask for that change",
-                   "`hk prompts`", "`hk tui`", "while `HK_AGENT` is set, however wrapped or quoted",
+                   "`hk prompts`", "`hk tui`", "only while `HK_AGENT` is set, however the verb is quoted or escaped",
                    "`hk run` refuses a run from you that names no case", "Never walk `/`",
                    "running a reboot (`hk run reboot`) or any tool marked person-only",
                    "or the notes below say the user has already allowed it",
