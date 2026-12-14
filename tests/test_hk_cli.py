@@ -2879,8 +2879,9 @@ def test_what_a_tool_verb_means_under_hk_agent():
     for argv in (["tool", "x", "rm"], ["tool", "x", "propose"], ["tool", "x", "--replaces", "y", "delete"],
                  ["tool", "--json", "x", "off"], ["tool", "--replaces", "y", "propose", "./x"]):    # as hk tool <verb> <name>
         assert cli.agent_refusal(argv, env) is None, argv
-    # as `hk tool` reads the line: the verb is its first word that is no option or option's value (the name may come
-    # first), so a reason, a name or a `--replaces` value that is `approve` or `reject` is no verb
+    # as `hk tool` reads the line (`_tool_words`): the verb is the first word that is no option or option's value, or
+    # the second when the first is no verb word and the second is (the name first), so a reason, a name or a
+    # `--replaces` value that is `approve` or `reject` is no verb
     for argv in (["tool", "off", "x", "approve", "it"], ["tool", "off", "x", "REJECT"], ["tool", "rm", "x", "reject"],
                  ["tool", "off", "approve"], ["tool", "--replaces", "approve", "propose", "./x"],
                  ["tool", "--replaces=reject", "propose", "./x"], ["tool", "propose", "./x", "approve"]):
