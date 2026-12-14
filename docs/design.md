@@ -3324,6 +3324,17 @@ what a run takes for its tool and host (`Engine._instance`): 404 for one a run c
 needs `host`), 409 for a tool that's off; it leaves through the door like every answer. The largest stored detail
 seen is 24 KB (the CVE watch on a big host), well under the runner's 1 MiB output cap; the poll carries only
 `detail_kept`, never the output.
+A button in a card's detail (a `button.action` an action fence drew, `md.js` `actionBlock`) runs in place
+(`runAction`, while `detailShown`): after its one confirm, what ran and its streamed output go in a box
+(`div.run-in-place`) right after the button's row, the fence's own `div.actions`, so a card of several items puts each
+result under its item. A new tap in that row replaces that row's box, offer and all; a tap in another row gets a box of
+its own. The panel, its title and the rest of the detail stay, and nothing draws the detail again (the poll after the
+run draws the cards), so the box says what happened. A safe-list offer goes under the output, in the box (`via:
+"home"`, as after a finding's run). The run streams under the panel's signal, so closing the panel, or opening anything
+else in it, ends the stream, as it ends the detail's own; the run itself goes on to its end on its engine worker, as any
+`/api/run` does when its client goes away. Every other button opens the panel for its run, as before: a finding's on
+the home page, and one in a run's output there. Why: each tap used to replace the detail with its run, so a card with a
+button per item (a list of questions, each with its options) had to be opened again for every next tap.
 The panel's body is its scroll box (`flex: 1 1 auto; min-height: 0`), and a scroll past its end stops there
 (`overscroll-behavior: contain`, Safari 16 on), so a drag inside a body with something to scroll stays in it. While
 the panel is open the page under it is locked (`html:has(dialog.panel[open]) { overflow: hidden }`), which covers a drag

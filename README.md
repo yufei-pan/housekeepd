@@ -103,7 +103,9 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 A tap on a card opens its detail, each host's tool run live with `--detail`. A tool that keeps its detail
 (`keep_detail`: `cve`) shows its last scheduled run's at once instead, saying when it ran and how long ago (and, while
 its card is grey, why no run since replaced it), with Run now for a fresh one; `hk read <tool> <host> --detail` prints
-it the same way.
+it the same way. A button in a detail runs right there, after its one confirm: what ran and what it said show under the
+button's row, and the detail stays open, so the next button is one tap away; a new tap in the same row replaces that
+row's result. Closing the panel stops showing a run that is still going, not the run.
 
 The Updates card's reboot note says why a reboot is pending: on an apt host the newest kernel in `/boot` when it is not
 the running one, or the packages `reboot-required` names; on a dnf host `dnf -q needs-restarting -r`. On a pacman host
