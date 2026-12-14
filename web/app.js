@@ -39,6 +39,7 @@ const cardCache = new Map();    // card id -> {sig, el}
 const findingCache = new Map();    // tool|host|key -> {sig, el}: an unchanged finding keeps its DOM (focus, a tap)
 const chartCache = new Map();    // data-spec -> {at, data}
 let panelAbort = null;
+let detailShown = false;    // the panel shows a card's detail: a button in it runs in place (runAction)
 let closedCases = [];    // the cases closed in the last 24 h, from /api/cases
 let closedAt = 0;
 let openIds = new Set();    // the open case ids of the last poll: one gone means a case just closed
@@ -828,6 +829,7 @@ function openPanel(title) {
   panelAbort = new AbortController();
   caseShown = null;    // whoever opens a case says so after this
   caseView = null;
+  detailShown = false;    // and a card's detail
   setText($("panel-title"), title);
   const body = $("panel-body");
   body.replaceChildren();
@@ -848,6 +850,7 @@ function openDetail(card, hosts) {
   const title = card.title || card.id;
   const one = hosts.length === 1 && (card.sections || []).length > 1;
   const { body, signal } = openPanel(one ? `${title} · ${hosts[0]}` : title);
+  detailShown = true;
   for (const host of hosts) {
     const box = el("div", { class: "run" });
     body.append(hosts.length > 1 ? el("section", { class: "prun" }, el("h3", {}, host), box) : box);
@@ -910,10 +913,27 @@ function confirmFor(a, label) {
   return words ? confirmText(a, words, t && t.description) : confirmText(a);
 }
 
-async function runAction(a) {
+// A button's run, after its one confirm. In a card's detail it runs in place: its line and output in a box right
+// under the button's row (the action fence's own element, md.js actionBlock), which a new tap in that row replaces;
+// the panel, its title and the rest of the detail stay, so the next button is a tap away, and the box says what
+// happened. It streams under the panel's signal, so closing the panel ends its stream, as it ends the detail's own
+// (the run goes on to its end on the server). Any other button (a finding's on the home page, one in a run's output)
+// opens the panel for its run.
+async function runAction(a, button) {
   const question = confirmFor(a);
   if (!ask(question)) return;
-  const { body, signal } = openPanel(a.label);
+  const row = button.parentNode;
+  let body;
+  let signal;
+  if (detailShown && $("panel-body").contains(row)) {
+    body = el("div", { class: "run-in-place" });
+    const old = row.nextElementSibling;
+    if (old && old.classList.contains("run-in-place")) old.replaceWith(body);
+    else row.after(body);
+    signal = panelAbort.signal;
+  } else {
+    ({ body, signal } = openPanel(a.label));
+  }
   const box = el("div", { class: "run" });
   body.append(el("p", { class: "dim" }, question.split("\n")[0].replace(/\?$/, "")), box);
   const req = { tool: a.tool, args: a.args || {}, confirm: true };    // `for` never stands in for the confirm
@@ -2573,7 +2593,7 @@ document.addEventListener("click", (e) => {
     } catch {
       return;
     }
-    runAction(a);
+    runAction(a, button);
     return;
   }
   if (e.target.closest("a, summary, button, input, select, label")) return;    // its own job
@@ -2595,6 +2615,7 @@ $("panel").addEventListener("close", () => {
   panelAbort = null;
   caseShown = null;
   caseView = null;
+  detailShown = false;
   safeShown = false;
   if (/^#(case\/|safe$)/.test(String(window.location.hash || "")) && window.history && window.history.replaceState) {
     window.history.replaceState(null, "", window.location.pathname + window.location.search);    // a link opens it again

@@ -90,6 +90,19 @@ CVE_TOML = 'title = "CVE watch"\ncard = true\nevery = "1h"\nhost = "hub"\nkeep_d
 CVE = ("#!/bin/sh\ncat <<'EOF'\n%s\nEOF\ncase \" $* \" in *\" --detail \"*) printf '%%s\\n' '````detail' && cat <<'EOF'\n%s\nEOF\n"
        "printf '%%s\\n' '````';; esac\n") % ("\n\n".join(CVE_LINES), CVE_DETAIL)
 INVENTORY_LINES = ("412 packages, 3 containers, 2 running from no package",)
+# A card of questions: its detail puts each one's row of buttons under it (an action fence per item), and the buttons run
+# `answer`, which takes the page's one confirm and prints what it was given, so a tap shows its run under its row.
+QUESTIONS = (("1", "Which unit should restart first?", ("app.service", "db.service")),
+             ("2", "Rotate the app's log daily?", ("Yes", "No")),
+             ("3", "Swap the backup disk's cable?", ("Done",)))
+QUESTIONS_DETAIL = "\n\n".join("#### Question %s\n\n%s\n\n```action\n%s\n```" % (
+    n, words, "\n".join(json.dumps({"label": pick, "tool": "answer", "args": {"id": n, "pick": pick}}) for pick in picks))
+    for n, words, picks in QUESTIONS)
+QUESTIONS_RUN = ("#!/bin/sh\necho '%d waiting for you'\ncase \" $* \" in *\" --detail \"*) cat <<'EOF'\n%s\nEOF\n;; esac\n"
+                 % (len(QUESTIONS), QUESTIONS_DETAIL))
+ANSWER_TOML = ('title = "Answer"\nneeds_confirm = true\nhost = "hub"\n[params]\nid = { type = "text" }\n'
+               'pick = { type = "text" }\n')
+ANSWER = "#!/bin/sh\nprintf 'Recorded: %s\\n' \"$*\"\n"
 # A disk check that fails until the fixture's flag file exists: seed() opens its case, then makes the file, so a Resolve tap
 # on the page finds it fixed, after 2 s, so the button's "Checking…" shows. App's check always fails, so a Resolve there
 # finds it still there.
@@ -326,6 +339,8 @@ def main():
                                  ("inventory", "Inventory", lines_tool(INVENTORY_LINES))):
             make_tool(base / "tools", name, LOGINS_TOML if name == "logins" else CVE_TOML if name == "cve" else CARD % title,
                       run)
+        make_tool(base / "tools", "questions", CARD % "Questions", QUESTIONS_RUN)
+        make_tool(base / "tools", "answer", ANSWER_TOML, ANSWER)
         hosts = load_hosts(HOSTS_TOML)
         tools = load_tools(base / "tools", [h.name for h in hosts], "hub")
         (base / "cli.token").write_text("fixture-cli-token\n")
