@@ -1824,8 +1824,9 @@ claim, so two at once start one; a reply running on a scout, closed or not, is n
   held for the restart when the daemon stops or is killed (`_typed_to`, see *The typed mark*). Before that, the look's
   end decides (`_finish`): a Stop drops it (*Stop*); a session gone at a `--resume` starts the look over with it; any
   other end starts a general typed turn with it. A word told while the look is `closing`, typed or a verdict's `tell`, is not told to it: it is
-  held as it was told and, unless a Stop drops it first, starts a general turn at the exit, which first closes the look if it ended well with no Stop (`_finish`); a stopped or failed look stays open
-  (*How it ends*). A look that couldn't start (a failed launch: `_abandon`, `ran` False) leaves a typed word that had
+  held as it was told and, unless a Stop drops it first, starts a turn at the exit (`_finish`). If the look ended well
+  with no Stop, the exit closes it first and that turn is a general one; a failed or stopped look stays open (*How it
+  ends*), so a typed word starts a general turn and an untyped one (a verdict's `tell`) carries the look on. A look that couldn't start (a failed launch: `_abandon`, `ran` False) leaves a typed word that had
   joined it held typed, until the next word for the case (the person's message, or a verdict's `tell`) or a tap starts
   a general turn with it. `off_reason` checks only what every turn needs; a
   scout notes file that can't be read stops the scout alone, through `scout_off_reason` (`maybe_scout`, `scout_now`,
