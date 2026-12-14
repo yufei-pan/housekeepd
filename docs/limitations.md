@@ -240,6 +240,21 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: it gets annoying in practice.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)".
 
+### A direction control in saved text acts inside the box that edits it
+- Kind: known limitation.
+- What the operator sees: every client writes a bidi control, a line or paragraph separator and a tag character out
+  as a visible escape (such as `\u202e` written as text) wherever it draws outside text: the page, `hk`, `hk tui` and
+  the push. A box on the page that holds saved text for the operator to edit shows it as stored: the host notes box, a
+  tool form's default values, and a draft the page brings back into "Ask Claude" or a case's "Reply to Claude" after a
+  reload. A direction control in such text, put into a host's notes by `hk notes --set` or `--append` (a Claude turn can
+  run them) or by the operator's own paste, acts inside that box, so the words around it may read reordered there.
+  `hk notes` and every other view show it as the escape.
+- Why: an edit box must hold exactly what a save writes back. Escaping it there would rewrite the notes for good at
+  the next save.
+- Revisit when: such a character is seen in real notes. None was in 40 days: 0 of about 53,000 stored texts held one,
+  counted 2026-12-13.
+- Approved: 2026-12-13, chief's decision: "accept it (the core's docs/limitations.md and a README line)".
+
 ### A triage tool's folded output keeps its colours and status rows
 - Kind: known limitation.
 - What the operator sees: inside a case's fold of a triage tool's output, or of a Resolve check's run, a planted line

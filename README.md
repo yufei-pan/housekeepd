@@ -1429,6 +1429,9 @@ Each is explained in `docs/limitations.md`.
   opens in that range doesn't push; before a tap, once that key has pushed, its later ports there come back amber with
   no push. An unlisted fixed UDP port inside the range is keyed with them.
 - A site `tool.toml` that sets `[params]` replaces the public tool's whole `[params]` table.
+- A direction control in saved text acts inside the page's box that edits it (the host notes box, a tool form's default
+  values, a draft brought back after a reload), so the words around it may read reordered there; every other view shows
+  it as an escape.
 - Every turn in `auto`, the scout's included, has only the model's judgment and the classifier against planted text;
   an `hk` command that changes something takes no tap there: the classifier judges it, a turn's reboot included (it is
   told to block a reboot your message didn't ask for), but for `hk settle` and the scout's `hk suggest` and `hk hold`,
