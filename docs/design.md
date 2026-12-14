@@ -1712,8 +1712,8 @@ that unsets both is the approved root class). Not caught by any rule of ours, an
 notes, the approved limit on patterns (in `auto` such a command can wait for the classifier's review: Claude Code's
 permissions page, "Read-only commands", read 2026-12-13, says the built-in read-only set runs without a prompt on paths
 in the working directories and, in auto mode, "can also wait for the classifier's review", and doesn't say when it
-doesn't, nor what `default` does outside those paths, which the page leaves open; neither has been seen on a real
-bare-root walk): a bare ` /`, which is also `cd
+doesn't; for `default` (Manual mode) it says most of these commands prompt on paths outside the working directories,
+and doesn't say which (`du` is in the set); neither has been seen on a real bare-root walk): a bare ` /`, which is also `cd
 /`, `df /`, a path in a search pattern and division in `awk` (so `du /` and `grep -r x /`), `/srv/foo`, quoted
 spellings, `//srv`, `/srv/.`, a glob that is not a star at that place (`/dis*`, `/disk?/`), `find` with an option before
 the `/` (`find -L /`), a command that reaches a tree from its working folder. `allow` for the read verbs, `hk settle` (a
@@ -1818,8 +1818,9 @@ claim, so two at once start one; a reply running on a scout, closed or not, is n
   only a look. The one exception is a session gone at a `--resume`, which starts a look over as the look, as before (`_claim`'s
   `scout=`). An older store gains the column, 0. Typed words held while the daemon stops stay untyped for a look, `_hold_words`
   included, so a word typed during its `Popen` leaves it the look.
-  Words typed to a live scout reach that process, under its rules, and stay untyped across a restart (`_typed_to`: a
-  reply to a `default` process or to a scout's own turn never becomes a typed one). `off_reason` checks only what every turn needs; a
+  Words typed to a running scout reach that process, under its rules, and stay untyped across a restart (`_typed_to`, see
+  *The typed mark*). A word told while the look is `closing` is not told to it: it is held typed, and the exit closes the
+  look first and starts a general turn in `typed_mode`. `off_reason` checks only what every turn needs; a
   scout notes file that can't be read stops the scout alone, through `scout_off_reason` (`maybe_scout`, `scout_now`,
   `status.scout.why`), saying `[scout] notes`.
 - *The first message* is `scout_message` on a new session, the session-gone restart's included, with any words after it; a
@@ -1841,7 +1842,7 @@ claim, so two at once start one; a reply running on a scout, closed or not, is n
 in `Config.agent_cwd` (made at the first spawn: by default an empty folder `agent` beside the database, because Claude Code
 reads its working folder with no tap in any turn, and what is outside it goes to the mode (a tap in `default`); a typed turn
 reaches other paths by their full names) and in its own process group. A case has at most one process. Typed words
-run in `typed_mode`, but on a suggestion, which `_claim` keeps in `turn_mode`; a look (also one on a finding) and a `tell` run in `turn_mode` (`typed_mode` when a typed reply held for the case goes along), and a scout's own turn in `turn_mode` whatever joins it. A turn in `default` is the strict one (`STRICT_MODE`): words typed to it stay strict, and words typed to a scout's look stay the look's (`_typed_to`). The mode, the settings, the system
+run in `typed_mode`, but on a suggestion, which `_claim` keeps in `turn_mode`; a look (also one on a finding) and a `tell` run in `turn_mode` (`typed_mode` when a typed reply held for the case goes along), and a scout's own turn in `turn_mode` whatever joins it. A turn in `default` is the strict one (`STRICT_MODE`); what a typed word keeps of its mark on the way to a turn is *The typed mark*, below. The mode, the settings, the system
 prompt and `--tools` go on every spawn. `--tools` is the built-in tools a turn has, whatever its rules (it names no MCP tool): `AGENT_TOOLS`, a list of what is wanted, or `SCOUT_TOOLS` for a scout's own turn, which also passes `--strict-mcp-config` (every other turn keeps the user's MCP tools, which no rule of ours allows: the mode decides them). A built-in tool the CLI adds stays out until someone puts it there, so a turn can't
 leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOLS` by the user's explicit allow (docs/limitations.md), and never on `SCOUT_TOOLS`. A new session's first line is `first_message`; a resume sends the words alone.
 - *The lock* is a leaf: under it only memory and the store. Upcalls to the CaseBook, pipe writes and `Popen` come after
@@ -1850,20 +1851,34 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   own write lock, held across the first line, so nothing overtakes it. A line leaves the outbox only once written, and
   none is written before the process's first `init`, which flushes it (`_on_system`): until then Claude Code holds only
   the first message, so a Stop has no follow-up in its queue to cancel and names the words told meanwhile as never
-  written. A process that ends with no `init` hands its whole outbox to its end (`_left`: each word keeps only what `_typed_to`
-  leaves of its mark, so a reply told to a strict process stays strict, and a process that never ran was told none); a word told to one before its
+  written. A process that ends with no `init` hands its whole outbox to its end (`_left`; the words' marks: *The typed mark*); a word told to one before its
   `init` doesn't cancel a close that waits (`_deliver`), since it starts no turn whose result would close again.
   Every user line carries a `uuid` of its own (`_stamp`), and the process keeps which uuid carried which words
   (`stamps`), so an interrupt's answer can name what Claude Code cancelled (*Stop*). Once a Stop has dropped a
   process's words, `_flush` writes none: a line after the interrupt would be a turn of its own.
 - *Delivery* goes by whether a process exists, not by the row, which can outlive one: `running` or `waiting` goes to
-  stdin; `closing` goes to `agent_held` in the store, with the mark `_typed_to` leaves it (a reply to a strict turn is held
-  untyped, as in a stop), and starts `--resume` at exit, so two processes never share a
+  stdin; `closing` goes to `agent_held` in the store, with the mark it was typed with (it is not told to the process: *The
+  typed mark*), and starts `--resume` at exit, so two processes never share a
   session. A `tell` on a `queued` or `limited` case is held too. A spawn that gets going takes what the case holds
   along (`agent_held` plus the new words): a typed reply on a `queued` case starts now, and a queued verdict's words
   go with it. A person's `look` on a `queued` case starts it now with what it holds; on a `limited` one it is a no-op.
   A case id may come as digit text: `ask`, `tell` and `look` all turn it into the row's id before anything looks at
   the process table.
+- *The typed mark.* Each word carries the mark it was typed with. It decides the mode of the next turn the word starts
+  (`_mode`: `typed_mode`, but a scout's own turn stays in `turn_mode`) and whether that start waits for a slot (typed
+  words take none). `_typed_to` is the one rule for what a word told to a process keeps of it: nothing when the process
+  is in `default` (`STRICT_MODE`) or is a scout's look, so a reply can't lift a strict turn and a word to a look stays
+  the look's. It is applied where a word reaches a live process: when `_flush` writes it (the `unseen` entry), when
+  `_deliver` is told it while the daemon stops, when a stop holds the outbox of a process that had begun or of a scout
+  (`_hold_words`), and when a lost session's new start takes the outbox (`_finish`). It is not applied, so the word
+  keeps the mark it was typed with and starts the next turn in `typed_mode`, whatever mode the turn it answered was in,
+  in these places: a word held while the turn is `closing` (`_deliver`, a scout's look included); a word still
+  unwritten in the outbox when the process ends (`_finish`, `_abandon`; before its first `init`, that is every word told); and a word told to a spawn that the
+  daemon's stop caught before it began (`_hold_words`, `began` False). `typed_at`, which times the result's push after
+  TYPED_PUSH_S, is set from the mark as typed, whatever `_typed_to` leaves of it. One narrow case: a reply that waited in
+  the outbox of a `--resume` whose session was never made marks the fresh start typed (`typed_at`, and its `unseen`
+  entry) though it runs in the mode of the process it replaces, so if that start ends before its first `init`, the
+  words it holds are typed.
 - *Slots.* `max_running` is not set by default, and then nothing waits for a slot (2026-11-07, the user: "No cap").
   When a config sets it, it counts live processes that no words started; that never changes for a process, so a typed
   reply to a strict one neither frees its slot nor loosens its mode. Typed words never wait and take no slot, and
@@ -1988,8 +2003,8 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   the next start every open prompt row is void, whatever its case's state: only the old daemon's memory could have
   answered it, and a stale row keeps the next turn's stdin from closing. Each `running`, `waiting` or `closing` case
   then goes one of three ways. If `agent_continued` is 0, it is set to 1 before the spawn, and a `--resume` goes
-  through `_admit` with `restart_message(held)`: in `turn_mode`, through the slots, unless the words it carries were
-  typed to a process that was not strict (not in `default`, and not a scout's look), which take no slot and run in `typed_mode`. If it is 1, the case goes `idle`/`failed` with a line and a push, and any
+  through `_admit` with `restart_message(held)`: in `turn_mode`, through the slots, unless a typed word is among the
+  words it carries (their marks: *The typed mark*), which take no slot and run in `typed_mode`. If it is 1, the case goes `idle`/`failed` with a line and a push, and any
   held words stay for the next message. A `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a Stop that
   the exit never got to write (`stop_turn` writes that word early for this), or a good `result`, which the
   process's end writes at a daemon's stop. It is never continued and never told it was cut off, and it goes `idle`, or

@@ -45,9 +45,9 @@ class RulesError(Exception):
 # an ask on them); a glob that is not a star right after the slash (`/dis*`, `/disk?/`); `find` with an option before
 # `/` (`find -L /`). In `auto` such a walk can wait for the classifier's review: Claude Code's permissions page
 # ("Read-only commands") says its built-in read-only set runs without a prompt on paths in the working directories and,
-# in auto mode, "can also wait for the classifier's review"; the page doesn't say when it doesn't, nor what `default`
-# does outside those paths (it names only the working directories as unprompted): the turn's mode decides, and no real
-# walk of the root has been seen either way. `\*` as a literal star in the rule syntax is assumed, not yet probed (the page
+# in auto mode, "can also wait for the classifier's review" (it doesn't say when they don't); for Manual mode, which is
+# `default`, it says "most of these commands prompt" on "Paths outside your working directories" and doesn't say which
+# (`du` is in the set): the turn's mode decides, and no real walk of the root has been seen either way. `\*` as a literal star in the rule syntax is assumed, not yet probed (the page
 # documents `*` as the only wildcard, with no escape; if `\*` is no literal star the one ` /\**` matches nothing): that
 # one rule would cover `/*`, `/**`, `/*/` and `/*/x`. Its side effect: a command that holds ` /*` anywhere, a C comment
 # in a heredoc included, is refused.

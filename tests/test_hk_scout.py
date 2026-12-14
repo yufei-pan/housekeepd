@@ -560,6 +560,25 @@ def test_words_crossing_a_good_end_still_close_it(runner, fake, clock, tmp_path)
     assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
 
 
+def test_a_typed_reply_told_while_the_look_is_closing_starts_a_general_turn(runner, fake, clock, tmp_path):
+    """The look's good result is in and its process is still alive (`closing`): a word told now is not told to the look.
+    It is held typed for the exit (`_deliver`), which closes the look first, as it does for any word that waits, and starts
+    a general turn: the general tools, notes and prompt, and a reply on the row (`agent_reply`)."""
+    gate = tmp_path / "gate"
+    play(fake, GOOD + [{"wait_file": str(gate)}], [{"text": "my reply"}, {"result": "success", "text": "my reply"}])
+    cid = runner.scout_now(clock.t)
+    settle(runner, clock, cid, "closing")
+    runner.ask(cid, "and one more thing", clock.t)
+    assert json.loads(row(runner, cid)["agent_held"])["typed"] is True
+    gate.write_text("")
+    wait_until(lambda: "my reply" in texts(runner, cid, "claude"))
+    settle(runner, clock, cid)
+    spawn = fake.spawns()[1]
+    prompt = flag(spawn["argv"], "--append-system-prompt")
+    assert is_general(spawn) and GENERAL_NOTES in prompt and NOTES not in prompt
+    assert row(runner, cid)["agent_reply"] == 1 and row(runner, cid)["close_reason"] == "looked"
+
+
 def test_a_reply_on_a_closed_scout_keeps_its_summary(runner, fake, clock):
     play(fake, GOOD, [{"text": "a reply"}, {"result": "success", "text": "a reply"}])
     runner.maybe_scout(clock.t)

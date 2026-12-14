@@ -98,7 +98,8 @@ def test_these_go_to_the_mode_with_no_ask_and_no_deny(command):
     """The core has no ask rule: what the old rules asked for (`cd /`, " / " in a pattern, the `hk` words, reads among
     them), and a run of a tool only a person starts, is the mode's, the classifier in `auto`. A `du /` or `grep -r x /`
     is refused by no rule of ours: in `auto` it can wait for the classifier's review (Claude Code's permissions page,
-    "Read-only commands": it "can also wait for the classifier's review", and doesn't say when it doesn't), and the
+    "Read-only commands": it "can also wait for the classifier's review", and doesn't say when it doesn't; in `default`,
+    Manual mode, most of those commands prompt outside the working folders, and the page doesn't say which), and the
     notes tell the turn not to."""
     rules = _rules()
     assert not _matching(rules["ask"], command), command
@@ -425,11 +426,11 @@ def test_system_file_says_what_is_the_users_what_is_refused_and_what_a_subagent_
                    "`hk tool enable`)", "then end your turn and wait for their reply in words",
                    "Use `AskUserQuestion` for a question to the user (except a standing change, above)."):
         assert needle in text, needle
-    # `hk cases` (the list) reads: it is not among the steps that change something, and a tap on a case is plain unless listed
-    assert "- `hk cases` (or `hk case`), bare or with one id: the same as `hk show`." in text
+    # no allow rule names `hk cases` (the read is `hk show`), so it is not under the reads that run with no tap, nor among
+    # the steps that change something: a tap on a case, `hk case <id> <word>`, is plain unless the next paragraph lists it
+    assert "`hk cases`" not in text and "- `hk show [<id>] [--detail] [--json]`: the cases, or one case." in text
     assert ("These change something. Run them when they're the right step: - `hk run` and `hk tell`, and a tap on a case, "
             "`hk case <id> <word>`, unless the next paragraph lists it. Some changes are") in text
-    assert "`hk cases` and `hk tell`" not in text
     for command in ("grep -rn HK_CASE .", "grep -rn 'hk ask' ."):    # a plain search is no refused word
         assert not _matching(_rules()["deny"], command), command
 

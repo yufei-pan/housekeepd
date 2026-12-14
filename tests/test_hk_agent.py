@@ -7161,39 +7161,29 @@ def test_a_typed_reply_that_cannot_be_written_stays_strict_across_the_restart(
     settle(runner, clock, cid)
 
 
-def test_a_typed_reply_to_a_strict_turn_that_is_closing_stays_strict(runner, fake, clock, gate):
-    """The turn is `closing`, its process still alive: the reply is held for the exit, and it was told to a strict
-    process, so it is held untyped and starts the next turn in `turn_mode`, as a reply told while a stop is under way
-    does (`_deliver`'s stopping branch)."""
+def test_a_typed_reply_told_while_a_turn_in_default_is_closing_keeps_its_mark_and_starts_typed(runner, fake, clock, gate):
+    """Pinned as the code is. A reply told while a turn is `closing` is held in the row, not told to the process, so
+    `_typed_to` doesn't apply: it keeps the mark it was typed with and starts the next turn in `typed_mode`, though the
+    turn it answered was in `default`. (A reply written to a running turn in `default` is made untyped:
+    `test_a_typed_reply_during_a_stop_beside_a_strict_prompt_stays_strict`.)"""
     play(fake, closing_run(gate), [{"text": "y"}] + GOOD)
     cid = look_case(runner, clock)
     runner.look(cid, clock.t)
     in_closing(runner, clock, cid)
     assert runner._procs[cid].mode == "default"
     runner.ask(cid, "two", clock.t)
-    assert json.loads(row(runner, cid)["agent_held"]) == {"text": "two", "typed": False, "at": clock.t}
+    assert json.loads(row(runner, cid)["agent_held"]) == {"text": "two", "typed": True, "at": clock.t}
     gate.write_text("")
     settle(runner, clock, cid)
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default" and said(fake, 1) == ["two"]
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto" and said(fake, 1) == ["two"]
 
 
-def test_a_typed_reply_to_a_turn_in_auto_that_is_closing_stays_typed(runner, fake, clock, gate):
-    play(fake, closing_run(gate), [{"text": "y"}] + GOOD)
-    cid = runner.ask(None, "one", clock.t)
-    in_closing(runner, clock, cid)
-    assert runner._procs[cid].mode == "auto"
-    runner.ask(cid, "two", clock.t)
-    assert json.loads(row(runner, cid)["agent_held"])["typed"] is True
-    gate.write_text("")
-    settle(runner, clock, cid)
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
-
-
-def test_a_typed_reply_in_the_outbox_of_a_strict_turn_that_dies_before_its_init_stays_strict(
+def test_a_typed_reply_in_the_outbox_of_a_strict_turn_that_dies_before_its_init_starts_typed(
         runner, fake, clock, tmp_path):
-    """The process ends with no init, so the reply it was told (`_finish`) goes on to a new start at once: in the mode of
-    the process it was told to, never looser than it. That start resumes a session the CLI never made (the fake's
-    second run, which fails as a real one does), and the fresh one after it carries the word on in the same mode."""
+    """Pinned as the code is. A word still unwritten in the outbox when the process ends is handed on with the mark it
+    was typed with (`_left`, `goes_on` False): it starts the next turn at once in `typed_mode`, though the process was in
+    `default`. That start resumes a session the CLI never made (the fake's second run fails as a real one does), and the
+    fresh one after it carries the word on in the mode of the process it replaces."""
     started = tmp_path / "started"
     play(fake, [{"start_after": str(started)}] + GOOD, [], [{"text": "y"}] + GOOD)
     cid = look_case(runner, clock)
@@ -7204,32 +7194,21 @@ def test_a_typed_reply_in_the_outbox_of_a_strict_turn_that_dies_before_its_init_
     assert proc.mode == "default" and not proc.saw_init and [w for w, _ in proc.outbox] == ["and this"]
     proc.popen.kill()    # the fake CLI this test started, gone before it says init
     settle(runner, clock, cid)
-    assert [flag(spawn["argv"], "--permission-mode") for spawn in fake.spawns()] == ["default"] * 3
+    assert [flag(spawn["argv"], "--permission-mode") for spawn in fake.spawns()] == ["default", "auto", "auto"]
     assert said(fake, 2)[0].endswith("and this") and row(runner, cid)["agent_last"] == "ok"
 
 
-def test_a_typed_word_in_the_outbox_of_a_strict_process_whose_end_failed_stays_strict(runner, clock):
-    """`_abandon` after a process ran: the word was told to it, so it waits for the next message untyped. A process that
-    never ran was told none (the daemon stop's case, below): the word keeps its mark."""
-    for ran, typed in ((True, False), (False, True)):
+def test_a_typed_word_in_the_outbox_of_a_strict_process_keeps_its_mark_at_a_failed_end(runner, clock):
+    """Pinned as the code is (`_abandon`, which hands the outbox on as it stands): the word waits for the next message
+    with the mark it was typed with, whether the process ran or not."""
+    for ran in (True, False):
         case = runner.store.case(note(runner, clock))
         with runner._lock:
             proc = runner._claim(case, "", "default", typed=False)
             proc.outbox.append(("typed words", True))
         runner._abandon(proc, "the end failed", ran=ran)
         held = what_is_held(runner, case["id"])
-        assert (held["text"], held["typed"]) == ("typed words", typed), ran
-
-
-def test_a_typed_reply_left_by_a_scouts_turn_stays_the_looks(runner, clock):
-    """A scout's own look keeps `turn_mode` whatever joins it: a typed word in its outbox, whatever the end, is held
-    untyped."""
-    case = runner.store.case(note(runner, clock))
-    with runner._lock:
-        proc = runner._claim(case, "", "auto", typed=False, scout=True)
-        proc.outbox.append(("typed words", True))
-    runner._abandon(proc, "the end failed", ran=True)
-    assert what_is_held(runner, case["id"])["typed"] is False
+        assert (held["text"], held["typed"]) == ("typed words", True), ran
 
 
 def test_a_tapped_looks_good_turn_caught_in_closing_by_a_restart_still_pushes_once(
@@ -7816,11 +7795,9 @@ def test_left_after_a_stop_is_only_what_the_row_held():
     assert agent_module._left(proc, [("a", False)], None) == []
 
 
-@pytest.mark.parametrize("mode, told, typed", [("default", True, False), ("default", False, True), ("auto", True, True)])
-def test_left_outbox_told_to_the_process_lifts_nothing(mode, told, typed):
-    """`told`: the process ran, so its outbox was told to it and a strict one's words stay strict; one that never ran was
-    told none, and they start as themselves."""
-    assert agent_module._left(a_process(mode, outbox=[("b", True)]), (), None, told=told) == [("b", typed)]
+@pytest.mark.parametrize("mode, goes_on, typed", [("default", True, False), ("default", False, True), ("auto", True, True)])
+def test_left_outbox_goes_on_only_lifts_nothing(mode, goes_on, typed):
+    assert agent_module._left(a_process(mode, outbox=[("b", True)]), (), None, goes_on=goes_on) == [("b", typed)]
 
 
 # A text-only turn, as WORKING, that dies once the next word written to it is in Claude Code's queue: the word was never
