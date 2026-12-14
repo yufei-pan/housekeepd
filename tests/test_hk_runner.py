@@ -85,12 +85,12 @@ def kill_pids(pids):
             pass
 
 
-def kill_sleepers(seconds):
-    for pid in sleepers(seconds):
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+def kill_recorded(pidfile):
+    """SIGKILL each PID the test's own script wrote to pidfile (`echo $! >> pidfile`, `echo $$ >> pidfile`). Never a
+    process found by its name or argv (sleepers() and procs() only look): on a shared host another session's `sleep`
+    of the same length is none of ours."""
+    if pidfile.exists():
+        kill_pids([int(word) for word in pidfile.read_text().split()])
 
 
 @pytest.fixture(params=["local", "remote"])
@@ -158,8 +158,10 @@ def test_arguments_with_shell_characters_are_passed_literally(tmp_path, host):
 
 
 def test_timeout_kills_process_group_and_is_124(tmp_path, host):
-    n = uniq(7)
-    t = tool_of(tmp_path, "#!/bin/sh\nsleep %d &\nsleep %d\n" % (n, n), 'timeout = "1s"\n')
+    n, pids = uniq(7), tmp_path / "pids"
+    # both sleeps in the background, the tool waiting for them: only `$!` tells the script a child's PID
+    t = tool_of(tmp_path, "#!/bin/sh\nsleep %d &\necho $! >> %s\nsleep %d &\necho $! >> %s\nwait\n" % (n, pids, n, pids),
+                'timeout = "1s"\n')
     try:
         r = run_on(host, t, tmp_path)
         assert r.timed_out and r.exit == 124 and not r.ok
@@ -167,7 +169,7 @@ def test_timeout_kills_process_group_and_is_124(tmp_path, host):
         assert r.wall_s < FAR_UNDER_THE_SLEEPERS
         assert sleepers(n) == []
     finally:
-        kill_sleepers(n)
+        kill_recorded(pids)
 
 
 def test_tool_exiting_124_by_itself_is_not_a_timeout(tmp_path, host):
@@ -180,23 +182,24 @@ def test_tool_exiting_124_by_itself_is_not_a_timeout(tmp_path, host):
 def test_leftover_ignoring_sigterm_is_killed_after_2_s(tmp_path):
     # the tool exits only once the leftover ignores TERM (the leftover opens the fifo after `trap`; the tool waits to read it), so the
     # runner's TERM can never land before the trap is set
-    n, fifo = uniq(0), tmp_path / "trap-set"
+    n, fifo, pids = uniq(0), tmp_path / "trap-set", tmp_path / "pids"
     os.mkfifo(fifo)
-    t = tool_of(tmp_path, "#!/bin/sh\n( trap '' TERM; : > %s; exec sleep %d ) >/dev/null 2>&1 &\nread _ < %s\necho started\n"
-                % (fifo, n, fifo))
+    t = tool_of(tmp_path, "#!/bin/sh\n( trap '' TERM; : > %s; exec sleep %d ) >/dev/null 2>&1 &\necho $! >> %s\n"
+                "read _ < %s\necho started\n" % (fifo, n, pids, fifo))
     try:
         r = run_on(HUB, t, tmp_path)
         assert r.ok and "started" in r.output, r
         assert 1.8 <= r.wall_s < FAR_UNDER_THE_SLEEPERS
         assert sleepers(n) == []
     finally:
-        kill_sleepers(n)
+        kill_recorded(pids)
 
 
 def test_straggler_outside_the_group_cannot_hold_run_tool(tmp_path, host):
     # setsid takes it out of the run's process group, so only closing the pipes stops it
-    marker = "hk-straggler-%d" % os.getpid()
-    t = tool_of(tmp_path, "#!/bin/sh\nsetsid sh -c 'sleep 1; while :; do echo x; done' %s &\necho started\n" % marker)
+    marker, pids = "hk-straggler-%d" % os.getpid(), tmp_path / "pids"
+    t = tool_of(tmp_path, "#!/bin/sh\nsetsid sh -c 'echo $$ >> %s; sleep 1; while :; do echo x; done' %s &\necho started\n"
+                % (pids, marker))
     mine = lambda: procs(lambda a: marker.encode() in a)
     try:
         r = run_on(host, t, tmp_path)
@@ -204,14 +207,14 @@ def test_straggler_outside_the_group_cannot_hold_run_tool(tmp_path, host):
         wait_until(lambda: not mine(), timeout=60)    # its pipes were closed, so its next echo got SIGPIPE
         assert r.wall_s < FAR_UNDER_THE_SLEEPERS    # the straggler loops for ever
     finally:
-        kill_pids(mine())
+        kill_recorded(pids)
 
 
 def test_core_side_timeout_kills_a_hung_wrapper(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "SSH_SETUP_S", 0.5)
     hung = tmp_path / "hung-python"
-    n = uniq(9)
-    hung.write_text("#!/bin/sh\nexec sleep %d\n" % n)
+    n, pids = uniq(9), tmp_path / "pids"
+    hung.write_text("#!/bin/sh\necho $$ >> %s\nexec sleep %d\n" % (pids, n))
     hung.chmod(0o755)
     t = tool_of(tmp_path, ECHO, 'timeout = "1s"\n')
     try:
@@ -220,19 +223,19 @@ def test_core_side_timeout_kills_a_hung_wrapper(tmp_path, monkeypatch):
         assert r.reason == "timed out after 1.5 s" and r.wall_s < FAR_UNDER_THE_SLEEPERS
         assert sleepers(n) == []
     finally:
-        kill_sleepers(n)
+        kill_recorded(pids)
 
 
 def test_detached_child_is_killed_after_a_normal_exit(tmp_path, host):
     # the subshell exits at once, so its sleep is re-parented to init: only the process-group kill finds it
-    n = uniq(8)
-    t = tool_of(tmp_path, "#!/bin/sh\n( sleep %d >/dev/null 2>&1 & )\necho started\n" % n)
+    n, pids = uniq(8), tmp_path / "pids"
+    t = tool_of(tmp_path, "#!/bin/sh\n( sleep %d >/dev/null 2>&1 & echo $! >> %s )\necho started\n" % (n, pids))
     try:
         r = run_on(host, t, tmp_path)
         assert r.ok and "started" in r.output, r
         assert sleepers(n) == []
     finally:
-        kill_sleepers(n)
+        kill_recorded(pids)
 
 
 def test_temp_dir_is_removed(tmp_path, host):
