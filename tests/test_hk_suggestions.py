@@ -679,7 +679,7 @@ def turn_ended(engine, cid):
 
 
 def test_accept_words_are_the_rulings():
-    assert ACCEPT_WORDS == "The user accepted this suggestion. Work out the steps and carry them out; each change takes a tap."
+    assert ACCEPT_WORDS == "The user accepted this suggestion. Work out the steps and carry them out."
 
 
 def test_accept_starts_strict_with_the_body_quoted(live):

@@ -1546,11 +1546,39 @@ def test_hwstat_is_not_refused_under_hk_agent(srv):    # its own options: there 
     assert code == 0 and out
 
 
-def test_run_under_hk_agent_is_not_refused(srv):    # the tap is Claude Code's rule, not hk's
+def test_run_under_hk_agent_with_its_case_is_not_refused(srv):    # the tap is Claude Code's rule, not hk's
     srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True)
-    code, out, _ = run_hk(["run", "unit-restart", "--host", "hub", "unit=smbd"], head=False, env=_as_agent(srv))
+    code, out, _ = run_hk(["run", "unit-restart", "--host", "hub", "unit=smbd"], head=False,
+                          env=_as_agent(srv, {"HK_CASE": " 7 "}))
     assert (code, out) == (0, "restarted\n")
     assert srv.engine.calls[-1] == ("run_now", "unit-restart", "hub", {"unit": "smbd"}, False, True)
+    assert srv.engine.run_cases[-1] == 7 and srv.engine.by_hand[-1] is True    # as any `hk run` sends it, with its case
+
+
+@pytest.mark.parametrize("env", [{}, {"HK_CASE": ""}, {"HK_CASE": "  "}, {"HK_CASE": "x"}, {"HK_CASE": "-1"},
+                                 {"HK_CASE": "1.5"}, {"HK_CASE": "7 8"}, {"HK_CASE": "\u0667"}],
+                         ids=["unset", "empty", "blank", "text", "negative", "decimal", "two", "an Arabic digit"])
+def test_run_under_hk_agent_with_no_case_number_is_refused_in_words_and_runs_nothing(srv, env):
+    """The server takes a run that names no case as the user's own typed command (by hand), so a turn that unset or
+    spoiled `HK_CASE` would reach the door as one. `hk run` refuses it at the source, whichever way it spoils it."""
+    srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True)
+    code, out, err = run_hk(["run", "unit-restart", "--host", "hub", "unit=smbd"], head=False, env=_as_agent(srv, env))
+    assert (code, out) == (2, "") and err == "hk: %s\n" % cli.NO_TURN_CASE
+    assert "HK_CASE" in err and "case number" in err and srv.engine.calls == []
+
+
+def test_a_run_with_no_hk_agent_is_typed_and_a_digit_hk_case_is_sent_as_its_case(srv):
+    srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True)
+    for env, case in (({}, None), ({"HK_CASE": ""}, None), ({"HK_CASE": "x"}, None), ({"HK_CASE": "7"}, 7)):
+        env = {"HK_SOCKET": srv.sock, "HK_TOKEN_FILE": srv.token_file, **env}    # a digit is sent as the case it names
+        assert run_hk(["run", "unit-restart", "--host", "hub", "unit=smbd"], head=False, env=env)[:2] == (
+            0, "restarted\n"), env
+        assert srv.engine.by_hand[-1] is True and srv.engine.run_cases[-1] == case, env
+
+
+def test_hk_run_help_is_not_refused_under_hk_agent_with_no_case(srv):
+    code, out, _ = run_hk(["run", "--help"], head=False, env=_as_agent(srv))
+    assert code == 0 and "Usage: hk run" in out
 
 
 # -- hk ask, stop and prompt, against a real Engine and the fake claude --------------------------------------------
@@ -2939,33 +2967,22 @@ def test_hk_run_sends_the_case_from_hk_case(srv):
                       ({"HK_CASE": "-1"}, None), ({"HK_CASE": "1.5"}, None)):
         for verb in ("run", "read"):    # every hk run of a tool sends the case
             assert run_hk([verb, "t"], srv, env=env)[0] == 0, (verb, env)
-            # a run that names its case (a turn's, digits in HK_CASE) is by hand only while a call a person allowed runs
-            # (none here); any other HK_CASE names no case, so `hk run` is by hand
-            assert srv.engine.by_hand[-1] is (verb == "run" and want is None), (verb, env)
+            # `hk run` says by hand with or without a case (a turn's run names its case: the door reads both, and
+            # `Engine.run_now`'s tests hold what it does); `hk read` never does
+            assert srv.engine.by_hand[-1] is (verb == "run"), (verb, env)
             assert srv.engine.run_cases[-1] == want, (verb, env)
 
 
-def test_a_turns_hk_run_is_by_hand_while_a_call_a_person_allowed_in_its_case_runs(srv):
-    """R103: the server asks the agent whether the case's turn runs a call a person allowed on its prompt."""
-    srv.engine.runs["t"] = FakeRun(lines=["x\n"])
-    srv.engine.agent.allowed.add(7)
-    for verb, env, want in (("run", {"HK_CASE": "7"}, True), ("run", {"HK_CASE": "8"}, False),
-                            ("read", {"HK_CASE": "7"}, False)):    # `hk read` never says by hand
-        assert run_hk([verb, "t"], srv, env=env)[0] == 0, (verb, env)
-        assert srv.engine.by_hand[-1] is want and srv.engine.run_cases[-1] == int(env["HK_CASE"]), (verb, env)
-
-
 def test_a_turns_hk_run_of_a_restart_the_door_refuses_exits_2_with_its_words_and_runs_nothing(srv):
-    """Pick 4: a Claude turn's `hk run unit-restart` of a unit on the site's list. The turn names its case, and no call
-    a person allowed runs, so the server doesn't take the run as by hand and the door (Engine.run_now) refuses it: a
-    400 that hk turns into exit 2 and the door's words, which is what Claude reads and tells the user. (The door
-    itself: test_hk_buttons.py.)"""
+    """A Claude turn's `hk run unit-restart` of a unit on the site's list. The turn names its case, and the door
+    (Engine.run_now) refuses a restart that is no fix for a run that names one: a 400 that hk turns into exit 2 and the
+    door's words, which is what Claude reads and tells the user. (The door itself: test_hk_buttons.py, test_hk_web.py.)"""
     words = ("not run: unit-restart night.service is on your site's list of units whose restart is no fix "
              "(unit-restart/no-fix.txt)")
     srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True, error=ValueError(words))
     code, out, err = run_hk(["run", "unit-restart", "unit=night.service"], srv, env={"HK_CASE": "7"})
     assert (code, out, err) == (2, "", "hk: " + words + "\n")
-    assert srv.engine.by_hand[-1] is False and srv.engine.run_cases[-1] == 7
+    assert srv.engine.by_hand[-1] is True and srv.engine.run_cases[-1] == 7
 
 
 def test_hk_read_says_it_takes_a_confirm(srv):

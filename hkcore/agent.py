@@ -134,6 +134,17 @@ ALLOW_WHY = ("This command or plan holds what reads as a secret, which housekeep
 # decides its Allow and Deny buttons (`prompt_push`) and so reads this line as text, not as a reason.
 WHY_LEAD = "Why Claude Code asked: "
 NO_REASON = "Claude Code gave no reason"
+# What a block's line (`_blocked`) says before Claude Code's reason for it, its event's own fields read as a prompt's are
+BLOCK_WHY_LEAD = " \u2014 Claude Code's reason: "
+
+
+BLOCKED_BY = {"classifier": "blocked by the classifier", "hook": "stopped by a hook", "mode": "blocked by the permission mode"}
+
+
+def _blocked_by(fields):
+    """Who stopped a call, in a block line's words, from the event's or the denial's own `decision_reason_type`: the
+    classifier, a hook, the permission mode (`dontAsk` refuses what would have asked), else a rule."""
+    return BLOCKED_BY.get(fields.get("decision_reason_type"), "blocked by a rule")
 
 
 def prompt_why(request):
@@ -145,10 +156,10 @@ def prompt_why(request):
     the path that set it off (`blocked_path`; the prompt's own input holds it too, so a cut takes it first). Each only
     when it is a text with something in it. The path is outside text and is written as a JSON string (`json.dumps`:
     quotes and backslashes escaped, a control character as `\\u001b`), so one that holds "; source: classifier" can't
-    read as a clause of ours. Raw otherwise, not redacted: `_open_prompt` redacts, makes it one line (a control
-    character in any other field becomes a space), escapes its bidi characters and cuts it. A terminal code
-    in it, as Claude Code or a hook wrote it, is not taken out: it shows as the text it leaves after the line is made
-    one (a raw ESC is a space, so `[1m` shows), the same in every client. `title` is left out: it is the prompt's own
+    read as a clause of ours. Raw otherwise, not redacted: `_why` (which `_open_prompt` and the block lines call)
+    redacts it and makes it one line (a control character in any other field becomes a space), escapes its bidi
+    characters and cuts it. A terminal code in it, as Claude Code or a hook wrote it, is not taken out: it shows as the
+    text it leaves after the line is made one (a raw ESC is a space, so `[1m` shows), the same in every client. `title` is left out: it is the prompt's own
     sentence ("Claude wants to read foo.txt"), which says what is asked and not why, and the command shows that
     already."""
     parts = []
@@ -534,11 +545,6 @@ class _Process:
         self.live_text = ""
         self.subagents = {}    # task id -> its description
         self.prompted = set()    # tool_use ids that had a prompt: a denial of one is ours, not a block
-        # tool_use ids a person allowed on their prompt (`_settle`), until that call's result at any depth (`_on_event`),
-        # the turn's end (`_tools_end`) or the process's end (`_finish`): while one is here, a run its case asks for is
-        # that person's own word
-        # (`person_allowed`)
-        self.allowed = set()
         self.blocked = set()    # tool_use ids with a block's line
         self.stop_at = None    # when this process began to be stopped
         self.termed = False
@@ -681,7 +687,7 @@ class AgentRunner:
     def _after_restart(self, case, why, now):
         """One case the last stop left with no process. Words it holds are never dropped here: they stay held when it
         goes idle, and go along when it carries on, in typed mode only if they were typed to a process that was not
-        strict: a reply to a strict process stays strict. Carried on, they hold the note's place in `unseen` until
+        strict (one in `default`): a reply to a strict process stays strict. Carried on, they hold the note's place in `unseen` until
         `_Process`'s rules take it, so a second stop before then holds them again, and a daemon killed outright leaves
         them in the row (`_hold_words`)."""
         cid, held = case["id"], _held_of(case)
@@ -851,18 +857,20 @@ class AgentRunner:
         return cid
 
     def tell(self, case_id, text, now):
-        """A message nobody typed, with its own text: delivered as `ask` is, but strict, and with no `you` line."""
+        """A message nobody typed, with its own text: delivered as `ask` is, but in `turn_mode` (`typed_mode` when a typed
+        reply held for the case goes along), with no `you` line."""
         self._require_on()
         self._deliver(self._case(case_id)["id"], str(text), False, now)
 
     def look(self, case_id, now, *, push_result=False, pickup=False, words=""):
         """The no-words start: find out what happened. A live turn, or a case waiting for the limit to lift, makes it a
         no-op, but `push_result` (a tap on a push) still counts: that turn's end pushes its result. It is kept in the
-        row, so a restart keeps it. A person's look (every caller but `_pick_up`) starts at once, strict, and takes no
-        slot: `max_running` limits only the starts nobody asked for at that moment. A case queued for a slot starts now,
-        with what it holds. `pickup` is `_pick_up`'s: it starts only a note still open and untouched, only into a free
-        slot, and an urgent or security note says in the row that its turn's end pushes. `words` take NO_WORDS' place in
-        the first message. False when no turn started, so words given here went nowhere."""
+        row, so a restart keeps it. A person's look (every caller but `_pick_up`) starts at once, in `turn_mode`
+        (`typed_mode` when a typed reply held for the case goes along), and takes no slot: `max_running` limits only the
+        starts nobody asked for at that moment. A case queued for a slot starts now, with what it holds. `pickup` is
+        `_pick_up`'s: it starts only a note still open and untouched, only into a free slot, and an urgent or security
+        note says in the row that its turn's end pushes. `words` take NO_WORDS' place in the first message. False when no
+        turn started, so words given here went nowhere."""
         self._require_on()
         with self._lock:
             case = self._case(case_id)
@@ -1490,10 +1498,6 @@ class AgentRunner:
         if row is None:
             raise PromptGone(PROMPT_GONE)
         proc = asked["proc"]
-        # before the CLI hears it: the call's `hk run` comes at once. A request with no id has no result to end it
-        if state == "allowed" and row["kind"] == "tool" and asked["tool_use_id"] is not None:
-            with self._lock:
-                proc.allowed.add(asked["tool_use_id"])
         try:
             if state == "denied":
                 with self._lock:
@@ -1506,14 +1510,6 @@ class AgentRunner:
         with self._lock:
             self._arm_close(proc)
         return row
-
-    def person_allowed(self, case_id):
-        """Whether the case's live process runs a call a person allowed on its prompt, from the Allow until that call's
-        result, its turn's end or the process's end: `/api/run` then takes any run that names the case as by hand, not
-        matched to the command. The rule, and what it does not follow: design.md, "A turn's run a person allowed"."""
-        with self._lock:
-            proc = self._procs.get(case_id)
-            return proc is not None and bool(proc.allowed)
 
     def _prompt_over(self, id, asked, outcome):
         """Memory forgets it, its `asked` line, a push still queued is withdrawn, and the case goes back to `running` when
@@ -1537,16 +1533,16 @@ class AgentRunner:
     def _open_prompt(self, proc, request_id, request):
         """A `can_use_tool` becomes a row and a memory entry. In `closing` nothing can answer it: the Stop path. Its
         `why` is `prompt_why`'s line, read to at most 4 * PROMPT_WHY_MAX bytes (`scrub.cut`: never mid-character, and
-        back to the start of a secret it would split), redacted, and only then cut to PROMPT_WHY_MAX characters (half a
-        secret is one no redaction can match), and its characters of blocks.BIDI are written out as escapes, as the
-        description's are, so the page, the push and the terminal show the same text (not in `_seen`: `shown` is what
-        an Allow compares). The description is Claude's own words and is stored as one line, escaped and redacted as the
-        tool's name is, so no client has a line of it that could pass for the reason line; each draws it behind
-        DESCRIPTION_LEAD. A character is at most 4 bytes, so the bytes read hold the PROMPT_WHY_MAX characters the cut
-        can keep. A redaction changes a text's length either way (a secret longer than `[redacted]`, 10 characters,
-        shortens it; a known value of 6 to 9 characters lengthens it), so a reason longer than the bytes read, with
-        secrets early in it that shrink the rest below PROMPT_WHY_MAX characters, shows a shorter line, its end gone,
-        with no ellipsis: rare, and nothing a redaction hides shows."""
+        back to the start of a secret it would split), redacted, its characters of blocks.BIDI written out as escapes,
+        as the description's are, so the page, the push and the terminal show the same text (not in `_seen`: `shown` is
+        what an Allow compares), and only then cut to PROMPT_WHY_MAX characters (half a secret is one no redaction can
+        match, and the cut counts what shows). The description is Claude's own words and is stored as one line, escaped
+        and redacted as the tool's name is, so no client has a line of it that could pass for the reason line; each draws
+        it behind DESCRIPTION_LEAD. A character is at most 4 bytes, so the bytes read hold the
+        PROMPT_WHY_MAX characters the cut can keep. A redaction changes a text's length either way (a secret longer than
+        `[redacted]`, 10 characters, shortens it; a known value of 6 to 9 characters lengthens it), so a reason longer
+        than the bytes read, with secrets early in it that shrink the rest below PROMPT_WHY_MAX characters, shows a
+        shorter line, its end gone, with no ellipsis: rare, and nothing a redaction hides shows."""
         name = request.get("tool_name") if isinstance(request.get("tool_name"), str) else "tool"
         # escaped where stored, as `why`, so every client shows the same: a separator is written out before the name is
         # made one line, not turned into a space by it
@@ -1560,9 +1556,7 @@ class AgentRunner:
         questions = self._shown_questions(tool_input) if kind == "question" else None
         subject = self._subject(kind, tool, shown, questions, tool_input)
         description = request.get("description")
-        known = self.config.secrets()
-        why = _words_cut(bidi_escaped(self._seen(scrub.cut(prompt_why(request), 4 * PROMPT_WHY_MAX, known))),
-                         PROMPT_WHY_MAX)
+        why = self._why(request)
         with self._lock:
             closing = proc.stdin is None or self._case(proc.case_id)["agent_state"] == "closing"
             if not closing:
@@ -1589,6 +1583,15 @@ class AgentRunner:
                 proc.stop_at = self.clock()
         if first:
             self._say(proc, "agent", "Claude Code asked about %s after its input closed: stopping it" % tool)
+
+    def _why(self, fields):
+        """`prompt_why`'s line of `fields` (a request's, or a `permission_denied` event's or a denial's), in the form a
+        row or a line keeps: read to at most 4 * PROMPT_WHY_MAX bytes, redacted, its bidi characters escaped, and then
+        cut to PROMPT_WHY_MAX characters at a word, so the cut counts what shows (`_open_prompt` says why each step
+        comes where it does)."""
+        known = self.config.secrets()
+        return _words_cut(bidi_escaped(self._seen(scrub.cut(prompt_why(fields), 4 * PROMPT_WHY_MAX, known))),
+                          PROMPT_WHY_MAX)
 
     def _shown_questions(self, tool_input):
         """A question prompt's `questions`, each string redacted by itself, so what comes back from a client can be matched."""
@@ -1630,14 +1633,16 @@ class AgentRunner:
             if asked is not None:
                 self._prompt_over(id, asked, outcome)
 
-    def _blocked(self, proc, id, tool, by="blocked by a rule"):
-        """One `agent` line per tool_use id for what a rule, the classifier or a hook stopped; no claude-tool line."""
+    def _blocked(self, proc, id, tool, by="blocked by a rule", why=""):
+        """One `agent` line per tool_use id for what a rule, the classifier or a hook stopped; no claude-tool line. `why`,
+        `_why`'s line of the event that said so, ends it after BLOCK_WHY_LEAD."""
         with self._lock:
             if id in proc.blocked:
                 return
             proc.blocked.add(id)
             running = proc.tools.pop(id, None)
-        self._say(proc, "agent", "%s: %s" % (by, running["text"] if running else tool))
+        reason = BLOCK_WHY_LEAD + why if why else ""
+        self._say(proc, "agent", "%s: %s%s" % (by, running["text"] if running else tool, reason))
 
     def _denials(self, proc, event):
         """A result's permission_denials: a Read a rule stopped shows only here. What a prompt led to isn't a block;
@@ -1650,7 +1655,8 @@ class AgentRunner:
                 self._note("a permission_denials entry carries the keys: %s" % key_names(denial))
             id = denial.get("tool_use_id") if isinstance(denial, dict) else None
             if open_stdin and isinstance(id, str) and id not in proc.prompted:
-                self._blocked(proc, id, self._tool_label(denial.get("tool_name"), denial.get("tool_input")))
+                self._blocked(proc, id, self._tool_label(denial.get("tool_name"), denial.get("tool_input")),
+                              _blocked_by(denial), self._why(denial))
 
     # -- a spawn ------------------------------------------------------------------------------------------
 
@@ -1975,8 +1981,7 @@ class AgentRunner:
 
     def _on_event(self, proc, event):
         """Only what is listed here is read, by `.get`; the stream is full of other things. A subagent's events aren't
-        the conversation: its parent's Agent tool line and result are; of its own only a call's result is read, which
-        ends a person's Allow of that call (`person_allowed`). A stop skips every handler but a `user` event's,
+        the conversation: its parent's Agent tool line and result are. A stop skips every handler but a `user` event's,
         so what the process's end needs is done ahead of that check: the words a frame proves taken leave `unseen`, and
         an `init` clears `over` (once a turn begins, the last result is not the process's last word) and `task_ended`
         (the note of a task's end holds until the next turn begins, whichever turn that is)."""
@@ -1996,12 +2001,6 @@ class AgentRunner:
                    "user": self._on_user, "result": self._on_result, "control_request": self._on_control,
                    "control_cancel_request": self._on_cancel, "control_response": self._on_answer,
                    "rate_limit_event": self._on_rate_limit}.get(kind) if isinstance(kind, str) else None
-        if kind == "user":    # a call's result, the main agent's or a subagent's, ends a person's Allow of that call
-            ended = {b["tool_use_id"] for b in _blocks(event)
-                     if b.get("type") == "tool_result" and isinstance(b.get("tool_use_id"), str)}
-            if ended:
-                with self._lock:
-                    proc.allowed -= ended
         if handler is None or event.get("parent_tool_use_id"):
             return
         # before the stop check: a process that took its words at a stop need not be given them again. A `result`
@@ -2030,16 +2029,17 @@ class AgentRunner:
         subtype = event.get("subtype")
         if subtype == "permission_denied":
             id = event.get("tool_use_id")
-            by = {"classifier": "blocked by the classifier", "hook": "stopped by a hook"}.get(
-                event.get("decision_reason_type"), "blocked by a rule")
+            by = _blocked_by(event)
             name = event.get("tool_name")
             message = event.get("message")
             with self._lock:
                 known = id in proc.tools
             name = name if isinstance(name, str) else "tool"
-            if not known and isinstance(message, str):    # a subagent's call: its own words say what it was
-                name = "%s: %s" % (name, self._seen(one_line(message))[:LABEL_MAX])
-            self._blocked(proc, id if isinstance(id, str) else None, name, by)
+            if not known and isinstance(message, str):    # a subagent's call: its own words say what it was, shown as
+                # `_tool_label` shows another tool's field (redacted, cut, then `visible`), so a mark in them can't end
+                # the label or fake the reason that follows it
+                name = "%s: %s" % (name, visible(self._seen(one_line(message))[:LABEL_MAX]))
+            self._blocked(proc, id if isinstance(id, str) else None, name, by, self._why(event))
             return
         failed = None
         with self._lock:
@@ -2137,12 +2137,10 @@ class AgentRunner:
             self._say(proc, "claude-tool", tool["text"], output, cut=True)
 
     def _tools_end(self, proc):
-        """A tool with no result by the turn's end still gets its line. So does one whose line was kept back. A person's
-        Allow of a call ends here too."""
+        """A tool with no result by the turn's end still gets its line. So does one whose line was kept back."""
         with self._lock:
             tools = list(proc.tools.values())
             proc.tools = {}
-            proc.allowed.clear()
         for tool in tools:
             self._say(proc, "claude-tool", tool["text"], tool.get("output", NO_OUTPUT))
 
@@ -2267,8 +2265,6 @@ class AgentRunner:
         code = proc.popen.wait()
         proc.stderr_reader.join(STDERR_WAIT_S)
         self._drop_stdin(proc)    # from here no one flushes this outbox, and a message still reaches it until below
-        with self._lock:    # its calls ended with it: no person's Allow outlives the process, a daemon's stop included
-            proc.allowed.clear()
         if self._daemon_stopping(proc, code):
             self._hold_words(proc, True)
             with self._lock:    # where a Stop writes its own word. After the words, which read the row's state. A write

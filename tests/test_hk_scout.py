@@ -332,11 +332,27 @@ def test_runs_dont_ask_with_its_own_rules_and_prompt(runner, fake, clock):
     assert flag(argv, "--permission-mode") == "auto" and fake.mode(0) == "auto"
     rules = json.loads(flag(argv, "--settings"))["permissions"]
     assert rules["allow"][:len(agentrules.SCOUT_ALLOW)] == list(agentrules.SCOUT_ALLOW)
-    assert "Read(//srv/docs/**)" in rules["allow"] and "Bash(*hk run *)" in rules["ask"]    # a write takes a tap
+    assert "Read(//srv/docs/**)" in rules["allow"] and rules["ask"] == []    # the core has no ask rule
+    assert "Bash(*find / *)" in rules["deny"] and "Bash(*HK_CASE*)" not in rules["deny"]    # every turn's denies
     prompt = flag(argv, "--append-system-prompt")
     assert agentrules.SCOUT_FILE.read_text().strip() in prompt and NOTES in prompt and GENERAL_NOTES not in prompt
     assert (flag(argv, "--model"), flag(argv, "--effort")) == ("scout-model", "high")
     assert flag(argv, "--tools") == "Bash,Read,WebSearch,WebFetch" and "--strict-mcp-config" in argv    # `--tools` leaves MCP tools alone
+
+
+def test_the_scouts_settings_hold_no_ask_for_a_tool_only_a_person_starts(runner, fake, clock):
+    """The core has no ask rule, the scout's spawn included: a run of a tool only a person starts is the mode's to judge
+    there as anywhere, whether the tool was loaded before the spawn or after."""
+    from test_hk_agent import person_only
+    play(fake, GOOD, GOOD)
+    runner.maybe_scout(clock.t)
+    looked(runner, clock)
+    person_only(runner, "reboot")
+    clock.t += DAY
+    runner.maybe_scout(clock.t)
+    looked(runner, clock)
+    asks = [json.loads(flag(spawn["argv"], "--settings"))["permissions"]["ask"] for spawn in fake.spawns()]
+    assert asks == [[], []]
 
 
 def test_no_model_or_effort_set_passes_neither(build, fake, clock):
@@ -349,7 +365,7 @@ def test_no_model_or_effort_set_passes_neither(build, fake, clock):
     assert "--model" not in argv and "--effort" not in argv
 
 
-def test_general_turn_is_unchanged(runner, fake, clock):
+def test_a_general_turn_gets_the_general_rules_prompt_and_tools_not_the_scouts(runner, fake, clock):
     play(fake, GOOD)
     note = runner.cases.open_note("a note", now=clock.t, host="hub")
     runner.look(note, clock.t)
@@ -357,7 +373,7 @@ def test_general_turn_is_unchanged(runner, fake, clock):
     argv = fake.spawns()[0]["argv"]
     assert flag(argv, "--permission-mode") == "auto"    # a person's look, strict in `turn_mode` (here auto)
     rules = json.loads(flag(argv, "--settings"))["permissions"]
-    assert rules["allow"] == list(agentrules.ALLOW) and rules["ask"]
+    assert rules["allow"] == list(agentrules.ALLOW) and rules["ask"] == [] and "Bash(*find / *)" in rules["deny"]
     prompt = flag(argv, "--append-system-prompt")
     assert agentrules.SYSTEM_FILE.read_text().strip() in prompt and GENERAL_NOTES in prompt and NOTES not in prompt
     assert "--model" not in argv and "--effort" not in argv
@@ -542,6 +558,25 @@ def test_words_crossing_a_good_end_still_close_it(runner, fake, clock, tmp_path)
     assert row(runner, cid)["close_reason"] == "looked"
     assert runner.cases.scout_summaries(7) == [CLOSING]
     assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
+
+
+def test_a_typed_reply_told_while_the_look_is_closing_starts_a_general_turn(runner, fake, clock, tmp_path):
+    """The look's good result is in and its process is still alive (`closing`): a word told now is not told to the look.
+    It is held typed for the exit (`_deliver`), which closes the look first, as it does for any word that waits, and starts
+    a general turn: the general tools, notes and prompt, and a reply on the row (`agent_reply`)."""
+    gate = tmp_path / "gate"
+    play(fake, GOOD + [{"wait_file": str(gate)}], [{"text": "my reply"}, {"result": "success", "text": "my reply"}])
+    cid = runner.scout_now(clock.t)
+    settle(runner, clock, cid, "closing")
+    runner.ask(cid, "and one more thing", clock.t)
+    assert json.loads(row(runner, cid)["agent_held"])["typed"] is True
+    gate.write_text("")
+    wait_until(lambda: "my reply" in texts(runner, cid, "claude"))
+    settle(runner, clock, cid)
+    spawn = fake.spawns()[1]
+    prompt = flag(spawn["argv"], "--append-system-prompt")
+    assert is_general(spawn) and GENERAL_NOTES in prompt and NOTES not in prompt
+    assert row(runner, cid)["agent_reply"] == 1 and row(runner, cid)["close_reason"] == "looked"
 
 
 def test_a_reply_on_a_closed_scout_keeps_its_summary(runner, fake, clock):

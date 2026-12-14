@@ -300,7 +300,7 @@ def fact_words(facts):
     `timeout: 30` says nothing to a reader with no time. `warn` marks what acts on the hosts without being asked,
     and who: a tool that is scheduled runs by itself as soon as it is approved; one that says it only reads
     (`changes = false`, the tool's own word, which nothing checks) can be run by Claude through `hk read` with no tap
-    in any strict turn, unless it has `needs_confirm`, whose runs take a confirm and which `hk read` refuses; and one
+    in any turn, unless it has `needs_confirm`, whose runs take a confirm and which `hk read` refuses; and one
     on triage's belt is run by the triage model with no tap."""
     if not facts:
         return []
@@ -320,7 +320,8 @@ def fact_words(facts):
         out.append({"text": "Only the page starts it: `hk run` and `hk read` refuse it, so a Claude turn can't start it that way",
                     "warn": False})
     elif facts["person_only"]:
-        out.append({"text": "Only a person starts it: never a case's fix, a push's button or an auto-fix", "warn": False})
+        out.append({"text": "No automatic path starts it: never a case's fix, a push's button or an auto-fix; `hk run` "
+                            "does, a Claude turn's too, judged by the permission mode", "warn": False})
     if facts["scheduled"]:
         out.append({"text": "Runs by itself %s as %s on %s" % (facts["schedule"], user, where), "warn": True})
     else:
@@ -655,8 +656,8 @@ class Proposals:
         return True
 
     def _tell(self, row, approved, reason, now):
-        """The parent conversation hears the verdict in a strict turn, if its case is still open: closing a case means it
-        is done, so none is started for one the user closed. The decision stands whatever becomes of that."""
+        """The parent conversation hears the verdict in a turn (in `turn_mode`), if its case is still open: closing a case
+        means it is done, so none is started for one the user closed. The decision stands whatever becomes of that."""
         parent = None if row["parent_case"] is None else self.store.case(row["parent_case"])
         if parent is None or parent["closed"] is not None:
             return

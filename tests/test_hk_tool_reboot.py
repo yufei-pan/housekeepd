@@ -1,6 +1,6 @@
 """The reboot tool (housekeepd/tools/reboot/run), with fake systemctl, systemd-run and dnf, and a pacman host's kernel
 modules folder made in a temp folder: nothing here reboots. It reads what the host boots into and hands the reboot to
-systemd as its last command. Only a person starts it (tool.toml `person_only`): tests/test_hk_person_only.py."""
+systemd as its last command. No automatic path starts it (tool.toml `person_only`): tests/test_hk_person_only.py."""
 import datetime
 import io
 import os

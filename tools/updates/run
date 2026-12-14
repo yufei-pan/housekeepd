@@ -399,7 +399,7 @@ def card(argv, run, has, now, release, out, retry_file, paths, hold_file=HOLD_FI
         holds, unread_holds = read_hold_file(hold_file)
     for f in judge_updates(rows, journals, holds, unread_holds):
         report.status(f.level, f.text, f.key)
-    if any(r.reboot for r in rows):    # the reboot note's button: only a person starts it (tools/reboot, person_only);
+    if any(r.reboot for r in rows):    # the reboot note's button: no automatic path starts it (tools/reboot);
         # if_pending: after a reboot the button stays until the next run and the note one run longer; a tap then must not reboot again
         report.action("Reboot", "reboot", {"if_pending": "true"}, "reboot")
     retry_buttons(report, rows, journals, paths.get("reboot_updater", REBOOT_UPDATER), retry_file)

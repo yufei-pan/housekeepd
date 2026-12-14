@@ -121,7 +121,7 @@ Commands:
                 hk case <id> should-push      triage should have pushed it (also: missed, should-have-pushed)
                 hk case <id> expected         its security item is fine: Expected from now on (also: expect)
               a suggestion's too; after dismiss, accept or task every later word is the reason:
-                hk case <id> accept           Claude carries it out, and each change takes a tap (also: accepted)
+                hk case <id> accept           Claude carries it out (also: accepted)
                 hk case <id> task             keep it for later, with no expiry (also: make-it-a-task)
                 hk case <id> dismiss [reason...]   close it; the scout reads the reason
   resolve     you or Claude fixed it (also: resolved, fixed); every word after the id is the reason:
@@ -755,6 +755,16 @@ def parse_run(argv, usage=RUN_USAGE, host_word=False):
 
 
 RUN_CUT = "housekeepd closed the connection before the run finished"    # a run's stream ended with no `done`
+# Why `hk run` won't run for Claude Code's own `hk` (HK_AGENT set) with no case in HK_CASE: the server takes a run that
+# names no case as the user's typed command, so it would reach the door as by hand
+NO_TURN_CASE = ("a Claude turn's run names its case, and HK_CASE here is not a case number: housekeepd would take a run "
+                "with no case as the user's own typed command. Leave HK_CASE as it was set")
+
+
+def _turn_case():
+    """The case number HK_CASE holds ("" for none, or for anything else: a case is digits)."""
+    case = os.environ.get("HK_CASE", "").strip()
+    return case if case.isascii() and case.isdigit() else ""
 
 
 def cmd_run(client, argv):
@@ -766,9 +776,12 @@ def cmd_run(client, argv):
             "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument or a tool only the page runs.\n")
         return 0
     tool, host, args, detail, raw, _ = parsed
-    # typed at a prompt: the user's own word, so a unit on the site's no-restart list runs too (`by_hand`); a Claude
-    # turn's run also names its case (`_stream_tool`), and the server takes that as by hand only while a command a
-    # person allowed on its prompt in that turn runs (docs/design.md, "A turn's run a person allowed")
+    if "HK_AGENT" in os.environ and not _turn_case():
+        raise Fail(2, NO_TURN_CASE)
+    # every `hk run` sends `by_hand`, a Claude turn's too: a run that names no case is the user's own word, so a unit on
+    # the site's no-restart list runs; the case a turn's run names (`_stream_tool`) is what makes the door refuse a
+    # restart that is no fix for it (docs/design.md, "Units whose restart is no fix"), and any hold of update-hold
+    # (a turn holds with `hk hold`, which gives the weigh's start itself)
     payload = {"tool": tool, "args": args, "detail": detail, "confirm": True, "by_hand": True}
     return _stream_tool(client, payload, host, raw)
 
@@ -830,12 +843,13 @@ def _show_kept(client, kept, raw):
 
 
 def _stream_tool(client, payload, host, raw):
-    """POST /api/run, its output as it comes; the exit code. Every run sends the turn's own case when `HK_CASE` is set,
-    so the run's row names the case it was for."""
+    """POST /api/run, its output as it comes; the exit code. Every run sends the turn's own case when `HK_CASE` is set:
+    the run's row names the case it was for, and the case also selects the door's refusal of a restart that is no fix
+    and of a hold (a turn holds with `hk hold`), which a run with no case is spared."""
     if host:
         payload["host"] = host
-    case = os.environ.get("HK_CASE", "").strip()
-    if case.isascii() and case.isdigit():
+    case = _turn_case()
+    if case:
         payload["case"] = case
     tty = sys.stdout.isatty()
     live = None
@@ -2149,9 +2163,8 @@ def cmd_scout(client, argv):
     return 0
 
 
-# Each `hk tool` verb, lower case: True when it takes a tap under HK_AGENT (the agent's ask rules are built from this).
-TOOL_VERBS = {"propose": False, "approve": True, "reject": True, "rm": True, "remove": True, "delete": True,
-              "disable": True, "off": True, "enable": True, "on": True}
+# Each `hk tool` verb, lower case: the one table `cmd_tool` dispatches from.
+TOOL_VERBS = ("propose", "approve", "reject", "rm", "remove", "delete", "disable", "off", "enable", "on")
 _TOOL_OFF = ("disable", "off")
 _TOOL_REMOVE = ("rm", "remove", "delete")
 _TOOL_OPTIONS = {"flags": ("--json",), "repeated": ("--replaces",), "words_from": 2}
@@ -2491,9 +2504,10 @@ AGENT_REFUSED = {"ask": "an agent doesn't type as the user: hk ask is the user's
 
 
 def agent_refusal(argv, env):
-    """Why Claude Code's own `hk` won't run this command line (`HK_AGENT` set), or None. Its permission rules match the
-    words as written, in the one way `hk` documents, so what they'd miss is refused here: the verbs that are the user's,
-    a verb not in lower case, and an option before the verb. This narrows an agent; it doesn't wall it in."""
+    """Why Claude Code's own `hk` won't run this command line (`HK_AGENT` set), or None: the verbs that are the user's
+    (AGENT_REFUSED, and `hk tool approve|reject`), however wrapped or quoted, and what the permission rules, which match
+    the words as written in the one way `hk` documents, can't tell apart: a verb not in lower case and an option before
+    the verb. This narrows an agent; it doesn't wall it in."""
     if "HK_AGENT" not in env or not argv:
         return None
     first = argv[0]
@@ -2510,7 +2524,7 @@ def agent_refusal(argv, env):
         words = [w.lower() for w in argv[1:] if not w.startswith("-")]    # anywhere: `hk tool 7 --replaces x approve`
         if words and words[0] != "propose" and not {"approve", "reject"}.isdisjoint(words):
             return "an agent approves no tool, its own or another's: that is the user's"
-        if len(words) > 1 and words[0] not in TOOL_VERBS and not TOOL_VERBS.keys().isdisjoint(words):
+        if len(words) > 1 and words[0] not in TOOL_VERBS and not set(TOOL_VERBS).isdisjoint(words):
             return "the verb comes first for an agent: hk tool <verb> <name>"    # its permission rules match so
         if argv[1] != argv[1].lower():
             return "write the verb in lower case: hk tool %s" % argv[1].lower()

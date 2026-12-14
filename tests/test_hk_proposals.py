@@ -330,10 +330,11 @@ def test_a_needs_confirm_tool_says_a_run_takes_a_confirm_and_hk_read_refuses_it(
 
 
 def test_the_review_says_when_only_the_page_or_only_a_person_starts_it(engine):
-    """Lesson 2026-11-05: a review's facts say what the server knows, so a `page_only` or `person_only` tool is not
-    shown as one anybody can run with `hk run`."""
+    """Lesson 2026-11-05: a review's facts say what the server knows: a `page_only` tool is not shown as one `hk run`
+    starts, and a `person_only` one is said to be started by `hk run` too, a Claude turn's included."""
     page = "Only the page starts it: `hk run` and `hk read` refuse it, so a Claude turn can't start it that way"
-    person = "Only a person starts it: never a case's fix, a push's button or an auto-fix"
+    person = ("No automatic path starts it: never a case's fix, a push's button or an auto-fix; `hk run` does, a "
+              "Claude turn's too, judged by the permission mode")
     toml = 'title = "Mine"\nhost = "hub"\n%s'
     for flags, want in (("changes = true\npage_only = true\n", (True, False)),
                         ("needs_confirm = true\npage_only = true\n", (True, False)),

@@ -302,7 +302,7 @@ def _check_fix(fix, case, tools, hosts, today, seen="", known=()):
     if tool.page_only:    # fix_tools never lists it; a model that names it anyway gets nothing
         return None, "fix dropped: %s runs only from the page" % tool.name
     if tool.person_only:    # the same
-        return None, "fix dropped: %s runs only when a person asks" % tool.name
+        return None, "fix dropped: %s is started by no automatic path (a fix code, a rule, triage)" % tool.name
     if tool.holds_container:    # the same: a hold is no fix
         return None, "fix dropped: %s holds an update back, which fixes nothing" % tool.name
     if not runs_on(tool, host, hosts):

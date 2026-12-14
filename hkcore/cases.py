@@ -111,7 +111,7 @@ NO_RESOLVE = {    # kinds that never take Resolve, and why: each has its own wor
     "suggestion": "a suggestion is accepted, kept as a task or dismissed (Done, once accepted)"}
 IDEA_TAPS = {"new": ("accept", "task", "dismiss"), "task": ("accept", "dismiss"), "accepted": ("dismiss",)}
 RETRY_TAPS = ("accept", "dismiss")    # an accepted idea whose turn failed: Accept starts it again
-ACCEPT_WORDS = "The user accepted this suggestion. Work out the steps and carry them out; each change takes a tap."
+ACCEPT_WORDS = "The user accepted this suggestion. Work out the steps and carry them out."
 IDEA_DONE_IDLE = "done: idle for 7 days"    # an accepted idea nobody closed: no person's reason
 IDEA_RECENT_S = 90 * 86400    # how far back the scout is told of closed ideas one by one
 #   three months, the user kept it (2026-11-14): the oldest idea is 8 days old, so none has aged past it yet; older
@@ -146,7 +146,7 @@ def look_on(case):
 
 def scout_turn_on(case):
     """The case (a row, or None) is an open scout case with a turn at work on it, running or waiting on a prompt: what
-    `hk suggest`'s filing and `hk hold` must name. One test for both."""
+    `hk suggest`'s filing and `hk hold` must name. One test for the two."""
     return (case is not None and case["kind"] == "scout" and case["closed"] is None
             and case["agent_state"] in ("running", "waiting"))
 
@@ -1183,8 +1183,8 @@ class CaseBook:
         return None
 
     def offered(self, tool, host, args):
-        """Whether a fix may be shown or sent as a button now: not a `person_only` tool (only a person starts it) or a
-        `page_only` one (only the page does), never a case's fix or a push's button (docs/design.md, "Tools only a
+        """Whether a fix may be shown or sent as a button now: not a `person_only` tool (no automatic path starts it)
+        or a `page_only` one (only the page does), never a case's fix or a push's button (docs/design.md, "Tools only a
         person starts" and "Tools only the page starts"), and not a restart triage.refused_restart names, asked now and
         stored nowhere (docs/design.md, "Units whose restart is no fix"). Whether one runs is run_now's door."""
         found = find_tool(self.tools, tool)

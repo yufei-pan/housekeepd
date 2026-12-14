@@ -1,8 +1,11 @@
 """A hold's door (docs/design.md, "Holding a container back"): every run of a tool marked `holds_container` (the shipped
 update-hold) passes Engine.run_now, which refuses, with a code and before anything runs, a container the inventory
 marks exposed, one it has no row for, and one with an open known-exploited or exposed CVE finding: by hand, from
-`hk run` (/api/run) and from a fix code alike. A hold is no fix triage may propose, and Upgrade now (update-retry's
-`release`) never becomes a safe-list rule."""
+`hk run` (/api/run) and from a fix code alike. A run that names a case (a Claude turn's `hk run`) is refused,
+`no_scout_turn`, unless it is `Engine.hold`'s own (`via_hold`, a keyword no request carries): a turn holds with `hk hold`,
+which gives the weigh's start itself, so the scout's own `hk run update-hold` is refused too, by hand or not, with or
+without `for`. A hold is no fix triage may propose, and Upgrade now
+(update-retry's `release`) never becomes a safe-list rule."""
 import datetime
 import json
 from pathlib import Path
@@ -158,6 +161,76 @@ def test_the_door_asks_for_the_confirm_first(e):
         e.run_now("update-hold", "vps", {**ARGS, "container": "dns"}, False, None, by_hand=True)
 
 
+def scout(e, state="running"):
+    """An open scout case, its turn in `state` (the engine's `scout_turn_on` reads both)."""
+    cid = e.cases.open_scout(e.clock.t)
+    e.store.update_case(cid, agent_state=state)
+    return cid
+
+
+def turn_on_a_note(e):
+    """A general turn: a note's case with its turn at work, which `hk run update-hold` from it would name in HK_CASE."""
+    cid = e.store.add_case(host="vps", source="note", kind="note", title="a note", opened=e.clock.t)
+    e.store.update_case(cid, agent_state="running")
+    return cid
+
+
+HK_HOLD_WORDS = ("not run: update-hold: only the scout's turn holds a container, with `hk hold`, which gives the weigh's "
+                 "start itself [no_scout_turn]")
+
+
+def refused_for_case(e, case, by_hand, **kw):
+    with pytest.raises(hkengine.HoldRefused) as caught:
+        e.run_now("update-hold", "vps", {**ARGS, **kw}, False, None, by_hand=by_hand, confirm=True, case=case)
+    assert caught.value.code == hkengine.HOLD_NO_TURN and str(caught.value) == HK_HOLD_WORDS
+
+
+def closed_scout(e):
+    case = scout(e)
+    e.cases.close_scout(case, e.clock.t)
+    return case
+
+
+@pytest.mark.parametrize("by_hand", [True, False])
+@pytest.mark.parametrize("make", [turn_on_a_note, lambda e: scout(e, "idle"), lambda e: scout(e, "limited"),
+                                  closed_scout, lambda e: 999999, lambda e: scout(e), lambda e: scout(e, "waiting")],
+                         ids=["a general turn", "a scout case with no turn at work", "a scout case whose turn is limited",
+                              "a closed scout case", "a case nobody has", "the running scout turn's case",
+                              "the waiting scout turn's case"])
+def test_a_hold_run_naming_a_case_is_refused_whoever_the_case_is(e, make, by_hand):
+    """`hk run update-hold` from a turn names its case (hk sends HK_CASE), and the door tells that run from `Engine.hold`'s
+    by the one thing no request carries (`via_hold`), not by `by_hand` or by what the case is: the scout's own run with
+    `weigh_start=<now>` passed the case test with the request's `by_hand: false` (a request may say either), and wrote a hold
+    after the night's run had begun with none of `Engine.hold`'s checks: `[scout] at`, the reason's redaction and the
+    weigh's start, the server's."""
+    refused_for_case(e, make(e), by_hand, weigh_start="%d" % e.clock.t)
+    assert holds(e) == []
+
+
+def test_a_hold_run_naming_the_running_scout_turns_case_runs_only_as_engine_holds_own(e):
+    """`Engine.hold`'s own run, as `run_now` takes it: its case the running scout turn's, `via_hold` its mark. `hk hold`
+    itself, with the weigh's start the server's, is tested in test_hk_hold.py."""
+    case = scout(e)
+    e.run_now("update-hold", "vps", ARGS, False, None, by_hand=False, confirm=True, case=case, via_hold=True)
+    assert [c[2]["container"] for c in holds(e)] == ["bot-core"]
+    row = e.store._db.execute("SELECT case_id FROM runs WHERE tool='update-hold' ORDER BY id DESC LIMIT 1").fetchone()
+    assert row[0] == case    # the row names the case, as any turn's run does
+
+
+def test_a_typed_hold_run_names_no_case_and_runs(e):
+    e.run_now("update-hold", "vps", ARGS, False, None, by_hand=True, confirm=True)
+    assert [c[2]["container"] for c in holds(e)] == ["bot-core"]
+
+
+def test_the_case_is_asked_before_the_containers_checks(e):
+    """A general turn's hold of an exposed container is refused for its case first: nothing about the host's
+    inventory is told to a turn that may not hold anything."""
+    with pytest.raises(hkengine.HoldRefused) as caught:
+        e.run_now("update-hold", "vps", {**ARGS, "container": "dns"}, False, None, by_hand=True, confirm=True,
+                  case=turn_on_a_note(e))
+    assert caught.value.code == hkengine.HOLD_NO_TURN
+
+
 @pytest.mark.parametrize("name", ["bot-core", "web.1", "a" * 120, "x+y@z", "über"])
 def test_the_doors_cve_keys_are_the_cve_tools_own(name):
     sys.path.insert(0, str(HK / "tools" / "cve"))    # its feeds module, as test_hk_tool_cve.py loads it
@@ -266,9 +339,13 @@ def srv(tmp_path):
         shutil.rmtree(base, ignore_errors=True)
 
 
-def hk_run(srv, args):
-    """What `hk run update-hold --host vps ...` posts: the CLI token, a confirm, by hand."""
+def hk_run(srv, args, case=None, **fields):
+    """What `hk run update-hold --host vps ...` posts: the CLI token, a confirm, by hand; from a turn it also names its
+    case (`hk` sends HK_CASE). `fields` replace or add body fields, as a turn posting to /api/run itself could."""
     body = {"tool": "update-hold", "host": "vps", "args": args, "confirm": True, "by_hand": True}
+    if case is not None:
+        body["case"] = str(case)
+    body.update(fields)
     status, _, answer = unix_request(srv.sock, "POST", "/api/run", json.dumps(body).encode(),
                                      {"Authorization": "Bearer " + srv.token, "Content-Type": "application/json"})
     return status, answer
@@ -281,3 +358,33 @@ def test_hk_run_is_refused_with_the_code_and_runs_nothing(srv):
     status, answer = hk_run(srv, ARGS)
     assert status == 200 and json.loads(answer.splitlines()[-1])["done"]["exit"] == 0
     assert [c[2]["container"] for c in srv.engine.runner.calls if c[0] == "update-hold"] == ["bot-core"]
+
+
+def test_hk_run_from_a_turn_is_refused_the_scouts_included_and_a_typed_one_runs(srv):
+    note = turn_on_a_note(srv.engine)
+    status, answer = hk_run(srv, ARGS, case=note)
+    assert (status, json.loads(answer)["code"], json.loads(answer)["error"]) == (400, hkengine.HOLD_NO_TURN, HK_HOLD_WORDS)
+    status, answer = hk_run(srv, ARGS, case=999999)    # a case nobody has: the door's refusal, not a 404
+    assert (status, json.loads(answer)["code"]) == (400, hkengine.HOLD_NO_TURN)
+    assert not [c for c in srv.engine.runner.calls if c[0] == "update-hold"]
+    status, answer = hk_run(srv, ARGS, case=scout(srv.engine))    # the scout's own turn: `hk hold` is its way
+    assert (status, json.loads(answer)["code"], json.loads(answer)["error"]) == (400, hkengine.HOLD_NO_TURN, HK_HOLD_WORDS)
+    assert not [c for c in srv.engine.runner.calls if c[0] == "update-hold"]
+    status, answer = hk_run(srv, ARGS)    # typed: no case
+    assert status == 200
+    assert len([c for c in srv.engine.runner.calls if c[0] == "update-hold"]) == 1
+
+
+@pytest.mark.parametrize("fields", [
+    {"by_hand": False},
+    {"by_hand": False, "via_hold": True},
+    {"by_hand": False, "for": {"tool": "update-hold", "host": "vps", "key": "update-held:bot-core"}},
+    {"by_hand": True, "via_hold": True}], ids=["not by hand", "not by hand, a via_hold field", "for a finding",
+                                              "by hand, a via_hold field"])
+def test_a_post_naming_the_scouts_case_is_refused_whatever_else_it_says(srv, fields):
+    """The route the scout's own turn could take with the CLI token it can read: /api/run with its case, a typed
+    `weigh_start` and fields a request may carry. Only `Engine.hold` passes `via_hold`; no body field reaches it."""
+    case = scout(srv.engine)
+    status, answer = hk_run(srv, {**ARGS, "weigh_start": "%d" % (srv.engine.clock.t + 365 * 86400)}, case=case, **fields)
+    assert (status, json.loads(answer)["code"], json.loads(answer)["error"]) == (400, hkengine.HOLD_NO_TURN, HK_HOLD_WORDS)
+    assert not [c for c in srv.engine.runner.calls if c[0] == "update-hold"]
