@@ -77,8 +77,9 @@ secret_paths = []
 #     `default` asks a tap for each command that isn't on the allow list, which is many: `auto` is the one to use once you
 #     have read "Every turn in auto" in docs/limitations.md. An old `typed_mode` key is read as nothing
 # max_running = 3        # absent (the default): no cap on the starts nobody asked for at that moment (the daily look, a
-#     note's pick-up, a carry-on, a tool's verdict). Set, at least 1, that many run together and the rest queue; typed
-#     words and a person's own Look never wait. A prompt nobody answers keeps its slot until it is answered
+#     note's pick-up, a carry-on, a tool's verdict, each with no typed word along). Set, at least 1, that many run
+#     together and the rest queue; typed words and a person's own Look never wait. A turn keeps its slot until its
+#     process ends, one waiting on a prompt nobody answers included
 # notes = ""             # a file appended to its system prompt
 # settings = ""          # a JSON file merged into the settings it gets: how you add rules, a model or an effort.
 #     permissions.allow (a general turn's only: the scout gets none of it), ask and deny are added after the core's rules,

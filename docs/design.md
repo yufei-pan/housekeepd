@@ -1807,8 +1807,9 @@ claim, so two at once start one; a reply running on a scout, closed or not, is n
   no typed words, or with typed words that find it waiting (`queued` for a slot or `limited`) holding none typed: they join
   the look, decided at the door. `_claim` sets `proc.scout` from the same test, and that alone picks `settings_for` and `system_prompt`'s kind,
   `--tools`, `--model` and `--effort` from `[scout]` when set, and `BASH_DEFAULT_TIMEOUT_MS=600000` in the environment, for
-  a prompt that forgets its `timeout`. So a restart's continuation, a limit's retry and a `queued` start are all the
-  scout's turn, and a reply typed once the look has ended is a general turn. Words that join a look
+  a prompt that forgets its `timeout`. So a restart's continuation, a limit's retry and a `queued` start of a look are the
+  scout's turn unless a typed word that didn't join the look goes along, and a reply typed once the look has ended is a
+  general turn. Words that join a look
   waiting for a limit start it at once; with the limit still on it goes back to `limited`, the words kept for its retry.
   *The row says whose turn it was.* `cases.agent_reply` (0 or 1) is written by `_claim` with every turn: 1 when the case is a
   scout's and the turn is not the look. Once a case has had a reply no later turn on it is the look, so a reply that a
@@ -1818,10 +1819,10 @@ claim, so two at once start one; a reply running on a scout, closed or not, is n
   `scout=`). An older store gains the column, 0. Typed words held while the daemon stops are the look's too (`_hold_words`), so a
   word typed during its `Popen` leaves it the look.
   A word typed while the look runs is the look's once the look's process takes it: written after its first `init`, or
-  held for the restart at a daemon stop (`_typed_to`, see *The typed mark*). Before that, the look's end decides
-  (`_finish`): a session gone at a `--resume` starts the look over with it; any other end starts a general typed turn
-  with it. A typed word told while the look is `closing` is not told to it: it is held typed and starts a general turn
-  at the exit, which first closes the look if it ended well with no Stop (`_finish`); a stopped or failed look stays open
+  held for the restart when the daemon stops or is killed (`_typed_to`, see *The typed mark*). Before that, the look's
+  end decides (`_finish`): a Stop drops it (*Stop*); a session gone at a `--resume` starts the look over with it; any
+  other end starts a general typed turn with it. A typed word told while the look is `closing` is not told to it: it is
+  held typed and, unless a Stop drops it first, starts a general turn at the exit, which first closes the look if it ended well with no Stop (`_finish`); a stopped or failed look stays open
   (*How it ends*). A look that couldn't start (a failed launch: `_abandon`, `ran` False) leaves a typed word that had
   joined it held typed, until the next word for the case (the person's message, or a verdict's `tell`) or a tap starts
   a general turn with it. `off_reason` checks only what every turn needs; a
@@ -1872,9 +1873,10 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   go with it. A person's `look` on a `queued` case starts it now with what it holds; on a `limited` one it is a no-op.
   A case id may come as digit text: `ask`, `tell` and `look` all turn it into the row's id before anything looks at
   the process table.
-- *The typed mark.* A word a person typed keeps that mark until a turn takes it, with two exceptions: a word a scout's
-  look takes is the look's (`_typed_to`; *What differs*, above), and words that a failed end, one that isn't a limit's,
-  may have read go back untyped, behind a caution (`_unproved`). A turn a typed word starts begins at once and takes no
+- *The typed mark.* A word a person typed keeps that mark until a turn takes it or a Stop drops it, with two
+  exceptions: a word a scout's look takes is the look's (`_typed_to`; *What differs*, above), and words that a process
+  may have read after its first `init`, when it ends with neither a good result nor a limit, go back untyped, behind a
+  caution (`_unproved`). A turn a typed word starts begins at once and takes no
   slot (`no_words`). A turn a person typed into (`typed_at`: set when it is claimed for a typed word, or when one is
   written to it) pushes its result when it ends if it ran TYPED_PUSH_S from then, and its failure doesn't count as a note
   outage (`_note_failure`). A look carried on by a restart or a limit's retry starts as the look's own, untyped, so it
@@ -1886,9 +1888,9 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   on Look into it or Ask Claude: claimed at once, `no_words` false, typed only when a typed reply held for the case goes
   along), so prompts waiting on turns nobody typed can't starve the user. Only the starts nobody asked for at that
   moment take a slot: the daily look, a pick-up (`look(pickup=True)`), a carry-on (a restart's or a limit's), a tool's
-  verdict. Such a start over the limit, or
-  while anyone is queued, goes `queued` with `agent_held`, and so do words held for a process's exit when no slot is
-  free. `tick` starts the oldest by `held.at`. A queued case that closed meanwhile still starts: a turn on a closed
+  verdict, each unless a typed word goes along (then it starts at once). Such a start over the limit, or
+  while anyone is queued, goes `queued` with `agent_held`, and so do untyped words held for a process's exit when no
+  slot is free. `tick` starts the oldest by `held.at`. A queued case that closed meanwhile still starts: a turn on a closed
   case goes on.
 - *Stop* (`stop_turn`, called under no lock). `queued` or `limited`: `idle`, `stopped`, what it held is dropped, and the
   line names it. The line names every word a Stop drops, live process or not (R28, the user's pick 2026-11-14, "Name
