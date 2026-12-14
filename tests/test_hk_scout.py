@@ -709,6 +709,29 @@ def test_a_word_typed_to_a_live_scout_stays_the_scouts_after_a_restart(runner, f
         again.close()
 
 
+def test_a_word_typed_to_a_live_scout_while_the_daemon_stops_stays_the_looks(runner, fake, clock):
+    """Told while the daemon stops, the word waits unwritten in the look's outbox, and the stop's hold makes it the look's
+    (`_hold_words`), so the restart carries the look on as the look."""
+    play(fake, [{"text": "working"}, {"tool": "Bash", "input": {"command": "hk status"}, "seconds": 60}], GOOD)
+    runner.maybe_scout(clock.t)
+    cid = the_scout(runner)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    runner._closed.set()    # the daemon's stop
+    runner.ask(cid, "also look at the backups", clock.t)
+    held = json.loads(row(runner, cid)["agent_held"])
+    assert held["text"] == "also look at the backups" and held["typed"] is False
+    again = restarted(runner)
+    try:
+        wait_until(lambda: len(fake.spawns()) == 2)
+        assert is_the_scouts(fake.spawns()[1])
+        wait_until(lambda: said(fake, 1))
+        assert said(fake, 1) == [agentrules.restart_message("also look at the backups")]
+        settle(again, clock, cid)
+        assert row(again, cid)["close_reason"] == "looked" and row(again, cid)["agent_reply"] == 0
+    finally:
+        again.close()
+
+
 def test_a_word_typed_while_a_scout_waits_for_a_slot_joins_its_look(build, fake, clock, tmp_path):
     runner = build(max_running=1)
     gate = tmp_path / "gate"
