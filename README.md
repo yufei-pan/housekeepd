@@ -34,7 +34,7 @@ below Python 3.11; docs/deps.md). There is nothing to `pip install`.
   `HOME=/root`: run `claude` once there and log in, or a turn fails with Claude's own "not logged in" on the case), and its
   path in `[agent] command`. See
   `housekeepd.toml.example` for the `[agent]` keys: `command`, `cwd`, `path`, `turn_mode`, `max_running`, `notes` and
-  `settings` (an old `typed_mode` is read as nothing). With no `command` it stays off. Leave `cwd` empty: the agent then runs in an empty folder beside the
+  `settings`. An old `typed_mode` key is read as nothing. With no `command` it stays off. Leave `cwd` empty: the agent then runs in an empty folder beside the
   database, since Claude Code reads its working folder with no tap in any turn.
 
 ## Install

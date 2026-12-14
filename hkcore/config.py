@@ -309,7 +309,8 @@ class AgentConfig:
     cwd: str = ""    # where it runs; empty means Config.agent_cwd's default
     path: tuple = ()    # folders added to the child's PATH
     turn_mode: str = "default"    # the permission mode of every turn, whatever started it
-    max_running: int | None = None    # turns nobody typed at once; None: no cap (the user, 2026-11-07: "No cap")
+    max_running: int | None = None    # starts nobody asked for at that moment, at once (not a person's Look); None: no cap
+    # (the user, 2026-11-07: "No cap")
     notes: str = ""    # a file appended to the system prompt
     settings: str = ""    # a JSON file merged into the settings the child gets
 

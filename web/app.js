@@ -1859,7 +1859,7 @@ function agentEls(c, now, say, view) {
   if (!a.enabled && !going) return [el("p", { class: "dim agent-off" }, String(a.why ?? ""))];
   const out = [view.live, view.prompts];
   if (a.enabled) {
-    // A reply box from the start: the words may say what to do, and start a conversation (in the typed mode). Look
+    // A reply box from the start: the words may say what to do, and start a conversation. Look
     // into it, with no words, is beside it until there is one.
     view.reply ||= wordsBox("Reply to Claude", async (text) => {
       const r = await postJSON("/api/ask", { text, case: c.id });

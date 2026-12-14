@@ -1316,8 +1316,8 @@ no marker, is never approved by a restart. `thin()`, hourly, removes frozen copi
 reads it (the user's pick, 2026-11-14).
 
 **Reject** closes the case with the reason. Dismiss on a `tool` case means Reject; `taps` leaves it out, since a tool case is
-decided by Approve and Reject. After either decision the parent conversation (`HK_CASE`, sent as `case`) gets a turn nobody typed through
-`AgentRunner.tell`, once the engine's and the CaseBook's locks are let go, so a full stdin pipe or a slow spawn can't stall
+decided by Approve and Reject. After either decision the parent conversation (`HK_CASE`, sent as `case`) gets a turn through
+`AgentRunner.tell` (untyped, unless a typed reply held for the case goes along), once the engine's and the CaseBook's locks are let go, so a full stdin pipe or a slow spawn can't stall
 `tick` or `status`. A parent case the user closed gets no turn (closing means done; the verdict shows on the tool's own
 case); an open one does. A decision stands whatever becomes of that turn.
 
@@ -1817,12 +1817,15 @@ claim, so two at once start one; a reply running on a scout, closed or not, is n
   only a look. The one exception is a session gone at a `--resume`, which starts a look over as the look, as before (`_claim`'s
   `scout=`). An older store gains the column, 0. Typed words held while the daemon stops are the look's too (`_hold_words`), so a
   word typed during its `Popen` leaves it the look.
-  Words typed to a running scout reach that process, under its rules, and are the look's from then on: a restart carries
-  the look on as the look (`_typed_to`, see *The typed mark*). A word told while the look is `closing` is not told to it:
-  it is held typed and starts a general turn at the exit, which first closes the look if it ended well with no Stop
-  (`_finish`); a stopped or failed look stays open (*How it ends*). A look that couldn't start (`_abandon`, `ran` False)
-  hands its words back marked as that start was (`typed_at`), so a typed word that had joined it starts a general turn
-  next. `off_reason` checks only what every turn needs; a
+  A word typed to a running scout is written to that process, under its rules, once it has sent its first `init`; one
+  told while the daemon stops is held unwritten for the restart. Either is the look's from then on: a restart carries the
+  look on as the look (`_typed_to`, see *The typed mark*). A word still in the outbox when the process ends before that
+  `init`, with no stop, is not the look's: it starts a general typed turn. A typed word told while the look is `closing` is not told to it: it is held typed
+  and starts a general turn at the exit, which first closes the look if it ended well with no Stop (`_finish`); a stopped
+  or failed look stays open (*How it ends*). A look that couldn't start (a failed launch: `_abandon`, `ran` False) hands
+  its words back marked as that start was (`typed_at`): a typed word that had joined it waits typed, and nothing starts
+  it until the person's next message or tap, which starts a general turn with it. A look that the daemon's stop catches
+  before it begins keeps its words as the look's (`_hold_words`). `off_reason` checks only what every turn needs; a
   scout notes file that can't be read stops the scout alone, through `scout_off_reason` (`maybe_scout`, `scout_now`,
   `status.scout.why`), saying `[scout] notes`.
 - *The first message* is `scout_message` on a new session, the session-gone restart's included, with any words after it; a
@@ -1845,7 +1848,9 @@ in `Config.agent_cwd` (made at the first spawn: by default an empty folder `agen
 reads its working folder with no tap in any turn, and what is outside it goes to the mode (a tap in `default`); a typed turn
 reaches other paths by their full names) and in its own process group. A case has at most one process. Every turn runs
 in `[agent] turn_mode`, whatever started it: typed words, a look (also one on a finding), a `tell`, a pick-up, a
-carry-on, the scout's own turn. What started it decides only whose turn it is (*The typed mark*, below). `typed_mode`,
+carry-on, the scout's own turn. What started it decides no mode: it decides whether a person typed into the turn, and so
+whether it takes a slot, pushes its result once it has run TYPED_PUSH_S, and counts as a note outage when it fails
+(*The typed mark*, below). `typed_mode`,
 which set the mode of typed turns until 2026-12-13, is read as nothing. The mode, the settings, the system prompt and
 `--tools` go on every spawn. `--tools` is the built-in tools a turn has, whatever its rules (it names no MCP tool): `AGENT_TOOLS`, a list of what is wanted, or `SCOUT_TOOLS` for a scout's own turn, which also passes `--strict-mcp-config` (every other turn keeps the user's MCP tools, which no rule of ours allows: the mode decides them). A built-in tool the CLI adds stays out until someone puts it there, so a turn can't
 leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOLS` by the user's explicit allow (docs/limitations.md), and never on `SCOUT_TOOLS`. A new session's first line is `first_message`; a resume sends the words alone.
@@ -1868,13 +1873,15 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   go with it. A person's `look` on a `queued` case starts it now with what it holds; on a `limited` one it is a no-op.
   A case id may come as digit text: `ask`, `tell` and `look` all turn it into the row's id before anything looks at
   the process table.
-- *The typed mark.* A word a person typed keeps that mark wherever it waits: told to a live turn, held, carried on by a
-  restart or a retry, or handed on by a failed end. A turn it starts begins at once and takes no slot, and a turn it
-  starts or reaches pushes its result when it ends if it ran TYPED_PUSH_S from then (`typed_at`), and fails without
-  counting as a note outage (`_note_failure`). A word that reaches a scout's look is the look's (`_typed_to`), so whatever carries the look on is
-  the look again, though its `typed_at` still times the look's push; a word held while the look closes, or one whose
-  look couldn't start, starts a general turn (*What differs*, above). Words a failed end may have read go back untyped, behind
-  a caution (`_unproved`).
+- *The typed mark.* A word a person typed keeps that mark wherever it waits (told to a live turn, held, carried on by a
+  restart or a retry, or handed on by a failed end), with two exceptions: a word told to a scout's look is the look's
+  (`_typed_to`), and words that a failed end, one that isn't a limit's, may have read go back untyped, behind a caution
+  (`_unproved`). A turn a typed word starts begins at once and takes no slot. That turn, and a turn a typed word is
+  written to, pushes its result when it ends if it ran TYPED_PUSH_S from then (`typed_at`: set at the claim for the
+  first, at the write for the second), and when it fails it doesn't count as a note outage (`_note_failure`). A look
+  carried on after a word was told to it (a restart, a limit's retry) is the look's own, untyped: it has no `typed_at`,
+  takes a slot, and its failure counts as a note outage. A typed word held while the look closes, or one
+  whose look couldn't start, waits typed and starts a general turn (*What differs*, above).
 - *Slots.* `max_running` is not set by default, and then nothing waits for a slot (2026-11-07, the user: "No cap").
   When a config sets it, it counts live processes that no words started; that never changes for a process, so a typed
   reply to one doesn't free its slot. Typed words never wait and take no slot, and neither does a person's `look` (a tap
@@ -2105,7 +2112,8 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   start, or wait in `agent_held` for the next message: nothing retries for them, and a word the CLI did read can be sent
   again. After an `init` such a word may have been read, so it is held as one untyped message that says so and asks
   Claude to check what was done first (`agentrules.unproved_message`, `_unproved`): a look or a `tell` that carries it
-  stays untyped, a person's next word is typed as ever, and a line on the case says the words are kept, naming the note
+  stays untyped, a person's next word is typed as ever (a typed word held with a look's carry makes that turn typed, and
+  so a general turn, never the look), and a line on the case says the words are kept, naming the note
   when one goes with them. A process that never reached `init` saved nothing (a line killed between its `started` and
   the first `init` is not on disk), so its words stay bare and keep their mark, and so does a word that a process which
   says what it started never started (`_started`): only the words it started go behind the caution. A limit retry's
