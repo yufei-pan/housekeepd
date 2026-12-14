@@ -94,6 +94,7 @@ class FakeEl extends FakeNode {
   set textContent(v) { this.replaceChildren(String(v)); }
 
   set innerHTML(v) {
+    this.replaceChildren();    // a browser drops the children (their buttons, a box in them) when it sets the markup
     this.text = String(v);
     this.html = String(v);    // what the page handed the browser as markup
   }
@@ -4523,7 +4524,7 @@ function actionRows(md) {
   return rows;
 }
 
-const tapAction = (b) => listeners.click({ target: { closest: (sel) => (sel === "button.action" ? b : null) }, preventDefault() {} });
+const tapAction = (b) => (b.disabled ? null : listeners.click({ target: { closest: (sel) => (sel === "button.action" ? b : null) }, preventDefault() {} }));    // a disabled button fires nothing
 const kidClasses = (root) => root.children.map((e) => e.className);
 
 async function openWaiting() {
@@ -4567,6 +4568,17 @@ test("a button in a card's detail runs in place, right under its row: the panel,
   assert.ok(panelBody().contains(md));    // nor into new elements: it is the one the panel held
   assert.equal(statuses.length, 0);    // and the cards were asked for again, as after any run
   assert.match(CSS, /\.run-in-place \.md \{ font-size: 1em; \}/);    // inside the detail's .md: its size, not 0.92 of it
+  // an answered item keeps its buttons: a second tap on the same one runs it again, behind its confirm, and its box
+  // replaces the first
+  posts.length = 0;
+  confirms.length = 0;
+  await tapRun(named(rows[0], "A"), [{ out: "Recorded again.\n" }, DONE]);
+  assert.deepEqual(confirms, ["Run answer on hub with id=1, pick=A?"]);
+  assert.deepEqual(posts, [{ tool: "answer", args: { id: "1", pick: "A" }, confirm: true, host: "hub", code: "code-wait" }]);
+  assert.deepEqual(kidClasses(md), ["", "actions", "run-in-place", "", "actions"]);
+  assert.notEqual(md.children[2], box);
+  assert.ok(byClass(md.children[2], "md")[0].html.includes("Recorded again."), byClass(md.children[2], "md")[0].html);
+  assert.equal(md.html, drawn);
 }));
 
 test("a new tap in the same row replaces that row's run, its offer too; another row's run is its own", () => withQueues(async () => {
