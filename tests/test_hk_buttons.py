@@ -1,7 +1,8 @@
 """hkcore.buttons: a card's `unit-restart` button that is no fix never leaves a run's text (ButtonFilter), so no
 finding row, case, push, offer, auto-run or detail view has one (Engine._run). That is what a card shows; what runs is
-decided at one door (Engine.run_now: only a by-hand run restarts a refused unit), and what a stored button, code or
-offer shows is asked when it is read. The rule is triage.refused_restart, and nothing stores its answer."""
+decided at one door (Engine.run_now: only a by-hand run that names no case restarts a refused unit), and what a stored
+button, code or offer shows is asked when it is read. The rule is triage.refused_restart, and nothing stores its
+answer."""
 import json
 
 import pytest

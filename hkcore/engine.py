@@ -841,7 +841,7 @@ class Engine:
         return "From the run at %s" % when.strftime("%H:%M" if when.date() == today else "%Y-%m-%d %H:%M")
 
     def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, by_hand, confirm=False, case=None,
-                finding=None, page=False):
+                finding=None, page=False, via_hold=False):
         """The one door every run passes but a card's own (its scheduled run and the Resolve check's, with no
         arguments, which restart nothing): a button's tap, a fix code, a safe-list rule, triage's reads, `hk run` and
         the Tools list. A restart that triage.refused_restart names (asked here, now) runs only `by_hand` and naming no
@@ -863,11 +863,11 @@ class Engine:
         detail view's button is neither `by_hand` nor a finding's. Leaving `page` out can only refuse.
         A tool marked `holds_container` (a hold) runs, by hand too, only for a container the inventory has a row for,
         not exposed, with no open known-exploited or exposed CVE finding (`_hold_door`): otherwise HoldRefused, a
-        ValueError(NOT_RUN) with the refusal's `code`. A run that names a `case` is a Claude turn's, and a turn holds with
-        `hk hold` (`Engine.hold`: not `by_hand`, and the weigh's start is the server's, never an argument), so a run that
-        names a case is HoldRefused with HOLD_NO_TURN when it is `by_hand` (`hk run update-hold` from a turn: its
-        `weigh_start` would be the turn's own word), or when the case is not the running scout turn's (`scout_turn_on`,
-        as `hk hold` asks it). A typed run names none, and its `weigh_start` is the person's own word.
+        ValueError(NOT_RUN) with the refusal's `code`. A run that names a `case` is a Claude turn's (`hk` sends
+        HK_CASE), and a turn holds with `hk hold` (`Engine.hold`, which asks `scout_turn_on` itself and gives the
+        weigh's start, never an argument, the turn's own word), so a run that names a case is HoldRefused with
+        HOLD_NO_TURN unless it is `Engine.hold`'s own (`via_hold`, which only it sets and no request carries). A typed
+        run names none, and its `weigh_start` is the person's own word.
         An unscheduled (manual) run, by hand or not: never touches findings or the card's latest output, except the
         scheduled run's twin: a detail run, with no arguments, of a tool that keeps its detail (`keep_detail`) runs
         exactly as its scheduled run does, so it is applied as one, and the card, its findings and the stored detail all
@@ -889,15 +889,10 @@ class Engine:
                 and self._button_fix(tool.name, host.name, raw_args, finding) is not None):
             raise ValueError(NOT_RUN % (toolspec.PERSON_ONLY % (tool.name, tool.name, host.name)))
         if tool.holds_container:
-            if case is not None:    # a Claude turn's `hk run` names its case (hk sends HK_CASE); `Engine.hold` is not by hand
-                if not scout_turn_on(self.store.case(case)):
-                    raise HoldRefused(HOLD_NO_TURN, NOT_RUN % (
-                        "%s: only a running scout turn holds a container, and case %s is not one [%s]"
-                        % (tool.name, case, HOLD_NO_TURN)))
-                if by_hand:    # the scout's own turn, but through `hk run`: its `weigh_start` would be its own word
-                    raise HoldRefused(HOLD_NO_TURN, NOT_RUN % (
-                        "%s: a turn holds a container with `hk hold`, which gives the weigh's start itself [%s]"
-                        % (tool.name, HOLD_NO_TURN)))
+            if case is not None and not via_hold:    # a turn's run (`hk` sends HK_CASE): a turn holds through Engine.hold
+                raise HoldRefused(HOLD_NO_TURN, NOT_RUN % (
+                    "%s: only the scout's turn holds a container, with `hk hold`, which gives the weigh's start itself "
+                    "[%s]" % (tool.name, HOLD_NO_TURN)))
             self._hold_door(tool, host, args[tool.holds_container])
         key = (tool.name, host.name)
         twin = False
@@ -939,10 +934,9 @@ class Engine:
 
     def hold(self, case_id, host_name, container, reason):
         """`hk hold` (`POST /api/hold`): one container held out of tonight's update for the scout turn running on
-        `case_id`, by HOLD_TOOL through run_now's door, as that turn's own run (its row names the case; not `by_hand`).
-        The door asks the case's test again for a run that names a case, and refuses a `by_hand` one (`hk run
-        update-hold` from a turn) whatever the case, so a turn's hold reaches the tool only through here. Returns the
-        tool's words for the hold it wrote. HoldRefused, its code in its words and in `code`, for:
+        `case_id`, by HOLD_TOOL through run_now's door, as that turn's own run (its row names the case; not `by_hand`;
+        `via_hold`). The door refuses every other run that names a case, so a turn's hold reaches the tool only through
+        here. Returns the tool's words for the hold it wrote. HoldRefused, its code in its words and in `code`, for:
         - `no_scout_turn`: the case is no open scout case with a turn at work (`scout_turn_on`, hk suggest's test too);
         - `not_scheduled`: no `[scout] at`, so no weigh was due before a night's run;
         - `bad_reason`: a reason with nothing in it once it is one line;
@@ -970,7 +964,7 @@ class Engine:
                                                "what to do first [%s]" % HOLD_BAD_REASON)
         try:
             r = self.run_now(HOLD_TOOL, host_name, {"container": container, "reason": why, "weigh_start": "%d" % start},
-                             False, lambda text: None, by_hand=False, confirm=True, case=case_id)
+                             False, lambda text: None, by_hand=False, confirm=True, case=case_id, via_hold=True)
         except HoldRefused:
             raise
         except ValueError as e:    # resolve_args' ArgError: a container left out, say

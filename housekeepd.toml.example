@@ -82,8 +82,9 @@ secret_paths = []
 #     the rest queue; typed words never wait. A prompt nobody answers keeps its slot until it is answered
 # notes = ""             # a file appended to its system prompt
 # settings = ""          # a JSON file merged into the settings it gets: how you add rules, a model or an effort.
-#     permissions.allow, ask and deny are added after the core's rules, and each autoMode list (environment, allow,
-#     soft_deny, hard_deny) after the core's, with "$defaults" once at its front; any other key is taken from this file
+#     permissions.allow (a general turn's only: the scout gets none of it), ask and deny are added after the core's rules,
+#     and each autoMode list (environment, allow, soft_deny, hard_deny) after the core's, with "$defaults" once at its
+#     front; any other key is taken from this file
 
 # The scout: one Claude Code turn a day that reads across the fleet and files suggestions. Off until `at` is set.
 [scout]

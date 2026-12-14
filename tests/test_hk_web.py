@@ -1272,7 +1272,7 @@ def test_api_run_runs_it_for_the_page_tap_and_hk_run_and_a_turns_hk_run_but_neve
                                     json.dumps({**body, "code": srv.servers[0].run_code}).encode(), NTFY_LIKE)[0]
     assert ran(tap) == 200    # the note's button on the home page
     assert ran({**plain, "by_hand": True}) == 200    # hk run, the Tools list
-    assert ran({**plain, "by_hand": True, "case": cid}) == 200    # a turn's hk run: no rule of ours tells it from a typed one
+    assert ran({**plain, "by_hand": True, "case": cid}) == 200    # a turn's hk run, sent by the page's login: nothing tells it from a typed one
     assert len([c for c in engine.runner.calls if c[0] == "reboot"]) == 3
 
 
@@ -2062,7 +2062,7 @@ def turn_srv(tmp_path):
 TURN_REBOOT = {"tool": "reboot", "host": "vps", "args": {}, "confirm": True, "by_hand": True}
 TURN_RESTART = {"tool": "unit-restart", "host": "vps", "args": {"unit": "night.service"}, "confirm": True,
                 "by_hand": True}
-# the command a person allows on a prompt when it runs both
+# a command that would run both, whoever allows it: the reboot runs, the restart is refused
 BOTH = "hk run reboot --host vps && hk run unit-restart --host vps unit=night.service"
 
 
@@ -2105,9 +2105,9 @@ def test_a_turns_run_of_a_person_only_tool_runs_with_no_prompt_and_no_allow(turn
     ("nginx.service", "can't be offered while", True)],
     ids=["a unit on the site's list", "a unit that stops the host", "any unit while the list can't be read"])
 def test_a_turns_restart_that_is_no_fix_is_refused_and_a_typed_one_runs(turn_srv, unit, words, spoil):
-    """The one thing the door still tells a turn's run by: a restart that is no fix (the three cases of
-    `triage.refused_restart`) is refused for a run that names its case, with the door's words, and runs for the same
-    run typed at a prompt (no case)."""
+    """With the hold door's refusal of a run that names a case (tests/test_hk_hold_door.py), the thing the door still
+    tells a turn's run by: a restart that is no fix (the three cases of `triage.refused_restart`) is refused for a run
+    that names its case, with the door's words, and runs for the same run typed by hand (no case)."""
     srv = turn_srv
     if spoil:
         srv.no_fix.write_text("not a unit name!\n")
@@ -2124,8 +2124,8 @@ def test_a_turns_restart_that_is_no_fix_is_refused_and_a_typed_one_runs(turn_srv
 
 def test_a_turns_restart_that_is_no_fix_is_refused_while_a_call_a_person_allowed_runs(turn_srv):
     """No window is left: an Allow lets its command run and nothing of housekeepd's reads it, so a turn's restart that
-    is no fix is refused before, while and after the allowed call (which runs both, as a person read it), and the same
-    turn's reboot runs in each."""
+    is no fix is refused before, while and after the allowed call (a command that would run both: the reboot runs, the
+    restart is refused), and the same turn's reboot runs in each."""
     srv = turn_srv
     done, after = srv.base / "done", srv.base / "after"
     cid, prompt = ask_and_wait_prompt(srv, [{"ask": {"tool": "Bash", "input": {"command": BOTH}}, "until": str(done)},

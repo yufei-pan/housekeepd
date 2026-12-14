@@ -1569,11 +1569,11 @@ def test_run_under_hk_agent_with_no_case_number_is_refused_in_words_and_runs_not
 
 def test_a_typed_run_with_no_hk_agent_is_unchanged_whatever_hk_case_holds(srv):
     srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True)
-    for env in ({}, {"HK_CASE": ""}, {"HK_CASE": "x"}):
-        env = {"HK_SOCKET": srv.sock, "HK_TOKEN_FILE": srv.token_file, **env}
+    for env, case in (({}, None), ({"HK_CASE": ""}, None), ({"HK_CASE": "x"}, None), ({"HK_CASE": "7"}, 7)):
+        env = {"HK_SOCKET": srv.sock, "HK_TOKEN_FILE": srv.token_file, **env}    # a digit is sent as the case it names
         assert run_hk(["run", "unit-restart", "--host", "hub", "unit=smbd"], head=False, env=env)[:2] == (
             0, "restarted\n"), env
-        assert srv.engine.by_hand[-1] is True and srv.engine.run_cases[-1] is None, env
+        assert srv.engine.by_hand[-1] is True and srv.engine.run_cases[-1] == case, env
 
 
 def test_hk_run_help_is_not_refused_under_hk_agent_with_no_case(srv):
@@ -2974,7 +2974,7 @@ def test_hk_run_sends_the_case_from_hk_case(srv):
 
 
 def test_a_turns_hk_run_of_a_restart_the_door_refuses_exits_2_with_its_words_and_runs_nothing(srv):
-    """Pick 4: a Claude turn's `hk run unit-restart` of a unit on the site's list. The turn names its case, and the door
+    """A Claude turn's `hk run unit-restart` of a unit on the site's list. The turn names its case, and the door
     (Engine.run_now) refuses a restart that is no fix for a run that names one: a 400 that hk turns into exit 2 and the
     door's words, which is what Claude reads and tells the user. (The door itself: test_hk_buttons.py, test_hk_web.py.)"""
     words = ("not run: unit-restart night.service is on your site's list of units whose restart is no fix "

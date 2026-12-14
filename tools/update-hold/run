@@ -34,7 +34,7 @@ line, and prints `ok [hold] ...`. Argument errors exit 2.
 Before this runs, the engine's door (Engine.run_now, the tool.toml mark `holds_container`) refuses an exposed
 container, one the inventory has no row for, and one with an open known-exploited or exposed CVE finding (`hold_*`),
 and a run that names a case (a turn's `hk run`, the scout's included: a turn holds with `hk hold`, which gives the
-weigh's start itself) or whose case is no running scout turn's (`no_scout_turn`)."""
+weigh's start itself; `no_scout_turn`)."""
 import math
 import sys
 import time

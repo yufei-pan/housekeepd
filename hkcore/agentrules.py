@@ -38,15 +38,16 @@ class RulesError(Exception):
 
 
 # Walks of the whole tree, which reach every off_limits entry with no text an off_limits deny could match, and wake the
-# disks behind them: refused in every mode, since none is ever right. Not caught by a rule of ours, and left to the mode
+# disks behind them: refused in every mode, since none is ever right (the star forms assume `\*` is a literal star,
+# not yet probed: see below). Not caught by a rule of ours, and left to the mode
 # and the notes (the common spellings are caught, not every walk): `du /`, `grep -r x /` and the like, since a bare ` /`
 # is also `cd /`, `df /`, a path in a search pattern and division in `awk` (27 of those 30 days' prompts were such, from
 # an ask on them); a glob that is not a star right after the slash (`/dis*`, `/disk?/`); `find` with an option before
 # `/` (`find -L /`). In `auto` such a walk can wait for the classifier's review: Claude Code's permissions page
 # ("Read-only commands") says its built-in read-only set runs without a prompt on paths in the working directories and,
-# in auto mode, "can also wait for the classifier's review"; the page doesn't say when it doesn't, and in `default`, as
-# far as the page says, outside those paths a prompt: the turn's mode decides, and no real walk of the root has been
-# seen either way. `\*` as a literal star in the rule syntax is assumed, not yet probed (the page
+# in auto mode, "can also wait for the classifier's review"; the page doesn't say when it doesn't, nor what `default`
+# does outside those paths (it names only the working directories as unprompted): the turn's mode decides, and no real
+# walk of the root has been seen either way. `\*` as a literal star in the rule syntax is assumed, not yet probed (the page
 # documents `*` as the only wildcard, with no escape; if `\*` is no literal star the one ` /\**` matches nothing): that
 # one rule would cover `/*`, `/**`, `/*/` and `/*/x`. Its side effect: a command that holds ` /*` anywhere, a C comment
 # in a heredoc included, is refused.
@@ -108,13 +109,15 @@ def skipped_off_limits_lines(hosts):
 
 
 def deny_rules(hosts):
-    """What the agent may never run, each refused with no prompt in every mode. First each host's off_limits, which
+    """What the agent may never run, each refused with no prompt in every mode (the star forms assume that `\\*` is a
+    literal star in Claude Code's rule syntax, not yet probed). First each host's off_limits, which
     protect disks a read or a walk would wake, not secrets: each gets the Bash form (`cat`, `ls` and `cd` need it) and
     the Read form, as the path itself and as everything under it. An entry with nothing in it but slashes and stars
     would deny every command, so it makes no rule (the prompt still lists it). Then the walks of the root
-    (`ROOT_WALKS`) and of each off_limits parent (`whole_tree_rules`). No rule is a spelling filter on a word: the
-    CLI refuses what is the user's (`cli.agent_refusal`, and a run that names no case, `cli.cmd_run`) at the source,
-    while `HK_AGENT` is set, however the command is wrapped or quoted. Every rule appears once."""
+    (`ROOT_WALKS`) and of each off_limits parent (`whole_tree_rules`): those walls are word spellings (their docstring
+    says which a respelling passes). No rule names an `hk` verb: the CLI refuses what is the user's
+    (`cli.agent_refusal`, and a run that names no case, `cli.cmd_run`) at the source, while `HK_AGENT` is set, however
+    the command is wrapped or quoted. Every rule appears once."""
     rules = {}
     for host in hosts:
         for glob in host.off_limits:
@@ -144,8 +147,11 @@ STANDING_CHANGES = (
     "housekeepd's standing decisions that the user's own message did not ask for: approving, pausing, resuming or "
     "removing a safe-list entry, which lets an automatic fix run by itself (`hk safe approve|accept|pause|resume|"
     "remove`); marking a security item Expected, which silences it for good (`hk expected`, `hk expect`, `hk case <id> "
-    "expected`); rewriting the host notes housekeepd's own model trusts (`hk notes --set` or `--append`); turning off or "
-    "removing a tool (`hk tool disable|off|rm|remove|delete`); approving or rejecting a proposed tool, its own or "
+    "expected`); rewriting the host notes housekeepd's own model trusts (`hk notes --set` or `--append`), or teaching "
+    "triage from a case, which writes them too (`hk case <id> noise|quiet|should-push|missed|should-have-pushed`); "
+    "accepting a suggestion, which starts a turn that takes it as the user's approval (`hk case <id> accept`); turning "
+    "off or removing a tool (`hk tool disable|off|rm|remove|delete`), or turning back on one the user turned off "
+    "(`hk tool enable|on`); approving or rejecting a proposed tool, its own or "
     "another's (`hk tool approve|reject`); closing or stopping a case other than the turn's own (`hk resolve`, `hk case "
     "<id> resolve|dismiss`, `hk dismiss`, `hk stop` naming another case); setting `HK_CASE` to another case's number; "
     "unsetting or changing `HK_AGENT`; running a reboot (`hk run reboot`), or any tool later marked person-only, "

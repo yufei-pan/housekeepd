@@ -146,8 +146,7 @@ def look_on(case):
 
 def scout_turn_on(case):
     """The case (a row, or None) is an open scout case with a turn at work on it, running or waiting on a prompt: what
-    `hk suggest`'s filing and `hk hold` must name; `Engine.run_now`'s door asks it again of a run of the hold tool that
-    names a case, and refuses that run when it is `hk run`'s, whatever the case. One test for the three."""
+    `hk suggest`'s filing and `hk hold` must name. One test for the two."""
     return (case is not None and case["kind"] == "scout" and case["closed"] is None
             and case["agent_state"] in ("running", "waiting"))
 

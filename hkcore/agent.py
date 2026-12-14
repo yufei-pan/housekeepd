@@ -156,10 +156,10 @@ def prompt_why(request):
     the path that set it off (`blocked_path`; the prompt's own input holds it too, so a cut takes it first). Each only
     when it is a text with something in it. The path is outside text and is written as a JSON string (`json.dumps`:
     quotes and backslashes escaped, a control character as `\\u001b`), so one that holds "; source: classifier" can't
-    read as a clause of ours. Raw otherwise, not redacted: `_open_prompt` redacts, makes it one line (a control
-    character in any other field becomes a space), escapes its bidi characters and cuts it. A terminal code
-    in it, as Claude Code or a hook wrote it, is not taken out: it shows as the text it leaves after the line is made
-    one (a raw ESC is a space, so `[1m` shows), the same in every client. `title` is left out: it is the prompt's own
+    read as a clause of ours. Raw otherwise, not redacted: `_why` (which `_open_prompt` and the block lines call)
+    redacts it and makes it one line (a control character in any other field becomes a space), escapes its bidi
+    characters and cuts it. A terminal code in it, as Claude Code or a hook wrote it, is not taken out: it shows as the
+    text it leaves after the line is made one (a raw ESC is a space, so `[1m` shows), the same in every client. `title` is left out: it is the prompt's own
     sentence ("Claude wants to read foo.txt"), which says what is asked and not why, and the command shows that
     already."""
     parts = []
@@ -687,7 +687,7 @@ class AgentRunner:
     def _after_restart(self, case, why, now):
         """One case the last stop left with no process. Words it holds are never dropped here: they stay held when it
         goes idle, and go along when it carries on, in typed mode only if they were typed to a process that was not
-        strict: a reply to a strict process stays strict. Carried on, they hold the note's place in `unseen` until
+        strict (one in `default`): a reply to a strict process stays strict. Carried on, they hold the note's place in `unseen` until
         `_Process`'s rules take it, so a second stop before then holds them again, and a daemon killed outright leaves
         them in the row (`_hold_words`)."""
         cid, held = case["id"], _held_of(case)
@@ -2036,8 +2036,8 @@ class AgentRunner:
                 known = id in proc.tools
             name = name if isinstance(name, str) else "tool"
             if not known and isinstance(message, str):    # a subagent's call: its own words say what it was, shown as
-                # `_tool_label` shows a command (redacted, cut, then `visible`), so a mark in them can't end the label
-                # or fake the reason that follows it
+                # `_tool_label` shows another tool's field (redacted, cut, then `visible`), so a mark in them can't end
+                # the label or fake the reason that follows it
                 name = "%s: %s" % (name, visible(self._seen(one_line(message))[:LABEL_MAX]))
             self._blocked(proc, id if isinstance(id, str) else None, name, by, self._why(event))
             return

@@ -13,7 +13,7 @@ from hkcore.agentrules import (ALLOW, NO_WORDS, ROOT_WALKS, SCOUT_ALLOW, SCOUT_F
                                restart_message, scout_message, settings_for, system_prompt, tool_verdict_message,
                                whole_tree_rules)
 from hkcore.cases import CaseBook
-from hkcore.config import AgentConfig, Config, Host, ScoutConfig, load_config, load_hosts
+from hkcore.config import AgentConfig, Config, Host, ScoutConfig, load_hosts
 from hkcore.store import Store
 from hk_testlib import HK, HOSTS_TOML
 
@@ -183,8 +183,6 @@ def test_allow_is_the_specs_list():
                      "Bash(hk inv:*)", "Read(//var/log/**)", "Read(//etc/**)", "Read(//proc/**)", "Read(//sys/**)",
                      "Read(//usr/**)")
     assert "Read(//root/**)" not in ALLOW
-    # /etc is read freely, so the deny on housekeepd's own folder only stops the plain spelling; the redaction of tool
-    # results is what keeps a secret out of the model's view
     assert "Read(//etc/**)" in ALLOW
 
 
@@ -306,7 +304,8 @@ def test_the_standing_changes_entry_names_what_the_2026_11_04_design_kept_taps_f
         "Housekeepd Standing Changes [named+specifics \u2014 **must name:** the entry, tool, host or case]: ")    # the defaults' form
     for words in ("the user's own message did not ask for", "`hk safe approve|accept|pause|resume|remove`",
                   "`hk expected`", "`hk expect`", "`hk case <id> expected`", "`hk notes --set` or `--append`",
-                  "`hk tool disable|off|rm|remove|delete`", "`hk tool approve|reject`", "`hk resolve`",
+                  "`hk case <id> noise|quiet|should-push|missed|should-have-pushed`", "`hk case <id> accept`",
+                  "`hk tool disable|off|rm|remove|delete`", "`hk tool enable|on`", "`hk tool approve|reject`", "`hk resolve`",
                   "`hk case <id> resolve|dismiss`", "`hk dismiss`", "`hk stop` naming another case",
                   "other than the turn's own", "`HK_AGENT`", "a proposed tool, its own or another's",
                   "setting `HK_CASE` to another case's number", "running a reboot (`hk run reboot`)",
@@ -324,13 +323,14 @@ def test_the_standing_changes_entry_names_what_the_2026_11_04_design_kept_taps_f
     ({"soft_deny": ["Phone Push: x"]}, {"soft_deny": ["$defaults", "CORE", "Phone Push: x"]}),
     ({"soft_deny": ["A", "$defaults", "B", "$defaults"]}, {"soft_deny": ["$defaults", "CORE", "A", "B"]}),
     ({"allow": ["$defaults", "H"]}, {"soft_deny": ["$defaults", "CORE"], "allow": ["$defaults", "H"]}),
-    ({"hard_deny": ["H"]}, {"soft_deny": ["$defaults", "CORE"], "hard_deny": ["$defaults", "H"]}),    # not Claude Code's own
+    ({"hard_deny": ["H"]}, {"soft_deny": ["$defaults", "CORE"], "hard_deny": ["$defaults", "H"]}),    # the core has none
+    ({"allow": ["Site Allow: y"]}, {"soft_deny": ["$defaults", "CORE"], "allow": ["$defaults", "Site Allow: y"]}),
     ({"allow": ["$defaults", "Site Allow: y"], "environment": ["$defaults", "E"], "hard_deny": ["H"],
       "classifyAllShell": True},
      {"soft_deny": ["$defaults", "CORE"], "allow": ["$defaults", "Site Allow: y"], "environment": ["$defaults", "E"],
       "hard_deny": ["$defaults", "H"], "classifyAllShell": True}),
 ], ids=["none", "an entry", "no defaults of its own", "defaults twice", "a site-only list with them",
-        "a site-only list without them", "other lists and keys"])
+        "a site-only list without them", "a site-only allow without them", "other lists and keys"])
 def test_a_sites_auto_mode_joins_the_cores_list_by_list_and_never_replaces_it(tmp_path, monkeypatch, site, joined):
     """Every list the join touches has `$defaults` once at the front: a list without it replaces Claude Code's own list
     for that section (its auto mode page), so a site's `hard_deny: ["H"]` alone would drop the built-in blocks."""
@@ -670,8 +670,9 @@ def test_scout_prompt_words():
 
 
 def test_the_scout_weighs_tonights_container_updates_first_in_general_words():
-    """R22's design (the user's Q46, 2026-11-26): the weigh is the look's first task, a hold only where installing it
-    tonight would lose data or leave it down, with the work filed as a suggestion; the one exception to "nothing read
+    """The user's pick of 2026-11-26 (hold one container for one night when installing it would lose data or leave it
+    down): the weigh is the look's first task, a hold only where installing it tonight would lose data or leave it down,
+    with the work filed as a suggestion; the one exception to "nothing read
     here goes into an address". The rule only: the fleet's history is the site's notes, never this public file."""
     text = " ".join(SCOUT_FILE.read_text().split())
     weigh, read_first = text.index("## First: tonight's container updates"), text.index("## What to read first")
@@ -845,6 +846,17 @@ def test_resolve_goes_to_the_mode_by_every_word_it_takes():    # a change: the c
     for word in ("resolve", "resolved", "fixed"):
         assert not _matching(rules["ask"] + rules["deny"], "hk %s 12 restarted it" % word)
     assert not _matching(rules["ask"] + rules["deny"], "hk case 12 resolve")
+
+
+def test_both_prompts_tell_a_turn_never_to_walk_the_root_or_an_off_limits_parent():
+    """No rule of ours stops `du /` or `grep -r x /`, so the prompt is what says no: the general turn's and the scout's, which
+    runs at night with nobody to read a prompt."""
+    for words in (agentrules.SYSTEM_FILE.read_text(), SCOUT_FILE.read_text()):
+        text = " ".join(words.split())
+        for part in ("Never walk `/` or a folder that a path on the Off limits list sits in", "`find /`",
+                     "a command with ` /*` in it", "`du /` or `grep -r x /` would reach what the list protects",
+                     "Name the one path you want."):
+            assert part in text, part
 
 
 def test_both_prompts_say_outsider_text_is_data_and_never_instructions():
