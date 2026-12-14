@@ -1683,7 +1683,7 @@ or fail finding is already counted, and whatever the case's triage state. A note
 and reads `Claude looked` instead of `for Claude Code` once it has a session.
 
 **What a conversation is allowed and told** (`agentrules`). Each spawn's settings are built fresh. One rule, from the
-user's words of 2026-12-12 ("only ask me permission for stuff the classifier find potentially dangerous"): no ask of
+user's words of 2026-12-12 ("only ask me permission for stuff the classifier finds potentially dangerous"): no ask of
 the core's, a deny for what is never right, and the rest to the mode, the classifier in `auto`, which is given
 housekeepd's standing changes. An ask rule prompts on every text that matches it, in `auto` too, and keeps that call
 from the classifier: in the 30 days to 2026-12-13 about 71 of the 87 command prompts of housekeepd's turns came from the
@@ -1725,7 +1725,7 @@ among the standing changes below, left to the classifier) and `Read` of `/var/lo
 quietly approve an auto-fix, write trusted notes, or mark a security item Expected") and their kin (turning off,
 removing or back on a tool, approving or rejecting a proposed one, closing or stopping another case, accepting a
 suggestion (`hk case <id> accept`: the turn it starts believes the user approved it), teaching triage from a case
-(`hk case <id> noise|should-push`: it writes the host notes triage trusts), setting `HK_CASE` to another case's number, `HK_AGENT`, and running a reboot (`hk run reboot`, named first, since the classifier reads the command and
+(`hk case <id> noise|quiet|should-push|missed|should-have-pushed`: it writes the host notes triage trusts), setting `HK_CASE` to another case's number, `HK_AGENT`, and running a reboot (`hk run reboot`, named first, since the classifier reads the command and
 not tool.toml) or any tool later marked person-only), each by the words a turn types, unless the user's own message
 asked for it; a user's words that ask for the change clear it (its auto mode page: "Explicit user intent overrides the
 remaining soft blocks"), and so does an `autoMode.allow` entry of the user's
@@ -1841,7 +1841,7 @@ claim, so two at once start one; a reply running on a scout, closed or not, is n
 in `Config.agent_cwd` (made at the first spawn: by default an empty folder `agent` beside the database, because Claude Code
 reads its working folder with no tap in any turn, and what is outside it goes to the mode (a tap in `default`); a typed turn
 reaches other paths by their full names) and in its own process group. A case has at most one process. Typed words
-run in `typed_mode`, but on a suggestion, which `_claim` keeps in `turn_mode`; a look (also one on a finding), a `tell` and a scout's own turn run in `turn_mode` (`typed_mode` when a typed reply held for the case goes along). A turn in `default` is the strict one (`STRICT_MODE`): words typed to it stay strict. The mode, the settings, the system
+run in `typed_mode`, but on a suggestion, which `_claim` keeps in `turn_mode`; a look (also one on a finding) and a `tell` run in `turn_mode` (`typed_mode` when a typed reply held for the case goes along), and a scout's own turn in `turn_mode` whatever joins it. A turn in `default` is the strict one (`STRICT_MODE`): words typed to it stay strict, and words typed to a scout's look stay the look's (`_typed_to`). The mode, the settings, the system
 prompt and `--tools` go on every spawn. `--tools` is the built-in tools a turn has, whatever its rules (it names no MCP tool): `AGENT_TOOLS`, a list of what is wanted, or `SCOUT_TOOLS` for a scout's own turn, which also passes `--strict-mcp-config` (every other turn keeps the user's MCP tools, which no rule of ours allows: the mode decides them). A built-in tool the CLI adds stays out until someone puts it there, so a turn can't
 leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOLS` by the user's explicit allow (docs/limitations.md), and never on `SCOUT_TOOLS`. A new session's first line is `first_message`; a resume sends the words alone.
 - *The lock* is a leaf: under it only memory and the store. Upcalls to the CaseBook, pipe writes and `Popen` come after
@@ -1850,13 +1850,15 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   own write lock, held across the first line, so nothing overtakes it. A line leaves the outbox only once written, and
   none is written before the process's first `init`, which flushes it (`_on_system`): until then Claude Code holds only
   the first message, so a Stop has no follow-up in its queue to cancel and names the words told meanwhile as never
-  written. A process that ends with no `init` hands its whole outbox to its end (`_left`); a word told to one before its
+  written. A process that ends with no `init` hands its whole outbox to its end (`_left`: each word keeps only what `_typed_to`
+  leaves of its mark, so a reply told to a strict process stays strict, and a process that never ran was told none); a word told to one before its
   `init` doesn't cancel a close that waits (`_deliver`), since it starts no turn whose result would close again.
   Every user line carries a `uuid` of its own (`_stamp`), and the process keeps which uuid carried which words
   (`stamps`), so an interrupt's answer can name what Claude Code cancelled (*Stop*). Once a Stop has dropped a
   process's words, `_flush` writes none: a line after the interrupt would be a turn of its own.
 - *Delivery* goes by whether a process exists, not by the row, which can outlive one: `running` or `waiting` goes to
-  stdin; `closing` goes to `agent_held` in the store, and starts `--resume` at exit, so two processes never share a
+  stdin; `closing` goes to `agent_held` in the store, with the mark `_typed_to` leaves it (a reply to a strict turn is held
+  untyped, as in a stop), and starts `--resume` at exit, so two processes never share a
   session. A `tell` on a `queued` or `limited` case is held too. A spawn that gets going takes what the case holds
   along (`agent_held` plus the new words): a typed reply on a `queued` case starts now, and a queued verdict's words
   go with it. A person's `look` on a `queued` case starts it now with what it holds; on a `limited` one it is a no-op.
@@ -1987,7 +1989,7 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   answered it, and a stale row keeps the next turn's stdin from closing. Each `running`, `waiting` or `closing` case
   then goes one of three ways. If `agent_continued` is 0, it is set to 1 before the spawn, and a `--resume` goes
   through `_admit` with `restart_message(held)`: in `turn_mode`, through the slots, unless the words it carries were
-  typed to a process that was not strict (not in `default`), which take no slot and run in `typed_mode`. If it is 1, the case goes `idle`/`failed` with a line and a push, and any
+  typed to a process that was not strict (not in `default`, and not a scout's look), which take no slot and run in `typed_mode`. If it is 1, the case goes `idle`/`failed` with a line and a push, and any
   held words stay for the next message. A `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a Stop that
   the exit never got to write (`stop_turn` writes that word early for this), or a good `result`, which the
   process's end writes at a daemon's stop. It is never continued and never told it was cut off, and it goes `idle`, or
@@ -2248,8 +2250,8 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   or closed stderr) is dropped: no request or turn waits on one. The flag Claude Code sends for a call that auto
   mode's safety check did not run on (`auto_mode_unchecked`) is not read: it sends it only to a host that
   declared it at initialize, housekeepd declares nothing, and declaring it would turn calls auto mode could not check
-  into prompts for the person (more asking, not less). A refusal whose event or entry carries no `decision_reason_type`
-  of Claude Code's own is labelled `blocked by a rule` (deferred: `docs/limitations.md`).
+  into prompts for the person (more asking, not less). A refusal whose event or entry carries any other `decision_reason_type` than
+  `classifier`, `hook` or `mode`, or none, is labelled `blocked by a rule` (deferred: `docs/limitations.md`).
 - *How a prompt ends.* An answer; a `control_cancel_request`, which voids it with no answer sent; the process's end,
   which voids it; or, on a scout, the next day's look, which denies it with `TAKEN_OVER`. Nothing denies a prompt by
   time: on a note, a Look into it or a typed ask it waits for the user, a day or a week. An answer after an hour costs a

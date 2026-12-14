@@ -1567,7 +1567,7 @@ def test_run_under_hk_agent_with_no_case_number_is_refused_in_words_and_runs_not
     assert "HK_CASE" in err and "case number" in err and srv.engine.calls == []
 
 
-def test_a_typed_run_with_no_hk_agent_is_unchanged_whatever_hk_case_holds(srv):
+def test_a_run_with_no_hk_agent_is_typed_and_a_digit_hk_case_is_sent_as_its_case(srv):
     srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True)
     for env, case in (({}, None), ({"HK_CASE": ""}, None), ({"HK_CASE": "x"}, None), ({"HK_CASE": "7"}, 7)):
         env = {"HK_SOCKET": srv.sock, "HK_TOKEN_FILE": srv.token_file, **env}    # a digit is sent as the case it names

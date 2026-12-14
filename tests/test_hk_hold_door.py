@@ -200,8 +200,9 @@ def closed_scout(e):
 def test_a_hold_run_naming_a_case_is_refused_whoever_the_case_is(e, make, by_hand):
     """`hk run update-hold` from a turn names its case (hk sends HK_CASE), and the door tells that run from `Engine.hold`'s
     by the one thing no request carries (`via_hold`), not by `by_hand` or by what the case is: the scout's own run with
-    `weigh_start=<now>` passed the case test, not `by_hand` as a request may say, and wrote a hold after the night's run had
-    begun with none of `Engine.hold`'s checks: `[scout] at`, the reason's redaction and the weigh's start, the server's."""
+    `weigh_start=<now>` passed the case test with the request's `by_hand: false` (a request may say either), and wrote a hold
+    after the night's run had begun with none of `Engine.hold`'s checks: `[scout] at`, the reason's redaction and the
+    weigh's start, the server's."""
     refused_for_case(e, make(e), by_hand, weigh_start="%d" % e.clock.t)
     assert holds(e) == []
 

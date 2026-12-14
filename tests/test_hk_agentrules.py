@@ -414,8 +414,22 @@ def test_system_file_says_what_is_the_users_what_is_refused_and_what_a_subagent_
                    "naming the action and its target", "Claude Code's reason for the stop", "` /*` in it"):
         assert needle in text, needle
     for needle in ("HK_CAS[E]", "[a]sk", "write the word so", "refused even when it only searches", "A strict turn may ask",
-                   "only once the user allows that command", "a tool that only a person starts"):
+                   "only once the user allows that command", "a tool that only a person starts",
+                   "ask them first with `AskUserQuestion`"):
         assert needle not in text, needle
+    # the standing changes, as STANDING_CHANGES lists them (the classifier's entry and the prompt are two copies of one
+    # list): the user's words, never a question the user may not count as theirs, and the turn ends its turn on it
+    for needle in ("(`hk expected` or `hk case <id> expected`)", "accepting a suggestion (`hk case <id> accept`)",
+                   "teaching triage from a case, which writes the host notes it trusts (`hk case <id> noise` or `should-push`, "
+                   "and their other spellings)", "turning back on one the user turned off (`hk tool disable`, `hk tool rm`, "
+                   "`hk tool enable`)", "then end your turn and wait for their reply in words",
+                   "Use `AskUserQuestion` for a question to the user (except a standing change, above)."):
+        assert needle in text, needle
+    # `hk cases` (the list) reads: it is not among the steps that change something, and a tap on a case is plain unless listed
+    assert "- `hk cases` (or `hk case`), bare or with one id: the same as `hk show`." in text
+    assert ("These change something. Run them when they're the right step: - `hk run` and `hk tell`, and a tap on a case, "
+            "`hk case <id> <word>`, unless the next paragraph lists it. Some changes are") in text
+    assert "`hk cases` and `hk tell`" not in text
     for command in ("grep -rn HK_CASE .", "grep -rn 'hk ask' ."):    # a plain search is no refused word
         assert not _matching(_rules()["deny"], command), command
 

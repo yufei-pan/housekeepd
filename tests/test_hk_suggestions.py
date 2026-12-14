@@ -742,6 +742,8 @@ def test_accept_during_a_typed_turn_tells_it_with_no_you_line(live):
 
 
 def test_accept_on_a_closing_turn_starts_as_it_ends_and_takes_no_slot(live, tmp_path):
+    """A turn not in `default`, as this site's are: the person's Accept is typed words, which take no slot."""
+    live.agent.config.agent.turn_mode = "auto"
     busy_gate, exit_gate = tmp_path / "busy", tmp_path / "exit"
     live.play([{"wait_file": str(busy_gate)}] + GOOD, GOOD + [{"wait_file": str(exit_gate)}], GOOD)
     busy = live.cases.open_note("a note", now=time.time(), host="hub")
@@ -756,10 +758,34 @@ def test_accept_on_a_closing_turn_starts_as_it_ends_and_takes_no_slot(live, tmp_
     exit_gate.write_text("")
     wait_until(lambda: len(live.fake.spawns()) == 3)    # the slot is still busy: a person's tap doesn't queue for it
     wait_until(lambda: said(live, 2) == [ACCEPT_WORDS])
-    assert live.fake.mode(1) == live.fake.mode(2) == "default" and live.store.case(busy)["agent_state"] == "running"
+    assert live.fake.mode(1) == live.fake.mode(2) == "auto" and live.store.case(busy)["agent_state"] == "running"
     busy_gate.write_text("")
     turn_ended(live, busy)
     turn_ended(live, cid)
+
+
+def test_accept_on_a_strict_closing_turn_is_held_untyped_and_waits_for_the_slot(live, tmp_path):
+    """The turn is in `default`, the strict one: words told to it stay strict, so the Accept held for its exit is untyped
+    (as in a stop, and as the restart's `typed_mode` rule says) and its turn takes a slot like any start nobody asked
+    for at that moment, behind the busy one."""
+    busy_gate, exit_gate = tmp_path / "busy", tmp_path / "exit"
+    live.play([{"wait_file": str(busy_gate)}] + GOOD, GOOD + [{"wait_file": str(exit_gate)}], GOOD)
+    busy = live.cases.open_note("a note", now=time.time(), host="hub")
+    live.agent.tell(busy, "go on", time.time())
+    wait_until(lambda: len(live.fake.spawns()) == 1)
+    cid = idea_in(live)
+    live.agent.ask(cid, "is this safe?", time.time())
+    wait_until(lambda: (live.agent.tick(time.time()), live.store.case(cid)["agent_state"] == "closing")[1])
+    live.accept_case(cid, time.time())
+    held = json.loads(live.store.case(cid)["agent_held"])
+    assert held["text"] == ACCEPT_WORDS and held["typed"] is False
+    exit_gate.write_text("")
+    wait_until(lambda: live.store.case(cid)["agent_state"] == "queued")
+    assert len(live.fake.spawns()) == 2    # the slot is busy: the Accept's turn waits for it
+    busy_gate.write_text("")
+    turn_ended(live, busy)
+    turn_ended(live, cid)
+    assert len(live.fake.spawns()) == 3 and said(live, 2) == [ACCEPT_WORDS] and live.fake.mode(2) == "default"
 
 
 def test_accept_on_a_limited_case_starts_now_as_typed_words_do(live):

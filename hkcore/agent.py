@@ -388,12 +388,13 @@ def _typed_to(proc, typed):
     return bool(typed) and proc.mode != STRICT_MODE and not proc.scout
 
 
-def _left(proc, given, held, *, goes_on=False, outbox=None):
+def _left(proc, given, held, *, told=False, outbox=None):
     """[(text, typed)] a process's end leaves, in the order told: `given`, written with nothing to prove it was taken; what
-    never reached it; then what the row held, which came last. A user's Stop dropped all but the row's. `goes_on`: the next
-    turn carries this one on, so the outbox counts as told to it. `outbox`: a copy of it taken before `given`, where a
-    flush may move a word from one to the other meanwhile: such a word counts twice, never not at all."""
-    outbox = [(w, _typed_to(proc, t) if goes_on else t) for w, t in (proc.outbox if outbox is None else outbox)]
+    never reached it; then what the row held, which came last. A user's Stop dropped all but the row's. `told`: the
+    process ran, so its outbox was told to it and keeps only what `_typed_to` leaves of each mark, whatever the end; a
+    process that never ran was told none, and they start as themselves. `outbox`: a copy of it taken before `given`,
+    where a flush may move a word from one to the other meanwhile: such a word counts twice, never not at all."""
+    outbox = [(w, _typed_to(proc, t) if told else t) for w, t in (proc.outbox if outbox is None else outbox)]
     mine = () if proc.dropped else (*((w, t) for w, t in given if w), *outbox)
     return [*mine, *([(held["text"], held["typed"])] if held else ())]
 
@@ -932,6 +933,8 @@ class AgentRunner:
                 proc.outbox.append((text, typed))
                 self._hold_words(proc, True)
             elif proc is not None or (not typed and case["agent_state"] in HOLDING_STATES):
+                if proc is not None:    # closing: told to this process, as in a stop, so a strict one's reply stays strict
+                    typed = _typed_to(proc, typed)
                 held = _with_held(_held_of(case), text, typed, now)
                 self.store.update_case(case_id, agent_held=json.dumps(held))
             else:
@@ -1811,7 +1814,7 @@ class AgentRunner:
                     proc.kept = False
                     return
                 held = None if copy else _held_of(case)
-                told = _left(proc, unseen, held, goes_on=began or proc.scout, outbox=outbox)
+                told = _left(proc, unseen, held, told=began or proc.scout, outbox=outbox)
                 fields = {"agent_held": _held_text(told, held["at"] if held else proc.started)}
                 if not began:
                     fields["agent_state"] = "queued"
@@ -1857,7 +1860,7 @@ class AgentRunner:
                 given = [*_unproved(_no_carry_on(began)), *_no_carry_on(never)]
             else:
                 given = _no_carry_on(proc.unseen if ran else [(w, proc.typed_at is not None) for w in proc.sent])
-            told = _left(proc, given, held)
+            told = _left(proc, given, held, told=ran)
             fields = {"agent_state": "idle", "agent_last": "failed", "agent_push_result": 0,
                       "agent_held": _held_text(told, held["at"] if held else self.clock()) if told else None}
             if not (ran or proc.resumed):
@@ -2318,12 +2321,12 @@ class AgentRunner:
                 missing = limited = False
             case = _own_row(self._case(proc.case_id))
             held = _held_of(case)
-            told = _left(proc, () if missing else unseen, held, goes_on=missing)    # the new session carries on this one
+            told = _left(proc, () if missing else unseen, held, told=True)    # it ran: its outbox was told to it
             typed = any(t for _, t in told)
             words = _joined(*(w for w, _ in told))
             if missing:
                 # a person's word that waited in the outbox for an init that never came marks the turn typed (`typed_at`,
-                # the push after TYPED_PUSH_S), though `goes_on` leaves the look a look: that is the mode, not the mark
+                # the push after TYPED_PUSH_S), though `told` leaves the look a look: that is the mode, not the mark
                 person = typed or proc.typed_at is not None or any(t for _, t in proc.outbox)
                 spawn = self._claim(case, words, self._mode(case, True) if typed else proc.mode, typed=person,
                                     fresh=True, scout=proc.scout and not typed)

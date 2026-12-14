@@ -252,7 +252,7 @@ sleeping disk behind it. List them per host in `hosts.toml`, as `off_limits = ["
 housekeepd sends the host's list with every tool run, and the `host`, `setuid` and `inventory` tools never stat a listed
 path or anything under it. The start log names each list: `off-limits: hub: /srv/pool*, /srv/parity`. A Claude turn
 is refused any command that names one as written (a glob that only expands to one, `ls -d /srv/p*`, is no refusal: see
-Known limits), or names its parent folder whole (`ls /srv`), since a walk there reaches it.
+"The agent runs as root" in `docs/limitations.md`), or names its parent folder whole (`ls /srv`), since a walk there reaches it.
 
 ## Cases and what pushes
 
@@ -587,11 +587,11 @@ working folders, and no more; neither is seen on a real walk). The agent's instr
 `hk` itself refuses a turn (its `HK_AGENT` is set), however the command writes it: `hk ask`,
 `prompt`, `prompts`, `tui`, `tool approve` and `tool reject`, and a `hk run` with no case number in `HK_CASE`; a command
 that clears the whole environment is the approved "runs as root" limit. Everything else goes to the mode, the other `hk`
-commands among it; only the read verbs (`hk status`, `show`, `read`, `list`, `history`, `inventory`), `hk settle` and
+commands among it; only the read verbs (`hk status`, `show`, `read`, `list` or `ls`, `history` or `hist`, `inventory` or `inv`), `hk settle` and
 Read on `/var/log`, `/etc`, `/proc`, `/sys` and `/usr` run by an allow rule. The classifier is given (`autoMode`) the
 instruction to block a change to housekeepd's standing decisions that your message didn't ask for (approving, pausing,
 resuming or removing a safe-list entry, Expected, accepting a suggestion (`hk case <id> accept`), teaching triage from a
-case (`hk case <id> noise|should-push`), a host's notes, turning off, removing or back on a tool, approving or rejecting
+case (`hk case <id> noise|quiet|should-push|missed|should-have-pushed`), a host's notes, turning off, removing or back on a tool, approving or rejecting
 a proposed one, closing or stopping another case, setting `HK_CASE` to another case's number, unsetting `HK_AGENT`,
 running a reboot (`hk run reboot`) or any tool later marked person-only); your own `autoMode.allow` entry for such a run overrides it, as it does any soft block; whether Claude
 Code's server-side classifier applies it is not yet known. A block's line on the case ends with Claude Code's own reason
@@ -621,7 +621,7 @@ a time until a turn ends well, so a long outage costs a note an hour and one pus
 counts the notes labelled `for Claude Code`, not those Claude looked at.
 
 Restarting housekeepd doesn't lose a turn. A turn it cut off carries on once by itself, in `turn_mode` (in `typed_mode`
-when a reply you typed to a turn that was not in `default` is among the words still waiting), with a
+when a reply you typed to a turn that was not in `default` and not a scout's look is among the words still waiting), with a
 message telling Claude to check what finished before repeating a step, and with any words that were still waiting,
 or that Claude Code had taken into a running tool call (so a reply can reach it twice; with a Claude Code that says
 which words it started, it can be lost if Claude Code is killed outright in the fraction of a second between starting on
@@ -807,7 +807,7 @@ holds a container with `hk hold`. Its first task is the weigh: for each host its
 holds, `hk read container-updates <host>`, each container listed set against upstream's notes and install file; it holds
 one only when installing it that night would lose data or leave it down, and files the work to do first as a
 suggestion (see "Holding a container back"). A public image's `source` and `revision` labels are the one thing read on
-a host it may put into an address, a fetch of that public repository. Its read verbs, `hk suggest` and `hk hold` (the server checks both) run by an allow rule; anything else goes to the mode (the classifier in `auto`), as on any turn. Its web reads (WebSearch, WebFetch) are in no allow list, so in `default` each waits for a tap, and a look that waits for one past the night's run holds nothing: the weigh wants `turn_mode = "auto"`. A word you type while the look is running (or waiting for a slot or a limit) joins it, under the same rules; a reply once it has ended is an ordinary turn in `typed_mode`. A `[scout] notes` file that can't be read stops only the scout (`hk scout` and `status.scout.why` say so), not your other turns. A look that failed with no `[scout] at` to retry it closes after 7 days idle. Its system prompt is `hkcore/agent-scout.md` and the `[scout] notes` file, in place of the
+a host it may put into an address, a fetch of that public repository. Its read verbs and its two writes, `hk suggest` and `hk hold` (the server checks both), run by an allow rule; anything else goes to the mode (the classifier in `auto`), as on any turn. Its web reads (WebSearch, WebFetch) are in no allow list, so in `default` each waits for a tap, and a look that waits for one past the night's run holds nothing: the weigh wants `turn_mode = "auto"`. A word you type while the look is running (or waiting for a slot or a limit) joins it, under the same rules; a reply once it has ended is an ordinary turn in `typed_mode`. A `[scout] notes` file that can't be read stops only the scout (`hk scout` and `status.scout.why` say so), not your other turns. A look that failed with no `[scout] at` to retry it closes after 7 days idle. Its system prompt is `hkcore/agent-scout.md` and the `[scout] notes` file, in place of the
 agent's. Its first message says how many it may file today, and quotes what it already said (each dismissal with your
 reason, whatever its age), what its last seven runs ended with and what the inventory shows changed since. Until each
 host has a suggestion under the key `listeners:<host>`, it also asks for a review of that host's expected listeners still
@@ -1424,9 +1424,9 @@ Each is explained in `docs/limitations.md`.
   no push. An unlisted fixed UDP port inside the range is keyed with them.
 - A site `tool.toml` that sets `[params]` replaces the public tool's whole `[params]` table.
 - Every turn in `auto`, the scout's included, has only the model's judgment and the classifier against planted text;
-  an `hk` command that changes something takes no tap there, but for `hk settle` and the scout's `hk suggest` and `hk
-  hold` (allowed by rule, the server checking the last two): the classifier judges it, a turn's reboot included (it is
-  told to block a reboot your message didn't ask for).
+  an `hk` command that changes something takes no tap there: the classifier judges it, a turn's reboot included (it is
+  told to block a reboot your message didn't ask for), but for `hk settle` and the scout's `hk suggest` and `hk hold`,
+  which an allow rule lets through (the server checks the last two).
 - In a `secret_paths` file, a password marked only by its section or parent name, or one that doesn't look like a key
   under a plain name, is redacted only as its whole line: keep it under a password, token or secret name.
 - A `secret_paths` value that looks like a key and starts or ends with a word (`Password...`) hides that word in other
@@ -1489,9 +1489,9 @@ Each is explained in `docs/limitations.md`.
   own Claude Code settings apply to its turns too, so a rule that blocks reads of your key folder holds there; other
   secret files, and routes your rules don't name, stay open to it. A walk of the root by a bare ` /` (`du /`, `grep -r
   x /`) is stopped by no rule of ours, so the turn's mode decides: in `auto` it can wait for the classifier's review
-  (Claude Code's permissions page, "Read-only commands", doesn't say when it doesn't), in `default`, as far as that page
-  says, a prompt (it says the built-in read-only set runs without one on paths in the working folders; neither is seen
-  on a real walk). The agent's instructions tell the turn not to, since the walk would wake the disks behind an
+  (Claude Code's permissions page, "Read-only commands", doesn't say when it doesn't), in `default` the page doesn't settle
+  it either (it says the built-in read-only set runs without a prompt on paths in the working folders, and no more;
+  neither is seen on a real walk). The agent's instructions tell the turn not to, since the walk would wake the disks behind an
   off-limits path. A turn that clears the whole environment (`env -i`, `sudo`), or posts to `/api/run` itself with the
   CLI token it can read, reaches housekeepd as if you had typed it.
 - Turns taken in a terminal with `claude --resume` are in Claude's session, but not in the case's timeline.
