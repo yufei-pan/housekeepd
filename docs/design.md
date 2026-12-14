@@ -1803,13 +1803,15 @@ one: the mode decides): AgentOff with the agent or the scout's own files off, `S
 on, but a scout `queued` for a slot is started now (`look`), and one `limited` stays busy, saying it waits for the limit;
 else `open_scout` and `look`, with no slot, and `scout_day` stays as it is, and it needs no `at`. Both hold one start lock from the check to the
 claim, so two at once start one; a reply running on a scout, closed or not, is no scout on.
-- *What differs.* A scout's own turn (`_scouts`) is a scout's case that has had no reply (`cases.agent_reply`, below) with
+- *What differs.* A scout's own turn (`_scouts`) is an open scout's case that has had no reply (`cases.agent_reply`, below) with
   no typed words, or with typed words that find it waiting (`queued` for a slot or `limited`) holding none typed: they join
   the look, decided at the door. `_claim` sets `proc.scout` from the same test, and that alone picks `settings_for` and `system_prompt`'s kind,
   `--tools`, `--model` and `--effort` from `[scout]` when set, and `BASH_DEFAULT_TIMEOUT_MS=600000` in the environment, for
   a prompt that forgets its `timeout`. So a restart's continuation, a limit's retry and a `queued` start of a look are the
-  scout's turn unless a typed word that didn't join the look goes along, and a reply typed once the look has ended is a
-  general turn. Words that join a look
+  scout's turn unless a typed word that didn't join the look goes along. A reply typed once the look has ended is a
+  general turn, and so is every turn on a closed case, typed words or not: words that wait at a good look's end (a
+  verdict's `tell`, held while the look closes or across a daemon stop) and a `look` with no words on a closed look, which asks Claude to find
+  out what happened, never start the look again. Words that join a look
   waiting for a limit start it at once; with the limit still on it goes back to `limited`, the words kept for its retry.
   *The row says whose turn it was.* `cases.agent_reply` (0 or 1) is written by `_claim` with every turn: 1 when the case is a
   scout's and the turn is not the look. Once a case has had a reply no later turn on it is the look, so a reply that a
@@ -1821,8 +1823,8 @@ claim, so two at once start one; a reply running on a scout, closed or not, is n
   A word typed while the look runs is the look's once the look's process takes it: written after its first `init`, or
   held for the restart when the daemon stops or is killed (`_typed_to`, see *The typed mark*). Before that, the look's
   end decides (`_finish`): a Stop drops it (*Stop*); a session gone at a `--resume` starts the look over with it; any
-  other end starts a general typed turn with it. A typed word told while the look is `closing` is not told to it: it is
-  held typed and, unless a Stop drops it first, starts a general turn at the exit, which first closes the look if it ended well with no Stop (`_finish`); a stopped or failed look stays open
+  other end starts a general typed turn with it. A word told while the look is `closing`, typed or a verdict's `tell`, is not told to it: it is
+  held as it was told and, unless a Stop drops it first, starts a general turn at the exit, which first closes the look if it ended well with no Stop (`_finish`); a stopped or failed look stays open
   (*How it ends*). A look that couldn't start (a failed launch: `_abandon`, `ran` False) leaves a typed word that had
   joined it held typed, until the next word for the case (the person's message, or a verdict's `tell`) or a tap starts
   a general turn with it. `off_reason` checks only what every turn needs; a
@@ -1831,10 +1833,11 @@ claim, so two at once start one; a reply running on a scout, closed or not, is n
 - *The first message* is `scout_message` on a new session, the session-gone restart's included, with any words after it; a
   resume sends the words alone.
 - *How it ends.* `_finish` calls `close_scout` when a `proc.scout` turn ended well and no Stop came, whatever words wait: what
-  follows isn't its turn, and it runs on a closed case. This comes before the runner's lock block, so no row says `idle`
+  follows isn't its turn, and it runs on a closed case, where `_scouts` is False, so words that wait, typed or not, start
+  a general reply and `_claim` marks the row a reply. This comes before the runner's lock block, so no row says `idle`
   with a good look still open (`maybe_scout` would close it `failed`), and before any spawn, so a reply can't become the
   summary. No lock is held there, so the lock stays a leaf. `_after_restart`'s `closing`/`ok` branch does the same for an exit a
-  restart lost, by the case's kind and `agent_reply`, since no process is left. A failed or stopped turn stays open until the next `at`, or with no `at` for 7 days idle, as an `ask` does.
+  restart lost, by the case's kind and `agent_reply`, since no process is left; words held with it start a reply at the tick the same way. A failed or stopped turn stays open until the next `at`, or with no `at` for 7 days idle, as an `ask` does.
   A scout whose first turn was a typed one ran as a general turn, so it isn't `looked`, and closes `failed` there too.
 - *`status.scout`* is `scout_status`: `enabled` and `why` for the daily look (the agent off first, then no `at`), `at` (its
   time as `HH:MM`, `""` with none, so a client tells a look stopped by a fault from no look asked for without reading `why`),

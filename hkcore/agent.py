@@ -899,8 +899,9 @@ class AgentRunner:
     def _scouts(case, typed):
         """A scout's own turn, decided at the door: one nobody typed, or typed words that find its look waiting, for a slot
         or for a limit, which join it. Never on a case that has had a reply (`agent_reply`, written by `_claim`): the row
-        says whose turn it was, since `init` takes the words' marks away."""
-        return case["kind"] == "scout" and not case["agent_reply"] and (
+        says whose turn it was, since `init` takes the words' marks away. Never on a closed one: its look is over, and
+        words that wait at its end (`_finish` closes it first), typed or not, are a reply to it."""
+        return case["kind"] == "scout" and case["closed"] is None and not case["agent_reply"] and (
             not typed or case["agent_state"] in HOLDING_STATES and not (_held_of(case) or {}).get("typed"))
 
     def _deliver(self, case_id, text, typed, now):

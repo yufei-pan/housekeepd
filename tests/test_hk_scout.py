@@ -1307,3 +1307,63 @@ def test_digest_reads_a_reply_on_a_failed_look_as_the_look_it_answered(runner, f
     assert runner.cases._scout_said(row(runner, cid)).startswith("failed")
     gate.write_text("")
     settle(runner, clock, cid)
+
+
+# -- words nobody typed that wait at a look's good end start no look on the case it closed ---------------------------
+
+VERDICT = "The tool hk-x was approved."    # what `Proposals._tell` tells the case that proposed a tool: nobody typed it
+
+
+def a_reply_to_the_closed_look(runner, fake, clock, cid):
+    """The turn the waiting words started is a general turn with a reply on the row, on a case that stays as the look
+    closed it (`looked`, its summary): not the look's own turn, whose tools, notes, model and timeout it would have."""
+    spawn = fake.spawns()[1]
+    prompt = flag(spawn["argv"], "--append-system-prompt")
+    assert is_general(spawn), "the turn is the scout's own look: %s" % flag(spawn["argv"], "--tools")
+    assert GENERAL_NOTES in prompt and NOTES not in prompt
+    settle(runner, clock, cid)
+    never_a_look(runner, cid, True)
+
+
+def test_an_untyped_word_told_while_the_look_is_closing_starts_a_reply_not_a_look(runner, fake, clock, tmp_path):
+    """`tell` is `ask` with nobody's typing: held untyped while the look is `closing`; its exit closes the look first
+    (`_finish`) and starts a turn. The look is over, so the turn is a reply to it, as a typed word's is."""
+    gate = tmp_path / "gate"
+    play(fake, GOOD + [{"wait_file": str(gate)}], REPLY_DONE)
+    cid = runner.scout_now(clock.t)
+    settle(runner, clock, cid, "closing")
+    runner.tell(cid, VERDICT, clock.t)
+    assert json.loads(row(runner, cid)["agent_held"])["typed"] is False
+    gate.write_text("")
+    wait_until(lambda: REPLY_SAID in texts(runner, cid, "claude"))
+    a_reply_to_the_closed_look(runner, fake, clock, cid)
+
+
+def test_an_untyped_word_held_across_a_stop_just_after_the_looks_result_starts_a_reply_not_a_look(runner, fake, clock):
+    """The look's good result is read and the daemon stops; a word nobody typed, told then, waits in the outbox, and the
+    exit writes `closing`/`ok`. The restart closes the look (`_after_restart`) with the word queued, and the tick starts it."""
+    play(fake, GOOD + [{"sleep": 30}], REPLY_DONE)
+    cid = runner.scout_now(clock.t)
+    wait_until(lambda: cid in runner._procs and runner._procs[cid].over)
+    runner._closed.set()    # the daemon's stop
+    runner.tell(cid, VERDICT, clock.t)
+    again = restarted(runner)
+    try:
+        case = row(again, cid)
+        assert (case["agent_state"], case["close_reason"]) == ("queued", "looked") and len(fake.spawns()) == 1
+        assert json.loads(case["agent_held"]) == {"text": VERDICT, "typed": False, "at": clock.t}
+        again.tick(clock.t)    # a queued word starts at the tick
+        wait_until(lambda: REPLY_SAID in texts(again, cid, "claude"))
+        a_reply_to_the_closed_look(again, fake, clock, cid)
+    finally:
+        again.close()
+
+
+def test_a_look_asked_for_with_no_words_on_a_closed_look_starts_a_reply_not_a_look(runner, fake, clock):
+    """`hk ask --case N --look` on a case a good look closed: no word, typed or not, and the case is not waiting for a look."""
+    play(fake, GOOD, REPLY_DONE)
+    runner.maybe_scout(clock.t)
+    cid = looked(runner, clock)
+    assert runner.look(cid, clock.t) is True
+    wait_until(lambda: REPLY_SAID in texts(runner, cid, "claude"))
+    a_reply_to_the_closed_look(runner, fake, clock, cid)
