@@ -1,8 +1,9 @@
 """`make install` (the public Makefile), staged into a DESTDIR. These tests aim never to touch the live system: _make
 checks the dry run before every real run (each absolute path `make -n` prints is under DESTDIR), and a systemctl that
-always fails is first on PATH, so a call that slipped through could not reload or restart anything. The check reads only
-the printed absolute paths: a relative write, a path built at run time (`"$$P"/y`) or `DESTDIR/../x` is beyond it. The
-complete guard is a read-only root; until then run this suite in a container, as nobody."""
+always fails is first on PATH, so a call that slipped through could not reload or restart anything. The check reads
+only the printed absolute paths: a relative write, a path built at run time with its slash inside the quotes
+(`"$$P/y"`) or `DESTDIR/../x` is beyond it. The complete guard is a read-only root; until then run this suite in a
+container, as nobody."""
 import os
 from pathlib import Path
 import re
