@@ -244,30 +244,36 @@ def test_fmt_age_floors_hours_like_days():
     assert fmt_age(23.96 * 3600) == "23.9 h" and fmt_age(3 * 3600 + 59) == "3.0 h"
 
 
-def test_run_cmd_returns_even_if_an_escaped_descendant_holds_the_pipe():
-    unique = "441.%d" % os.getpid()
+def kill_recorded(pidfile):
+    """SIGKILL the PID the test's own script wrote to pidfile (`echo $! > pidfile`), and nothing found by its argv:
+    procs_running("sleep " + unique) matches a substring, so another run whose PID begins with ours (1234, 12345), or
+    another session's `sleep` of the same length, would match too."""
+    with contextlib.suppress(OSError, ValueError):    # never written (the test failed early), or already gone
+        os.kill(int(pidfile.read_text()), signal.SIGKILL)
+
+
+def test_run_cmd_returns_even_if_an_escaped_descendant_holds_the_pipe(tmp_path):
+    unique, pidfile = "441.%d" % os.getpid(), tmp_path / "pid"
     t0 = time.time()
     try:
-        rc, out, err = run_cmd(["sh", "-c", "echo printed-before; (setsid sleep %s &); sleep 30" % unique],
-                               timeout=0.5)
+        rc, out, err = run_cmd(["sh", "-c", "echo printed-before; (setsid sleep %s & echo $! > %s); sleep 30"
+                                % (unique, pidfile)], timeout=0.5)
         assert rc == 124 and time.time() - t0 < 8
         assert "printed-before" in out
     finally:
-        for pid in procs_running("sleep " + unique):
-            os.kill(pid, signal.SIGKILL)
+        kill_recorded(pidfile)
 
 
-def test_run_cmd_returns_124_when_a_detached_child_holds_the_pipe():
+def test_run_cmd_returns_124_when_a_detached_child_holds_the_pipe(tmp_path):
     # a child whose parent already exited is re-parented to init and escapes run_cmd's own kill (the runner's
     # wrapper kills the tool's whole process group after the run); run_cmd only guarantees it returns
-    unique = "495.%d" % os.getpid()
+    unique, pidfile = "495.%d" % os.getpid(), tmp_path / "pid"
     t0 = time.time()
     try:
-        assert run_cmd(["sh", "-c", "sleep %s &" % unique], timeout=0.5)[0] == 124
+        assert run_cmd(["sh", "-c", "sleep %s & echo $! > %s" % (unique, pidfile)], timeout=0.5)[0] == 124
         assert time.time() - t0 < 6
     finally:
-        for pid in procs_running("sleep " + unique):
-            os.kill(pid, signal.SIGKILL)
+        kill_recorded(pidfile)
 
 
 def test_cell_is_one_line_and_escapes_only_the_pipe():
