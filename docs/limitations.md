@@ -2193,18 +2193,3 @@ change takes it. Reviewers read this first and don't raise these again.
   (`key_names`), so the real list is read from the first turns that have entries.
 - Revisit when: the change that logs those key lines is live and a week of them is in the journal: read the
   `permission_denials` key lines, then label each refusal from the real fields.
-
-### `agent_refusal`'s spelling checks guard no rule now
-- Kind: deferred.
-- What the operator sees: under `HK_AGENT` (every Claude Code turn's `hk`), `hk` refuses a verb not in lower case, an
-  option before the verb (`--socket`, `--token-file`) and an `hk tool` line with its verb after the name, each with a
-  reason and exit 2. They were written so that the `hk <verb>` ask rules could not be dodged by respelling; those rules
-  are gone and no deny names an `hk` word. A verb that is quoted or escaped reaches the CLI as the same verb, so it
-  only misses an allow rule and goes to the mode (the classifier in `auto`); the three that the CLI checks are refused
-  with exit 2: a turn that writes `hk STATUS` is refused for nothing a rule needs.
-- Why: taking the three checks out changes what the CLI does under `HK_AGENT` and touches their tests, the first two
-  sentences of the agent prompt's line on spellings, the README's and the design's descriptions of them and a lessons
-  entry: a change of its own, which this branch (the removal of the ask rules) leaves for the next one.
-- Revisit when: right after this branch merges: the next change removes the lower-case verb, option-before-verb and
-  verb-first checks of `agent_refusal` (`hkcore/cli.py`) with their tests and those sentences, and adds the lessons line
-  for a CLI behaviour under `HK_AGENT`.

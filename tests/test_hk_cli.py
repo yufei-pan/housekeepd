@@ -1498,25 +1498,27 @@ def _as_agent(srv, extra=None):
 
 
 @pytest.mark.parametrize("argv", [["ask", "x"], ["ask", "--finding", "5"], ["ASK", "--finding=5"],
-                                  ["prompt", "1", "allow"], ["prompts"], ["prompts", "1", "allow"],
+                                  ["prompt", "1", "allow"], ["prompts"], ["prompts", "1", "allow"], ["Tui"],
                                   ["tool", "approve", "1"], ["tool", "reject", "1"], ["tool", "APPROVE", "1"], ["tool", "1", "approve"],
-                                  ["tool", "--json", "approve", "1"], ["tool", "--socket=/x", "disable", "y"],
+                                  ["tool", "--json", "approve", "1"],
                                   ["tool", "7", "--socket=/x", "approve"], ["tool", "7", "--socket", "/x", "approve"],
                                   ["tool", "7", "--json", "REJECT"], ["tool", "7", "--", "approve"],
-                                  ["tool", "DISABLE", "y"], ["tool", "Off", "y"], ["tool", "ON", "y"], ["tool", "y", "off"],
-                                  ["tool", "y", "ENABLE"], ["tool", "y", "approve"], ["tool", "7", "Approve"],
-                                  ["tool", "--json", "off", "y"], ["TOOL", "off", "y"], ["RUN", "x"], ["Case", "1", "dismiss"], ["ASK", "x"],
-                                  ["--socket=/x", "run", "y"], ["--socket", "/x", "run", "y"],
-                                  ["--token-file=/x", "status"]])
+                                  ["tool", "y", "approve"], ["tool", "7", "Approve"], ["TOOL", "7", "approve"], ["ASK", "x"],
+                                  # an option before the verb hides nothing: the refusal reads the verb `main` dispatches
+                                  ["--socket", "{sock}", "ask", "x"], ["--socket={sock}", "prompts"],
+                                  ["--token-file", "{token}", "PROMPT", "1", "allow"],
+                                  ["--socket", "{sock}", "--token-file={token}", "tool", "approve", "1"],
+                                  ["tool", "--socket", "{sock}", "approve", "1"], ["tool", "--token-file={token}", "7", "reject"]])
 def test_refused_under_hk_agent(srv, argv):
     srv.engine.runs["x"] = FakeRun(lines=["never\n"])
+    argv = [a.format(sock=srv.sock, token=srv.token_file) for a in argv]    # the real ones: a slip would reach the server
     code, out, err = run_hk(argv, head=False, env=_as_agent(srv))
     assert (code, out) == (2, "") and err.startswith("hk: ") and len(err.splitlines()) == 1
     assert srv.engine.calls == []
 
 
 @pytest.mark.parametrize("argv", [["ask", "x"], ["prompt", "1", "allow"], ["prompts"], ["tool", "approve", "1"],
-                                  ["tool", "reject", "1"], ["RUN", "x"], ["--socket=/x", "run", "y"]])
+                                  ["tool", "reject", "1"], ["ASK", "x"], ["tool", "1", "Reject"]])
 def test_the_same_verbs_pass_without_hk_agent(argv):
     assert cli.agent_refusal(argv, {}) is None
     assert cli.agent_refusal(argv, {"HK_AGENT": "1"})
@@ -1527,17 +1529,39 @@ def test_what_an_agent_needs_is_not_refused():
     for argv in ([], ["status"], ["show", "7"], ["read", "x", "hub"], ["settle", "ASK", "the", "user"], ["run", "x"],
                  ["case", "1", "dismiss"], ["tool", "propose", "./folder"], ["tool", "disable", "x"],
                  ["tool", "enable", "x"], ["tool", "off", "x"], ["tool", "on", "x"], ["tool", "off", "x", "a", "--why"],
-                 ["tell", "ask", "--socket=/x"], ["run", "x", "--socket=/y"], ["Gpu1"], ["--no-gpu"], ["-h"]):
+                 ["tell", "ask", "--socket=/x"], ["run", "x", "--socket=/y"], ["Gpu1"], ["--no-gpu"], ["-h"],
+                 # any other spelling: a verb not in lower case, `hk tool` with an option or the name before its verb
+                 ["RUN", "x"], ["Status"], ["Case", "1", "dismiss"], ["TOOL", "off", "y"], ["tool", "DISABLE", "y"],
+                 ["tool", "Off", "y"], ["tool", "ON", "y"], ["tool", "y", "off"], ["tool", "y", "ENABLE"],
+                 ["tool", "--json", "off", "y"], ["tool", "x", "rm"], ["tool", "x", "propose"]):
         assert cli.agent_refusal(argv, env) is None, argv
+
+
+@pytest.mark.parametrize("argv, code", [
+    (["STATUS"], 1), (["Status", "--json"], 1), (["--socket", "{sock}", "status"], 1), (["status", "--socket", "{sock}"], 1),
+    (["--socket={sock}", "--token-file={token}", "LIST"], 0), (["--token-file", "{token}", "ls"], 0),
+    (["RUN", "x"], 0), (["--socket={sock}", "run", "x"], 0), (["Run", "nope"], 2)])    # 1: status's "needs you"
+def test_a_verb_in_any_case_or_after_an_option_runs_under_hk_agent_as_without_it(srv, argv, code):
+    """No permission rule names an `hk` verb that a respelling could dodge, so under `HK_AGENT` a verb not in lower case
+    and `--socket` or `--token-file` before the verb reach the command, which answers as it does without `HK_AGENT`."""
+    srv.engine.runs["x"] = FakeRun(lines=["ran\n"])
+    argv = [a.format(sock=srv.sock, token=srv.token_file) for a in argv]
+    answers = []
+    for env in (_as_agent(srv, {"HK_CASE": "7"}), {"HK_SOCKET": srv.sock, "HK_TOKEN_FILE": srv.token_file, "HK_CASE": "7"}):
+        srv.engine.calls.clear()
+        answers.append((*run_hk(argv, head=False, env=env), [call[0] for call in srv.engine.calls]))
+    assert answers[0] == answers[1], argv
+    assert answers[0][0] == code and answers[0][3], answers[0]    # it reached the server
+    assert "x" not in argv or answers[0][1] == "ran\n"
 
 
 def test_refusals_say_why_and_what_to_do():
     env = {"HK_AGENT": "1"}
     assert "as the user" in cli.agent_refusal(["ask", "x"], env)
     assert "answers no prompt" in cli.agent_refusal(["prompt", "1", "allow"], env)
+    assert "answers no prompt" in cli.agent_refusal(["PROMPTS"], env)
+    assert "taps, runs and answers prompts as the user" in cli.agent_refusal(["tui"], env)
     assert "approves no tool" in cli.agent_refusal(["tool", "reject", "1"], env)
-    assert "hk run" in cli.agent_refusal(["RUN", "x"], env)
-    assert "after the verb" in cli.agent_refusal(["--socket=/x", "run", "y"], env)
 
 
 def test_hwstat_is_not_refused_under_hk_agent(srv):    # its own options: there is no verb to spell
@@ -2617,6 +2641,12 @@ def test_tool_verbs_run_under_hk_agent(cli_agent):    # the tap is Claude Code's
     assert (code, out) == (0, "app is off\n")
     code, out, _ = run_hk(["tool", "on", "app"], head=False, env=_as_agent(cli_agent))
     assert (code, out) == (0, "app is on\n")
+    # any spelling hk takes: a verb in another case, the name first, an option before the verb
+    for argv, said in ((["TOOL", "Off", "app"], "app is off\n"), (["tool", "app", "ON"], "app is on\n"),
+                       (["tool", "--json", "disable", "app"], '{"ok": true, "changed": true}\n'),
+                       (["--socket", cli_agent.sock, "tool", "app", "enable"], "app is on\n")):
+        code, out, err = run_hk(argv, head=False, env=_as_agent(cli_agent))
+        assert (code, out) == (0, said), (argv, err)
 
 
 def test_tool_list_shows_off_and_layer(srv):
@@ -2805,6 +2835,10 @@ def test_tool_approve_is_refused_under_hk_agent(cli_agent, tmp_path):
                  ["tool", "1", "--json", "approve"], ["tool", "1", "--", "approve"]):
         code, _, err = run_hk(argv, head=False, env=_as_agent(cli_agent))
         assert code == 2 and "approves no tool" in err, argv
+    # the word as an option's value is no verb: `hk tool` itself refuses the line, and nothing is approved
+    for argv in (["tool", "--replaces", "propose", "approve", "1"], ["tool", "1", "--socket", "approve"]):
+        code, _, err = run_hk(argv, head=False, env=_as_agent(cli_agent))
+        assert code == 2 and "hk tool" in err, argv
     assert cli_agent.store.proposal(1)["state"] == "open"
 
 
@@ -2814,8 +2848,9 @@ def test_what_a_tool_verb_means_under_hk_agent():
                  ["tool", "propose", "./approve-tool"], ["tool", "rm", "x"], ["tool", "remove", "x"], ["tool", "delete", "x"],
                  ["tool", "off", "x", "don't", "approve-it"], ["tool", "-h"], ["tool", "--help"], ["tool", "foo"]):
         assert cli.agent_refusal(argv, env) is None, argv
-    for argv in (["tool", "x", "rm"], ["tool", "x", "propose"], ["tool", "x", "--replaces", "y", "delete"]):
-        assert "verb comes first" in cli.agent_refusal(argv, env), argv
+    for argv in (["tool", "x", "rm"], ["tool", "x", "propose"], ["tool", "x", "--replaces", "y", "delete"],
+                 ["tool", "--json", "x", "off"], ["tool", "--replaces", "y", "propose", "./x"]):    # as hk tool <verb> <name>
+        assert cli.agent_refusal(argv, env) is None, argv
     for argv in (["tool", "off", "x", "approve", "it"], ["tool", "off", "x", "REJECT"], ["tool", "rm", "x", "reject"],
                  ["tool", "-h", "approve"], ["tool", "7", "-h", "reject"]):    # a reason holding the word: the agent rewords it
         assert "approves no tool" in cli.agent_refusal(argv, env), argv
