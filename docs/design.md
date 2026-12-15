@@ -1347,7 +1347,7 @@ raises `ToolOff`, a `LookupError` that `/api/run` answers with 409, so a tapped 
 safe-list entry naming it as its fix hits "can't run", which pushes and pauses. A swap (not a plain off) also pauses the
 entries of the tool's card, with "the card <name> is off: replaced by <new>": the new tool's findings are its own, so the
 rule would otherwise sit active and dead. Undoing the swap turns the card back on; the entries stay paused until resumed. `hk tool disable <name> [reason...]` turns it off
-(`off` too, any case; `hk` takes the verb and the name in either order, an agent's rules want the verb first), and so
+(`off` too, any case; `hk` takes the verb and the name in either order, an agent's `hk` too), and so
 does `POST /api/tools/<name>/disable` (the name is in the path). One reason is kept: disabling it again with new words
 replaces the reason (the date stays), with none changes nothing, and a replacement takes over. `enable` or `on`
 deletes the row, installed or not, and makes the tool due at once.
@@ -3777,13 +3777,18 @@ empty. There is no "nothing stored
 yet" shortcut for `--changes`: each host's own `never` line covers an empty store. `hk` checks no number: the route's
 refusal (exit 2) is the answer. Option values that are not UTF-8 are replaced as the words are.
 
-Under `HK_AGENT`, `agent_refusal` runs before anything else and exits 2 with the reason. It refuses what is the user's
-(`ask`, `prompt`, `prompts`, `tui`, `tool approve`, `tool reject`: either word as a whole argument anywhere after `tool`, so a reason
-that is that one word is refused too, except after `tool propose`, whose folder may have any name) and what Claude Code's rules, which match the words as
-written, would miss: a verb not in lower case and an option before the verb (`--socket` or `--token-file` first, or
-any option between `tool` and its verb). It is the one place that refuses them, for every way of writing them (a wrapper,
-a path, a quote): the turn's deny rules name none of these words, since a rule on words refuses a harmless search
-for them and passes a spelling it did not think of. `env -u HK_AGENT` clears the mark this checks, and
+Under `HK_AGENT`, `agent_refusal` runs once `take_globals` has taken `--socket` and `--token-file`, before any command,
+and exits 2 with the reason. It refuses what is the user's (`ask`, `prompt`, `prompts`, `tui`, `tool approve`, `tool
+reject`, in any case). It reads the verb from the line `main` dispatches, so an option before the verb hides nothing
+(`hk --socket "$HK_SOCKET" tool approve 7` is refused), and for `hk tool` the verb as `cmd_tool` reads it
+(`_tool_words`: the verb and the name in either order, an option's value no word): `hk tool 7 approve` is refused, while
+`approve` as a reason (`hk tool off x approve`) or as a `--replaces` value is no verb. A line `_tool_words` refuses is
+not refused here: `cmd_tool` raises the same usage error and nothing runs. It is the one place that refuses them, for
+every way of writing them (a wrapper, a path, a quote, a case): the turn's deny rules name none of these words, since a
+rule on words refuses a harmless search for them and passes a spelling it did not think of.
+Every other spelling runs as it does without `HK_AGENT` (`hk STATUS`, `hk --socket=... status`, `hk tool <name> off`):
+no ask or deny rule names an `hk` verb, and a respelled read only misses its allow rule
+and goes to the mode. `env -u HK_AGENT` clears the mark this checks, and
 docs/limitations.md says so (the approved "The agent runs as root" class). `hk run` and the other verbs that change
 something are not refused: whether one asks is Claude Code's rule, not `hk`'s, except that `cmd_run` itself refuses
 (exit 2) a run with `HK_AGENT` set and no case number in `HK_CASE`, since the server takes a run that names no case as

@@ -2505,29 +2505,23 @@ AGENT_REFUSED = {"ask": "an agent doesn't type as the user: hk ask is the user's
 
 def agent_refusal(argv, env):
     """Why Claude Code's own `hk` won't run this command line (`HK_AGENT` set), or None: the verbs that are the user's
-    (AGENT_REFUSED, and `hk tool approve|reject`), however wrapped or quoted, and what the permission rules, which match
-    the words as written in the one way `hk` documents, can't tell apart: a verb not in lower case and an option before
-    the verb. This narrows an agent; it doesn't wall it in."""
+    (AGENT_REFUSED, and `hk tool approve|reject`), in any case, however wrapped or quoted. `argv` is the line as `main`
+    dispatches it, `--socket` and `--token-file` already taken (`take_globals`), and a tool line is read as `cmd_tool`
+    reads it (`_tool_words`: the verb and the name in either order), so no option or spelling hides a verb. Any other
+    spelling runs as it would without `HK_AGENT` (a verb in any case, an option before it); `cmd_run` itself refuses a
+    run with no case number in `HK_CASE`. This narrows an agent; it doesn't wall it in."""
     if "HK_AGENT" not in env or not argv:
         return None
-    first = argv[0]
-    if first.partition("=")[0] in ("--socket", "--token-file"):
-        return "options go after the verb (HK_SOCKET and HK_TOKEN_FILE are already set)"
-    verb = first.lower()
+    verb = argv[0].lower()
     if verb in AGENT_REFUSED:
         return AGENT_REFUSED[verb]
-    if first != verb and verb in COMMANDS:
-        return "write the verb in lower case: hk %s" % verb
-    if verb == "tool" and len(argv) > 1:
-        if argv[1].startswith("-") and argv[1] not in ("-h", "--help"):
-            return "options go after the verb: hk tool <verb> ..."
-        words = [w.lower() for w in argv[1:] if not w.startswith("-")]    # anywhere: `hk tool 7 --replaces x approve`
-        if words and words[0] != "propose" and not {"approve", "reject"}.isdisjoint(words):
+    if verb == "tool":
+        try:
+            positional = _tool_words(argv[1:])[1]
+        except UsageError:    # a line `cmd_tool` refuses with the same error: nothing runs
+            return None
+        if positional and positional[0].lower() in ("approve", "reject"):
             return "an agent approves no tool, its own or another's: that is the user's"
-        if len(words) > 1 and words[0] not in TOOL_VERBS and not set(TOOL_VERBS).isdisjoint(words):
-            return "the verb comes first for an agent: hk tool <verb> <name>"    # its permission rules match so
-        if argv[1] != argv[1].lower():
-            return "write the verb in lower case: hk tool %s" % argv[1].lower()
     return None
 
 
@@ -2539,10 +2533,10 @@ def main(argv, prog="hk"):
     except (AttributeError, ValueError):
         pass
     try:
-        why = agent_refusal(argv, os.environ) if prog != "hwstat" else None    # hwstat has no verbs
+        argv, sock, token = take_globals(list(argv))
+        why = agent_refusal(argv, os.environ) if prog != "hwstat" else None    # the verb dispatched; hwstat has none
         if why:
             raise Fail(2, why)
-        argv, sock, token = take_globals(list(argv))
         client = Client(sock, token)
         if prog == "hwstat":    # hwstat's own options, whatever the first word is
             return cmd_dashboard(client, parse_dashboard(argv, prog), prog)

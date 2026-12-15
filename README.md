@@ -905,9 +905,10 @@ the secret from its file in the command instead. Options go before the words (`h
 command runs, one `running:` line names it. `hk status` and the dashboard list what waits under the verdict.
 
 Claude Code's own `hk` has `HK_AGENT` set, and there `hk` refuses `ask`, `prompt`, `prompts`, `tui`, `tool approve` and
-`tool reject` (either word anywhere after `tool`, a reason included, except after `tool propose`), a verb not in lower case
-and `--socket` or `--token-file` before the verb (`HK_SOCKET` and `HK_TOKEN_FILE` are already set): exit 2, with the
-reason, however the command writes them. Its `hk run` refuses a run with no case number in `HK_CASE`. On a note it works on,
+`tool reject` (the verb as `hk tool` reads it, so `hk tool 7 approve` too): exit 2, with the reason, however the
+command writes them (in any case, quoted, after `--socket` or `--token-file`). Every other line runs as it does without
+`HK_AGENT` (a verb in any case, `--socket` before it, `hk tool <name> off`, `approve` as a reason or a `--replaces`
+value), but its `hk run` refuses a run with no case number in `HK_CASE`. On a note it works on,
 `hk settle <answer>` (with `HK_CASE`; `-` reads stdin, `--` goes before an answer that starts with a dash) closes the
 note with its answer: one Inbox line in the digest and no push. In a conversation the reply itself is the answer, so
 `settle` is only for a note.

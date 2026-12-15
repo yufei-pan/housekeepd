@@ -159,7 +159,8 @@ def test_no_deny_is_a_spelling_filter_on_a_word():
         assert word not in deny, word
     assert not hasattr(agentrules, "CASE_RULE") and not hasattr(agentrules, "refused_rules")
     for words in (["ask", "x"], ["prompt", "5", "allow"], ["prompts"], ["tui"], ["tool", "approve", "7"],
-                  ["tool", "7", "reject"]):
+                  ["tool", "7", "reject"], ["ASK", "x"], ["Prompt", "5", "allow"], ["TUI"], ["Tool", "7", "Approve"],
+                  ["tool", "--json", "REJECT", "7"]):
         assert cli.agent_refusal(words, {"HK_AGENT": "1"}), words    # what the CLI refuses a turn, in any spelling
         assert not cli.agent_refusal(words, {}), words    # and a typed command is never refused
 
@@ -167,7 +168,8 @@ def test_no_deny_is_a_spelling_filter_on_a_word():
 def test_the_tool_verbs_are_one_table_and_the_cli_refuses_only_the_users():
     assert cli.TOOL_VERBS == ("propose", "approve", "reject", "rm", "remove", "delete", "disable", "off", "enable", "on")
     for verb in cli.TOOL_VERBS:
-        assert bool(cli.agent_refusal(["tool", verb, "x"], {"HK_AGENT": "1"})) is (verb in ("approve", "reject")), verb
+        for words in (["tool", verb, "x"], ["tool", "x", verb], ["TOOL", verb.upper(), "x"], ["tool", "--json", verb, "x"]):
+            assert bool(cli.agent_refusal(words, {"HK_AGENT": "1"})) is (verb in ("approve", "reject")), words
         assert not _matching(_rules()["ask"] + _rules()["deny"], "hk tool %s x" % verb), verb
 
 
@@ -412,9 +414,11 @@ def test_system_file_says_what_is_the_users_what_is_refused_and_what_a_subagent_
                    "running a reboot (`hk run reboot`) or any tool marked person-only",
                    "or the notes below say the user has already allowed it",
                    "A subagent you start doesn't get this prompt", "Its brief carries the Off limits list",
-                   "naming the action and its target", "Claude Code's reason for the stop", "` /*` in it"):
+                   "naming the action and its target", "Claude Code's reason for the stop", "` /*` in it",
+                   "the rules that let the reads above run with no tap match that spelling, and another may wait"):
         assert needle in text, needle
     for needle in ("HK_CAS[E]", "[a]sk", "write the word so", "refused even when it only searches", "A strict turn may ask",
+                   "refuses other spellings",
                    "only once the user allows that command", "a tool that only a person starts",
                    "ask them first with `AskUserQuestion`"):
         assert needle not in text, needle
