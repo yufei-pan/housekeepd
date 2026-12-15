@@ -1697,13 +1697,14 @@ refused with no prompt: each host's `off_limits`, in both the Bash form (`cat`, 
 path and everything under it), which protect the disks behind them (an `off_limits` entry with nothing but slashes and
 stars makes no rule, since it would deny every command); and the walks that reach them with no text such a deny could
 match: `find /` and a literal star right after a slash of the root (` /\**`, `ROOT_WALKS`: `/*`, `/**`, `/*/x`; `\*` as
-a literal star is assumed, not yet probed, as below), and a
+a literal star, as below), and a
 command that names an entry's parent folder whole (`/srv` for `/srv/pool*`, cut back to its leading folders with no
 wildcard, de-duplicated; an entry at the root adds none: the bare-root limit covers it), with or without its slash, last
 or followed by more words, or with a star glued to the parent or right after its slash (`ls -d /srv/`, `ls /srv*`, `ls
--l /srv/*`, `ls /srv/*/`; written `\*`, a literal star in the rule syntax as we assume: not yet probed, and Claude
-Code's permissions page documents `*` as the only wildcard, with no escape. If `\*` is no literal star the star forms
-match nothing, and only the live check tells). A deny matches words, so text that holds them is refused too: `hk tell
+-l /srv/*`, `ls /srv/*/`; written `\*`, which one real turn on Claude Code 2.1.347 (auto mode, 2026-12-14) read as a
+literal star in ` /\**`: `echo x /*` was refused by a settings rule and `echo x /etc` ran; the permissions page
+documents `*` as the Bash wildcard and mentions no escape. Not probed: the forms after a folder name, which would
+match nothing if `\*` is no literal star there). A deny matches words, so text that holds them is refused too: `hk tell
 "see /srv for it"`, a C comment's ` /* ` in a heredoc; the turn rewords it. No deny is a spelling filter on a word of
 ours: what is the user's (`hk ask`, `hk prompt`, `hk prompts`, `hk tui`, `hk tool approve|reject`) is refused by the CLI
 itself under `HK_AGENT` (`agent_refusal`), however the command writes it, and so is a `hk run` with `HK_AGENT` set and

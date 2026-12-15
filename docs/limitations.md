@@ -155,9 +155,8 @@ change takes it. Reviewers read this first and don't raise these again.
   then works for turns: a remote node with a pending security reboot reboots with no tap. You give up the certain
   tap: a turn nobody typed (the nightly scout, a case housekeepd opened) could reboot such a node at an hour chief
   would not pick." (The earlier approvals are of the earlier wording.) The three listed after closing a case
-  (accepting a suggestion, teaching triage from a case, turning a tool back on) were added on 2026-12-13, after the final
-  review, by the main session and not by the user: the question the user answered named none of them, and they sit
-  inside the classes it approved (approving what was proposed; the notes housekeepd trusts; a tool the user turned off).
+  (accepting a suggestion, teaching triage from a case, turning a tool back on), which the question the user answered
+  did not name: 2026-12-13, chief's decision (not the user's words; the user may reverse it).
 
 ### The agent runs as root, and its rules narrow it without walling it in
 - Kind: known limitation.
@@ -171,9 +170,10 @@ change takes it. Reviewers read this first and don't raise these again.
   and a command that names the path's parent folder whole, or with a star glued to it or right after its slash, are
   refused as written (a quoted `"/srv"` or a `//srv` is not), and the refusals match words, so a command that only names
   the folder (a message such as `hk tell "the disks under /srv are fine"`) is refused too: the turn rewords it, and no
-  prompt can allow it (the star forms assume that `\*` is a literal star in Claude Code's rule syntax, which is not yet
-  probed; if it is not, they refuse nothing); one that names the root with a bare ` /` (`du /`, `grep -r x /`) is stopped by no rule of ours since
-  2026-12-13, so the turn's mode decides: in auto mode it can wait for the classifier's review (Claude Code's
+  prompt can allow it (the star forms read `\*` as a literal star, as one real turn on Claude Code 2.1.347 showed for
+  ` /\**` on 2026-12-14; the forms after a folder name are not probed themselves, and if `\*` is no literal star there
+  they refuse nothing); one that names the root with a bare ` /` (`du /`, `grep -r x /`) is stopped by no rule of
+  ours since 2026-12-13, so the turn's mode decides: in auto mode it can wait for the classifier's review (Claude Code's
   permissions page, "Read-only commands": its read-only set runs without a prompt on paths in the working directories
   and, in auto mode, "can also wait for the classifier's review"; the page doesn't say when it doesn't; for default
   (Manual mode) it says most of these commands prompt on paths outside the working directories, and doesn't say which
@@ -189,11 +189,11 @@ change takes it. Reviewers read this first and don't raise these again.
   told the stall: "Accept stands (Recommended)": "The three ask rules go; a du / or grep -r / by a turn is stopped only
   by the turn's notes, and may wake those disks with a possible short stall of the pool SSDs. In 30 days the rules
   caught 27 commands, none such a walk." (Their first "Accept (Recommended)" that day was on wording since withdrawn,
-  so it is no approval of this text; the 2026-11-04 approval is of the earlier wording. The routes the CLI token
-  reaches follow that 2026-11-04 approval, whose text says a turn could "read the token".) The sentence on a glob that
-  only expands to an off-limits path (`ls -d /srv/p*`) was added on 2026-12-13, after "Accept stands", by the main
-  session and not by the user: the question the user answered named none, and it sits inside the class it approved (a
-  command no rule of ours stops, left to the mode and the notes).
+  so it is no approval of this text; the 2026-11-04 approval is of the earlier wording.) The CLI token's routes to the
+  answer to a prompt and to the approval or rejection of a proposed tool, beside the run endpoint the question named,
+  and the sentence on a glob that only expands to an off-limits path (`ls -d /srv/p*`), added after "Accept stands":
+  2026-12-13, chief's decision (not the user's words; the user may reverse it). The star forms' words were narrowed on
+  2026-12-14 after a real turn; the approvals above are of their earlier wording, "not yet probed".
 
 ### Turns taken in a terminal aren't on the page
 - Kind: known limitation.
@@ -239,6 +239,21 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: stopping it needs an id with each message and a memory of recent ones, for a rare case that's easy to see and close.
 - Revisit when: it gets annoying in practice.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)".
+
+### A direction control in saved text acts inside the box that edits it
+- Kind: known limitation.
+- What the operator sees: every client writes a bidi control, a line or paragraph separator and a tag character out
+  as a visible escape (such as `\u202e` written as text) wherever it draws outside text: the page, `hk`, `hk tui` and
+  the push. A box on the page that holds saved text for the operator to edit shows it as stored: the host notes box, a
+  tool form's default values, and a draft the page brings back into "Ask Claude" or a case's "Reply to Claude" after a
+  reload. A direction control in such text, put into a host's notes by `hk notes --set` or `--append` (a Claude turn can
+  run them) or by the operator's own paste, acts inside that box, so the words around it may read reordered there.
+  `hk notes` and every other view show it as the escape.
+- Why: an edit box must hold exactly what a save writes back. Escaping it there would rewrite the notes for good at
+  the next save.
+- Revisit when: such a character is seen in real notes. None was in 40 days: 0 of about 53,000 stored texts held one,
+  counted 2026-12-13.
+- Approved: 2026-12-13, chief's decision: "accept it (the core's docs/limitations.md and a README line)".
 
 ### A triage tool's folded output keeps its colours and status rows
 - Kind: known limitation.
@@ -1922,8 +1937,8 @@ change takes it. Reviewers read this first and don't raise these again.
   comes up for that command (none seen: the only prompts seen for such a restart came from an ask rule the core no
   longer has) and the operator allows it, it is refused all the same: the operator runs it by
   hand (`hk run`, or the page's Tools list). Written so the environment is cleared (`env -i hk run unit-restart ...`,
-  `sudo hk run ...`), or posted with the CLI token a root turn can read to any route that token reaches (`/api/run`
-  among them), such a restart reaches housekeepd as if the operator had typed it, and runs with no prompt from housekeepd's rules (the classifier still
+  `sudo hk run ...`), or posted with the CLI token a root turn can read to housekeepd's run endpoint (`/api/run`), such
+  a restart reaches housekeepd as if the operator had typed it, and runs with no prompt from housekeepd's rules (the classifier still
   judges the command in `auto`; the old rule asked on it); an honest turn has no reason to write that, and a root turn
   can restart a unit with `systemctl` anyway (the approved "The agent runs as root" entry). A turn's `hk run` of a
   `person_only` tool (the shipped `reboot`) is no part of this: it runs as any `hk run` does, and the classifier judges
@@ -1938,8 +1953,7 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-12-08, the user (through chief): "Known limitation (Recommended)"; 2026-12-13, the user (through
   chief), of this text: "Accept (Recommended)", the option's text: "Accept as a known limitation naming both: the
   plain refusal and the two routes around housekeepd's own rules." (The 2026-12-08 approval is of the earlier
-  wording. The list of routes the CLI token reaches is no new approval: it follows the approved "The agent runs as root"
-  entry's 2026-11-04 approval, whose text says a turn could "read the token".)
+  wording.)
 
 ### Only the compose containers of a host whose update script reads holds are weighed and can be held
 - Kind: known limitation.

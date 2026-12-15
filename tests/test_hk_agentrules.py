@@ -28,7 +28,8 @@ def _parts(command):
 
 def _matching(rules, command):
     """The Bash rules among `rules` that match `command` or any part of it, `*` any text and `\\*` a literal star, as
-    modelled here (fnmatch's literal star is `[*]`). That Claude Code reads `\\*` this way is assumed, not yet probed."""
+    modelled here (fnmatch's literal star is `[*]`). That Claude Code reads `\\*` this way was seen for
+    ` /\\**` on one real turn (2.1.347, 2026-12-14)."""
     return [r for r in rules if r.startswith("Bash(")
             and any(fnmatchcase(part, r[len("Bash("):-1].replace("\\*", "[*]")) for part in _parts(command))]
 
@@ -580,7 +581,8 @@ def _ruled(rules, command):
     ({allow, ask, deny}), in its own order: "deny", then "ask", then "allow", the first list with a match deciding (its
     permissions page: "Rules are evaluated in order: deny, then ask, then allow ... a matching ask rule prompts even when
     a more specific allow rule also matches"); None when none matches, which the mode decides. A rule's `:*` is a
-    trailing ` *` and `\\*` a literal star, as modelled here (not yet probed on Claude Code)."""
+    trailing ` *` and `\\*` a literal star, as modelled here (seen on Claude Code for
+    ` /\\**` only, 2026-12-14)."""
     for name in ("deny", "ask", "allow"):
         patterns = [r[len("Bash("):-1].replace("\\*", "[*]") for r in rules[name] if r.startswith("Bash(")]
         patterns = [p[:-len(":*")] + " *" if p.endswith(":*") else p for p in patterns]
