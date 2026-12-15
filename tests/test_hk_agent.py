@@ -76,7 +76,6 @@ def play(fake, *runs, sessions=(), capabilities=None):
 
 def make_config(tmp_path, command, **agent):
     agent.setdefault("path", ("/opt/hk-test-bin",))
-    agent.setdefault("typed_mode", "auto")
     return Config(db=tmp_path / "db" / "h.sqlite", socket=tmp_path / "web.sock", cli_token=tmp_path / "cli.token",
                   tokens={"vps": "known-event-token-1"}, agent=AgentConfig(command=command, **agent))
 
@@ -97,6 +96,25 @@ def runner(tmp_path, fake, clock):
     yield r
     r.close()
     r.store.close()
+
+
+@pytest.fixture
+def marks():
+    """[typed] of each spawn claimed, in order: whether it starts with a person's mark (`typed_at` set at the claim, as
+    typed words set it: no slot, its result pushed past TYPED_PUSH_S), which its argv doesn't show, since every turn runs
+    in `turn_mode`. A typed word written later to a process that started untyped (`_flush` sets `typed_at` then) reads
+    False here, as the spawn started without it. Set on the class, so a runner a test builds anew (a restart) records
+    too, and by a patch of its own, which a test's `monkeypatch.undo()` leaves in place."""
+    seen = []
+    claim = AgentRunner._claim
+
+    def spy(self, *args, **kw):
+        proc = claim(self, *args, **kw)
+        seen.append(proc.typed_at is not None)
+        return proc
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(AgentRunner, "_claim", spy)
+        yield seen
 
 
 def state(runner, cid):
@@ -161,6 +179,12 @@ def flag(argv, name):
     return argv[argv.index(name) + 1]
 
 
+def modes(fake):
+    """Each spawn's `--permission-mode`, in order. A test that claims a spawn's mode sets `turn_mode` to "auto", not the
+    built-in "default", so a spawn that runs in "default" fails the check."""
+    return [flag(s["argv"], "--permission-mode") for s in fake.spawns()]
+
+
 def never_overlap(fake):
     """Each spawn ended before the next one began, read from the fake's log in order."""
     alive = set()
@@ -188,7 +212,7 @@ def test_argv_and_env_are_exact(runner, fake, clock, tmp_path):
     prompt = flag(spawn["argv"], "--append-system-prompt")
     assert spawn["argv"] == ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                              "--include-partial-messages", "--permission-prompt-tool", "stdio", "--session-id", session,
-                             "--permission-mode", "auto", "--settings", settings, "--append-system-prompt", prompt,
+                             "--permission-mode", "default", "--settings", settings, "--append-system-prompt", prompt,
                              "--tools", ",".join(agentrules.AGENT_TOOLS)]
     assert spawn["cwd"] == str(tmp_path / "db" / "agent")
     assert Path(spawn["cwd"]).is_dir() and not list(Path(spawn["cwd"]).iterdir())    # an empty folder: nothing to read free
@@ -200,31 +224,54 @@ def test_argv_and_env_are_exact(runner, fake, clock, tmp_path):
     assert spawn["env"]["PATH"].startswith("/opt/hk-test-bin:")
 
 
-def test_typed_spawn_uses_typed_mode_and_others_use_default(runner, fake, clock):
-    play(fake, GOOD, GOOD, GOOD)
-    typed = runner.ask(None, "hello", clock.t)
-    settle(runner, clock, typed)
-    other = runner.cases.open_note("a note", now=clock.t, host="hub")
-    runner.look(other, clock.t)
-    settle(runner, clock, other)
-    told = runner.cases.open_note("another", now=clock.t, host="hub")
-    runner.tell(told, "your tool was approved", clock.t)
-    settle(runner, clock, told)
-    assert [flag(s["argv"], "--permission-mode") for s in fake.spawns()] == ["auto", "default", "default"]
-    assert [fake.mode(n) for n in range(3)] == ["auto", "default", "default"]
+@pytest.mark.parametrize("mode", ["default", "auto"])
+def test_an_ask_a_look_a_tell_a_pick_up_and_a_reply_each_start_in_turn_mode(tmp_path, fake, clock, marks, mode):
+    """One mode for every turn: typed words, a person's look, a tell, a pick-up and a typed reply's resume all run in
+    `turn_mode`; only the person mark tells the typed ones apart. The other starts (a restart, a carry-on at the limit's
+    reset, a held word at a close, a dequeue, a scout's look) are pinned where they are tested, in `auto`. The `auto` arm
+    is the one the old code fails (its typed words ran in `typed_mode`); the `default` arm guards a spawn hard-coded to
+    `auto`."""
+    runner = make_runner(tmp_path, fake.path, clock, turn_mode=mode)
+    runner.cases.agent = runner
+    play(fake, GOOD, GOOD, GOOD, GOOD, GOOD)
+    try:
+        typed = runner.ask(None, "hello", clock.t)
+        settle(runner, clock, typed)
+        other = runner.cases.open_note("a note", now=clock.t, host="hub")
+        runner.look(other, clock.t)
+        settle(runner, clock, other)
+        told = runner.cases.open_note("another", now=clock.t, host="hub")
+        runner.tell(told, "your tool was approved", clock.t)
+        settle(runner, clock, told)
+        picked = runner.cases.open_note("a third", now=clock.t, host="hub")
+        pick(runner, picked, clock.t)
+        settle(runner, clock, picked)
+        runner.ask(other, "and this", clock.t)
+        settle(runner, clock, other)
+        assert [flag(s["argv"], "--permission-mode") for s in fake.spawns()] == [mode] * 5
+        assert marks == [True, False, False, False, True]
+    finally:
+        runner.close()
+        runner.store.close()
 
 
-def test_mode_is_passed_on_every_resume(runner, fake, clock):
+def test_mode_is_passed_on_every_resume(tmp_path, fake, clock, marks):
+    runner = make_runner(tmp_path, fake.path, clock, turn_mode="auto")
+    runner.cases.agent = runner
     play(fake, GOOD, GOOD, GOOD)
-    cid = runner.ask(None, "one", clock.t)
-    settle(runner, clock, cid)
-    runner.ask(cid, "two", clock.t)
-    settle(runner, clock, cid)
-    runner.tell(cid, "three", clock.t)
-    settle(runner, clock, cid)
-    spawns = fake.spawns()
-    assert [flag(s["argv"], "--permission-mode") for s in spawns] == ["auto", "auto", "default"]
-    assert all("--resume" in s["argv"] for s in spawns[1:])
+    try:
+        cid = runner.ask(None, "one", clock.t)
+        settle(runner, clock, cid)
+        runner.ask(cid, "two", clock.t)
+        settle(runner, clock, cid)
+        runner.tell(cid, "three", clock.t)
+        settle(runner, clock, cid)
+        spawns = fake.spawns()
+        assert [flag(s["argv"], "--permission-mode") for s in spawns] == ["auto"] * 3 and marks == [True, True, False]
+        assert all("--resume" in s["argv"] for s in spawns[1:])
+    finally:
+        runner.close()
+        runner.store.close()
 
 
 def test_settings_and_prompt_are_passed_on_every_spawn(runner, fake, clock):
@@ -578,7 +625,8 @@ def in_closing(runner, clock, cid):
     settle(runner, clock, cid, "closing")
 
 
-def test_message_in_closing_is_held_and_resumes_at_exit(runner, fake, clock, gate):
+def test_message_in_closing_is_held_and_resumes_at_exit(runner, fake, clock, gate, marks):
+    runner.config.agent.turn_mode = "auto"    # not the default: a spawn that says "auto" took the key
     play(fake, closing_run(gate), [{"text": "y"}] + GOOD)
     cid = runner.ask(None, "one", clock.t)
     in_closing(runner, clock, cid)
@@ -590,7 +638,8 @@ def test_message_in_closing_is_held_and_resumes_at_exit(runner, fake, clock, gat
     never_overlap(fake)
     assert len(fake.spawns()) == 2
     assert "--resume" in fake.spawns()[1]["argv"]
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
+    assert marks == [True, True]
+    assert set(modes(fake)) == {"auto"}
     assert said(fake, 1) == ["two"]
     assert row(runner, cid)["agent_held"] is None
     assert row(runner, cid)["agent_last"] == "ok"
@@ -1200,7 +1249,8 @@ def test_garbage_on_stdout_never_stops_the_reader(runner, fake, clock):
     assert row(runner, cid)["agent_last"] == "ok"
 
 
-def test_verdict_in_closing_is_held_and_resumes_at_exit(runner, fake, clock, gate):
+def test_verdict_in_closing_is_held_and_resumes_at_exit(runner, fake, clock, gate, marks):
+    runner.config.agent.turn_mode = "auto"    # not the default: a spawn that says "auto" took the key
     play(fake, closing_run(gate), GOOD)
     cid = runner.ask(None, "one", clock.t)
     in_closing(runner, clock, cid)
@@ -1213,12 +1263,14 @@ def test_verdict_in_closing_is_held_and_resumes_at_exit(runner, fake, clock, gat
     spawns = fake.spawns()
     assert len(spawns) == 2
     assert "--resume" in spawns[1]["argv"]
-    assert flag(spawns[1]["argv"], "--permission-mode") == "default"
+    assert marks == [True, False]
+    assert set(modes(fake)) == {"auto"}
     assert said(fake, 1) == ["your tool was approved"]
     assert not texts(runner, cid, "you")[1:]
 
 
-def test_two_messages_in_closing_both_reach_claude(runner, fake, clock, gate):
+def test_two_messages_in_closing_both_reach_claude(runner, fake, clock, gate, marks):
+    runner.config.agent.turn_mode = "auto"    # not the default: a spawn that says "auto" took the key
     play(fake, closing_run(gate), GOOD)
     cid = runner.ask(None, "one", clock.t)
     in_closing(runner, clock, cid)
@@ -1231,16 +1283,17 @@ def test_two_messages_in_closing_both_reach_claude(runner, fake, clock, gate):
     never_overlap(fake)
     assert len(fake.spawns()) == 2
     assert said(fake, 1) == ["typed reply\n\na verdict"]
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
+    assert marks == [True, True]
+    assert set(modes(fake)) == {"auto"}
 
 
-def test_tell_on_a_quiet_case_is_a_strict_spawn_with_its_own_words(runner, fake, clock):
+def test_tell_on_a_quiet_case_is_an_untyped_spawn_with_its_own_words(runner, fake, clock, marks):
     play(fake, GOOD)
     cid = runner.cases.open_note("a note", now=clock.t, host="hub")
     runner.tell(cid, "your tool was rejected", clock.t)
     settle(runner, clock, cid)
     assert said(fake)[0].endswith("your tool was rejected")
-    assert not lines(runner, cid, "you")
+    assert not lines(runner, cid, "you") and marks == [False]
 
 
 def test_tell_mid_turn_goes_to_stdin(runner, fake, clock):
@@ -1298,8 +1351,9 @@ def test_look_is_a_no_op_on_a_live_or_limited_turn(runner, fake, clock):
     assert len(fake.spawns()) == 1 and state(runner, other) == "limited"
 
 
-def test_a_persons_look_on_a_queued_case_starts_it_now_with_what_it_holds(one_slot, fake, clock, gate):
+def test_a_persons_look_on_a_queued_case_starts_it_now_with_what_it_holds(one_slot, fake, clock, gate, marks):
     runner = one_slot
+    runner.config.agent.turn_mode = "auto"    # not the default: a spawn that says "auto" took the key
     play(fake, [{"wait_file": str(gate)}] + GOOD, GOOD)
     busy, queued = note(runner, clock), note(runner, clock)
     pick(runner, busy, clock.t)
@@ -1308,7 +1362,8 @@ def test_a_persons_look_on_a_queued_case_starts_it_now_with_what_it_holds(one_sl
     assert state(runner, queued) == "queued"    # the one slot is taken
     runner.look(queued, clock.t, push_result=True)    # a tap: Look into it, or Ask Claude on a push
     wait_until(lambda: len(fake.spawns()) == 2)
-    assert state(runner, queued) in ("running", "idle") and fake.mode(1) == "default"
+    assert state(runner, queued) in ("running", "idle") and marks == [False, False]
+    assert set(modes(fake)) == {"auto"}
     wait_until(lambda: said(fake, 1))    # the fake logs a user line as it reads it, a moment after the spawn is counted
     assert "your tool was approved" in said(fake, 1)[0]    # what it held went along
     gate.write_text("")
@@ -3168,7 +3223,9 @@ def test_words_waiting_on_a_spawn_that_cant_start_are_held_for_the_next_message(
     assert row(runner, cid)["agent_held"] is None and row(runner, cid)["agent_last"] == "ok"
 
 
-def test_a_held_tell_survives_a_resume_that_cant_start_and_a_look_carries_it(runner, fake, clock, gate, monkeypatch):
+def test_a_held_tell_survives_a_resume_that_cant_start_and_a_look_carries_it(
+        runner, fake, clock, gate, monkeypatch, marks):
+    runner.config.agent.turn_mode = "auto"    # not the default: a spawn that says "auto" took the key
     play(fake, closing_run(gate), [{"text": "y"}] + GOOD)
     popen = GatedPopen(monkeypatch, 2)
     cid = runner.ask(None, "one", clock.t)
@@ -3182,7 +3239,8 @@ def test_a_held_tell_survives_a_resume_that_cant_start_and_a_look_carries_it(run
     runner.look(cid, clock.t)
     settle(runner, clock, cid)
     assert said(fake, 1) == ["your tool was approved"]
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    assert marks == [True, False, False]
+    assert set(modes(fake)) == {"auto"}
     assert row(runner, cid)["agent_held"] is None
 
 
@@ -3866,8 +3924,9 @@ def settle_only_the_close(runner, clock, cid):
         runner._next_from_the_queue = real
 
 
-def test_a_tell_on_a_queued_case_adds_to_its_text(one_slot, fake, clock, gate):
+def test_a_tell_on_a_queued_case_adds_to_its_text(one_slot, fake, clock, gate, marks):
     runner = one_slot
+    runner.config.agent.turn_mode = "auto"    # not the default: a spawn that says "auto" took the key
     play(fake, [{"wait_file": str(gate)}] + GOOD, GOOD)
     first, cid = note(runner, clock), note(runner, clock)
     pick(runner, first, clock.t)
@@ -3879,7 +3938,8 @@ def test_a_tell_on_a_queued_case_adds_to_its_text(one_slot, fake, clock, gate):
     settle(runner, clock, first)
     settle(runner, clock, cid)
     assert said(fake, 1)[0].endswith("one\n\ntwo")
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    assert marks == [False, False]
+    assert set(modes(fake)) == {"auto"}
 
 
 def test_a_held_tell_at_a_process_exit_goes_through_the_slots(one_slot, fake, clock, gate):
@@ -3912,7 +3972,7 @@ def test_typed_words_never_queue_and_waiting_prompts_cant_starve_them(runner, fa
     wait_until(lambda: len(fake.spawns()) == 4)
     assert state(runner, typed) == "running"
     late = note(runner, clock)
-    pick(runner, late, clock.t)    # the typed one takes no slot, and the strict three fill them
+    pick(runner, late, clock.t)    # the typed one takes no slot, and the three nobody typed fill them
     assert state(runner, late) == "queued"
 
 
@@ -3925,8 +3985,9 @@ def test_a_typed_turn_leaves_every_slot_free(one_slot, fake, clock):
     assert state(runner, cid) == "running"
 
 
-def test_typed_reply_on_a_queued_case_starts_now(one_slot, fake, clock, gate):
+def test_typed_reply_on_a_queued_case_starts_now(one_slot, fake, clock, gate, marks):
     runner = one_slot
+    runner.config.agent.turn_mode = "auto"    # not the default: a spawn that says "auto" took the key
     play(fake, [{"wait_file": str(gate)}] + GOOD, GOOD)
     pick(runner, note(runner, clock), clock.t)
     wait_until(lambda: len(fake.spawns()) == 1)    # so each spawn gets its own script
@@ -3937,7 +3998,8 @@ def test_typed_reply_on_a_queued_case_starts_now(one_slot, fake, clock, gate):
     wait_until(lambda: len(fake.spawns()) == 2)
     assert state(runner, cid) == "running"
     wait_until(lambda: row(runner, cid)["agent_held"] is None)    # the row's copy goes at the init, not when the fake logs the spawn
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
+    assert marks == [False, True]
+    assert set(modes(fake)) == {"auto"}
     wait_until(lambda: said(fake, 1))
     assert said(fake, 1)[0].endswith("now please")
     assert said(fake, 1)[0].endswith("the queued words\n\nnow please")    # a verdict's words are never lost
@@ -3959,14 +4021,15 @@ def test_typed_reply_on_a_queued_look_has_nothing_to_drop(one_slot, fake, clock,
     assert not [t for t in texts(runner, cid, "agent") if "dropped" in t]
 
 
-def test_typed_reply_to_a_live_strict_process_stays_strict(one_slot, fake, clock, gate):
+def test_a_typed_reply_to_a_live_pick_up_keeps_its_mark_and_the_pick_up_its_slot(one_slot, fake, clock, gate):
     runner = one_slot
     play(fake, [{"wait_file": str(gate)}] + GOOD)    # the reply waits in the CLI's queue: the gate never opens
     cid = note(runner, clock)
     pick(runner, cid, clock.t)
     runner.ask(cid, "a reply", clock.t)
     wait_until(lambda: "a reply" in said(fake, 0))
-    assert len(fake.spawns()) == 1 and fake.mode(0) == "default"
+    proc = runner._procs[cid]
+    assert len(fake.spawns()) == 1 and proc.no_words and [t for w, t in proc.unseen if w == "a reply"] == [True]
     other = note(runner, clock)
     pick(runner, other, clock.t)    # what started it decides: it still has the slot
     assert state(runner, other) == "queued"
@@ -4011,7 +4074,8 @@ def test_rate_limit_goes_limited_with_one_push_and_the_time(runner, fake, clock)
     assert runner.limit_reached(clock.t) and not runner.limit_reached(reset)
 
 
-def test_limited_carries_on_strict_at_the_reset(runner, fake, clock):
+def test_limited_carries_on_untyped_at_the_reset(runner, fake, clock, marks):
+    runner.config.agent.turn_mode = "auto"    # not the default: a spawn that says "auto" took the key
     reset = clock.t + 3600
     play(fake, out_of_limit(reset), GOOD)
     cid = runner.ask(None, "go", clock.t)
@@ -4023,7 +4087,8 @@ def test_limited_carries_on_strict_at_the_reset(runner, fake, clock):
     runner.tick(clock.t)
     wait_until(lambda: len(fake.spawns()) == 2)
     assert "--resume" in fake.spawns()[1]["argv"]
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    assert marks == [True, False]
+    assert set(modes(fake)) == {"auto"}
     assert row(runner, cid)["agent_resume_at"] is None
     settle(runner, clock, cid)
     assert said(fake, 1) == [agentrules.limit_message()]
@@ -4062,19 +4127,6 @@ def test_a_carry_on_that_dies_before_init_holds_no_note(runner, fake, clock, mon
     wait_until(lambda: dropped)
     settle(runner, clock, cid)
     assert row(runner, cid)["agent_last"] == "failed" and row(runner, cid)["agent_held"] is None
-
-
-def test_turn_mode_sets_a_turn_nobody_typed(tmp_path, fake, clock):
-    runner = make_runner(tmp_path, fake.path, clock, turn_mode="auto")
-    runner.cases.agent = runner
-    play(fake, GOOD)
-    try:
-        cid = runner.cases.open_note("a note", now=clock.t, host="hub")
-        runner.look(cid, clock.t)
-        settle(runner, clock, cid)
-        assert flag(fake.spawns()[0]["argv"], "--permission-mode") == "auto"
-    finally:
-        runner.close()
 
 
 def carried_on(runner, fake, clock, retry):
@@ -4165,7 +4217,8 @@ def test_a_carry_on_that_dies_holds_the_words_told_meanwhile_and_not_the_note(ru
     assert (held["text"], held["typed"]) == ("your tool was approved", False)
 
 
-def test_typed_reply_while_limited_starts_at_once(runner, fake, clock):
+def test_typed_reply_while_limited_starts_at_once(runner, fake, clock, marks):
+    runner.config.agent.turn_mode = "auto"    # not the default: a spawn that says "auto" took the key
     reset = clock.t + 3600
     play(fake, out_of_limit(reset), GOOD)
     cid = runner.ask(None, "go", clock.t)
@@ -4173,7 +4226,8 @@ def test_typed_reply_while_limited_starts_at_once(runner, fake, clock):
     runner.ask(cid, "try now", clock.t)
     assert row(runner, cid)["agent_resume_at"] is None
     settle(runner, clock, cid)
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
+    assert marks == [True, True]
+    assert set(modes(fake)) == {"auto"}
     assert said(fake, 1) == ["try now"]
     clock.t = reset + 1
     runner.tick(clock.t)
@@ -4398,7 +4452,8 @@ def test_stop_while_limited_cancels_the_carry_on(runner, fake, clock):
     assert len(fake.spawns()) == 1
 
 
-def test_tell_while_limited_goes_with_the_carry_on(runner, fake, clock):
+def test_tell_while_limited_goes_with_the_carry_on(runner, fake, clock, marks):
+    runner.config.agent.turn_mode = "auto"    # not the default: a spawn that says "auto" took the key
     reset = clock.t + 3600
     play(fake, out_of_limit(reset), GOOD)
     cid = runner.ask(None, "go", clock.t)
@@ -4411,7 +4466,8 @@ def test_tell_while_limited_goes_with_the_carry_on(runner, fake, clock):
     settle(runner, clock, cid)
     assert len(fake.spawns()) == 2
     assert said(fake, 1) == [agentrules.limit_message() + "\n\nyour tool was approved"]
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    assert marks == [True, False]
+    assert set(modes(fake)) == {"auto"}
 
 
 def test_limit_text_is_built_once_for_view_and_status(runner, fake, clock):
@@ -4573,7 +4629,8 @@ def test_a_reply_during_a_failed_resume_does_not_overwrite_a_new_spawn(runner, f
     assert "a verdict" in said(fake, 1)[0] and "two" in said(fake, 1)[0] and said(fake, 1)[0].endswith("go on")
 
 
-def test_a_tell_in_the_outbox_of_a_typed_turn_whose_end_raised_is_not_typed(runner, fake, clock, monkeypatch):
+def test_a_tell_in_the_outbox_of_a_typed_turn_whose_end_raised_is_not_typed(runner, fake, clock, monkeypatch, marks):
+    runner.config.agent.turn_mode = "auto"    # not the default: a spawn that says "auto" took the key
     play(fake, [{"text": "x"}, {"exit": 0}], GOOD)
     real = runner._void_prompts
     once = []
@@ -4590,12 +4647,14 @@ def test_a_tell_in_the_outbox_of_a_typed_turn_whose_end_raised_is_not_typed(runn
     assert json.loads(row(runner, cid)["agent_held"]) == {"text": "a verdict", "typed": False, "at": clock.t}
     runner.look(cid, clock.t)
     wait_until(lambda: len(fake.spawns()) == 2)
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    assert marks == [True, False]
+    assert set(modes(fake)) == {"auto"}
     settle(runner, clock, cid)
 
 
 def test_typed_words_stay_typed_when_the_fresh_spawn_after_a_missing_session_cant_start(runner, fake, clock,
-                                                                                         monkeypatch):
+                                                                                         monkeypatch, marks):
+    runner.config.agent.turn_mode = "auto"    # not the default: a spawn that says "auto" took the key
     play(fake, GOOD, [], GOOD)
     GatedPopen(monkeypatch, 3).gate.set()
     cid = runner.ask(None, "first", clock.t)
@@ -4606,7 +4665,8 @@ def test_typed_words_stay_typed_when_the_fresh_spawn_after_a_missing_session_can
     assert json.loads(row(runner, cid)["agent_held"])["typed"] is True
     runner.look(cid, clock.t)
     wait_until(lambda: len(fake.spawns()) == 3)
-    assert flag(fake.spawns()[2]["argv"], "--permission-mode") == "auto"
+    assert marks[-1] is True
+    assert set(modes(fake)) == {"auto"}
     settle(runner, clock, cid)
 
 
@@ -4649,11 +4709,13 @@ class Booted:
     def __init__(self, tmp_path, fake, clock):
         self.tmp_path, self.fake, self.clock = tmp_path, fake, clock
         self.runner = None
+        self.agent = {}    # [agent] keys of every start from here on, as `mid_turn`'s and `crash`'s starts take them too
 
     def boot(self, command=None, **agent):
         self.down()
         self.stop = threading.Event()
-        self.runner = make_runner(self.tmp_path, self.fake.path if command is None else command, self.clock, **agent)
+        self.runner = make_runner(self.tmp_path, self.fake.path if command is None else command, self.clock,
+                                  **{**self.agent, **agent})
         self.runner.cases.agent = self.runner
         self.runner.start(self.stop)
         return self.runner
@@ -4745,14 +4807,16 @@ def test_a_death_with_no_stop_is_still_a_failure_after_the_wait(tmp_path, fake, 
     assert "Claude Code exited with code 143 and no result" in texts(runner, cid, "agent")
 
 
-def test_restart_continues_once_in_strict_mode(tmp_path, fake, clock, daemon):
+def test_restart_continues_once_untyped(tmp_path, fake, clock, daemon, marks):
+    daemon.agent["turn_mode"] = "auto"    # not the default: a spawn that says "auto" took the key
     cid = mid_turn(daemon, fake, [{"text": "carried on"}] + GOOD)
     session = row(daemon.runner, cid)["agent_session"]
     runner = daemon.boot()
     assert row(runner, cid)["agent_continued"] == 1
     wait_until(lambda: len(fake.spawns()) == 2)
     argv = fake.spawns()[1]["argv"]
-    assert flag(argv, "--resume") == session and flag(argv, "--permission-mode") == "default"
+    assert flag(argv, "--resume") == session and marks == [True, False]
+    assert set(modes(fake)) == {"auto"}
     wait_until(lambda: said(fake, 1))
     assert said(fake, 1) == [agentrules.restart_message(None)]
     assert "restarted: housekeepd restarted" in texts(runner, cid, "agent")
@@ -4865,7 +4929,8 @@ def test_a_prompt_row_on_any_case_is_void_after_a_restart(tmp_path, fake, clock,
     assert texts(runner, cid, "asked") == ["Claude asked to use `Read`: void, housekeepd restarted"]
 
 
-def test_queued_keeps_its_own_text_after_restart(tmp_path, fake, clock, daemon):
+def test_queued_keeps_its_own_text_after_restart(tmp_path, fake, clock, daemon, marks):
+    daemon.agent["turn_mode"] = "auto"    # not the default: a spawn that says "auto" took the key
     play(fake, WORKING, GOOD, GOOD)
     runner = daemon.boot(max_running=1)
     first = runner.cases.open_note("the first", now=clock.t, host="hub")
@@ -4882,11 +4947,14 @@ def test_queued_keeps_its_own_text_after_restart(tmp_path, fake, clock, daemon):
     assert "--session-id" in fake.spawns()[1]["argv"] and row(runner, second)["agent_continued"] == 0
     settle(runner, clock, first)
     assert said(fake, 2) == [agentrules.restart_message(None)]
-    assert flag(fake.spawns()[2]["argv"], "--permission-mode") == "default"
+    assert marks == [False, False, False]
+    assert set(modes(fake)) == {"auto"}
 
 
-def test_held_words_of_a_finished_turn_start_as_themselves_after_a_restart(tmp_path, fake, clock, daemon, gate):
+def test_held_words_of_a_finished_turn_start_as_themselves_after_a_restart(
+        tmp_path, fake, clock, daemon, gate, marks):
     """The turn had ended well, so nothing is continued: the words that waited for its exit are a message of their own."""
+    daemon.agent["turn_mode"] = "auto"    # not the default: a spawn that says "auto" took the key
     play(fake, closing_run(gate), GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
@@ -4899,7 +4967,8 @@ def test_held_words_of_a_finished_turn_start_as_themselves_after_a_restart(tmp_p
     runner.tick(clock.t)
     wait_until(lambda: said(fake, 1))
     assert said(fake, 1) == ["the held words"]
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
+    assert marks == [True, True]
+    assert set(modes(fake)) == {"auto"}
     settle(runner, clock, cid)
 
 
@@ -5143,7 +5212,8 @@ def test_words_a_carry_on_holds_are_still_held_when_it_is_cut_between_the_resume
 
 
 @SECOND_CUT
-def test_a_word_told_as_a_carry_on_starts_is_held_until_claude_code_starts_it(tmp_path, fake, clock, daemon, cut):
+def test_a_word_told_as_a_carry_on_starts_is_held_until_claude_code_starts_it(
+        tmp_path, fake, clock, daemon, cut, marks):
     """A word typed while the carry-on's Claude Code starts up waits in the outbox until the process's first `init`,
     which is the lead's, and is written there. Claude Code queues it behind the note, whose turn begins after the lead's
     result, and a text-only turn like this one doesn't start it (r21 of the R31 probe; a turn with a tool call takes a
@@ -5162,11 +5232,12 @@ def test_a_word_told_as_a_carry_on_starts_is_held_until_claude_code_starts_it(tm
     wait_until(lambda: "working" in texts(runner, cid, "claude"))    # the note's own turn, after the lead
     read_by_fake(fake, "typed at start-up", 1)    # written at the lead's `init`, and queued behind the note
     assert [w for w, _ in runner._procs[cid].unseen] == ["typed at start-up"]
-    assert held_now(runner, cid) == ("typed at start-up", False)    # told to a strict process: strict
+    assert held_now(runner, cid) == ("typed at start-up", True)    # a person's word, told to any turn
     runner = cut_again(daemon, cut)    # in the note's turn
     settle(runner, clock, cid)
     assert said(fake, 2) == [agentrules.restart_message("typed at start-up")]
     assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 3 and held_now(runner, cid) is None
+    assert marks[-1] is True    # the next carry-on carries the person's mark
 
 
 def test_a_word_told_as_a_carry_on_starts_is_held_when_claude_code_dies_in_the_notes_turn(tmp_path, fake, clock,
@@ -5186,7 +5257,7 @@ def test_a_word_told_as_a_carry_on_starts_is_held_when_claude_code_dies_in_the_n
     read_by_fake(fake, "typed at start-up", 1)
     note_go.write_text("")    # Claude Code dies
     settle(runner, clock, cid)
-    assert (row(runner, cid)["agent_last"], held_now(runner, cid)) == ("failed", ("typed at start-up", False))
+    assert (row(runner, cid)["agent_last"], held_now(runner, cid)) == ("failed", ("typed at start-up", True))
     assert agentrules.kept_words_line(False) in texts(runner, cid, "agent")
     runner.ask(cid, "and this", clock.t)
     settle(runner, clock, cid)
@@ -5332,7 +5403,8 @@ def test_a_restart_after_a_turn_that_folded_in_a_tasks_end_carries_it_on_once(tm
     assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 2
 
 
-def test_limited_survives_a_restart(tmp_path, fake, clock, daemon):
+def test_limited_survives_a_restart(tmp_path, fake, clock, daemon, marks):
+    daemon.agent["turn_mode"] = "auto"    # not the default: a spawn that says "auto" took the key
     reset = clock.t + 600
     play(fake, out_of_limit(reset), GOOD)
     runner = daemon.boot()
@@ -5349,7 +5421,8 @@ def test_limited_survives_a_restart(tmp_path, fake, clock, daemon):
     runner.tick(clock.t)
     wait_until(lambda: said(fake, 1))
     assert said(fake, 1) == [agentrules.limit_message()]
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    assert marks == [True, False]
+    assert set(modes(fake)) == {"auto"}
     settle(runner, clock, cid)
 
 
@@ -5482,7 +5555,9 @@ def test_a_word_typed_after_the_ends_ok_starts_as_itself_and_a_stop_there_stays_
     assert (state(runner, cid), row(runner, cid)["agent_last"]) == ("idle", "stopped") and len(fake.spawns()) == 2
 
 
-def test_words_of_a_spawn_caught_by_the_stop_wait_for_the_next_start(tmp_path, fake, clock, daemon, monkeypatch):
+def test_words_of_a_spawn_caught_by_the_stop_wait_for_the_next_start(
+        tmp_path, fake, clock, daemon, monkeypatch, marks):
+    daemon.agent["turn_mode"] = "auto"    # not the default: a spawn that says "auto" took the key
     play(fake, GOOD, GOOD)
     real = agent_module.subprocess.Popen
     in_popen, gate, made = threading.Event(), threading.Event(), []
@@ -5512,7 +5587,8 @@ def test_words_of_a_spawn_caught_by_the_stop_wait_for_the_next_start(tmp_path, f
     wait_until(lambda: said(fake, before))
     assert "typed words" in said(fake, before)[0] and "restarted" not in said(fake, before)[0]
     assert "--session-id" in fake.spawns()[before]["argv"]
-    assert flag(fake.spawns()[before]["argv"], "--permission-mode") == "auto"
+    assert marks == [True, True]
+    assert set(modes(fake)) == {"auto"}
 
 
 def test_tick_during_a_stop_claims_nothing(tmp_path, fake, clock, daemon):
@@ -6235,8 +6311,9 @@ def unseen_init(monkeypatch):
     return dropped
 
 
-def test_typed_words_a_stop_kills_before_the_cli_took_them_are_sent_again_in_typed_mode(
-        tmp_path, fake, clock, daemon, monkeypatch):
+def test_typed_words_a_stop_kills_before_the_cli_took_them_are_sent_again_typed(
+        tmp_path, fake, clock, daemon, monkeypatch, marks):
+    daemon.agent["turn_mode"] = "auto"    # not the default: a spawn that says "auto" took the key
     play(fake, GOOD, WORKING, GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "first", clock.t)
@@ -6248,7 +6325,8 @@ def test_typed_words_a_stop_kills_before_the_cli_took_them_are_sent_again_in_typ
     runner = daemon.boot()    # the stop lands before the second process took the words
     wait_until(lambda: said(fake, 2))
     assert said(fake, 2) == [agentrules.restart_message("do X please")]
-    assert flag(fake.spawns()[2]["argv"], "--permission-mode") == "auto"    # typed words keep the mode they were typed in
+    assert marks == [True, True, True]    # typed words keep their mark
+    assert set(modes(fake)) == {"auto"}
     settle(runner, clock, cid)
 
 
@@ -6265,9 +6343,10 @@ def test_a_reply_during_a_long_tool_is_sent_again_after_a_stop(tmp_path, fake, c
     settle(runner, clock, cid)
 
 
-def test_a_reply_to_a_live_turn_survives_a_hard_kill(tmp_path, fake, clock, daemon):
+def test_a_reply_to_a_live_turn_survives_a_hard_kill(tmp_path, fake, clock, daemon, marks):
     """R6 (a): a reply typed to a live turn that the CLI hasn't shown it took is in the row from the moment it is typed,
     so a daemon killed outright, with no end path run, still gives it to the turn its restart carries on."""
+    daemon.agent["turn_mode"] = "auto"    # not the default: a spawn that says "auto" took the key
     play(fake, [LONG_TOOL], GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
@@ -6277,13 +6356,16 @@ def test_a_reply_to_a_live_turn_survives_a_hard_kill(tmp_path, fake, clock, daem
     runner = daemon.crash()
     wait_until(lambda: said(fake, 1))
     assert said(fake, 1) == [agentrules.restart_message("and also do Y")]
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"    # typed to a typed turn: typed again
+    assert marks == [True, True]    # a person's word: typed again
+    assert set(modes(fake)) == {"auto"}
     settle(runner, clock, cid)
 
 
-def test_a_reply_that_starts_a_turn_survives_a_hard_kill_before_its_init(tmp_path, fake, clock, daemon, monkeypatch):
+def test_a_reply_that_starts_a_turn_survives_a_hard_kill_before_its_init(
+        tmp_path, fake, clock, daemon, monkeypatch, marks):
     """R6 (a): the words that start a new turn (a reply on an idle case) are in the row once its process is up, and
     before its first line is written, so a daemon killed outright before the CLI's `init` still gives them to its restart."""
+    daemon.agent["turn_mode"] = "auto"    # not the default: a spawn that says "auto" took the key
     play(fake, GOOD, WORKING, GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "first", clock.t)
@@ -6295,7 +6377,8 @@ def test_a_reply_that_starts_a_turn_survives_a_hard_kill_before_its_init(tmp_pat
     runner = daemon.crash()
     wait_until(lambda: said(fake, 2))
     assert said(fake, 2) == [agentrules.restart_message("do X please")]
-    assert flag(fake.spawns()[2]["argv"], "--permission-mode") == "auto"    # typed words keep the mode they were typed in
+    assert marks == [True, True, True]    # typed words keep their mark
+    assert set(modes(fake)) == {"auto"}
     settle(runner, clock, cid)
 
 
@@ -6839,7 +6922,8 @@ def test_only_the_answer_to_the_stops_own_interrupt_is_read_and_only_a_list_of_s
     assert (proc.answered.is_set(), proc.cancelled) == (answered, cancelled)
 
 
-def test_a_verdict_the_cli_may_not_have_seen_is_sent_again_strict(tmp_path, fake, clock, daemon):
+def test_a_verdict_the_cli_may_not_have_seen_is_sent_again_untyped(tmp_path, fake, clock, daemon, marks):
+    daemon.agent["turn_mode"] = "auto"    # not the default: a spawn that says "auto" took the key
     play(fake, [LONG_TOOL], GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
@@ -6849,7 +6933,8 @@ def test_a_verdict_the_cli_may_not_have_seen_is_sent_again_strict(tmp_path, fake
     runner = daemon.boot()
     wait_until(lambda: said(fake, 1))
     assert said(fake, 1) == [agentrules.restart_message("the user approved your tool")]
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    assert marks == [True, False]
+    assert set(modes(fake)) == {"auto"}
 
 
 def test_words_the_cli_took_are_not_sent_again(tmp_path, fake, clock, daemon):
@@ -6998,7 +7083,7 @@ def test_a_users_stop_the_exit_never_wrote_beats_an_unusable_command(tmp_path, f
 def test_a_store_that_fails_while_holding_a_stopped_spawns_words_does_not_raise(runner, fake, clock, capsys):
     cid = runner.cases.open_note("a note", now=clock.t, host="hub")
     with runner._lock:
-        proc = runner._claim(runner.store.case(cid), "typed words", "auto", typed=True)
+        proc = runner._claim(runner.store.case(cid), "typed words", typed=True)
     runner.store.close()
     runner._hold_words(proc, False)
     assert "holding case %d's words" % cid in capsys.readouterr().err
@@ -7108,27 +7193,31 @@ def test_retries_in_an_episode_add_no_lines_and_a_typed_reply_starts_a_new_one(r
     assert texts_now.count("started") == 2 and sum(t.startswith("out of limit") for t in texts_now) == 2
 
 
-# -- strict stays strict across a restart, a good turn caught in closing ----------------------------------------------
+# -- a typed reply keeps its mark across a restart, a good turn caught in closing -------------------------------------
 
 
-def test_a_typed_reply_beside_a_strict_turns_open_prompt_stays_strict_across_a_restart(tmp_path, fake, clock, daemon):
+def test_a_typed_reply_beside_an_untyped_turns_open_prompt_keeps_its_mark_across_a_restart(
+        tmp_path, fake, clock, daemon, marks):
+    """A reply typed to a running turn nobody typed is a person's word wherever it goes: written to the process, held
+    across the restart, and carried on typed (no slot, its result pushed past TYPED_PUSH_S)."""
     play(fake, [{"ask": BASH}], GOOD)
     runner = daemon.boot()
     cid = look_case(runner, clock)
     runner.look(cid, clock.t)
     prompt = asked(runner, cid)
     runner.ask(cid, "what is this about?", clock.t)
-    wait_until(lambda: len(runner._procs[cid].sent) >= 1 and not runner._procs[cid].outbox)
-    assert [typed for _, typed in runner._procs[cid].unseen] == [False]    # it went to a strict process
+    wait_until(lambda: len(runner._procs[cid].sent) == 2 and not runner._procs[cid].outbox)    # written
+    assert [typed for _, typed in runner._procs[cid].unseen] == [True]    # it keeps its mark
     runner = daemon.boot()
     wait_until(lambda: said(fake, 1))
     assert runner.store.prompt(prompt["id"])["state"] == "void"
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    assert marks == [False, True] and runner._procs[cid].no_words is False
     assert said(fake, 1) == [agentrules.restart_message("what is this about?")]
     settle(runner, clock, cid)
 
 
-def test_a_typed_reply_during_a_stop_beside_a_strict_prompt_stays_strict(tmp_path, fake, clock, daemon):
+def test_a_typed_reply_during_a_stop_beside_an_untyped_turns_prompt_keeps_its_mark(
+        tmp_path, fake, clock, daemon, marks):
     play(fake, [{"ask": BASH}], GOOD)
     runner = daemon.boot()
     cid = look_case(runner, clock)
@@ -7136,15 +7225,15 @@ def test_a_typed_reply_during_a_stop_beside_a_strict_prompt_stays_strict(tmp_pat
     asked(runner, cid)
     daemon.stop.set()
     runner.ask(cid, "what is this about?", clock.t)    # held for the restart: the process is about to die
-    assert json.loads(row(runner, cid)["agent_held"])["typed"] is False
+    assert json.loads(row(runner, cid)["agent_held"])["typed"] is True
     runner = daemon.boot()
     wait_until(lambda: said(fake, 1))
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    assert marks == [False, True]
     settle(runner, clock, cid)
 
 
-def test_a_typed_reply_that_cannot_be_written_stays_strict_across_the_restart(
-        tmp_path, fake, clock, daemon, monkeypatch):
+def test_a_typed_reply_that_cannot_be_written_keeps_its_mark_across_the_restart(
+        tmp_path, fake, clock, daemon, monkeypatch, marks):
     play(fake, [{"ask": BASH}], GOOD)
     runner = daemon.boot()
     cid = look_case(runner, clock)
@@ -7156,34 +7245,53 @@ def test_a_typed_reply_that_cannot_be_written_stays_strict_across_the_restart(
     monkeypatch.undo()
     runner = daemon.boot()
     wait_until(lambda: said(fake, 1))
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    assert marks == [False, True]
     assert said(fake, 1) == [agentrules.restart_message("what is this about?")]
     settle(runner, clock, cid)
 
 
-def test_a_typed_reply_told_while_a_turn_in_default_is_closing_keeps_its_mark_and_starts_typed(runner, fake, clock, gate):
-    """Pinned as the code is. A reply told while a turn is `closing` is held in the row, not told to the process, so
-    `_typed_to` doesn't apply: it keeps the mark it was typed with and starts the next turn in `typed_mode`, though the
-    turn it answered was in `default`. (A reply written to a running turn in `default` is made untyped:
-    `test_a_typed_reply_during_a_stop_beside_a_strict_prompt_stays_strict`.)"""
+def test_a_restart_that_fails_after_a_typed_reply_to_an_untyped_turn_is_no_outage(tmp_path, fake, clock, daemon, marks):
+    """The restart carries a person's word on typed, so its failure is not "a turn nobody typed failed": nothing pushes
+    that Claude Code is failing, and the next pick-up starts at once, with no hour's wait."""
+    play(fake, [{"ask": BASH}], [{"exit": 3}], GOOD)
+    runner = daemon.boot()
+    cid = look_case(runner, clock)
+    runner.look(cid, clock.t)
+    asked(runner, cid)
+    runner.ask(cid, "what is this about?", clock.t)
+    wait_until(lambda: len(runner._procs[cid].sent) == 2 and not runner._procs[cid].outbox)    # written
+    runner = daemon.boot()
+    settle(runner, clock, cid)
+    assert marks == [False, True] and row(runner, cid)["agent_last"] == "failed"
+    assert runner.store.meta_get(agent_module.FAILING_KEY) is None and not runner._failing(clock.t)
+    assert result_pushes(runner) == []    # a person's turn failing is no outage: no push
+    stuck = stuck_note(runner, clock)
+    runner.tick(clock.t)
+    wait_until(lambda: len(fake.spawns()) == 3)    # no hold: the pick-up starts on this tick
+    assert marks[-1] is False and state(runner, stuck) != ""
+    settle(runner, clock, stuck)
+
+
+def test_a_typed_reply_told_while_an_untyped_turn_is_closing_keeps_its_mark_and_starts_typed(
+        runner, fake, clock, gate, marks):
+    """A reply told while a turn is `closing` is held in the row, not told to the process: it keeps the mark it was typed
+    with and starts the next turn typed."""
     play(fake, closing_run(gate), [{"text": "y"}] + GOOD)
     cid = look_case(runner, clock)
     runner.look(cid, clock.t)
     in_closing(runner, clock, cid)
-    assert runner._procs[cid].mode == "default"
     runner.ask(cid, "two", clock.t)
     assert json.loads(row(runner, cid)["agent_held"]) == {"text": "two", "typed": True, "at": clock.t}
     gate.write_text("")
     settle(runner, clock, cid)
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto" and said(fake, 1) == ["two"]
+    assert marks == [False, True] and said(fake, 1) == ["two"]
 
 
-def test_a_typed_reply_in_the_outbox_of_a_strict_turn_that_dies_before_its_init_starts_typed(
-        runner, fake, clock, tmp_path):
-    """Pinned as the code is. A word still unwritten in the outbox when the process ends is handed on with the mark it
-    was typed with (`_left`, `goes_on` False): it starts the next turn at once in `typed_mode`, though the process was in
-    `default`. That start resumes a session the CLI never made (the fake's second run fails as a real one does), and the
-    fresh one after it carries the word on in the mode of the process it replaces."""
+def test_a_typed_reply_in_the_outbox_of_an_untyped_turn_that_dies_before_its_init_starts_typed(
+        runner, fake, clock, tmp_path, marks):
+    """A word still unwritten in the outbox when the process ends is handed on with the mark it was typed with (`_left`,
+    `goes_on` False): it starts the next turn at once, typed. That start resumes a session the CLI never made (the
+    fake's second run fails as a real one does), and the fresh one after it carries the word on, typed too."""
     started = tmp_path / "started"
     play(fake, [{"start_after": str(started)}] + GOOD, [], [{"text": "y"}] + GOOD)
     cid = look_case(runner, clock)
@@ -7191,20 +7299,20 @@ def test_a_typed_reply_in_the_outbox_of_a_strict_turn_that_dies_before_its_init_
     wait_until(lambda: cid in runner._procs and len(user_lines(fake)) == 1)
     runner.ask(cid, "and this", clock.t)
     proc = runner._procs[cid]
-    assert proc.mode == "default" and not proc.saw_init and [w for w, _ in proc.outbox] == ["and this"]
+    assert not proc.saw_init and [w for w, _ in proc.outbox] == ["and this"]
     proc.popen.kill()    # the fake CLI this test started, gone before it says init
     settle(runner, clock, cid)
-    assert [flag(spawn["argv"], "--permission-mode") for spawn in fake.spawns()] == ["default", "auto", "auto"]
+    assert marks == [False, True, True] and len(fake.spawns()) == 3
     assert said(fake, 2)[0].endswith("and this") and row(runner, cid)["agent_last"] == "ok"
 
 
-def test_a_typed_word_in_the_outbox_of_a_strict_process_keeps_its_mark_at_a_failed_end(runner, clock):
-    """Pinned as the code is (`_abandon`, which hands the outbox on as it stands): the word waits for the next message
-    with the mark it was typed with, whether the process ran or not."""
+def test_a_typed_word_in_the_outbox_of_a_process_nobody_typed_keeps_its_mark_at_a_failed_end(runner, clock):
+    """`_abandon` hands the outbox on as it stands: the word waits for the next message with the mark it was typed with,
+    whether the process ran or not."""
     for ran in (True, False):
         case = runner.store.case(note(runner, clock))
         with runner._lock:
-            proc = runner._claim(case, "", "default", typed=False)
+            proc = runner._claim(case, "", typed=False)
             proc.outbox.append(("typed words", True))
         runner._abandon(proc, "the end failed", ran=ran)
         held = what_is_held(runner, case["id"])
@@ -7294,7 +7402,7 @@ def test_the_oldest_unseen_word_goes_at_init_and_all_at_result(tmp_path, fake, c
 
 
 
-# -- picking up notes: what triage couldn't settle starts a strict turn by itself ------------------------------------
+# -- picking up notes: what triage couldn't settle starts a turn by itself -------------------------------------------
 
 
 def stuck_note(runner, clock, words="a note", **kw):
@@ -7343,12 +7451,14 @@ def test_urgent_and_security_notes_are_picked_up_first_then_oldest(runner, clock
     assert [c["id"] for c in runner.store.pickup_notes()] == [urgent, security, old, later]
 
 
-def test_note_triage_couldnt_settle_starts_a_strict_turn(runner, fake, clock):
+def test_note_triage_couldnt_settle_starts_a_turn_nobody_typed(runner, fake, clock, marks):
+    runner.config.agent.turn_mode = "auto"    # not the default: a spawn that says "auto" took the key
     play(fake, [{"text": "looked"}] + GOOD)
     cid = stuck_note(runner, clock)
     runner.tick(clock.t)
     wait_until(lambda: said(fake, 0))
-    assert flag(fake.spawns()[0]["argv"], "--permission-mode") == "default"
+    assert marks == [False]
+    assert set(modes(fake)) == {"auto"}
     assert NO_WORDS in said(fake, 0)[0]
     assert runner._procs[cid].no_words
     settle(runner, clock, cid)
@@ -7563,7 +7673,8 @@ def test_credits_bought_lift_the_hold_before_the_reset(runner, fake, clock):
     assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 3
 
 
-def test_a_persons_look_starts_at_once_and_takes_no_slot_while_prompts_hold_every_slot(runner, fake, clock):
+def test_a_persons_look_starts_at_once_and_takes_no_slot_while_prompts_hold_every_slot(runner, fake, clock, marks):
+    runner.config.agent.turn_mode = "auto"    # not the default: a spawn that says "auto" took the key
     runner.config.agent.max_running = 3    # a site that set the key: it still caps
     play(fake, [{"ask": BASH}], [{"ask": BASH}], [{"ask": BASH}], [{"wait_file": "/nonexistent"}])
     waiting = [note(runner, clock) for _ in range(3)]
@@ -7574,7 +7685,8 @@ def test_a_persons_look_starts_at_once_and_takes_no_slot_while_prompts_hold_ever
     tapped = note(runner, clock)
     runner.look(tapped, clock.t)    # Look into it, or Ask Claude on a push
     wait_until(lambda: len(fake.spawns()) == 4)
-    assert state(runner, tapped) == "running" and fake.mode(3) == "default"
+    assert state(runner, tapped) == "running" and marks == [False] * 4 and not runner._procs[tapped].no_words
+    assert set(modes(fake)) == {"auto"}
     assert runner._free_slots() == 0    # it took none: the three prompts still hold all of them
     assert not runner._slot_for_a_note()
     more = stuck_note(runner, clock)
@@ -7765,23 +7877,18 @@ def test_no_pick_up_with_the_agent_off(tmp_path):
 HELD = {"text": "held", "typed": True, "at": 1.0}
 
 
-def a_process(mode="auto", outbox=(), dropped=False):
-    proc = agent_module._Process(1, "session", mode, True, "", False)
+def a_process(outbox=(), dropped=False, scout=False):
+    proc = agent_module._Process(1, "session", True, "", False)
     proc.outbox = list(outbox)
     proc.dropped = dropped
+    proc.scout = scout
     return proc
 
 
-@pytest.mark.parametrize("mode, typed, kept", [("auto", True, True), ("auto", False, False), ("acceptEdits", True, True),
-                                               ("default", True, False), ("dontAsk", True, True)])
-def test_typed_to(mode, typed, kept):
-    assert agent_module._typed_to(a_process(mode), typed) is kept
-
-
-def test_a_word_to_a_scouts_turn_stays_the_looks_in_any_mode():
-    proc = a_process("auto")
-    proc.scout = True
-    assert agent_module._typed_to(proc, True) is False
+@pytest.mark.parametrize("scout, typed, kept", [(False, True, True), (False, False, False), (True, True, False),
+                                                (True, False, False)])
+def test_typed_to_keeps_the_mark_but_for_a_word_to_a_look(scout, typed, kept):
+    assert agent_module._typed_to(a_process(scout=scout), typed) is kept
 
 
 def test_left_is_in_the_order_told_and_skips_an_empty_place():
@@ -7795,9 +7902,10 @@ def test_left_after_a_stop_is_only_what_the_row_held():
     assert agent_module._left(proc, [("a", False)], None) == []
 
 
-@pytest.mark.parametrize("mode, goes_on, typed", [("default", True, False), ("default", False, True), ("auto", True, True)])
-def test_left_outbox_goes_on_only_lifts_nothing(mode, goes_on, typed):
-    assert agent_module._left(a_process(mode, outbox=[("b", True)]), (), None, goes_on=goes_on) == [("b", typed)]
+@pytest.mark.parametrize("scout, goes_on, typed", [(True, True, False), (True, False, True), (False, True, True),
+                                                   (False, False, True)])
+def test_left_outbox_goes_on_makes_only_a_word_to_a_look_the_looks(scout, goes_on, typed):
+    assert agent_module._left(a_process(outbox=[("b", True)], scout=scout), (), None, goes_on=goes_on) == [("b", typed)]
 
 
 # A text-only turn, as WORKING, that dies once the next word written to it is in Claude Code's queue: the word was never
@@ -7826,11 +7934,12 @@ def what_is_held(runner, cid):
     return json.loads(row(runner, cid)["agent_held"])
 
 
-def test_a_word_written_to_a_turn_that_dies_waits_for_the_next_message(runner, fake, clock):
+def test_a_word_written_to_a_turn_that_dies_waits_for_the_next_message(runner, fake, clock, marks):
     """Claude Code had the word in its queue, written during a text-only turn, and never started it (r21: such a word
     waits for the turn's result; r08 and r09: one queued when the CLI dies is at most an enqueue entry, and a `--resume`
     neither runs it nor knows of it), so it waits for the next message bare and typed: no caution, as nothing could have
     read it."""
+    runner.config.agent.turn_mode = "auto"    # not the default: a spawn that says "auto" took the key
     cid = a_dying_turn(runner, fake, clock, GOOD)
     runner.ask(cid, "second words", clock.t)
     settle(runner, clock, cid)
@@ -7841,7 +7950,8 @@ def test_a_word_written_to_a_turn_that_dies_waits_for_the_next_message(runner, f
     runner.ask(cid, "third", clock.t)
     wait_until(lambda: said(fake, 1))
     assert said(fake, 1) == ["second words\n\nthird"]
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"    # a person's word is typed, as ever
+    assert marks == [True, True]    # a person's word is typed, as ever
+    assert set(modes(fake)) == {"auto"}
     settle(runner, clock, cid)
 
 
@@ -7874,27 +7984,31 @@ def test_a_good_end_says_nothing_of_words(runner, fake, clock):
     assert [t for t in texts(runner, cid, "agent") if "last words" in t] == []
 
 
-def test_a_look_after_a_held_word_stays_a_look(runner, fake, clock, tmp_path):
+def test_a_look_after_a_held_word_stays_a_look(runner, fake, clock, tmp_path, marks):
     """The word was folded into the turn the crash cut, so it may have run: it is held untyped, so a tap that means "find
-    out" doesn't re-run it in typed mode."""
+    out" doesn't re-run it as a person's word."""
+    runner.config.agent.turn_mode = "auto"    # not the default: a spawn that says "auto" took the key
     cid = a_turn_dying_after_a_fold(runner, fake, clock, tmp_path, GOOD)
     fold_in(runner, fake, tmp_path, cid, "restart nginx")
     settle(runner, clock, cid)
     assert runner.look(cid, clock.t) is True
     wait_until(lambda: said(fake, 1))
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    assert marks == [True, False]
+    assert set(modes(fake)) == {"auto"}
     assert said(fake, 1) == [agentrules.unproved_message("restart nginx")]
     settle(runner, clock, cid)
 
 
-def test_a_tell_after_a_held_word_stays_strict(runner, fake, clock, tmp_path):
-    """As a look: the folded word may have run, so it is held untyped, and a tell's strict turn carries it as it is."""
+def test_a_tell_after_a_held_word_stays_untyped(runner, fake, clock, tmp_path, marks):
+    """As a look: the folded word may have run, so it is held untyped, and a tell's turn, untyped, carries it as it is."""
+    runner.config.agent.turn_mode = "auto"    # not the default: a spawn that says "auto" took the key
     cid = a_turn_dying_after_a_fold(runner, fake, clock, tmp_path, GOOD)
     fold_in(runner, fake, tmp_path, cid, "restart nginx")
     settle(runner, clock, cid)
     runner.tell(cid, "The tool hk-x was approved.", clock.t)
     wait_until(lambda: said(fake, 1))
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    assert marks == [True, False]
+    assert set(modes(fake)) == {"auto"}
     assert said(fake, 1) == [agentrules.unproved_message("restart nginx") + "\n\nThe tool hk-x was approved."]
     settle(runner, clock, cid)
 
@@ -8015,11 +8129,11 @@ def test_a_written_word_survives_an_end_that_raised(runner, fake, clock, monkeyp
     assert (held["text"], held["typed"]) == ("written, then the end raised", True)
 
 
-def test_a_typed_word_in_the_outbox_of_a_strict_spawn_the_daemon_stop_caught_stays_typed(runner, clock):
+def test_a_typed_word_in_the_outbox_of_a_spawn_nobody_typed_the_daemon_stop_caught_stays_typed(runner, clock):
     """It never began, so the word wasn't told to the process: it keeps its mark, and starts as typed words do."""
     case = runner.store.case(note(runner, clock))
     with runner._lock:
-        proc = runner._claim(case, "", "default", typed=False)
+        proc = runner._claim(case, "", typed=False)
         proc.outbox.append(("typed words", True))
     runner._hold_words(proc, False)
     held = what_is_held(runner, case["id"])
@@ -8028,7 +8142,7 @@ def test_a_typed_word_in_the_outbox_of_a_strict_spawn_the_daemon_stop_caught_sta
 
 
 def test_typed_words_in_queued_take_no_slot(tmp_path, fake, clock, daemon, gate):
-    """A typed word held in `closing`; a restart leaves it `queued`; the one slot is held by a strict turn on a prompt."""
+    """A typed word held in `closing`; a restart leaves it `queued`; the one slot is held by a turn nobody typed, on a prompt."""
     play(fake, closing_run(gate), [{"ask": BASH}], GOOD)
     runner = daemon.boot(max_running=1)
     cid = runner.ask(None, "go", clock.t)
@@ -8038,7 +8152,7 @@ def test_typed_words_in_queued_take_no_slot(tmp_path, fake, clock, daemon, gate)
     assert state(runner, cid) == "queued" and json.loads(row(runner, cid)["agent_held"])["typed"] is True
     other = runner.cases.open_note("a note", now=clock.t, host="hub")
     with runner._lock:
-        proc = runner._claim(runner.store.case(other), "", "default", typed=False)
+        proc = runner._claim(runner.store.case(other), "", typed=False)
     runner._launch(proc, clock.t)
     asked(runner, other)
     for _ in range(5):
@@ -8106,9 +8220,9 @@ def held_now(runner, cid):
 
 
 @either("bare-and-typed", "behind-the-caution-untyped")
-def test_a_crash_with_a_word_written_and_never_started(runner, fake, clock, gate, caps):
+def test_a_crash_with_a_word_written_and_never_started(runner, fake, clock, gate, caps, marks):
     """Kill point: after the write. Claude Code read the word into its queue and never started it, so a crash leaves
-    it bare and typed: the next start sends it as typed, and a look takes it in typed mode. A CLI that says nothing
+    it bare and typed: the next start sends it typed, a look's included. A CLI that says nothing
     holds it behind the caution, untyped, as before."""
     play(fake, [{"text": "working"}, {"wait_file": str(gate)}, {"kill_self": 9}], GOOD, capabilities=caps)
     cid = runner.ask(None, "first", clock.t)
@@ -8125,7 +8239,7 @@ def test_a_crash_with_a_word_written_and_never_started(runner, fake, clock, gate
     assert runner.look(cid, clock.t) is True
     wait_until(lambda: said(fake, 1))
     assert said(fake, 1) == ["never started" if says else agentrules.unproved_message("never started")]
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == ("auto" if says else "default")
+    assert marks == [True, says]
     settle(runner, clock, cid)
 
 
@@ -8158,7 +8272,7 @@ def test_a_word_whose_turn_began_is_not_held_after_a_crash(runner, fake, clock, 
 
 @either("sent-again", "lost")
 @pytest.mark.parametrize("how", ["restart", "hard kill"])
-def test_the_daemons_end_with_a_word_queued_at_a_result(tmp_path, fake, clock, daemon, gate, caps, how):
+def test_the_daemons_end_with_a_word_queued_at_a_result(tmp_path, fake, clock, daemon, gate, caps, how, marks):
     """Kill point: at a `result` with a word still queued (r13, r14, r21 of the probe: the result doesn't cover it). The
     row's copy keeps it past the result, so it is sent again. After a restart it starts as itself, typed: the process's
     end saw the turn end well, so nothing is carried on. After a daemon killed outright no end ran, so the turn is
@@ -8185,7 +8299,7 @@ def test_the_daemons_end_with_a_word_queued_at_a_result(tmp_path, fake, clock, d
         if says:
             wait_until(lambda: said(fake, 1))
             assert said(fake, 1) == ["queued at the result"]
-            assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
+            assert marks == [True, True]
         else:
             assert len(fake.spawns()) == 1
     else:
@@ -8370,7 +8484,7 @@ def test_a_background_tasks_init_with_a_word_waiting(runner, fake, clock, tmp_pa
 def test_lifecycle_frames_that_name_no_line_of_ours_change_nothing(runner):
     """Only `started` and `queued` (the tests below) for a uuid in `stamps` count. Any other state, an unknown uuid, or
     a shape the frame doesn't promise is ignored, and the process keeps the rules of one that says nothing."""
-    proc = agent_module._Process(1, "s", "default", False, "first", True)
+    proc = agent_module._Process(1, "s", False, "first", True)
     first = proc.unseen[0]
     agent_module._stamp(proc, first)
     second = ("second", True)
@@ -8399,7 +8513,7 @@ def test_an_init_and_a_result_before_a_queued_lines_started_take_no_word(runner)
     our line says `started` before the `init` of the turn that line begins, and a result that ran no model turn answered
     none. From the `started` on it is the `started` rule: the line leaves at its own `init`, and a word written at the
     first `init`, queued and never started, stays."""
-    proc = agent_module._Process(1, "s", "default", True, "held words", True)
+    proc = agent_module._Process(1, "s", True, "held words", True)
     note = proc.unseen[0]
     stamp = agent_module._stamp(proc, note)
     runner._on_event(proc, {"type": "command_lifecycle", "command_uuid": stamp, "state": "queued"})
@@ -8424,7 +8538,7 @@ def test_until_a_started_an_init_takes_the_oldest_unless_a_line_is_queued_and_on
     of ours). A result that ran no model turn takes none; a result of a turn takes them all, the key left out counting as
     a turn, from a CLI that said `queued` too: one that never says `started` would otherwise keep every word and start
     the same word again after each good turn."""
-    proc = agent_module._Process(1, "s", "default", False, "first", True)
+    proc = agent_module._Process(1, "s", False, "first", True)
     first = proc.unseen[0]
     stamp = agent_module._stamp(proc, first)
     second = ("second", True)
@@ -8459,7 +8573,7 @@ def test_a_cli_that_says_queued_and_never_started_runs_a_typed_word_once(runner,
 
 def test_only_the_started_entry_leaves_though_an_equal_word_waits_before_it(runner):
     """By identity: the same words typed twice are two entries, and only the one Claude Code started leaves."""
-    proc = agent_module._Process(1, "s", "default", False, "", False)
+    proc = agent_module._Process(1, "s", False, "", False)
     agent_module._stamp(proc, proc.unseen[0])
     proc.unseen.popleft()
     one, two = tuple(["yes", True]), tuple(["yes", True])    # built at run time: equal constants can be one object

@@ -227,6 +227,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: the spec check found that a restart's continuation could repeat a dangerous step with no tap, and that planted text could steer the model into `hk ask`, whose POST set the flag.
 - Original design was wrong because: it stored authority as a lasting fact about a conversation, so anything that set it once raised every later turn.
 - Lesson: derive authority per action from what caused that action, and let only a request that outside text can't make grant more. A mode per spawn needs no flag at all, and so has none to flip.
+- Superseded in part 2026-12-13 by "One permission mode for every turn: the typed mark says only that a person typed":
+  the mode per spawn is superseded (every turn runs in `turn_mode`; `typed_mode` is read as nothing); authority per
+  action comes from the gate that reads intent, which is the classifier in `auto`.
 
 ## 2026-11-05 Turning something off isn't curing it
 - Changed: a housekeepd tool turned off, swapped or removed closes its findings marked on their row (`closed_off`), and the case, the digest and the safe list read the mark. An auto-fix being checked ends `unchecked`, not `worked`. A security case stays open until a person ends it. A swap pauses the safe-list entries of the card it replaces, and the review says so.
@@ -384,8 +387,12 @@ entries go last, in the same commit as the change:
 - Changed: every turn on a suggestion is strict, a typed reply's too. `AgentRunner._claim`, the one place a process is made, gives a case of kind `suggestion` `default`, whatever mode it was handed. The `tap` mark on `agent_held` went, with everything that passed it along: `agent_held` is `{text, typed, at}` again. Accept's words go as typed words go, with no `you` line (`ask(..., you=False)`), so a live process is told, one closing holds them, and a limited case starts now, where a tap held by the limit used to wait.
 - Why we had to change: "each change takes a tap" hung on the mark, and two rounds patched it, each finding more writers that dropped it: the limit's carry-on, a failed start, a stop catching a spawn, a daemon stop's hold, a session gone at `--resume`. Each let Accept's own instruction run in `auto` with no tap, and one reply, a minute apart, ran strict or not by which writer had touched the row.
 - Original design was wrong because: a rule about the case was put on the words. It then held only while every writer of a stored row carried the mark, so each writer was a way to lose it, and a new one would be another. The mark also made Accept wait behind a typed turn, and a person's tap wait for a slot, to protect a process that couldn't be told.
-- Lesson: a rule that must hold on every path goes at the one door all paths pass, read from something no path can lose. When a second round finds another writer that forgot a mark, stop patching and ask where the door is. The 2026-11-05 lesson "A spawn's trigger decides its permission mode" still holds where the trigger is what can be trusted; on a suggestion the text itself is a model's reading of outside pages, so a person's reply is no reason to drop the taps. The cost: a typed reply on a suggestion takes a tap per change, as `auto` does not.
+- Lesson: a rule that must hold on every path goes at the one door all paths pass, read from something no path can lose. When a second round finds another writer that forgot a mark, stop patching and ask where the door is. At the time, the 2026-11-05 lesson "A spawn's trigger decides its permission mode" was held to stand where the trigger is what can be trusted; on a suggestion the text itself is a model's reading of outside pages, so a person's reply was no reason to drop the taps (that half is superseded 2026-12-13: no mode per spawn is left).
 - Later round (scout wrap-up): the same road again. `_scouts` read `agent_held.typed`, a mark on the words that `init` takes away, so a reply cut off after `init` by a restart or a limit came back as the look and closed it `looked` with the reply's text. The door now reads `cases.agent_reply`, written by `_claim` and never cleared.
+- Superseded in part 2026-12-13 by "One permission mode for every turn: the typed mark says only that a person typed": the
+  suggestion example. No turn is strict by its trigger any more, so `_claim`'s override for a suggestion is gone, and a
+  typed reply on a suggestion takes no more taps than any other turn; every turn runs in `turn_mode`. The lesson itself
+  (a rule that must hold on every path goes at the one door they all pass) stands.
 
 ## 2026-11-06 A turn's built-in tools are a named list, not its rules
 - Changed: every spawn of the CLI passes `--tools`: `agentrules.SCOUT_TOOLS` (`Bash`, `Read`) for a scout's own turn, `agentrules.AGENT_TOOLS` for every other. This narrows turns that already shipped: any tool not on the list is gone from a strict and a typed turn alike, among them the session-messaging, cron and routine tools.
@@ -472,6 +479,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: in strict mode every command off a short allow list took a tap. Two notes about one alarm and a battery case drew a flood of prompts in half an hour, nearly all allowed, a deploy among them.
 - Original design was wrong because: a request that fixes go through one approval step became a tap on every command in any turn nobody typed, because those turns read text outsiders can write. Nobody counted the taps, and the question was never put.
 - Lesson: count what a prompt costs before making it the rule. A control a person clicks through is worse than none: it says something was checked. Tap what is rare and matters.
+- Superseded in part 2026-12-13 by "One permission mode for every turn: the typed mark says only that a person typed":
+  `turn_mode` sets the mode of every turn, typed words' too, and not only of those nobody typed and of a suggestion's;
+  `typed_mode` is read as nothing.
 
 ## 2026-11-07 A disk has two limits
 - Changed: `host` reads inode use from the statvfs answer it already had: a finding `inodes:<mount>` at the disks' levels (warn 90 %, fail 95 %), an `inode_pct.<mount>` metric, an Inodes column in the Filesystems table, and the card's disks entry names such a mount as it names one short of space. A filesystem with no inode table (btrfs, vfat) answers 0: its cell is "-", with no metric and no finding.
@@ -2557,3 +2567,34 @@ entries go last, in the same commit as the change:
   without it and see what runs. A refusal reads the verb from the parse the dispatcher acts on (`take_globals` for the
   line, `_tool_words` for `hk tool`, the parse `cmd_tool` reads), never from its own reading of the raw line: where the
   two readings differ, some other check ends up holding the gap, and it goes with whatever it was written for.
+
+## 2026-12-13 One permission mode for every turn: the typed mark says only that a person typed
+- Changed: `[agent] turn_mode` is the permission mode of every turn, whatever started it: typed words, a look, a `tell`,
+  a pick-up, a carry-on, the scout's own turn. `typed_mode`, which set the mode of a spawn from typed words, is read as
+  nothing: a config that has it still loads, whatever its value, as if it were not there. `_claim`'s rule that kept
+  every turn on a suggestion strict (2026-11-06, "A rule that must hold on every path goes at the door they all pass")
+  and, since 2026-11-07 ("A tap nobody reads is no control"), in `turn_mode`, goes with it, since every turn is in that
+  mode now. A word's typed mark keeps its other jobs (a turn it starts begins at once and takes no slot; that turn, and
+  one a typed word is written to, pushes its result past `TYPED_PUSH_S` and its failure is no note outage; a word that
+  reaches the scout's look is the look's), and it is no longer stripped from a reply to a turn in `default`: such a
+  reply keeps its mark across a stop or a restart. On a config with both keys `auto` nothing changes; on `default` for
+  both, only that kept mark; a mixed config's typed turns, other than a suggestion's or a look's (which already did),
+  now run in `turn_mode`.
+- Why we had to change: one mark per word carried two jobs, "a person typed this" and "the next spawn this word starts
+  may run in `typed_mode`", and to stop a reply lifting a strict turn the code stripped the whole mark wherever a word
+  reached a process in `default`. Three review rounds in a row found places where one of the two jobs should have been
+  kept and the other dropped: a typed reply to a strict turn lost its slot exemption and its push, and after a lost
+  session the new start held the reply with its raw mark, so an early end of that start lifted the next turn into
+  `typed_mode`. A step back found no words of the user's asking for the split, the core's own example saying of
+  `default` that it "asks a tap for each command that isn't on the allow list, which is many" (and the scout needing
+  `turn_mode = "auto"`), and the classifier in `auto` already judging each action against the user's message.
+- Original design was wrong because: 2026-11-05's "A spawn's trigger decides its permission mode" chose a mode per spawn
+  from the trigger, and the trigger was read off the same per-word mark that says who typed the words, so that mark
+  became authority as well; beside a judge that reads intent, a mode chosen per spawn is a second gate that only
+  duplicates it, which the 2026-12-13 lessons "No ask rule of ours where a judge that reads intent decides" and "An
+  Allow on a command's text can't be bound to a run" already removed elsewhere.
+- Lesson: where one gate judges every action against the person's own words, every turn gets the same mode, and what
+  started a turn decides only whose it is (when it starts, what it pushes, what its failure counts as). A mark that says
+  a person typed something never also sets the turn's permission mode: a mark with two jobs is stripped for one and
+  loses the other. This supersedes in part 2026-11-05 "A spawn's trigger decides its permission mode" (its mode per
+  spawn): authority per action comes from the gate that reads intent.

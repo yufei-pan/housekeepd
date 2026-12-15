@@ -9,7 +9,7 @@ A word counts as kept when the CLI's stdin read it, the row holds it, or a line 
 can't show:
 - "read" is the pipe, not the turn: a word the fake's reader thread logged and the process then died on counts as kept. So
   "0 lost" speaks only for words still in the pipe at a death (42 of 45,973 with the word fix reverted); the rest of the
-  word fix, and what mode a held word reaches a turn in, are the deterministic tests' to show.
+  word fix, and what mark a held word reaches a turn with, are the deterministic tests' to show.
 - A word still held at the end counts as kept. The harness never shows it reaching a turn.
 - Lost means none of those, on a case with no Stop after the word. Where a Stop came after it, the word is counted apart:
   a Stop drops what waits, as asked. A Stop run has little power: only 733 of 11,202 words came after their case's last
@@ -96,7 +96,7 @@ class Run:
         rng = random.Random(seed)
         self.fake = make_fake_claude(base / "fake", [script(rng) for _ in range(max(1500, int(seconds * SPAWNS_PER_S)))])
         self.config = Config(db=base / "db" / "h.sqlite", socket=base / "s", cli_token=base / "t",
-                             agent=AgentConfig(command=self.fake.path, typed_mode="auto", max_running=3, cwd=str(base / "cwd")))
+                             agent=AgentConfig(command=self.fake.path, max_running=3, cwd=str(base / "cwd")))
         self.config.db.parent.mkdir(parents=True)
         self.store = Store(self.config.db)
         self.hosts = load_hosts(HOSTS_TOML)

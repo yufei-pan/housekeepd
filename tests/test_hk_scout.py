@@ -41,7 +41,7 @@ def make(tmp_path, fake, clock, *, at=datetime.time(5, 30), command=None, max_ru
     config = Config(db=tmp_path / "db" / "h.sqlite", socket=tmp_path / "web.sock", cli_token=tmp_path / "cli.token",
                     timezone="UTC", tokens={"vps": "known-event-token-1"},
                     agent=AgentConfig(command=fake.path if command is None else command, path=("/opt/hk-test-bin",),
-                                      typed_mode="auto", turn_mode="auto", max_running=max_running,
+                                      turn_mode="auto", max_running=max_running,
                                       notes=str(tmp_path / "agent.md")),
                     scout=ScoutConfig(at=at, model="scout-model", effort="high", notes=str(tmp_path / "scout.md"),
                                       reads=("/srv/docs",), max_new=3, max_waiting=10))
@@ -371,7 +371,7 @@ def test_a_general_turn_gets_the_general_rules_prompt_and_tools_not_the_scouts(r
     runner.look(note, clock.t)
     settle(runner, clock, note)
     argv = fake.spawns()[0]["argv"]
-    assert flag(argv, "--permission-mode") == "auto"    # a person's look, strict in `turn_mode` (here auto)
+    assert flag(argv, "--permission-mode") == "auto"    # `turn_mode` (here auto), as every turn
     rules = json.loads(flag(argv, "--settings"))["permissions"]
     assert rules["allow"] == list(agentrules.ALLOW) and rules["ask"] == [] and "Bash(*find / *)" in rules["deny"]
     prompt = flag(argv, "--append-system-prompt")
@@ -381,7 +381,7 @@ def test_a_general_turn_gets_the_general_rules_prompt_and_tools_not_the_scouts(r
     assert row(runner, note)["closed"] is None
 
 
-def test_a_typed_turn_and_a_strict_turn_get_the_general_tools(runner, fake, clock):
+def test_a_typed_turn_and_an_untyped_turn_get_the_general_tools(runner, fake, clock):
     play(fake, GOOD, GOOD)
     typed = runner.ask(None, "hello", clock.t)
     settle(runner, clock, typed)
@@ -392,7 +392,7 @@ def test_a_typed_turn_and_a_strict_turn_get_the_general_tools(runner, fake, cloc
     assert all("--strict-mcp-config" not in s["argv"] for s in fake.spawns())    # their MCP tools take a tap
 
 
-def test_a_typed_reply_uses_typed_mode_and_general_rules(runner, fake, clock):
+def test_a_typed_reply_uses_the_general_rules(runner, fake, clock):
     cid = failed_scout(runner, fake, clock, GOOD)
     runner.ask(cid, "try again your way", clock.t)
     settle(runner, clock, cid)
@@ -604,7 +604,7 @@ def test_a_failed_turn_stays_idle_and_pushes_failing_once(runner, fake, clock):
 
 
 def test_a_scouts_prompt_waits_for_the_user_like_any_turns(runner, fake, clock):
-    """In `turn_mode` (here auto), what isn't allowed asks, as on any turn nobody typed; an answer lets it go on."""
+    """In `turn_mode` (here auto), what isn't allowed asks, as on any turn; an answer lets it go on."""
     play(fake, [{"ask": {"tool": "Bash", "input": {"command": "ssh web1"}, "description": "go there"}, "output": "ok"}]
          + GOOD)
     runner.maybe_scout(clock.t)
@@ -705,6 +705,30 @@ def test_a_word_typed_to_a_live_scout_stays_the_scouts_after_a_restart(runner, f
         assert said(fake, 1) == [agentrules.restart_message("also look at the backups")]
         settle(again, clock, cid)
         assert row(again, cid)["close_reason"] == "looked"
+    finally:
+        again.close()
+
+
+def test_a_word_typed_to_a_live_scout_while_the_daemon_stops_stays_the_looks(runner, fake, clock):
+    """Told while the daemon stops, the word waits unwritten in the look's outbox, and the stop's hold makes it the look's
+    (`_hold_words`), so the restart carries the look on as the look."""
+    play(fake, [{"text": "working"}, {"tool": "Bash", "input": {"command": "hk status"}, "seconds": 60}], GOOD)
+    runner.maybe_scout(clock.t)
+    cid = the_scout(runner)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    runner._closed.set()    # the daemon's stop
+    runner.ask(cid, "also look at the backups", clock.t)
+    held = json.loads(row(runner, cid)["agent_held"])
+    assert held["text"] == "also look at the backups" and held["typed"] is False
+    again = restarted(runner)
+    try:
+        wait_until(lambda: len(fake.spawns()) == 2)
+        assert is_the_scouts(fake.spawns()[1])
+        wait_until(lambda: said(fake, 1))
+        assert said(fake, 1) == [agentrules.restart_message("also look at the backups")]
+        assert len(said(fake, 0)) == 1    # the old process, gone now, never took it: only the look's first message
+        settle(again, clock, cid)
+        assert row(again, cid)["close_reason"] == "looked" and row(again, cid)["agent_reply"] == 0
     finally:
         again.close()
 

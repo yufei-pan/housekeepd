@@ -27,9 +27,10 @@ def fake(tmp_path):
 
 @pytest.fixture
 def engine(tmp_path, fake):
+    # `turn_mode` is "auto", not the default, so a spawn that says "auto" took the key
     e = make_engine(tmp_path, agent_tools=tmp_path / "agent-tools", proposals=tmp_path / "frozen",
                     socket=tmp_path / "web.sock", cli_token=tmp_path / "cli.token",
-                    agent=AgentConfig(command=fake.path, path=("/opt/hk-test-bin",), typed_mode="auto"))
+                    agent=AgentConfig(command=fake.path, path=("/opt/hk-test-bin",), turn_mode="auto"))
     yield e
     e.agent.close()
     e.close()
@@ -306,7 +307,7 @@ def test_a_scheduled_tool_that_says_it_only_reads_is_not_called_harmless(engine)
     assert got["Says it only reads; housekeepd can't check that"] is True    # the tool's word, in amber
     assert got["Runs by itself every 1 h as root on hub"] is True    # after Approve, with no tap
     assert got["On triage's belt: the triage model can run it with no tap"] is True    # the triage model's, not Claude's
-    assert got["Claude can run it with no tap through `hk read`"] is True    # a strict turn's, for any read tool
+    assert got["Claude can run it with no tap through `hk read`"] is True    # an allow rule's, in any mode, for any read tool
     assert not any(t.startswith(("Only reads", "Runs on ", "Runs every")) for t in got)
 
 
@@ -494,17 +495,17 @@ def test_reject_closes_and_tells_the_parent_not_to_propose_again(engine, fake):
     assert case["closed"] == NOW + 3 and case["close_reason"] == "rejected: too broad for me"
     text, mode = told(engine, fake, cid)
     assert text == tool_verdict_message("mine", False, "too broad for me") and "Don't propose it again" in text
-    assert mode == "default"
+    assert mode == "auto"
     assert not installed(engine).exists()
     assert not [ln for ln in engine.store.lines(cid) if ln["kind"] == "you" and "rejected" in ln["text"]]
 
 
-def test_approve_tells_the_parent_with_a_strict_turn(engine, fake):
+def test_approve_tells_the_parent_in_turn_mode(engine, fake):
     cid = parent_case(engine, fake)
     made = propose(engine, parent=cid)
     engine.proposals.approve(made["proposal"], "page", NOW + 3)
     text, mode = told(engine, fake, cid)
-    assert text == tool_verdict_message("mine", True, "") and mode == "default"
+    assert text == tool_verdict_message("mine", True, "") and mode == "auto"
 
 
 def test_no_parent_starts_no_turn(engine, fake):

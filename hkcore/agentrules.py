@@ -10,7 +10,7 @@ from hkcore.cases import KEPT_WORDS
 ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
          "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk settle:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)",
          "Read(//var/log/**)", "Read(//etc/**)", "Read(//proc/**)", "Read(//sys/**)", "Read(//usr/**)")
-# The scout runs in `[agent] turn_mode`, like every turn nobody typed, so the same classifier guards it in `auto`.
+# The scout runs in `[agent] turn_mode`, as every turn does, so the same classifier guards it in `auto`.
 # No system paths: `hk read` reaches every host. `[scout] reads` come after these, and nothing of the site's allow.
 # Its two writes: `hk suggest`, and `hk hold`, whose every check is the server's (Engine.hold; the run door refuses a
 # run of the hold tool that names a case, `hk run update-hold` from any turn, the scout's included: a turn holds with
