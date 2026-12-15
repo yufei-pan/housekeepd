@@ -38,8 +38,8 @@ class RulesError(Exception):
 
 
 # Walks of the whole tree, which reach every off_limits entry with no text an off_limits deny could match, and wake the
-# disks behind them: refused in every mode, since none is ever right (the star forms assume `\*` is a literal star,
-# not yet probed: see below). Not caught by a rule of ours, and left to the mode
+# disks behind them: refused in every mode, since none is ever right (the star forms rest on `\*` being a literal star:
+# see below). Not caught by a rule of ours, and left to the mode
 # and the notes (the common spellings are caught, not every walk): `du /`, `grep -r x /` and the like, since a bare ` /`
 # is also `cd /`, `df /`, a path in a search pattern and division in `awk` (27 of those 30 days' prompts were such, from
 # an ask on them); a glob that is not a star right after the slash (`/dis*`, `/disk?/`); `find` with an option before
@@ -47,9 +47,10 @@ class RulesError(Exception):
 # ("Read-only commands") says its built-in read-only set runs without a prompt on paths in the working directories and,
 # in auto mode, "can also wait for the classifier's review" (it doesn't say when they don't); for Manual mode, which is
 # `default`, it says "most of these commands prompt" on "Paths outside your working directories" and doesn't say which
-# (`du` is in the set): the turn's mode decides, and no real walk of the root has been seen either way. `\*` as a literal star in the rule syntax is assumed, not yet probed (the page
-# documents `*` as the only wildcard, with no escape; if `\*` is no literal star the one ` /\**` matches nothing): that
-# one rule would cover `/*`, `/**`, `/*/` and `/*/x`. Its side effect: a command that holds ` /*` anywhere, a C comment
+# (`du` is in the set): the turn's mode decides, and no real walk of the root has been seen either way.
+# `\*` acts as a literal star in ` /\**`: one real turn (Claude Code 2.1.347, 2026-12-14) had `echo x /*` refused and
+# `echo x /etc` run (the page documents `*` as the wildcard and mentions no escape). By the pattern that one rule covers
+# `/*`, `/**`, `/*/` and `/*/x`; only `/*` was seen. Its side effect: a command that holds ` /*` anywhere, a C comment
 # in a heredoc included, is refused.
 ROOT_WALKS = ("Bash(*find / *)", "Bash(*find /)", "Bash(* /\\**)")
 
@@ -81,9 +82,9 @@ def whole_tree_rules(trees):
     off_limits deny sees it because the command never says so. These protect the disks behind an off_limits entry (a
     walk wakes them), not secrets. The path stands alone as an argument, with or without its slash, last or followed by
     more words (`* /srv`, `* /srv *`, `* /srv/`, `* /srv/ *`), or with a star glued to it or right after its slash, and
-    anything after the star (`* /srv\\**`, `* /srv/\\**`: `/srv*`, `/srv/*`, `/srv/*/`, `/srv/**`, written `\\*`, which we
-    assume is a literal star in Claude Code's rule syntax: not yet probed, and its permissions page documents `*` as the
-    only wildcard, with no escape; if `\\*` is no literal star these two match nothing). It deliberately doesn't catch
+    anything after the star (`* /srv\\**`, `* /srv/\\**`: `/srv*`, `/srv/*`, `/srv/*/`, `/srv/**`, written `\\*`, read
+    as a literal star as Claude Code read it in ` /\\**` on one real turn (2.1.347, 2026-12-14); these two forms are
+    not probed themselves, and if `\\*` is no literal star here they match nothing). It deliberately doesn't catch
     `/srv/foo`, a quoted or `//srv` spelling, a glob that is not a star at that place (`/sr?`), or a command that
     reaches the tree from its working folder (`cd x && grep -r y .`): that stays with the approved limit on patterns. A
     command whose words name the tree whole, `hk tell "see /srv for it"` included, is refused, and the turn rewords it."""
@@ -109,8 +110,8 @@ def skipped_off_limits_lines(hosts):
 
 
 def deny_rules(hosts):
-    """What the agent may never run, each refused with no prompt in every mode (the star forms assume that `\\*` is a
-    literal star in Claude Code's rule syntax, not yet probed). First each host's off_limits, which
+    """What the agent may never run, each refused with no prompt in every mode (the star forms read `\\*` as a
+    literal star, as Claude Code did for ` /\\**` on one real turn, 2026-12-14). First each host's off_limits, which
     protect disks a read or a walk would wake, not secrets: each gets the Bash form (`cat`, `ls` and `cd` need it) and
     the Read form, as the path itself and as everything under it. An entry with nothing in it but slashes and stars
     would deny every command, so it makes no rule (the prompt still lists it). Then the walks of the root

@@ -581,7 +581,8 @@ is never right, and leave the rest to the mode, the classifier in `auto`, but fo
 prompt nobody reads guards nothing. A turn's run of a tool only a person starts (`hk run reboot`) is the mode's too, like any command. Refused with no prompt: each
 host's off-limits paths, `find /`, a star right after a root slash (`/*`, `/**`, `/*/x`), and a command that names an
 off-limits path's parent folder whole, or with a star glued to it or right after its slash (`ls /srv`, `ls /srv*`,
-`ls /srv/*`); the star forms rely on `\*` meaning a literal star in Claude Code's rule syntax, which is not yet probed.
+`ls /srv/*`); the star forms rely on `\*` meaning a literal star in Claude Code's rule syntax, as it did for ` /\**`
+on one real turn (Claude Code 2.1.347, 2026-12-14); the forms after a folder name are not probed themselves.
 A deny matches words, so a command whose text holds them only to search or to say them is refused too (a C comment's
 ` /*` in a heredoc, say), and the turn rewords it. A `du /` or a `grep -r x /` is stopped by no rule of ours, so the
 turn's mode decides: in `auto` it can wait for the classifier's review (Claude Code's permissions page, "Read-only

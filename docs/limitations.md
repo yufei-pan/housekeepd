@@ -170,9 +170,10 @@ change takes it. Reviewers read this first and don't raise these again.
   and a command that names the path's parent folder whole, or with a star glued to it or right after its slash, are
   refused as written (a quoted `"/srv"` or a `//srv` is not), and the refusals match words, so a command that only names
   the folder (a message such as `hk tell "the disks under /srv are fine"`) is refused too: the turn rewords it, and no
-  prompt can allow it (the star forms assume that `\*` is a literal star in Claude Code's rule syntax, which is not yet
-  probed; if it is not, they refuse nothing); one that names the root with a bare ` /` (`du /`, `grep -r x /`) is stopped by no rule of ours since
-  2026-12-13, so the turn's mode decides: in auto mode it can wait for the classifier's review (Claude Code's
+  prompt can allow it (the star forms read `\*` as a literal star, as one real turn on Claude Code 2.1.347 showed for
+  ` /\**` on 2026-12-14; the forms after a folder name are not probed themselves, and if `\*` is no literal star there
+  they refuse nothing); one that names the root with a bare ` /` (`du /`, `grep -r x /`) is stopped by no rule of
+  ours since 2026-12-13, so the turn's mode decides: in auto mode it can wait for the classifier's review (Claude Code's
   permissions page, "Read-only commands": its read-only set runs without a prompt on paths in the working directories
   and, in auto mode, "can also wait for the classifier's review"; the page doesn't say when it doesn't; for default
   (Manual mode) it says most of these commands prompt on paths outside the working directories, and doesn't say which
@@ -191,7 +192,8 @@ change takes it. Reviewers read this first and don't raise these again.
   so it is no approval of this text; the 2026-11-04 approval is of the earlier wording.) The CLI token's routes to the
   answer to a prompt and to the approval or rejection of a proposed tool, beside the run endpoint the question named,
   and the sentence on a glob that only expands to an off-limits path (`ls -d /srv/p*`), added after "Accept stands":
-  2026-12-13, chief's decision (not the user's words; the user may reverse it).
+  2026-12-13, chief's decision (not the user's words; the user may reverse it). The star forms' words were narrowed on
+  2026-12-14 after a real turn; the approvals above are of their earlier wording, "not yet probed".
 
 ### Turns taken in a terminal aren't on the page
 - Kind: known limitation.
