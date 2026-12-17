@@ -101,9 +101,8 @@ change takes it. Reviewers read this first and don't raise these again.
   today (an approved limitation), so this widens that a little: UDP only, inside the ephemeral range, and only for
   programs you've already approved." Built at the user's pick of 2026-12-12, "Build the general form" ("One finding and one
   tap per program that uses random ports, on any host"). Widened to the amber before a tap and to the unlisted fixed
-  ports in the range: 2026-12-12, decided on the user's behalf,
-  in the direction of the 2026-11-26 suggestion's own words ("A game
-  session would then raise at most one case per program").
+  ports in the range: 2026-12-12, decided on the user's behalf, in the direction of the 2026-11-26 suggestion's own
+  words ("A game session would then raise at most one case per program").
 
 ### A site `[params]` replaces the public tool's whole table
 - Kind: known limitation.
@@ -150,14 +149,14 @@ change takes it. Reviewers read this first and don't raise these again.
   for everything literally is just more dangerous because absolutely no one is going to read every single one of them";
   2026-11-07, "Stay root": "Turns keep every root ability, including ssh, restarts and deploys. Keys stay readable,
   guarded only by the model, its instructions and the redaction hook; the deny rules for secrets go, since they never
-  stopped a glob."; 2026-12-13, the user, for `hk` writes: "Accept (Recommended)", the option's text:
-  "The limitation entry says the classifier judges hk writes; no taps."; and for a turn's reboot: "The classifier
-  (Recommended)": "The classifier decides, told to stop a reboot your message did not ask for. Your Node Reboot rule
-  then works for turns: a remote node with a pending security reboot reboots with no tap. You give up the certain
-  tap: a turn nobody typed (the nightly scout, a case housekeepd opened) could reboot such a node at an hour [you]
-  would not pick." (The earlier approvals are of the earlier wording.) The three listed after closing a case
-  (accepting a suggestion, teaching triage from a case, turning a tool back on), which the question the user answered
-  did not name: 2026-12-13, decided on the user's behalf (not their words; they may reverse it).
+  stopped a glob."; 2026-12-13, the user, for `hk` writes: "Accept (Recommended)", the option's text: "The limitation
+  entry says the classifier judges hk writes; no taps."; and for a turn's reboot: "The classifier (Recommended)": "The
+  classifier decides, told to stop a reboot your message did not ask for. Your Node Reboot rule then works for turns:
+  a remote node with a pending security reboot reboots with no tap. You give up the certain tap: a turn nobody typed
+  (the nightly scout, a case housekeepd opened) could reboot such a node at an hour [you] would not pick." (The earlier
+  approvals are of the earlier wording.) The three listed after closing a case (accepting a suggestion, teaching triage
+  from a case, turning a tool back on), which the question the user answered did not name: 2026-12-13, decided on the
+  user's behalf (not their words; they may reverse it).
 
 ### The agent runs as root, and its rules narrow it without walling it in
 - Kind: known limitation.
@@ -186,16 +185,15 @@ change takes it. Reviewers read this first and don't raise these again.
   (`ls -d /srv/p*`) and `find` with an option before the `/` (`find -L /`) are no refusals either; an off-limits entry in the root itself has no parent folder to refuse.
 - Why: an unprivileged agent would lose `claude --resume` from the user's root terminal and most of its reach.
 - Revisit when: an unprivileged agent would still be useful.
-- Approved: 2026-11-04, "Accept, write it down (Recommended)"; 2026-12-13, the user, of this text,
-  told the stall: "Accept stands (Recommended)": "The three ask rules go; a du / or grep -r / by a turn is stopped only
-  by the turn's notes, and may wake those disks with a possible short stall of the pool SSDs. In 30 days the rules
-  caught 27 commands, none such a walk." (Their first "Accept (Recommended)" that day was on wording since withdrawn,
+- Approved: 2026-11-04, "Accept, write it down (Recommended)"; 2026-12-13, the user, of this text, told the stall:
+  "Accept stands (Recommended)": "The three ask rules go; a du / or grep -r / by a turn is stopped only by the
+  turn's notes, and may wake those disks with a possible short stall of the pool SSDs. In 30 days the rules caught
+  27 commands, none such a walk." (Their first "Accept (Recommended)" that day was on wording since withdrawn,
   so it is no approval of this text; the 2026-11-04 approval is of the earlier wording.) The CLI token's routes to the
   answer to a prompt and to the approval or rejection of a proposed tool, beside the run endpoint the question named,
   and the sentence on a glob that only expands to an off-limits path (`ls -d /srv/p*`), added after "Accept stands":
-  2026-12-13, decided on the user's behalf (not their words; they may reverse it).
-  The star forms' words were narrowed on
-  2026-12-14 after a real turn; the approvals above are of their earlier wording, "not yet probed".
+  2026-12-13, decided on the user's behalf (not their words; they may reverse it). The star forms' words were narrowed
+  on 2026-12-14 after a real turn; the approvals above are of their earlier wording, "not yet probed".
 
 ### Turns taken in a terminal aren't on the page
 - Kind: known limitation.
@@ -231,8 +229,8 @@ change takes it. Reviewers read this first and don't raise these again.
   close the window; holding the reply until its first model output could too, at the cost of a repeat at a restart in
   that second or two.
 - Revisit when: this happens in practice, or Claude Code documents that it drops a message id it already has.
-- Approved: 2026-11-05, "Accept, write it down (Recommended)". Narrowed 2026-11-17, decided on the
-  user's behalf (not their words; they may reverse it): option A, "replace the entry with this narrower one".
+- Approved: 2026-11-05, "Accept, write it down (Recommended)". Narrowed 2026-11-17, decided on the user's behalf (not
+  their words; they may reverse it): the option "replace the entry with this narrower one".
 
 ### A lost answer to Send, then Send again, sends the words twice
 - Kind: known limitation.
@@ -475,15 +473,14 @@ change takes it. Reviewers read this first and don't raise these again.
   Added 2026-11-12, the missing tunnel-programs list among the causes ("Accept both (Recommended)"): asked "housekeepd
   tunnel cards: the reviews found two states where the Security card closes an open tunnel finding (a publication you
   haven't tapped Expected yet) about 10 minutes later, while frp may still be publishing it. (a) The tunnel-programs
-  list goes missing: your [earlier] pick made that 'targets not known',
-  the state whose closing you approved on 11-11 for an
-  unreadable config. The CVE watch still counts every listener as exposed then. (b) An include file is removed without
-  restarting frpc: your [earlier] pick accepted 'no config-changed line',
-  but the question didn't say its findings close. Both
-  are warn findings, so closing sends no push. Keeping them open needs a per-finding 'couldn't look' in the engine,
-  which doesn't exist: its only one is a whole incomplete run, which also blocks a new host's first baseline. What
-  should happen?", where that option read "Written as known limitations with today's date: (a) added to the 11-11
-  entry's causes, (b) added to the [include-file] entry. Revisit when the engine gets a per-finding 'couldn't look'.".
+  list goes missing: your [2026-11-11] pick made that 'targets not known', the state whose closing you approved on 11-11
+  for an unreadable config. The CVE watch still counts every listener as exposed then. (b) An include file is removed
+  without restarting frpc: your [2026-11-12] pick accepted 'no config-changed line', but the question didn't say its
+  findings close. Both are warn findings, so closing sends no push. Keeping them open needs a per-finding 'couldn't
+  look' in the engine, which doesn't exist: its only one is a whole incomplete run, which also blocks a new host's first
+  baseline. What should happen?", where that option read "Written as known limitations with today's date: (a) added to
+  the 11-11 entry's causes, (b) added to the [An include file removed after a tunnel started] entry. Revisit when the
+  engine gets a per-finding 'couldn't look'.".
 
 ### A different program on a published port doesn't push by its tunnel key
 - Kind: known limitation.
@@ -649,35 +646,33 @@ change takes it. Reviewers read this first and don't raise these again.
   Added 2026-11-12, what the removal does to the open findings ("Accept both (Recommended)"): asked "housekeepd tunnel
   cards: the reviews found two states where the Security card closes an open tunnel finding (a publication you haven't
   tapped Expected yet) about 10 minutes later, while frp may still be publishing it. (a) The tunnel-programs list goes
-  missing: your [earlier] pick made that 'targets not known',
-  the state whose closing you approved on 11-11 for an unreadable
-  config. The CVE watch still counts every listener as exposed then. (b) An include file is removed without restarting
-  frpc: your [earlier] pick accepted 'no config-changed line',
-  but the question didn't say its findings close. Both are warn
-  findings, so closing sends no push. Keeping them open needs a per-finding 'couldn't look' in the engine, which doesn't
-  exist: its only one is a whole incomplete run, which also blocks a new host's first baseline. What should happen?",
-  where that option read "Written as known limitations with today's date: (a) added to the 11-11 entry's causes, (b)
-  added to the [include-file] entry. Revisit when the engine gets a per-finding 'couldn't look'.".
-  Added 2026-11-12, the CVE side ("Accept it too (Recommended)"): asked "housekeepd tunnel cards, the CVE side of your
-  'Accept both' case (b), which my question left out: when an include file is deleted but frpc isn't restarted, frp
-  keeps publishing that include's services, yet the CVE watch also stops counting them as reachable through the tunnel.
-  So a high-rated remote CVE in such a service stops counting as exposed: its open cve:net finding closes about 10
-  minutes later (a Resolved push if it had pushed), while the service is still reachable until frpc restarts. After the
-  restart the service is really gone, so the window is from the delete to the restart. Case (a), the missing list,
-  doesn't have this problem: there every listener counts. What should happen?", where that option read "Written into the
+  missing: your [2026-11-11] pick made that 'targets not known', the state whose closing you approved on 11-11 for
+  an unreadable config. The CVE watch still counts every listener as exposed then. (b) An include file is removed
+  without restarting frpc: your [2026-11-12] pick accepted 'no config-changed line', but the question didn't say
+  its findings close. Both are warn findings, so closing sends no push. Keeping them open needs a per-finding
+  'couldn't look' in the engine, which doesn't exist: its only one is a whole incomplete run, which also blocks
+  a new host's first baseline. What should happen?", where that option read "Written as known limitations with
+  today's date: (a) added to the 11-11 entry's causes, (b) added to the [An include file removed after a tunnel
+  started] entry. Revisit when the engine gets a per-finding 'couldn't look'.". Added 2026-11-12, the CVE side
+  ("Accept it too (Recommended)"): asked "housekeepd tunnel cards, the CVE side of your 'Accept both' case (b),
+  which my question left out: when an include file is deleted but frpc isn't restarted, frp keeps publishing that
+  include's services, yet the CVE watch also stops counting them as reachable through the tunnel. So a high-rated
+  remote CVE in such a service stops counting as exposed: its open cve:net finding closes about 10 minutes later
+  (a Resolved push if it had pushed), while the service is still reachable until frpc restarts. After the restart
+  the service is really gone, so the window is from the delete to the restart. Case (a), the missing list, doesn't
+  have this problem: there every listener counts. What should happen?", where that option read "Written into the
   same known limitation with today's date. The window only lasts until frpc restarts, and someone removing an include
   usually restarts it. Revisit with the per-finding 'couldn't look'.".
   Added 2026-11-12, the facts of the line above corrected ("Stands (Recommended)"): asked "housekeepd tunnel cards: a
-  correction to the facts in my last tunnel question (your [answer] 'Accept it too').
-  I said a removed include's open cve:net
-  finding closes about 10 minutes later with a Resolved push if it had pushed. Checked in the code, that's wrong on both
-  counts. The CVE watch runs every 6 hours and a finding closes at its second missing run, so it closes 6 to 12 hours
-  after the include is deleted. cve:net findings are warnings, so the close is silent: Resolved only follows a pushed
-  failure. The inventory's rows also drop their 'exposed through the tunnel' flag at its next run (also every 6 hours),
-  which my question didn't mention. Either way the service is still reachable until frpc restarts, and if frpc restarts
-  first nothing closes wrongly. Does your pick stand with these facts?", where that option read "Written into the same
-  known limitation with these facts (6 to 12 hours, a silent close, the inventory flag too), today's date and both
-  questions quoted. Revisit with the per-finding 'couldn't look'.".
+  correction to the facts in my last tunnel question (your [2026-11-12] 'Accept it too'). I said a removed include's
+  open cve:net finding closes about 10 minutes later with a Resolved push if it had pushed. Checked in the code, that's
+  wrong on both counts. The CVE watch runs every 6 hours and a finding closes at its second missing run, so it closes 6
+  to 12 hours after the include is deleted. cve:net findings are warnings, so the close is silent: Resolved only follows
+  a pushed failure. The inventory's rows also drop their 'exposed through the tunnel' flag at its next run (also every
+  6 hours), which my question didn't mention. Either way the service is still reachable until frpc restarts, and if frpc
+  restarts first nothing closes wrongly. Does your pick stand with these facts?", where that option read "Written into
+  the same known limitation with these facts (6 to 12 hours, a silent close, the inventory flag too), today's date and
+  both questions quoted. Revisit with the per-finding 'couldn't look'.".
 
 ### A sandbox, an unasked container or a chroot tree is judged by nothing for the CVE watch
 - Kind: known limitation.
@@ -778,8 +773,8 @@ change takes it. Reviewers read this first and don't raise these again.
   beyond loopback in a container whose network has a VPN interface (tun or wg) as exposed, named `vpn` (a few lines; a
   false label wherever no port is forwarded)." A VPN interface became one of the watch's ways in, which counts more
   programs as exposed, never fewer. OpenVPN's in-tree `ovpn` device and an interface whose kind can't be read counting
-  as a VPN, and the tailnet's `tailscale0` left out by its name: 2026-12-05, decided on the user's behalf
-  (not their words; they may reverse it).
+  as a VPN, and the tailnet's `tailscale0` left out by its name: 2026-12-05, decided on the user's behalf (not their
+  words; they may reverse it).
 
 ### A container whose interfaces' kind can't be read counts as behind a VPN
 - Kind: known limitation.
@@ -1026,8 +1021,8 @@ change takes it. Reviewers read this first and don't raise these again.
   words". Showing the held case to the look would let it push early.
 - Revisit when: it happens more than once a month.
 - Approved: 2026-11-06, "Accept, write it down (Recommended)". Widened 2026-11-16 to the timing case below, decided
-  on the user's behalf (not their words; they may reverse it): "Accept, and widen the held-filing limitation
-  (Recommended)".
+  on the user's behalf (not their words; they may reverse it):
+  "Accept, and widen the held-filing limitation (Recommended)".
 
 ### A look's security item that names an open security case doesn't push
 - Kind: known limitation.
@@ -1042,8 +1037,8 @@ change takes it. Reviewers read this first and don't raise these again.
   repeated pushes wear the alert down.
 - Revisit when: a look's line on a security case turns out to be about another matter, or a run shows the model naming
   the wrong case.
-- Approved: 2026-11-16, decided on the user's behalf (not their words; they may reverse it): "Accept, write it down
-  (Recommended)".
+- Approved: 2026-11-16, decided on the user's behalf (not their words; they may reverse it):
+  "Accept, write it down (Recommended)".
 
 ### A known item that goes and comes back stays silent
 - Kind: known limitation.
@@ -1067,7 +1062,7 @@ change takes it. Reviewers read this first and don't raise these again.
   changes something.
 - Revisit when: this happens in practice, or Claude Code documents that it drops a message id it already has.
 - Approved: 2026-11-06, "Keep and resend, write it down (Recommended)". Narrowed 2026-11-17, decided on the user's
-  behalf (not their words; they may reverse it): option A, "replace the entry with the narrower one".
+  behalf (not their words; they may reverse it): the option "replace the entry with the narrower one".
 
 ### A crash of housekeepd just after a turn ends carries the turn on once more
 - Kind: known limitation.
@@ -1082,7 +1077,7 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: nothing runs at a hard kill, so the row can only say what was written while the process lived, and a row that
   calls a live process's turn over drops the turn whenever the process starts another; a repeat is better than a loss.
 - Revisit when: it is seen in practice.
-- Approved: 2026-11-22, decided on the user's behalf (not their words; they may reverse it): option A,
+- Approved: 2026-11-22, decided on the user's behalf (not their words; they may reverse it): the option
   "approve it as written".
 
 ### A Stop that gets no answer to its cancel names none of the words it sent
@@ -1099,17 +1094,15 @@ change takes it. Reviewers read this first and don't raise these again.
   Code's `command_lifecycle` messages than the `started` housekeepd reads (since 2026-11-17, for its held words). On the
   2.1.325 probes the answer came in 2 to 9 ms after its init, during a running tool and during model output.
 - Revisit when: the cancel's answer is measured over 1 s during a tool, a Claude Code without the cancel is in use, or
-  the sentence is seen after a good turn closes. Since 2026-11-17 one clause could drop it
-  when every written line was started
-  and the interrupt was written (not when stdin was already closed), with a test: its own change, not built (decided on
-  the user's behalf, 2026-11-17).
-- Approved: 2026-11-15, decided on the user's behalf (not their words; they may reverse it): "On the
-  no-answer path the Stop line says the cancel wasn't confirmed and names nothing there; the normal case stays as built.
-  The known limitation that comes with it is approved as [a decision on the user's behalf]:
-  on that path a word Claude Code did cancel
-  isn't named, and a tap in the second after a good turn closes can show the sentence when nothing will run; revisit when
-  the cancel answer is measured over 1 s during a tool, or a Claude Code without the cancel is in use." Kept as it is
-  2026-11-17, decided on the user's behalf (not their words; they may reverse it): option A, the clause not
+  the sentence is seen after a good turn closes. Since 2026-11-17 one clause could drop it when every written line was
+  started and the interrupt was written (not when stdin was already closed), with a test: its own change, not built
+  (decided on the user's behalf, 2026-11-17).
+- Approved: 2026-11-15, decided on the user's behalf (not their words; they may reverse it): "On the no-answer
+  path the Stop line says the cancel wasn't confirmed and names nothing there; the normal case stays as built.
+  The known limitation that comes with it is approved as [a decision on the user's behalf]: on that path a word Claude
+  Code did cancel isn't named, and a tap in the second after a good turn closes can show the sentence when nothing will
+  run; revisit when the cancel answer is measured over 1 s during a tool, or a Claude Code without the cancel is in
+  use." Kept as it is 2026-11-17, decided on the user's behalf (not their words; they may reverse it): the clause not
   built.
 
 ### An agent turn can message your other live Claude sessions
@@ -1517,7 +1510,7 @@ change takes it. Reviewers read this first and don't raise these again.
   base64 included: see "A base64, hex or dump copy of a known value or a key is not read"): decode each layer once,
   match the known values in the decoded text, and map each hit back to the text as written. That would also end the
   backtracking of a stored value with 16 or more `"` in a row against runs of `\"`, exponential today (no real stored
-  value has such a run, and a scan's deadline bounds it). No such version is planned.
+  value has such a run). No such version is planned.
 - Revisit when: one of these mixes is seen in a run's output, a push or a turn.
 - Approved: 2026-11-14, the maintainer picked "Write all six (Recommended)": the deferred redaction entries whose next
   version the maintainer's rule of 2026-11-13 ended ("we build to prevent accidental key leak. We do not cover every
@@ -1745,8 +1738,8 @@ change takes it. Reviewers read this first and don't raise these again.
   The rebooting updater this was written for does not reboot after a failed step: it stops on the error (read
   2026-11-16), so it takes another reboot to hide a failure.
 - Revisit when: such a close is seen, or such a host gets a journal that survives reboots.
-- Approved: 2026-11-16, decided on the user's behalf (not their words; they may reverse it): "Accept, write it down
-  (Recommended)".
+- Approved: 2026-11-16, decided on the user's behalf (not their words; they may reverse it):
+  "Accept, write it down (Recommended)".
 
 ### A dnf host without dnf-plugins-core shows its Updates card as one line
 - Kind: known limitation.
@@ -1759,8 +1752,8 @@ change takes it. Reviewers read this first and don't raise these again.
   Making the missing command a finding of its own would give the reboot check a third answer, for a state no watched
   host was in on 2026-11-17.
 - Revisit when: a host is seen in that state.
-- Approved: 2026-11-17, decided on the user's behalf (not their words; they may reverse it): option A, a known
-  limitation with a README line.
+- Approved: 2026-11-17, decided on the user's behalf (not their words; they may reverse it): a known limitation with a
+  README line.
 
 ### A newer kernel of another kind gets no reboot note
 - Kind: known limitation.
@@ -1774,8 +1767,8 @@ change takes it. Reviewers read this first and don't raise these again.
   loader's config; comparing every kind instead would put a note with a Reboot button on a host whose default is the
   running kind, on every run.
 - Revisit when: a watched host has two kernel kinds.
-- Approved: 2026-11-17, decided on the user's behalf (not their words; they may reverse it): option A, a known
-  limitation with a README line.
+- Approved: 2026-11-17, decided on the user's behalf (not their words; they may reverse it): a known limitation with a
+  README line.
 
 ### A kernel downgraded by hand gets no reboot note
 - Kind: known limitation.
@@ -1789,8 +1782,8 @@ change takes it. Reviewers read this first and don't raise these again.
   guessing); telling a hand downgrade from an upgrade needs pacman's record of which folder a package owns, a read this
   design removed on purpose.
 - Revisit when: it is seen on a watched host.
-- Approved: 2026-11-17, decided on the user's behalf (not their words; they may reverse it): option A, a known
-  limitation with a README line.
+- Approved: 2026-11-17, decided on the user's behalf (not their words; they may reverse it): a known limitation with a
+  README line.
 
 ### A container with a kernel package installed reads a reboot as pending
 - Kind: known limitation.
@@ -1803,8 +1796,8 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: the folders and `/boot` can't tell a container from a host; telling them apart needs one more read (systemd's
   `/run/systemd/container`), not tried on a real container, for a shape no host has been seen in.
 - Revisit when: a watched host is a container with a kernel package installed.
-- Approved: 2026-11-17, decided on the user's behalf (not their words; they may reverse it): option A, a known
-  limitation with a README line.
+- Approved: 2026-11-17, decided on the user's behalf (not their words; they may reverse it): a known limitation with a
+  README line.
 
 ### On a pacman host the tracker's kernel groups are matched to the installed kernel package, not the running kernel
 - Kind: known limitation.
@@ -1900,8 +1893,8 @@ change takes it. Reviewers read this first and don't raise these again.
   they show after every run, but notes from steps that upgrade would still be gated. Retries are rare: 5 causes of a
   failed run in about 190 runs on the fleet this was built for, 2026-11-01 to 11-22.
 - Revisit when: a Retry hides a note the operator needed.
-- Approved: 2026-11-22, decided on the user's behalf (not their words; they may reverse it): option A, a known
-  limitation with a README line.
+- Approved: 2026-11-22, decided on the user's behalf (not their words; they may reverse it): a known limitation with a
+  README line.
 
 ### A note's Dismiss can't be taken back
 - Kind: known limitation.
@@ -1959,10 +1952,9 @@ change takes it. Reviewers read this first and don't raise these again.
   door as typed, as the entry says), and
   the site's notes tell turns never to restart those units.
 - Revisit when: such a refusal is seen, or a turn is seen to clear its environment to restart one.
-- Approved: 2026-12-08, the user: "Known limitation (Recommended)"; 2026-12-13, the user,
-  of this text: "Accept (Recommended)", the option's text: "Accept as a known limitation naming both: the
-  plain refusal and the two routes around housekeepd's own rules." (The 2026-12-08 approval is of the earlier
-  wording.)
+- Approved: 2026-12-08, the user: "Known limitation (Recommended)"; 2026-12-13, the user, of this text:
+  "Accept (Recommended)", the option's text: "Accept as a known limitation naming both: the plain refusal and the two
+  routes around housekeepd's own rules." (The 2026-12-08 approval is of the earlier wording.)
 
 ### Only the compose containers of a host whose update script reads holds are weighed and can be held
 - Kind: known limitation.
@@ -1975,8 +1967,7 @@ change takes it. Reviewers read this first and don't raise these again.
   measured (a model server that changed its options, the update script's own steps) are answered by that step's test
   and roll-back and by fixes in the script; each other update script would need a hold reader of its own.
 - Revisit when: a harmful upgrade of one of them is found that a reading before the run would have caught.
-- Approved: 2026-12-01, the user: "Approve all eight (Recommended)", this entry named in the
-  question.
+- Approved: 2026-12-01, the user: "Approve all eight (Recommended)", this entry, one of the eight.
 
 ### An exposed container is never held
 - Kind: known limitation.
@@ -1992,11 +1983,10 @@ change takes it. Reviewers read this first and don't raise these again.
   out left and right, I want all of my stuff updated asap. if something broke because of that then I will need to ask
   agents for help then".
 - Revisit when: such a release breaks one, or a container reached only through a proxy is held.
-- Approved: 2026-12-01, the user: "Approve all eight (Recommended)", this entry named in the
-  question; the sentence on a container behind a proxy: 2026-12-02, decided on the user's behalf (not their words;
-  they may reverse it); a VPN interface in its network counting as exposed, whether or not the VPN forwards a port or
-  anything in it listens: 2026-12-05, decided on the user's behalf (not their words on holds;
-  they may reverse it), reading
+- Approved: 2026-12-01, the user: "Approve all eight (Recommended)", this entry, one of the eight; the sentence
+  on a container behind a proxy: 2026-12-02, decided on the user's behalf (not their words; they may reverse
+  it); a VPN interface in its network counting as exposed, whether or not the VPN forwards a port or anything in
+  it listens: 2026-12-05, decided on the user's behalf (not their words on holds; they may reverse it), reading
   the 2026-12-01 approval with the user's answer of 2026-12-05 on a VPN container's listeners, "count it as exposed.",
   on the option "count every listener beyond loopback in a container whose network has a VPN interface (tun or wg) as
   exposed, named `vpn` (a few lines; a false label wherever no port is forwarded)."
@@ -2011,9 +2001,9 @@ change takes it. Reviewers read this first and don't raise these again.
   2026-11-26 refuses a hold on a container with an open known-exploited or exposed CVE finding, and on an exposed
   container.
 - Revisit when: a held container is found open to a CVE whose fix it waited for.
-- Approved: 2026-12-01, the user: "Approve all eight (Recommended)", for the fixes no CVE feed
-  knows of; the fixes for listed CVEs not known to be exploited: 2026-12-02, decided on the user's behalf (not their
-  words; they may reverse it).
+- Approved: 2026-12-01, the user: "Approve all eight (Recommended)", for the fixes no CVE feed knows of; the fixes for
+  listed CVEs not known to be exploited: 2026-12-02, decided on the user's behalf (not their words; they may reverse
+  it).
 
 ### A CVE finding or an exposure that appears after the weigh doesn't end that night's hold
 - Kind: known limitation.
@@ -2027,8 +2017,8 @@ change takes it. Reviewers read this first and don't raise these again.
   every finding and inventory read for held containers.
 - Revisit when: a held container is seen to wait a night for a fix this way.
 - Approved: 2026-12-02, the user: "Accept it (Recommended)". A VPN interface among the exposures that can appear:
-  2026-12-05, decided on the user's behalf, the same reading as for "An exposed container is never held" (not the
-  user's words on holds; the user may reverse it), reading that approval with the user's answer of 2026-12-05 on a VPN
+  2026-12-05, decided on the user's behalf, the same reading as for "An exposed container is never held" (not
+  their words on holds; they may reverse it), reading that approval with the user's answer of 2026-12-05 on a VPN
   container's listeners, "count it as exposed."
 
 ### A release published after the weigh is installed that night unweighed
@@ -2039,8 +2029,7 @@ change takes it. Reviewers read this first and don't raise these again.
   an hour before the run.
 - Why: the look's holds have to be written before the run starts, with room for a look that starts late.
 - Revisit when: a release published in that gap is seen to break a container.
-- Approved: 2026-12-01, the user: "Approve all eight (Recommended)", this entry named in the
-  question.
+- Approved: 2026-12-01, the user: "Approve all eight (Recommended)", this entry, one of the eight.
 
 ### The weigh checks only a container's mount points against upstream's install file
 - Kind: known limitation.
@@ -2051,8 +2040,7 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: `container-updates` reads the mount points inside a container, never an environment value or a host path, so
   no secret is read.
 - Revisit when: a container is found down after such a change its notes didn't name.
-- Approved: 2026-12-01, the user: "Approve all eight (Recommended)", this entry named in the
-  question.
+- Approved: 2026-12-01, the user: "Approve all eight (Recommended)", this entry, one of the eight.
 
 ### The weigh is a model's judgment and misses things
 - Kind: known limitation.
@@ -2061,8 +2049,7 @@ change takes it. Reviewers read this first and don't raise these again.
   doesn't hold it.
 - Why: the weigh reads what upstream publishes; it doesn't run the new version.
 - Revisit when: a miss is found that a reading of what upstream publishes would have caught.
-- Approved: 2026-12-01, the user: "Approve all eight (Recommended)", this entry named in the
-  question.
+- Approved: 2026-12-01, the user: "Approve all eight (Recommended)", this entry, one of the eight.
 
 ### A night whose scout look could not run, or held too late, goes unweighed
 - Kind: known limitation.
@@ -2074,8 +2061,8 @@ change takes it. Reviewers read this first and don't raise these again.
   line says why it isn't looking, but nothing says that night went unweighed.
 - Why: the update run doesn't wait for the look, so a failed or late look delays nothing.
 - Revisit when: a night goes unweighed and its updates break something the weigh would have held.
-- Approved: 2026-12-01, the user: "Approve all eight (Recommended)", this entry named in the
-  question; the night with no look: 2026-12-02, decided on the user's behalf (not their words; they may reverse it).
+- Approved: 2026-12-01, the user: "Approve all eight (Recommended)", this entry, one of the eight; the night with no
+  look: 2026-12-02, decided on the user's behalf (not their words; they may reverse it).
 
 ### Two running compose containers on one image reference can't be held
 - Kind: known limitation.
@@ -2084,8 +2071,7 @@ change takes it. Reviewers read this first and don't raise these again.
   held one with its stack. Both update as tonight.
 - Why: holding both needs a hold that names several containers.
 - Revisit when: a stack on a host whose update script reads holds shares an image reference.
-- Approved: 2026-12-01, the user: "Approve all eight (Recommended)", this entry named in the
-  question.
+- Approved: 2026-12-01, the user: "Approve all eight (Recommended)", this entry, one of the eight.
 
 ### Some stops read as read-only on purpose, and some read-only set-ups read as a stop
 - Kind: known limitation.
@@ -2110,8 +2096,8 @@ change takes it. Reviewers read this first and don't raise these again.
   and would still miss a stop during the mount itself. Dropping the plain `ro` sign would end all three cases, but then
   every stop it shows (a vfat boot partition's, an older kernel's ext4) would leave the card without a word.
 - Revisit when: one of the three is seen on a real host.
-- Approved: 2026-11-23, decided on the user's behalf (not their words; they may reverse it): option A, the
-  three cases as known limitations with a README line.
+- Approved: 2026-11-23, decided on the user's behalf (not their words; they may reverse it): the three cases as known
+  limitations with a README line.
 
 ### An ext4 stopped on a kernel that prints neither `emergency_ro` nor `shutdown` is not shown as stopped
 - Kind: known limitation.
@@ -2129,10 +2115,9 @@ change takes it. Reviewers read this first and don't raise these again.
   after a shutdown by hand.
 - Revisit when: a watched host with an ext4 moves to a kernel that prints the words (6.15 or later, or a distribution
   kernel that took them), or such a stop is seen on a real host.
-- Approved: 2026-11-23, decided on the user's behalf (not their words; they may reverse it):
-  the question's limitation, a
+- Approved: 2026-11-23, decided on the user's behalf (not their words; they may reverse it): the limitation, a
   known limitation with a README line. The error count as a finding of its own was decided after it: the user's pick
-  of 2026-11-26, "Build it (Recommended)" (that question's option A, `fserrors:`).
+  of 2026-11-26, "Build it (Recommended)" (the error count, `fserrors:`).
 
 ### A filesystem that gives no readable sign of a stop looks healthy after one
 - Kind: known limitation.
@@ -2148,8 +2133,8 @@ change takes it. Reviewers read this first and don't raise these again.
   under the device's kernel name, which the tool finds from the device's link or the mount's source, and neither gives
   it once the disk and its link are gone. The comment above `RO_ON_ERROR` in `tools/host/run` gives the sources.
 - Revisit when: one is mounted on a watched host.
-- Approved: 2026-11-23, decided on the user's behalf (not their words; they may reverse it): option A, as
-  written, with a README line; the card does not mark an f2fs whose flag file it can't find as not looked at.
+- Approved: 2026-11-23, decided on the user's behalf (not their words; they may reverse it): as written, with a README
+  line; the card does not mark an f2fs whose flag file it can't find as not looked at.
 
 ### A shut-down XFS at an off-limits path is not seen
 - Kind: known limitation.
@@ -2160,8 +2145,8 @@ change takes it. Reviewers read this first and don't raise these again.
   kernel showed that a `stat()` of a healthy XFS mount point reads no disk, so the tool could ask off-limits XFS mount
   points too, but that would bend what the list promises.
 - Revisit when: the operator wants these stops seen, or a sign of an XFS shutdown appears outside the mount.
-- Approved: 2026-11-23, decided on the user's behalf (not their words; they may reverse it): option A, as
-  written, with a README line; off-limits paths stay untouched.
+- Approved: 2026-11-23, decided on the user's behalf (not their words; they may reverse it): as written, with a README
+  line; off-limits paths stay untouched.
 
 ### While a FUSE daemon holds a request it took and never answers, one host-card process per such filesystem stays stuck
 - Kind: known limitation.
@@ -2179,8 +2164,8 @@ change takes it. Reviewers read this first and don't raise these again.
   mount once a request passes it, so it needs a number from that filesystem's real request times, and the core sets
   none. Earlier versions left one 25 MB stuck process every minute instead, and the whole host card stopped updating.
 - Revisit when: such a process is seen on a real host, or the operator wants the kernel's timeout.
-- Approved: 2026-11-23, decided on the user's behalf (not their words; they may reverse it): option A, as
-  written, with a README line; no kernel timeout set.
+- Approved: 2026-11-23, decided on the user's behalf (not their words; they may reverse it): as written, with a README
+  line; no kernel timeout set.
 
 ### The upgrade that gives each mount a metric name of its own renames some mounts' disk metrics once
 - Kind: known limitation.
@@ -2197,8 +2182,8 @@ change takes it. Reviewers read this first and don't raise these again.
   Deployed with no `disk-fast:` finding open and no two mounts on a host whose old names match, the upgrade costs only
   the 4 h.
 - Revisit when: the names change again.
-- Approved: 2026-11-23, decided on the user's behalf (not their words; they may reverse it): option A, as
-  written, with a README line.
+- Approved: 2026-11-23, decided on the user's behalf (not their words; they may reverse it): as written, with a README
+  line.
 
 ### A refusal with no kind of Claude Code's own is labelled "blocked by a rule"
 - Kind: deferred.

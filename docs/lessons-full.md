@@ -641,7 +641,7 @@ entries go last, in the same commit as the change:
   the mirror is why: it reads a key back from its END line and takes a base64 run that starts the text as the first
   line a `tail -c` cut.
 - Why we had to change: with a colour code anywhere in a text, a key's tail after a cut line of journal text was
-  hidden from that line's start, not from the key's first byte (found in claude-scrub, a `tail -c 300` case): the window
+  hidden from that line's start, not from the key's first byte (a `tail -c 300` case from claude-scrub): the window
   began at the line's start, and the mirror read the window's start as the text's. The same text with no colour code
   was hidden from the key's first byte.
 - Original design was wrong because: a window is a piece of the text, not a text, and it was guarded at its end only,
@@ -1259,8 +1259,8 @@ entries go last, in the same commit as the change:
   Stop with no answer then went wrong three reviews in a row, each time the other way, because every list of "words
   that may still run" was built from state made for other questions (`unseen`, which a `result` clears; `stamps`, a
   write log never pruned): the first named a word nowhere, the next a word long done or the stopped turn's own. After a
-  design check the line names none of the words it sent on that path and says what is known (decided on the user's behalf, 2026-11-15); a known
-  limitation in `docs/limitations.md` is the price.
+  design check the line names none of the words it sent on that path and says what is known (decided on the user's
+  behalf, 2026-11-15); a known limitation in `docs/limitations.md` is the price.
 - Lesson: a line that says what an action dropped reads every place the words wait (what was never written, and what
   the other program lists), never through a reading built for another question; a copy kept for crash safety is not
   a place of its own, so the words are named once. What it quotes is the words themselves: the notes the program put
@@ -2024,8 +2024,9 @@ entries go last, in the same commit as the change:
   `-e`, and prints `== held: <name> (<step>)` whether or not that run goes on to run the step; the Updates card shows
   that line as a `warn` with an Upgrade now button that reruns `<step>` with the container released. All three are new
   contracts between the core and a site's scripts (README "Holding a container back").
-- Why we had to change: nothing could say "not tonight" for one container; the design of 2026-11-22 and the user's
-  picks of 2026-11-26 asked for exactly that, one non-exposed container for one night, at most 7 nights in a row.
+- Why we had to change: nothing could say "not tonight" for one container; the "smart" upgrades design of 2026-11-22 and
+  the user's picks of 2026-11-26 asked for exactly that, one non-exposed container for one night, at most 7 nights in a
+  row.
 - Original design was wrong because: the design gave the script's line as `== held: <name>`. The card's button must
   rerun the step that obeyed the hold, and the core knows no site's step names (a Retry carries the names a failed run
   printed): so the line carries its step, as a failed run's lines carry theirs. And a writer that rewrites a shared
@@ -2045,24 +2046,22 @@ entries go last, in the same commit as the change:
   for the names it can know (dockcheck's label rule), never a looser one that sounds the same, and sets an end no
   further off than the receiver obeys. What only the receiver's own script leaves out (what its own step updates, or
   what its own options always leave out) the core can't know, so the first build's `ok` for such a name was a known
-  gap (closed later by the site telling the writer), and what followed depended on the receiver: a container its own step updates (AIO's mastercontainer carries dockcheck's label,
-  so `update-hold` accepts it) has its line ignored, and the script says so; one its own `-e` already leaves out
-  prints `== held:` and changes nothing, and the card shows a hold whose button does nothing
-  (a later change then took the site's
-  list as input and the writer refuses those names: the entry "A writer refuses what the receiver's own run leaves out"
-  below). Every reader takes the same narrow rule for a line (here: fields, digits, Docker's own
-  name rule), and a line that fails it is no instruction anywhere: the site's script says where it ignored one, and a
-  writer keeps it as it is.
+  gap (closed later by the site telling the writer), and what followed depended on the receiver: a container its own
+  step updates (AIO's mastercontainer carries dockcheck's label, so `update-hold` accepts it) has its line ignored, and
+  the script says so; one its own `-e` already leaves out prints `== held:` and changes nothing, and the card shows a
+  hold whose button does nothing (a later change then took the site's list as input and the writer refuses those names:
+  the entry "A writer refuses what the receiver's own run leaves out" below). Every reader takes the same narrow rule
+  for a line (here: fields, digits, Docker's own name rule), and a line that fails it is no instruction anywhere: the
+  site's script says where it ignored one, and a writer keeps it as it is.
 
 ## 2026-11-30 A rule every run of a tool must pass is a mark on the tool, read at the one door
 - Changed: `holds_container = "<param>"` in a tool.toml (needs `changes`, never `auto`) makes `Engine.run_now` refuse a
   run, whoever asks and by hand too, for a container the inventory has no row for, marks exposed, or that carries an
   open known-exploited or exposed CVE finding, each refusal with its code (`HoldRefused`, `/api/run`'s `code`; the words end `[<code>]`, which the 200-byte cut
   of a fix code's reason spares: the words before it give way). The same mark keeps the tool off triage's fix list.
-- Why we had to change: a hold must never delay an exposed container or a known-exploited fix
-  (the user's pick of 2026-11-26),
-  and a hold can reach the tool through `hk run`, a fix code and, later, the scout's own verb: a check inside one route
-  would need a second mark to close the others.
+- Why we had to change: a hold must never delay an exposed container or a known-exploited fix (the user's pick of
+  2026-11-26), and a hold can reach the tool through `hk run`, a fix code and, later, the scout's own verb: a check
+  inside one route would need a second mark to close the others.
 - Original design was wrong because: nothing here was wrong before; the door already decided `person_only`,
   `page_only` and the no-restart list per run, from the tool and the store as they are at that moment, and storing
   nothing. A hold's rule joins it the same way rather than living in the verb that will call it.
@@ -2096,12 +2095,12 @@ entries go last, in the same commit as the change:
   (`cases.weigh_due`), never the turn's own start, and never an argument. Each refusal has a code (`no_scout_turn`,
   `not_scheduled`, `bad_reason`, `bad_argument`, `run_failed`, the door's `hold_*`, the tool's own). `hold` has no ask
   rule (`READ_VERBS`), and only the scout's allow list lets it through (`Bash(hk hold:*)`).
-- Why we had to change: the design of 2026-11-22 and the user's pick of 2026-11-26 ("Tell always, hold one a
-  night (Recommended)") have the scout hold, and the tool was first built with `weigh_start` as the caller's. Its
-  review found the way a hold outlives its night: a weigh that begins after that night's run started (housekeepd down at
-  01:00 and back at 04:00, a usage limit, a person's `hk scout` by day) finds no run started since its own start, so
-  its hold is written, ends 24 hours after that start, and covers the next night's run; if the next 01:00 weigh says
-  "go" it writes nothing, and the old line still holds the container.
+- Why we had to change: the "smart" upgrades design of 2026-11-22 and the user's pick of 2026-11-26
+  ("Tell always, hold one a night (Recommended)") have the scout hold, and the tool was first built with `weigh_start`
+  as the caller's. Its review found the way a hold outlives its night: a weigh that begins after that night's run
+  started (housekeepd down at 01:00 and back at 04:00, a usage limit, a person's `hk scout` by day) finds no run started
+  since its own start, so its hold is written, ends 24 hours after that start, and covers the next night's run; if the
+  next 01:00 weigh says "go" it writes nothing, and the old line still holds the container.
 - Original design was wrong because: it took "the weigh's start is that case's", the turn's own start. `run_started`
   asks whether the run started since the weigh began, so a start taken from when the turn happened to begin answers for
   the wrong night whenever the turn is late. Also, the design kept a verb of its own over an allow rule for `hk run
@@ -2121,15 +2120,13 @@ entries go last, in the same commit as the change:
   update run leaves <name> out of its container step whatever a hold says, so a hold would change nothing"), before it
   asks docker anything. A site sets the same names as both tools' default, each pinned by its test to the place its
   update script keeps them.
-- Why we had to change: the tool's first build answered `ok [hold]` for a container the site's own run
-  leaves out: one its own step
-  updates (Nextcloud AIO's mastercontainer carries dockcheck's compose label) had its line ignored by the script, and one
-  its `-e` always leaves out showed a hold whose Upgrade now changed nothing. With the scout holding, that `ok` would
-  also go into its summary as a hold that held.
+- Why we had to change: the tool's first build answered `ok [hold]` for a container the site's own run leaves out: one
+  its own step updates (Nextcloud AIO's mastercontainer carries dockcheck's compose label) had its line ignored by the
+  script, and one its `-e` always leaves out showed a hold whose Upgrade now changed nothing. With the scout holding,
+  that `ok` would also go into its summary as a hold that held.
 - Original design was wrong because: the first build took "the core can't know a site's exclusions" to mean
-  "the writer answers
-  `ok` and the receiver sorts it out", a known gap. The core need not know them; the site can tell it, as it already
-  told the read (2026-11-30 "A read of what the run would take is told what that run leaves out").
+  "the writer answers `ok` and the receiver sorts it out", a known gap. The core need not know them; the site can tell
+  it, as it already told the read (2026-11-30 "A read of what the run would take is told what that run leaves out").
 - Lesson: a writer of an instruction a receiver obeys takes the receiver's standing exclusions as input, from the same
   site list the read of that receiver's run takes, through one reader, and refuses a name in it with a code of its own,
   rather than answer `ok` for an instruction that changes nothing. This is 2026-11-30's "told what that run leaves out",
