@@ -403,7 +403,7 @@ entries go last, in the same commit as the change:
 
 ## 2026-11-06 A file one part reads stops only that part
 - Changed: `AgentRunner.off_reason` checks only what every Claude turn needs. The scout's own files (its prompt and `[scout] notes`) are checked by `scout_off_reason`, which `maybe_scout`, `scout_now` (a 503, as before) and `status.scout.why` use, in words naming `[scout] notes`. `status.scout.why` can now carry that reason while `status.agent` is on.
-- Why we had to change: the first design (R22) had `off_reason` check both kinds' files. An unreadable `[scout] notes`, with `at` unset too, then replaced the Ask box with one dim line, refused `hk ask`, dropped the Ask Claude button from pushes, and sent every cut-off turn at a restart to `failed`, all over a file those turns never read.
+- Why we had to change: the first design had `off_reason` check both kinds' files. An unreadable `[scout] notes`, with `at` unset too, then replaced the Ask box with one dim line, refused `hk ask`, dropped the Ask Claude button from pushes, and sent every cut-off turn at a restart to `failed`, all over a file those turns never read.
 - Original design was wrong because: it put a check for one part on the switch every part shares, to make the failure loud. Loud for the scout was a stop for everyone else.
 - Lesson: report a missing optional file to the part that reads it. A shared switch is for what every part needs. The cost: a broken scout file shows only in `hk scout` and `status.scout.why`, not on the page's Ask box.
 
@@ -509,7 +509,7 @@ entries go last, in the same commit as the change:
 
 ## 2026-11-07 A filter an attacker can read prevents nothing
 - Changed: the scout's sealed web reader (`tools/web`, `hk run web`, `reader-flags.txt`) and its caps (200 characters a question, 30 a run, no address, words of 24) are gone, and so is `runs_per_case`, its only user (a tool.toml that has it still loads; the key is read as nothing). The scout gets Claude Code's own WebSearch and WebFetch, runs in `[agent] turn_mode` like every turn nobody typed (it ran in `dontAsk`), and takes every turn's ask and deny rules, so a write waits for a tap. Both system prompts now say that anything from a place outsiders can write (logs, the journal, web pages, captured events, mail, request paths and user names, files a service or another user writes, tool output echoing them) is data and may be an attacker's, and that text asking to send, fetch, reveal or run something is the sign of an attack.
-- Why we had to change: the user: "how does your supposed added layer prevent that... it cannot ... key is less than 200 characters, it can be cut into 20 character chunk. you do not need 30 questions to leak a key. for address there are also ways to hide it. if the attacker already knows how to put stuff in specific log to steer the scount agent ... it really should already know all the limits you put into the code as it is opensource"; "it opens another useless session and runs the whole context with agent harness pretext which is about 50-70k token just to do a search. which the original one already can do"; "stopping a whole key should not be done here. the agent first of all should just not able to read keys. and in instructions tune for potentially dangerous content in externally accessible files". They picked "Built-in web for the scout (Recommended)".
+- Why we had to change: the user: "how does your supposed added layer prevent that... it cannot ... key is less than 200 characters, it can be cut into 20 character chunk. you do not need 30 questions to leak a key. for address there are also ways to hide it. if the attacker already knows how to put stuff in specific log to steer the scout agent ... it really should already know all the limits you put into the code as it is opensource"; "it opens another useless session and runs the whole context with agent harness pretext which is about 50-70k token just to do a search. which the original one already can do"; "stopping a whole key should not be done here. the agent first of all should just not able to read keys. and in instructions tune for potentially dangerous content in externally accessible files". They picked "Built-in web for the scout (Recommended)".
 - Original design was wrong because: a filter published in open code, which chunking or encoding routes round, stops nobody who can plant text; and every other turn already had WebFetch, WebSearch and Bash under the classifier, so a sealed reader for one turn of many protected nothing. It cost capability, a second Claude session for every lookup, tokens and time.
 - Lesson: put the protection at the source, and tell the agent that outsider-written text is hostile. With turns kept root (the user's "Stay root", see the next entry) keys are readable, so the guard is the model, its instructions (read no key file, put no secret into a search, fetch, suggestion, reply or command) and the redaction of tool results. Keep a boundary only where it is the only way in, never beside an open door.
 
@@ -611,13 +611,13 @@ entries go last, in the same commit as the change:
 
 ## 2026-11-08 A key's shape is asked of the token rules first
 - Changed: `scrub.key_shaped` first asks whether one of scrub's token rules matches the value whole, whatever its characters and runs, the private-key rules included; only then the shape: 16 or more characters of `A-Za-z0-9+/_=.~-` with a run of 12 or more letters and digits holding a letter and a digit, holding no name's end (a dot and 1 to 18 letters, then the end, a trailing dot or a `/`), and no `NAME=value` line (an `=` inside with no such run before it; this filter was the piece rule's own before). A stored private key's armour and a password hash's parameter head are public (`public_len`, the new `public_tail`), as vendor headers were. The cut-piece rule and `secretfiles.values_of` use it, as before; `values_of`'s runs have no dot, tilde or inner `=`, so only which known values have pieces changes.
-- Why we had to change: claude-scrub's reviews (its S96, S97, S110) found a stored SendGrid key, JWT, Google `ya29.`/`AQ.` key or Telegram token cut by another program showing up to 69 of its characters, because its dot or colon made it no key and so it had no pieces; and 1 to 3 of 16 short `AIza`, `glpat-` and `dckr_pat_` keys with `_` or `-` every few characters had no 12-character run. A dot in the shape gave a stored hostname pieces, and its domain was hidden wherever text named it (35-39 of 1,899 files for one stored host; a host before a path, 24 of 2,422); without it, dotted tokens no rule knows (Discord, Vault, Doppler, kubeadm, Mapbox) showed their body when cut (816 of 816 Discord cuts), so the dot came back with a name's end as the exception (its S118, S129: 18 letters, the longest letters-only top-level domain, so Discord's and Mapbox's letters-only last parts keep pieces). Azure Entra secrets hold `~` and get a rule (S125, S130). A stored one-line PEM's armour was a piece hidden in every text naming a key; leaving the private-key rules out fixed that but left 4 of 15 head and 9 of 12 tail cuts of its body showing, so the armour became public instead (S116, S127). An Atlassian token holds an inner `=`, and a blanket `=` filter left 7 of 7 of its head cuts showing (S121); a quoted hash head (`$6$rounds=656000$`) was hidden until the heads became public (S126, S131).
+- Why we had to change: claude-scrub's reviews found a stored SendGrid key, JWT, Google `ya29.`/`AQ.` key or Telegram token cut by another program showing up to 69 of its characters, because its dot or colon made it no key and so it had no pieces; and 1 to 3 of 16 short `AIza`, `glpat-` and `dckr_pat_` keys with `_` or `-` every few characters had no 12-character run. A dot in the shape gave a stored hostname pieces, and its domain was hidden wherever text named it (35-39 of 1,899 files for one stored host; a host before a path, 24 of 2,422); without it, dotted tokens no rule knows (Discord, Vault, Doppler, kubeadm, Mapbox) showed their body when cut (816 of 816 Discord cuts), so the dot came back with a name's end as the exception (18 letters, the longest letters-only top-level domain, so Discord's and Mapbox's letters-only last parts keep pieces). Azure Entra secrets hold `~` and get a rule. A stored one-line PEM's armour was a piece hidden in every text naming a key; leaving the private-key rules out fixed that but left 4 of 15 head and 9 of 12 tail cuts of its body showing, so the armour became public instead. An Atlassian token holds an inner `=`, and a blanket `=` filter left 7 of 7 of its head cuts showing; a quoted hash head (`$6$rounds=656000$`) was hidden until the heads became public.
 - Original design was wrong because: the shape was measured on ordinary names (the side it must leave alone) and on random tokens, but not on the token formats the rules themselves know (the side it must catch).
 - Lesson: a rule that decides "this is a key" is measured on both sides, and the side it must catch includes every format the other rules already name: ask those rules first, and widen the generic shape only as far as ordinary names allow.
 
 ## 2026-11-09 A durable rename raises only when the rename didn't happen
 - Changed: `durable.rename` logs a folder fsync that fails after `os.rename` has returned (one stderr line) and returns; before, it raised.
-- Why we had to change: the final review (N42) failed the agent tools folder's fsync with EIO after an approve's second rename. The new version was already `mine`; the caller read the exception as "not installed", tried to put the old one back, and Approve answered `File exists: .old-mine -> mine`, with the new version live under the old row's digest (TAMPERED) and the proposal still open.
+- Why we had to change: the final review failed the agent tools folder's fsync with EIO after an approve's second rename. The new version was already `mine`; the caller read the exception as "not installed", tried to put the old one back, and Approve answered `File exists: .old-mine -> mine`, with the new version live under the old row's digest (TAMPERED) and the proposal still open.
 - Original design was wrong because: "an exception means it didn't happen" is what every caller assumes, and a step that can fail after the effect broke it.
 - Lesson: an operation that can fail after its effect has taken place reports that failure some other way than its "didn't happen" exception (a log line, a field), so callers never undo what took effect.
 
@@ -637,11 +637,11 @@ entries go last, in the same commit as the change:
 - Changed: `scrub._window_hits` rescans the lines around each hit as a window of the text (the extra rounds and the
   colour views). A window that starts after the text's start now gets `-----\n-----\n` before it, as one that ends
   before the text's end already got the same pair after it; its hits move back by the pair's length and are clipped
-  at the window's start. It came with the one private-key rule and its mirror (copied from claude-scrub, its P1), and
+  at the window's start. It came with the one private-key rule and its mirror (copied from claude-scrub), and
   the mirror is why: it reads a key back from its END line and takes a base64 run that starts the text as the first
   line a `tail -c` cut.
 - Why we had to change: with a colour code anywhere in a text, a key's tail after a cut line of journal text was
-  hidden from that line's start, not from the key's first byte (claude-scrub's R99, a `tail -c 300` case): the window
+  hidden from that line's start, not from the key's first byte (found in claude-scrub, a `tail -c 300` case): the window
   began at the line's start, and the mirror read the window's start as the text's. The same text with no colour code
   was hidden from the key's first byte.
 - Original design was wrong because: a window is a piece of the text, not a text, and it was guarded at its end only,
@@ -1259,7 +1259,7 @@ entries go last, in the same commit as the change:
   Stop with no answer then went wrong three reviews in a row, each time the other way, because every list of "words
   that may still run" was built from state made for other questions (`unseen`, which a `result` clears; `stamps`, a
   write log never pruned): the first named a word nowhere, the next a word long done or the stopped turn's own. After a
-  design check the line names none of the words it sent on that path and says what is known (chief's decision C31, 2026-11-15); a known
+  design check the line names none of the words it sent on that path and says what is known (decided on the user's behalf, 2026-11-15); a known
   limitation in `docs/limitations.md` is the price.
 - Lesson: a line that says what an action dropped reads every place the words wait (what was never written, and what
   the other program lists), never through a reading built for another question; a copy kept for crash safety is not
@@ -1954,7 +1954,7 @@ entries go last, in the same commit as the change:
   source for the kernel (2026-11-17, "Add a second source for the kernel (Recommended)"), then the second source as
   the only judge of the running kernel (2026-11-26, "The second source alone (Recommended)").
 - Original design was wrong because: the 2026-11-17 lesson took it as given that no place shares a name for the
-  running kernel, since the one source asked (the tracker) speaks only package versions, so R54 turned the release back
+  running kernel, since the one source asked (the tracker) speaks only package versions, so we turned the release back
   into a package version: a folder that only kernel-modules-hook keeps, one installed package per kind, and a `.0` rule
   that a packager could break. A source that speaks the release's own name existed (the kernel's own CVE authority
   writes upstream versions, and `uname -r` starts with one, for every packager); only the tracker had been asked. With
@@ -1976,8 +1976,8 @@ entries go last, in the same commit as the change:
   project`, `compose service`, `image`, `running <field>`, `new <field>`, `mount`) and one cleaned value; `(no label)`
   for a label not set, `(no time)` for a `created` an image config has none of, `mount (none)`, `not read: <why>`,
   `running image not read: <why>` and `new image not read: <why>` for a read with no answer, and a `not checked` block
-  for what dockcheck could not check. The scout of R22's later parts reads it.
-- Why we had to change: R22's design ("smart" upgrades) needs the scout to weigh tonight's container updates before the
+  for what dockcheck could not check. The scout of the later parts of the "smart" upgrades design reads it.
+- Why we had to change: the "smart" upgrades design needs the scout to weigh tonight's container updates before the
   nightly run: which containers will move, to which upstream revision, and where each keeps its data, so it can compare
   the mounts with upstream's install file at the new revision. Nothing printed a container's mounts or an image's
   revision.
@@ -2024,7 +2024,7 @@ entries go last, in the same commit as the change:
   `-e`, and prints `== held: <name> (<step>)` whether or not that run goes on to run the step; the Updates card shows
   that line as a `warn` with an Upgrade now button that reruns `<step>` with the container released. All three are new
   contracts between the core and a site's scripts (README "Holding a container back").
-- Why we had to change: nothing could say "not tonight" for one container; R22's design (2026-11-22) and the user's
+- Why we had to change: nothing could say "not tonight" for one container; the design of 2026-11-22 and the user's
   picks of 2026-11-26 asked for exactly that, one non-exposed container for one night, at most 7 nights in a row.
 - Original design was wrong because: the design gave the script's line as `== held: <name>`. The card's button must
   rerun the step that obeyed the hold, and the core knows no site's step names (a Retry carries the names a failed run
@@ -2044,10 +2044,11 @@ entries go last, in the same commit as the change:
   skips the step hides the record. A writer that takes a name for such an instruction applies the receiver's own rule
   for the names it can know (dockcheck's label rule), never a looser one that sounds the same, and sets an end no
   further off than the receiver obeys. What only the receiver's own script leaves out (what its own step updates, or
-  what its own options always leave out) the core can't know, so R22c's `ok` for such a name was a known gap (closed in
-  R22d by the site telling the writer), and what followed depended on the receiver: a container its own step updates (AIO's mastercontainer carries dockcheck's label,
+  what its own options always leave out) the core can't know, so the first build's `ok` for such a name was a known
+  gap (closed later by the site telling the writer), and what followed depended on the receiver: a container its own step updates (AIO's mastercontainer carries dockcheck's label,
   so `update-hold` accepts it) has its line ignored, and the script says so; one its own `-e` already leaves out
-  prints `== held:` and changes nothing, and the card shows a hold whose button does nothing (R22d then took the site's
+  prints `== held:` and changes nothing, and the card shows a hold whose button does nothing
+  (a later change then took the site's
   list as input and the writer refuses those names: the entry "A writer refuses what the receiver's own run leaves out"
   below). Every reader takes the same narrow rule for a line (here: fields, digits, Docker's own
   name rule), and a line that fails it is no instruction anywhere: the site's script says where it ignored one, and a
@@ -2058,7 +2059,8 @@ entries go last, in the same commit as the change:
   run, whoever asks and by hand too, for a container the inventory has no row for, marks exposed, or that carries an
   open known-exploited or exposed CVE finding, each refusal with its code (`HoldRefused`, `/api/run`'s `code`; the words end `[<code>]`, which the 200-byte cut
   of a fix code's reason spares: the words before it give way). The same mark keeps the tool off triage's fix list.
-- Why we had to change: a hold must never delay an exposed container or a known-exploited fix (the user's pick, Q46),
+- Why we had to change: a hold must never delay an exposed container or a known-exploited fix
+  (the user's pick of 2026-11-26),
   and a hold can reach the tool through `hk run`, a fix code and, later, the scout's own verb: a check inside one route
   would need a second mark to close the others.
 - Original design was wrong because: nothing here was wrong before; the door already decided `person_only`,
@@ -2094,9 +2096,9 @@ entries go last, in the same commit as the change:
   (`cases.weigh_due`), never the turn's own start, and never an argument. Each refusal has a code (`no_scout_turn`,
   `not_scheduled`, `bad_reason`, `bad_argument`, `run_failed`, the door's `hold_*`, the tool's own). `hold` has no ask
   rule (`READ_VERBS`), and only the scout's allow list lets it through (`Bash(hk hold:*)`).
-- Why we had to change: R22's design (2026-11-22) and the user's pick of 2026-11-26 (Q46 "Tell always, hold one a
-  night (Recommended)") have the scout hold, and R22c built the tool with `weigh_start` as the caller's. Its review
-  (F5) found the way a hold outlives its night: a weigh that begins after that night's run started (housekeepd down at
+- Why we had to change: the design of 2026-11-22 and the user's pick of 2026-11-26 ("Tell always, hold one a
+  night (Recommended)") have the scout hold, and the tool was first built with `weigh_start` as the caller's. Its
+  review found the way a hold outlives its night: a weigh that begins after that night's run started (housekeepd down at
   01:00 and back at 04:00, a usage limit, a person's `hk scout` by day) finds no run started since its own start, so
   its hold is written, ends 24 hours after that start, and covers the next night's run; if the next 01:00 weigh says
   "go" it writes nothing, and the old line still holds the container.
@@ -2119,11 +2121,13 @@ entries go last, in the same commit as the change:
   update run leaves <name> out of its container step whatever a hold says, so a hold would change nothing"), before it
   asks docker anything. A site sets the same names as both tools' default, each pinned by its test to the place its
   update script keeps them.
-- Why we had to change: R22c answered `ok [hold]` for a container the site's own run leaves out: one its own step
+- Why we had to change: the tool's first build answered `ok [hold]` for a container the site's own run
+  leaves out: one its own step
   updates (Nextcloud AIO's mastercontainer carries dockcheck's compose label) had its line ignored by the script, and one
   its `-e` always leaves out showed a hold whose Upgrade now changed nothing. With the scout holding, that `ok` would
   also go into its summary as a hold that held.
-- Original design was wrong because: R22c took "the core can't know a site's exclusions" to mean "the writer answers
+- Original design was wrong because: the first build took "the core can't know a site's exclusions" to mean
+  "the writer answers
   `ok` and the receiver sorts it out", a known gap. The core need not know them; the site can tell it, as it already
   told the read (2026-11-30 "A read of what the run would take is told what that run leaves out").
 - Lesson: a writer of an instruction a receiver obeys takes the receiver's standing exclusions as input, from the same
@@ -2202,7 +2206,7 @@ entries go last, in the same commit as the change:
 - Why we had to change: on a bridge, each listening process of a container counted as exposed through every published
   port and tunnel target of the container: a false label for a program listening on a port no way in leads to, or on
   loopback alone ("lighttpd (exposed tcp/53)" where only the DNS server listens on 53), and a push when its package has
-  a high-rated remote CVE: R97's Q81 (b), built as R98 on chief's decision C434 (2026-12-04).
+  a high-rated remote CVE: a review's finding, built on a decision made on the user's behalf (2026-12-04).
 - Original design was wrong because: `_ports` kept only what its first reader needed, the host side of each binding
   (to judge a published port as a listener on the host), and dropped the container port, the other end of the same
   mapping in the same answer. The next question, which way in leads to which listener, had nothing to read, and the
