@@ -624,16 +624,16 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   Hat's records of the list's kernel entries judge it too (below). `linux` inside an image isn't asked: a container
   runs on the host's kernel.
 - **On pacman the running kernel is judged by the known-exploited list** (`kernel_subject`; the user's picks of
-  2026-11-17, Q33 "Add a second source for the kernel (Recommended)", and 2026-11-26, Q34 "The second source alone
-  (Recommended)"). The tracker's kernel groups stopped in early 2023 but for one, and name only Arch Linux's own kernels,
-  while the list holds 37 kernel entries (2026-11-28). Each run, after the tracker and before the OSV batch (so a budget
-  the batch spends can't take them), OSV's record of each kernel entry is read (`Feeds.osv_record`, one GET each, 20 s
-  in all from the hub on 2026-11-28; no cache), the canary's first, and judged against the upstream version the release
-  starts with (`cvefeeds.upstream_version`: Linux's Makefile builds the release as `VERSION.PATCHLEVEL.SUBLEVEL`, then
-  `-rcN` on a release candidate, then the packager's own words, so `7.1.2-zen1-1-zen`, `6.12.50-1-lts` and
-  `6.12.116-1-rpi` all read, with no rule per packager; a release candidate, a release that doesn't start with three
-  numbers, or one with a fourth (only a 2.4 or 2.6 kernel has one) has none and the kernel is Not asked as
-  `the running kernel`). That is the one name both sides carry: the
+  2026-11-17, "Add a second source for the kernel (Recommended)", and 2026-11-26,
+  "The second source alone (Recommended)"). The tracker's kernel groups stopped in early 2023 but for one, and name
+  only Arch Linux's own kernels, while the list holds 37 kernel entries (2026-11-28). Each run, after the tracker
+  and before the OSV batch (so a budget the batch spends can't take them), OSV's record of each kernel entry is
+  read (`Feeds.osv_record`, one GET each, 20 s in all from the hub on 2026-11-28; no cache), the canary's first,
+  and judged against the upstream version the release starts with (`cvefeeds.upstream_version`: Linux's Makefile
+  builds the release as `VERSION.PATCHLEVEL.SUBLEVEL`, then `-rcN` on a release candidate, then the packager's own
+  words, so `7.1.2-zen1-1-zen`, `6.12.50-1-lts` and `6.12.116-1-rpi` all read, with no rule per packager; a release
+  candidate, a release that doesn't start with three numbers, or one with a fourth (only a 2.4 or 2.6 kernel has
+  one) has none and the kernel is Not asked as `the running kernel`). That is the one name both sides carry: the
   kernel's own CVE records speak upstream versions, and `uname -r` starts with one, so nothing reads a package, a folder
   or a hook, and a kernel an upgrade replaced before the reboot is judged as it runs. A kernel entry is
   `vendorProject` `Linux` or `Android` and `product` `Kernel` or `Android Kernel`, exactly (`cvefeeds.is_kernel_entry`;
@@ -660,7 +660,7 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   its installed version (one from another repository is counted Not asked), kernel packages too, with none marked as the running kernel: a tracker hit on a kernel package counts like any package's (`no service runs any`
   unless something is seen running a file of it), so its known-exploited CVE pushes through the list, and through the tracker only if something is seen running a file
   of that package. This
-  replaced R54's translation (`hkinv.replaced_kernel`, 2026-11-17), which turned the running release back into a
+  replaced the earlier translation (`hkinv.replaced_kernel`, 2026-11-17), which turned the running release back into a
   package version for the tracker where kernel-modules-hook kept its folder (lesson 2026-11-28).
 - **On a RHEL-family host the running kernel is also judged by Red Hat's record of each of the list's kernel entries**
   (`redhat_kernel_subject`; the user's Accept of 2026-12-12 of a suggestion whose step 1 reads "look up each kernel
@@ -1001,8 +1001,8 @@ read as usual, say so on stderr and exit 3, so no note closes for being missing;
 so its Retry) or a stale run's `--detail` log needs still makes the card one line, as above. `--detail` logs a failed or
 stale run's journal (its last 40 lines) only, as before.
 
-**Holding a container back** (`update-hold`, README "Holding a container back"; R22's design of 2026-11-22, the
-user's picks of 2026-11-26: Q46 "Tell always, hold one a night (Recommended)", Q47 "7 nights (Recommended)"). A hold
+**Holding a container back** (`update-hold`, README "Holding a container back"; the design of 2026-11-22, the
+user's picks of 2026-11-26: "Tell always, hold one a night (Recommended)", "7 nights (Recommended)"). A hold
 is one line per container in `hktool.HOLD_FILE` on the host, which the site's update script reads on every run that
 gets as far as its container step's place, just before the step, and passes to dockcheck's `-e`; it ends 24 hours after
 the weigh that wrote it began (`HOLD_S`), when the next daily weigh is due to begin. Only `update-hold` and
@@ -1029,7 +1029,7 @@ reports it in its journal) and is no hold anywhere.
   `SD_MESSAGE_UNIT_STARTING`) in the journal (`run_started`); and the 8th night in a row (`held_too_long`). A hold of a
   container whose line is for the same night or the night before keeps its first night; anything else starts it again.
   No check reads another container's line: each hold is one container for one night (the user's pick of 2026-11-26,
-  Q46: hold one container for one night when installing it would lose data or leave it down), and how many one
+  to hold one container for one night when installing it would lose data or leave it down), and how many one
   night's look holds is not counted, since no limit goes in before something real needs one. A look misled by a
   page can at worst hold the non-exposed containers that pass the door, each for one night, each in full view with its
   reason and Upgrade now, up to 7 nights in a row.
@@ -1048,7 +1048,7 @@ reports it in its journal) and is no hold anywhere.
   `HoldRefused` is a ValueError with the code: `/api/run` answers 400 with it as `code`, a fix code's run fails with the
   words (they end `[<code>]`, which the 200-byte cut of a fix's reason never reaches: the words before it give way). A
   CVE the first run's baseline hid (`known=hide`) opens no finding, so it doesn't refuse; none is printed for a kept
-  container on the fleet today (2026-11-30).
+  container on the fleet housekeepd was built for (as read on 2026-11-30).
 - On the Updates card each `== held: <name> (<step>)` line of `update.service`'s last run (`hktool.held`, read with the
   notes' read) is a `warn` keyed `update-held:<name>`, words from the hold file (`held_text`: the reason, `night n of
   7`), read only when the run held something; an unreadable file or a missing line still shows the finding, saying so.
@@ -1364,7 +1364,7 @@ tools. Neither is touched by `make install`.
 
 **Each file has a path of its own.** A start writes a fresh token over `paths.cli_token`, in a temp file beside it
 (`<cli_token>.new`) that it unlinks first, and unlinks what sits at `paths.socket`, so a store named at any of them was
-lost: a 43-byte token where `paths.cli_token` named it (R27, 2026-11-14), an empty store where `<cli_token>.new` did.
+lost: a 43-byte token where `paths.cli_token` named it (2026-11-14), an empty store where `<cli_token>.new` did.
 `load_config` therefore refuses a config where two of the file keys (`paths.socket`, `paths.cli_token`, `paths.db`,
 `paths.hosts`), or one of them and the config file itself, or the token's temp file and any of them, resolve to one real
 path, naming the keys and the path, such as `<config path>: paths.cli_token and paths.db name the same file /x/h.sqlite:
@@ -1376,7 +1376,7 @@ folders only the `.new-*`, `.old-*` and `.approving-<id>` leftovers of a propose
 
 `clean_out` (at start, then hourly) removes a run's output folder after 7 days, or the oldest ones when the run folders
 together pass 1 GiB, never one a card's latest output names. A run's folder is named by its id, digits only
-(`Engine._run`); every other entry of `paths.out` is left alone and doesn't count toward the cap (R27 round 1: a
+(`Engine._run`); every other entry of `paths.out` is left alone and doesn't count toward the cap (round 1 of a review: a
 `paths.out` set to the state folder had removed `agent-tools` and `proposals` at the next hourly clean).
 
 ## The site layer
@@ -1768,15 +1768,15 @@ outrun, and `--strict-mcp-config`, because `--tools` doesn't touch MCP tools (me
 Bash,Read` alone `init.tools` still held 160 of them; with both it is `Bash` and `Read`, and no MCP server). It reads the
 web with Claude Code's own WebSearch and WebFetch, as every other turn can. `agent-scout.md` replaces `agent-system.md`,
 whose words are written for a turn on one case, and `[scout] notes` replaces `[agent] notes`; each host's `off_limits`
-follows as ever. `agent-scout.md` makes the weigh its first task (R22's design, the user's pick of 2026-11-26, Q46 "Tell
-always, hold one a night (Recommended)"): for each host its notes name as one whose run obeys holds, `hk read
-container-updates <host>`, each container set against upstream's notes and install file at the new revision, the
-container's mounts, the inventory and the CVE watch; go (nothing said), go and tell (a suggestion), or hold (`hk hold`)
-only where installing it that night would lose data or leave it down, never for a version number alone, never past a fix
-of something exposed, never when it can't tell what the new version is, and with a hold the work to do first filed as a
-suggestion. The rules a hold must pass are the server's (`Engine.hold`, the door, update-hold), not the prompt's. The
-prompt's rule that nothing read here goes into a search or an address gains one exception, written in it: a public
-image's `source` and `revision` labels, for a fetch of that public repository.
+follows as ever. `agent-scout.md` makes the weigh its first task (the hold design, the user's pick of 2026-11-26,
+"Tell always, hold one a night (Recommended)"): for each host its notes name as one whose run obeys holds,
+`hk read container-updates <host>`, each container set against upstream's notes and install file at the new revision,
+the container's mounts, the inventory and the CVE watch; go (nothing said), go and tell (a suggestion), or hold
+(`hk hold`) only where installing it that night would lose data or leave it down, never for a version number alone,
+never past a fix of something exposed, never when it can't tell what the new version is, and with a hold the work to do
+first filed as a suggestion. The rules a hold must pass are the server's (`Engine.hold`, the door, update-hold), not the
+prompt's. The prompt's rule that nothing read here goes into a search or an address gains one exception, written in it:
+a public image's `source` and `revision` labels, for a fetch of that public repository.
 
 `CaseBook.scout_brief(now)` computes what the scout is told, and `scout_message` only words it: a pure function, with a
 header of ours and everything else quoted under one marker, redacted line by line, and never cut, since what it may not
@@ -1898,9 +1898,9 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   slot is free. `tick` starts the oldest by `held.at`. A queued case that closed meanwhile still starts: a turn on a closed
   case goes on.
 - *Stop* (`stop_turn`, called under no lock). `queued` or `limited`: `idle`, `stopped`, what it held is dropped, and the
-  line names it. The line names every word a Stop drops, live process or not (R28, the user's pick 2026-11-14, "Name
-  them"): `stopped: <why>; dropped what was waiting: <words>`, in the order told, then the row's own held words (a
-  `closing` row's; a live row's copy reads as nothing, so nothing is named twice). A word written to Claude Code waits
+  line names it. The line names every word a Stop drops, live process or not (the user's pick 2026-11-14, "Name them"):
+  `stopped: <why>; dropped what was waiting: <words>`, in the order told, then the row's own held words (a `closing`
+  row's; a live row's copy reads as nothing, so nothing is named twice). A word written to Claude Code waits
   in its own queue, where forgetting it drops nothing: a plain interrupt ends the turn and the CLI then runs what was
   queued, even with stdin closed at once (probed on 2.1.325, 2026-11-14). So when this process's `init` listed
   `interrupt_cancel_queued_v1` (`CANCELS`, not in the public docs), the interrupt says `cancel_queued: true`; the CLI
@@ -1922,10 +1922,10 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   the answer, when the process's `init` listed the capability, the interrupt went out and a follow-up line was ever
   written to it. The first Stop, or one with no live process, with nothing waiting says `stopped: <why>` alone; a
   repeat Stop writes a line only for what was held since the first, so with nothing new it writes none. The sentence's
-  known limitation is in `docs/limitations.md` (chief's decision C31, 2026-11-15). The words
-  are the person's and the agent's own: `agentrules.without_notes` takes housekeepd's own notes off the start of each
+  known limitation is in `docs/limitations.md` (decided on the user's behalf, 2026-11-15). The words are the
+  person's and the agent's own: `agentrules.without_notes` takes housekeepd's own notes off the start of each
   (the carry-on's, the restart's, the caution's `_unproved` adds), as `_finish` keeps the carry-on out of what it
-  holds, so a Stop during a carry-on's start-up or a retry's names the words behind the note, or none (round 1 of R28's
+  holds, so a Stop during a carry-on's start-up or a retry's names the words behind the note, or none (round 1 of a
   review).
   A live process: `stop_at` is set and the state goes `closing` in the same lock block that drops the
   held words, so a message landing meanwhile is held for the resume, not sent and then voided; `stop_at` makes the
@@ -1976,17 +1976,18 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   says it started one, the reader keeps a guess, the oldest at each `init` and all at a `result`, except where
   the stream shows that no line of ours began. A `result` that ran no model turn (`num_turns` 0) takes none. Nor does an
   `init` once the process has said `queued` for one of our lines (it has that line waiting): such a CLI says a line's
-  `started` before the `init` of the turn the line begins (R31's probe, 33 of 33 runs, and R73's 25 below), so an `init`
-  before any `started` begins a turn of the CLI's own, as the empty turn a `--resume` can begin with (below) does. A
-  process that sends no frame for our lines keeps that guess at each `init`: the oldest leaves at every one, so a
-  `--resume`'s empty turn (below) takes the note's entry at its `init`, and the words told at start-up leave one per
-  `init`, the oldest at the note's own; a `result` that ran no model turn takes none from it either. From one that said
-  `queued` and never `started`, each turn's `result` takes the words, so a typed word runs once. No capability decides
-  which rule: the first line's `queued` comes before the process's first `init`, which is where `msg_lifecycle_v1` is
-  listed, its `started` before the `init` of the turn it begins (25 to 275 ms before it; 8 to 35 ms where a `--resume`'s
-  empty turn came first), and the listing doesn't promise a frame for every line (none was seen missing for a fresh
-  uuid; a reused one got a lone `completed` and no turn; a line it took with no `started`, in a process that has said
-  `started` for another line of ours, is not taken out by an `init` or a `result`, and goes again at the process's end
+  `started` before the `init` of the turn the line begins (the started-frame probe, 33 of 33 runs, and the
+  stop-and-resume probe's 25 below), so an `init` before any `started` begins a turn of the CLI's own, as the
+  empty turn a `--resume` can begin with (below) does. A process that sends no frame for our lines keeps that
+  guess at each `init`: the oldest leaves at every one, so a `--resume`'s empty turn (below) takes the note's entry
+  at its `init`, and the words told at start-up leave one per `init`, the oldest at the note's own; a `result`
+  that ran no model turn takes none from it either. From one that said `queued` and never `started`, each turn's
+  `result` takes the words, so a typed word runs once. No capability decides which rule: the first line's `queued`
+  comes before the process's first `init`, which is where `msg_lifecycle_v1` is listed, its `started` before the
+  `init` of the turn it begins (25 to 275 ms before it; 8 to 35 ms where a `--resume`'s empty turn came first),
+  and the listing doesn't promise a frame for every line (none was seen missing for a fresh uuid; a reused one
+  got a lone `completed` and no turn; a line it took with no `started`, in a process that has said `started`
+  for another line of ours, is not taken out by an `init` or a `result`, and goes again at the process's end
   or the next restart: a repeat, never a loss). The first message has its place too, even with no words, so its `init`
   takes that and not the next word; the spawn that replaces a `--resume` with no session carries every word the old
   process was given in its one first line, so they are one entry. They are held because the
@@ -2027,9 +2028,9 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   mid-turn (a `background_tasks_changed` list without the task, the frame that empties `proc.tasks`; a foreground call's
   task, whose `task_notification` comes too, never entered that list in the probes), and unless a tool result of the
   turn takes it in (a Bash call's, the only fold logged), Claude Code tells the model in a turn of its own 8 to 21 ms
-  after the turn's `result` (20 runs of the R71 probe, 2.1.330). A SIGTERM in the first ~1 ms of that gap ended Claude
-  Code with no `init`, and the task's turn never ran, not at a `--resume` either: that resume tells Claude the task
-  "didn't finish before the previous session ended" (the CLI's own `stopped` notice, ahead of the restart note a
+  after the turn's `result` (20 runs of the task-end probe, 2.1.330). A SIGTERM in the first ~1 ms of that gap ended
+  Claude Code with no `init`, and the task's turn never ran, not at a `--resume` either: that resume tells Claude the
+  task "didn't finish before the previous session ended" (the CLI's own `stopped` notice, ahead of the restart note a
   carry-on sends), and the task's completion is never delivered (the session's launching call names the task's output
   file). So the reader notes the end (`task_ended`, cleared at the next `init`, whichever turn that begins: it is one
   turn's worth, not a count), and such a turn's `result` doesn't set `over`. At a daemon's stop the process's end, which
@@ -2040,34 +2041,36 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   carried on: the carry-on sends the restart note, and the case gets Claude's reply to it. A daemon killed outright
   (SIGKILL, an OOM kill, a power loss) runs no end: one killed between a good `result` and its process's exit (about 1.3
   to 2.7 s: the 1 s grace, which `tick` acts on once a second, so the close comes 1 to 2 s after the `result`, then 0.26
-  to 0.72 s to the exit after stdin's end in 47 runs of the R57 probe; up to `STOP_TERM_S` + `STOP_KILL_S` for a CLI a
-  hook holds open) leaves a row that says nothing of the turn, and the next start carries the finished turn on once: a
-  "restarted" line and one more `--resume` turn, never a lost one. An end whose write fails does the same, and so does a
-  good `result` that left a background task running, when the task then ends with no turn of its own (no probe showed
-  that: Claude Code started one in both runs of each of the five R57 probe shapes that ended a task: p11, p24, p30, p31,
-  p34): `over` stays unset, so a daemon's stop before the process's exit leaves a row that says nothing of the turn. So
-  does a turn in which a task ended during a foreground call: Claude Code folds that end into the turn at the call's
-  result and starts no turn of its own for it (both runs of p01 of the R71 probe), but its end came mid-turn all the
-  same. The logs do tell such an end from one with a turn still to come (an end read before the turn's last tool result
-  was folded in, 2 of 2; one read after that tool result got a turn of its own in every run that let such a turn begin,
-  31: 20 of the R71 probe, with the end mid-turn, and 11 with the end between turns (p08 39 of the R71 probe and 10 of
-  R57's); in the other 8 of the R71 probe, p05 and p07's termd_0 and termd_1, a SIGTERM ended Claude Code first), but
-  the fold was logged only at a Bash call's result, and a wrong guess there loses a turn, where the rule as written
-  repeats one, so the reader doesn't try. A good `result` the reader handles (not one read during a daemon's stop)
-  resets `agent_continued`, and so do typed words; an error `result` doesn't, so a failed `--resume` that starts a new
+  to 0.72 s to the exit after stdin's end in 47 runs of the event-order probe; up to `STOP_TERM_S` + `STOP_KILL_S` for
+  a CLI a hook holds open) leaves a row that says nothing of the turn, and the next start carries the finished turn on
+  once: a "restarted" line and one more `--resume` turn, never a lost one. An end whose write fails does the same, and
+  so does a good `result` that left a background task running, when the task then ends with no turn of its own (no probe
+  showed that: Claude Code started one in both runs of each of the five event-order probe shapes that ended a task:
+  p11, p24, p30, p31, p34): `over` stays unset, so a daemon's stop before the process's exit leaves a row that says
+  nothing of the turn. So does a turn in which a task ended during a foreground call: Claude Code folds that end
+  into the turn at the call's result and starts no turn of its own for it (both runs of p01 of the task-end probe),
+  but its end came mid-turn all the same. The logs do tell such an end from one with a turn still to come (an
+  end read before the turn's last tool result was folded in, 2 of 2; one read after that tool result got a turn
+  of its own in every run that let such a turn begin, 31: 20 of the task-end probe, with the end mid-turn, and
+  11 with the end between turns (p08 39 of the task-end probe and 10 of the event-order probe's); in the other 8
+  of the task-end probe, p05 and p07's termd_0 and termd_1, a SIGTERM ended Claude Code first), but the fold was
+  logged only at a Bash call's result, and a wrong guess there loses a turn, where the rule as written repeats
+  one, so the reader doesn't try. A good `result` the reader handles (not one read during a daemon's stop) resets
+  `agent_continued`, and so do typed words; an error `result` doesn't, so a failed `--resume` that starts a new
   session keeps its count. A `result` that ran no model turn (`num_turns` 0) does neither: every good one in the probes'
-  logs (27: R73's 25 and two of R71's) was the empty turn Claude Code runs for the `stopped` notice below, which answers
-  no word of ours, so the reader sets no `over` and resets no `agent_continued` at it, and until the process has said
-  `started` for a line of ours takes no word at it (after that, any result takes the lines it started). When Claude
-  Code dies by itself right after it, outside a daemon's stop, the process's end still reads it as a good end, and the
-  held words then start as a turn of their own (a result without the key counts as a turn; the six error results with 0
-  were failed `--resume`s, which change nothing either way). Every `--resume` after a stop that left a background task
-  with no end in its transcript begins with such a turn: the CLI's `stopped` notice for the task, the restart note's
-  `queued`, an `init` and that empty good result, then the note's own `started` 0 to 3 ms after that result and its
-  `init` 9 to 38 ms after it (R73 probe, 25 of 25); no result of a turn that ran had 0 (185 such results in the R57, R71
-  and R73 probes' logs, besides the 33 with 0 above). Read as a
-  turn's end, it would reset the count before the note's own turn ran, so a second restart in that turn would carry on
-  again, and a second restart just before the note's `init` would read the turn as over and drop the note's turn with no
+  logs (27: the stop-and-resume probe's 25 and two of the task-end probe's) was the empty turn Claude Code runs
+  for the `stopped` notice below, which answers no word of ours, so the reader sets no `over` and resets no
+  `agent_continued` at it, and until the process has said `started` for a line of ours takes no word at it (after
+  that, any result takes the lines it started). When Claude Code dies by itself right after it, outside a daemon's
+  stop, the process's end still reads it as a good end, and the held words then start as a turn of their own (a
+  result without the key counts as a turn; the six error results with 0 were failed `--resume`s, which change
+  nothing either way). Every `--resume` after a stop that left a background task with no end in its transcript
+  begins with such a turn: the CLI's `stopped` notice for the task, the restart note's `queued`, an `init` and
+  that empty good result, then the note's own `started` 0 to 3 ms after that result and its `init` 9 to 38 ms
+  after it (the stop-and-resume probe, 25 of 25); no result of a turn that ran had 0 (185 such results in the
+  event-order, task-end and stop-and-resume probes' logs, besides the 33 with 0 above). Read as a turn's end, it
+  would reset the count before the note's own turn ran, so a second restart in that turn would carry on again,
+  and a second restart just before the note's `init` would read the turn as over and drop the note's turn with no
   word. As it is, both are a second restart before the carried-on turn finished: the case stays stopped, with the line
   and the push, unless words sent to the case since the carry-on began reset the count. From a process that says
   `queued` for our lines, as the one probed does, the empty turn takes none of the words either, those the note carries
@@ -2077,12 +2080,13 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   note's entry, so a cut after it holds none of the note's words, and the words told at start-up, written at that
   `init`, leave one per `init` from the note's own on, so a cut holds only those still waiting; what was taken goes
   with neither the next carry-on nor the next message. No such process is logged: the empty turn was seen only on
-  2.1.330 (R71's and R73's probes), which sends the frames. Several orders above cost something only when a daemon's
-  stop lands within a few milliseconds after one frame (a SIGTERM in the first ~1 ms after a result that a task's own
-  turn follows is one): only a deploy or a restart landing in that window brings one, and each costs what the text above
-  says for it. A `queued` case starts its own text from `tick`, and a `limited` one keeps its `agent_resume_at`. With no
-  usable `command`, `running`, `waiting`, `closing` and `queued` cases go `idle`/`failed` with a line saying why, and
-  keep their words; a turn that was cut off also pushes. A `limited` one finds out at its next try.
+  2.1.330 (the task-end and stop-and-resume probes), which sends the frames. Several orders above cost something only
+  when a daemon's stop lands within a few milliseconds after one frame (a SIGTERM in the first ~1 ms after a result
+  that a task's own turn follows is one): only a deploy or a restart landing in that window brings one, and each costs
+  what the text above says for it. A `queued` case starts its own text from `tick`, and a `limited` one keeps its
+  `agent_resume_at`. With no usable `command`, `running`, `waiting`, `closing` and `queued` cases go `idle`/`failed`
+  with a line saying why, and keep their words; a turn that was cut off also pushes. A `limited` one finds out at its
+  next try.
 - *A spawn that can't start* (`Popen` fails, or no thread for the reader) is a failure line, `idle`/`failed`, and the
   words it was given and never answered (its own, and what reached its outbox, each with whether someone typed it) wait
   in `agent_held` for the next message; nothing retries. A new session that never began isn't kept. The same ending
@@ -2098,9 +2102,9 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   `view` builds it. While a prompt waits for one of the main turn's tools, no tool is shown as running: the turn is
   blocked on the answer. A tool's `started`, from which the page counts its age, is when it began to run: its
   `tool_use` block, or the end of the prompt that held it (the answer, or Claude Code withdrawing it). A `task_started`
-  doesn't move it, as Claude Code sends a foreground Bash call's 3 s into its run (R57 probe, 2026-11-21); it only
-  records the task's description, where a subagent's prompt finds its name. A tool with no result by the turn's end
-  gets its line, with `(no output: the turn ended)`.
+  doesn't move it, as Claude Code sends a foreground Bash call's 3 s into its run (the event-order probe, 2026-11-21);
+  it only records the task's description, where a subagent's prompt finds its name. A tool with no result by the turn's
+  end gets its line, with `(no output: the turn ended)`.
 - *A turn's end.* A `result` with no background task and no open prompt starts a 1 s grace, timed by the clock and acted
   on by `tick`. A `system/init`, an `assistant` event or a message written in it cancels the close; this covers a message
   crossing `result`, which the CLI starts on at once. When the background list empties after a `result`, the grace starts
@@ -2868,7 +2872,7 @@ starts, so the pass is linear in the text)
 is read two more ways, only when the text holds one (`scrub.has_ansi`). On the lines that hold one, each code is one
 space to the rules, positions mapped back the same way, so a token right after a code's `m` meets its rule's edge
 (a CSI's final byte is any, so a bare `ESC[` and the letter after it are one space too, which a value after a label
-behind it needs). And the strip pass (`scrub.strip_codes`, claude-scrub's S48) runs every rule on the text with its
+behind it needs). And the strip pass (`scrub.strip_codes`, from claude-scrub) runs every rule on the text with its
 codes out, spans mapped back by a bisect over the runs of codes, so a value or key a code splits is whole: grep or
 ugrep `--color` highlighting a common letter or digit in a key-folder value (120 to 362 of 596 lines showed before),
 bat colouring a value in pieces, a BEGIN line split by a code. A run of codes at a line's start or end stays one NUL
@@ -2963,8 +2967,8 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   1. *Shape, anywhere.* Every run of `[A-Za-z0-9+/_-]+=*` that passes `scrub.key_shaped` is a value (runs split at `=`
      but keep trailing padding; `\n`, `\r` and `\t` escapes become line breaks first, so a PEM in JSON works), and so
      is each key-shaped `/`-part of a run, so a webhook token cut inside its URL is still caught; but not a part that is
-     an SSH key-type header's base64 (`scrub.ssh_head`) and under 8 characters more, which is public (R101: an OpenSSH
-     P-256 private line's part of that shape hid the start of other P-256 public keys whole).
+     an SSH key-type header's base64 (`scrub.ssh_head`) and under 8 characters more, which is public (found 2026-12-04:
+     an OpenSSH P-256 private line's part of that shape hid the start of other P-256 public keys whole).
   2. *A name.* The value after a name that matches `scrub.KEYWORD` or the password family (`password`, `passwd`,
      `passphrase`, `passcode` anywhere in the name; `pass`, `pwd`, `pw`, `pin` as whole parts) counts at 8 characters or
      more: the quoted string, the rest of the line, or the part before the first `,` or `}`. Each pair is found by a
@@ -3023,7 +3027,8 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   hid 14 characters of every other RSA-3072 public key. A header is the blob's whole fixed start (for ECDSA also the
   curve's name and the point's length and form byte, for EdDSA the key's length), and it is public at a tail piece's
   own start too: an OpenSSH P-256 key's private section copies its blob on a `.pub` line's alignment, and the part of
-  that line stored up to a `/` hid the first 54 characters of other P-256 public keys (R101). A header not listed counts as secret, the safe side. A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
+  that line stored up to a `/` hid the first 54 characters of other P-256 public keys (found 2026-12-04). A header not
+  listed counts as secret, the safe side. A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
 - **Known values in any encoding.** A known value matches in each way a writer encodes its characters: every value in
   one trie pattern (claude-scrub's known-value matcher, copied: `_token_rx`, `_encodings`, `_trie_rx`), each ASCII
   letter or digit as itself and every other character also behind any run of backslashes, as a short escape
