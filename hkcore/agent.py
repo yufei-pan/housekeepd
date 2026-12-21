@@ -104,9 +104,10 @@ PROMPT_KINDS = {"AskUserQuestion": "question", "ExitPlanMode": "plan"}    # any 
 # How a tool_result reads when Claude Code refused the call itself, with no `permission_denied` event: a deny rule's
 # refusal (`<tool_use_error>` and its permission words: a Read a rule stopped is one) or a PreToolUse hook's
 # (HOOK_REFUSAL). Only the result's permission_denials says the call was refused, so such a line is kept back until
-# then, and the entry's block line is its one line. These words decide only which words that line uses
-# (`_refusal_of`); a kept-back result that no entry names gets its tool's line at the turn's end (`_tools_end`). Any
-# other failure shows at once, so it can't appear after what followed it.
+# then, and the entry's block line is its one line. These words (`_refusal_of`) decide that a result is kept back, which
+# words the block line uses and, for a hook's lead, that the line is written after stdin has closed too (`_denials`), and
+# nothing else; a kept-back result that no entry names gets its tool's line at the turn's end (`_tools_end`). Any other
+# failure shows at once, so it can't appear after what followed it.
 TOOL_ERROR = "<tool_use_error>"
 DENIED_WORDS = ("denied by your permission settings", "covered by a Read deny rule")
 # Claude Code's own rule for a PreToolUse hook's refusal (2.1.354: `^PreToolUse:\S+ hook error: `), with the part it
@@ -145,9 +146,11 @@ NO_REASON = "Claude Code gave no reason"
 BLOCK_WHY_LEAD = " \u2014 Claude Code's reason: "
 
 
-# A block line's words for each `decision_reason_type` known on a refusal: `rule` and `subcommandResults` are a deny
+# A block line's words for each `decision_reason_type` we map on a refusal: `rule` and `subcommandResults` are a deny
 # rule's (both in the 2026-11-04 probe, and `subcommandResults` on every deny rule's event in a week of real turns,
-# December 2026), `mode` is `dontAsk`'s refusal of what would have asked
+# December 2026), `mode` is `dontAsk`'s refusal of what would have asked. Claude Code's other types (2.1.354 lists
+# `workingDir`, `safetyCheck`, `sandboxOverride`, `asyncAgent`, `permissionPromptTool` and `other`) are ours unmapped:
+# they read REFUSED, and show as the reason's `source:`
 BLOCKED_BY = {"classifier": "blocked by the classifier", "hook": "stopped by a hook",
               "mode": "blocked by the permission mode", "rule": "blocked by a rule", "subcommandResults": "blocked by a rule"}
 REFUSED = "refused by Claude Code"    # a refusal whose kind neither Claude Code's type nor its result's words say
@@ -165,8 +168,8 @@ def _refusal_of(output):
 
 def _blocked_by(fields, kept=""):
     """Who stopped a call, in a block line's words: the event's or the entry's own `decision_reason_type` when it is one
-    in BLOCKED_BY, else what the call's kept-back result `kept` says (`_refusal_of`), else REFUSED, which claims no
-    kind."""
+    in BLOCKED_BY, else what the call's kept-back result `kept` says (`_refusal_of`; an event has none, since it comes
+    before its call's result), else REFUSED, which claims no kind."""
     return BLOCKED_BY.get(fields.get("decision_reason_type")) or BLOCKED_BY.get(_refusal_of(kept), REFUSED)
 
 
@@ -1671,23 +1674,28 @@ class AgentRunner:
     def _denials(self, proc, event):
         """A result's permission_denials: a Read a rule stopped, or a call a PreToolUse hook refused, shows only here.
         What a prompt led to isn't a block; nor, once stdin has closed, is a call that failed because no prompt could be
-        sent. An entry's label is `_blocked_by`'s, from its type or else its call's kept-back result, and a hook's words
-        in that result are its reason when the entry carries none of its own (`decision_reason`). Each entry that is a
-        dict also writes its key line to the journal (`key_names`), whatever its tool_use_id says and whether stdin is
-        open."""
+        sent, but a call whose kept-back result is a hook's refusal did not fail for want of a prompt, so it is a block
+        whether stdin is open or not. An entry's label is `_blocked_by`'s, from its type or else its call's kept-back
+        result, and a hook's words in that result are its reason unless the entry carries a `decision_reason` of its own
+        that is a text with something in it (as `prompt_why` reads a field). Each entry that is a dict also writes its
+        key line to the journal (`key_names`), whatever its tool_use_id says and whether stdin is open."""
         denials = event.get("permission_denials")
         open_stdin = proc.stdin is not None
         for denial in denials if isinstance(denials, list) else []:
             if isinstance(denial, dict):
                 self._note("a permission_denials entry carries the keys: %s" % key_names(denial))
             id = denial.get("tool_use_id") if isinstance(denial, dict) else None
-            if open_stdin and isinstance(id, str) and id not in proc.prompted:
-                with self._lock:
-                    kept = proc.tools.get(id, {}).get("output", "")
-                words = _hook_words(kept)
-                why = self._why({"decision_reason": words, **denial} if words else denial)
-                self._blocked(proc, id, self._tool_label(denial.get("tool_name"), denial.get("tool_input")),
-                              _blocked_by(denial, kept), why)
+            if not isinstance(id, str) or id in proc.prompted:
+                continue
+            with self._lock:
+                kept = proc.tools.get(id, {}).get("output", "")
+            if not open_stdin and _refusal_of(kept) != "hook":
+                continue
+            fields, words, own = denial, _hook_words(kept), denial.get("decision_reason")
+            if words and not (isinstance(own, str) and own.strip()):    # as `prompt_why` reads a field
+                fields = {**denial, "decision_reason": words}
+            self._blocked(proc, id, self._tool_label(denial.get("tool_name"), denial.get("tool_input")),
+                          _blocked_by(denial, kept), self._why(fields))
 
     # -- a spawn ------------------------------------------------------------------------------------------
 
