@@ -2599,3 +2599,34 @@ entries go last, in the same commit as the change:
   a person typed something never also sets the turn's permission mode: a mark with two jobs is stripped for one and
   loses the other. This supersedes in part 2026-11-05 "A spawn's trigger decides its permission mode" (its mode per
   spawn): authority per action comes from the gate that reads intent.
+
+## 2026-12-21 A missing kind claims no kind: a refusal's label is what Claude Code says
+- Changed: the one `agent` line of a call Claude Code refused (a "block") takes its label from the event's or the
+  `permission_denials` entry's `decision_reason_type` when it is one we know (`classifier`, `hook`, `mode`, and `rule`
+  and `subcommandResults`, both a deny rule's), else from the refused call's own result, read by Claude Code's own words
+  for a refusal at its start only (Claude Code's own rule for a PreToolUse hook's refusal, `^PreToolUse:\S+ hook error: `,
+  is `stopped by a hook`; a `<tool_use_error>` with its permission words is `blocked by a rule`), else `refused by
+  Claude Code`, which claims no kind. Before, any other type, or none, read `blocked by a rule`. A hook's refused
+  result is now kept back for the entry, as a deny rule's Read already was, so the call has one line, the block's,
+  ending with the hook's words as Claude Code's reason (what follows the lead, and the hook's command where Claude Code
+  strips that), read, redacted, made one line, escaped and cut as a prompt's `why` is. A kept-back result that no
+  entry names still gets its tool line at the turn's end, and now also at the process's end when the daemon stops,
+  where no result is read (before, a deny rule's kept-back Read lost its line there). Nothing parses the labels: they
+  are display text on the case.
+- Why we had to change: a week of the journal's key lines (December 2026, Claude Code 2.1.354) held 9
+  `permission_denials` entries, each with only `tool_input`, `tool_name` and `tool_use_id`. Four were deny rules'
+  refusals that an event had named first, with the type `subcommandResults`. Five were a PreToolUse hook's refusals
+  of a question, which came with no event: each wrote the call's result as a tool line at once and then, from the
+  entry, a second line `blocked by a rule: AskUserQuestion` with no reason, so one call had two lines and the second
+  named a rule that was never involved. The user, 2026-12-12, on housekeepd's turns: "all permission prompts need a
+  reason why does the classifier think this may need my approval": a block is no prompt, but the person reads its line
+  to learn the same thing.
+- Original design was wrong because: it filled a missing type with the commonest kind, so the line claimed a kind
+  nobody had said, and the hook's own words, which Claude Code had written into the call's result, were dropped. The
+  deferral was right to wait for the real fields; the default shown meanwhile was a guess shown as a fact.
+- Lesson: where a source names a record's kind only sometimes, a missing kind claims none. Say who did it only from
+  what the source says: its field, else its own words for the record, read by its own strict rule and matched at the
+  start, never searched for inside; otherwise a neutral word. A default that names the commonest kind is a guess shown
+  as a fact. Where the source's words carry the reason, show them as its reason fields would be shown. This is
+  2026-11-05 "A label from outside is data, not a name", for a label that is missing, and RULES' "An absence counts as
+  evidence only when the source was asked and answered".

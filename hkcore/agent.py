@@ -101,11 +101,18 @@ PROMPT_GONE = "this prompt was already answered or is no longer waiting"
 TAKEN_OVER = "a newer run of this scheduled look took over"    # a prompt's denial and the Stop's line, on `_take_over`
 DENIED = "The user denied this."
 PROMPT_KINDS = {"AskUserQuestion": "question", "ExitPlanMode": "plan"}    # any other tool is kind `tool`
-# How a tool_result reads when the CLI refused the call itself for a deny rule. A Read a rule stopped is one, and only
-# the result's permission_denials says which: such a line is kept back until then, and these words decide nothing
-# else. Any other failure shows at once, so it can't appear after what followed it.
+# How a tool_result reads when Claude Code refused the call itself, with no `permission_denied` event: a deny rule's
+# refusal (`<tool_use_error>` and its permission words: a Read a rule stopped is one) or a PreToolUse hook's
+# (HOOK_REFUSAL). Only the result's permission_denials says the call was refused, so such a line is kept back until
+# then, and the entry's block line is its one line. These words decide only which words that line uses
+# (`_refusal_of`); a kept-back result that no entry names gets its tool's line at the turn's end (`_tools_end`). Any
+# other failure shows at once, so it can't appear after what followed it.
 TOOL_ERROR = "<tool_use_error>"
 DENIED_WORDS = ("denied by your permission settings", "covered by a Read deny rule")
+# Claude Code's own rule for a PreToolUse hook's refusal (2.1.354: `^PreToolUse:\S+ hook error: `), with the part it
+# strips before it shows the hook's words, the hook's command in brackets and `: ` when nothing after holds another
+# `]: ` (`\[(?:[^[\]]|\[[^[\]]*\])*\]: \s*(?=\S)(?![\s\S]*\]: )`). Matched at the start, never searched for inside.
+HOOK_REFUSAL = re.compile(r"PreToolUse:\S+ hook error: (?:\[(?:[^\[\]]|\[[^\[\]]*\])*\]: \s*(?=\S)(?![\s\S]*\]: ))?")
 # What a failed --resume prints (stderr, and a result's errors). It counts only before any init of a --resume, where
 # nothing but the CLI itself can have written it.
 NO_SESSION = "No conversation found with session ID"
@@ -133,17 +140,41 @@ ALLOW_WHY = ("This command or plan holds what reads as a secret, which housekeep
 # decides its Allow and Deny buttons (`prompt_push`) and so reads this line as text, not as a reason.
 WHY_LEAD = "Why Claude Code asked: "
 NO_REASON = "Claude Code gave no reason"
-# What a block's line (`_blocked`) says before Claude Code's reason for it, its event's own fields read as a prompt's are
+# What a block's line (`_blocked`) says before Claude Code's reason for it: its event's or its entry's own fields read
+# as a prompt's are, a hook's words in the refused call's result among them (`_denials`)
 BLOCK_WHY_LEAD = " \u2014 Claude Code's reason: "
 
 
-BLOCKED_BY = {"classifier": "blocked by the classifier", "hook": "stopped by a hook", "mode": "blocked by the permission mode"}
+# A block line's words for each `decision_reason_type` known on a refusal: `rule` and `subcommandResults` are a deny
+# rule's (both in the 2026-11-04 probe, and `subcommandResults` on every deny rule's event in a week of real turns,
+# December 2026), `mode` is `dontAsk`'s refusal of what would have asked
+BLOCKED_BY = {"classifier": "blocked by the classifier", "hook": "stopped by a hook",
+              "mode": "blocked by the permission mode", "rule": "blocked by a rule", "subcommandResults": "blocked by a rule"}
+REFUSED = "refused by Claude Code"    # a refusal whose kind neither Claude Code's type nor its result's words say
 
 
-def _blocked_by(fields):
-    """Who stopped a call, in a block line's words, from the event's or the denial's own `decision_reason_type`: the
-    classifier, a hook, the permission mode (`dontAsk` refuses what would have asked), else a rule."""
-    return BLOCKED_BY.get(fields.get("decision_reason_type"), "blocked by a rule")
+def _refusal_of(output):
+    """The kind of refusal a refused call's result says by Claude Code's own words, as a `decision_reason_type`: `hook`
+    for a PreToolUse hook's lead (HOOK_REFUSAL), `rule` for a deny rule's `<tool_use_error>`; "" for any other text."""
+    if HOOK_REFUSAL.match(output):
+        return "hook"
+    if output.startswith(TOOL_ERROR) and any(w in output for w in DENIED_WORDS):
+        return "rule"
+    return ""
+
+
+def _blocked_by(fields, kept=""):
+    """Who stopped a call, in a block line's words: the event's or the entry's own `decision_reason_type` when it is one
+    in BLOCKED_BY, else what the call's kept-back result `kept` says (`_refusal_of`), else REFUSED, which claims no
+    kind."""
+    return BLOCKED_BY.get(fields.get("decision_reason_type")) or BLOCKED_BY.get(_refusal_of(kept), REFUSED)
+
+
+def _hook_words(output):
+    """What the PreToolUse hook that refused a call says, as Claude Code shows it: the result after HOOK_REFUSAL's match
+    (its lead, and the hook's command where Claude Code strips it); "" for a result with no such lead."""
+    lead = HOOK_REFUSAL.match(output)
+    return output[lead.end():] if lead else ""
 
 
 def prompt_why(request):
@@ -1625,9 +1656,10 @@ class AgentRunner:
             if asked is not None:
                 self._prompt_over(id, asked, outcome)
 
-    def _blocked(self, proc, id, tool, by="blocked by a rule", why=""):
-        """One `agent` line per tool_use id for what a rule, the classifier or a hook stopped; no claude-tool line. `why`,
-        `_why`'s line of the event that said so, ends it after BLOCK_WHY_LEAD."""
+    def _blocked(self, proc, id, tool, by, why=""):
+        """One `agent` line per tool_use id for what Claude Code refused (a rule, the classifier, a hook, the mode), `by`
+        `_blocked_by`'s words; no claude-tool line. `why`, `_why`'s line of the event or the entry that said so, ends
+        it after BLOCK_WHY_LEAD."""
         with self._lock:
             if id in proc.blocked:
                 return
@@ -1637,9 +1669,12 @@ class AgentRunner:
         self._say(proc, "agent", "%s: %s%s" % (by, running["text"] if running else tool, reason))
 
     def _denials(self, proc, event):
-        """A result's permission_denials: a Read a rule stopped shows only here. What a prompt led to isn't a block;
-        nor, once stdin has closed, is a call that failed because no prompt could be sent. Each entry that is a dict
-        also writes its key line to the journal (`key_names`), whatever its tool_use_id says and whether stdin is open."""
+        """A result's permission_denials: a Read a rule stopped, or a call a PreToolUse hook refused, shows only here.
+        What a prompt led to isn't a block; nor, once stdin has closed, is a call that failed because no prompt could be
+        sent. An entry's label is `_blocked_by`'s, from its type or else its call's kept-back result, and a hook's words
+        in that result are its reason when the entry carries none of its own (`decision_reason`). Each entry that is a
+        dict also writes its key line to the journal (`key_names`), whatever its tool_use_id says and whether stdin is
+        open."""
         denials = event.get("permission_denials")
         open_stdin = proc.stdin is not None
         for denial in denials if isinstance(denials, list) else []:
@@ -1647,8 +1682,12 @@ class AgentRunner:
                 self._note("a permission_denials entry carries the keys: %s" % key_names(denial))
             id = denial.get("tool_use_id") if isinstance(denial, dict) else None
             if open_stdin and isinstance(id, str) and id not in proc.prompted:
+                with self._lock:
+                    kept = proc.tools.get(id, {}).get("output", "")
+                words = _hook_words(kept)
+                why = self._why({"decision_reason": words, **denial} if words else denial)
                 self._blocked(proc, id, self._tool_label(denial.get("tool_name"), denial.get("tool_input")),
-                              _blocked_by(denial), self._why(denial))
+                              _blocked_by(denial, kept), why)
 
     # -- a spawn ------------------------------------------------------------------------------------------
 
@@ -2120,7 +2159,7 @@ class AgentRunner:
                 tool = proc.tools.get(id) if isinstance(id, str) else None
                 if tool is None:
                     continue
-                if failed and output.startswith(TOOL_ERROR) and any(w in output for w in DENIED_WORDS):
+                if failed and _refusal_of(output):    # the result's permission_denials says whether it was refused
                     tool["output"] = output
                     continue
                 del proc.tools[id]
@@ -2128,13 +2167,16 @@ class AgentRunner:
                     self._arm_close(proc)
             self._say(proc, "claude-tool", tool["text"], output, cut=True)
 
-    def _tools_end(self, proc):
-        """A tool with no result by the turn's end still gets its line. So does one whose line was kept back."""
+    def _tools_end(self, proc, *, stopping=False):
+        """A tool with no result by the turn's end still gets its line. So does one whose line was kept back, and only
+        that one when the daemon stops (`stopping`, at the process's end): no `result` is read then that could name it,
+        while a tool with no result is part of the turn the next start carries on."""
         with self._lock:
             tools = list(proc.tools.values())
             proc.tools = {}
         for tool in tools:
-            self._say(proc, "claude-tool", tool["text"], tool.get("output", NO_OUTPUT))
+            if not stopping or "output" in tool:
+                self._say(proc, "claude-tool", tool["text"], tool.get("output", NO_OUTPUT), cut=stopping)
 
     def _on_result(self, proc, event):
         """A turn's end. `over` is set here, behind the stop check as every handler but a `user` event's is: a result
@@ -2249,7 +2291,8 @@ class AgentRunner:
         good or stopped turn goes idle; a failed one the limit refused waits for its reset; a session that isn't there
         starts over once with the evidence and every word it was given; anything else is a failure line, and nothing else
         retries by itself: words written and not proved taken go with whatever does start, or wait in `agent_held` for
-        the next message. While the daemon stops, none of that: the words are held and the row stays for the next start,
+        the next message. While the daemon stops, none of that: the words are held, a tool's line kept back for a
+        result's permission_denials is written (no result is read any more), and the row stays for the next start,
         which continues the turn, unless the reader saw the last turn end well (`over`) and no Stop came. Then the end
         writes `closing`/`ok`, which the next start reads as a turn that was over. Only the end can say so: a live CLI
         can start another turn by itself (a word queued at the result, a background task's own turn), and only now has
@@ -2263,6 +2306,7 @@ class AgentRunner:
                 # that fails costs one carry-on of a finished turn (`_read` logs it), never a turn
                 if proc.over and proc.stop_at is None:
                     self.store.update_case(proc.case_id, agent_state="closing", agent_last="ok")
+            self._tools_end(proc, stopping=True)    # a line kept back for a result's permission_denials, read no more
             return
         self._void_prompts(proc)
         self._tools_end(proc)
