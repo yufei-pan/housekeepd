@@ -951,13 +951,17 @@ def _packed_height(heights, columns):
     return max(tops)
 
 
-def _fit_cap(heights, floors, columns, room):
-    """The tallest a box may be (but for its floor) so that the packed columns fit `room` lines: the tallest boxes
-    are cut first. The tallest box's height when nothing needs cutting; at worst every box is at its floor."""
-    for cap in range(max(heights), BOX_MIN - 1, -1):
-        if _packed_height([min(h, max(cap, f)) for h, f in zip(heights, floors)], columns) <= room:
-            return cap
-    return BOX_MIN
+def _fit(heights, floors, columns, room):
+    """The boxes' heights, cut so that the packed columns fit `room` lines: a line at a time from the tallest box still
+    over its floor. So the tallest are cut first, and the tallest column fills its room: a line less in one box is at most
+    a line less in it, however the boxes then pack. At worst every box is at its floor."""
+    heights = list(heights)
+    while _packed_height(heights, columns) > room:
+        tall = max(range(len(heights)), key=lambda i: (heights[i] > floors[i], heights[i], i))
+        if heights[tall] <= floors[tall]:
+            break
+        heights[tall] -= 1
+    return heights
 
 
 def render_dashboard(status, width, color, *, host=None, hide=frozenset(), history=None, rows=None):
@@ -1002,13 +1006,11 @@ def render_dashboard(status, width, color, *, host=None, hide=frozenset(), histo
     out = [paint(t, s, color) for t, s in head]
     if boxes:
         out.append("")
-    floors = [_floor(b[4]) for b in boxes]
-    cap = max(heights, default=0)
+    fitted = heights
     if limit is not None and boxes:
-        cap = _fit_cap(heights, floors, columns, limit - len(out))
+        fitted = _fit(heights, [_floor(b[4]) for b in boxes], columns, limit - len(out))
     drawn = []
-    for (title, dot, edge, age, body), height, floor in zip(boxes, heights, floors):
-        most = max(cap, floor)
+    for (title, dot, edge, age, body), height, most in zip(boxes, heights, fitted):
         if height > most:
             keep = most - 3    # the top border, the "more" line and the bottom border take the other three
             more = "… %d more lines: %s" % (len(body) - keep, MORE_HINT)
