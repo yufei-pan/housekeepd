@@ -1522,12 +1522,17 @@ change takes it. Reviewers read this first and don't raise these again.
 - What the operator sees: a value in a `secret_paths` file that looks like a key and starts or ends with a word of 8
   or more characters (a password beginning `Password` or `nextcloud`, then random characters) hides that word wherever
   other text has it with no token character after it (a start) or before it (an end): `Password: hunter` reads
-  `[redacted]: hunter`. The value itself is hidden either way.
+  `[redacted]: hunter`. The value itself is hidden either way. One start shows: `sk-`, one lower-case word and a dash,
+  which name a key's vendor. By chance a key that is `sk-` and random base64url starts with 4 or more lower-case letters
+  and a dash, once in about 1,400; a cut of 8 or more characters that ends at or before that dash then shows, those
+  letters with it, and one character more of the key hides all of it.
 - Why: a cut piece is the value's first or last 8 or more characters where the text's run of token characters ends,
   and a word-led value's first 8 are the word. Letter-only pieces needing 16 characters would end it, but then a cut
-  could show up to 15 characters of about one random key in five.
-- Revisit when: a real stored value's word is hidden somewhere it matters.
-- Approved: 2026-11-08, the maintainer picked "Accept (Recommended)".
+  could show up to 15 characters of about one random key in five. The vendor's start says itself what it is, and its
+  docs print it: hidden, it read as a leak of the key.
+- Revisit when: a real stored value's word is hidden somewhere it matters, or a real cut key shows its first letters.
+- Approved: 2026-11-08, the maintainer picked "Accept (Recommended)". The start of `sk-` keys: 2026-12-22, decided on
+  their behalf (not their words; they may reverse it).
 
 ### A piece from the middle of a stored value shows
 - Kind: known limitation.

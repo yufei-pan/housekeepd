@@ -3053,7 +3053,10 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   curve's name and the point's length and form byte, for EdDSA the key's length), and it is public at a tail piece's
   own start too: an OpenSSH P-256 key's private section copies its blob on a `.pub` line's alignment, and the part of
   that line stored up to a `/` hid the first 54 characters of other P-256 public keys (found 2026-12-04). A header not
-  listed counts as secret, the safe side. A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
+  listed counts as secret, the safe side, but for one start that names itself: a key's `sk-`, one lower-case word and
+  a dash (`scrub.SK_VENDOR`) name its vendor, whose docs print it, so that start alone is no piece, and one character
+  more is, whole (what it can get wrong: `docs/limitations.md`, "A word-led key-shaped stored value hides that word").
+  A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
 - **Known values in any encoding.** A known value matches in each way a writer encodes its characters: every value in
   one trie pattern (claude-scrub's known-value matcher, copied: `_token_rx`, `_encodings`, `_trie_rx`), each ASCII
   letter or digit as itself and every other character also behind any run of backslashes, as a short escape

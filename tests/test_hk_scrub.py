@@ -1832,6 +1832,38 @@ def test_the_public_header_list_is_closed_and_each_header_belongs_to_a_token_rul
                 assert out == "cut [redacted]...", (n, out[:4])
 
 
+def test_a_key_that_names_its_vendor_after_sk_shows_that_start_alone():
+    """The start every key of a product has (`sk-`, a lower-case word, a dash), which its docs print, was hidden as a cut
+    piece of the stored key. It shows, whole or cut, as any writer encodes it; one character more of the key hides all
+    of it (made-up keys, claude-scrub's 373cb23)."""
+    rng, hexd = _random.Random(34), "0123456789abcdef"    # its own draws
+    for pre, body in (("sk-madeup-", "Zq7" + _r(40, rng=rng)), ("sk-acme-", _r(47, hexd, rng) + "7"),
+                      ("sk-madeup-", "q" + _r(40, _ALNUM + "-_", rng) + "7")):
+        key = pre + body
+        assert scrub.key_shaped(key) and scrub.public_len(key) == 0 and scrub.vendor_len(key) == len(pre)
+        for shown in {pre, pre[:-1], pre[:8]}:
+            for t in (f"a key starts with `{shown}`", f"startswith('{shown}')", f"{shown}...", f"{shown}\nnext", shown,
+                      f"{shown}<your key>", '"key": "%s"' % shown.replace("-", chr(92) + "u002d"),
+                      shown.replace("-", "%2D") + "&x=1"):
+                assert redact(t, (key,)) == t, (pre, t)
+        for n in range(len(pre) + 1, len(key)):
+            assert redact("cut " + key[:n] + "...", (key,)) == "cut [redacted]...", (pre, n)
+        assert redact("k " + key + " z", (key,)) == "k [redacted] z", pre
+        for n in (8, 20, len(key) - 4):    # a tail cut is as before, one that starts inside the word too
+            assert redact("..." + key[-n:] + " end", (key,)) == "...[redacted] end", (pre, n)
+    # with a second word, hidden from one character past the first; hidden from 8 characters as before: words with no
+    # `sk-` first (a password made of them), upper case, a digit in the word, `_`, a word with no dash after it; and a
+    # key of a listed format from 8 past its header, as before
+    rest = "Zq7" + _r(30, rng=rng)
+    for pre, start, first in (("sk-madeup-live-", 10, 11), ("correct-horse-battery-", 0, 8), ("mk-madeup-", 0, 8),
+                              ("sk-Madeup-", 0, 8), ("sk-made4up-", 0, 8), ("sk_madeup_", 0, 8),
+                              ("sk-madeuplive", 0, 8), ("xsk-madeup-", 0, 8), ("sk-proj-", 8, 16)):
+        key = pre + rest
+        assert scrub.vendor_len(key) == start, pre
+        for n in range(first, len(key)):
+            assert redact("cut " + key[:n] + "...", (key,)) == "cut [redacted]...", (pre, n)
+
+
 # ---- dotted keys and short token-rule keys have pieces (claude-scrub's S96, S97) ----
 def _shows_any(values, out, width):
     """Whether any `width` characters of a value are in `out`."""

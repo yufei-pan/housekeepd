@@ -745,9 +745,10 @@ def public_pieces(text):
 # piece must hold PIECE_MIN characters past it, or scrub's own rule and test lines (`'sk-or-v1-['`) read as a cut key.
 # A list and not a pattern: a pattern over lower-case words took the first characters of random base64url tokens (an
 # 8-character cut showed 8 characters of 1.7% of them) and all of a token over [a-z0-9_-] (a cut showed up to 39 of
-# 40), and Slack's team and user ids (claude-scrub's S95); a header that is not listed is not public, so its cut is
-# hidden from 8 characters, the safe side. One header is not fixed: a Telegram bot token's `<digits>:` is the bot's id,
-# which every chat sees (`from.id`, getMe's `"id":7123456789`), so it is public too (claude-scrub's S119, S133).
+# 40), and Slack's team and user ids (claude-scrub's S95); a header that is not listed is not public (SK_VENDOR's start
+# apart), so its cut is hidden from 8 characters, the safe side. One header is not fixed: a Telegram bot token's
+# `<digits>:` is the bot's id, which every chat sees (`from.id`, getMe's `"id":7123456789`), so it is public too
+# (claude-scrub's S119, S133).
 # A password hash's parameter head is public too: the algorithm, version and costs, the same in every hash a system
 # writes (`$argon2id$v=19$m=65536,t=3,p=4$`, bcrypt's `$2b$12$`, sha-crypt's `$6$rounds=656000$`, yescrypt's `$y$j9T$`),
 # so a doc quoting the parameters is no cut piece and a stored hash's pieces start at its salt. Each form of the
@@ -853,6 +854,23 @@ def public_len(v):
         n = next((len(h) for h in PUBLIC_HEADER_LIST if v.startswith(h)), 0)
     a_run = A_RUN.match(v)
     return max(n, ssh_head(v), a_run.end() if a_run else 0)
+
+
+# A key that starts `sk-`, a lower-case word and a dash names its vendor or product there, as servers with an
+# OpenAI-style API write theirs: every key of the product starts so and its docs print it, so that start alone is no
+# cut piece (claude-scrub's 373cb23). One character more is, whole: counted as a header of PUBLIC_HEADERS is, a cut
+# would show up to 7 random characters more. Only the first word, and only after `sk-`: a wider pattern takes the first
+# characters of random keys for words (PUBLIC_HEADERS' comment), and a password made of words has them all. What it can
+# get wrong: a key that is `sk-` and then random base64url starts with 4 or more lower-case letters and a dash once in
+# 1,400 (26 of 64 characters each, then 1 of 64), and a cut of 8 or more characters that ends at that dash or before it
+# shows them.
+SK_VENDOR = re.compile(r"sk-[a-z]+-")
+
+
+def vendor_len(v):
+    """The length of v's start that names its vendor (SK_VENDOR); else 0."""
+    m = SK_VENDOR.match(v)
+    return m.end() if m else 0
 
 
 def pem_breaks_before(v, at, floor):
@@ -1222,7 +1240,8 @@ def _piece_spans(s, pieces):
     for m in _overlapping(heads, s):
         for v in by_head.get(m.group()) or [v for v in values if _anchor(v[:PIECE_MIN]).fullmatch(m.group())]:
             end, n = _grow(s, m.end(), v, PIECE_MIN)
-            if public_len(v) + PIECE_MIN <= n < len(v) and (end == len(s) or not _TOKEN_CHAR.match(s[end])):
+            if (public_len(v) + PIECE_MIN <= n < len(v) and n > vendor_len(v)
+                    and (end == len(s) or not _TOKEN_CHAR.match(s[end]))):
                 spans.append((m.start(), end))
     for m in _overlapping(tails, s):
         for v in by_tail.get(m.group()) or [v for v in values if _anchor(v[-PIECE_MIN:]).fullmatch(m.group())]:
