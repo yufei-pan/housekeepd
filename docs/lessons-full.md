@@ -2604,15 +2604,15 @@ entries go last, in the same commit as the change:
 - Changed: the one `agent` line of a call Claude Code refused (a "block") takes its label from the event's or the
   `permission_denials` entry's `decision_reason_type` when it is one we map (`classifier`, `hook`, `mode`, and `rule`
   and `subcommandResults`, both a deny rule's), else, for an entry (an event comes before its call's result, so it
-  labels by its type alone), from the refused call's own result, read by Claude Code's own words for a refusal at its
-  start only (Claude Code's own rule for a PreToolUse hook's refusal, `^PreToolUse:\S+ hook error: `, is `stopped by a
-  hook`; a `<tool_use_error>` with its permission words is `blocked by a rule`), else `refused by Claude Code`, which
-  claims no kind. Before, any other type, or none, read `blocked by a rule`. A hook's refused result is now kept back
-  for the entry, as a deny rule's Read already was, so the call has one line, the block's, ending with the hook's words
-  as Claude Code's reason (what follows the lead, after the hook's command in brackets where Claude Code strips that:
-  the command is no part of the line unless another `]: ` follows it), read, redacted, made one line, escaped and cut
-  as a prompt's `why` is. A hook's refusal is a block even after stdin has closed: it did not fail for want of a prompt.
-  A kept-back result that no entry names still gets its tool line at the turn's end, and now also at the process's end
+  labels by its type alone), from the refused call's own result, counted only when it starts with Claude Code's own lead
+  for a refusal (Claude Code's own rule for a PreToolUse hook's refusal, `^PreToolUse:\S+ hook error: `, is `stopped by
+  a hook`; a `<tool_use_error>` with its permission words anywhere after that tag is `blocked by a rule`), else `refused
+  by Claude Code`, which claims no kind. Before, any other type, or none, read `blocked by a rule`. A hook's refused
+  result is now kept back for the entry, as a deny rule's Read already was, so the call has one line, the block's,
+  ending with the hook's words as Claude Code's reason (what follows the lead; the hook's command in brackets is no part
+  of the line where Claude Code strips it), read, redacted, made one line, escaped and cut as a prompt's `why` is. A
+  call whose result was kept back is a block even after stdin has closed: it did not fail for want of a prompt. A
+  kept-back result that no entry names still gets its tool line at the turn's end, and now also at the process's end
   when the daemon stops, where no result is read (before, a deny rule's kept-back Read lost its line there). Nothing
   parses the labels: they are display text on the case.
 - Why we had to change: a week of the journal's key lines (December 2026, Claude Code 2.1.354) held 9
@@ -2623,13 +2623,13 @@ entries go last, in the same commit as the change:
   named a rule that was never involved. The user, 2026-12-12, on housekeepd's turns: "all permission prompts need a
   reason why does the classifier think this may need my approval": a block is no prompt, but the person reads its line
   to learn the same thing.
-- Original design was wrong because: it filled a missing type with one kind, a rule, so the line claimed a kind
-  nobody had said, and the hook's own words, which Claude Code had written into the call's result, never reached the
-  block line's reason (they showed only as the tool line before it). The deferral was right to wait for the real
-  fields; the default shown meanwhile was a guess shown as a fact.
-- Lesson: where a source names a record's kind only sometimes, a missing kind claims none. Say who did it only from
-  what the source says: its field, else its own words for the record, read by its own strict rule and matched at the
-  start, never searched for inside; otherwise a neutral word. A default that names one kind is a guess shown as a
-  fact. Where the source's words carry the reason, show them as its reason fields would be shown. This is
-  2026-11-05 "A label from outside is data, not a name", for a label that is missing, and RULES' "An absence counts as
-  evidence only when the source was asked and answered".
+- Original design was wrong because: it filled a missing type with one kind, a rule, so the line claimed a kind nobody
+  had said, and the hook's own words, which Claude Code had written into the call's result, never reached the block
+  line's reason (they showed only as the tool line before it). Putting the change off until the real fields were in the
+  journal was right; the default shown meanwhile was a guess shown as a fact.
+- Lesson: where a source names a record's kind only sometimes, a missing kind claims none. Say who did it only from what
+  the source says: its field, else its own words for the record, counted only when the record starts with the source's
+  own lead; otherwise a neutral word. A default that names one kind is a guess shown as a fact. Where the source's words
+  carry the reason, show them as its reason fields would be shown. This is 2026-11-05 "A label from outside is data, not
+  a name", for a label that is missing, and RULES' "An absence counts as evidence only when the source was asked and
+  answered".

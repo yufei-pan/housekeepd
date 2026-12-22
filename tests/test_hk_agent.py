@@ -3052,9 +3052,8 @@ def test_a_hooks_refusal_is_one_line_with_the_hooks_words(runner, fake, clock, o
     """The user, 2026-12-12: "all permission prompts need a reason why does the classifier think this may need my
     approval". A call a PreToolUse hook refused has no event and its entry no type: its result, in Claude Code's own
     words for a hook's refusal, says a hook stopped it, and what follows the lead is the reason, after the hook's
-    command in brackets where Claude Code strips that before it shows the words (the command is no part of the reason,
-    unless another `]: ` follows it). One line, the block's: the result was kept back for the entry, so the call has no
-    claude-tool line."""
+    command in brackets where Claude Code strips that before it shows the words (a stripped command is no part of the
+    reason). One line, the block's: the result was kept back for the entry, so the call has no claude-tool line."""
     play(fake, hook_refusal(output))
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
@@ -3107,10 +3106,10 @@ READ_OF_X = "Read: /srv/data/x"
         "a type we don't map alone", "a type we don't map and a rule's words", "a type we don't map and a hook's lead",
         "the entry's own reason", "a null reason", "an empty reason", "a blank reason", "a reason that is no text"])
 def test_a_denials_label_is_its_type_else_its_results_words_else_no_kind(runner, fake, clock, fields, output, line):
-    """Claude Code's type decides when it is one we map; else the refused call's result, by Claude Code's own words
-    for a refusal, matched at the start only; else the line claims no kind. A type we don't map still shows as the
-    source, and the entry's own reason comes before a hook's words, when it is a text with something in it (as
-    `prompt_why` reads a field): a null, empty, blank or non-text one leaves the hook's words the reason."""
+    """Claude Code's type decides when it is one we map; else the refused call's result, when it starts with Claude
+    Code's own lead for a refusal; else the line claims no kind. A type we don't map still shows as the source, and the
+    entry's own reason comes before a hook's words, when it is a text with something in it (as `prompt_why` reads a
+    field): a null, empty, blank or non-text one leaves the hook's words the reason."""
     read = {"tool": "Read", "id": "toolu_read", "input": {"file_path": "/srv/data/x"}, "is_error": True, "output": output}
     entry = {"tool_name": "Read", "tool_use_id": "toolu_read", "tool_input": {"file_path": "/srv/data/x"}, **fields}
     play(fake, ([] if output is None else [read]) + [{"result": "success", "text": "done", "denials": [entry]}])
@@ -3133,28 +3132,21 @@ def test_a_hooks_refusal_that_no_entry_names_keeps_its_tool_line_at_the_turns_en
         ("claude", "held, so I stop"), ("claude-tool", "AskUserQuestion")]
 
 
-def test_a_hooks_refusal_is_a_block_after_stdin_closed_too(runner, fake, clock):
-    """Closed stdin makes a call that would prompt fail, and that is no block: but a call a hook refused did not fail
-    for want of a prompt. Its result says a hook stopped it, whether stdin is open or not."""
-    play(fake, GOOD + [{"wait_eof": True}] + hook_refusal(HOOK_DENY))
+@pytest.mark.parametrize("steps, line", [
+    (hook_refusal(HOOK_DENY), "stopped by a hook: AskUserQuestion" + REASON_LEAD + HOOK_WORDS),
+    ([{"tool": "Read", "id": "toolu_read", "input": {"file_path": "/srv/data/x"}, "is_error": True, "output": READ_DENY},
+      {"result": "success", "text": "done", "denials": [{"tool_name": "Read", "tool_use_id": "toolu_read",
+                                                         "tool_input": {"file_path": "/srv/data/x"}}]}],
+     "blocked by a rule: " + READ_OF_X),
+], ids=["a hook's", "a deny rule's"])
+def test_a_refusal_kept_back_for_its_entry_is_a_block_after_stdin_closed_too(runner, fake, clock, steps, line):
+    """Closed stdin makes a call that would prompt fail, and that is no block: but a call whose result was kept back did
+    not fail for want of a prompt, since that result is Claude Code's own refusal."""
+    play(fake, GOOD + [{"wait_eof": True}] + steps)
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
-    assert blocks(runner, cid) == ["stopped by a hook: AskUserQuestion" + REASON_LEAD + HOOK_WORDS]
+    assert blocks(runner, cid) == [line]
     assert not tool_lines(runner, cid)
-
-
-def test_a_denial_after_stdin_closed_that_is_not_a_hooks_refusal_is_no_block_and_keeps_its_tool_line(
-        runner, fake, clock):
-    """A deny rule's refusal kept back for its entry is no block once stdin has closed: the same gate as for a call
-    that would have prompted, which only a hook's lead lifts. Its result still gets its line."""
-    read = {"tool": "Read", "id": "toolu_read", "input": {"file_path": "/srv/data/x"}, "is_error": True,
-            "output": READ_DENY}
-    entry = {"tool_name": "Read", "tool_use_id": "toolu_read", "tool_input": {"file_path": "/srv/data/x"}}
-    play(fake, GOOD + [{"wait_eof": True}, read, {"result": "success", "text": "done", "denials": [entry]}])
-    cid = runner.ask(None, "go", clock.t)
-    settle(runner, clock, cid)
-    assert [(ln["text"], ln["detail"]) for ln in tool_lines(runner, cid)] == [(READ_OF_X, READ_DENY)]
-    assert not blocks(runner, cid)
 
 
 def person_only(runner, *names, page_only=False):

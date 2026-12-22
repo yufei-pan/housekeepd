@@ -104,15 +104,15 @@ PROMPT_KINDS = {"AskUserQuestion": "question", "ExitPlanMode": "plan"}    # any 
 # How a tool_result reads when Claude Code refused the call itself, with no `permission_denied` event: a deny rule's
 # refusal (`<tool_use_error>` and its permission words: a Read a rule stopped is one) or a PreToolUse hook's
 # (HOOK_REFUSAL). Only the result's permission_denials says the call was refused, so such a line is kept back until
-# then, and the entry's block line is its one line. These words (`_refusal_of`) decide that a result is kept back, which
-# words the block line uses and, for a hook's lead, that the line is written after stdin has closed too (`_denials`), and
-# nothing else; a kept-back result that no entry names gets its tool's line at the turn's end (`_tools_end`). Any other
-# failure shows at once, so it can't appear after what followed it.
+# then, and the entry's block line is its one line. These words (`_refusal_of`) decide that a result is kept back, so
+# that its entry is a block even once stdin has closed (`_denials`), and which words the block line uses, and nothing
+# else; a kept-back result that no entry names gets its tool's line at the turn's end (`_tools_end`). Any other failure
+# shows at once, so it can't appear after what followed it.
 TOOL_ERROR = "<tool_use_error>"
 DENIED_WORDS = ("denied by your permission settings", "covered by a Read deny rule")
 # Claude Code's own rule for a PreToolUse hook's refusal (2.1.354: `^PreToolUse:\S+ hook error: `), with the part it
-# strips before it shows the hook's words, the hook's command in brackets and `: ` when nothing after holds another
-# `]: ` (`\[(?:[^[\]]|\[[^[\]]*\])*\]: \s*(?=\S)(?![\s\S]*\]: )`). Matched at the start, never searched for inside.
+# strips before it shows the hook's words, the hook's command in brackets and `: `
+# (`\[(?:[^[\]]|\[[^[\]]*\])*\]: \s*(?=\S)(?![\s\S]*\]: )`). Matched at the start, never searched for inside.
 HOOK_REFUSAL = re.compile(r"PreToolUse:\S+ hook error: (?:\[(?:[^\[\]]|\[[^\[\]]*\])*\]: \s*(?=\S)(?![\s\S]*\]: ))?")
 # What a failed --resume prints (stderr, and a result's errors). It counts only before any init of a --resume, where
 # nothing but the CLI itself can have written it.
@@ -150,7 +150,7 @@ BLOCK_WHY_LEAD = " \u2014 Claude Code's reason: "
 # rule's (both in the 2026-11-04 probe, and `subcommandResults` on every deny rule's event in a week of real turns,
 # December 2026), `mode` is `dontAsk`'s refusal of what would have asked. Claude Code's other types (2.1.354 lists
 # `workingDir`, `safetyCheck`, `sandboxOverride`, `asyncAgent`, `permissionPromptTool` and `other`) are ours unmapped:
-# they read REFUSED, and show as the reason's `source:`
+# they decide nothing (the result's words may, else REFUSED) and show as the reason's `source:`
 BLOCKED_BY = {"classifier": "blocked by the classifier", "hook": "stopped by a hook",
               "mode": "blocked by the permission mode", "rule": "blocked by a rule", "subcommandResults": "blocked by a rule"}
 REFUSED = "refused by Claude Code"    # a refusal whose kind neither Claude Code's type nor its result's words say
@@ -1673,12 +1673,12 @@ class AgentRunner:
 
     def _denials(self, proc, event):
         """A result's permission_denials: a Read a rule stopped, or a call a PreToolUse hook refused, shows only here.
-        What a prompt led to isn't a block; nor, once stdin has closed, is a call that failed because no prompt could be
-        sent, but a call whose kept-back result is a hook's refusal did not fail for want of a prompt, so it is a block
-        whether stdin is open or not. An entry's label is `_blocked_by`'s, from its type or else its call's kept-back
-        result, and a hook's words in that result are its reason unless the entry carries a `decision_reason` of its own
-        that is a text with something in it (as `prompt_why` reads a field). Each entry that is a dict also writes its
-        key line to the journal (`key_names`), whatever its tool_use_id says and whether stdin is open."""
+        What a prompt led to isn't a block. Once stdin has closed, an entry is a block when its call's result was kept
+        back, and only then: that result is Claude Code's own refusal (`_refusal_of`), while a call that failed because
+        no prompt could be sent reads otherwise. An entry's label is `_blocked_by`'s, from its type or else its call's
+        kept-back result, and a hook's words in that result are its reason unless the entry carries a `decision_reason`
+        of its own that is a text with something in it (as `prompt_why` reads a field). Each entry that is a dict also
+        writes its key line to the journal (`key_names`), whatever its tool_use_id says and whether stdin is open."""
         denials = event.get("permission_denials")
         open_stdin = proc.stdin is not None
         for denial in denials if isinstance(denials, list) else []:
@@ -1689,7 +1689,7 @@ class AgentRunner:
                 continue
             with self._lock:
                 kept = proc.tools.get(id, {}).get("output", "")
-            if not open_stdin and _refusal_of(kept) != "hook":
+            if not open_stdin and not kept:
                 continue
             fields, words, own = denial, _hook_words(kept), denial.get("decision_reason")
             if words and not (isinstance(own, str) and own.strip()):    # as `prompt_why` reads a field
