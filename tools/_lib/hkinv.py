@@ -739,11 +739,25 @@ def _list_text(root, rec):
     return None
 
 
+def _package_lists(root, recs):
+    """(record, the paths its package lists, one at a time) for each of `recs`: an apk record's own, or the lines of its
+    dpkg .list. None in their place when the .list can't be read, and for the rest once the lists read are together over
+    LIST_BUDGET bytes."""
+    budget = LIST_BUDGET
+    for rec in recs:
+        if rec.block is not None:
+            yield rec, _apk_files(rec.block)
+            continue
+        text = _list_text(root, rec) if budget >= 0 else None
+        budget -= len(text or "")
+        yield rec, None if text is None or budget < 0 else (m.group() for m in _LIST_LINE.finditer(text))
+
+
 def container_file_owners(root, paths):
     """({path: (source, source_version)}, ok) for those of `paths` a package in the container lists. A path no package
-    lists gives no entry. `ok` is False when the answer isn't whole: the database couldn't be read, a package's .list
-    couldn't, or the .list files together were over LIST_BUDGET bytes; "nobody owns it" then says nothing.
-    Each package's text is passed over once, whatever the number of paths, and the lines found are a set."""
+    lists gives no entry. `ok` is False when the answer isn't whole: the database or a package's list couldn't be read
+    (`_package_lists`); "nobody owns it" then says nothing. Each package's list is passed over once, whatever the number
+    of paths."""
     wanted = {}
     for path in paths:
         wanted.setdefault(usr_merged(path), []).append(path)
@@ -751,24 +765,17 @@ def container_file_owners(root, paths):
     recs = _database(root, os_release(root))
     if recs is None:
         return {}, False
-    owners, ok, budget = {}, True, LIST_BUDGET
-    for rec in recs:
+    owners, ok = {}, True
+    for rec, listed in _package_lists(root, recs if wanted else ()):
+        if listed is None:
+            ok = False
+            continue
+        for line in listed:
+            if line in spelled:
+                for path in wanted.pop(spelled[line], ()):
+                    owners[path] = (rec.source, rec.version)
         if not wanted:
             break
-        if rec.block is not None:
-            found = {m for m in map(usr_merged, _apk_files(rec.block)) if m in wanted}
-        else:
-            text = _list_text(root, rec)
-            if text is None:
-                ok = False
-                continue
-            budget -= len(text)
-            if budget < 0:
-                return owners, False
-            found = {spelled[m.group()] for m in _LIST_LINE.finditer(text) if m.group() in spelled}
-        for merged in found:
-            for path in wanted.pop(merged, ()):
-                owners[path] = (rec.source, rec.version)
     return owners, ok
 
 
@@ -776,25 +783,18 @@ def container_package_files(root, wanted):
     """({(source, source_version): {path}}, {those whose binary packages there are all architecture-independent}, ok),
     from one read of the container's database: every path the packages of each of `wanted` list, and which of them are
     scripts, jars or PHP that interpreters read and never map (INDEPENDENT). ok False when the database or one of their
-    .list files couldn't be read; what they list then says nothing."""
+    lists couldn't be read (`_package_lists`); what they list then says nothing."""
     recs = _database(root, os_release(root))
     if recs is None:
         return {}, set(), False
     found, independent, ok = {}, {}, True
-    for rec in recs:
+    for rec, listed in _package_lists(root, [r for r in recs if (r.source, r.version) in wanted]):
         key = (rec.source, rec.version)
-        if key not in wanted:
-            continue
         independent[key] = independent.get(key, True) and rec.machine in INDEPENDENT
-        if rec.block is not None:
-            paths = set(_apk_files(rec.block))
-        else:
-            text = _list_text(root, rec)
-            if text is None:
-                ok = False
-                continue
-            paths = files_only(m.group() for m in _LIST_LINE.finditer(text))
-        found.setdefault(key, set()).update(paths)
+        if listed is None:
+            ok = False
+            continue
+        found.setdefault(key, set()).update(files_only(listed))
     return found, {key for key, alone in independent.items() if alone}, ok
 
 

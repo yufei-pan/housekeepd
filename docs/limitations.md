@@ -823,15 +823,6 @@ change takes it. Reviewers read this first and don't raise these again.
   goes unpushed, or a folder's package is labelled exposed.
 - Approved: 2026-12-04, decided on the user's behalf (not their words; they may reverse it).
 
-### Two readers of a container's package database
-- Kind: deferred.
-- What the operator sees: nothing. `hkinv.container_file_owners` (which package lists a deleted file) and
-  `hkinv.container_package_files` (every file a hit's packages list) each read a container's database and its `.list`
-  files, in two shapes, so a fix to the reading has to be made in both.
-- Why: they were built one after the other for two questions; one reader that answers both is its own change, and
-  neither has a fault today.
-- Revisit when: the next change to either, or a fault in one that the other didn't have.
-
 ### A case's fix lags an edit of the no-restart list
 - Kind: known limitation.
 - What the operator sees: both need an edit of `unit-restart/no-fix.txt` while a case is open. (1) A case that
@@ -1655,16 +1646,6 @@ change takes it. Reviewers read this first and don't raise these again.
   possible way to leak it. if it is getting complicated, drop it.") are known limitations. Corrected 2026-11-15: a
   Telegram token shows after a delimiter that ends in a digit, the no-edge list gives examples, and a duplicate check
   is dropped.
-
-### A watch frame that cuts cards can leave a few rows empty
-- Kind: deferred.
-- What the operator sees: in `hwstat -n`, when the cards are cut to fit the rows, the frame can end a few rows short of
-  the terminal's height (6 empty rows of 59 in a made-up 80-column case of 7 cut boxes in one column), though the cut
-  boxes could have shown a line more each. Each cut box still says how many lines it hides.
-- Why: all the tall boxes are cut to one common height, which steps down by one line for every box above it, so the
-  last step can free more rows than the frame needed (in one column, up to one fewer than the boxes cut). Handing the
-  spare rows back, a line each to the tallest boxes, adds a second pass to `_fit_cap` for a few rows.
-- Revisit when: the next change to the watch view's fit, or an operator sees it often.
 
 ### A session's `shell` link opens its zellij session, not its tab
 - Kind: known limitation.

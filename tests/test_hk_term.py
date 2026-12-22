@@ -7,7 +7,8 @@ import pytest
 from hkcore import sessions, term
 from hkcore.blocks import BIDI
 from hkcore.cases import needs_you
-from hkcore.term import render_dashboard, render_status, render_stream, safe, sparkline, stream_lines, unmark
+from hkcore.term import (_fit, _packed_height, render_dashboard, render_status, render_stream, safe, sparkline,
+                         stream_lines, unmark)
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 NOW = 1_800_000_000.0
@@ -1077,6 +1078,37 @@ def test_clipping_cuts_the_tallest_box_first():
     assert len(out.splitlines()) == 39
     assert out.count("more lines") == 1 and "… %d more lines" % (over + 1) in out    # only the CVE card, by over + 1:
     # its "more" line takes one of the rows it gave up
+
+
+@pytest.mark.parametrize("columns", [1, 2, 3, 4])
+def test_cut_boxes_fill_the_room_and_the_tallest_are_cut_first(columns):
+    heights = [30, 7, 30, 18, 30, 5, 29, 30, 12, 4]
+    floors = [4, 4, 6, 4, 4, 4, 5, 4, 4, 4]
+    whole = _packed_height(heights, columns)
+    least = _packed_height([min(h, f) for h, f in zip(heights, floors)], columns)
+    for room in range(least - 2, whole + 3):
+        cut = _fit(heights, floors, columns, room)
+        assert _packed_height(cut, columns) == max(least, min(room, whole)), room
+        assert all(min(h, f) <= c <= h for c, h, f in zip(cut, heights, floors)), room
+        tallest_cut = max([c for c, h in zip(cut, heights) if c < h], default=whole)
+        assert all(c <= max(tallest_cut + 1, f) for c, f in zip(cut, floors)), room    # none stays far above a cut one
+    assert _fit([12, 12, 12], [4, 4, 4], 2, 22) == [12, 11, 11]    # not a line more than it takes
+
+
+def test_one_column_of_cut_boxes_uses_every_row():
+    st = tall_status()
+    card = next(c for c in st["cards"] if c["title"] == "CVE watch")
+    st["cards"] = [{**card, "id": "cve-%d" % i, "title": "CVE watch %d" % i} for i in range(7)]    # seven, all as tall
+    for rows in range(50, 70):
+        out = [ANSI.sub("", l) for l in render_dashboard(st, 80, False, rows=rows).splitlines()]
+        assert len(out) == rows - 1 and out[-1].startswith("╰"), rows    # one common height left up to 6 rows empty
+        assert sum("more lines: run without -n" in l for l in out) == 7, rows
+
+
+@pytest.mark.parametrize("rows", [1, 2, 3, 24])
+def test_a_frame_with_no_card_fits_any_height(rows):
+    st = {**tall_status(), "cards": []}
+    assert len(render_dashboard(st, 80, False, rows=rows).splitlines()) <= max(1, rows - 1)
 
 
 def test_a_tiny_terminal_cuts_the_frame_bottom():

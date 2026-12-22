@@ -571,6 +571,16 @@ def test_the_lists_share_one_byte_budget_and_over_it_is_not_ok(tmp_path, monkeyp
     assert hkinv.container_file_owners(root, ["/bin/late"]) == ({}, False)
 
 
+def test_a_packages_files_share_the_same_budget(tmp_path, monkeypatch):
+    lists = {"libc6:amd64": "/lib/c\n" * 100, "libc-bin": "/bin/late\n", "bash": "/bin/bash\n", "mawk": ""}
+    root, glibc, bash = dpkg_root(tmp_path, lists), ("glibc", "2.36-9+deb12u13"), ("bash", "5.2.15-2")
+    assert hkinv.container_package_files(root, {glibc}) == ({glibc: {"/lib/c", "/bin/late"}}, set(), True)
+    monkeypatch.setattr(hkinv, "LIST_BUDGET", 500)    # glibc's first list is 700 bytes
+    files, _, ok = hkinv.container_package_files(root, {glibc})
+    assert not ok and files == {}    # past the budget no list is read, the small one after it neither
+    assert hkinv.container_package_files(root, {bash}) == ({bash: {"/bin/bash"}}, set(), True)    # only what is asked
+
+
 def test_owners_match_the_path_as_a_whole_line(tmp_path):
     root = dpkg_root(tmp_path, {"bash": "/usr/bin/bash-completion\n/opt/usr/bin/bash\n", "mawk": "/usr/bin/mawk\n",
                                 "libc6:amd64": "", "libc-bin": ""})
