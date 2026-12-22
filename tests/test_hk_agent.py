@@ -429,7 +429,7 @@ def test_a_blocked_bash_command_is_redacted_before_its_escapes_are_drawn(runner,
                            "permission_denials": [denial]}}])    # no tool_use before it: the label comes from the denial
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
-    blocked = [ln["text"] for ln in lines(runner, cid, "agent") if ln["text"].startswith("blocked by")]
+    blocked = blocks(runner, cid)
     assert blocked and all("[redacted]" in t and "hunter2value" not in t for t in blocked)
 
 
@@ -2149,7 +2149,7 @@ def test_a_key_line_that_cannot_be_written_never_stops_a_turn_closing_after_its_
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
     assert row(runner, cid)["agent_last"] == "ok"
-    assert texts(runner, cid, "agent").count("blocked by a rule: Read: /srv/data/x") == 1
+    assert texts(runner, cid, "agent").count("refused by Claude Code: Read: /srv/data/x") == 1
 
 
 def test_a_failure_line_that_cannot_be_written_never_leaves_a_request_unanswered(runner, fake, clock, monkeypatch,
@@ -2761,7 +2761,7 @@ def test_a_stop_cancels_with_no_second_line_and_the_cut_tool_has_none(runner, fa
     wait_until(lambda: runner.store.prompt(p["id"])["state"] == "void" and proc.result is not None)
     assert not tool_lines(runner, cid)
     assert len(texts(runner, cid, "asked")) == 1
-    assert not [t for t in texts(runner, cid, "agent") if "blocked" in t]    # in the result's denials, but ours
+    assert not blocks(runner, cid)    # in the result's denials, but ours
     wait_until(lambda: state(runner, cid) == "idle")
 
 
@@ -2845,7 +2845,7 @@ def test_a_tool_use_error_that_is_no_denial_keeps_its_line(runner, fake, clock):
     settle(runner, clock, cid)
     got = tool_lines(runner, cid)
     assert [ln["text"] for ln in got] == ["Edit: /srv/data/x"] and "not been read" in got[0]["detail"]
-    assert not [t for t in texts(runner, cid, "agent") if "blocked" in t]
+    assert not blocks(runner, cid)
 
 
 def test_a_fixed_failure_shows_in_its_place_and_not_after_the_turn_ends(runner, fake, clock):
@@ -2898,7 +2898,9 @@ CLASSIFIER_BLOCK = "The server-side auto mode classifier judged this action dang
 
 
 def blocks(runner, cid):
-    return [t for t in texts(runner, cid, "agent") if t.startswith(("blocked by", "stopped by a hook"))]
+    """The case's block lines, whoever Claude Code says refused the call, or none said."""
+    return [t for t in texts(runner, cid, "agent") if t.startswith(("blocked by", "stopped by a hook",
+                                                                    "refused by Claude Code"))]
 
 
 @pytest.mark.parametrize("denied, line", [
@@ -2947,13 +2949,16 @@ def test_a_subagents_block_carries_its_reason_too(runner, fake, clock):
                                    "\u2014 Claude Code's reason: ls from '/srv/x' was blocked by a deny rule.; source: rule"]
 
 
-def test_a_block_with_no_reason_fields_has_no_reason_part(runner, fake, clock):
+def test_a_block_with_no_reason_fields_has_no_reason_part_and_claims_no_kind(runner, fake, clock):
+    """An event with no `decision_reason_type` says nothing of who refused the call, and comes before its result: the
+    line claims no kind."""
     event = {"type": "system", "subtype": "permission_denied", "tool_name": "Bash", "tool_use_id": "inner",
              "agent_id": "x", "message": "Permission to use Bash with command ls x has been denied."}
     play(fake, [{"event": event}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
-    assert blocks(runner, cid) == ["blocked by a rule: Bash: Permission to use Bash with command ls x has been denied."]
+    assert blocks(runner, cid) == ["refused by Claude Code: Bash: Permission to use Bash with command ls x has been "
+                                   "denied."]
 
 
 def test_a_subagents_block_label_is_shown_as_a_command_is_and_cannot_fake_the_reason(runner, fake, clock):
@@ -3019,7 +3024,129 @@ def test_a_denial_in_a_results_list_shows_the_reason_fields_it_carries(runner, f
     play(fake, [read, {"text": "refused"}, {"result": "success", "text": "done", "denials": [entry]}])
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
-    assert [t for t in texts(runner, cid, "agent") if t.startswith("blocked by")] == [line]
+    assert blocks(runner, cid) == [line]
+
+
+# A PreToolUse hook's refusal as Claude Code 2.1.354 sent it in a week of real turns: no `permission_denied` event; the
+# call's result at once, is_error true, in Claude Code's own words for a hook's refusal (its lead, then the hook's own
+# words); and the turn's result naming the call in `permission_denials` with these three keys alone
+HOOK_WORDS = "Held by a quiet-hours hook: the user is probably asleep (02:10 local). Questions wait for the morning."
+HOOK_DENY = "PreToolUse:AskUserQuestion hook error: " + HOOK_WORDS
+HOOK_ENTRY = {"tool_name": "AskUserQuestion", "tool_use_id": "toolu_ask", "tool_input": {"questions": QUESTIONS}}
+
+
+def hook_refusal(output, denials=(HOOK_ENTRY,)):
+    """The steps of a call a PreToolUse hook refused, its result `output`, and the turn's result listing `denials`."""
+    call = {"tool": "AskUserQuestion", "id": "toolu_ask", "input": {"questions": QUESTIONS}, "is_error": True,
+            "output": output}
+    return [call, {"text": "held, so I stop"}, {"result": "success", "text": "done", "denials": list(denials)}]
+
+
+@pytest.mark.parametrize("output, why", [
+    (HOOK_DENY, HOOK_WORDS),
+    ("PreToolUse:AskUserQuestion hook error: [/opt/hooks/quiet-hours --until 07:00]: " + HOOK_WORDS, HOOK_WORDS),
+    ("PreToolUse:AskUserQuestion hook error: [python3 -c 'print(a[1])']:  " + HOOK_WORDS, HOOK_WORDS),
+    ("PreToolUse:AskUserQuestion hook error: [quiet]: it says ]: twice", "[quiet]: it says ]: twice"),
+], ids=["the lead alone", "the hook's command", "a command holding brackets", "a second ]: keeps the command"])
+def test_a_hooks_refusal_is_one_line_with_the_hooks_words(runner, fake, clock, output, why):
+    """The user, 2026-12-12: "all permission prompts need a reason why does the classifier think this may need my
+    approval". A call a PreToolUse hook refused has no event and its entry no type: its result, in Claude Code's own
+    words for a hook's refusal, says a hook stopped it, and what follows the lead is the reason, after the hook's
+    command in brackets where Claude Code strips that before it shows the words (a stripped command is no part of the
+    reason). One line, the block's: the result was kept back for the entry, so the call has no claude-tool line."""
+    play(fake, hook_refusal(output))
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert blocks(runner, cid) == ["stopped by a hook: AskUserQuestion \u2014 Claude Code's reason: " + why]
+    assert not tool_lines(runner, cid)
+    assert row(runner, cid)["agent_last"] == "ok"
+
+
+def test_a_hooks_words_are_redacted_made_one_line_escaped_and_cut_as_a_prompts_why_is(runner, fake, clock):
+    words = "no\u202e push --token=%s\nnow " % TOKEN + "word " * 200
+    play(fake, hook_refusal("PreToolUse:AskUserQuestion hook error: " + words))
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    (line,) = blocks(runner, cid)
+    said, why = line.split(" \u2014 Claude Code's reason: ")
+    assert said == "stopped by a hook: AskUserQuestion"
+    assert why.startswith("no\\u202e push --token=[redacted] now word word") and why.endswith("word\u2026")
+    assert len(why) <= 500 and TOKEN[:8] not in line and "\u202e" not in line and "\n" not in line
+
+
+HOOK_READ = "PreToolUse:Read hook error: " + HOOK_WORDS
+# a Read deny rule's refusal of an Edit or a Write, as Claude Code 2.1.354 words it (a second phrase of DENIED_WORDS)
+READ_COVERED = ("<tool_use_error>File is covered by a Read deny rule in your permission settings and cannot be "
+                "edited.</tool_use_error>")
+REASON_LEAD = " \u2014 Claude Code's reason: "
+READ_OF_X = "Read: /srv/data/x"
+
+
+@pytest.mark.parametrize("fields, output, line", [
+    ({}, None, "refused by Claude Code: " + READ_OF_X),
+    ({}, "<tool_use_error>File does not exist.</tool_use_error>", "refused by Claude Code: " + READ_OF_X),
+    ({}, "Error: " + HOOK_READ, "refused by Claude Code: " + READ_OF_X),
+    ({}, "Error: " + READ_DENY, "refused by Claude Code: " + READ_OF_X),
+    ({}, READ_DENY, "blocked by a rule: " + READ_OF_X),
+    ({}, READ_COVERED, "blocked by a rule: " + READ_OF_X),
+    ({"decision_reason_type": "someNewCheck"}, None,
+     "refused by Claude Code: " + READ_OF_X + REASON_LEAD + "source: someNewCheck"),
+    ({"decision_reason_type": "someNewCheck"}, READ_DENY,
+     "blocked by a rule: " + READ_OF_X + REASON_LEAD + "source: someNewCheck"),
+    ({"decision_reason_type": "someNewCheck"}, HOOK_READ,
+     "stopped by a hook: " + READ_OF_X + REASON_LEAD + HOOK_WORDS + "; source: someNewCheck"),
+    ({"decision_reason": "Held by the hook"}, HOOK_READ,
+     "stopped by a hook: " + READ_OF_X + REASON_LEAD + "Held by the hook"),
+    ({"decision_reason": None}, HOOK_READ, "stopped by a hook: " + READ_OF_X + REASON_LEAD + HOOK_WORDS),
+    ({"decision_reason": ""}, HOOK_READ, "stopped by a hook: " + READ_OF_X + REASON_LEAD + HOOK_WORDS),
+    ({"decision_reason": " \n "}, HOOK_READ, "stopped by a hook: " + READ_OF_X + REASON_LEAD + HOOK_WORDS),
+    ({"decision_reason": 7}, HOOK_READ, "stopped by a hook: " + READ_OF_X + REASON_LEAD + HOOK_WORDS),
+], ids=["no type and no call seen", "no type and other words", "a hook's lead not at the start",
+        "a rule's words not at the start", "a rule's words", "a Read deny rule's other words",
+        "a type we don't map alone", "a type we don't map and a rule's words", "a type we don't map and a hook's lead",
+        "the entry's own reason", "a null reason", "an empty reason", "a blank reason", "a reason that is no text"])
+def test_a_denials_label_is_its_type_else_its_results_words_else_no_kind(runner, fake, clock, fields, output, line):
+    """Claude Code's type decides when it is one we map; else the refused call's result, when it starts with Claude
+    Code's own lead for a refusal; else the line claims no kind. A type we don't map still shows as the source, and the
+    entry's own reason comes before a hook's words, when it is a text with something in it (as `prompt_why` reads a
+    field): a null, empty, blank or non-text one leaves the hook's words the reason."""
+    read = {"tool": "Read", "id": "toolu_read", "input": {"file_path": "/srv/data/x"}, "is_error": True, "output": output}
+    entry = {"tool_name": "Read", "tool_use_id": "toolu_read", "tool_input": {"file_path": "/srv/data/x"}, **fields}
+    play(fake, ([] if output is None else [read]) + [{"result": "success", "text": "done", "denials": [entry]}])
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert blocks(runner, cid) == [line]
+    shown = [ln["detail"] for ln in tool_lines(runner, cid)]    # a result not kept back showed at once, as it was
+    assert shown == ([] if output in (None, READ_DENY, READ_COVERED, HOOK_READ) else [output])
+
+
+def test_a_hooks_refusal_that_no_entry_names_keeps_its_tool_line_at_the_turns_end(runner, fake, clock):
+    """Kept back for an entry that never names it as a block, the result still gets its line, after what Claude wrote
+    after the call and not in the call's place."""
+    play(fake, hook_refusal(HOOK_DENY, ()))
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert [(ln["text"], ln["detail"]) for ln in tool_lines(runner, cid)] == [("AskUserQuestion", HOOK_DENY)]
+    assert not blocks(runner, cid)
+    assert [(ln["kind"], ln["text"]) for ln in lines(runner, cid) if ln["kind"] in ("claude", "claude-tool")][:2] == [
+        ("claude", "held, so I stop"), ("claude-tool", "AskUserQuestion")]
+
+
+@pytest.mark.parametrize("steps, line", [
+    (hook_refusal(HOOK_DENY), "stopped by a hook: AskUserQuestion" + REASON_LEAD + HOOK_WORDS),
+    ([{"tool": "Read", "id": "toolu_read", "input": {"file_path": "/srv/data/x"}, "is_error": True, "output": READ_DENY},
+      {"result": "success", "text": "done", "denials": [{"tool_name": "Read", "tool_use_id": "toolu_read",
+                                                         "tool_input": {"file_path": "/srv/data/x"}}]}],
+     "blocked by a rule: " + READ_OF_X),
+], ids=["a hook's", "a deny rule's"])
+def test_a_refusal_kept_back_for_its_entry_is_a_block_after_stdin_closed_too(runner, fake, clock, steps, line):
+    """Closed stdin makes a call that would prompt fail, and that is no block: but a call whose result was kept back did
+    not fail for want of a prompt, since that result is Claude Code's own refusal."""
+    play(fake, GOOD + [{"wait_eof": True}] + steps)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert blocks(runner, cid) == [line]
+    assert not tool_lines(runner, cid)
 
 
 def person_only(runner, *names, page_only=False):
@@ -3081,7 +3208,7 @@ def test_a_seen_block_is_not_written_again_from_the_result(runner, fake, clock):
     play(fake, [{"denied": denied}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
-    assert len([t for t in texts(runner, cid, "agent") if "blocked" in t]) == 1
+    assert len(blocks(runner, cid)) == 1
 
 
 def test_a_denial_we_answered_is_not_a_block(runner, fake, clock):
@@ -3089,7 +3216,7 @@ def test_a_denial_we_answered_is_not_a_block(runner, fake, clock):
     cid = runner.ask(None, "go", clock.t)
     runner.answer(prompt_id=asked(runner, cid)["id"], allow=False, who="page", now=clock.t)
     settle(runner, clock, cid)
-    assert not [t for t in texts(runner, cid, "agent") if "blocked" in t]
+    assert not blocks(runner, cid)
 
 
 def test_result_with_a_prompt_open_keeps_stdin_open(runner, fake, clock):
@@ -3174,7 +3301,7 @@ def test_a_denial_after_stdin_closed_is_not_called_a_block(runner, fake, clock, 
     play(fake, GOOD + [{"wait_eof": True}, {"result": "success", "text": "couldn't", "denials": denials}])
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
-    assert not [t for t in texts(runner, cid, "agent") if "blocked" in t]
+    assert not blocks(runner, cid)
     assert capsys.readouterr().err.splitlines().count(
         "housekeepd: a permission_denials entry carries the keys: tool_input:obj, tool_name:str, tool_use_id:str") == 1
 
@@ -6991,6 +7118,44 @@ def test_the_tool_a_stop_cut_gets_its_line_when_its_result_arrives(tmp_path, fak
     settle(runner, clock, cid)
 
 
+@pytest.mark.parametrize("output", [READ_DENY, HOOK_READ], ids=["a deny rule's", "a hook's"])
+def test_a_refusal_kept_back_for_its_entry_keeps_its_line_through_a_daemon_stop(tmp_path, fake, clock, daemon, output):
+    """A refused call's result waits for the turn's result to name it; a daemon stop before that reads no result, so
+    the line is written at the stop, as the tool's line with what Claude Code said."""
+    read = {"tool": "Read", "id": "toolu_read", "input": {"file_path": "/srv/data/x"}, "is_error": True, "output": output}
+    play(fake, [read, {"tool": "Bash", "id": "toolu_sleep", "input": {"command": "sleep 60"}, "seconds": 60}], GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    # the Read's result came before the Bash call's tool_use, and the Bash call runs: only then does a stop cut it with
+    # a result (the Read's own run is in `running` too, so that alone says nothing: `running`'s docstring)
+    wait_until(lambda: "toolu_sleep" in fake.running(0) and "Bash: sleep 60" in
+               [t["text"] for t in runner._procs[cid].tools.values()])
+    runner = daemon.boot()
+    got = [(ln["text"], ln["detail"]) for ln in tool_lines(runner, cid)]
+    assert ("Read: /srv/data/x", output) in got and [t for t, _ in got].count("Bash: sleep 60") == 1
+    assert not blocks(runner, cid)
+    settle(runner, clock, cid)
+
+
+def test_a_call_with_no_result_gets_no_line_when_the_daemon_stops_and_the_kept_one_does(tmp_path, fake, clock, daemon):
+    """The next start carries the turn on, and the call it had not heard of is part of it: no "no output" line for it
+    now. A result kept back for an entry is not, since no result is read any more to name it. The Bash call's process
+    is killed outright, so it ends with no result."""
+    read = {"tool": "Read", "id": "toolu_read", "input": {"file_path": "/srv/data/x"}, "is_error": True,
+            "output": READ_DENY}
+    play(fake, [read, {"tool": "Bash", "id": "toolu_sleep", "input": {"command": "sleep 60"}, "seconds": 60}], GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "toolu_sleep" in fake.running(0) and "Bash: sleep 60" in
+               [t["text"] for t in runner._procs[cid].tools.values()])
+    proc = runner._procs[cid]
+    daemon.stop.set()
+    os.killpg(proc.popen.pid, 9)    # a SIGKILL cuts nothing with a result
+    proc.reader.join(5)
+    assert not proc.reader.is_alive()
+    assert [(ln["text"], ln["detail"]) for ln in tool_lines(runner, cid)] == [("Read: /srv/data/x", READ_DENY)]
+
+
 def test_a_store_already_closed_takes_no_line_for_the_cut_tool_and_logs_nothing_of_it(
         tmp_path, fake, clock, daemon, capsys):
     play(fake, [{"tool": "Bash", "input": {"command": "reboot"}, "seconds": 60}])
@@ -7116,7 +7281,7 @@ def test_a_prompt_crossing_a_stop_is_no_block_and_no_run(runner, fake, clock, ga
     runner.stop_turn(cid, "the user", clock.t)
     gate.write_text("")
     settle(runner, clock, cid)
-    assert not [t for t in texts(runner, cid, "agent") if "blocked" in t]
+    assert not blocks(runner, cid)
     assert not tool_lines(runner, cid)
 
 
