@@ -2325,16 +2325,16 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   command, which is then no part of the line. The words are the line's reason unless the entry carries a
   `decision_reason` of its own that is a text with something in it (a null, empty, blank or non-text one counts for
   nothing, as in a prompt's `why`): `stopped by a hook: AskUserQuestion — Claude Code's reason: Held by a quiet-hours
-  hook: ...`. Only the start of a result makes it a refusal (the deny rule's two phrases may stand anywhere after its
-  tag): a refused call never ran, so the start of its result is Claude Code's own text. Reading it so decides three
-  things and nothing else: that the result is kept back until the turn's result, that its entry is a block even once
-  stdin has closed, and which words the line uses. The wording is Claude Code 2.1.354's (`DENIED_WORDS`,
-  `HOOK_REFUSAL`). A refusal no event named whose result reads neither way (a wording that changed, or another kind)
-  shows its `claude-tool` line at once and, when an entry names the call while stdin is open, the block's line too
-  (`refused by Claude Code` unless the entry's type is one we map): two true lines that name no wrong kind. A kept-back
-  result that no entry names gets its `claude-tool` line at the turn's end, or at the process's end when the daemon
-  stops, since no `result` is read then; a call with no result at that stop gets none, as the next start carries its
-  turn on. Any other failure shows at once.
+  hook: ...`. A result is read as a refusal only when it starts with that tag or that lead (the tag also needs one of
+  the deny rule's two phrases, anywhere after it): a refused call never ran, so the start of its result is Claude Code's
+  own text. Reading it so decides three things and nothing else: that the result is kept back until the turn's result,
+  that its entry is a block even once stdin has closed, and which words the line uses. The wording is Claude Code
+  2.1.354's (`DENIED_WORDS`, `HOOK_REFUSAL`). A refusal no event named whose result reads neither way (a wording that
+  changed, or another kind) shows its `claude-tool` line at once and, when an entry names the call while stdin is open,
+  the block's line too (`refused by Claude Code` unless the entry's type is one we map): two true lines that name no
+  wrong kind. A kept-back result that no entry names gets its `claude-tool` line at the turn's end, or at the process's
+  end when the daemon stops, since no `result` is read then; a call with no result at that stop gets none, as the next
+  start carries its turn on. Any other failure shows at once.
 - *Off.* `off_reason()` is empty, or names what's wrong (no command, relative, not executable, a `RulesError` of the general kind's files); `ask`,
   `look` and `tell` raise `AgentOff` with it. `view` and `status_part` carry it, and `view` builds `resume_cmd`.
 

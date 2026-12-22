@@ -2611,7 +2611,7 @@ entries go last, in the same commit as the change:
   result is now kept back for the entry, as a deny rule's Read already was, so the call has one line, the block's,
   ending with the hook's words as Claude Code's reason (what follows the lead; the hook's command in brackets is no part
   of the line where Claude Code strips it), read, redacted, made one line, escaped and cut as a prompt's `why` is. A
-  call whose result was kept back is a block even after stdin has closed: it did not fail for want of a prompt. A
+  listed call whose result was kept back is a block even after stdin has closed: it did not fail for want of a prompt. A
   kept-back result that no entry names still gets its tool line at the turn's end, and now also at the process's end
   when the daemon stops, where no result is read (before, a deny rule's kept-back Read lost its line there). Nothing
   parses the labels: they are display text on the case.
@@ -2628,8 +2628,8 @@ entries go last, in the same commit as the change:
   line's reason (they showed only as the tool line before it). Putting the change off until the real fields were in the
   journal was right; the default shown meanwhile was a guess shown as a fact.
 - Lesson: where a source names a record's kind only sometimes, a missing kind claims none. Say who did it only from what
-  the source says: its field, else its own words for the record, counted only when the record starts with the source's
-  own lead; otherwise a neutral word. A default that names one kind is a guess shown as a fact. Where the source's words
+  the source says: its field, else its own words for the record, counted only when they start with the source's own
+  lead; otherwise a neutral word. A default that names one kind is a guess shown as a fact. Where the source's words
   carry the reason, show them as its reason fields would be shown. This is 2026-11-05 "A label from outside is data, not
   a name", for a label that is missing, and RULES' "An absence counts as evidence only when the source was asked and
   answered".
