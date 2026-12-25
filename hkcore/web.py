@@ -64,9 +64,11 @@ DISCARD_MAX = 1 << 20    # an oversized body up to this size is read and dropped
 # a reset. 16 times the route's limit: no real client has sent an oversized body, so the figure is a call
 LISTEN_BACKLOG = 128    # socketserver's 5 overflows on a burst of hk or page calls: a client with a timeout gets EAGAIN
 CONNECTIONS_MAX = 128    # held at once by each listener, a thread and a file each; past it a new one is answered 503 at
-# once. What the page and `hk` need: at most 3 seen at a time on a real hub, and about 60 if six devices each used a
-# browser's six connections while a few turns and terminals ran `hk`. Twice that, and one listener's callers can use up
-# neither the daemon's files (LimitNOFILE in its unit) nor the other listener's room
+# once. What the page and `hk` need: at most 3 seen at a time on a real hub. A proxy opens one connection here for each
+# request in flight (over HTTP/2 a browser is not held to six of them), and the page has at most 4 history fetches
+# (web/app.js) and a few other requests in flight, so six devices at once, with a few turns and terminals running `hk`,
+# would need about 60. Twice that, and one listener's callers can use up neither the daemon's files (LimitNOFILE in its
+# unit) nor the other listener's room
 LINGER_S = 1    # how long a refused caller's connection lasts after its answer, at most: a body follows its head at once
 FULL = b'{"error": "housekeepd has too many connections open: try again"}'
 LOG_LINE_MAX = 200    # characters of a refused request's line in the journal, which says which route it asked for: the
