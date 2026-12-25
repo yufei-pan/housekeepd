@@ -900,9 +900,9 @@ class Engine:
         detail view's button is neither `by_hand` nor a finding's. Leaving `page` out can only refuse.
         A tool marked `holds_container` (a hold) runs, by hand too, only for a container the inventory has a row for,
         not exposed, with no open known-exploited or exposed CVE finding (`_hold_door`): otherwise HoldRefused, a
-        ValueError(NOT_RUN) with the refusal's `code`. A run that names a `case` is a Claude turn's (`hk` sends
-        HK_CASE), and a turn holds with `hk hold` (`Engine.hold`, which asks `scout_turn_on` itself and gives the
-        weigh's start, never an argument, the turn's own word), so a run that names a case is HoldRefused with
+        ValueError(NOT_RUN) with the refusal's `code`. A run that names a `case` is a model's, and a turn holds with
+        `hk hold` (`Engine.hold`, which asks `scout_turn_on` itself and gives the weigh's start, never an argument, the
+        turn's own word), so a run that names a case is HoldRefused with
         HOLD_NO_TURN unless it is `Engine.hold`'s own (`via_hold`, which only it sets and no request carries). A typed
         run names none, and its `weigh_start` is the person's own word.
         An unscheduled (manual) run, by hand or not: never touches findings or the card's latest output, except the

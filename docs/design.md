@@ -76,10 +76,10 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
   run takes its one confirm and the run code (`Engine.tool_needs_code`). It isn't `changes`: `_mark_due` and `fix_tools`
   read `changes` alone, so a run refreshes no card and the tool is never offered as a fix.
 - `hk run` and `hk read` send `case` from `HK_CASE`, `/api/run` passes it on, and `_run` keeps it in `runs.case_id`, so
-  a run's row names the case it was for. Nothing counts by it, except that a run which names a case is a Claude turn's:
-  a restart that is no fix is refused for it, by hand or not (see Units whose restart is no fix), a hold's run is
-  refused for it unless it is `hk hold`'s own (see Holding a container back), and it is
-  never a person's tap (see Tools only a person starts).
+  a run's row names the case it was for. Nothing counts by it, except that a run which names a case is a model's (a
+  Claude turn's, or a read of triage's): its arguments are redacted before they reach the host it reads, a restart that
+  is no fix is refused for it, by hand or not (see Units whose restart is no fix), a hold's run is refused for it unless
+  it is `hk hold`'s own (see Holding a container back), and it is never a person's tap (see Tools only a person starts).
 - `events = true` (default false) says what the tool finds happened and stays in its window (`logins`: a login in the last
   24 h), so no fix clears it: its findings' cases get no Resolve check (`CaseBook.check_of`). Nothing else reads it.
 - `keep_detail = true` (default false): its scheduled runs pass `--detail`, so the output the store keeps is the whole
@@ -1088,7 +1088,7 @@ reports it in its journal) and is no hold anywhere.
   (`hold_exposed`; one whose network has a VPN interface carries `exposed:vpn/*`, so it is never held), and no open
   finding of the CVE watch may have the container's group key on the known-exploited or exposed tier (`hold_cve`;
   `hold_cve_keys` builds `cve:<tier>/container/<name>` with tools/cve/run's carrier rule, a test holds the two equal).
-  A run that names a case is a Claude turn's (`hk run update-hold` sends HK_CASE), and is asked first: it is
+  A run that names a case is a model's (a Claude turn's `hk run update-hold` sends HK_CASE), and is asked first: it is
   `no_scout_turn`, with no word of the inventory, unless it is `Engine.hold`'s own (`run_now`'s `via_hold`, which only
   `Engine.hold` sets and no request carries; it asks `scout_turn_on` itself, `hk suggest`'s test). A turn holds with `hk
   hold`, which gives the weigh's start itself (`Engine.hold`: never an argument, with its `[scout] at` check and the
@@ -2545,8 +2545,8 @@ sections point to it.
   Resolve check's, which take no arguments and restart nothing). It raises `ValueError("not run: unit-restart <unit>
   <why>")` unless the run is `by_hand`, a required keyword, so no caller can skip the question. `/api/run` takes
   `by_hand` as a boolean (absent is false); only `hk run` and the Tools list (the page's and `hk tui`'s) send it. A run
-  that names a case (`hk` sends a Claude turn's case from `HK_CASE`) is a turn's, and the door refuses a restart that is
-  no fix for it, `by_hand` or not. What each caller answers:
+  that names a case is a model's (`hk` sends a Claude turn's case from `HK_CASE`, and triage names the case it reads
+  for), and the door refuses a restart that is no fix for it, `by_hand` or not. What each caller answers:
   - a finding's button, or a button in a detail view: 400 with the words, nothing runs, no offer follows;
   - a fix code's tap: 202, the code is used, and the case's timeline and the result push say `Restart <unit> failed:
     not run: ...` (`run_fix` has no check of its own: one place decides what runs);
