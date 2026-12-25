@@ -5306,7 +5306,7 @@ def test_a_bad_rows_line_reaches_the_stream_and_the_text_alike(engine):
     assert "".join(pieces) == r.output and r.output.endswith("last line\n{{dim:inventory: 1 bad rows dropped}}\n")
 
 
-def test_a_held_scout_security_case_needs_you_from_filing_and_sets_the_exit(engine, monkeypatch):
+def test_a_scouts_security_case_needs_you_from_filing_and_sets_the_exit(engine, monkeypatch):
     from hkcore import cli
     monkeypatch.setattr(cli, "say", lambda *a: None)
     client = type("C", (), {"get_json": lambda self, path: engine.status(NOW) if path == "/api/status" else []})()
@@ -5315,7 +5315,7 @@ def test_a_held_scout_security_case_needs_you_from_filing_and_sets_the_exit(engi
     engine.cases.suggest(scout, key="quiet", title="A quiet idea", body="Why", now=NOW)
     assert engine.status(NOW)["verdict"]["need_you"] == 0 and cli.cmd_status(client, []) == 0    # a real status, exit 0
     held = engine.cases.suggest(scout, key="hole", title="A hole", body="Why", security=True, now=NOW)
-    assert engine.store.case(held)["decided"] is None    # held to the digest: no push yet
+    assert engine.store.case(held)["decided"] is None    # the next tick pushes it
     s = engine.status(NOW)
     assert s["verdict"]["need_you"] == 1 and s["verdict"]["text"] != "All good"
     assert [c["needs_you"] for c in s["open_cases"] if c["id"] == held] == [True]

@@ -218,6 +218,12 @@ def quoted_title(title, known=()):
     return text[:scrub.cut_back(text, TITLE_IN_NOTE - 1, known)].rstrip() + "…"
 
 
+def _first_paragraph(text):
+    """A scout's filing up to its first blank line, and up to the second for one filed `Again: <what changed>` (_filing)."""
+    parts = re.split(r"\n[ \t]*\n", text or "", maxsplit=2)
+    return "\n".join(parts[:2] if parts[0].startswith("Again: ") else parts[:1]).strip()
+
+
 class TooLong(ValueError):
     """Host notes over HOST_NOTES_MAX, or an inbox note over NOTE_MAX."""
 
@@ -820,12 +826,11 @@ class CaseBook:
 
     def open_scout_security(self, scout_case, *, key, title, body, hosts=(), again="", now):
         """A security matter of the scout's: a security case under the key's memory, whatever the limits on suggestions.
-        No count per run: the push window folds a flood of them into one summary push. It has no verdict, so tick holds it to today's digest_at (now, once that
-        has passed) and decide pushes it, once; the deadline is stored, so a restart keeps it."""
+        No count per run: the push window folds a flood of them into one summary push. It has no verdict and is due at
+        once: the next tick pushes it, with the filing's first paragraph (_push)."""
         with self._locked():
             filing = self._filing(scout_case, key, title, body, hosts, again, now)
-            at = datetime.datetime.combine(self._day(now), self.config.digest_at, tzinfo=self.zone).timestamp()
-            return self._file(filing, now, kind="security", security=1, deadline=max(at, now))
+            return self._file(filing, now, kind="security", security=1, deadline=now)
 
     def _suggestion(self, case_id):
         """The open suggestion `case_id`. LookupError for no such case, ValueError for anything else."""
@@ -1215,7 +1220,8 @@ class CaseBook:
         else:
             text = case["title"]
             event = self.store.event(case["event_id"]) if case.get("event_id") is not None else None
-            lines.append((event or {}).get("body") or "")
+            lines.append(_first_paragraph(case["evidence"]) if case["source"] == "scout" else
+                         (event or {}).get("body") or "")
         kind = PUSH_KIND.get(case["kind"], case["kind"])
         page = self.config.page_url
         fix = None if self._spent(case) else self._ensure_fix(case, verdict, now)    # no button that dies at once
@@ -2307,8 +2313,8 @@ class CaseBook:
         """The evidence the triage model gets: a daily look's is read now (the open items the looks raised, the items
         they closed, the host's open findings, and its cases of the last 24 h or since the last look that read it (closed
         `looked`) began, whichever reaches further back: titles and first why lines, but nothing the scout filed, which
-        it would raise as attention items, and a --security one only until it has pushed, or a look finding the same
-        hole would push it a second time); every other case's is what it opened with. A finding the page lists with a
+        it would raise as attention items, except a --security one, or a look finding the same hole would push it a
+        second time); every other case's is what it opened with. A finding the page lists with a
         fix button (Engine.fixable) carries its number, which an item's `finding` names it by. The open items and the
         closes come first and outside the cap, so every item the look may name by id (_look_resolved) is shown, and a
         look's closes are still there when the next one reads."""
@@ -2328,7 +2334,7 @@ class CaseBook:
             for c in self.store.cases(open_only=True, limit=1000000):    # an old one still open: it is seen too
                 rows.setdefault(c["id"], c)
             recent = sorted((c for c in rows.values() if c["host"] == host and c["id"] != case["id"]
-                             and (c["source"] != "scout" or (c["kind"] == "security" and c["decided"] is not None))
+                             and (c["source"] != "scout" or c["kind"] == "security")
                              and (c["source"] != "finding" or self._looked_at((c["ident"] or "").partition("/")[0]))),
                             key=lambda c: (c["opened"], c["id"]), reverse=True)
 

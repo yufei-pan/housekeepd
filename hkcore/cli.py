@@ -1645,7 +1645,7 @@ refusals are words to act on, exit 2. KEY names the idea for good: lower case, s
 and `:._-`, at most 81. A key with an open case can't be filed; a closed one comes back only with --again saying what
 changed, which goes on top of the body. A title is one line.
 --host names what it is about (repeat it for more; none means the home host). --security files a security matter,
-pushed at digest time. Options end at the first other word; `-` alone reads the body from stdin,
+pushed at once with the title and the body's first paragraph. Options end at the first other word; `-` alone reads the body from stdin,
 which is how a body keeps its quotes, backticks and rule words:
 
   hk suggest --key old-cron --title 'An old cron job' - <<'EOF'

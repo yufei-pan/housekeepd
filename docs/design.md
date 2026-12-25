@@ -1586,8 +1586,8 @@ attention item's `case`, but only these may be named under `resolved`), and then
 (resolved by the daily look: <why>): <title>`); both lists stand outside the evidence's cap, so a cut never reaches an
 item it may name under `resolved` or a close the next look must see. The other open cases, which an attention item may
 name as its `case`, sit inside the cap (`LOOK_EVIDENCE_MAX`): the model is shown no id for one the cap cut from the middle,
-so its item opens as it would without an id. Open cases a scout raised are left out of the evidence besides (a security one already
-decided stays in), so the model is shown no id to name them by. The other closed cases are those of the last 24 h or since the
+so its item opens as it would without an id. Open cases a scout raised are left out of the evidence besides (its security ones
+stay in), so the model is shown no id to name them by. The other closed cases are those of the last 24 h or since the
 last look that read the host began, whichever reaches further back, so a close made after a look began is read by the
 next look however late that starts. That last look is the last one closed `looked` (`last_closed_case` with that reason): one that
 gave up or was dismissed read nothing and closed nothing, and does not move the window. The verdict may name, under
@@ -1665,9 +1665,9 @@ one occurrence count as two when the model names the case for both.
 `suggestion` is an idea it filed. Both have source `scout`, open decided (`none`) with triage off, as a `finding` case does,
 and are in `CONVERSATION_KINDS`, so neither ever reaches `_push`, says a verdict is missing, or is in `NEEDS_YOU_KINDS`.
 A `--security` filing is a third case: kind `security`, so it pushes once and counts as needing you.
-`evidence_for` leaves the first two out, or a look would raise them as attention items, and the third only while it is
-held, before its push: after it, a look is told it is open, and nothing else stops a look that finds the same hole by
-itself from filing it again (the look's own case has another title and source, so it is a second case and a second push). A scout's good turn ends in `close_scout`:
+`evidence_for` leaves the first two out, or a look would raise them as attention items. The third it lists with its id, which is
+how a look that finds the same hole by itself names it (the look's own case has another title and source, so it would be a
+second case and a second push). A scout's good turn ends in `close_scout`:
 the last `claude` line before its `closed` line is its summary (`scout_summaries`), and it closes `looked`.
 
 `CaseBook.suggest` files for a scout case with a turn at work (running, or waiting on a prompt: `scout_turn_on`), and
@@ -1692,9 +1692,11 @@ them built and tested. `verdict.suggestions` counts the waiting ones and joins `
 status`'s exit never see any other suggestion.
 
 `open_scout_security` is `suggest`'s security branch: a `security` case under the same key memory, with no count per
-turn and outside both limits: the push window folds a flood of them into one summary. It has no verdict and no `_apply`: its `deadline` is today's `digest_at`,
-or now when that has passed, so `tick` holds it across a restart and `decide` pushes it once, and Dismiss waits for that push
-as on any security case.
+turn and outside both limits: the push window folds a flood of them into one summary. It has no verdict and its `deadline` is
+now, so the next `tick` pushes it once (across a restart too), and Dismiss waits for that push as on any security case. The
+push's body is the filing's first paragraph (`_first_paragraph`; with the `Again:` line of one filed again). Until 2026-12-24 it
+was held to `digest_at` with no words but "Open the case to review it.": the scout runs at night, so a public exploit
+found at one waited seven hours, and the user had asked to be pinged when something about security is found.
 
 **Conversations.** An `ask` case is a conversation with Claude Code that started from the user's words, on the local
 host (else the first). It is decided (`none`) from the start, so it never pushes and closes by Dismiss, or by itself

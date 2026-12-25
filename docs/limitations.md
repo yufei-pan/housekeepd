@@ -1000,20 +1000,17 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: the tool holds state, or a feed goes silent on a release we keep.
 - Approved: 2026-11-06, "Accept, write it down (Recommended)"; widened the same day, "Accept, write it down (Recommended)".
 
-### A look can push the same matter as a held filing
+### A look can push the same matter as a security case that opened while it ran
 - Kind: known limitation.
-- What the operator sees: when the morning's daily look finds by itself what the scout filed with `--security` earlier,
-  held for digest time, two pushes come about half an hour apart with different titles, and two cases to close. The next
-  day's look says `still open` and pushes nothing, so the worst case is one extra push per matter. The same comes by
-  timing: a look reads its evidence once, then runs its tools for a minute or two; a security case a finding opens in
-  that window (a new root login, say) isn't in what the look read, so a look that raises the same matter can't name
-  that case, and a second security case and push follow.
+- What the operator sees: a look reads its evidence once, then runs its tools for a minute or two; a security case that
+  opens in that window (a new root login, a scout's filing) isn't in what the look read, so a look that raises the same
+  matter can't name that case, and a second security case and push follow, with another title. The next day's look says
+  `still open` and pushes nothing, so the worst case is one extra push per matter.
 - Why: the titles differ, so stopping it needs a comparison of meaning, as in "The same idea can come back in other
-  words". Showing the held case to the look would let it push early.
+  words".
 - Revisit when: it happens more than once a month.
-- Approved: 2026-11-06, "Accept, write it down (Recommended)". Widened 2026-11-16 to the timing case below, decided
-  on the user's behalf (not their words; they may reverse it):
-  "Accept, and widen the held-filing limitation (Recommended)".
+- Approved: 2026-11-16, decided on the user's behalf (not their words; they may reverse it), as a widening of the entry
+  of 2026-11-06 for a filing held to digest time, which is no longer held.
 
 ### A look's security item that names an open security case doesn't push
 - Kind: known limitation.
