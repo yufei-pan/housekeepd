@@ -1215,9 +1215,11 @@ its own copy in `web/md.js`, held to Python's by the parity test (`tests/test_hk
 
 `renderMarkdown` has two narrower readings, for text that must not look like the page's own:
 
-- `{textOnly: true}`, for what Claude says in a conversation: every fence is plain code (`status`, `metrics`, `chart`,
-  `log` and `action` alike), `{{level:text}}` stays as written, and with no `runId` there are no images. Links stay,
-  through `safeHref`.
+- `{textOnly: true}`, for what Claude says in a conversation, a plan and a suggestion's body: every fence is plain code
+  (`status`, `metrics`, `chart`, `log` and `action` alike), and `{{level:text}}` stays as written. A person answers,
+  allows or accepts these words and Claude gets all of them, so none goes unseen: the words on a fence's first line stand
+  over its code, and an image, or a link with a title, no label or a target that isn't http(s), is drawn as it is
+  written. An http(s) link stays a link (`safeHref`), whose address the browser shows.
 - `{runId, noButtons: true}`, for a timeline fold, whatever the line's kind: an `action` fence is plain code and
   draws no button, even when a planted one sits in triage's tool output. Markdown, images and the other blocks stay, and a
   `chart` fence is drawn (`foldEl` fills it, as a card's is). A button comes only from a tool run's own output and from

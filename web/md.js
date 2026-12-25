@@ -220,6 +220,12 @@ function inlineText(s, ctx) {
   return bidiEscaped(emphasis(markupText(s), ctx));
 }
 
+// A link that loses nothing when only its label is drawn: words to press, an http(s) target, and no title.
+function showsWhole(written, bang, label, target) {
+  return !bang && pyStrip(label) !== "" && /^https?:/i.test(target) && safeHref(target) !== null &&
+    written.slice(written.indexOf("](") + 2).replace(/\s+/g, "") === `${target})`;
+}
+
 function linksAndText(s, ctx) {
   let out = "";
   let last = 0;
@@ -227,6 +233,10 @@ function linksAndText(s, ctx) {
     out += inlineText(s.slice(last, m.index), ctx);
     last = m.index + m[0].length;
     const [, bang, label, target] = m;
+    if (ctx.textOnly && !showsWhole(m[0], bang, label, target)) {    // Claude gets all of it, so the person reads all of it
+      out += esc(m[0]);
+      continue;
+    }
     if (bang) {
       const src = imageSrc(target, ctx);
       out += src ? `<img src="${escMarkup(src)}" alt="${esc(label)}" loading="lazy">` : inlineText(label, ctx);
@@ -499,14 +509,16 @@ function actionBlock(body, ctx) {
 // -- the whole stream -------------------------------------------------------------------------------------
 
 // ctx: {runId, card, host, textOnly, noButtons}. ctx.worst is set to the worst status level seen ("ok" when there is
-// none). textOnly is for a conversation's words: every fence is plain code, spans stay as written, and with no runId
-// there are no images. noButtons is for output kept in a timeline fold: an action fence is plain code.
+// none). textOnly is for a conversation's words, which a person answers, allows or accepts: nothing in them goes unseen.
+// Every fence is plain code, under its first line's words when it has any; spans stay as written, and so does an image,
+// or a link with a title, no label or a target that isn't http(s). noButtons is for output kept in a timeline fold: an
+// action fence is plain code.
 export function renderMarkdown(text, ctx = {}) {
   if (!ctx.worst) ctx.worst = "ok";
   const out = [];
   for (const seg of segments(text || "")) {
     if (ctx.textOnly && seg.kind !== "markdown") {
-      out.push(codeBlock(seg.body));
+      out.push((seg.info ? `<div class="log-title">${esc(seg.info)}</div>` : "") + codeBlock(seg.body));
       continue;
     }
     switch (seg.kind) {

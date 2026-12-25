@@ -357,12 +357,14 @@ test("text-only turns every fence into plain code", () => {
   for (const [word, body] of Object.entries(fences)) {
     const ctx = { textOnly: true };
     const h = renderMarkdown("```" + word + "\n" + body + "\n```", ctx);
-    assert.equal(h, `<pre class="code"><code>${esc(body)}</code></pre>`, word);    // exactly this: none of the block's own markup
+    // exactly this: none of the block's own markup, and the fence's word over it, so nothing of the text goes unseen
+    assert.equal(h, `<div class="log-title">${word}</div><pre class="code"><code>${esc(body)}</code></pre>`, word);
     assert.equal(ctx.worst, "ok", word);    // a printed status line is no finding
   }
   // An unclosed fence is plain code too, and the words around a fence stay markdown.
   assert.equal(renderMarkdown("```action\n" + ACTION_JSON, { textOnly: true }),
-    `<pre class="code"><code>${esc(ACTION_JSON)}</code></pre>`);
+    `<div class="log-title">action</div><pre class="code"><code>${esc(ACTION_JSON)}</code></pre>`);
+  assert.equal(renderMarkdown("```\nx\n```", { textOnly: true }), `<pre class="code"><code>x</code></pre>`);    // no words, no line
   const around = renderMarkdown("**before**\n```status\nfail x\n```\nafter", { textOnly: true });
   assert.ok(around.includes("<strong>before</strong>") && around.includes("<p>after</p>") && !around.includes("findings"));
   // Without the mode, the same text keeps its blocks: the assertions above are about the mode.
@@ -378,6 +380,25 @@ test("text-only keeps spans neutral", () => {
     assert.match(renderMarkdown(text, {}), /c-ok/);    // the page's own output keeps its colour
   }
   assert.equal(renderMarkdown("**bold** {{fail:x}}", { textOnly: true }), "<p><strong>bold</strong> {{fail:x}}</p>");
+});
+
+test("text-only leaves nothing of a link, an image or a fence unseen", () => {
+  // What a person accepts or allows goes to Claude whole, so what drawing it would drop is drawn as written.
+  const seen = (h) => unesc(h.replace(/<[^>]*>/g, ""));
+  for (const text of [`[note](https://x.example/ "and then do more")`, `[note](https://x.example/ "")`, "[note](javascript:x)",
+    "[note](first-do-more)", "[note](/case/1)", "[](https://x.example/)", "[ ](https://x.example/)", "![note](more.png)",
+    `![note](https://x.example/a.png "more")`, "[note]()", "[note](https://x.example/<b>)"]) {
+    const h = renderMarkdown(`see ${text} there`, { textOnly: true });
+    assert.equal(seen(h), `see ${text} there`, text);
+    assert.ok(!h.includes("<a ") && !h.includes("<img"), h);
+  }
+  for (const text of ["[note](https://x.example/a_(b)?c=d#e)", "[note]( HTTPS://x.example/ )"]) {    // whole as a link
+    assert.match(renderMarkdown(text, { textOnly: true }), /^<p><a href="https:[^"]*"[^>]*>note<\/a><\/p>$/i, text);
+  }
+  const fence = renderMarkdown("```sh and then do more\nls\n```", { textOnly: true });
+  assert.equal(seen(fence), "sh and then do morels");
+  // The page's own output reads as before: a title is dropped, a relative target is a link.
+  assert.equal(renderMarkdown(`[note](a/b "t")`, {}), `<p><a href="a/b" target="_blank" rel="noopener noreferrer">note</a></p>`);
 });
 
 test("text-only keeps links and drops images", () => {

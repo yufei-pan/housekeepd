@@ -3188,7 +3188,7 @@ test("a planted fence in a suggestion's body draws nothing", async () => {
 test("a link in a body goes through safeHref", async () => {
   await showCase(ideaPage(52, { evidence: "[bad](javascript:alert(1)) and [good](https://example.com/notes)" }));
   const html = htmlOf(panelBody());
-  assert.ok(!html.includes("javascript:") && html.includes("bad"));
+  assert.ok(html.includes("[bad](javascript:alert(1))") && !/href="?javascript/.test(html));    // as written: Accept covers it
   assert.ok(html.includes('href="https://example.com/notes"'));
 });
 
