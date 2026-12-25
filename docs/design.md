@@ -30,7 +30,7 @@ The core needs Python 3.13 and only the standard library. Everything that runs o
 parses TOML with tomli, shipped in `tools/_lib/tomli`, since Python's own `tomllib` starts at 3.11 (docs/deps.md).
 
 The daemon runs these threads: the tick (every second), the cases (5 s), the notifier's pump (every second: `PUMP_S`), the daily
-look and the digest checks (60 s), store thinning and output cleaning (hourly), one triage worker, the web servers
+look and the digest checks (60 s), store thinning (daily: `THIN_S`), output cleaning (hourly), one triage worker, the web servers
 and a pool for tool runs. The agent's tick runs every second too, and each live Claude Code process has a reader
 thread and a stderr thread.
 
@@ -4172,8 +4172,11 @@ housekeepd wrote; `exit` is the exit of the run that printed it, which outlives 
 waits on; an answered one is kept 30 days, an open one until it is answered), `agent_tools` (the approved digests),
 `tool_states` (the tools turned off), `proposals` (every tool proposed and what became of it; the rows stay),
 `inventory` and `meta`. A database from an older version gains its new columns in place when opened. Lock order is the engine, then the CaseBook, then the
-store; the AgentRunner sits between the CaseBook and the store. The CaseBook never calls the engine. A closed finding goes at
-30 days, unless an open case still reads it: then it goes with that case.
+store; the AgentRunner sits between the CaseBook and the store. The CaseBook never calls the engine. `Store.thin` drops what
+has outlived its keep time, at the start and then once a day, as every such time is in days and a pass reads both metric
+tables under the store's lock. Runs go at 7 days, events and pushes at 30, a timeline line's detail at 30, a closed case at a year. A
+closed finding goes at 30 days, unless an open case still reads it: then it goes with that case. The alert an open finding
+pushed stays as long as the finding, since "Resolved" follows only one that reached the phone and asks its row.
 
 `inventory` is its own history: one open row per (host, kind, source, name), and each gone row beside it for a year.
 Only a scheduled run writes it, in one transaction per run (`Store.inventory_apply`), and a tool that printed no block

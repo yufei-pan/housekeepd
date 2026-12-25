@@ -294,7 +294,9 @@ class Store:
             db.execute("DELETE FROM findings WHERE closed IS NOT NULL AND closed < ? AND id NOT IN "
                        "(SELECT finding_id FROM cases WHERE closed IS NULL AND finding_id IS NOT NULL)", (old,))
             db.execute("DELETE FROM events WHERE ts < ?", (old,))
-            db.execute("DELETE FROM pushes WHERE created < ?", (old,))
+            # the alert of a finding still open stays: "Resolved" follows only one that reached the phone, and asks its row
+            db.execute("DELETE FROM pushes WHERE created < ? AND id NOT IN "
+                       "(SELECT push_id FROM findings WHERE closed IS NULL AND push_id IS NOT NULL)", (old,))
             db.execute("UPDATE timeline SET detail=NULL WHERE ts < ? AND detail IS NOT NULL", (old,))
             gone = now - CASES_KEEP_S
             # a case an open finding still points at stays (a dismissed or quiet case whose finding goes on);

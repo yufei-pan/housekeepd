@@ -120,6 +120,23 @@ def test_history_never_double_counts_a_bucket_across_the_cutoff(store):
     assert rows == [(edge - BUCKET_S, 1, 1, 1), (edge + 10, 3, 3, 3)]
 
 
+def test_thin_keeps_the_push_of_a_finding_still_open(store):
+    """"Resolved" follows only an alert that reached the phone, and asks its row: a disk that failed five weeks ago and
+    is replaced today would clear without a word. It goes with its finding."""
+    old = NOW - KEEP_30D - 10
+    fid = finding(store, "a", old)
+    pid = store.queue_push("fail", "a", "", 4, old)
+    store.update_push(pid, status="sent", sent=old)
+    store.set_pushed(fid, 1, pid)
+    finding(store, "never-pushed", old)    # its push_id is NULL, which must not keep every push
+    other = store.queue_push("fail", "b", "", 4, old)
+    store.thin(NOW)
+    assert store.push_status(pid) == "sent" and store.push_status(other) is None
+    store.close_finding(fid, NOW)
+    store.thin(NOW + 1)
+    assert store.push_status(pid) is None
+
+
 def test_thin_prunes_runs_events_pushes_findings(store):
     old = NOW - KEEP_30D - 10
     r_old = store.start_run("t", "h", True, NOW - RUNS_KEEP_S - 10)
