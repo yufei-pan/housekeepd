@@ -162,8 +162,8 @@ def test_capture_push_follows_the_verdict_and_always_notify(store, book, notifie
     assert case["decided"] == decided and [c[0] for c in notifier.calls] == (["capture"] if decided == "push" else [])
     assert store.finding(fid)["text"] == "coturn crashed" + suffix
     if decided == "push":
-        assert notifier.calls[0][1:] == (("vps: a loop test", "Matched: coturn crashed\nthe body", 4) if push is not None
-                                         else ("vps: coturn crashed", "the body", 4))
+        assert notifier.calls[0][1:] == (("vps: a loop test", "a loop test\nMatched: coturn crashed\nthe body", 4)
+                                         if push is not None else ("vps: coturn crashed", "the body", 4))
     # closed once it has a verdict and a decision; with no verdict it waits for the triage still queued
     assert (case["closed"] is not None) == (push is not None)
     if push is None:
@@ -172,27 +172,20 @@ def test_capture_push_follows_the_verdict_and_always_notify(store, book, notifie
         assert len(notifier.calls) == 1
 
 
-@pytest.mark.parametrize("why, title, rest", [
-    (["The disk sdb had no errors. It is web1's own cache. Nothing to do."], "The disk sdb had no errors",
-     "It is web1's own cache. Nothing to do."),
-    (["A short stall, over in 2 s.", "Plan a new disk."], "A short stall, over in 2 s", "Plan a new disk."),
-    (["Is it the cable? Look at port 3 e.g. with a tester"], "Is it the cable?", "Look at port 3 e.g. with a tester"),
+@pytest.mark.parametrize("why, title", [
+    (["The disk sdb had no errors. It is web1's own cache. Nothing to do."], "The disk sdb had no errors"),
+    (["A short stall, over in 2 s.", "Plan a new disk."], "A short stall, over in 2 s"),
+    (["Is it the cable? Look at port 3 e.g. with a tester"], "Is it the cable?"),
     (["web1.example.com lost its link, e.g. for a minute, v2.1 on no. 5"],
-     "web1.example.com lost its link, e.g. for a minute, v2.1 on no. 5", "")])
-def test_a_captures_push_is_titled_by_its_verdicts_first_sentence(store, book, notifier, why, title, rest):
+     "web1.example.com lost its link, e.g. for a minute, v2.1 on no. 5"),
+    (["The disk " + "stalled " * 40 + "again. Replace it."], "The disk " + "stalled " * 40 + "again")])
+def test_a_captures_push_is_titled_by_its_verdicts_first_sentence(store, book, notifier, why, title):
+    """The body keeps the why whole: a phone shows some forty characters of a title."""
     cid, fid = capture(store, book, title="*I/O error*")
     book.verdict(cid, Verdict(why, push=True), None, NOW + 30)
     [(_, said, body, _)] = notifier.calls
-    assert said == "vps: " + title and body == (rest + "\n" if rest else "") + "Matched: *I/O error*\nthe body"
+    assert said == "vps: " + title and body == "\n".join(why) + "\nMatched: *I/O error*\nthe body"
     assert store.case(cid)["title"] == "*I/O error*" and store.finding(fid)["text"] == "*I/O error* (pushed)"    # the page's
-
-
-def test_a_first_sentence_too_long_for_a_title_stays_whole_in_the_body(store, book, notifier):
-    long = "The disk " + "stalled " * 40 + "again"
-    cid, _ = capture(store, book, title="*I/O error*")
-    book.verdict(cid, Verdict([long + ". Replace it."], push=True), None, NOW + 30)
-    [(_, said, body, _)] = notifier.calls
-    assert said == "vps: " + long and body.startswith(long + ". Replace it.\nMatched: ")    # the notifier cuts the title
 
 
 def test_capture_with_triage_off_or_given_up_closes_at_its_decision(store, notifier):

@@ -22,7 +22,7 @@ import urllib.parse
 from hkcore import scrub
 from hkcore.blocks import _BIDI_CHARS, one_line, strip_spans
 from hkcore.config import find_host
-from hkcore.notify import ACTIONS_MAX, BODY_MAX, LINE_MAX, PRIORITY, TITLE_MAX, clean_text, cut_marked
+from hkcore.notify import ACTIONS_MAX, BODY_MAX, LINE_MAX, PRIORITY, clean_text, cut_marked
 from hkcore.store import IDEA_PREFIX, MODEL
 from hkcore.toolspec import canonical_args, fix_label, overlay_file
 from hkcore.triage import cap_output, decides_push, find_tool, refused_restart
@@ -356,14 +356,14 @@ def _dismiss_refused(case, orphan=False, zone=None, verb="dismissed", note=False
     return None
 
 
-# The end of a line, or of a sentence before a capital: "e.g. a disk" or "No. 5" ends none, so a title is too long, never half
+# The end of a line, or of a sentence before a capital: "e.g. a disk" or "No. 5" ends none. An abbreviation before a
+# capital does ("cf. SMART"), and the title is then half a sentence; the push's body holds the why whole
 _SENTENCE_END = re.compile(r"\n+|(?<=[.!?]) +(?=[A-Z])")
 
 
 def _first_sentence(why):
-    """(the first sentence of `why` without its full stop, the rest)."""
-    first, *rest = _SENTENCE_END.split(why, maxsplit=1)
-    return first.rstrip(". "), "".join(rest)
+    """The first sentence of `why`, without its full stop."""
+    return _SENTENCE_END.split(why, maxsplit=1)[0].rstrip(". ")
 
 
 def _reason(text, secrets):
@@ -1133,11 +1133,9 @@ class CaseBook:
             lines.append("%s · since %s" % (case.get("card") or (f or {}).get("tool") or "", since))
         else:
             text = case["title"]
-            first, rest = _first_sentence(lines[why_at]) if case["kind"] == "capture" and why_at is not None else ("", "")
-            if first:    # titled by what the verdict says; the log pattern that matched goes in the body
-                if len(case["host"]) + len(first) + 2 <= TITLE_MAX:    # whole in the title: not said twice
-                    lines[why_at] = rest
-                lines.append("Matched: %s" % text)
+            first = _first_sentence(lines[why_at]) if case["kind"] == "capture" and why_at is not None else ""
+            if first:    # titled by what the verdict says, and the body keeps the whole why, since a phone cuts a title
+                lines.append("Matched: %s" % text)    # short; the log pattern that matched goes under it
                 text = first
             event = self.store.event(case["event_id"]) if case.get("event_id") is not None else None
             lines.append((event or {}).get("body") or "")

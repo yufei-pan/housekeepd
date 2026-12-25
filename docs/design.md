@@ -2360,9 +2360,9 @@ keeps the deadline and puts a running triage back in the queue.
 - a late "push" verdict on a capture or hog that went to the digest still pushes once, within 30 minutes.
 
 A capture's push is titled `<host>: <the first sentence of its why>` (`cases._first_sentence`: to the line's end, or to a
-full stop, `?` or `!` before a capital), and its body holds the rest of the why, then `Matched: <the log pattern>` and the
-event's text. A sentence too long for a title stays whole in the body too. With no why the title is the pattern. The
-case's own title stays the pattern, which groups captures on the page.
+full stop, `?` or `!` before a capital), and its body holds the whole why, since a phone shows some forty characters of a
+title, then `Matched: <the log pattern>` and the event's text. With no why the title is the pattern. The case's own title
+stays the pattern, which groups captures on the page.
 
 **One-tap fixes.** A case's fix is its finding's own `action`, or one the model proposed. A model fix must name an
 installed `changes = true` tool, the case's own host, and arguments the tool's params accept; anything else is
