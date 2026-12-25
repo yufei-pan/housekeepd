@@ -225,11 +225,20 @@ def settled(text):
     return len(Settler().feed(text))
 
 
+LINE_MAX = 4096    # characters of a line that passes the walker; a longer one is cut
+#   over four times the longest line in any stored output of the fleet (1,000 in a kept detail, 436 on a card, 2026-12-24)
+LINE_CUT = " … (line cut: over %d characters)" % LINE_MAX    # no count of what went: a finding's words stay the same run to run
+
+
 class Walker:
     """Reads a run's output once as it streams, with segments()'s fence rules, and hands each fence of a known kind to
     that kind's block; it knows no kind itself. `blocks` maps a fence's first info word, in lower case, to its block.
     A fence of any other word passes as it came, and a block's fence inside it (or inside another block) is text of
     the outer fence, as in segments().
+
+    A line over LINE_MAX passes as `cut(line)` gives it, and is read so here too, so every reader after this one sees the
+    same line; without `cut` it passes whole. A block gets its lines whole (an image's base64, a button's JSON), and a
+    top-level `chart` keeps its own: its JSON is one line.
 
     A block has four methods: open(info, raw), when its fence opens (`info` is the info string after the word, leading
     spaces dropped; `raw` the opening line with its line ending); line(line, raw), for each line of its body;
@@ -241,10 +250,11 @@ class Walker:
     of a "\r\n", wait for more. end() returns the rest, once: the held line read as a line, then each block's end(), in
     the order given, on a line of its own. The caller serialises the calls (Engine._run holds its lock around each)."""
 
-    def __init__(self, blocks):
-        self._blocks = blocks
+    def __init__(self, blocks, cut=None):
+        self._blocks, self._cut = blocks, cut
         self._tail = ""    # an incomplete last line
         self._fence = None    # the open fence's marker
+        self._word = None    # its first info word, in lower case
         self._block = None    # the block that fence belongs to, or None for a fence of no known kind
 
     def feed(self, piece):
@@ -260,7 +270,7 @@ class Walker:
     def end(self):
         tail, self._tail = self._tail, ""
         out = self._line(tail.removesuffix("\r"), tail) if tail else ""    # a lone "\r" ended it after all
-        self._fence = self._block = None
+        self._fence = self._word = self._block = None
         for block in self._blocks.values():
             last = block.end()
             if last and out and not out.endswith(("\n", "\r")):    # only end()'s own text can lack a line end
@@ -270,19 +280,23 @@ class Walker:
 
     def _line(self, line, raw):
         """What one line (`raw` with its line ending) turns into."""
+        if len(line) > LINE_MAX and self._cut is not None and self._block is None and self._word != "chart":
+            short = self._cut(line)
+            line, raw = short, short + raw[len(line):]
         if self._fence is None:
             o = _opens(line)
             if o is None:
                 return raw
             self._fence = o[0]
             words = o[1].split(None, 1)
-            self._block = self._blocks.get(words[0].lower()) if words else None
+            self._word = words[0].lower() if words else None
+            self._block = self._blocks.get(self._word)
             if self._block is None:
                 return raw
             self._block.open(words[1] if len(words) > 1 else "", raw)
             return ""
         if _closes(self._fence, line):
-            block, self._fence, self._block = self._block, None, None
+            block, self._fence, self._word, self._block = self._block, None, None, None
             return raw if block is None else block.close(raw)
         if self._block is None:
             return raw

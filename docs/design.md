@@ -117,7 +117,8 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 files. A tool file wins a name clash with a `_lib` file; neither can replace `off-limits.txt`. `tool.toml` itself is never in the tar. The tar goes on stdin to `runner.WRAPPER`, a small Python 3.9
 program passed with `python3 -c`, locally or through `ssh -o BatchMode=yes`. The wrapper unpacks it in a temp
 folder, runs `run` in its own session with the arguments as `key=value`, kills the whole process group at the
-timeout, and reports the run's rusage on stderr. Output is capped at 1 MiB.
+timeout, and reports the run's rusage on stderr. Output is capped at 1 MiB, and a line of it at 4,096 characters
+(`blocks.LINE_MAX`, "The markdown stream").
 
 Exit codes: 0 is a whole run; 3 means one of the tool's sources did not answer (findings it printed count, but
 none closes for being missing); 124 is a timeout; 255 from ssh is an unreachable host. Anything else fails the run.
@@ -1212,7 +1213,14 @@ their own marks, repeated; a new pattern goes into their lists.
 A run's output is read once on the way through, by one reader (`blocks.Walker`, in `Engine._run`): it finds the fences
 and hands each `action`, `image` and `inventory` fence to that kind's block (`buttons.ButtonFilter`,
 `images.ImageFilter`, `inventory.InventoryFilter`), which says what stands in its place; any other text passes as it
-came. A block's fence inside another fence, a `log` or another block, is text, as `segments()` reads it. A stream that
+came. The same reader cuts a line over 4,096 characters (`blocks.LINE_MAX`, over four times the longest real one, 1,000
+in a kept detail) and ends it in `… (line cut: over 4096 characters)`, so the stream, the store and every reader after it
+see the same line, a cut fence line too. The cut is here and not in the runner, since only here is it known what the line
+is in: the lines of an `action`, an `image` or an `inventory` fence are the block's own, and the JSON of a `chart` is one
+line, so those pass whole (a chart inside a `detail` does not). What is left is redacted at each door later, so the cut
+moves back out of anything a door would hide (`Engine._cut_line`, `scrub.cut_back`): no half of a key is left that no rule
+knows. The words carry no count, since a finding without a key is known by its text. A block's fence inside another
+fence, a `log` or another block, is text, as `segments()` reads it. A stream that
 ends inside a fence (a killed or timed-out tool, or one cut off at the output cap) ends each block as it stands: an
 open inventory block keeps the rows read so far and is not whole, an open action fence passes less its refused
 buttons, an open image is dropped. The bad-rows line comes last, on a line of its own. The fence rule is written once

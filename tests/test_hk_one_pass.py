@@ -9,7 +9,8 @@ import time
 import pytest
 
 from hkcore import blocks, engine as engine_module, scrub, term, triage
-from test_hk_engine import NOW, status_block
+from hkcore.blocks import LINE_CUT, LINE_MAX, Walker
+from test_hk_engine import NOW, make_engine, status_block
 
 LARGE = 16_384    # characters: enough for how the time grows to show over NOISE_S (one pass takes about 0.001 s)
 NOISE_S = 0.02    # CPU seconds: a reading under it counts as one pass, since the clock and a busy host blur the rest
@@ -193,3 +194,83 @@ def test_a_wrapped_findings_words_never_read_as_a_button_line():
             taps = [line for line in out.split("\n") if line.startswith("  →")]
             assert all(line.startswith(("  → hk run unit-restart --host web1", "  → hk case 8-9 dismiss")) for line in taps), (width, taps)
     assert "\n    " in term.render_status(status, 60, False)
+
+
+# -- one line of a tool's output --------------------------------------------------------------------------------------
+
+def passed(text, cut=lambda line: line[:LINE_MAX] + LINE_CUT, size=0, kinds=None):
+    w = Walker(kinds or {}, cut)
+    size = size or len(text)
+    return "".join(w.feed(text[i:i + size]) for i in range(0, len(text), size)) + w.end()
+
+
+@pytest.mark.parametrize("size", [0, 1000])
+@pytest.mark.parametrize("end", ["\n", "\r\n", "\r", ""])
+def test_a_long_line_is_cut_and_says_so(size, end):
+    words = ("word " * LINE_MAX)[:LINE_MAX]
+    assert passed("before\n" + words + end, size=size) == "before\n" + words + end    # one that just fits
+    assert passed("before\n" + words + "more" + end, size=size) == "before\n" + words + LINE_CUT + end
+    text = "```log\n" + words + "more\n```\nafter\n"
+    assert passed(text, size=size) == "```log\n" + words + LINE_CUT + "\n```\nafter\n"
+
+
+def test_a_charts_line_and_a_blocks_own_lines_pass_whole():
+    class Kept:
+        def open(self, info, raw):
+            self.text = raw
+
+        def line(self, line, raw):
+            self.text += raw
+
+        def close(self, raw):
+            return self.text + raw
+
+        def end(self):
+            return ""
+    long = "x" * (3 * LINE_MAX)
+    chart = '```chart\n{"title": "%s", "metric": "m"}\n```\n' % long
+    assert passed(chart) == chart
+    image = "```image a.png\n" + long + "\n```\n"
+    assert passed(image, kinds={"image": Kept()}) == image and passed(image) != image    # no block of that kind: text
+    assert passed("```log\n```chart\n" + long + "\n```\n") == "```log\n```chart\n" + long[:LINE_MAX] + LINE_CUT + "\n```\n"
+
+
+def test_a_cut_fence_line_reads_the_same_to_every_reader_after():
+    text = "```log " + "t" * LINE_MAX + "\nin\n```\n```" + " " * LINE_MAX + "\nin too\n```\nout\n"
+    out = passed(text)
+    assert [s.kind for s in blocks.segments(out)] == ["log", "code", "markdown"]
+    assert all(len(line) <= LINE_MAX + len(LINE_CUT) for line in out.split("\n"))
+
+
+def test_an_output_line_is_cut_before_anything_reads_it(tmp_path):    # the stream, the store and the finding alike
+    e = make_engine(tmp_path)
+    try:
+        long = "a disk with a long name " + "x" * (2 * LINE_MAX)
+        e.runner.script["host", "web1"] = status_block(["fail [disk] " + long]) + '```chart\n{"title": "%s"}\n```\n' % long
+        got = []
+        r = e.run_now("host", "web1", {}, False, got.append, by_hand=True)
+        [f] = blocks.parse(r.output).findings
+        assert "".join(got) == r.output and f.key == "disk" and f.text.endswith("x" + LINE_CUT)
+        assert len(f.text) < LINE_MAX + len(LINE_CUT) and blocks.parse(r.output).charts == [{"title": long}]
+    finally:
+        e.close()
+        e.store.close()
+
+
+def test_a_cut_never_leaves_half_a_secret(tmp_path):
+    """The door redacts what is stored and sent, by whole values and whole tokens: the cut goes before one it would split."""
+    e = make_engine(tmp_path)
+    try:
+        token = "ghp_" + "Ab3x7Kq2Lm4Rt9Zp5WqAb3x7Kq2Lm4Rt9Zp5"    # made up
+        for back in range(2, len(token) + 1, 5):
+            line = "y" * (LINE_MAX - back - 1) + " " + token + " and more"
+            out = e._cut_line(line)
+            assert out == "y" * (LINE_MAX - back - 1) + " " + LINE_CUT and scrub.redact(out) == out, back
+        whole = e._cut_line("z " + token + " " + "y" * LINE_MAX)    # one inside what stays is the door's to hide
+        assert scrub.redact(whole).startswith("z [redacted] y")
+        body = "MIIEow" "IBAAKCAQEA" + "Zq7xT2" * 1000    # a made-up key's lines run together: longer than a line may be
+        key = "-----BEGIN RSA " "PRIVATE KEY-----\n" + e._cut_line(body) + "\n-----END RSA " "PRIVATE KEY-----\n"
+        assert "Zq7xT2" not in scrub.redact(key)
+    finally:
+        e.close()
+        e.store.close()
