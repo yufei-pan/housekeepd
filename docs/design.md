@@ -1640,7 +1640,10 @@ as a hog with a hold. It stays hidden until the hold passes, then opens at most 
 The model decides whether it pushes. A CPU hog's note also says how long ago the process started and how much CPU it
 has used since, so a process that has spun at a core for days reads apart from a short build. Both come from the
 sample's own read of `/proc/<pid>/stat`, and the age from the kernel's boot clock, which lxcfs can't rewrite as it
-does `/proc/uptime`. A VM's QEMU is no memory hog: its RAM is what the VM's config gives it. It is told by its binary
+does `/proc/uptime`. They stand after the command, so that the title a Noise or Should-have-pushed tap cuts into the
+host's notes still names it. Of several processes of one name at 90 % or more, the note describes the one that has used
+the most CPU since its start, with that one's share: a fresh burst reading higher for the half-second sample would
+else hide an old spin. A VM's QEMU is no memory hog: its RAM is what the VM's config gives it. It is told by its binary
 (`/proc/<pid>/exe` a QEMU in `/usr/bin` or `/usr/libexec`), never by its name, and its CPU still counts.
 
 ## Cases

@@ -3326,6 +3326,17 @@ def test_a_hog_title_quoted_in_the_host_notes_still_names_its_command():
     assert "(pid 1512570: python3 /srv/backup/verify.py --all)" in quoted_title(text)
 
 
+def test_of_one_names_hogs_the_one_with_the_most_cpu_since_its_start_is_described():
+    """A process spinning for days isn't hidden by a fresh one of its name that reads higher for half a second; one
+    under the limit is no hog, whatever CPU it has used."""
+    times = {6: (2600000.0, 2500000.0), 7: (1123200.0, 1100000.0), 8: (60.0, 57.0), 9: (30.0, 27.0)}
+    found = host.judge_hogs([(120.0, 8, "python3"), (99.0, 7, "python3"), (95.0, 9, "cc1"), (40.0, 6, "python3")], [],
+                            0, lambda pid: ["x"], lambda pid: False, times.__getitem__)
+    assert [(key, text) for _, key, text, _ in found] == [
+        ("cpu:python3", "python3 at 99% of a core (pid 7: x), started 13 d ago, 12 d of CPU since"),
+        ("cpu:cc1", "cc1 at 95% of a core (pid 9: x), started 30 s ago, 27 s of CPU since")]
+
+
 def test_no_hog_below_thresholds(tmp_path, monkeypatch):
     gib = 1024 ** 3 // 4096
     procs = {1: ("busy", 89, int(10.7 * gib), ["busy"]), 2: ("idle", 1, 10, ["idle"])}

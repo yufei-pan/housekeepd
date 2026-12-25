@@ -276,26 +276,29 @@ def is_vm(pid, root):
 
 
 def judge_hogs(by_cpu, by_mem, mem_total, cmdline, vm, times):
-    """Hog findings [(level, key, text, hold)] from every process of the sample, sorted busiest and biggest first: per
-    command name (comm) its highest process, at or over HOG_CPU_PCT of a core or HOG_MEM_PCT of MemTotal, leaving a VM
-    (vm(pid) true) out of memory. The key is the command name, never the pid, so a restarted hog is the same finding.
+    """Hog findings [(level, key, text, hold)] from every process of the sample, sorted busiest and biggest first, one
+    per command name (comm) for each: of its processes at or over HOG_CPU_PCT of a core, the one that has used the most
+    CPU since its start (a fresh one can read higher for half a second than one that has spun for days, so the share
+    shown is not always the name's highest), and its biggest at or over HOG_MEM_PCT of MemTotal, leaving a VM (vm(pid)
+    true) out of memory. The key is the command name, never the pid, so a restarted hog is the same finding.
     cmdline(pid) gives argv or None; times(pid) gives run_times' pair.
     A CPU hog's note says how long ago its process started and how much CPU it has used since: the sample alone gives
     only this second's share, so a process spinning for days read like a short build (on a real fleet a test stuck at
     one core for 13 days opened 13 daily cases, and the model kept every one quiet). They stand after the command: a
     Noise or Should-have-pushed tap writes the title, cut short, into the notes the model trusts, and it must still name
     the command. Its text, not its key, changes each run."""
-    out, seen = [], set()
+    out, busy = [], {}    # name -> (CPU seconds since its start, seconds since it, share, pid, comm)
     for pct, pid, comm in by_cpu:
         if pct < HOG_CPU_PCT:
             break
         name = cell(comm, 30)
-        if name not in seen:
-            seen.add(name)
-            age, used = times(pid)
-            out.append(("note", "cpu:" + name, "%s at %d%% of a core (pid %d: %s), started %s ago, %s of CPU since"
-                        % (name, round(pct), pid, command(cmdline(pid), comm, 80), fmt_age(age), fmt_age(used)),
-                        HOG_CPU_HOLD))
+        age, used = times(pid)
+        if name not in busy or used > busy[name][0]:
+            busy[name] = (used, age, pct, pid, comm)
+    for name, (used, age, pct, pid, comm) in busy.items():
+        out.append(("note", "cpu:" + name, "%s at %d%% of a core (pid %d: %s), started %s ago, %s of CPU since"
+                    % (name, round(pct), pid, command(cmdline(pid), comm, 80), fmt_age(age), fmt_age(used)),
+                    HOG_CPU_HOLD))
     seen = set()
     for rss, pid, comm in by_mem if mem_total else ():
         pct = rss / mem_total * 100.0
