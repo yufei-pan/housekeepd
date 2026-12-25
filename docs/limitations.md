@@ -2017,10 +2017,11 @@ change takes it. Reviewers read this first and don't raise these again.
 ### A night whose scout look could not run, or held too late, goes unweighed
 - Kind: known limitation.
 - What the operator sees: when the scout's look opened but could not run or failed (a usage limit, a failed turn, an
-  open prompt; 3 of 16 looks measured from 2026-11-07 failed or came late, none in the 24 nights from 2026-12-01 to
-  12-24), or its holds came after that night's update run had started (refused, `run_started`), the containers it had
-  not held install as they did before the weigh, and only the scout's case shows it. Holds it wrote before then still
-  stand. A container held the night before is no longer held: its hold ended when this look was due, so that night's run
+  open prompt; 3 of 16 looks measured from 2026-11-07 failed or came late; of the 24 nights from 2026-12-01 to 12-24
+  none went unweighed, though one look there never finished, after it had weighed the updates), or its holds came after
+  that night's update run had started (refused, `run_started`), the containers it had not held install as they did
+  before the weigh, and only the scout's case shows it. Holds it wrote before then still stand. A container held the
+  night before is no longer held: its hold ended when this look was due, so that night's run
   updates it. A reason that lasts longer than a night needs a pin in the compose file. A night with no look at all (the
   agent off, or the scout's notes file unreadable, from `[scout] at` to the end of that day) opens no case: the page's
   scout line says why it isn't looking, but nothing says that night went unweighed.
