@@ -438,7 +438,7 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, f
         elif kind == "status":
             p = parse(_fenced("status", seg.body))
             for f in p.findings:
-                _emit(out, "● " + f.text, LEVEL_STYLE[f.level], wrap_to, findings, indent="  ")
+                _emit(out, "● " + f.text, LEVEL_STYLE[f.level], wrap_to, findings, indent=FINDING_INDENT)
             for line in p.bad_lines:
                 _emit(out, line, None, wrap_to)
         elif kind == "log":
@@ -624,7 +624,7 @@ def _note_lines(notes, width):
     """The notes packed onto as few lines as they fit (whole notes, ` · ` between them), each line led by a blue dot
     and dim, as (text, style). Each is a row as the server sent it: a fold of repeats is the server's (its ` ×N` text and
     its `cases`), never one of hk's own. A note too long for a line is cut, as findings are (`_tagged`): its text, never
-    its case tag, so the case stays readable; a fold is wrapped instead, its other lines indented under its text, as a
+    its case tag, so the case stays readable; a fold is wrapped instead, its other lines indented (FINDING_INDENT), as a
     cut case list would lose case numbers. One without a case is cut at the line's end."""
     dot = chr(_MARK_OPEN + SPAN_LEVELS.index("note")) + "●" + chr(_MARK_CLOSE + SPAN_LEVELS.index("note")) + " "
     lines, cur = [], ""
@@ -636,7 +636,7 @@ def _note_lines(notes, width):
                 lines.append(dot + cur)
                 cur = ""
             if many:
-                lines.extend((dot if i == 0 else "  ") + piece for i, piece in enumerate(wrap(item, width - 2)))
+                lines.extend(wrap(dot + item, width, FINDING_INDENT))
             else:
                 lines.append(dot + clip(label, max(1, width - 2 - vwidth(tag))) + tag)
             continue
@@ -881,7 +881,7 @@ def _head(status, host, width, compact=False, room=None):
         if group:
             lines.append(("", None))
         for f in group:
-            _emit(lines, _tagged(f, width, False), LEVEL_STYLE[f["level"]], width, indent="  ", ready=True)
+            _emit(lines, _tagged(f, width, False), LEVEL_STYLE[f["level"]], width, indent=FINDING_INDENT, ready=True)
             # a command is one line, never wrapped, so a copy pastes whole (the terminal folds it on screen)
             for a in f.get("actions") or []:
                 _emit(lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}, a.get("label")),
@@ -892,7 +892,7 @@ def _head(status, host, width, compact=False, room=None):
     if listed:
         lines.append(("", None))
     for c in listed:
-        _emit(lines, _case_line(c), _case_style(c), width, indent="  ")
+        _emit(lines, _case_line(c), _case_style(c), width, indent=FINDING_INDENT)
     hints = [h for h, shown in ((FINDING_HINT, any(f.get("look") is True for f in need + notes)),
                                 (NOTE_HINT, any(f.get("dismiss") is True and not _bare_note(f) for f in notes)),
                                 (FINDING_NOTE_HINT, any(_bare_note(f) for f in notes))) if shown]

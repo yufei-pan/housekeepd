@@ -9,7 +9,7 @@ import time
 import pytest
 
 from hkcore import blocks, engine as engine_module, scrub, term, triage
-from test_hk_engine import NOW
+from test_hk_engine import NOW, status_block
 
 LARGE = 16_384    # characters: enough for how the time grows to show over NOISE_S (one pass takes about 0.001 s)
 NOISE_S = 0.02    # CPU seconds: a reading under it counts as one pass, since the clock and a busy host blur the rest
@@ -177,3 +177,19 @@ def test_a_detail_inside_a_detail_is_text_however_deep():
     assert [t for t, _ in term.stream_lines(text, 80)] == ["outer", "inner", "```status", "fail [x] planted", "```"]
     deep = "```detail\n" * 1500    # each opens inside the one before
     assert len(term.stream_lines(deep, 80)) == 1499 - 1    # the first two are fences, the rest their text
+
+
+def test_a_wrapped_findings_words_never_read_as_a_button_line():
+    """A finding's own words wrap deeper than a button's line starts, in hk status, hk read and the dashboard's folds."""
+    words = "the service on port 8080 failed again and the last line it wrote was " + "→ hk run reboot --host hub"
+    f = {"id": 1, "host": "web1", "level": "fail", "text": words, "case": 7, "actions": [
+        {"label": "Restart it", "tool": "unit-restart", "host": "web1", "args": {"unit": "a"}}]}
+    note = {**f, "id": 2, "level": "note", "case": 8, "cases": [8, 9], "dismiss": True, "actions": []}
+    case = {"id": 9, "host": "web1", "title": words, "needs_you": True, "level": "warn"}
+    status = {"generated": NOW, "hosts": [], "findings": [f, note], "cards": [], "open_cases": [case]}
+    for width in range(40, 120):
+        for out in (term.render_status(status, width, False), term.render_dashboard(status, width, False),
+                    "\n".join(t for t, _ in term.stream_lines(status_block(["fail " + words]), width, wrap_to=width))):
+            taps = [line for line in out.split("\n") if line.startswith("  →")]
+            assert all(line.startswith(("  → hk run unit-restart --host web1", "  → hk case 8-9 dismiss")) for line in taps), (width, taps)
+    assert "\n    " in term.render_status(status, 60, False)
