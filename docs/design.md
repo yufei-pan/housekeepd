@@ -2731,7 +2731,7 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   for them, on any card, waits: `CaseBook.tick` skips it, and a triage verdict is stored but decides nothing.
   `CaseBook.tick` and `CaseBook.verdict` run `SafeList.tick` first, inside their own locked block, so a verdict always
   comes before a held case is decided (the 5 s, 1 s and triage threads can't push twice at the check deadline). While
-  a run is `running` or `checking`, `consider` starts nothing for the host and key. During a worked grace it still
+  a run is `running` or `checking` and before its deadline, `consider` starts nothing for the host and key. During a worked grace it still
   checks every matching entry's own **came back** rule first (a problem back inside the grace pushes once, with that
   text: the alert ends the grace, so the marked case pushes at once), and only then starts nothing when any entry's
   run that started its tool began within `AGAIN_S`: that problem had its fix for the day, and its case takes the
@@ -2744,9 +2744,9 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   kind `autofix` (source `safe`, ident `safe:<entry>:<finding>`, pushed as `fail` after the wait). It pushes even
   when its finding closes first (the auto-fix failed whatever became of the finding), and closes with the finding
   once pushed. Its fix button earns the same "Resume auto-fix" offer when it works. A tap on the problem's fix button
-  while a run is `running` or `checking` (`Store.safe_busy`; a worked run's grace does not count) is 409 `an auto-fix
-  is running for this problem`, and the code stays unused; the case page reads `autofix_running` the same way. A run
-  the tool never reported on (found past its deadline after a restart) is worded "… ran, but … is still there", not
+  while a run is `running` or `checking` and before its deadline (`Store.safe_busy`; a worked run's grace does not count)
+  is 409 `an auto-fix is running for this problem`, and the code stays unused; the case page reads `autofix_running` the
+  same way. A run the tool never reported on (cut by a restart) is worded "… ran, but … is still there", not
   "reported ok".
 - **Status.** Each finding in `/api/status` has `autofix`: `on` (an active entry covers it: its host, card, key and
   one of its current buttons), `paused`, or `""`, and its text ends in " (auto-fix on)" or " (auto-fix paused)", built
