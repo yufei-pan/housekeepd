@@ -1212,6 +1212,11 @@ finding's words or the model's reply meets (`blocks.py`, `term.py`, `triage.py`,
 read each character. `tests/test_hk_one_pass.py` and `tests/web/md.test.mjs` hold them to it with every short piece of
 their own marks, repeated; a new pattern goes into their lists.
 
+What a run does once a finding (it asks for its case, its case's fix code and, a group's, its members) is asked by an
+index (`hkcore/store.py`, above the schema), so the findings of one host cost their number as they open, stay and close;
+`tests/test_hk_one_pass.py` counts the database's work at 1,000 and 4,000 of them. A database that lacks an index gets it
+when the daemon starts.
+
 A run's output is read once on the way through, by one reader (`blocks.Walker`, in `Engine._run`): it finds the fences
 and hands each `action`, `image` and `inventory` fence to that kind's block (`buttons.ButtonFilter`,
 `images.ImageFilter`, `inventory.InventoryFilter`), which says what stands in its place; any other text passes as it

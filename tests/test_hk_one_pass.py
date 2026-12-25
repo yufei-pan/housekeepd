@@ -10,7 +10,7 @@ import pytest
 
 from hkcore import blocks, engine as engine_module, scrub, term, triage
 from hkcore.blocks import LINE_CUT, LINE_MAX, Walker
-from test_hk_engine import NOW, engine, feed, findings, make_engine, status_block    # noqa: F401 (engine: a fixture)
+from test_hk_engine import NOW, engine, feed, findings, make_engine, status_block, wait    # noqa: F401 (engine: a fixture)
 
 LARGE = 16_384    # characters: enough for how the time grows to show over NOISE_S (one pass takes about 0.001 s)
 NOISE_S = 0.02    # CPU seconds: a reading under it counts as one pass, since the clock and a busy host blur the rest
@@ -302,3 +302,58 @@ def test_a_grey_card_still_has_the_fixes_of_its_last_good_output(engine):    # n
         feed(engine, "host", "hub", [], exit=1, reason="exit 1")
     grey = next(f for f in findings(engine) if f["key"] == "hk:grey")
     assert [a["label"] for a in grey["actions"]] == ["Restart it"]
+
+
+# -- one host's many findings -------------------------------------------------------------------------------------------
+
+def _host_of(n):
+    """n findings of one host: failing units with a button each, and groups and hogs, a quarter of n of each."""
+    fails = "".join("fail [u%d] unit %d failed\n" % (i, i) for i in range(n // 2))
+    fix = '```action\n{"label": "Restart it", "tool": "unit-restart", "args": {"unit": "u%d"}, "for": "u%d"}\n```\n'
+    groups = "```status security group\nwarn [g%d] new things\nwarn [g%d:a] thing %d\n```\n"
+    hogs = "".join("note [h%d] program %d is busy\n" % (i, i) for i in range(n // 4))
+    return ("```status\n" + fails + "```\n" + "".join(fix % (i, i) for i in range(n // 2))
+            + "".join(groups % (i, i, i) for i in range(n // 4)) + "```status hog hold=0s\n" + hogs + "```\n")
+
+
+def _work_of_a_life(tmp_path, n):
+    """What SQLite does at each step of n findings' life, in hundreds of its own instructions: a row it reads costs
+    some, however fast the host. The findings open, stay, push, close and come back."""
+    tmp_path.mkdir()
+    e = make_engine(tmp_path)
+    work, done = {}, []
+    e.store._db.set_progress_handler(lambda: done.append(1), 100)
+
+    def step(name, act):
+        done.clear()
+        act()
+        work[name] = len(done)
+
+    def run(text):
+        return lambda: feed(e, "host", "web1", [], extra=text)
+    try:
+        run("all quiet\n")()    # the baseline: what comes after it is new
+        printed = _host_of(n)
+        step("seen", run(printed))
+        step("open", run(printed))
+        step("stay", run(printed))
+        step("push", lambda: wait(e))
+        step("stay pushed", run(printed))
+        step("status", lambda: e.status(e.clock.t))
+        step("miss", run("all quiet\n"))
+        step("close", run("all quiet\n"))
+        assert len(e.store.cases(limit=10 * n)) == n and not e.store.open_findings()
+        step("back", run(printed))
+        step("back again", run(printed))
+        assert len(e.store.open_findings()) == n // 2 + n // 4    # a security item that was seen is back unsaid
+    finally:
+        e.close()
+        e.store.close()
+    return work
+
+
+def test_many_findings_of_one_host_cost_their_number(tmp_path):
+    """Counted, not timed. Four times the findings may cost six times the work: one lookup each costs 4, and a read of
+    every case or item for each costs about 16. 100 (10,000 instructions) is under any step's work at 1,000."""
+    small, large = _work_of_a_life(tmp_path / "small", 1000), _work_of_a_life(tmp_path / "large", 4000)
+    assert {step: (small[step], n) for step, n in large.items() if n > 6 * max(100, small[step])} == {}

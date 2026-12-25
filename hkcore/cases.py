@@ -1640,8 +1640,8 @@ class CaseBook:
         nothing: its case closes with those words, never as resolved, except a security case, which stays open
         (`_left_open`)."""
         with self._locked():
-            for other in self.store.cases(open_only=True, limit=1000000):    # an auto-fix's case about it
-                if other["source"] == "safe" and other["finding_id"] == finding_id and other["decided"] is not None:
+            for other in self.store.safe_cases(finding_id):    # an auto-fix's case about it
+                if other["decided"] is not None:
                     # a failure still unpushed stays: the auto-fix failed whatever became of the finding, so it
                     # pushes (and settles, see _settle)
                     self._close(self.store.case(other["id"]), "its tool is off: %s" % off if off else "resolved", now)
