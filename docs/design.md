@@ -3001,9 +3001,7 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
      (a `.ppk`'s public lines, a PKCS#7 bundle, RFC 4716) is stored like the rest of its file: hidden, never a leak.
   1. *Shape, anywhere.* Every run of `[A-Za-z0-9+/_-]+=*` that passes `scrub.key_shaped` is a value (runs split at `=`
      but keep trailing padding; `\n`, `\r` and `\t` escapes become line breaks first, so a PEM in JSON works), and so
-     is each key-shaped `/`-part of a run, so a webhook token cut inside its URL is still caught; but not a part that is
-     an SSH key-type header's base64 (`scrub.ssh_head`) and under 8 characters more, which is public (found 2026-12-04:
-     an OpenSSH P-256 private line's part of that shape hid the start of other P-256 public keys whole).
+     is each key-shaped `/`-part of a run, so a webhook token cut out of its URL is still caught.
   2. *A name.* The value after a name that matches `scrub.KEYWORD` or the password family (`password`, `passwd`,
      `passphrase`, `passcode` anywhere in the name; `pass`, `pwd`, `pw`, `pin` as whole parts) counts at 8 characters or
      more: the quoted string, the rest of the line, or the part before the first `,` or `}`. Each pair is found by a
@@ -3014,15 +3012,11 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
      `[header]`/`[[header]]` line and a YAML `name:` header; a one-line file counts whole whatever it is. The password
      after `password` on a line made entirely of netrc's words counts, and so does the last field of a `.pgpass` line,
      as written and as libpq reads it (each `\x` as `x`: `\:` is `:`, `\\` is `\`).
-  **Key-shaped** is one function, `scrub.key_shaped`: a value one of scrub's token rules matches whole (asked first:
-  SendGrid `SG.`, JWTs, Google's `ya29.` and `AQ.`, Telegram's and FCM's `:`, Azure client secrets and a private key
-  stored on one line hold characters the shape refuses or may lack its run, and a short `AIza`, `glpat-` or
-  `dckr_pat_` key with `_` or `-` every few characters has no long run), or 16 or more characters of
-  `A-Za-z0-9+/_=.~-` with a run of 12 or more letters and digits that has both a letter and a digit, holding no name's
-  end (a dot and 1 to 18 letters or an `xn--` label, then the end, a trailing dot or a `/`: a hostname, a host and a path, a letters-only
-  file extension; stored as a line of a key file it would get pieces, and its domain would be hidden wherever a text
-  names it), and no `NAME=value` line (an `=` inside, with no such run before it); the reasons for the numbers are
-  beside them in `scrub.py`, and the cut-piece rule uses it too.
+  **Key-shaped** is one function, `scrub.key_shaped`: a value one of scrub's token rules matches whole (a short `AIza`,
+  `glpat-` or `dckr_pat_` key may have a `_` or `-` every few characters, and so no long run), or 16 or more characters
+  of `A-Za-z0-9+/_-`, padding counted, with a run of 12 or more letters and digits that has both a letter and a digit.
+  The reasons for the numbers are beside them in `scrub.py`. A key with dots (a JWT, a Discord bot token) is known whole
+  and by each of its parts that is key-shaped.
   *Measured* on a made-up corpus of 31 files, 39 secrets and 38 log lines (`tests/hk_secret_corpus.py`), against the
   parser it replaced (`hkcore/secretfiles.py` at 58b2bb6):
 
@@ -3041,53 +3035,23 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
 - **The floor.** A value under 8 characters is left out (`MIN_CHARS`): 8 is the shortest password services accept and
   the floor NIST SP 800-63B-4 (2025, Password Verifiers section) sets for a password used only with a second factor (15 for one alone);
   what is shorter in a key file is a label (`default`, `true`, a user name) that redacting would wipe from every log. The triage key and tokens keep scrub's own `KNOWN_MIN` of 6.
-- **Cut pieces.** A cut (`cap_output`, `cut_bytes`, a `[:n]`) can leave part of a value that no longer matches it whole.
-  `scrub.redact` also takes out the first or last 8 or more characters of a key-shaped known value (`scrub.key_shaped`: a
-  whole `NAME=value` line is a value too, and has none, so the variable name is no piece) where the text's run of token characters ends: before `...`,
-  `)`, `,`, `|`, an escape, `…`, a newline or the end; a tail piece also where a JSON-escaped break or tab (`\n`,
-  `\r`, `\t`) comes before it. A piece grows one token at a time, a character or a run of backslashes. The same floor, since a shorter piece gives away less than a
-  whole value we already let through. A head piece counts its 8 past a vendor's public header (`scrub.PUBLIC_HEADERS`,
-  claude-scrub's closed list of the token formats' fixed headers of 8 or more: `sk-ant-api03-`, `sk-proj-`,
-  `github_pat_`, `sk_live_`...): every key of the format starts with it, so `'sk-or-v1-['` in a rule's own line is no
-  cut key. Four headers are not fixed and count too: a Telegram bot token's `<digits>:` (the bot's public id), a
-  stored password hash's parameter head (`$argon2id$v=19$m=65536,t=3,p=4$`, `$2b$12$`, `$6$rounds=656000$`,
-  `$y$j9T$`, `$apr1$`, `pbkdf2_sha256$600000$`, `bcrypt_sha256$$2b$12$`, read from the password-hash rule's named
-  groups), a leading run of 20 or more `A`s (`scrub.A_RUN`: base64 of zero bytes, an X app bearer token's head), and
-  everything of a stored value before a private key's
-  body (its BEGIN line and break, and a PEM block before it, as `openssl ecparam -genkey` or an mTLS bundle writes);
-  everything after the body, from its END line, is a public tail (`scrub.public_tail`), so a tail piece needs 8
-  characters of the body before it too. An SSH key type's header in base64 (`AAAAB3NzaC1yc2` for `ssh-rsa`, at each of
-  base64's three byte alignments: `scrub.SSH_HEADER_B64`) is public at either end, where a stored value starts or ends
-  in 8 or more of its characters: ssh-keygen's RSA-3072 key has a line ending in its private section's `ssh-rsa`, which
-  hid 14 characters of every other RSA-3072 public key. A header is the blob's whole fixed start (for ECDSA also the
-  curve's name and the point's length and form byte, for EdDSA the key's length), and it is public at a tail piece's
-  own start too: an OpenSSH P-256 key's private section copies its blob on a `.pub` line's alignment, and the part of
-  that line stored up to a `/` hid the first 54 characters of other P-256 public keys (found 2026-12-04). A header not
-  listed counts as secret, the safe side, but for one start that names itself: a key's `sk-`, one lower-case word and
-  a dash (`scrub.SK_VENDOR`) name its vendor, whose docs print it, so that start alone is no piece, and one character
-  more is, whole (what it can get wrong: `docs/limitations.md`, "A word-led key-shaped stored value hides that word").
-  A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
-- **Known values in any encoding.** A known value matches in each way a writer encodes its characters: every value in
-  one trie pattern (claude-scrub's known-value matcher, copied: `_token_rx`, `_encodings`, `_trie_rx`), each ASCII
-  letter or digit as itself and every other character also behind any run of backslashes, as a short escape
-  (`\t` ... `\e`), `\uXXXX` (a surrogate pair beyond the BMP, a lone surrogate too), `\xXX`, octal, `\UXXXXXXXX`,
-  `%XX` per UTF-8 byte (`+` for a space), an HTML entity, and a quote doubled (`''`, `'\''`, `'"'"'`, `""`); the
-  longer forms are tried first, so a value's last character written `&#38;` is hidden whole. An escape's
-  backslashes may be encoded too, as an escape put in a URL or a page writes them (`%5C%22` past a value's first
-  character, `&#92;u0022` at any): a run of `%5C`, `&#92;` or `&#x5c;` starts only where no such run, or a backslash's own escape,
-  ends just before (`ENCODED_RUN_START`, `BACKSLASH_RUN_START`), so a long run is read once from one place, not from
-  each. Other mixes of these layers can show (a raw backslash before an entity, `\&quot;`; HTML then URL,
-  `%26%2392%3B`): deferred, in `docs/limitations.md`. Letter
-  and digit roots stay literal and the others sit behind one lookahead, so the scan stays close to a literal one.
-  A cut piece is found by its value's first or last 8 characters in the same table, then grown one encoded character
-  at a time. A tail whose text before it is what another program's cut left of the value's previous character
-  encoded (`2B` of `%2B`, `u002B` of `\u002B`) is still a tail, and the remnant goes with it. A value's tries compile once per known set.
+- **Cut pieces.** A cut (`cut_bytes`, a `[:n]`, `head -c`) can leave part of a value that no longer matches it whole. So
+  a whole run of a key's characters (`A-Za-z0-9+/_-`) in the text, 16 or longer, that starts or ends a key-shaped known
+  value is hidden too (`scrub._PIECE`: a JSON escape's letter before it, the `n` of `\n`, is no part of the run). 16 is
+  the shortest key-shaped value, and longer than what every key of a vendor starts with (`sk-ant-api03-`), so a doc or a
+  rule's own line that names that start stays readable. A `NAME=value` line is a value too, but is not key-shaped, so
+  the variable's name is no piece; nor is a phrase, a path or a host.
+- **Known values as writers write them.** A known value is looked for in each form one writer gives it (`scrub._forms`):
+  as it is; in JSON, its non-ASCII letters escaped or not, `/` as PHP escapes it, `&<>` as Go does, and JSON inside JSON;
+  in a URL, a path, a form or `encodeURIComponent`, the hex in either case; in HTML; and with a quote as a shell's single
+  quotes need it. Each is a plain string search, so the cost follows the text's length whatever it holds. A value of
+  letters and digits has one form.
 - **Cuts where text is stored.** A token only a pattern knows has no pieces: its cut half no longer matches its rule.
   So text that is cut before the door (a capture's excerpt, a fix's or an auto-fix's output and its reason, a group's
   evidence, a look's or a review's evidence, a note's title, a teach line's quoted title, a rule's words, a fix
   label's value, an image's alt text, the triage's own short cuts) is cut by `scrub.cut`, `cap_output` or
-  `scrub.cut_back`, always with the config's known values: the piece rule covers only key-shaped values, and a key
-  file can hold a human password, which has no pieces. A cut that would split a span `redact` hides (`hidden_spans`, with the live
+  `scrub.cut_back`, always with the config's known values: only key-shaped values have pieces, and a key
+  file can hold a human password. A cut that would split a span `redact` hides (`hidden_spans`, with the live
   secrets) moves to that span's start (a head) or end (a kept tail). Then the kept part is read alone: many rules hide
   only part of what they match and need the rest (a `password=` label or the gap after `curl`, the `@` after a URL's
   password, a closing quote, a JSON escape or colour code at the edge), so any span the text hides that the kept part
@@ -3097,9 +3061,8 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   plain, JSON-escaped, colour-coded and CRLF. The spans are looked for within `CUT_REACH` (16384 characters: over an RSA-8192 key printed in journal lines, 11.2
   KB, about 12.9 KB at the longest host name; at 8192 a tail kept from 90% into such a key showed 10 body lines, and
   16384 costs 5 to 11 ms more a cut) of the cut,
-  or the longest known value's longest text when that is more (each ASCII letter or digit 1, it is
-  always itself; every other character 12, the longest form one takes in `_encodings`), so an unlabelled known value longer than the reach is whole in it; the cost follows the limit, not
-  the input; a kept tail's window starts `CUT_REACH` before the run of non-space
+  or the longest form of a known value when that is more, so an unlabelled known value longer than the reach is whole in it;
+  the cost follows the limit, not the input; a kept tail's window starts `CUT_REACH` before the run of non-space
   characters holding its cut, since a value's match ends at a space and a value longer than the reach is one run with
   its label (a single run with no space at all, a base64 blob, is read whole). Measured 2026-11-08 with the review's probe (made-up log text dense with
   secrets, host load about 127 on 32 cores), before the check and with it: a 16 KiB cut of 64 KB 37 -> 61 ms, of 1 MiB

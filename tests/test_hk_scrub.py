@@ -70,15 +70,6 @@ def test_two_keys_that_redact_alike_both_stay():
     assert out == {"[redacted]": 1, "[redacted] 2": 2, "[redacted] 3": 3}
 
 
-def test_a_chain_of_known_values_each_a_prefix_of_the_next_builds():
-    """600 known values, each a prefix of the next ('a' * i + 'Z1q'): the trie nests one group per value. The recursive
-    builder raised RecursionError at 496, and re's parser needs 2 frames per level, so the module raises the recursion
-    limit as claude-scrub does (N36; made up)."""
-    chain = tuple("a" * i + "Z1q" for i in range(1, 601))
-    assert redact("x " + chain[2] + " y", chain) == "x [redacted] y"
-    assert redact("plain text", chain) == "plain text"
-
-
 def test_shortest_is_known_min_because_no_rule_matches_less():
     """SHORTEST is a constant, so the daemon needs no private `re` internals at import; this computes every rule's
     shortest match from the regex parser (private, so only here, and skipped where it is missing)."""
@@ -917,323 +908,50 @@ def test_a_big_text_with_one_hit_costs_little_memory_in_the_extra_rounds():
     assert "Ab1" * 5 not in out and peak < 32 << 20
 
 
-# -- a known value as text may hold it escaped (N13) ---------------------------------------------------------------
-
-ESCAPED = 'Tq7"mz' + "\\" + "k4/w'" + "p$9é" + "Lr2x"    # made up: every character JSON, a repr or a shell escapes
-
-
-@pytest.mark.parametrize("form", ["raw", "json", "json-twice", "json-utf8", "repr", "shell"])
-def test_a_known_value_with_punctuation_is_hidden_however_it_is_escaped(form):
-    shown = {"raw": ESCAPED, "json": json.dumps(ESCAPED), "json-twice": json.dumps(json.dumps(ESCAPED)),
-             "json-utf8": json.dumps(ESCAPED, ensure_ascii=False), "repr": repr(ESCAPED),
-             "shell": "".join("\\" + c if c in "\"$'\\" else c for c in ESCAPED)}[form]
-    out = scrub.redact("login with " + shown + " ok", (ESCAPED,))
-    assert "[redacted]" in out and "Tq7" not in out and "Lr2x" not in out and "k4" not in out
-    assert out.startswith("login with ") and out.endswith(" ok")
-
-
-def test_an_astral_character_matches_its_surrogate_pair_escape():
-    value = "Ab3" + "\U0001F600" + "zq8Wx"
-    assert scrub.redact("x " + json.dumps(value) + " y", (value,)) == 'x "[redacted]" y'
-
-
-def test_a_known_value_without_punctuation_is_matched_as_before():
-    plain = "Gx5" + "Hk2Qm9Rt"
-    assert scrub._trie_rx([plain]) == plain    # letters and digits are themselves: a literal, as fast as a find
-    assert scrub.redact("a " + plain + " b", (plain,)) == "a [redacted] b"
-    assert scrub.redact("a \\" + plain + " b", (plain,)) == "a \\[redacted] b"
-
-
-def test_a_cut_piece_of_a_known_value_is_hidden_with_its_slash_escaped():
-    value = "Ab1Cd2Ef3Gh4Ij5/" + "Kl6+Mn7Op8Qr9St0"
-    head = json.dumps(value[:20]).replace("/", "\\/")
-    tail = value[-20:].replace("/", "\\\\/")
-    assert scrub.redact("cut " + head + "...", (value,)) == 'cut "[redacted]"...'
-    assert scrub.redact("cut " + tail + " x", (value,)) == "cut [redacted] x"
-
-
-@pytest.mark.parametrize("form", ["raw", "json", "json-twice", "json-u00"])
-def test_a_known_value_holding_a_tab_is_hidden_however_it_is_escaped(form):
-    value = "Hx4" + "\t" + "mq9Zt2"    # a TSV key-file line's value, made up
-    shown = {"raw": value, "json": json.dumps(value), "json-twice": json.dumps(json.dumps(value)),
-             "json-u00": json.dumps(value).replace("\\t", "\\u0009")}[form]
-    out = scrub.redact("key " + shown + " end", (value,))
-    assert "Hx4" not in out and "mq9Zt2" not in out and out.startswith("key ") and out.endswith(" end")
-
-
-def test_a_long_run_of_backslashes_costs_one_scan():
-    import time
-    start = time.process_time()    # this process's CPU time: a loaded host stretches the wall clock, not the work
-    scrub.redact("\\" * 200000, ('"ab' + "\\" + "cdefg",))
-    assert time.process_time() - start < 2    # linear is ~0.1 s here; a scan per position would take minutes
-
-
-# Every encoding a writer gives a character that is no ASCII letter or digit (claude-scrub's encoder block, copied):
-# a value holding each kind of character, bare and inside {"msg": ...}. Secrets are built by concatenation.
+# -- a known value as text holds it, and the pieces a cut leaves ----------------------------------------------------
 import html as _html    # noqa: E402
 import shlex as _shlex    # noqa: E402
 import string as _string    # noqa: E402
 import urllib.parse as _urlparse    # noqa: E402
 
-ENC_VALUES = {"punct": "Pu" + _string.punctuation + "nctZq1", "space": "sp ac" + "e" + " two" + "Zw2",
-              "control": "co\x00\x01\x07\x08\t\n\x0b\x0c\r\x1b\x1f\x7f" + "ntZe3",
-              "latin": "Lx" + "é ÿ" + "tinZr4", "bmp": "bm" + "中€é" + "pZs5",
-              "astral": "as" + "\U0001F600\U0001F511" + "tralZt6", "surrogate": "su" + "\udc00" + "r" + "\ud800" + "gtZu7"}
-
-
-def _each(v, fn):
-    return "".join(c if (c.isascii() and c.isalnum()) else fn(c) for c in v)
-
-
-def _utf8(c):
-    return c.encode("utf-8", "surrogatepass")
-
-
-def _u_esc(c, fmt="\\u%04x"):
-    u = c.encode("utf-16-be", "surrogatepass")
-    return "".join(fmt % int.from_bytes(u[i:i + 2], "big") for i in range(0, len(u), 2))
-
-
-def _py_esc(c):
-    return "\\x%02x" % ord(c) if ord(c) < 256 else "\\u%04x" % ord(c) if ord(c) < 65536 else "\\U%08x" % ord(c)
-
-
-def _html_named(v):
-    return v.replace("&", "&amp;").replace('"', "&quot;").replace("'", "&apos;").replace("<", "&lt;").replace(">", "&gt;")
-
-
-ENCODERS = {
-    "json": lambda v: json.dumps(v)[1:-1],
-    "json-noascii": lambda v: json.dumps(v, ensure_ascii=False)[1:-1],
-    "json-twice": lambda v: json.dumps(json.dumps(v)[1:-1])[1:-1],
-    "json-slash": lambda v: json.dumps(v)[1:-1].replace("/", "\\/"),
-    "json-upper-hex": lambda v: _each(v, lambda c: _u_esc(c, "\\u%04X")),
-    "json-every-punct-u": lambda v: _each(v, lambda c: _u_esc(c) if c not in '\\"' else json.dumps(c)[1:-1]),
-    "json-html-safe": lambda v: "".join(("\\u%04x" % ord(c)) if c in "<>&='" else json.dumps(c)[1:-1] for c in v),
-    "u-all": lambda v: _each(v, _u_esc),
-    "u-all-twice": lambda v: json.dumps(_each(v, _u_esc))[1:-1],
-    "repr-of-json": lambda v: repr(json.dumps(v))[1:-1],
-    "ascii": lambda v: ascii(v)[1:-1],
-    "py-all": lambda v: _each(v, _py_esc),
-    "py-all-in-json": lambda v: json.dumps(_each(v, _py_esc))[1:-1],
-    "x-bytes": lambda v: _each(v, lambda c: "".join("\\x%02x" % b for b in _utf8(c))),
-    "octal-code": lambda v: _each(v, lambda c: "\\%03o" % ord(c) if ord(c) < 256 else _py_esc(c)),
-    "octal-bytes": lambda v: _each(v, lambda c: "".join("\\%03o" % b for b in _utf8(c))),
-    "octal-bytes-in-json": lambda v: json.dumps(_each(v, lambda c: "".join("\\%03o" % b for b in _utf8(c))))[1:-1],
-    "percent": lambda v: _each(v, lambda c: "".join("%%%02X" % b for b in _utf8(c))),
-    "percent-lower": lambda v: _each(v, lambda c: "".join("%%%02x" % b for b in _utf8(c))),
-    "quote-plus": lambda v: _urlparse.quote_plus(v, errors="surrogatepass"),
-    "html-dec": lambda v: _each(v, lambda c: "&#%d;" % ord(c)),
-    "html-dec-zeros": lambda v: _each(v, lambda c: "&#%05d;" % ord(c)),
-    "html-hex": lambda v: _each(v, lambda c: "&#x%X;" % ord(c)),
-    "html-named": _html_named,
-    "html-escape": _html.escape,
-    "shlex-quote": _shlex.quote,
-    "shell-posix": lambda v: "'" + v.replace("'", "'\\''") + "'",
-    "shell-posix-in-json": lambda v: json.dumps("'" + v.replace("'", "'\\''") + "'")[1:-1],
-    "sql": lambda v: v.replace("'", "''"),
-    "csv": lambda v: v.replace('"', '""'),
-    "csv-in-json": lambda v: json.dumps(v.replace('"', '""'))[1:-1],
+# Made up, holding every character a writer changes; the second a TSV key file's line
+WRITTEN_VALUES = ("Tq7" + '"mz&' + "\\" + "k4/w'" + "p$9é<" + "\U0001F600" + "+ L=r2x!", "Hx4" + "\t" + "mq9Zt2")
+WRITERS = {
+    "as it is": lambda v: v, "JSON": lambda v: json.dumps(v)[1:-1],
+    "JSON as JavaScript writes it": lambda v: json.dumps(v, ensure_ascii=False)[1:-1],
+    "JSON in JSON": lambda v: json.dumps(json.dumps(v))[3:-3], "PHP's JSON": lambda v: json.dumps(v)[1:-1].replace("/", "\\/"),
+    "Go's JSON": lambda v: json.dumps(v, ensure_ascii=False)[1:-1].replace("&", "\\u0026").replace("<", "\\u003c"),
+    "a URL's query": lambda v: _urlparse.quote(v, safe=""), "a URL's path": lambda v: _urlparse.quote(v),
+    "a form": lambda v: _urlparse.quote_plus(v), "encodeURIComponent": lambda v: _urlparse.quote(v, safe="!'()*"),
+    "a URL in lower-case hex": lambda v: re.sub("%..", lambda m: m.group().lower(), _urlparse.quote(v, safe="")),
+    "HTML": _html.escape, "HTML with a decimal quote": lambda v: _html.escape(v).replace("&#x27;", "&#39;"),
+    "a shell's quotes": lambda v: _shlex.quote(v).strip("'").replace("'\"'\"'", "'\\''"),
 }
 
 
-@pytest.mark.parametrize("name", ENC_VALUES)
-def test_a_known_value_is_hidden_in_every_encoding_a_writer_gives_it(name):
-    value, known = ENC_VALUES[name], tuple(ENC_VALUES.values())
-    failed = []
-    for ename, enc in ENCODERS.items():
-        try:
-            shown = enc(value)
-        except UnicodeError:    # a library that cannot write a lone surrogate
-            continue
-        for ctx in ("login with {} ok", '{{"msg": "{}"}}'):
-            out = scrub.redact(ctx.format(shown), known)
-            if value[-3:] in out or out.count("[redacted]") != 1:
-                failed.append((ename, ctx, out))
-    assert failed == []
+@pytest.mark.parametrize("writer", WRITERS)
+def test_a_known_value_is_hidden_as_each_writer_writes_it(writer):
+    for value in WRITTEN_VALUES:
+        for before, after in (("login with ", " ok"), ('{"msg": "', '"}')):
+            out = redact(before + WRITERS[writer](value) + after, WRITTEN_VALUES)
+            assert out == before + "[redacted]" + after, value[:3]
 
 
-@pytest.mark.parametrize("enc", ["json-slash", "percent", "html-hex", "u-all"])
-def test_a_cut_piece_of_a_known_value_is_hidden_in_any_encoding(enc):
-    value = "Ab1Cd2Ef3Gh4Ij5/" + "Kl6+Mn7Op8Qr9St0"
-    shown = ENCODERS[enc]
-    assert scrub.redact("cut " + shown(value[:20]) + "...", (value,)) == "cut [redacted]..."
-    assert scrub.redact("cut " + shown(value[-20:]) + " x", (value,)) == "cut [redacted] x"
+def test_a_value_of_letters_and_digits_is_looked_for_once():
+    plain = "Gx5" + "Hk2Qm9Rt"
+    assert scrub._forms(plain) == {plain}
+    assert redact("a " + plain + " b \\" + plain, (plain,)) == "a [redacted] b \\[redacted]"
 
 
-# -- an escape's backslash, encoded (P4, R5): `\"` put in a URL reads `%5C%22` --------------------------------------
-# A value holding `\` and one holding `"`, made up; each escape's backslash written as URL, decimal or hex HTML write
-# it. The probe's (p2b_bs_run.py) eight cases first.
-P4_VALUES = {"backslash": "Ab" + "x7Kq2w" + "\\" + "Lm4Rt9Zp", "quote": "Cd" + "y8Jr3v" + '"' + "Nb5Su0Xo"}
-
-
-def _p4_forms(value):
-    """(what goes before the value, the value written) for each of the probe's four shapes."""
-    j = json.dumps(value)[1:-1]
-    return {"JSON then URL": ("https://x/?q=", _urlparse.quote(j, safe="")),
-            "JSON twice then URL": ("https://x/?q=", _urlparse.quote(json.dumps(j)[1:-1], safe="")),
-            "JSON then HTML": ("", j.replace("\\", "&#92;")), "URL": ("", _urlparse.quote(value, safe=""))}
-
-
-@pytest.mark.parametrize("name", P4_VALUES)
-def test_an_escaped_then_encoded_value_is_hidden(name):
-    for form, (before, written) in _p4_forms(P4_VALUES[name]).items():
-        out = scrub.redact("x " + before + written + " y", tuple(P4_VALUES.values()))
-        assert out == "x " + before + "[redacted] y", form
-
-
-def test_an_escape_written_with_every_punctuation_encoded_is_hidden():
-    # Every character that is no letter or digit as a hex or decimal entity (OWASP's HTML encoder writes them so), or
-    # %XX, after JSON's escape: an escape's encoded backslash right after another character's entity, after a value's
-    # own `;`, `C` or backslash (where ENCODED_RUN_START checks a run's start), and a value's own backslash after
-    # another layer (n or more)
-    values = ("Ef" + "w2Hk7q" + '!"' + "Tg3" + "\\" + "Yp8Zr", "Qx" + "w2Hk7q" + ';"' + "Tg3C" + '"' + "Yp8Zr" + "\\" + '"' + "Lm2")
-    for value in values:
-        j = json.dumps(value)[1:-1]
-        for written in (_each(j, lambda c: "&#x%x;" % ord(c)), _each(j, lambda c: "&#%d;" % ord(c)),
-                        _each(json.dumps(j)[1:-1], lambda c: "&#x%X;" % ord(c)), _urlparse.quote(json.dumps(j)[1:-1], safe=""),
-                        _urlparse.quote(j, safe="")):
-            assert scrub.redact("x " + written + " y", values) == "x [redacted] y", written
-
-
-def _u_every(v):    # every character that is no ASCII letter or digit as \uXXXX (.NET's and Go's JSON write some so)
-    return "".join(c if c.isascii() and c.isalnum() else _u_esc(c) for c in v)
-
-
-# R233: an escape written with letters (`\u0022`, `\n`, `\xc3`) whose backslash is then encoded: .NET's
-# System.Text.Json (`"` and `+` as `\u0022`, `\u002B`), Go's encoding/json (`&` as `\u0026`), Python's json.dumps
-# (`é` as `\u00e9`, an emoji as a surrogate pair, a line break as `\n`), a bytes repr; a value led by one (a root); a
-# backslash written `\u005c`
-P4_LETTER_VALUES = {
-    "quote": ("Ab" + "x7Kq2w" + '"' + "Lm4Rt9Zp", _u_every), "plus": ("Cd" + "y8Jr3v" + "+" + "Nb5Su0Xo", _u_every),
-    "ampersand": ("Ef" + "w2Hk7q" + "&" + "Tg3Yp8Zr", _u_every),
-    "e-acute": ("Gh" + "u3Fd6s" + "\u00e9" + "Wb2Mn7Qa", lambda v: json.dumps(v)[1:-1]),
-    "emoji": ("Op" + "q4Ws8d" + "\U0001F600" + "Qr7St3Uv", lambda v: json.dumps(v)[1:-1]),
-    "line break": ("Ij" + "e5Qa1z" + "\n" + "Vc4Lp9Rt", lambda v: json.dumps(v)[1:-1]),
-    "bytes": ("Kl" + "o2Xt8b" + "\u00e9" + "Rd6Hy3Ns", lambda v: _each(v, lambda c: "".join("\\x%02x" % b for b in _utf8(c)))),
-    "led by a quote": ('"' + "Gx5Hk2Qm9Rt", _u_every), "backslash": ("Wx" + "j6Rv1n" + "\\" + "Yz3Ab6Cd", _u_every),
-}
-
-
-@pytest.mark.parametrize("name", P4_LETTER_VALUES)
-def test_an_escape_written_with_letters_behind_an_encoded_backslash_is_hidden(name):
-    value, escape = P4_LETTER_VALUES[name]
-    e = escape(value)
-    for written in (e, _urlparse.quote(e, safe=""), e.replace("\\", "&#92;"), e.replace("\\", "&#x5C;"),
-                    _urlparse.quote(json.dumps(e)[1:-1], safe=""), json.dumps(e)[1:-1].replace("\\", "&#92;")):
-        assert scrub.redact("x " + written + " y", tuple(v for v, _ in P4_LETTER_VALUES.values())) == "x [redacted] y", written
-
-
-def test_a_value_holding_an_encoded_backslash_as_written_is_still_hidden():
-    # A value's own `%5C` or `&#92;` (a URL-encoded password stored as written): the run before its `%` or `&` is tried
-    # with none, so the value as written still matches, and so does it escaped and encoded.
-    values = ("Gh" + "u3Fd6s" + "%5C" + "Wb2Mn7", "Ij" + "e5Qa1z" + "&#92;" + "Vc4Lp9", "Kl" + "o2Xt8b" + "%5C%22" + "Rd6Hy3",
-              "Mn" + "i9Pw4c" + "\\" + "%5C" + "Sg0Ke5")
-    for value in values:
-        for written in (value, _urlparse.quote(json.dumps(value)[1:-1], safe=""), json.dumps(value)[1:-1]):
-            assert scrub.redact("x " + written + " y", values) == "x [redacted] y", (value[:2], written)
-
-
-def test_a_long_run_of_encoded_backslashes_costs_linear_time():
-    # Values whose start can end an encoded backslash (the `C` of `%5C`, the `;` of `&#92;`, a backslash itself) then
-    # punctuation, and values led by punctuation, before 100,000 characters of each encoded form (zero-padded too) and a mixture: each
-    # run read once. 2 s: about 15 times the linear cost (0.08 to 0.12 s of CPU for a whole redact at 100,000, A5's probe
-    # linear.py), and under a fifth of a run read once from each place inside it (17 to 37 s at 100,000 with the
-    # prototype's run before every token, A5's probe explore.py; 10 to 11.6 s for a guard blind to zero-padded entities).
-    import random
+def test_known_values_and_pieces_cost_linear_time():
+    """1 MiB of what a value or a piece starts with, over and over: 0.1 s at most here, so 5 s of CPU leaves room for a
+    loaded host and fails a search that starts again at each place."""
     import time
-    known = ("C" + '"' + "ab3Kq7", "c" + "-" + "ab3Kq7", ";" + '"' + "ab3Kq7", "2;" + "!" + "ab3Kq7", "\\" + '"' + "ab3Kq7",
-             '"' + "ab3Kq7Lm", "\\" + "ab3Kq7Lm", "Ab" + '"' + "3Kq7Lm", "Ab" + "\\" + "3Kq7Lm")
-    rng = random.Random(5)
-    for unit in ("%5C", "%5c", "&#92;", "&#x5c;", "&#X5C;", "&#092;", "&#x0005c;", "&#0000000092;", "%5Cu0022", None):
-        run = (unit * (100_000 // len(unit)) if unit else
-               "".join(rng.choice(("%5C", "%5c", "&#92;", "&#x5C;")) for _ in range(25_000)))
-        for after in ("", "Ab", "C", ";", "\\"):
-            start = time.process_time()
-            scrub.redact(after + run + "z", known)
-            assert time.process_time() - start < 2, (unit, after)
-
-# -- A5's fix round (R236, R238) -------------------------------------------------------------------------------------
-# A value holding a backslash and an escape's own letters, its backslash encoded; a value whose last character is
-# written longer; a cut piece after another character's escape letters; values led by `c\`, `C\`, `4\` or `;\` before a
-# long run of a backslash's escapes. Made-up values.
-F1_VALUES = ["Ab3x7Kq2" + "\\" * k + letters + "Lm4Rt9Zp" for letters in ("134", "x5c", "x5C", "u005c", "u005C")
-             for k in (1, 2)]
-
-
-@pytest.mark.parametrize("value", F1_VALUES)
-def test_a_value_holding_a_backslash_then_its_escape_letters_is_hidden_with_the_backslash_encoded(value):
-    # Opus's F1: `%5Cx5c` is one backslash written `\x5c` and then encoded, or one encoded backslash and the value's
-    # own `x5c`; a possessive run read the first and could not give it back.
-    for src in (value, json.dumps(value)[1:-1]):
-        for bs in ("%5C", "%5c", "&#92;", "&#x5c;", "&#X5C;", "&#092;"):
-            for before, after in (("x ", " y"), ('{"m": "', '"}')):
-                out = scrub.redact(before + src.replace("\\", bs) + after, tuple(F1_VALUES))
-                assert out == before + "[redacted]" + after, (bs, out)
-
-
-R244_VALUES = ["Ab3x7K" + p + "\\" + "Lm4Rt9Zp" for p in ("c134", "Cu005c", ";x5c", '"134', ",134", "<x5c", "q134")]
-
-
-@pytest.mark.parametrize("value", R244_VALUES)
-def test_a_values_own_escape_letters_after_another_character_are_hidden_before_its_encoded_backslash(value):
-    # R244: BACKSLASH_RUN_START reads the text, so its first form (a class before the letters) also refused a value's
-    # own `134`, `u005c` or `x5c` after its `c`, `C`, `;` or after another character's entity or %XX (`&#34;134`,
-    # `%2C134`): 2 to 7 of these 9 forms showed. Each lookbehind now reads a backslash's escape whole. `q134` is the
-    # control.
-    j = json.dumps(value)[1:-1]
-    for written in (value, j, _urlparse.quote(value, safe=""), _urlparse.quote(j, safe=""), value.replace("\\", "%5C"),
-                    value.replace("\\", "&#92;"), j.replace("\\", "&#92;"), _each(value, lambda c: "&#%d;" % ord(c)),
-                    _each(j, lambda c: "&#x%x;" % ord(c))):
-        assert scrub.redact("x " + written + " y", tuple(R244_VALUES)) == "x [redacted] y", written
-
-R238_TAILS = {"&": ("&#38;", "&amp;", "&#x26;", "&#0038;", "%26"), "%": ("%25", "&#37;"),
-              "'": ("''", "&#39;", "&apos;", "'\\''"), '"': ("&quot;", "&#34;", "%22", '\\"'),
-              "\\": ("\\u005c", "\\x5c", "\\134", "%5C", "&#92;", "\\\\")}
-
-
-@pytest.mark.parametrize("last", R238_TAILS)
-def test_a_value_ending_in_a_character_written_longer_is_hidden_whole(last):
-    # Haiku's R238: at a value's end the first form that matches is taken, so `&#38;` read as `&` left `#38;`. `""` for
-    # a last `"` is not read first: it would take the closing quote of a JSON string the value ends.
-    value = "Cd8y" + "Jr3vNb5S" + last
-    for f in R238_TAILS[last]:
-        assert scrub.redact("x " + value[:-1] + f + " y", (value,)) == "x [redacted] y", f
-    if last == '"':
-        assert scrub.redact('{"k": "' + json.dumps(value)[1:-1] + '"}', (value,)) == '{"k": "[redacted]"}'
-
-
-def test_a_cut_tail_after_another_characters_escape_letters_is_hidden():
-    # Opus's M2: grown back over `x2d` after a `;` (past a value's first token a `;`, `C` or `c` lets an escape's
-    # letters through), the piece reached the whole value and was dropped as the known rule's, whose first `-` takes
-    # them behind a backslash only. A value's first token now grows as the rule's root reads it.
-    value = "-" + "Ab3x7Kq2Lm4Rt9Zp5Wq"
-    for t in ("x foo;x2d" + value[1:] + " y", "x foo;\\x2d" + value[1:] + " y"):
-        assert scrub.redact(t, (value,)) == "x foo;[redacted] y", t
-    assert scrub.redact("x " + value + " y", (value,)) == "x [redacted] y"
-
-
-def test_a_long_run_of_a_backslashs_escapes_costs_linear_time():
-    # Haiku's shapes (R236): a value led by `c`, `C`, `4` or `;` then a backslash, before a long run of a backslash's
-    # escapes, each of which ends in one of those (`\x5c`, `%5Cu005C`, `\134`, `&#92;`): the value's root matched at
-    # each and its encoded run read the rest from there, 38 to 99 s of CPU at 400,000 characters. Each run is timed at
-    # 100,000 and 400,000 characters in CPU time (process_time), best of 3, the two taken in turn so a load that comes
-    # and goes falls on both: at most 8 times (R246: 4x the text: linear measured 3.5-4.7 under load; quadratic gives
-    # 16; 8 sits between). Over 2 s at 100,000 fails at once (about 15 times the linear cost, as above).
-    import time
-    known = tuple(c + "\\" + "Cd9Qw7Xz" for c in ("c", "C", "4", ";"))
-
-    def cpu(t):
+    known = ('"ab' + "\\" + "cdefg", "aaaaaaaa", "Zq7" + "a" * 40, "a" * 40 + "Zq7Zq7Zq7Zq7")
+    for unit in ("\\", "a", "a" * 15 + " ", "Zq7" + "a" * 13, "\\n", "%5C", "Zq7" + "a" * 40):
         start = time.process_time()
-        scrub.redact(t, known)
-        return time.process_time() - start
-    for unit in ("\\x5c", "\\134", "\\u005C", "%5Cx5c", "%5Cu005C", "&#92;u005c", "%5C%5Cu005c", "&#x5c;134", "&#92;",
-                 "%5C"):
-        small, large = unit * (100_000 // len(unit)), unit * (400_000 // len(unit))
-        times = [cpu(small)]
-        assert times[0] < 2, (unit, times[0])
-        times += [cpu(large), cpu(small), cpu(large), cpu(small), cpu(large)]
-        assert min(times[1::2]) <= 8 * min(times[::2]), (unit, times)
+        scrub._known_spans(unit * ((1 << 20) // len(unit)), known)
+        assert time.process_time() - start < 5, unit
 
 
 def test_the_live_sets_patterns_survive_a_redact_with_no_known_values():
@@ -1242,81 +960,6 @@ def test_the_live_sets_patterns_survive_a_redact_with_no_known_values():
     built = scrub._known(live)
     scrub.redact("nothing known here", ())
     assert scrub._known(live) is built    # the same compiled patterns: no build again
-
-
-@pytest.mark.parametrize("form", ["percent", "dotnet-u", "bytes-x"])
-def test_a_tail_after_another_programs_cut_inside_an_encoded_character_is_hidden(form):
-    value = "Ab3dEf6Gh8Jk" + "+" + "Lm0Np2Qr4St6" + "/" + "Uv8Wx0Yz2Bc4"    # key-shaped, made up
-    written = {"percent": _urlparse.quote(value, safe=""),
-               "dotnet-u": value.replace("+", "\\u002B").replace("/", "\\u002F"),
-               "bytes-x": value.replace("+", "\\x2b").replace("/", "\\x2f")}[form]
-    j = written.index("Lm0")
-    lead = written.rfind("%" if form == "percent" else "\\", 0, j)
-    for k in range(lead + 1, j + 1):    # someone else's cut inside the encoded `+`, then the rest of the value
-        shown = scrub.redact("log " + written[k:] + " end", (value,))
-        assert "Lm0Np2Qr" not in shown and "Uv8Wx0" not in shown, (k, shown)
-
-
-def test_a_cut_piece_is_found_when_another_keys_anchor_overlaps_it():
-    """Two key-shaped known values that share a run: one's last 8 characters sit inside the other's, so a search
-    that skipped overlapping anchors missed the second (made-up values, the r3 probe's shape)."""
-    one, two = "Qz9Kw4mR7bT2nP8sLxYc", "Qz9+Kw4/mR7bT2nP8sLx"
-    for kept in ("z9Kw4mR7bT2nP8sLxYc then retry", "Kw4mR7bT2nP8sLxYc then retry", "mR7bT2nP8sLxYc then retry"):
-        shown = scrub.redact(kept, (one, two))
-        assert "nP8sLx" not in shown and shown.endswith(" then retry"), shown
-
-
-def test_remnant_max_is_the_longest_remnant_of_a_key_character():
-    """The walk back from a tail candidate stops one past REMNANT_MAX: right only while no remnant is longer. A
-    cuttable value is ASCII (_KEY_SHAPE and the token rules' formats), and every ASCII character's longest form is
-    `\\u00XX` (5): the token rules add `:` (Telegram, FCM), `$` and `,` (password hashes) and `%` (X's bearer token)
-    to _KEY_SHAPE's; its characters and two of those are checked here, the rest have the same forms. No longer string of a form's own characters is a way the known rule writes one, and no longer family of
-    forms writers use either (claude-scrub's S81 test)."""
-    import itertools
-    # _KEY_SHAPE's characters and the two the token rules' formats add (the dot of dotted keys, Telegram's colon)
-    chars = [chr(i) for i in range(128) if scrub._KEY_SHAPE.fullmatch(chr(i) * 16)] + [".", ":"]
-    assert set("+/_=.:~-") <= set(chars) and all(c.isalnum() or c in "+/_=.:~-" for c in chars), chars
-    assert max(len(x) for c in chars for x in scrub._remnants(c)) == scrub.REMNANT_MAX
-    for c in "+/_=.:~-":
-        o = ord(c)
-        forms = ["%02x" % o, "u%04x" % o, "x%02x" % o, "%03o" % o]
-        written = scrub._char_at(c)[0]
-        assert all(written.fullmatch(i + f) for i, f in zip("%\\\\\\", forms)), c    # the forms are real ones
-        alphabet = sorted(set("".join(forms)) | set("".join(forms).upper()))
-        n = scrub.REMNANT_MAX + 1
-        assert not [t for t in itertools.product(alphabet, repeat=n)
-                    if written.fullmatch("%" + "".join(t)) or written.fullmatch("\\" + "".join(t))], c
-        longer = ["U%08x" % o, "u{%x}" % o, "x{%x}" % o, "u%04x%04x" % (o, o), "u%08x" % o, "0%o" % o, "00%o" % o,
-                  "x%04x" % o, "u00%02x" % o]
-        for f in longer:
-            for intro in ("%", "\\"):
-                if written.fullmatch(intro + f) or written.fullmatch(intro + f.upper()):
-                    assert len(f) <= scrub.REMNANT_MAX, (c, intro + f)
-
-
-def test_a_tail_is_found_across_a_character_written_through_four_json_layers():
-    """PHP-style `\\/`: each layer doubles the backslashes and adds one, so four layers are 15 and the slash.
-    _grow_back looks BACK_WINDOW back for the encoded character before the piece (made up)."""
-    value = "Ab3dEf6Gh8Jk" + "/" + "Lm0Np2Qr4St6" + "Uv8Wx0Yz2Bc4"
-    for layers in range(0, 5):
-        written = value
-        for _ in range(layers):
-            written = written.replace("\\", "\\\\").replace("/", "\\/")
-        cut = written[written.index("Jk") + 2 - 10:]    # the text starts 10 characters before the encoded slash
-        assert redact("log " + cut + " end", (value,)) == "log [redacted] end", (layers, cut)
-    assert scrub.BACK_WINDOW >= 16    # four layers
-
-
-def test_many_tail_candidates_in_one_token_run_cost_linear_time():
-    """A key's last 12 characters 4,000 times inside one run of token characters, each after a letter that stops the
-    grow-back (made up; the r4 review's shape). Each candidate walked back over the whole run before: 12 s here, and
-    56 s at 8,000. Bounded, it is about 0.05 s, so 2 s CPU leaves room for a loaded host and fails a quadratic walk."""
-    import time
-    key = "Ab3dEf6Gh8Jk" + "Lm0Np2Qr4St6" + "Uv8Wx0Yz2Bc4"
-    text = "x " + ("Q" + key[-12:]) * 4000 + " y"
-    start = time.process_time()
-    scrub.redact(text, (key,))
-    assert time.process_time() - start < 2
 
 
 # ---- a private key with a prefix, a quote mark or a colour code on every line (the third rule's, now the one rule's) ----
@@ -1777,7 +1420,7 @@ def test_a_backslash_run_after_a_password_keyword_costs_linear_time():
     assert time.process_time() - start < 5
 
 
-# ---- a vendor key's public header is no cut piece (claude-scrub's S75, S95) ----
+# ---- the pieces of a known value a cut leaves ----
 import random as _random    # noqa: E402
 
 _ALNUM = _string.ascii_letters + _string.digits
@@ -1787,339 +1430,49 @@ def _r(n, chars=_ALNUM, rng=_random.Random(7)):
     return "".join(rng.choice(chars) for _ in range(n))
 
 
-def test_a_vendor_keys_public_prefix_is_no_cut_piece():
-    """Every key of a format starts with its header, so a stored key made `sk-or-v1-[` in scrub's own rule and test
-    lines read as a cut key. A head piece must reach PIECE_MIN past the header (made-up keys)."""
-    keys = {"anthropic": ("sk-ant-api03-", "Zq7" + _r(40)), "openai": ("sk-proj-", "Zq7" + _r(40)),
-            "openrouter": ("sk-or-v1-", _r(40, "0123456789abcdef") + "Z9"), "github": ("github_pat_", "Zq7" + _r(40)),
-            "stripe": ("sk_live_", "Zq7" + _r(24)), "anthropic refresh token": ("sk-ant-ort01-", "Zq7" + _r(40))}
-    for name, (pre, body) in keys.items():
-        key = (pre + body,)
-        for t in (f"startswith('{pre}')", f'"{pre}"', f"{pre}...", f"`{pre}`", f"x = '{pre}' + y", f"{pre} .", f"{pre}\n",
-                  f"r'{pre}['"):
-            assert redact(t, key) == t, (name, t)
-        assert redact("k " + key[0] + " z", key) == "k [redacted] z", name    # the whole key still goes
-        n = len(pre) + scrub.PIECE_MIN
-        assert redact("cut " + key[0][:n] + "...", key) == "cut [redacted]...", (name, "header + 8 hidden")
-        assert redact("cut " + key[0][:n - 1] + "...", key) == "cut " + key[0][:n - 1] + "...", (name, "header + 7 shows")
-        assert redact("cut " + key[0][:n + 5] + "\n", key) == "cut [redacted]\n", name
-        assert redact("..." + key[0][-20:] + " end", key) == "...[redacted] end", (name, "a tail is as before")
-
-
-def test_the_public_header_list_is_closed_and_each_header_belongs_to_a_token_rule():
-    """A closed list: each header is 8 or more, its rule knows a key that starts with it, none is a prefix of another;
-    random tokens, a token of a lower-case alphabet and Slack's ids get no public header, so a cut of 8 or more
-    characters is hidden (a pattern over lower-case words showed up to 39 of 40)."""
-    rules = dict(scrub.TOKEN_RULES)
-    for rule, headers in scrub.PUBLIC_HEADERS.items():
-        for h in headers:
-            assert len(h) >= scrub.PIECE_MIN, (rule, h)
-            body = _r(8) + "-" + _r(40) if rule == "tailscale-key" else "Zq7" + _r(57)
-            m = re.search(rules[rule], h + body)
-            assert m and m.start() == 0, (rule, h)
-            assert scrub.public_len(h + body) == len(h), (rule, h)
-        assert not [a for a in headers for b in headers if a != b and b.startswith(a)], rule
-    slack = "xoxb-" + _r(12, _string.digits) + "-" + _r(12, _string.digits) + "-" + _r(24)
-    lower = tuple(_r(40, "abcdefghijklmnopqrstuvwxyz0123456789-_") for _ in range(60))
-    tokens = tuple(_r(40, _ALNUM + "-_") for _ in range(300))
-    for known in (lower, tokens, (slack,)):
-        for t in known:
-            if not scrub.key_shaped(t):
-                continue
-            assert scrub.public_len(t) == 0, t
-            for n in range(8, len(t)):
-                out = redact("cut " + t[:n] + "...", known)
-                assert out == "cut [redacted]...", (n, out[:4])
-
-
-def test_a_key_that_names_its_vendor_after_sk_shows_that_start_alone():
-    """The start every key of a product has (`sk-`, a lower-case word, a dash), which its docs print, was hidden as a cut
-    piece of the stored key. It shows, whole or cut, as any writer encodes it; one character more of the key hides all
-    of it (made-up keys, claude-scrub's 373cb23)."""
-    rng, hexd = _random.Random(34), "0123456789abcdef"    # its own draws
-    for pre, body in (("sk-madeup-", "Zq7" + _r(40, rng=rng)), ("sk-acme-", _r(47, hexd, rng) + "7"),
-                      ("sk-madeup-", "q" + _r(40, _ALNUM + "-_", rng) + "7")):
-        key = pre + body
-        assert scrub.key_shaped(key) and scrub.public_len(key) == 0 and scrub.vendor_len(key) == len(pre)
-        for shown in {pre, pre[:-1], pre[:8]}:
-            for t in (f"a key starts with `{shown}`", f"startswith('{shown}')", f"{shown}...", f"{shown}\nnext", shown,
-                      f"{shown}<your key>", '"key": "%s"' % shown.replace("-", chr(92) + "u002d"),
-                      shown.replace("-", "%2D") + "&x=1"):
-                assert redact(t, (key,)) == t, (pre, t)
-        for n in range(len(pre) + 1, len(key)):
-            assert redact("cut " + key[:n] + "...", (key,)) == "cut [redacted]...", (pre, n)
-        assert redact("k " + key + " z", (key,)) == "k [redacted] z", pre
-        for n in (8, 20, len(key) - 4):    # a tail cut is as before, one that starts inside the word too
-            assert redact("..." + key[-n:] + " end", (key,)) == "...[redacted] end", (pre, n)
-    # with a second word, hidden from one character past the first; hidden from 8 characters as before: words with no
-    # `sk-` first (a password made of them), upper case, a digit in the word, `_`, a word with no dash after it; and a
-    # key of a listed format from 8 past its header, as before
-    rest = "Zq7" + _r(30, rng=rng)
-    for pre, start, first in (("sk-madeup-live-", 10, 11), ("correct-horse-battery-", 0, 8), ("mk-madeup-", 0, 8),
-                              ("sk-Madeup-", 0, 8), ("sk-made4up-", 0, 8), ("sk_madeup_", 0, 8),
-                              ("sk-madeuplive", 0, 8), ("xsk-madeup-", 0, 8), ("sk-proj-", 8, 16)):
-        key = pre + rest
-        assert scrub.vendor_len(key) == start, pre
-        for n in range(first, len(key)):
-            assert redact("cut " + key[:n] + "...", (key,)) == "cut [redacted]...", (pre, n)
-
-
-# ---- dotted keys and short token-rule keys have pieces (claude-scrub's S96, S97) ----
 def _shows_any(values, out, width):
     """Whether any `width` characters of a value are in `out`."""
     return [v for v in values if any(v[i:i + width] in out for i in range(len(v) - width + 1))]
 
 
-def test_a_dotted_vendor_key_is_cut_to_no_piece():
-    """SendGrid, JWTs, Google's ya29. and AQ. keys hold dots: they have pieces through the token rules (key_shaped),
-    and without them a cut of a stored one showed up to 69 of its characters. Dotted formats no token rule knows have
-    them through _KEY_SHAPE's dot: without it a cut of a stored Discord, Vault, Doppler, kubeadm or Mapbox token showed
-    its body (816 of 816 Discord cuts, claude-scrub's S118). A last part of letters only longer than _NAME_END's 18 (the
-    longest letters-only top-level domain) is no name's end (S129). An Azure Entra client secret holds `~` and may end
-    in a dot and letters, an FCM server key `:`: their token rules give them pieces (S125, S130)."""
+def test_the_start_or_end_of_a_key_is_hidden_from_16_characters_on():
+    """A whole run of a key's characters that starts or ends a known value (made up); a shorter one shows, and so does
+    one with more output glued on, or one from the middle."""
     b64u = _ALNUM + "-_"
-    hexd = "0123456789abcdef"
-    keys = {"sendgrid": "SG." + _r(22, b64u) + "." + _r(43, b64u),
-            "jwt": "eyJ" + _r(20, b64u) + ".eyJ" + _r(20, b64u) + "." + _r(20, b64u),
-            "ya29": "ya29." + "Zq7" + _r(40, b64u), "aq": "AQ." + "Zq7" + _r(50, b64u),
-            "discord": "MTA" + _r(21) + "." + _r(6) + "." + _r(26, b64u) + "7", "vault": "hvs." + _r(89, b64u) + "7",
-            "vault legacy": "s." + _r(23) + "7", "doppler": "dp.st" ".dev." + _r(39) + "7",
-            "kubeadm": _r(6, "abcdefghijklmnopqrstuvwxyz0123456789") + "." + _r(15, hexd) + "7",
-            "mapbox": "sk.eyJ" + _r(40, b64u) + "." + _r(21, b64u) + "7",
-            "cloudflare origin ca": "v1.0-" + _r(24, hexd) + "-" + _r(145, hexd) + "7",
-            "discord, letters last": "MTA" + _r(21) + "." + _r(6) + "." + _r(27, _string.ascii_letters),
-            "mapbox, letters last": "sk.eyJ" + _r(40, b64u) + "." + _r(22, _string.ascii_letters),
-            "azure secret": _r(3) + "8Q~" + _r(30, _ALNUM + "_~-") + ".Abc",
-            "fcm": "AA" "AA" + _r(7, b64u) + ":APA" "91b" + _r(134, b64u)}
+    keys = {"plain": "Zq7" + _r(40), "base64": "Zq7" + _r(39, _ALNUM + "+/") + "==", "anthropic": "sk-ant-" "api03-" + "Zq7" + _r(40, b64u),
+            "openrouter": "sk-or-" "v1-" + _r(63, "0123456789abcdef") + "7", "google": "AI" "za" + "Ab3d_Ef6G_Hj8K_Mn0P_Qr2S_Tu4V_Wx6Y9",
+            "uuid": "3f2b9c1e-7a4d-4e8b-9c1a-5d6e7f8a9b0c"}
     known = tuple(keys.values())
     for name, key in keys.items():
         assert scrub.key_shaped(key), name
-        assert redact("k " + key + " z", known) == "k [redacted] z", name
-        for n in range(scrub.PIECE_MIN, len(key)):
-            for shown in ("cut " + key[:n] + "...", "..." + key[-n:] + " end", "cut " + key[:n] + "\n"):
-                out = redact(shown, known)
-                assert not _shows_any([key], out, scrub.PIECE_MIN), (name, n, shown[:8])
-    # an FCM server key nobody stored is the token rule's
-    assert redact("key=" + keys["fcm"] + " x") == "key=[redacted] x"
-    assert redact('"' + keys["fcm"] + '"') == '"[redacted]"'
-    assert redact("from the portal: " + keys["azure secret"] + " x") == "from the portal: [redacted] x"
-    # the azure rule's left boundary and its cap (claude-scrub's S142): a token character right before it is no start,
-    # and glued onto more token characters only its 40 (Entra's length: 3, a digit, Q~, 34) go
-    sec = keys["azure secret"]
-    assert len(sec) == 40 and redact("see x" + sec + " x") == "see x" + sec + " x"
-    assert redact("from: " + sec + "Tail99 x") == "from: [redacted]Tail99 x"
+        for n in range(16, len(key)):
+            for before, after in ((" ", "..."), ("(", ")"), ('"', '"'), ("\n", "\n"), (" ", "…"), ("=", "\x1b[0m")):
+                assert redact("cut" + before + key[:n].rstrip("=") + after + " end", known) == "cut" + before + "[redacted]" + after + " end", (name, n)
+                assert redact("cut" + before + key[-n:] + after + " end", known) == "cut" + before + "[redacted]" + after + " end", (name, n)
+        for text in ("cut " + key[:15] + "...", "..." + key[-15:].strip("="), key[:20] + "---", key[3:23] + " mid"):
+            assert redact(text, known) == text, (name, text)
 
 
-def test_a_name_value_line_has_no_pieces_and_a_token_with_an_equals_sign_has():
-    """An env file's NAME=value line is known whole: its head is the name, so it has no pieces and text naming the
-    variable keeps it. An Atlassian API token holds `=` too (ATATT3, base64url, `=`, 8 hex), with a run of letters and
-    digits before it: with any `=` refused, 7 of 7 head cuts of a stored one showed (claude-scrub's S121; made up)."""
-    line = "DB_PASSWORD=" + "Zq7" + _r(20)
-    atl = "ATATT3" + _r(180, _ALNUM + "-_") + "=" + _r(8, "0123456789ABCDEF")
-    known = (line, atl)
-    for n in range(scrub.PIECE_MIN, len(atl), 7):
-        for shown in ("cut " + atl[:n] + "...", "..." + atl[-n:] + " end"):
-            assert not _shows_any([atl], redact(shown, known), scrub.PIECE_MIN), (n, shown[:8])
-    assert not scrub.key_shaped(line) and scrub.key_shaped(atl)
-    assert scrub.key_shaped("Zq7" + _r(30) + "==")    # padding is no `=`
-    for t in ("set DB_PASSWORD in the env", "export DB_PASSWORD=$(cat f)", "DB_PASSWORD="):
-        assert redact(t, known) == t, t
-
-
-def test_a_value_a_token_rule_matches_is_key_shaped_whatever_its_runs():
-    """AIza, glpat- and dckr_pat_ keys are short and may have `_` or `-` every few characters, so no 12-character run
-    of letters and digits holds both: a token rule's own match is enough. A human password with the same look (16
-    characters, separators) still has none (made-up values)."""
-    keys = {"aiza": "AIza" + "Ab3d_Ef6G_Hj8K_Mn0P_Qr2S_Tu4V_Wx6Y9", "glpat": "glpat-" + "abcde_fghij_klmno_pqrst-uvwxy",
-            "dckr": "dckr_pat_" + "abcdefg_hijklmn_opqrstu_vwxyz"}
-    known = tuple(keys.values())
-    for name, key in keys.items():
-        assert not any(scrub.mixed(run) for run in scrub._KEY_RUN.findall(key)), name    # no run holds both
-        assert scrub.key_shaped(key), name
-        # every cut: a head piece exists from public_len(key) + PIECE_MIN characters (the header, 0 for AIza and glpat-
-        # whose headers are under 8, is public and no piece), a tail piece from PIECE_MIN; nothing of the key past its
-        # header may show in a run of PIECE_MIN
-        hdr = scrub.public_len(key)
-        for n in range(1, len(key)):
-            for shown, ok in (("cut " + key[:n] + "...", n >= hdr + scrub.PIECE_MIN),
-                              ("..." + key[-n:] + " end", n >= scrub.PIECE_MIN)):
-                if ok:
-                    out = redact(shown, known)
-                    assert not _shows_any([key[hdr:]], out, scrub.PIECE_MIN), (name, n, shown[:8])
-    human = "Correct-Horse-Battery-Staple-1"
-    assert scrub._KEY_SHAPE.fullmatch(human) and not scrub.key_shaped(human)
-
-
-def test_a_telegram_token_has_pieces_and_a_hostname_has_none():
-    """key_shaped asks the token rules first: a Telegram bot token holds a colon _KEY_SHAPE refuses, so it had no pieces
-    and a `tail -c 36` printed its 35 secret characters. And a hostname or a file name stored as a line of a key file is
-    no key: it holds a name's end (_NAME_END: a dot and 1 to 18 letters, then the end, a trailing dot or a `/`), and a
-    text naming its domain keeps it (a stored host hid its domain in 35 to 39 of 1,899 files when any dotted value
-    counted, and a host before a path in 24 of 2,422; claude-scrub's S110, S118, S129; made-up values)."""
-    tok = "7123456789:AA" + _r(33, _ALNUM + "_-")
-    assert scrub.key_shaped(tok)
-    # its `<digits>:` is the bot's public id (every chat sees it): its header, so the id alone is no piece (S119)
-    assert scrub.public_len(tok) == 11, scrub.public_len(tok)
-    for t in ('getMe: {"ok":true,"result":{"id":7123456789,"is_bot":true}}', "from.id 7123456789 in every update",
-              "bot 7123456789: started"):
-        assert redact(t, (tok,)) == t, t
-    assert redact("cut " + tok[:11 + scrub.PIECE_MIN] + "...", (tok,)) == "cut [redacted]..."
-    for n in range(scrub.PIECE_MIN, len(tok)):
-        for shown in ("cut " + tok[:n] + "...", "..." + tok[-n:] + " end"):
-            assert not _shows_any([tok[11:]], redact(shown, (tok,)), 8), (n, shown[:12])
-    # hosted endpoints' shapes, under example names (the leak gate allows those)
-    hosts = {"rds": "mydb.c9akciq32abc.us-east-1.rds.example.com", "cdn": "d1a2b3c4d5e6f7.cdn.example.net",
-             "storage": "mystorageacct2024.blob.core.example.net",
-             "tunnel": "6ff42ae2-765d-4adf-8112-31c55c1551ef.tunnel.example.com",
-             "ngrok": "a1b2c3d4e5f6.free.example.app", "mail": "mx7k2p9q4r1s.mail.example.com",
-             "nlb": "Prod-NLB-0123456789abcdef.elb.us-west-2.example.com",
-             "windows": "SRV-DB-0123456789AB.corp.example.com",
-             # and names that end in a dot and letters (_NAME_END, claude-scrub's S118): a k8s service, a provider's
-             # internal name, a vault, an app host, an onion, a backup archive, a public key file
-             "k8s": "my-svc2024abcdef.my-namespace.svc.cluster.local", "internal": "ip-10-0-12-34.us-west-2.compute.internal",
-             "keyvault": "kv-prod2024abcdef.vault.example.net", "apphost": "my-project-123456abc.app.example.com",
-             "paas": "shielded-mesa-12345abc.paas.example.com", "onion": "abcdefgh2345ijklmnop67qrstuv.onion",
-             "archive": "backup-2024-11-08T0300abc.tar.gz", "pubkey": "id_ed25519_github2024abc.pub",
-             "host, path": "git.example.com/myorg/service-2024abcdef12", "fqdn": "mydb.c9akciq32abc.us-east-1.rds.example.com.",
-             # an internationalised suffix ends a name too (S141)
-             "idn": "shop2024abcdef12.xn--" "p1ai", "idn, path": "api2024abcdef12.example.xn--" "fiqs8s/v1/items"}
-    texts = {"rds": 'host: "*.rds.example.com" (any database)', "cdn": 'served from "cdn.example.net"',
-             "storage": 'see "blob.core.example.net"', "tunnel": "CNAME to tunnel.example.com",
-             "ngrok": 'open "free.example.app"', "mail": "write to ops@mail.example.com or bob@mail.example.com",
-             "nlb": 'see "elb.us-west-2.example.com"', "windows": 'ask corp.example.com or "example.com"',
-             "k8s": "curl my-namespace.svc.cluster.local", "internal": 'any "us-west-2.compute.internal" host',
-             "keyvault": 'see "vault.example.net"', "apphost": 'on "app.example.com"', "paas": 'deployed to "paas.example.com"',
-             "onion": 'reach it as ".onion"', "archive": 'restore "backup-2024-11-08"',
-             "pubkey": 'copy id_ed25519_github2024 and "github2024abc.pub"',
-             "host, path": 'clone it from git.example.com or "git.example.com/myorg"',
-             "fqdn": "connect to mydb.c9akciq32abc.us-east-1.rds.example.com (port 5432)",
-             "idn": "open shop2024abcdef12 in a browser", "idn, path": "call api2024abcdef12.example.xn--" "fiqs8s (v1)"}
-    for name, host in hosts.items():
-        assert not scrub.key_shaped(host), name
-        assert redact(texts[name], (host,)) == texts[name], name
-
-
-def test_a_stored_one_line_pem_has_pieces_past_its_public_armour():
-    """An `.env` file stores a key as one line, `\\n`-joined (Firebase, GCP service accounts, Apple .p8). A cut of it is
-    no private-key rule's: their body runs need a non-base64 character before the body, and here the `n` of `\\n` is
-    one. So it has pieces (4 of 15 head cuts and 9 of 12 tail cuts showed body when it had none), and its armour is
-    public (public_len, public_tail): the armour alone was hidden wherever a text names a key, scrub's own PEM_HEAD too
-    (claude-scrub's S116, S127; made up). Door and stream; the stream only for the one-line forms, the ones
-    secretfiles makes (each line of a key file is a value of its own, so no known value holds a real newline)."""
-    forms = {    # how a key is stored on one line, or whole
-        "literal \\n, trailing": lambda h, b, t: h + "\\n" + "\\n".join(b) + "\\n" + t + "\\n",
-        "literal \\n, no trailing": lambda h, b, t: h + "\\n" + "\\n".join(b) + "\\n" + t,
-        "literal \\r\\n": lambda h, b, t: h + "\\r\\n" + "\\r\\n".join(b) + "\\r\\n" + t + "\\r\\n",
-        "real newlines": lambda h, b, t: h + "\n" + "\n".join(b) + "\n" + t + "\n"}
-    n_min = scrub.PIECE_MIN
-    for head, tail in ((PK_HEAD, PK_TAIL), ("-----BEGIN " "EC PRIVATE KEY-----", "-----END " "EC PRIVATE KEY-----")):
-        for padded in (False, True):    # a last line with `=` padding: the `=` filter once kept such a value from pieces
-            body = ["aB" + _r(62), "aB" + _r(54) + ("==" if padded else "")]
-            for form, make in forms.items():
-                v = make(head, body, tail)
-                what = (head, padded, form)
-                known = (v,)
-                assert scrub.key_shaped(v), what
-                lead, trail = scrub.public_len(v), scrub.public_tail(v)
-                for t in ("a file starting " + head + " in the backup folder", 'grep -l "' + head + '" -r .',
-                          "PEM_HEAD = r'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----'",
-                          "ends with " + tail + " and a newline", "the file ends " + tail + "\\n", head + "\\n"):
-                    assert redact(t, known) == t, (what, t)
-                assert v[:lead].startswith(head) and v[lead:].startswith(body[0]), what    # the armour and its break
-                assert v[-trail:].lstrip("\\rn\r\n").startswith(tail) and v[:-trail].endswith(body[-1]), what
-                # every cut from PIECE_MIN past the public armour, to the value's end less one (the whole value is the
-                # known rule's): nothing of the body shows in a run of PIECE_MIN. The cut is set off by dots, which the
-                # value lacks: a space would read as the value's own (`PRIVATE KEY`) and carry the piece into the word.
-                for k in range(lead + n_min, len(v), 5):
-                    text = "cut " + v[:k] + "..."
-                    out = redact(text, known)
-                    assert not _shows_any(body, out, n_min), (what, "head", k)
-                    if "\n" not in v:
-                        assert _streamed(text + "\n", 7, known) == redact(text + "\n", known), (what, "head", k)
-                for k in range(trail + n_min, len(v), 5):
-                    text = "..." + v[-k:] + " end"
-                    out = redact(text, known)
-                    assert not _shows_any(body, out, n_min), (what, "tail", k)
-                    if "\n" not in v:
-                        assert _streamed(text + "\n", 7, known) == redact(text + "\n", known), (what, "tail", k)
-                assert redact('APPLE_KEY="' + v + '"', known) == 'APPLE_KEY="[redacted]"', what
-
-
-def _both_cases(n):
-    return "aB" + _r(n - 2, _ALNUM + "+/")
-
-
-def test_a_piece_grows_over_a_run_of_backslashes_in_the_stored_value():
-    """A key stored with `\\\\n` between its lines (a .env written from a JSON-escaped string, Terraform's jsonencode),
-    or any run of backslashes: the piece grew one character at a time, and the value's first backslash took the text's
-    whole run (a run is one token, as _trie_rx reads a value), so it stopped at the first break and cuts showed
-    (claude-scrub's S137). Runs of 2 and 3 backslashes; door and stream (made up)."""
-    n_min = scrub.PIECE_MIN
-    for run in ("\\\\", "\\\\\\"):
-        body = [_both_cases(64), _both_cases(64), _both_cases(40)]
-        v = PK_HEAD + run + "n" + (run + "n").join(body) + run + "n" + PK_TAIL + run + "n"
-        lead, trail = scrub.public_len(v), scrub.public_tail(v)
-        assert v[lead:].startswith(body[0]) and v[:-trail].endswith(body[-1]), len(run)
-        for k in range(lead + n_min, len(v), 5):
-            text = "cut " + v[:k] + "..."
-            assert not _shows_any(body, redact(text, (v,)), n_min), (len(run), "head", k)
-            assert _streamed(text + "\n", 7, (v,)) == redact(text + "\n", (v,)), (len(run), "head", k)
-        for k in range(trail + n_min, len(v), 5):
-            text = "..." + v[-k:] + " end"
-            assert not _shows_any(body, redact(text, (v,)), n_min), (len(run), "tail", k)
-            assert _streamed(text + "\n", 7, (v,)) == redact(text + "\n", (v,)), (len(run), "tail", k)
-
-
-def test_a_one_line_value_with_a_key_beside_another_pem_block_has_pieces():
-    """`openssl ecparam -genkey` writes EC PARAMETERS before the key; an mTLS variable holds a certificate and its key,
-    in either order. Stored on one line no private-key rule matched it whole, so it had no pieces, and every tail cut
-    into the key's body showed. Everything outside the key's body is public: the parameters and the certificate are
-    (claude-scrub's S136; made up)."""
-    ecp = "-----BEGIN EC PARAMETERS-----\\nBggqhkjOPQMBBw==\\n-----END EC PARAMETERS-----"
-    cert = "-----BEGIN CERTIFICATE-----\\n" + "\\n".join(_both_cases(64) for _ in range(3)) + "\\n-----END CERTIFICATE-----"
-    n_min = scrub.PIECE_MIN
-    for kind, before, after in (("ec params + key", ecp + "\\n", ""), ("cert + key", cert + "\\n", ""),
-                                ("key + cert", "", "\\n" + cert)):
-        head, tail = (("-----BEGIN " "EC PRIVATE KEY-----", "-----END " "EC PRIVATE KEY-----") if "ec" in kind
-                      else (PK_HEAD, PK_TAIL))
-        body = [_both_cases(64), _both_cases(56)]
-        v = before + head + "\\n" + "\\n".join(body) + "\\n" + tail + after + "\\n"
-        known = (v,)
-        assert scrub.key_shaped(v), kind
-        lead, trail = scrub.public_len(v), scrub.public_tail(v)
-        for t in (before or cert, "see " + head + " here", "ends with " + tail + " and more"):
-            assert redact(t, known) == t, (kind, t[:40])
-        assert v[lead:].startswith(body[0]) and v[:-trail].endswith(body[-1]), kind    # all but the body is public
-        for k in range(lead + n_min, len(v), 7):    # set off by dots, which the value lacks
-            assert not _shows_any(body, redact("cut " + v[:k] + "...", known), n_min), (kind, "head", k)
-        for k in range(trail + n_min, len(v), 7):
-            assert not _shows_any(body, redact("..." + v[-k:] + " end", known), n_min), (kind, "tail", k)
-
-
-def test_a_tail_cut_of_a_second_stored_key_is_hidden():
-    """A stored value holding two private keys (two blocks of one key file, as a one-line `.env` value) counted
-    everything from the FIRST END line as public, so a tail cut of the second key (`tail -c 126`: its END line, a break
-    and 100 body characters) showed its body. The public tail starts at the last END line (claude-scrub's W50). Door
-    and stream for the one-line form; the door also with real newlines (made up)."""
-    def pem(brk):
-        body = [_both_cases(64) for _ in range(12)]    # 64-wide lines (RFC 7468), 12 of them: a key's size
-        return PK_HEAD + brk + brk.join(body) + brk + PK_TAIL, body
-    for brk in ("\\n", "\n"):
-        ka, _ = pem(brk)
-        kb, body_b = pem(brk)
-        two = ka + brk + kb
-        assert scrub.public_tail(two) == len(brk) + len(PK_TAIL), repr(brk)
-        text = "tail: " + two[-(len(PK_TAIL) + len(brk) + 100):] + " end"
-        out = redact(text, (two,))
-        assert body_b[-1][-30:] not in out and body_b[-2][-30:] not in out, (repr(brk), out)
-        if "\n" not in two:
-            assert _streamed(text + "\n", 7, (two,)) == redact(text + "\n", (two,))
+def test_names_and_what_every_key_of_a_vendor_shares_are_no_pieces():
+    """What text says of a key without holding it stays readable (made-up values): a vendor's start, a variable's name, a
+    host, a path, the word a password starts with, a hash's parameters, the armour of a key stored on one line."""
+    rest = "Zq7" + _r(30)
+    head = "-----BEGIN " "PRIVATE KEY-----"
+    known = ("sk-ant-" "api03-" + rest, "sk-proj-" + rest, "github" "_pat_" + rest, "sk-madeup-" + rest, "OPENROUTER_API_KEY=" + rest,
+             "nextcloud-admin-" + rest, "mydb.c9akciq32abc.us-east-1.rds.example.com", "git.example.com/myorg/service-2024abcdef12",
+             "myapp-release.2024.g3a9f8c2d1e7b", "$argon2id$v=19$m=65536,t=3,p=4$" + _r(22) + "$" + _r(43), "7123456789:AA" + _r(33),
+             head + "\\n" + rest + "\\n-----END " "PRIVATE KEY-----\\n")
+    for text in ("startswith('sk-ant-" "api03-')", "`sk-proj-`", '"github" "_pat_"', "a key starts sk-madeup-, then 33 characters",
+                 "error: OPENROUTER_API_KEY is not set", "nextcloud-admin logged in", "connect to rds.example.com",
+                 "clone git.example.com/myorg", "deploy myapp-release.2024 to staging", "the form is $argon2id$v=19$m=65536,t=3,p=4$",
+                 "bot 7123456789: started", "grep -l '%s' -r ." % head):
+        assert redact(text, known) == text
 
 
 def test_a_tail_piece_after_an_escaped_line_break_or_tab_is_hidden():
     """A cut that starts a line inside a JSON string or a repr (a CLI's --json, jq, a .jsonl log): the character before
     the piece is the `n` of `\\n`, a token character, so the piece's run seemed to go on and it showed (3,020 of 3,053
-    tail cuts of made-up stored tokens; claude-scrub's S135). A real newline was always a boundary. Door and stream."""
+    tail cuts of made-up stored tokens). A real newline was always a boundary. Door and stream."""
     keys = {"gh": "gh" "p_" + _r(36), "b64": "Zq7" + _r(37, _ALNUM + "+/")}
     known = tuple(keys.values())
     for name, key in keys.items():
@@ -2134,29 +1487,7 @@ def test_a_tail_piece_after_an_escaped_line_break_or_tab_is_hidden():
             assert not _shows_any([key], out, scrub.PIECE_MIN), (name, k, "json.dumps")
 
 
-def test_a_password_hashs_parameter_head_is_no_piece_and_its_salt_is():
-    """A stored argon2, bcrypt, sha-crypt or yescrypt hash has pieces (its token rule matches it whole), and its head is
-    the same in every hash a system writes: a doc quoting `$argon2id$v=19$m=65536,t=3,p=4$` or `$6$rounds=656000$` lost
-    it. The head is public (public_len), so a head piece needs PIECE_MIN characters of the salt past it (claude-scrub's
-    S126, S131; made up)."""
-    b64 = _ALNUM + "+/"
-    hashes = {"argon2id": ("$argon2id$v=19$m=65536,t=3,p=4$", _r(22, b64) + "$" + _r(43, b64)),    # a 16-byte salt, 32-byte hash
-              "bcrypt": ("$2b$12$", _r(53, _ALNUM + "./")),    # bcrypt's 22 salt and 31 hash characters
-              # sha512-crypt with explicit rounds (mkpasswd -R, Ansible's password_hash): a 16-character salt, 86 of hash
-              "sha-crypt": ("$6$rounds=656000$", _r(16, _ALNUM + "./") + "$" + _r(86, _ALNUM + "./")),
-              "yescrypt": ("$y$j9T$", _r(22, _ALNUM + "./") + "$" + _r(43, _ALNUM + "./"))}    # what mkpasswd writes
-    for name, (head, rest) in hashes.items():
-        h = head + rest
-        assert scrub.key_shaped(h) and scrub.public_len(h) == len(head), name
-        for t in ("the format is " + head + " then salt and hash", 'grep -c "' + head + '" /etc/shadow', head):
-            assert redact(t, (h,)) == t, (name, t)
-        n = len(head) + scrub.PIECE_MIN    # the shortest head cut that is a piece: PIECE_MIN past the public head
-        assert redact("cut " + h[:n] + " end", (h,)) == "cut [redacted] end", name
-        assert redact("cut " + h[:n + 10] + " end", (h,)) == "cut [redacted] end", name
-        assert redact("k " + h + " z", (h,)) == "k [redacted] z", name
-
-
-# ---- the password-hash rule's forms, X's app bearer token and the bearer rule's `%` (claude-scrub's P3) ----
+# ---- the password-hash rule's forms, X's app bearer token and the bearer rule's `%` ----
 import base64 as _base64    # noqa: E402
 
 def _hash_forms(rng):
@@ -2225,43 +1556,6 @@ def test_every_password_hash_form_is_hidden_whole():
                 if redact(text) != text.replace(h, "[redacted]"):
                     missed.append((form, text))
     assert not missed, (len(missed), missed[:3])
-
-
-def test_a_stored_hash_s_pieces_start_at_its_salt():
-    """A stored hash of each form has pieces (its token rule matches it whole, a label too: claude-scrub's R219), and
-    its parameter head is public: public_len reads it from the form's named group, so a text naming the head keeps it
-    and a cut is a piece from PIECE_MIN characters past it, a cut dropping the last 30 characters too (made up)."""
-    for form, (head, rest) in _hash_forms(_random.Random(164)).items():
-        h = head + rest
-        assert scrub.key_shaped(h) and scrub.public_len(h) == len(head), form
-        for t in ("the format is " + head + " then salt and hash", 'grep -c "' + head + '" /etc/shadow'):
-            assert redact(t, (h,)) == t, (form, t)
-        n = len(head) + scrub.PIECE_MIN    # the shortest head cut that is a piece
-        assert redact("cut " + h[:n - 1] + " end", (h,)) == "cut " + h[:n - 1] + " end", form
-        assert redact("cut " + h[:n] + " end", (h,)) == "cut [redacted] end", form
-        if len(h) - 30 >= n:
-            assert redact("cut " + h[:-30] + " end", (h,)) == "cut [redacted] end", form
-
-
-def test_a_stored_x_bearer_token_s_pieces_start_past_its_run_of_as():
-    """An X app bearer token starts with a run of `A`s (21 in X's documented example), and a stored value's leading
-    run of 20 or more `A`s is public, whatever follows (claude-scrub's R218, replacing R163's group): values_of stores
-    the token and its first run of letters and digits, so a run of `A`s in other text (base64 of zero bytes in a key, a
-    blob or a dump) is no piece of either, and a cut needs PIECE_MIN past the run. Through values_of, as the door
-    stores a secret file (made up)."""
-    from hkcore.secretfiles import values_of
-    v = "A" * 21 + _x_tail(_random.Random(165))
-    assert "%" in v and scrub.key_shaped(v) and scrub.public_len(v) == 21
-    assert scrub.public_len("A" * 24 + "B3NzaC1yc2E" + _r(40, _ALNUM + "+/")) == 24    # zero bytes, then more
-    for text in (v + "\n", "X_BEARER_TOKEN=" + v + "\n"):
-        values = tuple(values_of(text))
-        assert v in values and len(values) > 1, values    # the token and its first run at least
-        for t in ("zeros: " + "A" * 24 + " end", "AAAAB3NzaC1yc2EAAAADAQABAAABgQ " + "A" * 64 + "\n",
-                  "zeros: " + "A" * 21 + " end", "A" * 21):
-            assert redact(t, values) == t, (text[:20], t)
-        assert redact("cut " + v[:28] + " end", values) == "cut " + v[:28] + " end"
-        assert redact("cut " + v[:29] + " end", values) == "cut [redacted] end"
-        assert redact("cut " + v[:60] + "\n", values) == "cut [redacted]\n"
 
 
 def test_the_x_bearer_token_is_hidden():
@@ -2754,28 +2048,6 @@ def test_a_key_cut_or_left_open_before_a_public_key_line_shows_nothing():
             assert _streamed(text, 7) == out, (kind, name)
 
 
-def test_redacting_many_distinct_texts_grows_no_cache_past_the_known_values():
-    """A daemon redacts and reads secret files for months: a cache keyed by text runs grew without bound (N50,
-    _pem_value's). After 3,000 distinct texts and secret files, every per-value cache holds the known values only."""
-    import random
-    import string
-    from hkcore import secretfiles
-    rng = random.Random(50)
-    alnum = string.ascii_letters + string.digits
-
-    def r(n):
-        return "".join(rng.choice(alnum) for _ in range(n))
-    known = tuple("Zq7" + r(30) for _ in range(5))
-    scrub.public_len.cache_clear()
-    scrub.public_tail.cache_clear()
-    assert not hasattr(scrub._pem_value, "cache_info")
-    for _ in range(3000):
-        scrub.redact("run %s then %s... and %s" % (r(40), known[0][:20], r(64)), known)
-        secretfiles.values_of("TOKEN=%s\nKEY=%s\n" % (r(40), r(64)))
-    assert scrub.public_len.cache_info().currsize <= len(known)
-    assert scrub.public_tail.cache_info().currsize <= len(known)
-
-
 # ---- one private-key rule and its mirror (claude-scrub's P1, its design section 1); the colour window's guard ----
 import functools as _functools    # noqa: E402
 import shutil as _shutil    # noqa: E402
@@ -3130,8 +2402,7 @@ def _short_key(i):
 
 def test_a_short_closed_block_is_hidden():
     """A head, one 44-character line and its END line (the rule's CLOSED start), in every shape and variant, alone and
-    with text before and after it: the line shows in none. Stored on one line it is a key with its armour (_pem_value),
-    so its armour is no piece. A head and an END line named in one sentence stay, and so do a head line, a note line
+    with text before and after it: the line shows in none. A head and an END line named in one sentence stay, and so do a head line, a note line
     and an END line (a head and a piece that starts like no first line: test_a_window_that_ends_before_the_text_is_not_
     its_end)."""
     _ready()
@@ -3146,8 +2417,6 @@ def test_a_short_closed_block_is_hidden():
                 missed += [(i, sn, vn, what, key) for what, text in (("alone", vf(shaped)),
                                                                      ("with text around", vf(around)))
                            if _shown_lines(redact(text), lines)]
-        missed += [("not a PEM value", i, one) for one in (key.replace("\n", ""), key.replace("\n", " ").strip(),
-                                                           key.replace("\n", "\\n")) if not scrub._pem_value(one)]
     assert not missed, _failed(missed)
     for text, part in (("A key file starts with " + PK_HEAD + " and ends with " + PK_TAIL + ".\n", " and ends with "),
                        (PK_HEAD + "\n(the key body goes here: base64, 64 columns)\n" + PK_TAIL + "\n",

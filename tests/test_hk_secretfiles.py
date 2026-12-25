@@ -6,7 +6,6 @@ import os
 import random
 import re
 import string
-import struct
 import sys
 import time
 import urllib.parse
@@ -111,32 +110,14 @@ def test_a_short_common_word_is_left_alone(keys):
 KEY32 = "q7Zr2mXv9LpT4wNc8YbH3sKd6FgJ1aUe"    # made up
 
 
-def test_a_cut_piece_of_a_key_is_redacted_before_any_character_that_is_not_part_of_a_token():
-    known = (KEY32, "OPENROUTER_API_KEY=" + KEY32[:12], "https://router.example.com/api/v1", "localhost:5432")
-    head, tail = KEY32[:20], KEY32[-12:]
-    for after in ("...", ")", "]", ",", "|", "\x1b[0m", "…", "\n", ""):
-        assert scrub.redact("cmd %s%s" % (head, after), known) == "cmd [redacted]%s" % after, repr(after)
-    assert scrub.redact("cmd %s" % tail, known) == "cmd [redacted]"
-    assert scrub.redact("x %s|" % tail, known) == "x [redacted]|"
-    for before in ("(", '"', "\n", "…", " "):
-        assert scrub.redact("see%s%s end" % (before, tail), known) == "see%s[redacted] end" % before, repr(before)
-    for ordinary in ("error: OPENROUTER_API_KEY is not set", "connect localhost failed", "GET https:// x",
-                     "see https://router.example.com/ now", "abc%sxyz" % KEY32[:10], "%s-more" % head, "%s9" % head):
-        assert scrub.redact(ordinary, known) == ordinary, ordinary    # no piece of a name or a path; a longer token run is not a cut
-    assert scrub.redact(KEY32[:7], known) == KEY32[:7]    # under PIECE_MIN
-
-
 def test_a_cut_piece_of_a_key_file_value_is_redacted_too(keys):
     known = config_for(keys).secrets()
     line = PEM_LINES[0]
     assert scrub.redact("head %s" % line[:20], known) == "head [redacted]"    # cut at the end
-    assert scrub.redact("%s… more" % TOKEN[:12], known) == "[redacted]… more"
+    assert scrub.redact("%s… more" % TOKEN[:16], known) == "[redacted]… more"
     assert scrub.redact("%s tail" % line[-30:], known) == "[redacted] tail"    # cut at the start
-    assert scrub.redact('"%s"' % JSON_ID[:10], known) == '"[redacted]"'
-    assert scrub.redact(TOKEN[:7], known) == TOKEN[:7]    # under PIECE_MIN
-    out = cap_output("x" * 4080 + TOKEN + "y" * 50000)    # cut mid-line, inside the token
-    assert TOKEN not in out and TOKEN[:10] in out
-    assert TOKEN[:8] not in scrub.redact(out, known)
+    assert scrub.redact('"%s"' % JSON_ID[:16], known) == '"[redacted]"'
+    assert scrub.redact(TOKEN[:15], known) == TOKEN[:15]    # under PIECE_MIN
 
 
 # -- what a mixed folder of key files must not wipe from the logs --------------------------------------------------
@@ -225,7 +206,7 @@ def test_names_and_paths_stay_readable_and_a_key_under_a_plain_name_is_still_red
                 "/srv/backups1", "using claude-sonnet for the look", "loaded Qwen3-Coder in 4 s"):
         assert scrub.redact(log, known) == log, log
     assert scrub.redact("auth sk-or-" "v1-0000fakefakefakefake3333 refused", known) == "auth [redacted] refused"
-    assert scrub.redact("cut sk-or-" "v1-0000fakefa...", known) == "cut [redacted]..."
+    assert scrub.redact("cut sk-or-" "v1-0000fakefake...", known) == "cut [redacted]..."
 
 
 def test_a_name_that_marks_a_secret_gives_its_value_and_not_an_address_a_path_a_placeholder_or_a_time():
@@ -290,8 +271,8 @@ def test_the_corpus_logs_stay_readable_and_every_corpus_secret_is_redacted_whole
     missed = {label for label, secret in SECRETS.items() if secret in known_only("value %s seen" % secret)}
     assert missed == OPEN_MISSES    # the known limitation: see test_known_limitation_what_the_rule_still_misses
     for label, secret in SECRETS.items():
-        head = secret[:max(8, len(secret) * 2 // 3)]
-        if scrub.key_shaped(secret) and label not in missed:
+        head = secret[:max(16, len(secret) * 2 // 3)]
+        if scrub.key_shaped(secret) and len(secret) > 16 and label not in missed:
             assert head not in known_only("cut %s..." % head), label    # a cut piece goes too
     assert [v for v in known if len(v) < MIN_CHARS] == []
 
@@ -497,7 +478,6 @@ def test_secretfiles_never_writes_a_value_anywhere(keys, capsys):
     files.values()
     assert said and all(str(keys) in line for line in said)
     assert_none_in("\n".join(said) + repr(files) + capsys.readouterr().err + capsys.readouterr().out)
-    assert secretfiles.MIN_CHARS == scrub.PIECE_MIN    # one floor, one reason
     assert repr(config_for(keys)).count("hk-test-token") == 0
 
 
@@ -654,13 +634,12 @@ def test_a_multi_line_dotenv_keys_quoted_armour_is_no_value():
 
 
 # The keys are throwaways made at test time (hk_keygen); every other secret here is made up.
-_P2A = random.Random(96)
+_RND = random.Random(96)
 _ALNUM = string.ascii_letters + string.digits
-_B64 = _ALNUM + "+/"
 
 
 def _r(n, chars=_ALNUM):
-    return "".join(_P2A.choice(chars) for _ in range(n))
+    return "".join(_RND.choice(chars) for _ in range(n))
 
 
 def _body(pem):    # a PEM's body lines: neither armour (either style) nor blank nor a `Name: value` header
@@ -691,127 +670,20 @@ def test_public_material_is_no_value_and_a_secret_beside_it_is(tmp_path):
     assert scrub.redact("alice@laptop: %s on %s" % (typed, host), known) == "alice@laptop: [redacted] on %s" % host
 
 
-# SSH key-type headers are public in the piece test (claude-scrub's R63).
-@pytest.fixture(scope="module")
-def key_sets(tmp_path_factory):
-    """5 key sets (hk_keygen.key_sets)."""
+def test_a_key_folder_hides_nothing_of_another_keys_public_line(tmp_path, monkeypatch):
+    """Two keys of a type share their public header, and a private key's file holds its own public half: stored, one
+    key's lines leave the .pub, authorized_keys and known_hosts lines of another as they are, for every SSH type."""
     if not all([hk_keygen.have(t) for t in sorted(hk_keygen.TOOLS)]):
         pytest.skip("no openssl or ssh-keygen on PATH")
-    return hk_keygen.key_sets(5, tmp_path_factory.mktemp("sets"), False)
-
-
-def _hidden_by(monkeypatch, values, text):
-    """Where redact() hides something in text with these stored values and no pattern: the known values and their cut
-    pieces alone."""
-    with monkeypatch.context() as m:
-        m.setattr(scrub, "_TOKENS", [])
-        m.setattr(scrub, "_VALUES", [])
-        return scrub.hidden_spans(text, tuple(values))
-
-
-def test_an_rsa_3072_private_line_hides_nothing_of_other_public_keys(key_sets, monkeypatch):
-    """ssh-keygen's default RSA key (3072 bits) has a 9th body line that ends in its private section's `ssh-rsa` header.
-    Stored line by line, its tail piece hid those 14 characters in every other RSA-3072 public key. A key type's header
-    is the same in every key of the type, so it is public in the piece test."""
-    sets = key_sets
-    name = b"ssh-" b"rsa"
-    head = struct.pack(">I", len(name)) + name
-    header = base64.b64encode(head).decode()[:len(head) * 8 // 6]    # the characters its own bytes decide, 6 bits each
-    key = sets[0]["rsa3072"]
-    lines = _body(key)
-    values = values_of(key)
-    assert lines[8].endswith(header) and lines[8] in values
-    for s in sets[1:4]:
-        pub = s["rsa3072.pub"]
-        for text in (pub, 'from="10.0.0.0/8",no-agent-forwarding ' + pub, "host.example " + " ".join(pub.split()[:2])):
-            assert header in text and _hidden_by(monkeypatch, values, text) == [], text[:40]
-
-
-def test_a_p256_private_line_hides_nothing_of_other_p256_public_keys(key_sets, monkeypatch):
-    """An OpenSSH P-256 private key's private section copies its public blob from byte 159, on the base64 alignment
-    of a `.pub` line: its 4th body line holds, from its 3rd character, the blob's 53 fixed characters (the name's and
-    the curve's strings, the point's length and the 0x04 form byte), then a character with 4 bits of the point (1 of
-    16). When the blob's 55th character is `/` (1 in 64), values_of stores the part before it, and its tail piece hid
-    the first 54 characters of every other P-256 public key with that 54th character (R101: the flaky folder test).
-    When the line's 2nd character is `/`, the part starts with the fixed prefix, and its head piece hid another key's
-    blob cut there; with another `/` 1 to 7 characters past the prefix, the part hid another key's start whole. All
-    three are forced here, on real keys: the fixed prefix is public in the piece test, at a piece's own start too, and
-    a `/`-part of it and under 8 characters more is no value."""
-    sets = key_sets
-    s = struct.Struct(">I")
-    head = s.pack(19) + b"ecdsa-sha2-" b"nistp256" + s.pack(8) + b"nistp256" + s.pack(65) + b"\x04"
-    fixed = base64.b64encode(head).decode()[:len(head) * 8 // 6]    # the characters its own bytes decide, 6 bits each
-    key = sets[0]["ecdsa256"]
-    lines = key.split("\n")
-    k = next(i for i, x in enumerate(lines) if fixed in x)
-    assert (k, lines[k].index(fixed)) == (4, 2)    # the 4th body line (after BEGIN), from its 3rd character
-    for other in sets[1:4]:
-        pub = other["ecdsa256.pub"]
-        blob = pub.split()[1]
-        texts = (pub, 'from="10.0.0.0/8",no-agent-forwarding ' + pub, "host.example " + " ".join(pub.split()[:2]))
-        assert blob.startswith(fixed)
-        # the point's first character as the other key's, and no `/` in the two checkint characters before the copy
-        line = lines[k][:2].replace("/", "Q") + lines[k][2:55] + blob[53] + lines[k][56:]
-        end = "\n".join(lines[:k] + [line[:56] + "/" + line[57:]] + lines[k + 1:])    # the blob's 55th is `/`
-        values = values_of(end)
-        assert line[:56] in values and line[:56].endswith(blob[:54]), line[:56]
-        for text in texts:
-            assert _hidden_by(monkeypatch, values, text) == [], text[:40]
-        # its 2nd character is `/`, and no other within 8 characters past the fixed prefix
-        start = line[:1] + "/" + line[2:55] + line[55:63].replace("/", "Q") + line[63:]
-        values = values_of("\n".join(lines[:k] + [start] + lines[k + 1:]))
-        assert start[2:].split("/")[0] in values and start[2:].startswith(blob[:54])
-        for text in texts + (blob[:54] + "...", blob[:40] + "..."):
-            assert _hidden_by(monkeypatch, values, text) == [], text[:40]
-        # and another `/` 1 to 7 characters past it, the characters before it the other key's (with no `/` among them,
-        # in both): the part is the fixed prefix and under 8 characters, public, so it is no value (at 8, those would be
-        # the key's own point)
-        ob = blob[:54] + blob[54:61].replace("/", "Q") + blob[61:]
-        for past in range(1, 9):
-            part = ob[:53 + past]
-            values = values_of("\n".join(lines[:k] + [line[:1] + "/" + part + "/" + line[56 + past:]] + lines[k + 1:]))
-            assert (part in values) is (past == 8), past
-            if past < 8:
-                for text in (t.replace(blob, ob) for t in texts):
-                    assert ob in text and _hidden_by(monkeypatch, values, text) == [], (past, text[:40])
-    # a tail piece that starts with the fixed prefix counts from PIECE_MIN characters past it, as a head piece does
-    for past, hidden in (("Ab3dEfGh", True), ("Ab3dEfG", False)):
-        assert bool(_hidden_by(monkeypatch, ["Zq9" + fixed + past], "cut: " + fixed + past)) is hidden, past
-
-
-def test_each_ssh_key_types_fixed_start_is_its_header_on_real_keys(key_sets):
-    """SSH_HEADER_REST's bytes for each key type ssh-keygen makes, against real `.pub` blobs, with each header built
-    here from the formats (RFC 5656 3.1, RFC 8709 4), not from scrub: a wrong byte gives a header no real key starts
-    with, and a key of that type then counts none of its start as public, so its stored lines hide other keys' public
-    starts again (R63, R101). A `.pub` line's alignment leaves out the last byte's low bits (a wrong Ed25519 length
-    of 33 passed there), so the header is also looked for in SSH_HEADER_B64 at all three alignments: in one, its last
-    byte is whole."""
-    sets = key_sets
-    s = struct.Struct(">I")
-    heads = {kind: s.pack(19) + b"ecdsa-sha2-" + curve + s.pack(8) + curve + s.pack(length) + b"\x04"
-             for kind, curve, length in (("ecdsa256", b"nistp256", 65), ("ecdsa384", b"nistp384", 97),
-                                         ("ecdsa521", b"nistp521", 133))}
-    heads["ed25519"] = s.pack(11) + b"ssh-" b"ed25519" + s.pack(32)
-    heads["rsa3072"] = s.pack(7) + b"ssh-" b"rsa"    # name only: the exponent comes next
-    for kind, head in heads.items():
-        fixed = base64.b64encode(head).decode()[:len(head) * 8 // 6]    # the characters its own bytes decide
-        for keys in sets:
-            blob = keys[kind + ".pub"].split()[1]
-            assert blob.startswith(fixed) and scrub.ssh_head(blob) == len(fixed), (kind, scrub.ssh_head(blob))
-        for k in range(3):    # after k bytes, its whole characters, 6 bits each
-            e = base64.b64encode(bytes(k) + head).decode()
-            assert e[-(-8 * k // 6):(8 * k + 8 * len(head)) // 6] in scrub.SSH_HEADER_B64, (kind, k)
-
-
-def test_ssh_header_parts_count_from_eight_characters():
-    """A start or end of a value that is part of a key-type header's base64 counts from PIECE_MIN (8): a shorter part
-    can't make a piece alone, and counted, a chance match would let a cut show up to 6 more characters."""
-    assert len(scrub.SSH_HEADER_B64) == 3 * len(scrub.SSH_HEADER_NAMES)    # each name at its three byte alignments
-    for h in scrub.SSH_HEADER_B64:
-        assert (scrub.ssh_head(h[-7:] + "x" * 20), scrub.ssh_head(h[-8:] + "x" * 20)) == (0, 8), h
-        assert (scrub.ssh_tail("x" * 20 + h[:7]), scrub.ssh_tail("x" * 20 + h[:8])) == (0, 8), h
-        assert scrub.public_len(h[-8:] + "x" * 20) == 8 and scrub.public_tail("x" * 20 + h[:8]) == 8, h
-        assert scrub.public_len(h + "x" * 20) == len(h) and scrub.public_tail("x" * 20 + h) == len(h), h
+    mine, other = hk_keygen.key_sets(2, tmp_path / "sets", False)
+    known = tuple(dict.fromkeys(v for text in mine.values() for v in values_of(text)))
+    monkeypatch.setattr(scrub, "_TOKENS", [])    # the known values and their pieces alone
+    monkeypatch.setattr(scrub, "_VALUES", [])
+    for kind in hk_keygen.SSH_KINDS:
+        assert all(x in known for x in _body(mine[kind]) if len(x) >= MIN_CHARS), kind
+        pub = other[kind + ".pub"]
+        for text in (pub, 'from="192.0.2.0/24",no-agent-forwarding ' + pub, "host.example " + " ".join(pub.split()[:2])):
+            assert scrub.redact(text, known) == text, kind
 
 
 def test_a_long_key_file_line_is_stored():
@@ -831,34 +703,5 @@ def test_a_long_key_file_line_is_stored():
     # bound above), and it takes about 0.001 s now, so its regression fails here and load doesn't
     assert time.process_time() - t0 < 5
     assert line in values and line not in scrub.redact("echo %s done" % line, values)
-
-
-def test_public_tail_reads_a_long_run_of_breaks_back_once():
-    """public_tail searched _PEM_BREAKS + PEM_TAIL at each place of a run of breaks inside a one-line key, reading the
-    run to its end each time: 37 s for 65,536 spaces, 41 s for `\\n` escapes (claude-scrub's R203). It finds the last
-    END line once and reads the breaks back from it, with the search's answers."""
-    head, end = "-----BEGIN " "PRIVATE KEY-----", "-----END " "PRIVATE KEY-----"
-    # a value is a key's only with a start after its head (the one private-key rule), so each shape has a first line's
-    # start (made up, built from pieces) after the BEGIN line
-    key = head + "\n" + "MIIEvQ" + "IBADAN" + "BgkqhkiG9w0BAQEFAASC"
-    for run in (" " * 65_536, "\\n" * 32_768):
-        for v, want in ((key + run + "x" + end, len(end)), (key + "x" + run + end, len(run) + len(end))):
-            t0 = time.process_time()
-            assert scrub.public_tail(v) == want
-            # 5 s of CPU: the search took 37 s here and the walk back takes a few milliseconds, so a regression fails
-            # and load doesn't
-            assert time.process_time() - t0 < 5
-    # and the search's answers on random shapes after a BEGIN: spaces, line ends, `\n` and `\r` behind backslash runs,
-    # bare backslashes, n and r, END lines alone and glued
-    search = re.compile(scrub._PEM_BREAKS + scrub.PEM_TAIL)
-    toks = [" ", "\t", "\n", "\r\n", "\\n", "\\\\n", "\\r", "\\", "n", "r", "x", chr(0xa0), chr(0x2028), end,
-            "-----END EC " "PRIVATE KEY-----", "-----END " "PRIVATE KEY", "-----", head]
-    for _ in range(5000):
-        v = key + "".join(_P2A.choice(toks) for _ in range(_P2A.randrange(14)))
-        if scrub._pem_value(v):
-            m = None
-            for m in search.finditer(v, re.search(scrub.PEM_HEAD, v).end()):
-                pass
-            assert scrub.public_tail(v) == max(len(v) - m.start() if m else 0, scrub.ssh_tail(v)), v
 
 

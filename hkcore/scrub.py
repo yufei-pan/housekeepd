@@ -1,50 +1,30 @@
 r"""Secret patterns out of text that leaves this machine or housekeepd: every push, the triage model's why, and every
 answer of the API (web.py's door, `redact_tree`).
 
-The rules below are copied from claude-scrub (its claude_scrub.py): first at commit
-3e79b19fb11d9bf272d063182ef39cdb7162cc20 (2026-11-07, its pem-first branch), then again on 2026-11-08 from its
-prefixed-keys branch for the private-key rules, and on 2026-11-09 from its scrub-next-b branch at 190818c: TOKEN_RULES,
-VALUE_RULES, PLACEHOLDERS, PUBLIC_HEADERS, the terminal-code pattern ANSI and the cut-piece rule's shape and public
-heads and tails (key_shaped, public_len, public_tail), with the names, helpers and checks they use. Its rn-a branch
-(2026-11-09) made an SSH key-type header's base64 public in
-public_len and public_tail (R63: SSH_HEADER_NAMES, SSH_HEADER_B64, ssh_head, ssh_tail), so a stored key line that ends
-or starts in one hides nothing of other keys' public lines, and public_tail reads the breaks before a key's END line
-back from it (pem_breaks_before, R203) in place of a search that was quadratic in a long run of them. That branch's P3
-gave the password-hash rule more forms: argon2 without `v=`, gost-yescrypt `$gy$`, md5crypt `$1$` and apr1, scrypt
-`$7$`, sha1crypt `$sha1$`, SunMD5 `$md5`, bcrypt's `$2x$`, Django's `pbkdf2_sha256$`, `pbkdf2_sha1$` and `scrypt$`,
-and the labels Django and Nextcloud write before argon2 and bcrypt (`argon2$`, `bcrypt_sha256$`, `3|`), with crypt(5)'s
-salt bounds (empty salts too) and any length where a format sets none (R213, R215, R217, R219, R220). It added X's app
-bearer token (x-bearer-token, R14), which starts at no place inside a base64url run (R212), after a JSON escape (R216)
-and after a URL-encoded delimiter (R221); public_len reads a stored value's leading run of 20 or more `A`s as public
-(A_RUN, R218), and the edge before Django's forms takes a JSON escape (R216). The bearer rule's value takes `%XX`
-escapes but `%20` (R19, R227) and follows `Bearer%20` and `Bearer+` too (R221, R226). The branch's P4 (R5) let an
-escape's backslash be encoded: past a value's first character, every form of a character that is no letter, digit or
-backslash may follow a run of encoded backslashes (`%5C`, `&#92;`, `&#x5c;`: ENCODED_BACKSLASH, starting where
-ENCODED_RUN_START allows), and a backslash run's encoded form takes n or more, as its raw form does (_token_rx); an
-escape's letters may follow an encoded backslash too (`%5Cu0022`: ESCAPE_AFTER, R233). Its fix round (R236) let that
-encoded form give items back (`%5Cx5c` is one backslash, or one and a value's own `x5c`), from where
-BACKSLASH_RUN_START allows; a value's first token reads an escape's letters behind a raw backslash only, in the cut
-pieces' backward growth too; and a character's longer forms come before itself (R238). Its rn-b branch (2026-11-09, P1,
-K19) replaced the three private-key rules by one, PRIVATE_KEY, and its mirror, MIRROR, which _hits_once runs on the
-text reversed when it holds an END line (MIRROR_TRIGGERS), so a key with no BEGIN line is hidden from its END line up.
+It is built against accidental leaks, with simple rules; the shapes it doesn't cover are in docs/limitations.md. Every
+rule looks at the same text, never at another rule's result, and what redact() hides is the union of their hits:
+- a known value (`known`: the config's secrets and what secretfiles reads) in each form a writer gives it, and the start or
+  end of one that a cut left (_known_spans);
+- a private key (PRIVATE_KEY and its mirror);
+- a token of a format the rules know (TOKEN_RULES), and the value after a name that marks a secret (VALUE_RULES).
+
+TOKEN_RULES, VALUE_RULES and PLACEHOLDERS, with the names they use, are copied from claude-scrub (its claude_scrub.py, first
+at commit 3e79b19fb11d9bf272d063182ef39cdb7162cc20, 2026-11-07); a change there is copied again. An R or S number beside a
+rule is one of its design notes'.
+
+The private-key rules, too, are claude-scrub's: one rule, PRIVATE_KEY, and its mirror, MIRROR, which _hits_once runs on
+the text reversed when it holds an END line (MIRROR_TRIGGERS), so a key with no BEGIN line is hidden from its END line up.
 A key is a start (a head and its first body line's start: FIRST, FIRST_PGP, or ciphertext after DEK_INFO; a head, a
 base64 run and its END line, CLOSED; with no head, a DER or OpenSSH start, STRICT, or a key alone on its line, ALONE),
 body lines each within a gap of the one before (PLAIN; PEM_GAP; JOURNAL_GAP, to the next journal entry's MESSAGE
 field), and an optional end (the END line, the text's end or a cut END line, a MESSAGE run, the key's short last line,
 LAST_LINE, or a piece that starts the next line, NEXT); the mirror reads the same chain backwards, up to the line
 above a key's top line (TOP_R). Revision 7 of the rule (2026-11-10) added CLOSED, NEXT, ALONE's OpenSSH run and the
-mirror's full chain, and took JOURNAL_REACH to 12,288. _pem_value asks for a head as well, and the colour round's
-window is guarded at both ends (_window_hits, R99). PEM_BODY and PEM_CUT, the old rules'
+mirror's full chain, and took JOURNAL_REACH to 12,288. The colour round's window is guarded at both ends (_window_hits, R99). PEM_BODY and PEM_CUT, the old rules'
 body class and cut branch, stay for web.py's stream hold only (the stream's rewrite, which would have removed them,
-was dropped). The copies match but for
-one difference, on purpose: claude-scrub's key gap (key_gap) also crosses its own `[REDACTED:label]` whole, so its
-hourly scrub can repair a block an older version of it split; housekeepd never writes that marker (its own markers are
-set aside instead, _hidden), so this copy leaves that alternative out. Changes both repos made together, so they are
-not differences: a JSON escape (`\n`, `\r`, `\t`) taken as the edge for every rule that refuses a letter or digit before
-its match (S13, R33), any run of backslashes before a password value's quote (S78: JSON inside JSON), a head piece
-counted past a vendor's public header (S75, S95, S111), a token rule's whole match as key-shaped, asked first (S96,
-S97, S110), and each SSH key-type header as its blob's whole fixed start (SSH_HEADER_REST), public at a tail piece's
-own start too (_piece_spans, R101). Terminal codes (ANSI: CSI, charset
+was dropped).
+
+Terminal codes (ANSI: CSI, charset
 designators, OSC, raw, JSON-escaped, spelled out or in caret form) are read two ways besides the text as it is, as in
 claude-scrub: each code one space on the lines that hold one (S19, R44), and the text with its codes out (S48, S79,
 S90, S98, S104, S107: the strip pass). How the rules are applied is housekeepd's own: the union of every rule's hits (_hidden),
@@ -53,67 +33,31 @@ pass reading codes that only spaces and codes follow to the end of the text as g
 claude-scrub's patterns change, copy them
 again and name the change here."""
 import array
-import binascii
 import bisect
 import functools
 import hashlib
+import html
+import json
 import re
-import sys
 import threading
+from urllib.parse import quote, quote_plus
 
 from hkcore.blocks import one_line, strip_spans
 
-# re's parser takes 2 frames per level of a prefix chain in the known values' trie (500 values, each a prefix of the
-# next, need about 1,010: the default 1,000 fails). 20000, as claude-scrub sets it: about 20x the tests' deepest case
-# (600 values), sized by that and not by real data, where nothing nests near it. Only raised, never lowered, so a caller
-# that set more keeps it.
-sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))
-
 REDACTED = "[redacted]"
 KNOWN_MIN = 6        # a `known` value shorter than this is skipped: it would wipe ordinary words
-# A piece of a `known` value left by a cut that isn't scrub.cut (cut_bytes, a [:n]) is redacted when at least this long:
-# the floor secretfiles.MIN_CHARS sets for a whole value read from a key file (the shortest password services accept,
-# NIST SP 800-63B-4's floor with a second factor), since a shorter piece gives away less than a whole value we already
-# let through.
-PIECE_MIN = 8
-# These decide whether a value looks like a key (key_shaped), for the pieces below and for secretfiles' values
-# under a name that doesn't mark a secret: a value a token rule matches whole (the formats scrub knows, dotted ones
-# included, SendGrid `SG.`, JWTs `eyJ`, Google `ya29.` and `AQ.`, Telegram's and FCM's `:`, Azure's `~`, and a private
-# key stored on one line; whatever their runs, so a short AIza or glpat- key with a separator every few characters has
-# pieces: claude-scrub's S97, S110, S127), or 16 or more characters of `A-Za-z0-9+/_=.~-` with a run of 12 or more
-# letters and digits holding both. 16: under the shortest key format scrub knows (an AWS key id is 20); on the
-# reviewer's 56 ordinary names (model ids, regions, project ids, paths; tests pin the main ones) the length floor
-# changed nothing anywhere from 8 to 16, the run rule decides. claude-scrub measured the trade on 2026-11-09 (its S139):
-# a floor of 12 also gives pieces to 88-92% of 12-15-character random passwords, but makes `postgresql16` key-shaped and
-# 884 of 44,648 corpus tokens against 516; a floor of 20 drops the 95% of 16-19-character random tokens that have
-# pieces at 16. A cut of a 12-15-character stored value is rare, so 16 stays. 12 for the run: it keeps a uuid4's last group (12) and
-# most random tokens (a `-`, `_`, `+` or `/` breaks a run: of random base64url tokens 18% have no pieces at 20
-# characters, 10% at 24, 3% at 32, 1% at 40, 0.05% at 64; of base62 3% at 20, those with no digit; of hex none;
-# claude-scrub's S124 measure), and no tested model id, region, project id or path has such a run except
-# `postgresql16`. The dot is a key character (Discord bot tokens, HashiCorp Vault `hvs.` and `s.`, Doppler `dp.st.`,
-# kubeadm, Mapbox `sk.`, Cloudflare `v1.0-` tokens hold dots and no token rule knows them: without it a cut of a stored
-# one showed its body), unless the value holds a name's end (_NAME_END): a dot and 1 to 18 letters, then the end, a
-# trailing dot (an FQDN as `dig` writes it) or a `/` (a host and then a path, `github.com/org/repo...`). Every hostname
-# and letters-only file extension has one (`.com`, `.internal`, `.onion`, `.gz`, `.pub`), and a stored host with pieces
-# hid its domain wherever text named it (35-39 of 1,899 files; before a path, 24 of 2,422). 18: the longest
-# letters-only top-level domain in the IANA root zone (`travelersinsurance`, `northwesternmutual`), so a token whose
-# last part is letters only and longer (Discord's 27, Mapbox's and a JWE's 22) keeps its pieces. An internationalised
-# label ends a name too: `xn--` and 1 to 59 letters, digits and dashes (punycode labels start `xn--`, and a DNS label is
-# at most 63 characters), so `.xn--p1ai` and `.xn--fiqs8s` are names (S141). A host under a private suffix of 19 or more
-# letters that holds a 12-character run gets pieces and can hide its start: accepted (Q21, docs/limitations.md). Of 20,000 made-up
-# tokens each, those with no pieces: Discord 0.16%, Mapbox 0.10%, a JWE none, Vault `s.` 1.5% and kubeadm 0.5% (all for
-# want of a 12-character run; claude-scrub's S118, S129). The tilde is a key character too (Azure Entra client secrets
-# hold it; their token rule gives every one pieces, S125, S130).
-_KEY_SHAPE = re.compile(r"[A-Za-z0-9+/_=.~-]{16,}")
-_NAME_END = re.compile(r"\.(?:[A-Za-z]{1,18}|xn--[A-Za-z0-9-]{1,59})(?:/|\.?\Z)")
+# A cut that isn't scrub.cut (cut_bytes, a [:n], `head -c`) can leave the start or the end of a known value: as a whole
+# run of a key's characters, this long or longer, it is hidden too. 16: the shortest value that looks like a key (below),
+# and longer than the start every key of a vendor shares (`sk-ant-api03-` is 13; only PyPI's, 20, is longer). The letter
+# of a JSON escape before the run (`\\n`) is no part of it.
+PIECE_MIN = 16
+_PIECE = re.compile(r"(?:\\[nrt]|(?<![A-Za-z0-9+/_-]))((?=[A-Za-z0-9+/_=-]{%d})[A-Za-z0-9+/_-]++=*)" % PIECE_MIN)
+# What a key looks like (key_shaped): 16 or more of a key's characters, its padding counted (a docker `auth` of 14 and
+# `==`), with a run of 12 or more letters and digits that holds both. 16: under the shortest key format the rules know (an
+# AWS key id is 20). 12 keeps a uuid4's last group and most random tokens, and of the model ids, regions, project ids and
+# paths measured only `postgresql16` has such a run.
+_KEY_SHAPE = re.compile(r"(?=.{16})[A-Za-z0-9+/_-]+=*")
 _KEY_RUN = re.compile(r"[A-Za-z0-9]{12,}")
-# What a cut piece's run of token characters ends at: any character outside these.
-_TOKEN_CHAR = re.compile(r"[A-Za-z0-9+/_\-]")
-# ...and a line break or tab as JSON or a repr writes it (`\n`, `\r`, `\t`), before a tail piece: its letter is a token
-# character, so a cut that starts a line inside a JSON string (a CLI's `--json`, `jq`, a `.jsonl` log,
-# `print(repr(out))`) showed (3,020 of 3,053 tail cuts of 301 stored tokens; claude-scrub's S135). A head piece already
-# ends at the backslash.
-_JSON_BREAK = re.compile(r"\\[nrt]")
 
 # ---------------------------------------------------------------- copied from claude_scrub.py -------------------
 SCHEME = r'[a-z][a-z0-9+.\-]{0,31}://'
@@ -146,7 +90,7 @@ PGP_HEAD = r'-----BEGIN PGP PRIVATE KEY BLOCK-----'
 TAIL_R = r'-----(?:KCOLB )?YEK ETAVIRP(?: [A-Z0-9]+)* DNE-----'  # PEM_TAIL reversed, for the mirror
 DEK_INFO = r'DEK-Info:[ \t]*[A-Za-z0-9-]+,[0-9A-Fa-f]+'  # an encrypted traditional PEM's cipher and IV header
 # A first body line's start after a head: OpenSSH's `b3Bl` or DER's SEQUENCE `M[A-P]`, then base64 with both cases. 8
-# characters in all: PIECE_MIN, the shortest piece the scrubbers count anywhere; a cut under 8 shows at most 7
+# characters in all; a cut under 8 shows at most 7
 # characters, public header or at most 4 characters of ciphertext.
 FIRST = EDGE + r'\+?(?:b3Bl|M[A-P])' + BOTH + B64C + '{6,}+'
 FIRST_PGP = EDGE + r'\+?[lx]' + BOTH + B64C + '{7,}+'  # GnuPG's first line after its head: `l` or `x`, 8 in all
@@ -163,7 +107,7 @@ MAGIC = 'b3BlbnNzaC1r' + 'ZXktdjEA'  # OpenSSH's magic, `openssh-key-v1` and its
 # A headless start: OpenSSH's magic or a DER start, then the rest of its run
 STRICT = EDGE + r'\+?' + '(?:' + MAGIC + '|' + DER + ')' + B64C + '*+'
 # A key standing alone on its line, with no second line:
-# - a DER start and 8 more characters (R2, R34; PIECE_MIN, as FIRST's 8). Measured against floors of 64, 48, 32, 24
+# - a DER start and 8 more characters (R2, R34; as FIRST's 8). Measured against floors of 64, 48, 32, 24
 #   and 16: it takes every one-line DER key (2,684 of 2,684), no public material, no random run (200,000 of 80
 #   characters), and in headless cuts it leaves only RSA's DER header and public modulus (13 characters at most) where
 #   a floor of 24 left up to 14 private characters of EC and Ed keys;
@@ -345,22 +289,6 @@ def nc_app_password(v):
     return all(re.search(c, v) for c in ('[a-z]', '[A-Z]', '[0-9]'))
 
 
-# The fixed headers of the formats the token rules below know, by rule name: only those of PIECE_MIN (8) or more
-# characters. A shorter header (ghp_, glpat-, xoxb-, hf_, AIza, SG., eyJ) can't be a head piece by itself, so listing it
-# would only raise the length a cut must reach and show more of the key. No header is a prefix of another. A test
-# checks that each rule matches a key that starts with each of its headers. Copied from claude-scrub with the rules, and
-# compared with its dict like them: keep the name and the shape (rule name -> tuple). public_len uses it.
-PUBLIC_HEADERS = {
-    'anthropic-key': ('sk-ant-api03-', 'sk-ant-admin01-', 'sk-ant-oat01-', 'sk-ant-ort01-', 'sk-ant-sid01-'),  # ort01: refresh tokens
-    'openrouter-key': ('sk-or-v1-',),
-    'openai-key': ('sk-proj-', 'sk-svcacct-', 'sk-admin-'),
-    'github-token': ('github_pat_',),
-    'tailscale-key': ('tskey-auth-', 'tskey-client-', 'tskey-api-'),
-    'pypi-token': ('pypi-AgEIcHlwaS5vcmc',),  # the package index's host as a macaroon's location: the same in every token
-    'docker-pat': ('dckr_pat_',),
-    'stripe-key': ('sk_live_', 'sk_test_', 'rk_live_', 'rk_test_'),
-}
-PUBLIC_HEADER_LIST = tuple(h for headers in PUBLIC_HEADERS.values() for h in headers)
 TOKEN_RULES = [  # (name, pattern); the whole match is the secret
     ('anthropic-key', r'sk-ant-[A-Za-z0-9]{2,8}-[A-Za-z0-9_\-]{20,}'),
     ('openrouter-key', r'sk-or-v1-[A-Za-z0-9]{32,}'),
@@ -400,8 +328,7 @@ TOKEN_RULES = [  # (name, pattern); the whole match is the secret
     # at 48 or more, cut short, or with no head (PRIVATE_KEY says how). _hits_once adds its mirror's hits, a key with no
     # BEGIN line.
     ('private-key', PRIVATE_KEY),
-    # Each form's parameter head is a named group: public_len reads a stored hash's public head from it, a label
-    # before the form included. The lengths and classes are each format's own (claude-scrub's R213, R215, R217, R219,
+    # Each form's parameter head is a named group, as in claude-scrub. The lengths and classes are each format's own (claude-scrub's R213, R215, R217, R219,
     # R220):
     # - crypt(5)'s format: bcrypt's `$2a$`, `$2b$`, `$2x$` and `$2y$` (and the first, `$2$`) with a 2-digit cost, then
     #   53 (22 of salt, 31 of hash); sha-crypt's salt of 0 to 16 and md5crypt's and apr1's of 0 to 8, any character but
@@ -439,8 +366,7 @@ TOKEN_RULES = [  # (name, pattern); the whole match is the secret
                       r'[A-Za-z0-9]+\$[0-9]+\$[0-9]+\$[A-Za-z0-9+/]{86}={0,2})'),
     # X's app-only bearer token: a run of `A`s, then URL-encoded base64 (`%2B`, `%2F`, `%3D`). 20 and 60: X's one
     # documented example, 21 `A`s then 95 characters (claude-scrub's R14, R46). The run is possessive: it takes every
-    # `A`, so a run of `A`s alone (base64 of zero bytes) is no token; a stored value's leading run of `A`s is public
-    # (public_len). No match starts inside a run of base64 or base64url (`_`, `-`): one-line base64url of binary data
+    # `A`, so a run of `A`s alone (base64 of zero bytes) is no token. No match starts inside a run of base64 or base64url (`_`, `-`): one-line base64url of binary data
     # had runs of `A`s after its `-` and `_` (314 hits on 211 MB of encoded binaries, claude-scrub's R212). A match
     # starts after a JSON escape, as the other rules' do (R216), and after a URL-encoded delimiter, `%20 %22 %26 %27
     # %2C %3A %3D %3F` in either case (a token in a query string or an encoded header, R221); `%2B` and `%2F` stay
@@ -495,191 +421,11 @@ VALUE_RULES = [  # (name, pattern, check); group 1 is the secret
 # ---------------------------------------------------------------- end of the copy -------------------------------
 
 
-# A vendor key's public header (`sk-ant-api03-`, `sk-proj-`, `github_pat_`...): a closed list, PUBLIC_HEADERS, each
-# header named under the token rule it belongs to. Every key of the format starts with it, so it is no secret: a head
-# piece must hold PIECE_MIN characters past it, or scrub's own rule and test lines (`'sk-or-v1-['`) read as a cut key.
-# A list and not a pattern: a pattern over lower-case words took the first characters of random base64url tokens (an
-# 8-character cut showed 8 characters of 1.7% of them) and all of a token over [a-z0-9_-] (a cut showed up to 39 of
-# 40), and Slack's team and user ids (claude-scrub's S95); a header that is not listed is not public (SK_VENDOR's start
-# apart), so its cut is hidden from 8 characters, the safe side. One header is not fixed: a Telegram bot token's
-# `<digits>:` is the bot's id, which every chat sees (`from.id`, getMe's `"id":7123456789`), so it is public too
-# (claude-scrub's S119, S133).
-# A password hash's parameter head is public too: the algorithm, version and costs, the same in every hash a system
-# writes (`$argon2id$v=19$m=65536,t=3,p=4$`, bcrypt's `$2b$12$`, sha-crypt's `$6$rounds=656000$`, yescrypt's `$y$j9T$`),
-# so a doc quoting the parameters is no cut piece and a stored hash's pieces start at its salt. Each form of the
-# password-hash rule names its head as a group, so the head is read from the rule's own match (claude-scrub's S126,
-# S131, S140).
-# A private key's armour is public too, the same in every key of its kind. For a value that holds a private key (one
-# stored as an `.env` line, `\n`-joined, or beside another PEM block, see _pem_value), everything before its body (the
-# BEGIN line and the break after it) is its head and everything after it (the END line, the breaks around it, and any
-# block that follows) its tail (public_tail), so a head or tail piece must reach PIECE_MIN characters into the body, and
-# a text naming the armour alone (`grep -l "-----BEGIN PRIVATE KEY-----"`, scrub's own PEM_HEAD) keeps it. Breaks: a
-# newline, `\r\n` or a space, or one written as `\n` or `\r\n` behind any backslashes (claude-scrub's S127, S136).
-_PEM_BREAKS = r"(?:\\+[rn]|\s)*"
-
-
-def _pem_value(v):
-    """Whether v holds a private key with its armour: a BEGIN line and a private-key rule's match. A key alone, or one
-    stored on one line with another PEM block (`openssl ecparam -genkey`'s EC PARAMETERS before it, a certificate before
-    or after it): everything outside the key's body is public (public_len, public_tail). The BEGIN line is asked for
-    because a headless match (STRICT, ALONE) has none for public_len to measure from. Not cached (claude-scrub's is):
-    key_shaped asks it of every key-shaped run of every secret file, so a cache grew with what the files ever held, in
-    a daemon that runs for months (N50), and a run is read once a file change anyway (0.06 s for 40,000 runs, measured
-    2026-11-09); public_len and public_tail, which ask it of known values only, are cached."""
-    return re.search(PEM_HEAD, v) is not None and any(re.search(p, v) for n, p in TOKEN_RULES if n == "private-key")
-
-
-# An SSH key's blob starts with its key type: a 4-byte length, then the name (RFC 4251's string), then for most types
-# bytes that every key of the type has (SSH_HEADER_REST). That header's base64 is the same in every key of the type, so
-# it is public too (claude-scrub's R63): a head piece must run PIECE_MIN past the longest start of the value that ends
-# one (ssh_head), and a tail piece PIECE_MIN before the longest end that starts one (ssh_tail) and past the longest
-# start of its own that ends one (R101, _piece_spans). Without it, ssh-keygen's default RSA key (3072 bits), stored line
-# by line, hid 14 characters of every other RSA-3072 public key: its 9th body line ends `...AAAAB3NzaC1yc2`, the start
-# of its private section's `ssh-rsa`. And an OpenSSH P-256 key's 4th body line holds, from its 3rd character, its
-# private section's copy of the blob on a `.pub` line's alignment: stored up to a `/` at the blob's 55th character
-# (1 key in 64), its tail piece hid the first 54 characters of 1 in 16 other P-256 public keys while a header was its
-# name alone and a tail piece's own start was not counted (R101). Such a start or end counts from PIECE_MIN (8)
-# characters: a shorter header part can't make a piece alone, so it never hides other keys' public material, and
-# counted, a chance match would let a cut show up to 6 more characters: a line starts with 1, 2 or 3 characters that end
-# a header's base64 by chance on 22%, 1.1% and 0.01% of lines, and with more only where a P-256 key's 6th body line
-# starts with its point's last 4 bits and its scalar's length, 6 characters on 10 of 200 keys: 2 of the 16 values of
-# those bits, with a 32-byte scalar, 1 key in 16 (over every body line of 200 keys of each of 23 types, R63's probe run
-# again for R101 on 2026-12-04; the 2-character figure over 25 types, 2.5-4.3% of OpenSSH RSA lines, 1.4% of RSA-512's
-# and 0-0.6% of the rest). A real header split by the wrap is 12 to 47 characters at the end of an OpenSSH line, or 4
-# to 6 at the end of an RSA-3072 or P-521 key's line, and 12 to 40 at its start, or 6 at the start of a P-521 key's 6th
-# body line (its point's length and form byte); one under PIECE_MIN is not counted.
-SSH_HEADER_NAMES = (b"ssh-rsa", b"ssh-dss", b"ssh-ed25519", b"ssh-ed448", b"ecdsa-sha2-nistp256", b"ecdsa-sha2-nistp384",
-                    b"ecdsa-sha2-nistp521", b"sk-ssh-ed25519@openssh.com", b"sk-ecdsa-sha2-nistp256@openssh.com")
-# What every key of the type has right after its name (R101): for ECDSA the curve's string, then the point's length and
-# form byte, uncompressed: 0x04 then x and y of 32, 48 or 66 bytes, 65, 97 or 133 in all (RFC 5656 3.1 allows a
-# compressed point too, but OpenSSH reads no other form: get_ec in its sshbuf-getput-crypto.c; a compressed key from
-# another program counts no header where a value or a piece starts, the safe side); for EdDSA the key's length (RFC
-# 8709 4: 32 bytes for Ed25519, 57 for Ed448); the -sk types' blobs start the same (PROTOCOL.u2f). RSA's exponent and
-# DSA's p come next and can differ, so those names stand alone.
-SSH_HEADER_REST = {
-    b"ssh-ed25519": b"\0\0\0\x20", b"sk-ssh-ed25519@openssh.com": b"\0\0\0\x20", b"ssh-ed448": b"\0\0\0\x39",
-    b"ecdsa-sha2-nistp256": b"\0\0\0\x08nistp256\0\0\0\x41\x04",
-    b"sk-ecdsa-sha2-nistp256@openssh.com": b"\0\0\0\x08nistp256\0\0\0\x41\x04",
-    b"ecdsa-sha2-nistp384": b"\0\0\0\x08nistp384\0\0\0\x61\x04",
-    b"ecdsa-sha2-nistp521": b"\0\0\0\x08nistp521\0\0\0\x85\x04"}
-# Each header at the three byte alignments base64 can put it at (3 bytes are 4 characters), kept to the characters its
-# own bytes decide: a character holds 6 bits, so after k bytes the header's whole characters run from index ceil(8k / 6)
-# to floor((8k + 8 * its length) / 6).
-SSH_HEADER_B64 = tuple(sorted({
-    binascii.b2a_base64(bytes(k) + h, newline=False).decode()[-(-8 * k // 6):(8 * k + 8 * len(h)) // 6]
-    for h in (len(n).to_bytes(4, "big") + n + SSH_HEADER_REST.get(n, b"") for n in SSH_HEADER_NAMES)
-    for k in range(3)}))
-
-
-def ssh_head(v):
-    """The length of v's longest start that ends a key-type header's base64 (SSH_HEADER_B64), from PIECE_MIN; else 0.
-    Only a header that holds v's first PIECE_MIN characters can end such a start, so only those are tried: asked of
-    every tail piece a text holds and of every `/`-part of a secret file (R101), trying each header at every length
-    made a `cat` of 308 throwaway key files take 1.8 s, not 1.0 s, and their values_of 0.39 s, not 0.14 s."""
-    return max((n for h in SSH_HEADER_B64 if v[:PIECE_MIN] in h for n in range(PIECE_MIN, min(len(h), len(v)) + 1)
-                if h.endswith(v[:n])), default=0)
-
-
-def ssh_tail(v):
-    """The length of v's longest end that starts a key-type header's base64 (SSH_HEADER_B64), from PIECE_MIN; else 0."""
-    return max((n for h in SSH_HEADER_B64 for n in range(PIECE_MIN, min(len(h), len(v)) + 1) if h.startswith(v[-n:])),
-               default=0)
-
-
-# A stored value's leading run of 20 or more `A`s is public too, whatever follows (claude-scrub's R218): base64 of 15
-# or more zero bytes, and the head of every X app bearer token (21 in X's documented example), as the harvests store
-# one: whole, decoded (`%2B` as `+`), or its first run of letters and digits. Without it, each of those hid any run of
-# 21 `A`s in other text (an SSH key's base64, a dump of zero bytes). 20: the X rule's run, 15 zero bytes.
-A_RUN = re.compile(r"A{20,}+")
-
-
-@functools.lru_cache(maxsize=None)    # one per known value
-def public_len(v):
-    """How many of v's first characters are public: a Telegram bot's id, a password hash's parameters (a label before
-    them too), a private key's armour before its body, a vendor's header (PUBLIC_HEADER_LIST), an SSH key-type header's
-    base64 (ssh_head), or a run of 20 or more `A`s (A_RUN), whichever is longest. A head piece must hold PIECE_MIN
-    characters past it."""
-    if re.fullmatch(dict(TOKEN_RULES)["telegram-bot-token"], v):
-        n = v.index(":") + 1
-    elif hashed := re.fullmatch(dict(TOKEN_RULES)["password-hash"], v):
-        n = hashed.end(hashed.lastgroup)
-    elif _pem_value(v):
-        n = re.search(PEM_HEAD + _PEM_BREAKS, v).end()
-    else:
-        n = next((len(h) for h in PUBLIC_HEADER_LIST if v.startswith(h)), 0)
-    a_run = A_RUN.match(v)
-    return max(n, ssh_head(v), a_run.end() if a_run else 0)
-
-
-# A key that starts `sk-`, a lower-case word and a dash names its vendor or product there, as servers with an
-# OpenAI-style API write theirs: every key of the product starts so and its docs print it, so that start alone is no
-# cut piece (claude-scrub's 373cb23). One character more is, whole: counted as a header of PUBLIC_HEADERS is, a cut
-# would show up to 7 random characters more. Only the first word, and only after `sk-`: a wider pattern takes the first
-# characters of random keys for words (PUBLIC_HEADERS' comment), and a password made of words has them all. What it can
-# get wrong: a key that is `sk-` and then random base64url starts with 4 or more lower-case letters and a dash once in
-# 1,400 (26 of 64 characters each, then 1 of 64), and a cut of 8 or more characters that ends at that dash or before it
-# shows them.
-SK_VENDOR = re.compile(r"sk-[a-z]+-")
-
-
-def vendor_len(v):
-    """The length of v's start that names its vendor (SK_VENDOR); else 0."""
-    m = SK_VENDOR.match(v)
-    return m.end() if m else 0
-
-
-def pem_breaks_before(v, at, floor):
-    """Where the run of _PEM_BREAKS that ends at `at` in v starts, not before floor: read back a break at a time (a
-    space or line break, or `n` or `r` behind backslashes). A search for _PEM_BREAKS + PEM_TAIL tried each place in a
-    long run of breaks and read it to its end: 37 s for a one-line key with 65,536 spaces in it, 41 s with `\\n`
-    escapes (claude-scrub's R203); read back, a few milliseconds. The same start as that search on 1,000,000 random
-    texts after a BEGIN (441,473 with an END)."""
-    while at > floor:
-        if v[at - 1].isspace():    # \s: the same characters (every code point checked)
-            at -= 1
-        elif v[at - 1] in "nr" and at - 2 >= floor and v[at - 2] == "\\":
-            at -= 2
-            while at > floor and v[at - 1] == "\\":
-                at -= 1
-        else:
-            break
-    return at
-
-
-@functools.lru_cache(maxsize=None)    # one per known value
-def public_tail(v):
-    """How many of v's last characters are public: from a private key's last END line, with the breaks before it, to
-    the end of v (a certificate stored after the key too), or an SSH key-type header's base64 (ssh_tail), whichever is
-    longer; 0 for any other value. A tail piece must hold PIECE_MIN characters before it. The last END, not the first
-    (claude-scrub's W50): a value holding two keys keeps the second key's body private, so a tail cut of it is hidden.
-    The breaks before it are those after the END line before it, or after the BEGIN line."""
-    head = re.search(PEM_HEAD, v) if _pem_value(v) else None
-    floor, last = (head.end(), None) if head else (0, None)
-    for m in re.compile(PEM_TAIL).finditer(v, floor) if head else ():
-        floor, last = last.end() if last else floor, m
-    return max(len(v) - pem_breaks_before(v, last.start(), floor) if last else 0, ssh_tail(v))
-
-
 def key_shaped(v):
-    """The one question 'does this value look like a key': a token rule matches it whole (asked first: it may hold
-    characters _KEY_SHAPE refuses, the `:` of Telegram and FCM keys, the `$` of a password hash, the `%` of X's bearer
-    token, the line breaks of a one-line private key), or it
-    holds a private key (_pem_value: one stored beside another PEM block), or it is of key shape, holds no name's end (a hostname, a file name, a host and a path), is no NAME=value line (_named),
-    and has a run of 12 or more letters and digits holding both a letter and a digit (the numbers and their reasons
-    are above)."""
-    return any(rx.fullmatch(v) for rx in _TOKENS) or _pem_value(v) or (
-        _KEY_SHAPE.fullmatch(v) is not None and not _NAME_END.search(v) and not _named(v)
-        and any(mixed(r) for r in _KEY_RUN.findall(v)))
-
-
-def _named(v):
-    """Whether a value is a NAME=value line, as an env file's line is known whole: `=` inside (padding at the end is
-    none), and the part before the first is a name, with no run of letters and digits holding both (`DB_PASSWORD`,
-    `api-key`). Its head piece would be the name, hidden wherever text names it. A token with `=` inside has such a run
-    before it (Atlassian's `ATATT3...=<8 hex>`: all 7 of 7 head cuts of a stored one showed when any `=` counted,
-    claude-scrub's S121)."""
-    body = v.rstrip("=")
-    return "=" in body and not any(mixed(r) for r in _KEY_RUN.findall(body[:body.index("=")]))
+    """Whether a value looks like a key: a token rule matches it whole (a vendor's key may have a `-` or `_` every few
+    characters), or it has a key's shape (_KEY_SHAPE, _KEY_RUN)."""
+    return any(rx.fullmatch(v) for rx in _TOKENS) or (
+        _KEY_SHAPE.fullmatch(v) is not None and any(mixed(run) for run in _KEY_RUN.findall(v)))
 
 
 _TOKENS = [re.compile(p) for _, p in TOKEN_RULES]
@@ -691,321 +437,46 @@ _VALUES = [(re.compile(p), check) for _, p, check in VALUE_RULES]
 SHORTEST = KNOWN_MIN
 
 
+def _forms(v):
+    """A known value as text holds it: as it is, and as one writer writes it: JSON (its non-ASCII letters escaped or not,
+    `/` as PHP escapes it, `&<>` as Go does, JSON inside JSON), a URL (what each program leaves as it is differs: a `/`,
+    a space as `+`, JavaScript's `!'()*`; either case of the hex), HTML, and a quote inside a shell's single quotes. A
+    value of letters and digits has one form."""
+    js, raw = json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1]
+    urls = [quote_plus(v, errors="replace"), *(quote(v, safe, errors="replace") for safe in ("", "/", "!'()*"))]
+    page = html.escape(v)
+    return {v, js, raw, json.dumps(js)[1:-1], js.replace("/", "\\/"), page, page.replace("&#x27;", "&#39;"),
+            re.sub("[&<>]", lambda m: "\\u%04x" % ord(m.group()), raw), v.replace("'", "'\\''"),
+            *urls, *(re.sub("%..", lambda m: m.group().lower(), u) for u in urls)}
+
+
 # Two sets: the daemon asks only for the live one (Config.secrets(), one equal tuple until a secret file changes) and
-# for none (a redact with no known values); with one, each switch between them built the live set's patterns again:
-# 13.5 ms per switch at 500 values (a third punctuated), 0.6 ms with two (measured 2026-11-08).
+# for none (a redact with no known values).
 @functools.lru_cache(maxsize=2)
 def _known(known):
-    """`known` (a tuple) as (the values, longest first; one pattern for all of them; the cut-piece patterns, or None;
-    how long the longest value's text can be in any encoding: _reach), cached: Config.secrets() builds a new tuple each call, but an equal one until a
-    secret file changes, and the cache matches by value, so each set's patterns compile once. Only values that look
-    like a key have pieces (key_shaped: a whole `NAME=value` line from an env file is known whole, and has none, so its
-    head does not make the variable name a piece)."""
-    values = tuple(sorted({str(k) for k in known if k and len(str(k)) >= KNOWN_MIN}, key=len, reverse=True))
-    cuttable = tuple(v for v in values if key_shaped(v))
-    pieces = None
-    if cuttable:    # a cut leaves a head or a tail: found by its first or last PIECE_MIN characters, then grown
-        by_head, by_tail = {}, {}    # a raw match (the common case) finds its values in one lookup
-        for v in cuttable:
-            by_head.setdefault(v[:PIECE_MIN], []).append(v)
-            by_tail.setdefault(v[-PIECE_MIN:], []).append(v)
-        pieces = (re.compile(_trie_rx(by_head)), re.compile(_trie_rx(by_tail)), cuttable, by_head, by_tail)
-    longest = max((sum(1 if c.isascii() and c.isalnum() else ENCODED_MAX for c in v) for v in values), default=0)
-    return values, re.compile(_trie_rx(values)) if values else None, pieces, longest    # a letter or digit is itself
+    """`known` (a tuple) as (every form of every value, the key-shaped values by their first and by their last PIECE_MIN
+    characters). Only a value that looks like a key has pieces: the start of a `NAME=value` line is the name."""
+    values = {str(k) for k in known if k and len(str(k)) >= KNOWN_MIN}
+    ends = {}
+    for v in filter(key_shaped, values):
+        for end in {v[:PIECE_MIN], v[-PIECE_MIN:]}:
+            ends.setdefault(end, []).append(v)
+    return tuple(set().union(*map(_forms, values))), ends
 
 
-# claude-scrub's known-value matcher (its claude_scrub.py `token_regex`, `encodings` and `trie_regex`, the
-# known-escapes branch), copied: every known value in one trie pattern, each character as every writer encodes it.
-SHORT_ESCAPE = {"\t": "t", "\n": "n", "\r": "r", "\b": "b", "\f": "f", "\a": "a", "\v": "v", "\x1b": "[eE]"}    # JSON, C, bash
-HTML_NAMED = {'"': "quot", "&": "amp", "<": "lt", ">": "gt", "'": "apos"}
-
-# An encoded backslash, as URL, decimal and hex HTML write one (P4, R5): an escape's backslash put in a URL or a page,
-# so `\"` reads `%5C%22` and `\\` reads `%5C%5C`. A run of them may stand before a value's character past its first
-# (_token_rx): any length, since each layer of escaping doubles a run and adds one; possessive, so a run is read
-# once; all of it or none, so a value's own `%` or `&` (`p%5Cw` stored as written) is tried with none.
-ENCODED_BACKSLASH = r"(?:%5[cC]|&#0*92;|&#[xX]0*5[cC];)"
-# Where a run may start when the value's token before it can end an encoded backslash (`C`, `c`, `;`, a backslash run):
-# not right after one, or a value led by such a token (`C"...`) would read a long run once from each place inside it,
-# in time quadratic in its length. No other token's text can end one, so no other run needs this. A lookbehind has one
-# width, so each entity is spelled out with up to five leading zeros (decimal) or three (hex); six zeros before `92;`,
-# or four before `5c;`, are read alone: no other character's entity ends so (its code would be 100,000,092 or 0x100005C
-# at least, past U+10FFFF, Unicode's last).
-ENCODED_RUN_START = ("(?<!%5[cC])" + "".join("(?<!&#%s92;)" % ("0" * k) for k in range(6)) + "(?<!0{6}92;)"
-                     + "".join("(?<!&#[xX]%s5[cC];)" % ("0" * k) for k in range(4)) + "(?<!0{4}5[cC];)")
-# Where an escape's letters may stand (`u0022` of `\u0022`, `n` of `\n`): right after a backslash, raw or encoded
-# (R233: .NET's `\u0022`, Go's `\u0026`, Python's `\u00e9` put in a URL or a page read `%5Cu0022`, `&#92;u0022`), read
-# by the last character an encoded one ends with. Any other `C`, `c` or `;` lets the letters through too: that needs
-# the value's own characters around them, and only hides more. One class compiles about as fast as the raw backslash
-# alone; four lookbehinds reading each encoded form whole took 20 to 45% more compile at 2,000 values (A5's cost3.py).
-# A value's first token takes only a raw backslash's (its own run is in _encodings), as the cut pieces' _grow_back does.
-ESCAPE_AFTER = r"(?<=[\\cC;])"
-# Where a backslash run's encoded form may start when the value's token before it is `C`, `c`, `;` or `4` (R236): as
-# ENCODED_RUN_START, and not where the text right before is a backslash's escape (`\x5c`, `%5Cu005c`, `&#92;134`),
-# which ends in those. Else a value led by `c\` would read a long run of them once from each one, in time quadratic in
-# its length. Each lookbehind reads the escape whole, its backslash raw, `%5C`, or an entity's `92;` or `5c;` (R244),
-# so a value's own letters after another character (`c134\`, `,134\` as `%2C134%5C`) still match. The condition is
-# on the text: a value holding a backslash and then those letters right before its own backslash (`\x5c\`, `\134\134`),
-# that backslash encoded, shows.
-BACKSLASH_RUN_START = (ENCODED_RUN_START + r"(?<!\\(?:x5[cC]|134))(?<!(?:%5[cC]|92;|5[cC];)(?:x5[cC]|134))"
-                       + r"(?<!\\u005[cC])(?<!(?:%5[cC]|92;|5[cC];)u005[cC])")
-
-
-def _token_rx(tok, root, after=None):
-    r"""One token of a known value (a character, or a run of backslashes) as it can look in text. An ASCII letter
-    or digit is itself. Any other character matches every way a writer encodes a character in text:
-    - itself behind any run of backslashes (the layers of JSON, repr, shell or Markdown quoting: \" \\\" \/ \' \$);
-    - behind a run of backslashes, an escape: the short forms \t \n \r \b \f \a \v \e (JSON, C, bash); \uXXXX for
-      every such character, two for one beyond the BMP, a lone surrogate included (HTML-safe JSON writes ASCII
-      punctuation so, Python writes DEL so); \xXX and a 3-digit octal below 256 (repr, C); \UXXXXXXXX beyond the BMP
-      (ascii()); \xXX and octal for each UTF-8 byte (bytes repr, bash $'...'). Hex is read in either case;
-    - %XX for each UTF-8 byte, and + for a space (URL, form);
-    - an HTML entity: decimal or hex with any leading zeros, and the named ones;
-    - ' also as '' (SQL), '\'' and '"'"' (shell); " also as "" (CSV);
-    - past the value's first token, any of these behind a run of encoded backslashes (ENCODED_BACKSLASH, from where
-      ENCODED_RUN_START lets one start), and an escape's letters behind one (ESCAPE_AFTER; a root's own run in
-      _encodings).
-    A run of backslashes in the value needs a run at least as long, raw or encoded. A raw run is possessive, and a root
-    token starts only at the start of one, so a long run of backslashes costs one scan, not one per position; an
-    encoded run is read once from each place ENCODED_RUN_START or BACKSLASH_RUN_START lets it start.
-    `after` is the value's token before this one, None when not known (an encoded run then takes those starts)."""
-    lead = r"(?<!\\)" if root else ""
-    start = ENCODED_RUN_START if after is None or after in ("C", "c", ";") or after[0] == "\\" else ""
-    if tok[0] == "\\":    # a run of backslashes: each backslash encoded, or as itself; the longer form first (R238)
-        n, encoded = len(tok), _encodings("\\", lead)
-        if root:    # exactly n encoded, as before: a root takes no run before its forms (below)
-            return "(?:%s{%d}|" % (encoded, n) + lead + r"\\{%d,}+)" % n
-        # n or more: a layer doubles a run. Not possessive (R236): `%5Cx5c` is one backslash written `\x5c` and then
-        # encoded, or one encoded backslash and the value's own `x5c`, and only the value's next tokens tell which.
-        run_start = BACKSLASH_RUN_START if after is None or after in ("C", "c", ";", "4") else ""
-        return "(?:" + run_start + "%s{%d,}|" % (encoded, n) + r"\\{%d,}+)" % n
-    if tok.isascii() and tok.isalnum():
-        return re.escape(tok)
-    if root:
-        # No run before a root's forms: the escape before a value is no part of it. An escape's letters need theirs
-        # (`%5Cu0022` is all of `"`), so _encodings gives a root that alternative, behind ENCODED_RUN_START.
-        return _encodings(tok, lead)
-    return "(?:" + start + ENCODED_BACKSLASH + "++)?" + _encodings(tok, lead)
-
-
-# How much longer than its value a known value's text can be, for one encoding layer: the longest form any character
-# takes in _encodings is 12 characters (a 4-byte UTF-8 character as `%F0%9F%98%80`; `&#x1F600;` and `\U0001f600` are
-# 10). Layers on top (JSON of JSON of an emoji's `\ud83d\ude00`) are not counted: no writer we run nests a key file's
-# value deep enough to outgrow the reach that way.
-ENCODED_MAX = 12
-
-
-def _hexre(h):    # hex digits in either case: a letter as a class, which is cheaper to compile than (?i:...)
-    return "".join("[%s%s]" % (c, c.upper()) if c.isalpha() else c for c in h)
-
-
-def _encodings(tok, lead):
-    """A character that is no ASCII letter or digit, as every writer encodes it (see _token_rx); a backslash here is
-    the encodings of one, not the backslash itself."""
-    code, bs = ord(tok), r"(?:\\++|" + ENCODED_BACKSLASH + "++)"    # what joins the parts of one escape: raw or encoded
-    utf8 = tok.encode("utf-8", "surrogatepass")
-    utf16 = tok.encode("utf-16-be", "surrogatepass")
-    escapes = [bs.join("u" + _hexre(utf16[i:i + 2].hex()) for i in range(0, len(utf16), 2))]
-    if code < 256:
-        escapes += ["x" + _hexre("%02x" % code), "%03o" % code]
-    if code > 0xFFFF:
-        escapes.append("U" + _hexre("%08x" % code))
-    if len(utf8) > 1:
-        escapes += [bs.join("x" + _hexre("%02x" % b) for b in utf8), bs.join("%03o" % b for b in utf8)]
-    if tok in SHORT_ESCAPE:
-        escapes.append(SHORT_ESCAPE[tok])
-    # The longer forms before the character itself (R238): at a value's end the first form that matches is taken, so
-    # `&#38;` read as `&` left `#38;` showing. One that starts with a literal is skipped at a glance by the regex
-    # engine.
-    # `""` stays after `"`: first, it would take the closing quote of a JSON string the value ends (`"...\""`).
-    alts = []
-    if tok == "\\":    # one encoded backslash before its escape, not a run: each is one item of a run's {n}
-        alts.append(lead + r"(?:\\++|" + ENCODED_BACKSLASH + ")(?:" + "|".join(escapes) + ")")
-    alts += ["".join("%" + _hexre("%02x" % b) for b in utf8), "&#0*%d;" % code, "&#[xX]0*%s;" % _hexre("%x" % code)]
-    if tok in HTML_NAMED:
-        alts.append("&%s;" % HTML_NAMED[tok])
-    if tok == "'":
-        alts += ["''", r"'\\++''", r"""'\\*+"'\\*+"'"""]
-    if tok != "\\":    # one lookbehind guards all the escapes: a position with no backslash before it fails them
-        alts.append(lead + r"\\*+(?:" + re.escape(tok) + "|" + (r"(?<=\\)" if lead else ESCAPE_AFTER) + "(?:"
-                    + "|".join(escapes) + "))")
-    if tok == " ":
-        alts.append(r"\+")
-    if tok == '"':
-        alts.append(lead + r'\\*+"\\*+"')
-    if lead and tok != "\\":    # a root's escape behind encoded backslashes: no run before its other forms (_token_rx)
-        alts.append(ENCODED_RUN_START + ENCODED_BACKSLASH + "++(?:" + "|".join(escapes) + ")")
-    return "(?:" + "|".join(alts) + ")"
-
-
-def _trie_rx(words):
-    """One pattern for all words: a trie, each token as _token_rx has it. Built without recursion, by a stack of pieces
-    still to write, so a value of any length (a 64 KB line) or a chain of values each a prefix of the next builds, and
-    each piece is written once (no string is copied into its parent's). claude-scrub's trie_regex."""
-    trie = {}
-    for w in words:
-        node = trie
-        for tok in re.findall(r"\\+|[^\\]", w):
-            node = node.setdefault(tok, {})
-        node[""] = True
-    if not trie:
-        return r"(?!x)x"
-
-    def plain(t):
-        return t.isascii() and t.isalnum()
-
-    def joined(alts):    # the pieces of the alternatives, `|` between them
-        out = []
-        for i, alt in enumerate(alts):
-            out += (["|"] if i else []) + alt
-        return out
-
-    def pieces(node, root, after):
-        """A node's pattern as pieces: strings, and (child, False, token) for a child's pattern still to write; `after`
-        is the token that leads to the node."""
-        toks = sorted(k for k in node if k)
-        if not toks:
-            return []
-        alts = [[_token_rx(t, root, after), (node[t], False, t)] for t in toks]
-        if root and any(not plain(t) for t in toks):
-            # A root whose pattern starts with a lookbehind or a group is tried at every position, which costs ten
-            # times the scan of a literal root. So the letter and digit roots stay literal alternatives, and each
-            # other root sits behind a lookahead of the characters it can start with: a backslash (a run before the
-            # character, or an escape), % and & (URL, HTML), + (a space) and the character itself. One lookahead of
-            # all of them guards the lot, so the roots are tried only where one can match.
-            def first(t):
-                return {"\\", "%", "&"} | ({t[0]} if t[0] != "\\" else set()) | ({"+"} if t == " " else set())
-
-            def look(cs):
-                return "(?=[" + "".join(re.escape(c) for c in sorted(cs)) + "])"
-            other = [[look(first(t))] + a for t, a in zip(toks, alts) if not plain(t)]
-            allfirst = set().union(*(first(t) for t in toks if not plain(t)))
-            alts = [a for t, a in zip(toks, alts) if plain(t)] + [[look(allfirst), "(?:"] + joined(other) + [")"]]
-        body = alts[0] if len(alts) == 1 else ["(?:"] + joined(alts) + [")"]
-        return ["(?:"] + body + [")?"] if "" in node else body
-
-    out, todo = [], [(trie, True, None)]
-    while todo:
-        item = todo.pop()
-        if isinstance(item, str):
-            out.append(item)
-        else:
-            todo += reversed(pieces(*item))
-    return "".join(out)
-
-
-@functools.lru_cache(maxsize=None)    # one per character of a known value: a set changes only with a secret file
-def _char_at(c, first=False):
-    """Token `c` of a known value (a character, or a run of backslashes) in any encoding (_token_rx): a pattern to match
-    at a place, and one that ends where a search's end is, for growing a piece backward. first: the value's first
-    token, read as the known rule's root reads it, so a piece grown back over all of a value is one the known rule
-    finds (R236: a piece after `;x2d` is no `-` the rule would hide)."""
-    tok = _token_rx(c, first)
-    return re.compile(tok), re.compile("(?:%s)\\Z" % tok)
-
-
-@functools.lru_cache(maxsize=None)
-def _anchor(word):
-    return re.compile(_trie_rx([word]))
-
-
-_BS_RUN = re.compile(r"\\+")
-
-
-def _grow(s, at, v, n):
-    """Where the piece of `v` whose first n characters end at `at` ends, and its length: one token at a time, a
-    character or a run of backslashes, as _trie_rx reads a value (a run's pattern takes the text's whole run, so a run
-    read one backslash at a time stopped at its second: a key stored with `\\\\n` breaks showed under a cut;
-    claude-scrub's S137)."""
-    while n < len(v):
-        tok = _BS_RUN.match(v, n).group() if v[n] == "\\" else v[n]
-        m = _char_at(tok)[0].match(s, at)
-        if not m:
-            break
-        at, n = m.end(), n + len(tok)
-    return at, n
-
-
-# How far back _grow_back looks for the encoded character before a piece: its form behind the backslashes of JSON
-# layers. PHP-style `\/` at four layers is 15 backslashes and the slash (a layer doubles them and adds one): 16
-# characters; `\u002b` behind 8 is 13. Four layers is the deepest any tool prints (a fifth is not found); 24 is half as
-# much again. One layer alone is at most 6 for the characters a cuttable value holds (`\u002b`, `&#x2b;`).
-BACK_WINDOW = 24
-
-
-def _grow_back(s, at, v, n):
-    """Where the piece of `v` whose last n characters start at `at` starts, and its length: one token at a time."""
-    while n < len(v):
-        e = i = len(v) - n
-        i -= 1
-        while i > 0 and v[i] == v[i - 1] == "\\":
-            i -= 1
-        tok = v[i:e]
-        m = _char_at(tok, i == 0)[1].search(s, max(0, at - BACK_WINDOW), at)
-        if not m:
-            break
-        at, n = m.start(), n + len(tok)
-    return at, n
-
-
-@functools.lru_cache(maxsize=None)
-def _remnants(c):
-    r"""The letters and digits another program's cut can leave of the encoded forms of `c` (an ASCII character: a
-    cuttable value is, by key_shaped): %XX, \uXXXX, \xXX and octal, each one's suffixes after its % or backslash, in
-    lower case."""
-    o = ord(c)
-    forms = ["%02x" % o, "u%04x" % o, "x%02x" % o, "%03o" % o]
-    return frozenset(f[i:] for f in forms for i in range(len(f)))
-
-
-# The longest remnant a cut can leave of one encoded character: the letters and digits after its `%` or backslash. A
-# cuttable value is ASCII (_KEY_SHAPE, and the token rules' formats), and the longest form of its characters is `\u002b` (`u002b`, 5; `%2B`, `\x2b`
-# and octal are shorter; an entity holds `&#` and `;`, which end a run of token characters). The walk back from a tail
-# candidate stops one past it, so each candidate costs REMNANT_MAX + 1 steps, not the whole run of token characters
-# before it (a key's last 12 characters 8,000 times in one 101 KB run took 56 s; the answer is the same).
-# test_remnant_max_is_the_longest_remnant_of_a_key_character computes it from the encodings.
-REMNANT_MAX = 5
-
-
-def _after_remnant(s, start, c):
-    r"""`start`, or where the run of token characters before it starts when that run is what a cut left of character
-    `c` encoded (`2B` of `%2B`, `u002B` of `\u002B`): a tail cut inside the character before it is still a tail."""
-    run, floor = start, max(0, start - REMNANT_MAX - 1)    # a run longer than any remnant is none: no need to walk it
-    while run > floor and _TOKEN_CHAR.match(s[run - 1]):
-        run -= 1
-    return run if run < start and s[run:start].lower() in _remnants(c) else start
-
-
-def _overlapping(rx, s):
-    """Every match of `rx` in `s`, overlapping ones too: one value's first or last PIECE_MIN characters can sit inside
-    another's (two keys that share a run), and finditer would skip the second."""
-    m = rx.search(s)
-    while m:
-        yield m
-        m = rx.search(s, m.start() + 1)
-
-
-def _piece_spans(s, pieces):
-    """Spans of `s` that are a cut piece of a value: its first PIECE_MIN or more characters where the run of token
-    characters in `s` ends after them, or its last where that run starts before them (a cut leaves one at `...`,
-    `)`, a space, an escape, the text's edge), as any writer encodes them (_token_rx). Each value's first or last
-    PIECE_MIN characters are found with one pattern, then the piece grows as far as the value goes on: a whole value
-    is the known rule's."""
-    heads, tails, values, by_head, by_tail = pieces
+def _known_spans(text, known):
+    """Where `text` holds a known value in one of its forms, or a piece of one that a cut left."""
+    forms, ends = _known(tuple(known))
     spans = []
-    for m in _overlapping(heads, s):
-        for v in by_head.get(m.group()) or [v for v in values if _anchor(v[:PIECE_MIN]).fullmatch(m.group())]:
-            end, n = _grow(s, m.end(), v, PIECE_MIN)
-            if (public_len(v) + PIECE_MIN <= n < len(v) and n > vendor_len(v)
-                    and (end == len(s) or not _TOKEN_CHAR.match(s[end]))):
-                spans.append((m.start(), end))
-    for m in _overlapping(tails, s):
-        for v in by_tail.get(m.group()) or [v for v in values if _anchor(v[-PIECE_MIN:]).fullmatch(m.group())]:
-            start, n = _grow_back(s, m.start(), v, PIECE_MIN)
-            # a tail piece's own start is public as a value's start is when it ends an SSH key-type header (R101)
-            if public_tail(v) + ssh_head(v[-n:]) + PIECE_MIN <= n < len(v):
-                start = _after_remnant(s, start, v[-n - 1])
-                if start == 0 or not _TOKEN_CHAR.match(s[start - 1]) or _JSON_BREAK.fullmatch(s, max(0, start - 2), start):
-                    spans.append((start, m.end()))
+    for form in forms:
+        at = text.find(form)
+        while at >= 0:
+            spans.append((at, at + len(form)))
+            at = text.find(form, at + len(form))
+    for m in _PIECE.finditer(text) if ends else ():
+        run = m.group(1)
+        if any(v.startswith(run) or v.endswith(run) for end in (run[:PIECE_MIN], run[-PIECE_MIN:]) for v in ends.get(end, ())):
+            spans.append(m.span(1))
     return spans
 
 
@@ -1098,7 +569,7 @@ MARK = re.compile(r"(?i)\[\s*redacted(?!:)(?:[^\[\]\n]*\])?")
 # A view's tag: the digits and the 20 lowercase consonants other than `y`, so no tag spells a word in text people read
 # (no vowel, no `y`); lowercase only, since nobody types a tag, people copy it.
 TAG_ALPHABET = "0123456789bcdfghjklmnpqrstvwxz"
-# 5 symbols: under KNOWN_MIN (6), the shortest text any rule hides (pieces need PIECE_MIN, 8; every pattern 9 or more),
+# 5 symbols: under KNOWN_MIN (6), the shortest text any rule hides (pieces need PIECE_MIN, 16; every pattern 9 or more),
 # so a tag alone is never a hit and the door leaves every view as it is, for any tag. 30^5 = 24.3 million tags: a save
 # holding another view's markers (every write gives a new tag: view_tag) slips through 1 in 24.3 million times, and
 # only does harm when the numbers moved.
@@ -1344,16 +815,12 @@ def _hits_seen(text, known):
 
 def _hits_once(text, known):
     """One round of every rule's hits on `text`: the token patterns (the whole match), the private-key rule's mirror,
-    the known values, the pieces a cut left, and the value patterns (group 1, when the check agrees)."""
+    the known values and the pieces of one a cut left, and the value patterns (group 1, when the check agrees)."""
     spans = [m.span() for rx in _TOKENS for m in rx.finditer(text)]
     if any(t in text for t in MIRROR_TRIGGERS):    # the private-key rule's mirror, on the text reversed: a key with no
         n = len(text)                                # BEGIN line (claude-scrub's raw_hits)
         spans += [(n - m.end(), n - m.start()) for m in MIRROR_RX.finditer(text[::-1])]
-    _, values, pieces, _ = _known(tuple(known))
-    if values is not None:
-        spans += [m.span() for m in values.finditer(text)]
-    if pieces is not None:
-        spans += _piece_spans(text, pieces)
+    spans += _known_spans(text, known)
     for rx, check in _VALUES:
         spans += [m.span(1) for m in rx.finditer(text) if not check or check(m.group(1))]
     return spans
@@ -1442,11 +909,9 @@ def cut(text, limit, known=()):
 
 
 def _reach(known):
-    """How far around a cut its spans are looked for: CUT_REACH, or as far as the longest known value can reach in
-    any encoding (each ASCII letter or digit 1, it is always itself; every other character ENCODED_MAX), so an
-    unlabelled value longer than CUT_REACH (a passphrase line of 9 KB) is whole in the window, and a long base64 line
-    costs no more than its own length."""
-    return max(CUT_REACH, _known(tuple(known))[3])
+    """How far around a cut its spans are looked for: CUT_REACH, or the longest form of a known value when that is more
+    (an unlabelled passphrase line of 20 KB), so such a value is whole in the window."""
+    return max([CUT_REACH, *map(len, _known(tuple(known))[0])])
 
 
 def _covered(span, spans):
