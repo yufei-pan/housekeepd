@@ -471,7 +471,8 @@ class Proposals:
         texts = {path: text for path, (_, text) in here.items()}
         old = {} if base is None else {p: t for p, (_, t) in _texts(self._frozen(base["id"])).items()}
         diff, undiffed = ("", []) if new else _diff(old, texts)
-        facts = self._facts(name, folder) if here else {}
+        tool = self._load(name, folder) if here else None
+        facts = self._facts(tool) if here else {}
         against = {x: self._replaced_diff(x, texts) for x in replaces}
         undiffed += [p for _, whole in against.values() for p in whole if p not in undiffed]
         return {"id": row["id"], "name": name, "state": row["state"], "new": new, "words": words,
@@ -481,15 +482,14 @@ class Proposals:
                           for path, (mode, text) in here.items()],
                 "diff": diff, "undiffed": undiffed,
                 "replaces": [{"name": x, "diff": d} for x, (d, _) in against.items()],
-                "follows": self._follows(name, replaces, facts.get("auto", True)), "reason": row["reason"] or ""}
+                "follows": self._follows(name, replaces, tool), "reason": row["reason"] or ""}
 
-    def _facts(self, name, folder):
-        tool = self._load(name, folder)
+    def _facts(self, tool):
         return {"changes": tool.changes, "needs_confirm": tool.needs_confirm, "auto": tool.auto,
                 "person_only": tool.person_only, "page_only": tool.page_only, "hosts": tool.hosts,
                 "user": tool.user, "run_on": tool.run_on, "here": self.engine.here, "schedule": _schedule(tool.every),
-                "scheduled": self.engine._schedulable(tool), "belt": bool(triage.belt({name: tool})),
-                "card": tool.card, "timeout": tool.timeout, "params": toolspec.inventory({name: tool})[0]["params"]}
+                "scheduled": self.engine._schedulable(tool), "belt": bool(triage.belt({tool.name: tool})),
+                "card": tool.card, "timeout": tool.timeout, "params": toolspec.inventory({tool.name: tool})[0]["params"]}
 
     def _replaced_diff(self, name, texts):
         """(the diff against an installed repo tool, the proposal's files too large to diff)."""
@@ -503,15 +503,29 @@ class Proposals:
             return "(%s can't be read: %s)" % (name, e), []
         return _diff(old, texts)
 
-    def _follows(self, name, replaces, auto):
+    def _follows(self, name, replaces, tool):
         """What an Approve sets off, as facts: each comes from how findings, baselines, buttons, the belt and the safe list
         already work. First the active safe-list entries that run this tool: an entry names a tool, not a version of it,
-        so the approved version runs there with no tap (without `auto`, the next run can't start)."""
+        so the approved version runs there with no tap, unless it can't start (`tool`, this version as the frozen copy
+        loads, asked what the safe list asks before a run; with no copy left, only that the entry is active)."""
         cant = 'The safe-list entry "%s" on %s names %s: it hits "can\'t run", which pushes and pauses'
-        out = ['The safe-list entry "%s" on %s is active: once approved, this version runs there by itself, with no tap'
-               % (entry["label"], entry["host"]) if auto else cant % (entry["label"], entry["host"], name)
-               for entry in self.store.entries() if entry["fix_tool"] == name and entry["state"] == "active"]
         engine = self.engine
+        if tool is not None:    # as an Approve leaves it: a tool that is off stays off
+            off = self.store.tool_state(name)
+            tool.off = engine._off_text(off) if off else ""
+        out = []
+        for entry in self.store.entries():
+            if entry["fix_tool"] != name or entry["state"] != "active":
+                continue
+            line = 'The safe-list entry "%s" on %s is active' % (entry["label"], entry["host"])
+            if tool is not None:
+                why = engine.safe._cant_start(entry, entry["host"], json.loads(entry["fix_args"]), engine.clock(),
+                                              {**engine.tools, name: tool})
+                if why:
+                    line = "%s (%s)" % (cant % (entry["label"], entry["host"], name), why)
+                else:
+                    line += ": once approved, this version runs there by itself, with no tap"
+            out.append(line)
         for x in replaces:
             old = engine.tools.get(x)
             if old is not None and old.changes:

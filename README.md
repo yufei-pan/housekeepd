@@ -368,8 +368,7 @@ runs this instead` for a swap), notes for you, the facts in words (`Says it only
 that` and `Claude can run it with no tap through hk read`, `Runs by itself every 1 h as root on <hosts>` for a tool that
 is scheduled, `Stops after 30 s`; amber for what acts on the hosts with no tap, for a tool Claude can run through
 `hk read`, and for one on triage's belt, which the triage model runs), what follows (first each active auto-fix that
-will run this version with
-no tap), the diffs and every file in full, folded by
+runs this tool: that this version will run with no tap, or why it can't run), the diffs and every file in full, folded by
 file, each fold giving its line count.
 **Approve** asks once; **Reject** takes an optional reason. A tool case has no Dismiss. The **Tools** list has **Turn off**
 (asks once) and **Turn on** on every tool's row, **Remove** (asks once) on a tool an agent wrote, and says why a tool is
