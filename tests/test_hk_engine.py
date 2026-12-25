@@ -13,7 +13,8 @@ import pytest
 from hk_testlib import HOSTS_TOML, make_tool, wait_until
 from hkcore.cases import HOG_AGAIN_S, WAIT_S
 from hkcore.config import AgentConfig, Config, find_host, load_hosts
-from hkcore.engine import DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, UNREACHABLE, UNREACHABLE_AFTER_S, Engine, fold_notes
+from hkcore.engine import (DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, METRICS_MAX, UNREACHABLE, UNREACHABLE_AFTER_S, Engine,
+                           fold_notes)
 from hkcore.notify import digest_text
 from hkcore.runner import RunResult
 from hkcore.store import Store
@@ -733,6 +734,46 @@ def test_metrics_are_stored_per_host(engine):
     assert engine.store.history("host.cpu_pct", "router", t - 10, t + 10) == [(t, 12.5, 12.5, 12.5)]
     assert engine.store.history("host.cpu_pct", "vps", 0, t + 10) == []
     assert engine.store.metric_hosts("host.mem_pct") == ["router"]
+
+
+def _metrics(n):
+    return "```metrics\n" + "".join("m%04d %d\n" % (i, i) for i in range(n)) + "```\n"
+
+
+def test_a_run_stores_the_first_500_metrics_and_its_card_says_when_there_were_more(engine):
+    feed(engine, "host", "vps", ["warn [disk:/] disk 91%"], extra=_metrics(METRICS_MAX))
+    names = ["host.m%04d" % i for i in range(METRICS_MAX)]
+    assert METRICS_MAX == 500 and engine.store.metric_names("vps", "host.m") == names
+    assert "metrics:" not in engine.store.latest("host", "vps")["output"]
+    feed(engine, "host", "router", ["warn [disk:/] disk 91%"], extra=_metrics(METRICS_MAX + 700)[:-4], truncated=True)
+    assert engine.store.metric_names("router", "host.m") == names    # in the order printed
+    output = engine.store.latest("host", "router")["output"]
+    # on top, so a block the run left open can't take the line in
+    assert output.startswith("{{dim:metrics: 1200 in this run, the first 500 kept}}\n\n```status\n")
+    assert level_of(engine, "router", "disk:/") == "warn"    # the rest of the run counts
+
+
+def test_a_tool_has_a_bounded_number_of_findings_open_on_a_host_and_a_run_with_more_closes_nothing(engine, monkeypatch):
+    monkeypatch.setattr("hkcore.engine.FINDINGS_MAX", 10)
+
+    def open_keys():
+        return [r["key"] for r in engine.store.open_findings() if (r["tool"], r["host"]) == ("host", "vps")]
+    old = ["warn [old:1] one", "warn [old:2] two"]
+    feed(engine, "host", "vps", old)
+    many = ["warn [k:%02d] x" % i for i in range(13)]
+    for _ in range(3):    # past the two misses that close a finding
+        feed(engine, "host", "vps", many + ["fail [old:2] worse"])
+    want = ["old:1", "old:2"] + ["k:%02d" % i for i in range(8)]
+    assert sorted(open_keys()) == sorted(want)    # the first new ones, in the order printed; old:1 did not close
+    assert level_of(engine, "vps", "old:2") == "fail"    # one that is open counts wherever the run prints it
+    output = engine.store.latest("host", "vps")["output"]
+    assert output.startswith("{{dim:findings: 14 in this run, 9 kept: at most 10 are open at once}}\n\n```status\n")
+    feed(engine, "host", "vps", ["warn [other:%d] x" % i for i in range(3)])    # new keys on every run: none opens
+    assert len(open_keys()) == 10 and not [k for k in open_keys() if k.startswith("other")]
+    for _ in range(2):    # a whole run again: what it does not print closes as ever
+        feed(engine, "host", "vps", old)
+    assert open_keys() == ["old:1", "old:2"]
+    assert "findings:" not in engine.store.latest("host", "vps")["output"]
 
 
 def test_failed_runs_store_no_metrics(engine):

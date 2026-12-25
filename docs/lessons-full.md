@@ -2633,3 +2633,21 @@ entries go last, in the same commit as the change:
   carry the reason, show them as its reason fields would be shown. This is 2026-11-05 "A label from outside is data, not
   a name", for a label that is missing, and RULES' "An absence counts as evidence only when the source was asked and
   answered".
+
+## 2026-12-24 What one run or one answer may add is counted where it is stored, and the card says what was left out
+- Changed: a scheduled run stores its first 500 metrics (`engine.METRICS_MAX`), and a tool has at most 1000 findings open
+  on one host (`engine.FINDINGS_MAX`). A run that brings more opens the first new ones up to that, and counts as a run cut
+  off at the output cap: it closes nothing. The card's first line says either: `metrics: 1200 in this run, the first 500
+  kept`, `findings: 1400 in this run, 1000 kept: at most 1000 are open at once`. The triage model's answer got its bounds
+  in the same change: 1 MiB, and the request's time for the whole of it. The ids a daily look's `resolved` names that are
+  no open item of a look share one line on the look's case; before, each had its own.
+- Why we had to change: a review asked, for each source, how much one run or one answer may add to the store, and for
+  metrics, findings and the ids a model names the only answer was the number of bytes read. The most the real tools and the
+  real model brought by then: 101 metrics a run, 39 findings a run, 145 findings open at once for one tool and host, and an
+  answer of 6,188 bytes.
+- Original design was wrong because: it took a limit on the bytes read for a limit on the work and the store that follow.
+  A row of its own costs far more than the few bytes that ask for it.
+- Lesson: bound the count where it is stored, at one place, from the most the real thing ever brought, with room, and say
+  on the same screen what was left out. Where a cut or silent source closes nothing (2026-11-01, "a tool's exit 3 means
+  incomplete"), a limit on each run alone adds up without end: count what is already open toward it. This is 2026-11-07
+  "A number has a reason, and a cap waits for a problem", for a cap whose problem has come.

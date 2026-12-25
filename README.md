@@ -1010,6 +1010,8 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   whole run); the key of one member of a group holds nothing. Use it for a state that lasts until it is
   fixed or ends by itself (the host card's mount that does not answer: until it answers or is restarted), where exit 3
   would hold the whole card that long.
+- housekeepd keeps a run's first 500 metrics, and a tool has at most 1000 findings open on one host. A run with more says
+  so on its card's first line, and one with more findings closes none.
 - `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first.
 - A finding can be marked `kind="security"`, `"hog"` or `"detector"`, with `hold=` for a hog and `known=` for an
   item in the first baseline, and `again=` for an item seen before that is back with no open security finding (default
@@ -1556,7 +1558,9 @@ Each is explained in `docs/limitations.md`.
   the host's whatever its root, and one that chroots itself into a folder of the host's own tree (avahi) is the host's
   in any mount namespace while that folder stands.
 - A run whose output passes the 1 MiB output cap is cut off: what it printed counts, and nothing closes for being
-  missing until a whole run (not in `docs/limitations.md`: `docs/design.md`, "Closing", explains it).
+  missing until a whole run. A run that would take a tool past 1000 open findings on one host counts as cut off too, and
+  a run stores its first 500 metrics; the card's first line says so for either (not in `docs/limitations.md`:
+  `docs/design.md`, "Closing", explains it).
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port (unless
   its package counts as live another way: a setuid or setgid file, scripts or architecture-independent files, or a file

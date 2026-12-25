@@ -46,6 +46,10 @@ DEBOUNCE_RUNS = 2
 UNREACHABLE_AFTER_S = 180
 #   three 60 s runs: it filtered the one-run blips and let every real outage (373 s and longer) through
 EVENT_KEEP_S = 86400
+METRICS_MAX = 500    # metrics one run stores. The most a real run stored is 101 (the host card's, 2026-12-24): five times that
+#   leaves room for a bigger host
+FINDINGS_MAX = 1000    # findings a tool has open on one host. The most a real run printed is 39, and the most ever open at once
+#   for one tool and host was 145 (2026-12-24)
 EVENT_HOST = re.compile(r"[A-Za-z0-9._-]{1,64}")    # a host name an event may bring that nobody configured
 
 GREY = "hk:grey"
@@ -1037,19 +1041,31 @@ class Engine:
         the group's row, and its members with it, when the run prints none of them (a run that prints one makes the
         group a printed finding, and the group's drop of the members it did not print (`set_group`) follows the
         run-wide answer alone); the key of one member of a group holds nothing. No shipped tool prints `unknown` for a
-        member."""
+        member.
+        A run stores its first METRICS_MAX metrics, and opens findings only up to FINDINGS_MAX open ones for its tool and
+        host: one that brings more counts as cut off. The card says either on its first line: at the end, a block the run
+        left open would take the line in."""
         unsure = _could_not_tell(r)    # an ok or incomplete run: incomplete, cut off, or ""
         parsed = parse(r.output)
-        if parsed.metrics:
-            self.store.add_samples(tool.name, host.name, parsed.metrics, now)
-        self.store.set_latest(tool.name, host.name, run_id, r.output, now, None, None, detail=r.detail,
-                              exit=r.exit)
-        self._unsure[(tool.name, host.name)] = unsure    # always the answer of the run latest.run_id names
-        if r.rows is not None and tool.name == INVENTORY_TOOL:    # another tool's block can't close the host's rows
-            self.store.inventory_apply(host.name, r.rows, r.rows_whole and not unsure, now)
+        said, metrics = "", dict(list(parsed.metrics.items())[:METRICS_MAX])
+        if metrics:
+            self.store.add_samples(tool.name, host.name, metrics, now)
+        if len(parsed.metrics) > METRICS_MAX:
+            said += "{{dim:metrics: %d in this run, the first %d kept}}\n\n" % (len(parsed.metrics), METRICS_MAX)
         current = _printed(parsed)
         rows = {row["ident"]: row for row in self.store.open_findings()
                 if row["tool"] == tool.name and row["host"] == host.name}
+        extra = [ident for ident in current if ident not in rows][max(0, FINDINGS_MAX - len(rows)):]
+        if extra:
+            unsure = unsure or CUT_OFF
+            said += "{{dim:findings: %d in this run, %d kept: at most %d are open at once}}\n\n" % (
+                len(current), len(current) - len(extra), FINDINGS_MAX)
+            for ident in extra:
+                del current[ident]
+        self.store.set_latest(tool.name, host.name, run_id, said + r.output, now, None, None, detail=r.detail, exit=r.exit)
+        self._unsure[(tool.name, host.name)] = unsure    # always the answer of the run latest.run_id names
+        if r.rows is not None and tool.name == INVENTORY_TOOL:    # another tool's block can't close the host's rows
+            self.store.inventory_apply(host.name, r.rows, r.rows_whole and not unsure, now)
         if GREY in rows:
             self._close(rows[GREY], now)
         expected = self._baseline(tool, host, current, rows, r.incomplete, now)
