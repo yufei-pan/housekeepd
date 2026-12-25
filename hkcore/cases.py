@@ -49,11 +49,11 @@ FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this lo
 #   the maintainer's pick (2026-11-07): a push read the next morning still works (the one fix code used in the
 #   measured week was used 173 s after it was issued)
 ASK_IDLE_CLOSE_S = 7 * 86400    # an idle ask with no open prompt closes after this long with no new line
-#   a week with no line. Not measured: the longest of 24 asks (2026-11-02 to 11-14) was open 0.8 days, so none came
-#   near it; look again about 2026-12-14
+#   a week with no line. No ask came near it: the longest of 41 (to 2026-12-25) was open 0.8 days. What it does end is
+#   accepted suggestions nobody closed (IDEA_DONE_IDLE): 25 of 57 by then
 ASK_CODE_TTL_S = 86400    # an Ask Claude button's code lasts this long
 #   a day, like a fix code (the maintainer's pick, 2026-11-07: a push read the next morning still works). Not
-#   measured: none of 199 codes issued (2026-11-02 to 11-14) was used; look again at the first one used
+#   measured: none of the 446 codes in the store on 2026-12-25 was ever used
 ASK_LABEL = "Ask Claude"
 TEXT_MAX = 16384    # bytes of typed words an ask takes; here so `hk` can read it: it can't import the agent
 #   16 times the longest measured ask (2,696 bytes, p95 965)
@@ -63,7 +63,7 @@ EXCERPT_MAX = 16384    # bytes of a capture's excerpt kept on its case
 #   the sender's own cap is 16 KiB too, so the whole event stays under the route's 64 KiB
 SENT_HOST_MAX = 253    # characters of the host name an event's sender gave: the longest a DNS name can be (RFC 1035)
 HOST_NOTES_MAX = 8192    # bytes (UTF-8) of one host's notes for the triage model
-#   not measured: one host has notes, 361 bytes (2026-11-14); look again about 2026-12-14
+#   over 4 times the longest of three hosts' notes, 1,694 bytes (2026-12-25)
 TITLE_IN_NOTE = 80    # characters of a case title quoted in a Noise or Should-have-pushed line
 FIX_GONE = "this fix was already used or has expired"
 FIX_CHANGED = "this fix has changed: open the case for the current one"
@@ -103,8 +103,8 @@ AFTER_WORDS = {"today": 0, "tomorrow": 1}
 
 IDEA_KEY = re.compile(r"[a-z0-9][a-z0-9:._-]{0,80}")    # a suggestion's key, once read tolerantly (idea_key)
 IDEA_EXPIRE_S = 30 * 86400    # a waiting suggestion closes `expired` this long after its last timeline line
-#   a month, the scout design's line. Not measured: the oldest suggestion is 8 days old (2026-11-14), so none has
-#   come near it; look again about 2026-12-14
+#   a month, the scout design's line: twice the longest any of 57 suggestions waited for its first tap, 14.8 days
+#   (2026-12-25; the median is 2.8)
 DISMISS_REASON_MAX = 500    # characters of a Dismiss's (or a Resolve's) reason kept, a longer one cut and marked with `…`
 #   104 of the 111 kept by 2026-12-25 were shorter
 RESOLVED_BY_USER = "resolved by the user"    # a case the user's word closed as fixed: never `dismissed`

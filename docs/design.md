@@ -2919,9 +2919,11 @@ it; the scout reviews it, through `listeners:<host>`.
 `notify.Notifier.queue()` only writes a row; `pump()` sends on its own thread. Rows survive a restart.
 
 - At most 4 pushes per 10 minutes (`WINDOW_MAX`, `WINDOW_S`: notification flood control, the user's choice of
-  2026-11-07). The rest merge into one summary push, which names every security alert by title and has no buttons. A
-  prompt's push (kind `prompt`) and the digest neither count toward it nor wait for it (`WINDOW_FREE`): a person is
-  blocked on a prompt, and a summary can't carry its Allow. In the measured week only prompts were ever held by it.
+  2026-11-07). The rest merge into one summary push, which has no buttons. It lists their titles, security alerts first,
+  as many as `BODY_MAX` holds (24 in every full one so far), and its last line says how many more the page has
+  (`notify.summary_text`). A prompt's push (kind `prompt`) and the digest neither count toward the 4 nor wait for them
+  (`WINDOW_FREE`): a person is blocked on a prompt, and a summary can't carry its Allow. In the measured week only prompts
+  were ever held by it.
 - The pump runs every second (`PUMP_S`): at 15 s every push waited 9.4 s at the median for it.
 - **A group's case** pushes once for each run that brings a new member. On an open case that is one more push
   (`CaseBook.group_changed`): the title has the new count and the body starts `<n> more since the last push`. A case
