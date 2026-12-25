@@ -7,8 +7,8 @@ the tool folder to the host, so there is no loader: the probe runs where the fil
 Only GET requests are made, to the server's own /props, /slots and /metrics on 127.0.0.1, never where a reply points.
 Any process can take a model server's name, so its command line and its replies are outside text: no file they name is
 opened (a server that wants an API key shows as that), a port is digits, a reply has a size and a time, and a value of
-another kind counts as not there. The readers take the roots they read (`sys_root`, `proc_root`) and the HTTP and lspci
-functions, so the tests feed them fixtures."""
+another kind counts as not there. The readers take the roots they read (`sys_root`, and `proc_root`, a folder named
+`proc`) and the HTTP and lspci functions, so the tests feed them fixtures."""
 import glob
 import http.client
 import json
@@ -33,13 +33,14 @@ TEMP_RED_C = (("edge", "edge", 92), ("hotspot", "hotspot", 105), ("mem", "memory
 GUFO_NAMES = ("gufo", ".gufo-wrapped")
 GUFO_NON_TEXT = ("tts", "asr", "image", "video")
 GIB = 1024.0 ** 3
-REPLY_MAX = 1 << 20
-#   bytes of one reply: the largest, /props, is a few KB of settings and the model's chat template, tens of KB at most
+REPLY_MAX = 1 << 18
+#   bytes of one reply: 14 times the largest real one, a model server's /metrics of 18 KB
 ASK_S = 5
-#   for all the servers, asked side by side: one that takes its three requests' whole 1 s each is still heard, and the
-#   run stays well inside its 15 s
-SERVERS_MAX = 16
-#   how many are asked, each on a thread of its own, the oldest processes first: a GPU host runs one or two
+#   for all the servers, asked side by side: one that takes its three requests' whole 1 s each is still heard
+SERVERS_MAX = 8
+#   how many are asked, each on a thread of its own, the oldest processes first: a GPU host runs one or two. Eight that
+#   make all the work they can (replies of just under REPLY_MAX, a byte a chunk, "100 Continue" for ever) took a run to
+#   9.4 s at most of its 15 s, on Python 3.9 with the host loaded seven times over (2026-12-25); sixteen took 14.3 s there
 
 Finding = namedtuple("Finding", "level key text")
 
@@ -338,9 +339,9 @@ def collect_models(servers, get=http_get):
     for engine, port, argv in servers:
         replies = answered.get(port) or [(None, "")] * 3
         props, slots = json_of(*replies[0]), json_of(*replies[1])
-        metrics_text = replies[2][1] if replies[2][0] is not None and 200 <= replies[2][0] < 300 else None
+        metrics = parse_metrics(replies[2][1] if replies[2][0] is not None and 200 <= replies[2][0] < 300 else None)
         statuses = [st for st, _ in replies if st is not None]
-        usable = isinstance(props, dict) or isinstance(slots, list) or bool(parse_metrics(metrics_text))
+        usable = isinstance(props, dict) or isinstance(slots, list) or bool(metrics)
         if not statuses:
             state = "silent"
         elif usable:
@@ -353,7 +354,6 @@ def collect_models(servers, get=http_get):
             state = "odd"
         props = props if isinstance(props, dict) else {}
         slots = [s for s in slots if isinstance(s, dict)] if isinstance(slots, list) else []
-        metrics = parse_metrics(metrics_text)
         path = to_text(props.get("model_path")) or arg_value(argv, ("-m", "--model")) or ""
         alias = to_text(props.get("model_alias")) or arg_value(argv, ("--alias",)) or ""
         ftype = to_text(props.get("model_ftype"))

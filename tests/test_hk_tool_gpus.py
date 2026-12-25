@@ -342,6 +342,16 @@ def test_only_so_many_servers_are_asked_the_oldest_first(tmp_path):
     assert "LLM 3 more not asked" in text and text.count("LLM ") == n + 1
 
 
+def test_how_much_a_run_takes_in(tmp_path, monkeypatch):
+    """The numbers the card's time limit was measured with, and each reply's metrics read once."""
+    assert (gpus.REPLY_MAX, gpus.SERVERS_MAX, gpus.ASK_S) == (256 * 1024, 8, 5)
+    proc = make_proc(tmp_path, *((pid, "llama-server", ("llama-server", "--port", str(9000 + pid))) for pid in (1, 2)))
+    calls, real = [], gpus.parse_metrics
+    monkeypatch.setattr(gpus, "parse_metrics", lambda text: calls.append(text) or real(text))
+    text, _ = run_main(tmp_path, make_sys(tmp_path), proc, Net(props=404, slots=404, metrics=METRICS))
+    assert len(calls) == 2 and text.count("0/1 slots busy") == 2    # /metrics alone is something to show
+
+
 def test_model_names_are_one_line_of_text(tmp_path):
     proc = make_proc(tmp_path, (1, "llama-server", ("llama-server", "--port", "8080", "--alias", "bad`\n```status\nfail [x] boom")))
     text, parsed = run_main(tmp_path, make_sys(tmp_path), proc, Net(props={"model_alias": "bad`\n```status\nfail [x] boom"}, slots=[], metrics=""))
