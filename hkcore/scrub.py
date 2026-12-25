@@ -2,8 +2,7 @@ r"""Secret patterns out of text that leaves this machine or housekeepd: every pu
 answer of the API (web.py's door, `redact_tree`).
 
 It is built against accidental leaks, with simple rules; the shapes it doesn't cover are in docs/limitations.md. Every
-rule looks at the same text, its terminal codes out (_without_codes; a text that holds one is read with each as a space
-too), never at another rule's result, and what redact() hides is the union of their hits:
+rule looks at the text, never at another rule's result, and what redact() hides is the union of their hits (_spans):
 - a known value (`known`: the config's secrets and what secretfiles reads) in each form a writer gives it, and the start or
   end of one that a cut left (_known_spans);
 - a private key (key_spans);
@@ -24,23 +23,18 @@ from hkcore.blocks import one_line, strip_spans
 
 REDACTED = "[redacted]"
 KNOWN_MIN = 6        # a `known` value shorter than this is skipped: it would wipe ordinary words
-# A cut that isn't scrub.cut (cut_bytes, a [:n], `head -c`) can leave the start or the end of a known value. In each form of
-# a key-shaped one, this many characters or more of its start with no key's character right after, or of its end with none
-# right before, are hidden too (_cut_spans). 16: the shortest value that looks like a key (below), and longer than the start
-# every key of a vendor shares (`sk-ant-api03-` is 13; only PyPI's, 20, is longer).
+# A cut (cut_bytes, a [:n], `head -c`) can leave a known value's start or end: of a key-shaped one, this many characters or
+# more, with no key's character on the cut side (_cut_spans; backwards, a JSON escape's `\n` is none). 16: the shortest
+# key-shaped value, over what a vendor's keys share (`sk-ant-api03-` is 13; only PyPI's, 20, is longer).
 PIECE_MIN = 16
-# The cut side of a piece: what follows a start, and, the text read backwards, what stands before an end, where the letter
-# of a JSON escape (`\n`) is no key's character.
 _HEAD_END = re.compile(r"(?![A-Za-z0-9+/_-])")
 _TAIL_END = re.compile(r"[nrt]\\|(?![A-Za-z0-9+/_-])")
 # What a key looks like (key_shaped): 16 or more of a key's characters, its padding counted (a docker `auth` of 14 and
 # `==`), with a run of 12 or more letters and digits that holds both. 16: under the shortest key format the rules know (an
 # AWS key id is 20). 12 keeps a uuid4's last group and most random tokens, and of the model ids, regions, project ids and
-# paths measured only `postgresql16` has such a run. A dot and a tilde are a key's too (Discord, Vault, Azure), unless the
-# value holds a name's end: a hostname, a file name, a host and a path.
+# paths measured only `postgresql16` has such a run. A dot and `~` are a key's too (Discord, Vault, Azure), unless the value
+# holds a name's end (a host or a file name; 18: the longest letters-only top-level domain; `xn--`: punycode).
 _KEY_SHAPE = re.compile(r"(?=.{16})[A-Za-z0-9+/_.~-]+=*")
-# A dot and letters, then the end, a trailing dot or a `/`. 18: the longest letters-only top-level domain in the IANA root
-# zone; `xn--` and up to 59 more is a punycode label.
 _NAME_END = re.compile(r"\.(?:[A-Za-z]{1,18}|xn--[A-Za-z0-9-]{1,59})(?:/|\.?\Z)")
 _KEY_RUN = re.compile(r"[A-Za-z0-9]{12,}")
 
@@ -231,9 +225,8 @@ _KEY_PARTS = re.compile(
     r"|(?:\\[nrt]|(?<![A-Za-z0-9+/]))((?=[A-Za-z0-9+/=]{12})(?![A-Za-z0-9+/]{1,11}+=[A-Za-z0-9+/])"
     r"(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])[A-Za-z0-9+/]++={0,2})"
     r"|DEK-Info:")    # an encrypted traditional key's header, between its BEGIN line and its first line
-# A run this long is a key's line, so the walk goes on from it. 48: over a key fingerprint's 43 characters, which are no
-# key's line and stand all through an ssh server's log; a key's own lines are 64 (PEM) or 70 (OpenSSH).
-KEY_LINE = 48
+# A run this long is a key's line, so the walk goes on from it. 48: over a key fingerprint's 43 (an ssh server's log is
+KEY_LINE = 48    # full of them), under a key's own lines (PEM's 64, OpenSSH's 70).
 # How far from an armour line or a key's line the next run may start. 4,096: of the reaches measured from 1,024 to 12,288 the
 # smallest at which no line of 23 types of throwaway keys shows in the tests' 17 shapes, nor in journalctl's JSON at the
 # size of the largest real entries (1,606 characters each; that JSON inside another JSON string shows a few). A longer one
@@ -280,6 +273,7 @@ def key_shaped(v):
 
 
 _TOKENS = [re.compile(p) for _, p in TOKEN_RULES]
+_HASH = re.compile(dict(TOKEN_RULES)["password-hash"])
 _VALUES = [(re.compile(p), check) for _, p, check in VALUE_RULES]
 # The shortest text any rule can change: a known value of KNOWN_MIN characters. Every pattern needs more (its shortest
 # match is 9, `url-password`'s `a://:xxx@`); a test computes that from the rules, so adding a shorter rule fails there.
@@ -304,31 +298,24 @@ def _forms(v):
             *urls, *(re.sub("%..", lambda m: m.group().lower(), u) for u in urls)}
 
 
-_HASH = re.compile(dict(TOKEN_RULES)["password-hash"])
-
-
 # Two sets: the daemon asks only for the live one (Config.secrets(), one equal tuple until a secret file changes) and
 # for none (a redact with no known values).
 @functools.lru_cache(maxsize=2)
 def _known(known):
-    """`known` (a tuple) as (the forms looked for whole; every form of the values that look like a key, each as (the form,
-    the form backwards, how much of its start a cut must leave)). Only such a value has pieces: the start of a
-    `NAME=value` line is the name."""
-    whole, cuts = set(), {}
+    """`known` (a tuple) as every form of every value, each with how much of its start a cut must leave to be hidden: all of
+    it, but for a value that looks like a key (the start of a `NAME=value` line is the name)."""
+    forms = {}
     for v in {str(k) for k in known if k and len(str(k)) >= KNOWN_MIN}:
-        if not key_shaped(v):
-            whole |= _forms(v)
-            continue
-        m = _HASH.fullmatch(v)
+        keyed, m = key_shaped(v), _HASH.fullmatch(v)
         public = _forms(v[:m.end(m.lastgroup)]) if m else {""}    # a password hash's parameters are no piece of it
-        for form in _forms(v):
-            cuts[form] = PIECE_MIN + max((len(p) for p in public if form.startswith(p)), default=0)
-    return tuple(whole - cuts.keys()), tuple((form, form[::-1], least) for form, least in cuts.items())
+        for f in _forms(v):
+            least = PIECE_MIN + max((len(p) for p in public if f.startswith(p)), default=0) if keyed else len(f)
+            forms[f] = min(least, forms.get(f, len(f)))
+    return tuple(forms.items())
 
 
 def _cut_spans(text, form, least, end):
-    """Where `text` holds `form`, or its first `least` characters or more with `end` right after them (a cut). One pass:
-    after a hit the next is looked for where its start would reach past that hit."""
+    """Where `text` holds `form`, or its first `least` characters or more with `end` right after them (a cut)."""
     start = form[:least]
     at = text.find(start)
     while at >= 0:
@@ -337,22 +324,17 @@ def _cut_spans(text, form, least, end):
             n += 1
         if n == len(form) or end.match(text, at + n):
             yield at, at + n
-        at = text.find(start, at + n - len(start) + 1)
+        # on: past a whole form; else where a start would reach past this hit
+        at = text.find(start, at + (n if n == len(form) else n - len(start) + 1))
 
 
 def _known_spans(text, known):
     """Where `text` holds a known value in one of its forms, or a piece of one that a cut left."""
-    whole, keys = _known(tuple(known))
-    spans = []
-    for form in whole:
-        at = text.find(form)
-        while at >= 0:
-            spans.append((at, at + len(form)))
-            at = text.find(form, at + len(form))
-    back = text[::-1] if keys else ""
-    for form, mirror, least in keys:
+    back, spans = text[::-1], []
+    for form, least in _known(tuple(known)):
         spans += _cut_spans(text, form, least, _HEAD_END)
-        spans += [(len(text) - y, len(text) - x) for x, y in _cut_spans(back, mirror, PIECE_MIN, _TAIL_END)]
+        if least < len(form):    # a key's: its end too, the text and the form read backwards
+            spans += [(len(text) - y, len(text) - x) for x, y in _cut_spans(back, form[::-1], PIECE_MIN, _TAIL_END)]
     return spans
 
 
@@ -438,20 +420,17 @@ class Door:
         return out
 
 
-# Terminal codes: colours, cursor moves and the other CSI sequences (their ESC raw or as JSON writes it, or the 8-bit
-# CSI), a character set's name (`tput sgr0` prints one), a window title or a link (OSC, up to what ends it), and a colour
-# spelled out (`^[[33m`, `\x1b[33m`, `\e[33m`, `\033[33m`).
+# Terminal codes: CSI sequences (colours, cursor moves; ESC raw or as JSON writes it, or the 8-bit CSI), a character set's
+# name (`tput sgr0`), a window title or a link (OSC), and a colour spelled out (`^[[33m`, `\x1b[33m`, `\e[33m`, `\033[33m`).
 _ESC = r"(?:\x1b|(?<!\\)\\++u001[bB])"
 _CODES = re.compile(
     r"(?=[\x1b\x9b\\^])(?:" + _ESC + r"(?:\[[0-?]*[ -/]*[@-~]|[()][0-9A-Za-z]"
     r"|\][^\x07\x1b\\\n]*+(?:\x07|\\++u0007|" + _ESC + r"\\+))"
     r"|\x9b[0-?]*[ -/]*[@-~]|(?:\^\[|(?<!\\)\\++(?:x1[bB]|033|e))\[[0-9;]*m)")
-_OSC = re.compile(r"(?:\x1b|u001[bB])\]")    # a title or a link: what it holds is out with its code
 
 
 def _without_codes(text, edge=""):
-    """`text` with each of its terminal codes replaced by `edge`, and a function from a place in that to its place in
-    `text`."""
+    """`text` with each terminal code replaced by `edge`, and a function from a place in that to its place in `text`."""
     parts, starts, moved, at, n = [], [0], [0], 0, 0
     for m in _CODES.finditer(text):
         parts.append(text[at:m.start()])
@@ -462,29 +441,22 @@ def _without_codes(text, edge=""):
     return edge.join(parts + [text[at:]]), lambda p: p + moved[bisect.bisect_right(starts, p) - 1]
 
 
-def _hits(text, known, left):
-    """Every rule's hits on `text`, and how far past its end a private key still open there reaches."""
-    hits, left = key_spans(text, left)
-    hits += [m.span() for rx in _TOKENS for m in rx.finditer(text)] + _known_spans(text, known)
-    for rx, check in _VALUES:
-        hits += [m.span(1) for m in rx.finditer(text) if m.lastindex == 1 and check(m.group(1))]
-    return hits, left
-
-
 def _spans(text, known, left=0):
     """Where `text` holds a secret: every rule's hits, those that overlap or touch made one span, in order; and how far a
     private key still open at its end reaches (key_spans, which takes `left` too). The rules read the text with its
-    terminal codes out, so a value that a code splits is whole (grep's colour on a common letter, bat's in pieces); where
-    it holds one, again with each code as a space, so a code that is all that stands between a word and a key glues neither
-    to the other; and where it holds a title or a link, as it came too, for a secret in a link's address."""
+    terminal codes out, so a value a code splits is whole; where it holds one, again with each as a space, so a code glues
+    no word to a key; and where it holds a title or a link, as it came too, for a secret in a link's address."""
     views = [_without_codes(text)]
     if views[0][0] != text:
         views.append(_without_codes(text, " "))
-        if _OSC.search(text):
+        if re.search(r"(?:\x1b|u001[bB])\]", text):    # an OSC code, whose own text is out of both
             views.append((text, lambda p: p))
     hits, reach = [], 0
     for view, place in views:
-        found, still = _hits(view, known, left)
+        found, still = key_spans(view, left)
+        found += [m.span() for rx in _TOKENS for m in rx.finditer(view)] + _known_spans(view, known)
+        for rx, check in _VALUES:
+            found += [m.span(1) for m in rx.finditer(view) if m.lastindex == 1 and check(m.group(1))]
         hits += [(place(x), place(y - 1) + 1) for x, y in found]
         reach = max(reach, still)
     spans = []
