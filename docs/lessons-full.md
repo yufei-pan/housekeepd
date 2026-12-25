@@ -2970,7 +2970,8 @@ entries go last, in the same commit as the change:
   between its lines stay: a key printed over 27 lines shows 27 markers, not one. A run's live output holds nothing back: each
   line goes out as it comes, a key in it hidden from its BEGIN or its first line on. Text cut before it is stored is cut as
   the door shows it, not at the start of a secret. Public material in a key folder is told by one pattern. The rules' extra
-  rounds, the decoding of mixed encodings and most ways to spell a colour code are gone.
+  rounds and the decoding of mixed encodings are gone; a terminal code is read out of the text, or as a space, whatever
+  it colours or moves.
 - Why we had to change: over 51 days and 40,000 stored texts the redaction had hidden one thing, by a plain rule. The parts for
   rare shapes had hidden nothing, and the last fixes to them were for what they did wrong: words hidden as pieces of a key,
   every line between two runs of base64 gone, a listing held back until its run ended. The maintainer, 2026-11-13: "We do not

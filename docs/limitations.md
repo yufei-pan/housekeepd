@@ -1043,8 +1043,8 @@ change takes it. Reviewers read this first and don't raise these again.
   - encoded or dumped: base64 of a value or of a key file (docker's `auths`, `kubectl get secret -o yaml` under a plain
     name; the likeliest to happen), hex, a dump, a Python bytes literal with its letters escaped, a private key as raw
     binary or as its numbers (`openssl pkey -text`, a JWK's `d`), `cat -v` of one;
-  - written in two encodings at once (HTML inside a URL), or split by a terminal code that is spelled out (`\e[31m`,
-    `^[[31m`);
+  - written in two encodings at once (HTML inside a URL), or split by a terminal code that is spelled out and is no
+    colour (`^[[20G`, a spelled-out title or link);
   - a part of a stored value: under 16 characters, from its middle, with more output glued onto its cut end, or of a value
     that doesn't look like a key (a password with a symbol, a random token with no run of 12 letters and digits that holds
     both, one that ends as a host or a file name does);

@@ -3147,11 +3147,15 @@ accidental leaks, with simple rules (the user, 2026-11-13: "We do not cover ever
 getting complicated, drop it. Only build the simple stuff."); what it doesn't cover is in `docs/limitations.md`. Every
 rule (the known values and the pieces of them a cut left, the private keys, the token rules, the value rules) looks at
 the same text, never at another rule's result, and what `scrub.redact` hides is the union of their hits, hits that
-overlap or touch one span (`scrub._spans`). So the rules have no order, and one pass is enough. That text is the one
-given with its terminal codes out (`scrub._without_codes`: colours and other CSI sequences, and the character set's name
-`tput sgr0` prints, their ESC raw or as JSON writes it), each hit mapped back: a value a code splits is whole there (grep
-`--color` on a common letter, bat colouring a value in pieces), and a token right after a code starts where its rule
-looks. A code inside a hidden value goes with it; every other one stays.
+overlap or touch one span (`scrub._spans`). So the rules have no order, and one pass is enough. That text is read with
+its terminal codes out (`scrub._without_codes`: colours, cursor moves and the other CSI sequences, their ESC raw, as
+JSON writes it or as the 8-bit CSI, the character set's name `tput sgr0` prints, window titles and links, and a colour
+spelled out as `^[[33m`, `\x1b[33m`, `\e[33m` or `\033[33m`), so a value a code splits is whole there (grep `--color` on a
+common letter, bat colouring a value in pieces). A text that holds a code is read once more with each code as a space,
+so a code that is all that stands between a word and a key glues neither to the
+other (a token right after a coloured word, a cursor move where a space would be); one that holds a window title or a
+link is read as it came as well, for a secret in a link's address. Each hit is mapped back to the text.
+A code inside a hidden value goes with it; every other one stays.
 
 A **private key** in text is runs of base64 near its armour lines, whatever stands between the runs: a journal's prefix
 or a quote mark on every line, a colour, JSON's escapes, another service's lines. So a key is found by a walk over the

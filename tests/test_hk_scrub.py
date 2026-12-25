@@ -1044,9 +1044,58 @@ def test_a_colour_splits_no_value_and_hides_no_start_of_one():
         assert out.count(M) == len(body) and _shows(body, scrub._without_codes(out)[0]) == [] and out == _streamed(text, 7)
 
 
+# Codes of every kind the views take out: colour, cursor move, `tput sgr0`, JSON's, a title, a link, the 8-bit CSI, and a
+# colour spelled out
+_EVERY_CODE = ("\x1b[0m", "\x1b[20G", "\x1b(B\x1b[m", "\\u001b[0m", "\x1b]0;title\x07", "\x1b]8;;https://h.example\x1b\\",
+               "\x9b0m", "^[[0m", "\\x1b[33m", "\\e[31m", "\\033[1;33m")
+
+
+def test_a_code_that_is_all_that_stands_between_a_word_and_a_key_glues_neither():
+    """A token or a password whose rule refuses a letter before it, right behind a word with only a terminal code between;
+    a cursor move where a space would be; and a key line of no armour after a coloured word. Door and stream."""
+    toks = ["hf" "_" + _r(34), "xa" "i-" + _r(48), "r8" "_" + _r(36), "AQ." + _r(48), "sk" "_live_" + _r(28), "sk" "-" + _r(40),
+            "AK" "IA" + _r(16, _string.ascii_uppercase + _string.digits), "Aa1bc" + "-Bb2cd-Cc3de-Dd4ef-Ee5fg"]
+    der = "MIIEvQ" + "IBADANBgkqhkiG9w0BAQEFAASC" + _runs(1, 35, 32)[0]
+    for code in _EVERY_CODE:
+        for secret in toks + [der]:
+            text = "host01word" + code + secret + " end\n"
+            out = redact(text)
+            assert secret not in out and M in out and out == _streamed(text, 7), (code, secret[:4])
+        pw = "Zq7" + _r(14)
+        for text in ("password" + code + pw, "x password" + code + pw + " y"):
+            assert pw not in redact(text), (code, text)
+    pw, tok = "Zq7" + _r(14), "sk" "_live_" + _r(28)
+    for text, secret in (("mysql -u x\x1b[10G-p" + pw + " db", pw), ("host\x1b[10Gpassword " + pw, pw), ("key\x1b[3C" + tok, tok),
+                         ("token\x1b[20G" + "hf" "_" + _r(34), "hf_")):
+        assert secret not in redact(text), text
+    # a code after a key, and one before the word of the next: the edge is kept on both sides
+    key = "AK" "IA" + _r(16, _string.ascii_uppercase + _string.digits)
+    assert redact("x " + key + "\x1b[0mOK") == "x " + M + "\x1b[0mOK"
+
+
+def test_a_code_inside_a_stored_value_or_a_link_hides_no_part_of_it():
+    """A stored value with a title, a link, the 8-bit CSI or a spelled-out colour inside it, and a key in a link's address
+    (made up)."""
+    st = "Zq7" + _r(30)
+    for code in _EVERY_CODE:
+        for k in range(12, len(st) - 11, 3):
+            out = redact("x " + st[:k] + code + st[k:] + " y", (st,))
+            assert not _shows_any([st], out, 8) and out.startswith("x ") and out.endswith(" y"), (code, k)
+    tok = "gh" "p_" + _r(36)
+    link = "see \x1b]8;;https://h.example/?token=" + tok + "\x1b\\the log\x1b]8;;\x1b\\ now"
+    out = redact(link)
+    assert tok not in out and out.endswith("the log\x1b]8;;\x1b\\ now")
+
+
+def test_text_that_only_spells_a_bracket_keeps_it():
+    for text in ("grep '^[[:space:]]*#' f", "sed -n '/^[[0-9]]/p' f", r"a regex: ^\e[x] or \x1b[K", "printf '\\e]0;t\\a'"):
+        assert redact(text) == text, text
+
+
 def test_terminal_codes_cost_linear_time():
     import time
-    for unit in ("\x1b[0m", "\x1b[", "\x1b[0;", "\\", "\\u001b[", "\\u001b[0m", "\x1b[0mx"):
+    for unit in ("\x1b[0m", "\x1b[", "\x1b[0;", "\\", "\\u001b[", "\\u001b[0m", "\x1b[0mx", "\x1b]", "\x1b]8;;a", "\x1b]0;a\x07", "\\u001b]",
+                 "^[[", "\\x1b[0;", "\x9b0;"):
         start = time.process_time()
         scrub._without_codes(unit * ((1 << 20) // len(unit)))
         assert time.process_time() - start < 3, unit    # 0.3 s at most here

@@ -2,8 +2,8 @@ r"""Secret patterns out of text that leaves this machine or housekeepd: every pu
 answer of the API (web.py's door, `redact_tree`).
 
 It is built against accidental leaks, with simple rules; the shapes it doesn't cover are in docs/limitations.md. Every
-rule looks at the same text, its terminal codes out (_without_codes), never at another rule's result, and what redact()
-hides is the union of their hits:
+rule looks at the same text, its terminal codes out (_without_codes; a text that holds one is read with each as a space
+too), never at another rule's result, and what redact() hides is the union of their hits:
 - a known value (`known`: the config's secrets and what secretfiles reads) in each form a writer gives it, and the start or
   end of one that a cut left (_known_spans);
 - a private key (key_spans);
@@ -434,40 +434,62 @@ class Door:
         return out
 
 
-# Terminal codes: colours and the other CSI sequences, and a character set's name (`tput sgr0` prints one), their ESC raw or
-# as JSON writes it.
-_CODES = re.compile(r"(?:(?:\x1b|(?<!\\)\\++u001[bB])(?:\[[0-?]*[ -/]*[@-~]|[()][0-9A-Za-z]))+")
+# Terminal codes: colours, cursor moves and the other CSI sequences (their ESC raw or as JSON writes it, or the 8-bit
+# CSI), a character set's name (`tput sgr0` prints one), a window title or a link (OSC, up to what ends it), and a colour
+# spelled out (`^[[33m`, `\x1b[33m`, `\e[33m`, `\033[33m`).
+_ESC = r"(?:\x1b|(?<!\\)\\++u001[bB])"
+_CODES = re.compile(
+    r"(?=[\x1b\x9b\\^])(?:" + _ESC + r"(?:\[[0-?]*[ -/]*[@-~]|[()][0-9A-Za-z]"
+    r"|\][^\x07\x1b\\\n]*+(?:\x07|\\++u0007|" + _ESC + r"\\+))"
+    r"|\x9b[0-?]*[ -/]*[@-~]|(?:\^\[|(?<!\\)\\++(?:x1[bB]|033|e))\[[0-9;]*m)")
+_OSC = re.compile(r"(?:\x1b|u001[bB])\]")    # a title or a link: what it holds is out with its code
 
 
-def _without_codes(text):
-    """`text` with its terminal codes out, and a function from a place in that to its place in `text`. So a value a code
-    splits is whole (grep's colour on a common letter, bat's in pieces), and a token right after one starts where its rule
-    looks."""
-    parts, starts, moved, at = [], [0], [0], 0
+def _without_codes(text, edge=""):
+    """`text` with each of its terminal codes replaced by `edge`, and a function from a place in that to its place in
+    `text`."""
+    parts, starts, moved, at, n = [], [0], [0], 0, 0
     for m in _CODES.finditer(text):
         parts.append(text[at:m.start()])
-        starts.append(starts[-1] + m.start() - at)
+        n += m.start() - at + len(edge)
         at = m.end()
-        moved.append(at - starts[-1])
-    return "".join(parts) + text[at:], lambda p: p + moved[bisect.bisect_right(starts, p) - 1]
+        starts.append(n)
+        moved.append(at - n)
+    return edge.join(parts + [text[at:]]), lambda p: p + moved[bisect.bisect_right(starts, p) - 1]
+
+
+def _hits(text, known, left):
+    """Every rule's hits on `text`, and how far past its end a private key still open there reaches."""
+    hits, left = key_spans(text, left)
+    hits += [m.span() for rx in _TOKENS for m in rx.finditer(text)] + _known_spans(text, known)
+    for rx, check in _VALUES:
+        hits += [m.span(1) for m in rx.finditer(text) if m.lastindex == 1 and check(m.group(1))]
+    return hits, left
 
 
 def _spans(text, known, left=0):
     """Where `text` holds a secret: every rule's hits, those that overlap or touch made one span, in order; and how far a
-    private key still open at its end reaches (key_spans, which takes `left` too)."""
-    plain, place = _without_codes(text)
-    hits, left = key_spans(plain, left)
-    hits += [m.span() for rx in _TOKENS for m in rx.finditer(plain)] + _known_spans(plain, known)
-    for rx, check in _VALUES:
-        hits += [m.span(1) for m in rx.finditer(plain) if m.lastindex == 1 and check(m.group(1))]
+    private key still open at its end reaches (key_spans, which takes `left` too). The rules read the text with its
+    terminal codes out, so a value that a code splits is whole (grep's colour on a common letter, bat's in pieces); where
+    it holds one, again with each code as a space, so a code that is all that stands between a word and a key glues neither
+    to the other; and where it holds a title or a link, as it came too, for a secret in a link's address."""
+    views = [_without_codes(text)]
+    if views[0][0] != text:
+        views.append(_without_codes(text, " "))
+        if _OSC.search(text):
+            views.append((text, lambda p: p))
+    hits, reach = [], 0
+    for view, place in views:
+        found, still = _hits(view, known, left)
+        hits += [(place(x), place(y - 1) + 1) for x, y in found]
+        reach = max(reach, still)
     spans = []
     for x, y in sorted(hits):
-        x, y = place(x), place(y - 1) + 1
         if spans and x <= spans[-1][1]:
             spans[-1] = (spans[-1][0], max(y, spans[-1][1]))
         else:
             spans.append((x, y))
-    return spans, left
+    return spans, reach
 
 
 def clean_text(text):
