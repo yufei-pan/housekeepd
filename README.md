@@ -21,7 +21,9 @@ below Python 3.11; docs/deps.md). There is nothing to `pip install`.
 - **The hub:** Linux with systemd, Python 3.13 (the version it is tested on) with SQLite 3.35 or later (any current
   distribution has it; the history uses `RETURNING`), run as root.
 - **Each watched host:** `python3` 3.9 or later, and ssh from the hub's root with a key (housekeepd uses
-  `BatchMode`, so a password prompt counts as unreachable). A tool runs as root unless its `tool.toml` names
+  `BatchMode`, so a password prompt counts as unreachable). The first connection keeps the host's key, and a host whose
+  key is another one later counts as unreachable, with ssh's reason (`Host key verification failed.`): once you know why it
+  changed, `ssh-keygen -R <address>` on the hub forgets the old one. A tool runs as root unless its `tool.toml` names
   another `user`. The host card colours its load from the kernel's CPU pressure and its memory's percentage from
   memory pressure (`/proc/pressure`). A kernel built with `CONFIG_PSI_DEFAULT_DISABLED`, as Rocky Linux 9's and
   AlmaLinux 9's are, starts with pressure off: add `psi=1` to its command line and reboot. Until then those two stay

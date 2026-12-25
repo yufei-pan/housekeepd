@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shlex
 import subprocess
@@ -32,6 +33,14 @@ READ_DATA_MAX = 1 << 30    # RLIMIT_DATA of every process of a tool without `cha
 #   and nothing else. The largest of 192,630 runs to 2026-12-24 held 177 MiB in memory, and the most a run was seen to map
 #   is 355 MiB (the host card's 42 threads on the largest host); node, npm, docker and ssh start under it. A `changes`
 #   tool may start something big
+CONTROL_PERSIST = "5m"
+#   the host card asks each host every minute, so the shared connection lasts while housekeepd watches, and ends soon after
+ALIVE_S = 10
+#   ssh asks a silent host this often and gives up after 3 unanswered, 40 s: inside the 55 s the host card's run gets (its 30 s
+#   and SSH_SETUP_S), so a host that went away reads as unreachable and not as a timeout, which counts as an answer
+CONTROL_FOLDER = re.compile(r"/[A-Za-z0-9/._+-]{0,44}")
+#   a folder a ControlPath can name as it is (no blank, quote, `%` or `$`), at most 45 characters: a socket's path ends at 107, and
+#   ssh first makes it as <folder>/ssh-<40 hex>.<16 characters>
 RUSAGE = b"HK-RUSAGE "
 INCOMPLETE = 3         # a tool's exit when one of its sources did not answer (see hktool.INCOMPLETE)
 
@@ -197,8 +206,19 @@ def wrapper_argv(python: str, tool: Tool, host: str, detail: bool, args: dict[st
             str(0 if tool.changes else READ_DATA_MAX)] + ["%s=%s" % (k, v) for k, v in args.items()]
 
 
-def ssh_argv(host: Host, user: str, remote: list[str], ssh: str = "ssh") -> list[str]:
-    return [ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", *host.ssh_options, "-l", user, host.address,
+def ssh_argv(host: Host, user: str, remote: list[str], ssh: str = "ssh", runtime=None) -> list[str]:
+    """The ssh command for one run. ssh takes the first value it reads of an option, so the host's own `ssh_options` win
+    over what follows them, and all of it over the person's ssh config. A host whose key changed is refused, a new one's
+    is kept (accept-new). The runs on a host share one connection, housekeepd's own: its socket is in `runtime`, the
+    folder of housekeepd's own socket (none shared without a folder a socket's path fits in), since a connection someone
+    else opened checked the key by that one's options, and one housekeepd opened for others would end with it."""
+    options = ["StrictHostKeyChecking=accept-new", "ServerAliveInterval=%d" % ALIVE_S, "ServerAliveCountMax=3"]
+    if CONTROL_FOLDER.fullmatch(str(runtime or "")):
+        options += ["ControlPath=%s/ssh-%%C" % runtime, "ControlMaster=auto", "ControlPersist=" + CONTROL_PERSIST]
+    else:
+        options.append("ControlPath=none")
+    return [ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", *host.ssh_options,
+            *(x for o in options for x in ("-o", o)), "-l", user, host.address,
             " ".join(shlex.quote(a) for a in remote)]
 
 
@@ -298,18 +318,19 @@ def _feed(stdin, data):
 
 
 def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_dirs,
-             env: dict[str, str], on_output: Callable[[str], None] | None = None, ssh: str = "ssh",
-             local_python: str = "/usr/bin/python3") -> RunResult:
+             env: dict[str, str], on_output: Callable[[str], None] | None = None, runtime=None,
+             ssh: str = "ssh", local_python: str = "/usr/bin/python3") -> RunResult:
     """Run `tool` on `host` and wait for it. Never raises for a failing tool or host: the result says what
     happened. on_output is called from a reader thread with each line of output as it arrives, newline
     included (so the pieces join to `output`); a single line longer than 64 KiB arrives in 64 KiB pieces.
-    Output past OUTPUT_CAP is neither kept nor passed on."""
+    Output past OUTPUT_CAP is neither kept nor passed on. `runtime` is the folder of
+    housekeepd's own socket (ssh_argv)."""
     if host.local:
         argv = wrapper_argv(local_python, tool, host.name, detail, args)
         if tool.user and tool.user != "root":
             argv = ["runuser", "-u", tool.user, "--"] + argv
     else:
-        argv = ssh_argv(host, tool.user, wrapper_argv("python3", tool, host.name, detail, args), ssh)
+        argv = ssh_argv(host, tool.user, wrapper_argv("python3", tool, host.name, detail, args), ssh, runtime)
     limit = tool.timeout + SSH_SETUP_S
     out, err = _Output(on_output), _Stderr()
     started = time.time()

@@ -72,10 +72,10 @@ class FakeRunner:
         self.ungated = {"unit-restart"}
         self._lock = threading.Lock()
 
-    def __call__(self, tool, host, args, detail, *, lib_dirs, env, on_output=None):
+    def __call__(self, tool, host, args, detail, *, lib_dirs, env, on_output=None, **kw):
         with self._lock:
             self.calls.append((tool.name, host.name, dict(args), detail))
-            self.lib_dirs = lib_dirs
+            self.lib_dirs, self.kw = lib_dirs, kw
             self.envs.append((host.name, dict(env)))
         if self.gate is not None and tool.name not in self.ungated:
             assert self.gate.wait(10)
@@ -5022,7 +5022,7 @@ class HeldRunner:
         self.release = threading.Event()
         self.entered, self.finished = [], []
 
-    def __call__(self, tool, host, args, detail, *, lib_dirs, env, on_output=None):
+    def __call__(self, tool, host, args, detail, *, lib_dirs, env, on_output=None, **kw):
         self.entered.append(tool.name)
         if tool.name in self.held:
             assert self.release.wait(60)

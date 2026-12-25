@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import signal
+import subprocess
 import tarfile
 import time
 
@@ -540,7 +541,46 @@ def test_a_tool_that_only_reads_may_hold_1_gib_and_one_that_changes_things_what_
 
 def test_kvm_ssh_argv():
     kvm = {h.name: h for h in load_hosts(HOSTS_TOML)}["kvm"]
-    assert ssh_argv(kvm, "root", ["true"]) == [
+    assert ssh_argv(kvm, "root", ["true"], runtime="/run/housekeepd") == [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "HostKeyAlias=kvm",
-        "-o", "StrictHostKeyChecking=yes", "-l", "root", "100.64.0.7", "true"]
+        "-o", "StrictHostKeyChecking=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=10",
+        "-o", "ServerAliveCountMax=3", "-o", "ControlPath=/run/housekeepd/ssh-%C", "-o", "ControlMaster=auto",
+        "-o", "ControlPersist=5m", "-l", "root", "100.64.0.7", "true"]
     assert ssh_argv(VPS, "u", ["echo", "a b", "$x"], ssh="/f/ssh")[-1] == "echo 'a b' '$x'"
+
+
+def test_a_run_shares_no_connection_when_its_socket_would_not_fit():
+    """A socket's path ends at 107 characters, and ssh refuses a longer ControlPath, and one with a blank, whole."""
+    fits = "/" + "r" * 44
+    shared = lambda folder: [o for o in ssh_argv(VPS, "u", ["true"], runtime=folder) if o.startswith("Control")]
+    assert shared(fits) == ["ControlPath=%s/ssh-%%C" % fits, "ControlMaster=auto", "ControlPersist=5m"]
+    assert len(fits) + len("/ssh-") + 40 + len(".") + 16 == 107    # %C is 40 hex digits; ssh makes it as <path>.<16>
+    for folder in (fits + "r", "/run/a b", "/run/%h", "", None):
+        assert shared(folder) == ["ControlPath=none"], folder
+
+
+@pytest.mark.skipif(shutil.which("ssh") is None, reason="no ssh client")
+def test_ssh_reads_the_hosts_own_options_first_and_ours_before_a_persons_config(tmp_path):
+    """The real client says what it would do (`ssh -G` connects to nothing): it takes the first value of an option."""
+    mine = tmp_path / "config"
+    mine.write_text("Host *\n  StrictHostKeyChecking no\n  ControlMaster no\n  ControlPath /tmp/shared-%h\n"
+                    "  ControlPersist 3600\n  ServerAliveInterval 300\n")
+
+    def told(*options):
+        h = Host("vps", False, "vps", ["-F", str(mine), *options], False, [])
+        out = subprocess.run(["ssh", "-G"] + ssh_argv(h, "root", ["true"], runtime="/run/hk")[1:], capture_output=True,
+                             text=True, timeout=60, check=True).stdout
+        said = dict(line.split(" ", 1) for line in out.splitlines() if " " in line)
+        return (said["stricthostkeychecking"], said["controlmaster"], said.get("controlpath", "none")[:12],
+                said["controlpersist"], said["serveraliveinterval"])    # it leaves out a path of `none`
+    assert told() == ("accept-new", "auto", "/run/hk/ssh-", "300", "10")
+    assert told("-o", "StrictHostKeyChecking=yes", "-o", "ControlPath=none")[:3] == ("true", "auto", "none")
+
+
+def test_a_host_whose_key_changed_is_unreachable_and_the_reason_is_sshs_own(tmp_path):
+    ssh = tmp_path / "refusing-ssh"
+    ssh.write_text("#!/bin/sh\necho '@  WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!  @' >&2\n"
+                   "echo 'Host key verification failed.' >&2\nexit 255\n")    # what OpenSSH 10.0 prints, shortened
+    ssh.chmod(0o755)
+    r = run_tool(tool_of(tmp_path, ECHO), VPS, {}, False, lib_dirs=(LIB,), env={}, ssh=str(ssh))
+    assert r.unreachable and r.reason == "unreachable: Host key verification failed."

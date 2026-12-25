@@ -749,7 +749,8 @@ class Engine:
 
         try:
             r = self.runner(tool, host, args, detail, lib_dirs=self.lib_dirs,
-                            env=self._tool_env(host), on_output=sink)
+                            env=self._tool_env(host), on_output=sink,
+                            runtime=Path(self.config.socket).parent)
         except Exception as e:    # the run row is finished like any failed run
             self._log("running %s on %s" % (tool.name, host.name), e)
             r = RunResult(tool.name, host.name, started, self.clock(), None, False, False, "", False, "", None, None,

@@ -128,6 +128,22 @@ process of the run: a source that sends without end (a stream read whole, a cont
 counts what a process maps to write to, 8 MiB of stack for each thread by default; the host card, with a thread for each
 mount and drive, asks for 2 MiB. A `changes` tool has no limit: it may start something big.
 
+**The connection to a host** (`runner.ssh_argv`). ssh takes the first value it reads of an option: `BatchMode` and
+`ConnectTimeout`, the host's own `ssh_options`, housekeepd's, then the person's ssh config. So a host can ask for more
+(`StrictHostKeyChecking=yes`) and no config of a person's changes the rest. `StrictHostKeyChecking=accept-new` keeps a
+new host's key and refuses one that changed: ssh exits 255, so the host is unreachable, with ssh's own reason. The runs on
+a host share one connection, whose socket is housekeepd's own, `ssh-%C` in the folder of its API socket: a connection some
+other program opened checked the key by that program's options, and one housekeepd opened for others ended when it
+stopped. The key is checked when a connection opens. A dead one ends after three unanswered questions 10 s apart
+(`ALIVE_S`), so a host that went away reads as unreachable within the host card's own run; a run that merely timed out
+counts as an answer from the host. With a socket folder over 45 characters, or with a character a `ControlPath` reads as
+something else, runs share none (`ControlPath=none`): ssh refuses to start with a path that doesn't fit.
+
+Exit codes: 0 is a whole run; 3 means one of the tool's sources did not answer (findings it printed count, but
+none closes for being missing); 124 is a timeout; 255 from ssh is an unreachable host. Anything else fails the run.
+A run can also say, per key, that it could not look at one thing (`unknown [<key>] <why>`, "The markdown stream"):
+that key's open finding holds, and the rest of the run counts as whole.
+
 **The host card's disks** (`tools/host/run`, `collect_disks`). Each measured mount's fill is read by a child process
 of its own (`ask_fill`: the tool's own interpreter, `sys.executable`, `-I -S -c <ASK> <mount point> <major:minor>`,
 through `hktool.run_cmd` with `DISK_READ_S`, 20 s), never in the tool's own process, all mounts side by side. The child

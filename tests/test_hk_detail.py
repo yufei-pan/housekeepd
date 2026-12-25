@@ -54,7 +54,7 @@ class Runner:
     def __init__(self, clock):
         self.clock, self.calls, self.exit, self.extra, self.down, self.during = clock, [], 0, "", set(), None
 
-    def __call__(self, tool, host, args, detail, *, lib_dirs, env, on_output=None):
+    def __call__(self, tool, host, args, detail, *, lib_dirs, env, on_output=None, **kw):
         self.calls.append((tool.name, host.name, dict(args), detail))
         during, self.during = self.during, None
         if during:
