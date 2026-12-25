@@ -12,12 +12,17 @@ NOW = 1793000000.0    # a fixed clock
 
 
 class Fake:
-    """A journalctl stand-in answering with `lines` (and rc)."""
+    """A journalctl stand-in answering with `lines` (and rc). `before` is what it holds from before a time (the question
+    with `--until`, kept apart in `asked_before`): a line, unless a test says the journal starts later."""
 
-    def __init__(self, lines=(), rc=0, err=""):
+    def __init__(self, lines=(), rc=0, err="", before="2026-09-01T00:00:00+00:00 hub kernel: first"):
         self.calls, self.lines, self.rc, self.err = [], list(lines), rc, err
+        self.before, self.asked_before = before, []
 
     def __call__(self, argv, timeout=10):
+        if "--until" in argv:
+            self.asked_before.append(list(argv))
+            return 0, self.before + "\n", ""
         self.calls.append(list(argv))
         return self.rc, "".join(l + "\n" for l in self.lines), self.err
 
@@ -140,9 +145,9 @@ def test_journal_no_entries_line_is_not_a_line():
 
 
 @pytest.mark.parametrize("arg", ["unit=-k", "unit=--grep=x", "unit=a b", "unit=a/b", "unit=$(x)", "unit=*", "unit=" + "a" * 300,
-                                 "since=8d", "since=169h", "since=0", "since=--1h", "since=2w", "since=@0", "since=ago", "since=2026-01-01", "since=1y",
+                                 "since=0", "since=--1h", "since=@0", "since=ago", "since=2026-01-01", "since=1y",
                                  "lines=abc", "lines=0", "lines=-5", "grep=" + "x" * 201, "grep=a\nb", "grep=a\x00b"])
-def test_journal_refuses_a_dash_unit_and_long_since(arg, capsys):
+def test_journal_refuses_a_dash_unit_and_no_time_ago(arg, capsys):
     fake = Fake(["a"])
     rc, out = go([arg], fake)
     assert rc == 2 and fake.calls == [] and out == ""
@@ -165,10 +170,24 @@ def test_journal_grep_cut_by_the_read_cap_says_so():
 
 
 @pytest.mark.parametrize("since, back", [("-2h", 7200), ("2h ago", 7200), ("2 hours ago", 7200), ("1w", 7 * 86400),
-                                         ("1 week", 7 * 86400), ("- 90 min", 5400)])
+                                         ("1 week", 7 * 86400), ("- 90 min", 5400), ("8d", 8 * 86400),
+                                         ("30d", 30 * 86400), ("60d", 60 * 86400), ("999999999d", NOW)])
 def test_journal_takes_journalctls_relative_forms(since, back):
     fake = Fake([])
     assert go(["since=" + since], fake)[0] == 0 and fake.calls[0][5] == "@%d" % (NOW - back)
+
+
+@pytest.mark.parametrize("before, said", [("-- No entries --", True), ("", True),
+                                          ("2026-10-01T00:00:00+00:00 hub kernel: x", False)])
+def test_a_journal_that_starts_later_says_so(before, said):
+    """60 days asked of a journal that holds two weeks: "0 lines" alone would read as two quiet months."""
+    for lines in ([], ["2026-10-25T00:00:00+00:00 hub x[1]: y"]):
+        fake = Fake(lines, before=before)
+        rc, out = go(["unit=x", "since=60d"], fake)
+        assert rc == 0 and out.startswith("%d lines from `x` since " % len(lines))
+        assert out.splitlines()[0].endswith("; the journal here starts later than that") is said
+        assert fake.asked_before == [["journalctl", "--no-pager", "-o", "short-iso", "-n", "1", "--until",
+                                      "@%d" % (NOW - 60 * 86400)]]
 
 
 def test_journal_takes_7_days_and_bare_flags_are_ignored():

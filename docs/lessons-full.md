@@ -3033,3 +3033,14 @@ entries go last, in the same commit as the change:
 - Lesson: for each alarm, write down what ends it, and let that be something seen: a push that went out, a run that looked.
   For each verdict, ask what it says when nobody looked, and give that its own word. And tie two messages about one thing by
   its id from the first version: words made for people hold numbers that move.
+
+## 2026-12-25 A cap on a question whose answer is bounded only refuses
+- Changed: the journal tool takes any `since` (`30d`, `60d`); before, one over 7 days was exit 2. What it reads is bounded as
+  before, by its line count and its 55 s, and a cut read says so. New: when the host's journal starts later than the time
+  asked, the head line says `the journal here starts later than that`.
+- Why we had to change: in a week four questions of Claude's turns were refused, each about a fault over a month, and the
+  turns went on with one week of it. The longest read, 60 days of 3.9 GB, takes 0.2 s.
+- Original design was wrong because: the cap was one more line of defence for the model's untrusted arguments, with no
+  measurement behind it, beside two limits that already held the cost.
+- Lesson: bound what a read costs, once, where the cost is, and leave the question open. And when a cap goes, ask what a long
+  question can now read wrongly: "0 lines in 60 days" of a journal that holds two weeks is no quiet month.
