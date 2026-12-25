@@ -2651,3 +2651,23 @@ entries go last, in the same commit as the change:
   and outside anything a later door hides. The bound is no excuse for a reader: each reads a text in one pass, and a test
   sweeps its own marks to hold it to that. Work that every record of a run needs is done once a run, not once a record,
   and what has to be asked once a record is asked by an index.
+
+## 2026-12-25 Notes are stored as they are shown
+- Changed: a host's notes are stored as the door shows them, by every writer (a save, `hk notes HOST --append`, a Noise or
+  Should have pushed tap): a secret in them is stored as `[redacted]`. `GET /api/notes` gives them as every other answer is
+  given, with the plain `[redacted]`: the numbered and named markers (`[redacted 3 7lwg7]`) are gone, and a save puts
+  nothing back. `POST /api/notes/<host>` still takes `read` and refuses a save whose `read` is not how the notes read now (409
+  `stale`); the codes `markers`, `other_view` and `shown` are gone, and a save with no `read` is taken as it is. `hk notes
+  --set` says nothing about markers any more. A secret already in stored notes is hidden as before and goes at the next save.
+- Why we had to change: the maintainer, 2026-11-13: "we build to prevent accidental key leak. We do not cover every possible
+  way to leak it. if it is getting complicated, drop it. Only build the simple stuff.", and on 2026-12-24 their pick "Yes,
+  part by part (Recommended)" of a smaller redaction, which said that a password typed into a host's note is then saved as
+  `[redacted]`. In seven weeks no note had held one, while the way back had grown a tag, four refusals and their words in
+  both clients.
+- Original design was wrong because: it kept, in a text whose every reader sees it redacted (the page, `hk`, the local
+  model, Claude), a value none of them could read. Each step after that (number the markers, name their view, refuse a
+  value moved from its label) was needed to give back something no reader had.
+- Lesson: before building the way back from a redacted view, ask who reads the value that is kept. When every reader is
+  behind the door, store what the door shows: what is read is then what is stored, and a save needs only to know that the
+  text it was edited from is still the text. Supersedes 2026-11-07 "A save from a redacted view needs markers that name
+  their value, and what the client saw", all but its `read`, and 2026-11-08 "A marker names its view".

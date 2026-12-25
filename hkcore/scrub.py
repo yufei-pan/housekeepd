@@ -14,7 +14,6 @@ at commit 3e79b19fb11d9bf272d063182ef39cdb7162cc20, 2026-11-07); a change there 
 rule is one of its design notes'."""
 import bisect
 import functools
-import hashlib
 import html
 import json
 import re
@@ -313,27 +312,26 @@ def _known_spans(text, known):
     return spans
 
 
+def _shown(text, spans):
+    """`text` with each of `spans` (in order, apart) replaced by [redacted]."""
+    out, at = [], 0
+    for x, y in spans:
+        out += [text[at:x], REDACTED]
+        at = y
+    return "".join(out) + text[at:]
+
+
 def redact(text, known=()):
-    """`text` with every secret replaced by [redacted]: the union of every rule's hits on the text (_hidden, _spans: the
-    private keys, the `known` values, any piece of one a cut left, claude-scrub's token patterns and its value
-    patterns), hits that overlap or touch one [redacted]. Every rule scans all of it, marker-shaped text too, so
-    nothing inside brackets escapes; only an exact marker
-    (`[redacted]`, `[redacted 12]`: nothing but digits, so it holds no secret) is set aside, and of a named marker
-    (`[redacted 12 7lwg7]`) only its `[redacted 12`: the tag is scanned like any text, so a secret typed where a tag goes
-    is hidden like anywhere. So a known value such as `redacted` can't cut into one and the door leaves the notes view
-    as it is. The notes view is the same pipeline, numbered and named (notes_view)."""
+    """`text` with every secret in it replaced by [redacted] (_spans says which)."""
     s = str(text)
-    if len(s) < SHORTEST:
-        return s
-    s, marks, _ = _hidden(s, known, _PLAIN_MARK)
-    return _render(s, marks, lambda k, raw, literal: raw if literal else REDACTED)
+    return s if len(s) < SHORTEST else _shown(s, _spans(s, known)[0])
 
 
 def redact_next(text, known, left):
     """redact() for the next whole lines of an output that comes in pieces: what it makes of them, and the `left` to give
     with the lines after them (0 with the first)."""
-    s, marks, left = _hidden(text, known, _PLAIN_MARK, left)
-    return _render(s, marks, lambda k, raw, literal: raw if literal else REDACTED), left
+    spans, left = _spans(text, known, left)
+    return _shown(text, spans), left
 
 
 def redact_tree(value, known=()):
@@ -396,54 +394,6 @@ class Door:
         return out
 
 
-# Text shaped like a marker, however damaged: `[redacted]`, a numbered one, one garbled inside its brackets, any case
-# and space after the `[`, closed or not (then only `[redacted` itself). The notes view sets it aside before the rules
-# run and hides it whole, numbered, its raw text itself, so marker text already in the notes round-trips; a save refuses
-# any that is left once the numbered markers are put back. Only the view: redact() scans it like any text. Not
-# claude-scrub's `[REDACTED:label]` (a `:` after the word): a line a turn copied from its tool output is text as typed,
-# not a damaged marker refused in words it can't act on. A numbered marker has 1 to 4 digits: an 8,192-byte note holds
-# at most ~1,365 hidden values (6 or more characters each, KNOWN_MIN), and no known value fits in 4 digits, so a
-# digits-only password of 6 or more inside `[redacted ...]` is never taken for a marker.
-# A named marker `[redacted 3 7lwg7]` matches it too: the view names each marker by its view (view_tag).
-MARK = re.compile(r"(?i)\[\s*redacted(?!:)(?:[^\[\]\n]*\])?")
-# A view's tag: the digits and the 20 lowercase consonants other than `y`, so no tag spells a word in text people read
-# (no vowel, no `y`); lowercase only, since nobody types a tag, people copy it.
-TAG_ALPHABET = "0123456789bcdfghjklmnpqrstvwxz"
-# 5 symbols: under KNOWN_MIN (6), the shortest text any rule hides (pieces need PIECE_MIN, 16; every pattern 9 or more),
-# so a tag alone is never a hit and the door leaves every view as it is, for any tag. 30^5 = 24.3 million tags: a save
-# holding another view's markers (every write gives a new tag: view_tag) slips through 1 in 24.3 million times, and
-# only does harm when the numbers moved.
-TAG_LEN = 5
-# A numbered marker, its view's tag optional: `[redacted N]` with no tag means value N of the view `read` names.
-_NUMBERED = re.compile(r"\[redacted ([1-9][0-9]{0,3})(?: ([%s]{%d}))?\]" % (TAG_ALPHABET, TAG_LEN))
-UNTAGGED = re.compile(r"\[redacted [1-9][0-9]{0,3}\]")    # a numbered marker with no tag (hk's stderr line)
-# What redact() sets aside: a marker that holds no secret, `[redacted]` or `[redacted 12]`; of a named marker only its
-# `[redacted 12` (digits), so the tag after it is scanned like any text and a secret typed where a tag goes is hidden.
-_PLAIN_MARK = re.compile(r"\[redacted(?: [0-9]{1,4})?\]|\[redacted [0-9]{1,4}(?= [%s]{%d}\])" % (TAG_ALPHABET, TAG_LEN))
-
-
-def view_tag(untagged, updated):
-    """The tag that names a notes view: SHA-256 of the notes' stored `updated` (the write the view shows: repr of the
-    float, empty for notes never written) and the view with its markers unnamed (`untagged`, UTF-8 with lone surrogates
-    passed, since stored notes can hold one), its first 8 bytes as a big-endian number, written as TAG_LEN symbols of
-    TAG_ALPHABET. The view alone is not enough: a save that only reorders hidden values (two alike lines swapped) leaves
-    the view byte for byte as it was while each number now stands for another value, and every write changes
-    `updated` (Store.set_host_note). No key and no process state, so the same after a restart; it says nothing secret
-    (the view a reader was shown, and when the notes were written). Part of the format: changing it makes every copy
-    held then a 409 `other_view` once. `updated` is required here, in notes_view and in restore (None for notes never
-    written): a caller that left it out would name a view by its text alone, and an older copy of a reorder would
-    pass again."""
-    head = "" if updated is None else repr(float(updated))    # a float's repr has no newline: the two parts can't blur
-    data = (head + "\n" + str(untagged)).encode("utf-8", "surrogatepass")
-    # 8 bytes: 64 bits against the 24.5 a tag keeps, so every tag is equally likely (bias under 2^-39)
-    n = int.from_bytes(hashlib.sha256(data).digest()[:8], "big")
-    out = []
-    for _ in range(TAG_LEN):
-        n, r = divmod(n, len(TAG_ALPHABET))
-        out.append(TAG_ALPHABET[r])
-    return "".join(out)
-
-
 # Terminal codes: colours and the other CSI sequences, and a character set's name (`tput sgr0` prints one), their ESC raw or
 # as JSON writes it.
 _CODES = re.compile(r"(?:(?:\x1b|(?<!\\)\\++u001[bB])(?:\[[0-?]*[ -/]*[@-~]|[()][0-9A-Za-z]))+")
@@ -480,58 +430,6 @@ def _spans(text, known, left=0):
     return spans, left
 
 
-def _hidden(text, known, literal, left=0):
-    """The one pipeline behind redact() and notes_view(): `text` with each secret replaced by [redacted], and the marks
-    [(where, raw, literal)] that say what each [redacted] stands for, in order; and key_spans' `left`. The secrets are the union of every
-    rule's hits on `text` (_spans). Text that `literal` matches is set aside as a literal mark: redact() sets aside
-    only exact markers and a named marker's `[redacted N` (_PLAIN_MARK), which hold no secret; the notes view any
-    marker-shaped text (MARK), hidden whole,
-    so it may hide more than redact(), never less. A hit inside one literal is no text of a secret (a known value
-    `redacted`); a hit that overlaps one takes it into its span. Linear in hits and literals."""
-    lits = [m.span() for m in literal.finditer(text)]
-    lit_ends = [y for _, y in lits]
-    spans = []
-    hits, left = _spans(text, known, left)
-    for x, y in hits:
-        k = bisect.bisect_right(lit_ends, x)    # the first literal that ends after x
-        if k < len(lits) and lits[k][0] <= x and y <= lits[k][1]:
-            continue    # inside one literal
-        while k < len(lits) and lits[k][0] < y:    # literals it overlaps: into the span
-            x, y = min(x, lits[k][0]), max(y, lits[k][1])
-            k += 1
-        if spans and x <= spans[-1][1]:    # overlapping or touching: one span
-            px, py = spans[-1]
-            x, y = min(x, px), max(y, py)
-            spans.pop()
-        spans.append((x, y))
-    regions = [(x, y, False) for x, y in spans]
-    k = 0
-    for x, y in lits:    # literals no span took
-        while k < len(spans) and spans[k][1] <= x:
-            k += 1
-        if k == len(spans) or not (spans[k][0] <= x and y <= spans[k][1]):
-            regions.append((x, y, True))
-    regions.sort()
-    out, marks, at, length = [], [], 0, 0
-    for x, y, lit in regions:
-        out.append(text[at:x])
-        length += x - at
-        marks.append((length, text[x:y], lit))
-        out.append(REDACTED)
-        length += len(REDACTED)
-        at = y
-    return "".join(out) + text[at:], marks, left
-
-
-def _render(s, marks, mark):
-    """`s` with its k-th [redacted] (from 1) replaced by mark(k, raw, literal)."""
-    out, at = [], 0
-    for k, (p, raw, literal) in enumerate(marks):
-        out += [s[at:p], mark(k + 1, raw, literal)]
-        at = p + len(REDACTED)
-    return "".join(out) + s[at:]
-
-
 def clean_text(text):
     """`text` as str with lone surrogates (which cannot be encoded) turned into U+FFFD."""
     return "".join("\ufffd" if "\ud800" <= c <= "\udfff" else c for c in str(text))
@@ -549,13 +447,7 @@ def part(text, a, b, known=()):
     cut by this one: half of a token no longer matches its rule, and a value without its label none."""
     low = max(0, a - CUT_REACH)
     spans, _ = _spans(text[low:b + CUT_REACH], known)
-    out, at = [], a
-    for x, y in spans:
-        x, y = max(x + low, at), min(y + low, b)
-        if x < y:
-            out += [text[at:x], REDACTED]
-            at = y
-    return "".join(out) + text[at:b]
+    return _shown(text[a:b], [(max(x + low, a) - a, min(y + low, b) - a) for x, y in spans if x + low < b and y + low > a])
 
 
 def head(text, n, known=()):
@@ -571,105 +463,6 @@ def cut(text, limit, known=()):
     if len(data) <= limit:
         return s
     return part(s, 0, len(data[:limit].decode(errors="ignore")), known).encode()[:limit].decode(errors="ignore")
-
-
-def hidden_spans(text, known=()):
-    """Where redact() hides something in `text`: the (start, end) of each span it replaces by [redacted], in order."""
-    marks = _hidden(str(text), known, _PLAIN_MARK)[1]
-    return [span for span, (_, _, literal) in zip(_raw_spans(marks), marks) if not literal]
-
-
-def _raw_spans(marks):
-    """Where each mark's raw text lies in the input: (start, end), in order."""
-    spans, shift = [], 0
-    for p, raw, _ in marks:
-        spans.append((p + shift, p + shift + len(raw)))
-        shift += len(raw) - len(REDACTED)
-    return spans
-
-
-def notes_view(stored, known, updated):
-    """Host notes as a client is shown them, and the raw text behind each hidden value: (view, raws). The view is
-    redact(stored, known), the same pipeline (_hidden), with each [redacted] numbered and named by its view,
-    `[redacted 1 7lwg7]`, `[redacted 2 7lwg7]`, ... in order, one number an occurrence (equal values don't read as
-    equal), so a save can say which value each marker stands for and which view the numbers come from (the tag,
-    view_tag of the view with its markers unnamed and of `updated`, the notes' stored write time, the same on every
-    marker of one view); marker text the notes already
-    held is numbered too, its raw text itself, so it round-trips and never collides. The door leaves the view as it is
-    (redact(view) == view, a test over every rule): redact() sets aside each marker's `[redacted N`, and a tag is
-    shorter than any text a rule hides. Marker-shaped text the notes held is hidden whole, so the view may hide more
-    than redact() there, never less."""
-    view, _, raws, _, _ = _view(stored, known, updated)
-    return view, raws
-
-
-def _view(stored, known, updated):
-    """(view, untagged, raws, literal, tag): notes_view's view, the same view with its markers unnamed (`[redacted N]`,
-    what views were before tags, and what the tag is the hash of), the raw text behind each number, whether each is
-    marker text the notes held (no value), and the view's tag."""
-    s, marks, _ = _hidden(str(stored), known, MARK)
-    untagged = _render(s, marks, lambda k, raw, literal: "[redacted %d]" % k)
-    tag = view_tag(untagged, updated)
-    view = _render(s, marks, lambda k, raw, literal: "[redacted %d %s]" % (k, tag))
-    return view, untagged, [raw for _, raw, _ in marks], [literal for _, _, literal in marks], tag
-
-
-class Stale(ValueError):
-    """restore(): the client read the notes as another text than they read as now."""
-
-
-class Shown(ValueError):
-    """restore(): a value put back would no longer be hidden where the save put it (moved away from its label)."""
-
-
-class OtherView(ValueError):
-    """restore(): a marker names another view than the notes as they read now (an older copy, or another host's)."""
-
-
-def restore(sent, read, stored, known, updated):
-    """`sent`, a client's whole save of host notes it was shown as `read`, with each numbered marker put back as the raw
-    text of the hidden value it names (notes_view). `updated` is the stored notes' write time (Store.host_note_row),
-    which the view's tag names. Stale unless `read` is the view as it reads now, named or with its markers unnamed (a
-    page or print from before tags): the notes, their write or the secret set changed since. OtherView when a marker's
-    tag is not the view's as it reads now: its numbers are another view's (a copy pasted back after a reload or a
-    save, an older print, another host's notes), and `read`, the client's own record, can't tell. A marker with no
-    tag, `[redacted N]`, means value N of the view `read` names. None when a marker in `sent` isn't a number of the
-    view, or marker text is left once the numbered ones are put back (a bare [redacted], an unknown number, a marker
-    edited or damaged): nobody can tell what it stands for. Shown when a value put back would show in the saved notes
-    as redact() reads them (a pattern-only secret moved away from its label); a known value is hidden anywhere, so it
-    moves freely. Everything else is as typed, so moves, swaps, deletes and copies of markers are exact."""
-    view, untagged, raws, literal, tag = _view(stored, known, updated)
-    secret = [not lit for lit in literal]    # marker text the notes held is no value to keep hidden
-    if read != view and read != untagged:
-        raise Stale("the notes changed since they were read")
-    if any(m.group(2) not in (None, tag) for m in _NUMBERED.finditer(sent)):    # before the numbers: the real cause
-        raise OtherView("a marker is from another view of the notes")
-    out, put, at, length = [], [], 0, 0
-    for m in _NUMBERED.finditer(sent):
-        typed = sent[at:m.start()]
-        if MARK.search(typed) or int(m.group(1)) > len(raws):
-            return None
-        raw = raws[int(m.group(1)) - 1]
-        out += [typed, raw]
-        length += len(typed)
-        if secret[int(m.group(1)) - 1]:
-            put.append((length, length + len(raw)))
-        length += len(raw)
-        at = m.end()
-    if MARK.search(sent[at:]):
-        return None
-    whole = "".join(out) + sent[at:]
-    if put:
-        hidden = hidden_spans(whole, known)    # where redact() hides: the triage model and pushes read it so
-        k = 0
-        for x, y in put:    # both in order: each put-back value inside one hidden span
-            while k < len(hidden) and hidden[k][1] <= x:
-                k += 1
-            if x == y:
-                continue
-            if k == len(hidden) or not (hidden[k][0] <= x and y <= hidden[k][1]):
-                raise Shown("a hidden value would show")
-    return whole
 
 
 class StderrDoor:

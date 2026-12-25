@@ -1448,18 +1448,11 @@ class Engine:
                              lambda i: i["first_seen"])
 
     def notes(self):
-        """{"notes": {host: text} for every host, "expected": expected_items(), "known": known_items()}. Each host's
-        text is its notes view (scrub.notes_view, named by the view and the notes' stored write): every hidden value a
-        numbered marker named by its view (`[redacted 1 7lwg7]`), which a whole save names."""
+        """{"notes": {host: text} for every host, "expected": expected_items(), "known": known_items()}."""
         have = self.store.all_host_notes()
         with self._lock:
             known = self.known_items()
-        secrets = self.config.secrets()
-        views = {}
-        for h in self.hosts:
-            text, updated = have.get(h.name, ("", None))
-            views[h.name] = scrub.notes_view(text, secrets, updated)[0]
-        return {"notes": views,
+        return {"notes": {h.name: have.get(h.name, "") for h in self.hosts},
                 "expected": self.expected_items(), "known": known}
 
     def _notes_host(self, host):
@@ -1470,14 +1463,12 @@ class Engine:
         return h.name
 
     def set_notes(self, host, text, now, read=None):
-        """Replaces a host's notes (any case of its name), edited from `read` (CaseBook.set_notes), and gives their view
-        as it reads now. LookupError for an unknown host, cases.TooLong over the limit, cases.NotesMarkers when the save can't be
-        mapped back (the notes changed since `read`, a marker from another view of the notes, a hidden-value marker
-        changed, or a value put back that would show)."""
+        """Replaces a host's notes (any case of its name), edited from `read`, and gives them as stored (CaseBook.set_notes).
+        LookupError for an unknown host, cases.TooLong over the limit, cases.NotesStale when they changed since `read`."""
         return self.cases.set_notes(self._notes_host(host), text, now, read)
 
     def append_notes(self, host, text, now):
-        """Adds `text` as a new line to a host's notes (any case of its name), at the store. LookupError for an unknown
+        """Adds `text` as a new line to a host's notes (any case of its name). LookupError for an unknown
         host, cases.TooLong over the limit."""
         self.cases.append_notes(self._notes_host(host), text, now)
 

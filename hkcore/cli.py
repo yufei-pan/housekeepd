@@ -38,7 +38,6 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from hkcore import term
-from hkcore.scrub import MARK, UNTAGGED
 from hkcore.cases import HOST_NOTES_MAX, NOTE_MAX, RESOLVE_WORDS, TEXT_MAX, teach_verb
 from hkcore.config import parse_bool
 from hkcore.inventory import KINDS
@@ -1140,10 +1139,9 @@ NOTES_HELP = """%s
 The notes the triage model reads for each host (the page edits them too; "Noise" and "Should have pushed" taps add
 lines). With no HOST, every host's notes. With HOST, that host's notes as they are.
 --set TEXT replaces that host's notes; --append TEXT adds TEXT as a new line. TEXT `-` reads stdin.
-Hidden values show numbered and named by their view, `[redacted 1 7lwg7]`; --set puts each one back by its
-number, and refuses a marker from another copy of the notes (an older `hk notes HOST`, or another host's).
---read FILE names the `hk notes HOST` output TEXT was edited from: if the notes or a secret changed since, the
-save is refused even when TEXT holds no marker (reload and edit again).
+A secret in TEXT is not kept: it is saved as `[redacted]`.
+--read FILE names the `hk notes HOST` output TEXT was edited from: if the notes changed since, the save is refused
+(reload and edit again).
 A host's notes are at most 8192 bytes. --json prints housekeepd's answer (notes and Expected items).
 Exit: 0 done, 2 unknown host, over the limit, a refused save or a wrong option, 3 housekeepd not answering."""
 
@@ -1813,26 +1811,16 @@ def cmd_notes(client, argv):
     text = _stdin_text() if found[change] == "-" else found[change]
     if change == "--append" and not text.strip():
         raise UsageError("--append needs text", NOTES_USAGE)
-    # the server's limit and wording, checked before sending. A --set's limit is on the notes with each marker its value
-    # again, and a marker can be longer than the value it stands for (18 to 21 characters against a value of 6 or
-    # more), so the text can be over the limit when the notes it saves are not. The text with its markers taken out is
-    # an exact lower bound (each marker becomes a value, or the save is refused); the server's 413 decides the rest.
-    if len((text if change == "--append" else MARK.sub("", text)).encode()) > HOST_NOTES_MAX:
+    if len(text.encode()) > HOST_NOTES_MAX:    # the server's limit and wording, checked before sending
         raise Fail(2, "host notes are at most %d bytes" % HOST_NOTES_MAX)
     read = current
-    if change == "--set" and "--read" in found:
-        # FILE as `hk notes HOST` prints the notes now: the view itself (the print can't be undone exactly: control
+    if "--read" in found:
+        # FILE as `hk notes HOST` prints the notes now: the notes themselves (the print can't be undone exactly: control
         # characters are shown escaped); anything else goes as it is, and the server refuses it as stale
         raw = _notes_read(found["--read"])
         read = current if raw == _shown(current) else raw[:-1] if raw.endswith("\n") else raw
-    elif change == "--set" and UNTAGGED.search(text):    # a named marker is the server's to check
-        say(term.safe("hk: [redacted N] markers with no view were matched against the notes as they are now (keep each "
-                      "marker as `hk notes %s` prints it, or add --read FILE)" % host) + "\n", sys.stderr)
-    # an append is the server's: the notes read here went through the door, and writing them back would put
-    # [redacted] over a value
     path = "/api/notes/" + quote(host, safe="") + ("/append" if change == "--append" else "")
-    # a whole save sends the notes as read here, so the server can put each hidden value back (and refuse when the
-    # notes changed since)
+    # a whole save sends the notes as read here, so the server can refuse it when they changed since
     answer = client.post_json(path, {"text": text} if change == "--append" else {"text": text, "read": read})
     if "--json" in found:
         say(json.dumps(answer) + "\n")

@@ -124,7 +124,7 @@ def test_a_cut_at_any_offset_of_any_rule_keeps_what_it_keeps_hidden(context):
     failures = []
     for line in _rule_lines() + EXTRA:
         text = CONTEXTS[context](line)
-        secrets = [text[x:y] for x, y in scrub.hidden_spans(text)]
+        secrets = [text[x:y] for x, y in scrub._spans(text, ())[0]]
         if not secrets:
             continue    # the known-value line: no pattern knows it
         i = text.index(line)

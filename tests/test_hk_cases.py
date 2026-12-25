@@ -669,10 +669,9 @@ def test_a_taught_title_with_bidi_characters_is_one_plain_line(store, book):
 
 
 def test_no_token_or_known_value_in_a_taught_title_shows_through_the_door_whatever_odd_character_leads_it(store, book):
-    """The line is stored as it came but for the spaces and what quoted_title always strips (colour spans, newlines): a
-    strip joins the halves of a token the title split with a span, and one that ran after a redaction or an escape would
-    join them where nothing looks. So nothing is redacted here: the door redacts, as it serves the notes (scrub.notes_view,
-    which `hk notes` and the page read), over the stored line whole. Each lead is a character the line makes a space;
+    """quoted_title makes the line plain (colour spans, newlines) before anything is redacted: a strip joins the halves of a
+    token the title split with a span, and one that ran after a redaction or an escape would join them where nothing
+    looks. The notes are then stored as the door shows them, over the line whole. Each lead is a character the line makes a space;
     each shape a way to hide a token from a pattern that reads the title as it came. A nested span leaves one marker in
     the token (the strip is one pass), so there no whole token or value is found, which is all the door can be asked."""
     key = "AKIA" + "QX7V2MZK4PLN8RTB"    # made up, the shape of an access key id
@@ -694,8 +693,7 @@ def test_no_token_or_known_value_in_a_taught_title_shows_through_the_door_whatev
             cid, _ = capture(store, book, title="seen" + lead + shape + " here")
             line = book.teach(cid, "noise", NOW)
             assert not any(chr(c) in line for c in (0x2028, 0x2066, 0xE0041, 0x202E)) and chr(92) not in line, (name, line)
-            stored, updated = store.host_note_row("vps")
-            view = scrub.notes_view(stored, book.config.secrets(), updated)[0]
+            view = store.host_note("vps")
             hidden = (key, known) if name == "nested spans" else (key[4:12], key[12:], known[:6], known[8:])
             for piece in hidden:
                 assert piece not in view, (lead.encode("unicode_escape"), name, piece, view)

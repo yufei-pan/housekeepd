@@ -45,7 +45,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from hkcore import scrub
 from hkcore.agent import PROMPT_GONE, AgentOff, AllowRefused, PromptGone, ScoutBusy
-from hkcore.cases import TEXT_MAX, NotesMarkers, SuggestRefused, TooLong, parse_after, resolve_verb, teach_verb
+from hkcore.cases import TEXT_MAX, NotesStale, SuggestRefused, TooLong, parse_after, resolve_verb, teach_verb
 from hkcore.config import find_host, parse_bool, tailnet_address
 from hkcore.engine import BUSY, FIXING, HOLD_RUN_FAILED, HoldRefused, Stopping
 from hkcore.inventory import KINDS, OVERVIEW_KINDS, READ_LATE_S, WORDS_MAX
@@ -599,14 +599,14 @@ class _Handler(BaseHTTPRequestHandler):
                 if add:
                     srv.engine.append_notes(unquote(m.group(1)), text, now)
                     answer = {"ok": True}
-                else:    # the notes view as it reads now (numbered markers): the client's next `read`
+                else:    # the notes as they are stored now: the client's next `read`
                     answer = {"ok": True, "notes": srv.engine.set_notes(unquote(m.group(1)), text, now, read)}
             except LookupError as e:
                 raise _Reply(404, str(e))
             except TooLong as e:
                 raise _Reply(413, str(e))
-            except NotesMarkers as e:
-                raise _Reply(409, str(e), code=e.code)
+            except NotesStale as e:
+                raise _Reply(409, str(e), code="stale")
             self._json(200, answer)
             return True
         if path == "/api/expected":

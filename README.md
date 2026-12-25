@@ -297,14 +297,9 @@ served and drawn form). A private key is hidden in the shapes it is printed in: 
 timestamps, `> ` quotes, a colour code), in journalctl's JSON, verbose and export forms, re-wrapped, cut short at either
 end, and without its BEGIN line when its first or its END line is there; each run of its base64 becomes `[redacted]`, and
 the text between them stays. So is a value or key split by colour codes (`grep --color` on a common letter, `bat`).
-Host notes keep their keys through a save: the notes show each hidden value numbered and named by the copy of the
-notes it came from (`[redacted 1 7lwg7]`, `[redacted 2 7lwg7]`, ...), and a save puts each one back by its number, wherever you moved or copied it; delete a marker and
-its value goes. A marker that names no value (a bare `[redacted]`, a number not shown, an edited or damaged one) is
-refused (409) with the words to keep it, delete it or retype its secret; so is moving a value away from the label that
-hides it (it would show), a marker from another copy of the notes (an older one pasted back after a reload, or another
-host's), and a save made after the notes or a secret changed ("reload the notes"). With `hk notes
-HOST --set TEXT`, add `--read FILE` (the `hk notes HOST` output you edited) so a change in between is refused too; a marker from an older print is
-refused with or without it. A marker typed with no name, `[redacted 2]`, means value 2 of the notes as you read them. `hk notes HOST --append` adds a line at the server. A value under 8 characters in
+Host notes are stored as they are shown: a secret typed into them is saved as `[redacted]`, and a save made after the notes
+changed is refused ("reload the notes"). With `hk notes HOST --set TEXT`, add `--read FILE` (the `hk notes HOST` output you
+edited) so a change in between is refused too; `hk notes HOST --append` adds a line at the server. A value under 8 characters in
 those files is left alone. A path that doesn't exist (yet) doesn't stop the start: the housekeepd card goes amber
 and names it, and nothing in it is redacted until it is back.
 

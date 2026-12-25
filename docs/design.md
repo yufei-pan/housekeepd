@@ -2194,8 +2194,8 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   | A question's `header` and an option's `description` | as it came, redacted | written out | as served (the header: the page only) |
   | The prompt's case title | the case's title, as it came | redacted, written out, one line | as served |
   | The `asked` line on the case | after the redaction: a command or a tool's value through `visible`, the rest (a question's words, the answers, a typed deny reason, the tool's name in it) written out | as stored | as served |
-  | A case title quoted into the notes (Noise, Should have pushed) | one line, no colour spans, no double quotes, each `blocks.BIDI` character a space; a long one cut as the door shows it | as stored | as served (it holds none) |
-  | Everything else: a case's title and why, a finding's text, Claude's words, a tool's output and name, a suggestion, a session's name, a refusal's words, the host notes | as it came | as it came, `--json` and a piped `hk run` or `hk read` (with or without `--raw`) too | each client writes `blocks.BIDI` out where it draws it; an edit box, a button's data and a link's target keep the text |
+  | A case title quoted into the notes (Noise, Should have pushed) | one line, no colour spans, no double quotes, each `blocks.BIDI` character a space; a long one cut as the door shows it | as stored: the notes are stored as the door shows them | as served (it holds none) |
+  | Everything else: a case's title and why, a finding's text, Claude's words, a tool's output and name, a suggestion, a session's name, a refusal's words, the host notes | as it came (the host notes as the door shows them) | as it came, `--json` and a piped `hk run` or `hk read` (with or without `--raw`) too | each client writes `blocks.BIDI` out where it draws it; an edit box, a button's data and a link's target keep the text |
 
 - *A prompt's other outside text, drawn alike.* Besides the reason line and the description (below), every text of a
   prompt that came from outside has its bidi controls, line and paragraph separators and tag characters
@@ -2242,12 +2242,9 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   and button labels, the summary's and the digest's lines, and the fix confirm on the page (`confirmText`) and in the
   TUI (`confirm_words`). The push sender writes them out after the redaction (`Notifier._attempt`, `shown_body`). A case
   title quoted into the notes (`quoted_title`: the line a Noise or Should have pushed tap writes into the notes and the
-  timeline) is not written out, nor redacted there: each `blocks.BIDI` character becomes a space, as a control character
-  does (`one_line`), the line is made one line and its colour spans are stripped in one pass, and the door redacts the
-  notes where they are served, as it does every text (one door, not every writer). Stored as an escape, the last hex
-  digit of the escape could join a token that its pattern then misses, and a redaction of its own inside `quoted_title`
-  would be a second door whose order against the strip and the one-line pass is easy to get wrong; with nothing escaped
-  stored there is no escape to join a token and no second door.
+  timeline) is not written out: each `blocks.BIDI` character becomes a space, as a control character does (`one_line`), the
+  line is made one line and its colour spans are stripped in one pass, and the notes are then redacted as they are stored.
+  Written out as an escape there, the last hex digit of the escape could join a token that its pattern then misses.
 - *Why a prompt asks.* The request's own reason fields become one line, `why`, once, where the request is read
   (`prompt_why`, in `_open_prompt`): `decision_reason` as Claude Code forwards it (its own sentence, or a PreToolUse
   hook's words when the hook asked); then `decision_reason_type` ("source: classifier", "source: rule", "source:
@@ -2925,14 +2922,11 @@ Every rule that refuses a letter or digit before its match (`hf_`, `xai-`, `r8_`
 password, `pass`/`password` words, the `mysql -p` command) also takes a JSON escape there (`\n`, `\r`, `\t`), and the
 password rules any run of backslashes before a value's quote (JSON inside JSON: `jq -c`, `journalctl -o json`, a grep over
 a transcript), as claude-scrub does.
-`redact()` scans every character, marker-shaped text included; it sets aside only an exact `[redacted]` or
-`[redacted N]` (1 to 4 digits, no secret), so a known value can't cut into one, and of a named marker `[redacted N tag]`
-only its `[redacted N`: the tag is scanned like any text, so a secret typed where a tag goes is hidden like anywhere.
-
 - **The door.** Every answer of the API is redacted where it leaves (`web._Handler._json` and the run stream: The page
   and the API), so the page, `hk`, `hk --json` and a Claude Code turn that runs `hk` all read `[redacted]` where a key
   sat in a log. The store keeps text as it came (a few texts are stored in another form: the table of every outside text's
-  stored, served and drawn form, in Cases), for four reasons: the known set changes (a file added to `secret_paths` or a
+  stored, served and drawn form, in Cases; and host notes, a person's own text, which are stored as the door shows them), for
+  four reasons: the known set changes (a file added to `secret_paths` or a
   rotated key counts at once, also for text stored before it was known); one door, not every writer (dozens of writers
   reach the store, and a rule each writer keeps is one each new writer can lose); over-redaction can be undone (the
   exact line of a key file is redacted wherever it appears: take the line out of the file and the text is back); and
@@ -3132,64 +3126,19 @@ keeps its text raw (see Secrets, The door). `send_error` (http.server's own, for
 text, and `/out/<run>/<image>` serves only PNG and JPEG, the two kinds `images.ImageFilter` writes by their magic bytes.
 No run has a folder of its own to write into (the runner sets no `HK_OUT`), so no tool's file is served outside the door.
 
-**Round trips through the door.** A client sends back three kinds of text it read. Host notes: `hk notes HOST
---append` posts only the new line to `POST /api/notes/<host>/append`, added at the store, so nothing read through the
-door is written back. The notes GET shows each host's notes view (`scrub.notes_view`): `redact()`'s pipeline with each
-hidden value numbered and named by its view, `[redacted 1 7lwg7]`, `[redacted 2 7lwg7]`, ... in order, one number an
-occurrence (1 to 4 digits: an 8,192-byte note holds at most ~1,365 hidden values of 6 or more characters), so equal
-values don't read as equal and different ones never read alike (every other answer keeps the plain `[redacted]`). The
-name, the view's tag (`scrub.view_tag`), is the same on every marker of one view: SHA-256 of the notes' stored
-`updated` and the view with its markers unnamed (`[redacted N]`), its first 8 bytes (64 bits against the 24.5 a tag
-keeps, so every tag is equally likely) written as 5 symbols of `0123456789bcdfghjklmnpqrstvwxz` (digits and the
-consonants but `y`, so no tag spells a word). 5 because it is under the 6 characters of the shortest text any rule
-hides (`KNOWN_MIN`), so a tag alone is never a hit and the door leaves every view as it is, for any tag; 30^5 is 24.3
-million tags, so a save holding another view's markers slips through 1 in 24.3 million times, and does harm only when
-the numbers moved. The view alone can't name itself: a save that only reorders hidden values (two alike `api token:`
-lines swapped) leaves the view byte for byte as it was while each number now stands for the other value, so an older
-copy would delete the wrong one with a 200. `updated` names the write the view shows, and every write changes it
-(`Store.set_host_note`: a write at or before the last one's time, a stepped-back or fake clock, is stamped the next
-float after it, so it only grows and needs no new column). So any write, a reorder included, makes every older copy
-a 409, and markers from another host's notes are `other_view` even when the two read alike. The tag needs no key and
-no new state, is the same after a restart, and says nothing secret: the view a reader was shown and when the notes
-were written (two notes that differ only in a hidden value, written at one time, share a tag). Text already shaped
-like a marker in the stored notes (`scrub.MARK`: any case, a space after the `[`, garbled or unclosed; a literal
-someone typed; not claude-scrub's `[REDACTED:label]`, which a turn may copy from its tool output and is text as typed) is set aside before the rules and numbered like a hidden value whose raw text is itself, hidden whole,
-so it round-trips and never collides; there the view hides more than `redact()` (which scans it, so a secret inside is
-caught), never less, the one place the two differ. The door leaves the view as it is: a numbered marker is an exact
-marker's `[redacted N`, which `redact()` sets aside, then a tag no rule can hit, and a test over every rule, every
-keyword form and 305 tags pins `redact(view) == view`. A whole
-save (`POST /api/notes/<host>`, the page's Save and `--set`) carries `read`, the view the client was shown, next to
-`text`. `read` must be the view as it reads now (the current secret set), named or with its markers unnamed (the
-form views had before tags: a page loaded then, or a `--read FILE` printed then); otherwise the answer is a 409 `stale`,
-"the notes or a secret changed since you read them: reload the notes", which ends the lost update (an append between
-the read and the save) and stays the only staleness check for a save with no marker. `read` alone can't keep the
-numbers valid: it is the client's own record, and a reload or a save replaces it while a copy holding the old numbers
-lives on in a clipboard or a file. So next every named marker in `text` must carry the tag of the view as it reads
-now, before any number is looked at; otherwise the answer is a 409 `other_view`, "a hidden-value marker is from another
-copy of the notes (an older one, or another host's): reload the notes and make your change there, or retype its
-secret" (not "delete it": in a whole save that drops the current value at that place). A marker with no name,
-`[redacted N]`, keeps its meaning: value N of the view `read` names. Then each `[redacted N tag]` or `[redacted N]` in
-`text` goes back as hidden value N's raw text (`scrub.restore`) and everything else is as typed, so moves, swaps, deletes and copies of markers are exact
-(a copied marker copies its value within the notes, the person's own act). Marker-shaped text left once the numbered
-markers are put back (a bare `[redacted]`, an unknown number, a marker edited or damaged: `[Redacted 1]`, `[redacted 1`,
-a tag of 4 or 6 symbols, in upper case or with a vowel) is a 409 `markers`: "a hidden-value marker was changed: keep it as it was, delete it, or retype its secret; or reload
-the notes", never dropped as typed text. A value put back must stay hidden where it lands: unless each lies inside a
-span `redact()` hides in the saved notes (what the triage model and pushes read; marker text the notes held is no
-value), the answer is a 409 `shown`, "that hidden value would show where it was moved:
-keep it after its label, or retype it; or reload the notes" (a pattern-only secret moved away from its label); a value
-from `secret_paths` is hidden anywhere, so it moves freely. `hk notes HOST --set TEXT --read FILE` sends the view as
-`read` when FILE (`-` stdin) is what `hk notes HOST` prints for the notes now, and FILE itself otherwise (so a change
-since is a 409 `stale`); without `--read` it sends the notes as they are now, and says so
-on stderr when TEXT holds a marker with no name (a named one is the server's to check, so a `--set` from an older print
-is a 409 `other_view` with or without `--read`). hk checks the size limit itself only for `--append` and for a `--set`
-with no marker: the limit is on the notes with each marker its value again, so the server's 413 decides. The page, after a 200, replaces its text by the answer's `notes` (whose numbers are
-the new view's) when the person didn't type meanwhile, and keeps the old `read` otherwise, so the next save is stale,
-never misnumbered. A save with no `read` (a page from
-before it was sent) is stored as typed when `text` holds no marker, and is a 409 `stale` otherwise. The 200 answer
-carries `notes`, the view of the saved notes, the page's next `read`. (Earlier versions put values back by matching
-lines by content, then by a diff of `read` against `text`; each guessed which of several alike `[redacted]` lines a
-change was about, and a brute-force check showed no diff can tell: two different values shown as the same text can
-never be told apart later. Numbering removes the guess.) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
+**Round trips through the door.** A client sends back three kinds of text it read. Host notes are stored as the door shows
+them (`CaseBook._store_notes`: a save, an append and a Noise or Should have pushed line alike), so what is read is what is
+stored, and a text that was read and edited is saved as it is; a secret typed into notes is not kept, only its
+`[redacted]` (the user, 2026-12-24, "Yes, part by part (Recommended)", to a question that said so). A whole save (`POST
+/api/notes/<host>`, the page's Save and `hk notes HOST --set`) carries `read`, the notes the client was shown, next to
+`text`. When the notes read otherwise now, the answer is a 409 `stale`, "the notes or a secret changed since you read them:
+reload the notes", so a line appended between the read and the save is never lost. The 200 answer carries `notes`, the notes
+as stored: the page replaces its text by it when the person didn't type meanwhile and takes it as its next `read`, and keeps
+the old `read` otherwise. A save with no `read` is taken as it is. `hk notes HOST --set TEXT --read FILE` sends the notes as
+`read` when FILE (`-` stdin) is what `hk notes HOST` prints for them now, and FILE itself otherwise (so a change since is a
+409); without `--read` it sends the notes as they are now. `hk notes HOST --append` posts only the new line to `POST
+/api/notes/<host>/append`, added at the server. (Until 2026-12-25 the store kept a secret typed into notes, the GET showed
+it as a numbered marker, and a save put it back: docs/lessons-full.md, "Notes are stored as they are shown".) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
 
 **What a person approves is what runs.** No client gets a prompt's raw command any more: the door would redact it into
 `shown`. A prompt the door changes carries `differs` and `allow_why`, the server's sentence (`agent.ALLOW_WHY`, the

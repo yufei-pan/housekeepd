@@ -210,25 +210,11 @@ class TooLong(ValueError):
     """Host notes over HOST_NOTES_MAX, or an inbox note over NOTE_MAX."""
 
 
-class NotesMarkers(ValueError):
-    """A whole save of host notes that can't be mapped back to the stored notes (set_notes): `code` is "stale" when the
-    notes or a secret changed since the client read them, "other_view" when a marker names another view of the notes
-    (an older copy, or another host's), "markers" when a hidden-value marker was changed, "shown" when a value put back
-    would show where it was moved."""
-
-    def __init__(self, code, words):
-        super().__init__(words)
-        self.code = code
+class NotesStale(ValueError):
+    """A save of host notes edited from a text the notes no longer read as (set_notes)."""
 
 
-NOTES_SHOWN = ("that hidden value would show where it was moved: keep it after its label, or retype it; or reload the "
-               "notes")
 NOTES_STALE = "the notes or a secret changed since you read them: reload the notes"
-NOTES_MARKERS = ("a hidden-value marker was changed: keep it as it was, delete it, or retype its secret; or reload the "
-                 "notes")
-# Not "delete it": in a whole save, deleting a marker from another copy drops the current value at that place.
-NOTES_OTHER_VIEW = ("a hidden-value marker is from another copy of the notes (an older one, or another host's): "
-                    "reload the notes and make your change there, or retype its secret")
 
 
 def _add_line(notes, line):
@@ -1895,7 +1881,7 @@ class CaseBook:
                                  "urgent notes), not this %s case" % case["kind"])
             day = datetime.datetime.fromtimestamp(now, self.zone).date().isoformat()
             line = '%s: "%s" (%s)' % (TEACH_LINE[which], quoted_title(case["title"] or "", self.config.secrets()), day)
-            text = _add_line(self.store.host_note(case["host"]), line)
+            text = scrub.redact(_add_line(self.store.host_note(case["host"]), line), self.config.secrets())
             if len(text.encode()) > HOST_NOTES_MAX:
                 raise ValueError("the notes for %s are at their limit of %d bytes: shorten them on the page first"
                                  % (case["host"], HOST_NOTES_MAX))
@@ -1904,47 +1890,28 @@ class CaseBook:
             return line
 
     def set_notes(self, host, text, now, read=None):
-        """The user's own edit of a host's notes (the host is a configured name), replaced whole; gives the notes as
-        they are now shown (scrub.notes_view), the client's next `read`. The text was edited from `read`, the view the
-        client was shown, whose markers are numbered and named by their view: each `[redacted N tag]` (or `[redacted N]`
-        with no tag) goes back as hidden value N's raw text (scrub.restore), so a save never writes a marker over a
-        value. With no `read` (a page from before it was sent), a text with no marker is stored as typed.
-        NotesMarkers ("stale") when `read` is not the view as it reads now, or there is no `read` and the text holds a
-        marker; ("other_view") when a marker's tag names another view than the notes as they read now; ("markers")
-        when a marker isn't a number of the view or is damaged; ("shown") when a value put back would show where it was
-        moved; TooLong over the limit."""
+        """The user's own edit of a host's notes (the host is a configured name), replaced whole; gives the notes as they
+        are stored, as the door shows them (_store_notes). `read` is the text the client was shown and edited: NotesStale
+        when the notes read otherwise now (a line added meanwhile, a new secret), so no save drops what its writer never
+        saw. A save with no `read` is taken as it is. TooLong over the limit."""
         with self._locked():
-            stored, updated = self.store.host_note_row(host)
-            text = str(text)
-            known = self.config.secrets()
-            if read is None:
-                if scrub.MARK.search(text):
-                    raise NotesMarkers("stale", NOTES_STALE)
-                whole = text
-            else:
-                try:
-                    whole = scrub.restore(text, str(read), stored, known, updated)
-                except scrub.Stale:
-                    raise NotesMarkers("stale", NOTES_STALE)
-                except scrub.OtherView:
-                    raise NotesMarkers("other_view", NOTES_OTHER_VIEW)
-                except scrub.Shown:
-                    raise NotesMarkers("shown", NOTES_SHOWN)
-                if whole is None:
-                    raise NotesMarkers("markers", NOTES_MARKERS)
-            if len(whole.encode()) > HOST_NOTES_MAX:
-                raise TooLong("host notes are at most %d bytes" % HOST_NOTES_MAX)
-            stamp = self.store.set_host_note(host, whole, now)
-            return scrub.notes_view(whole, known, stamp)[0]
+            if read is not None and str(read) != scrub.redact(self.store.host_note(host), self.config.secrets()):
+                raise NotesStale(NOTES_STALE)
+            return self._store_notes(host, str(text), now)
 
     def append_notes(self, host, text, now):
-        """`text` added as a new line at the end of a host's notes, here at the store, so nothing read through the
-        door is written back (`hk notes HOST --append`). TooLong over the limit."""
+        """`text` added as a new line at the end of a host's notes (`hk notes HOST --append`). TooLong over the limit."""
         with self._locked():
-            whole = _add_line(self.store.host_note(host), str(text))
-            if len(whole.encode()) > HOST_NOTES_MAX:
-                raise TooLong("host notes are at most %d bytes" % HOST_NOTES_MAX)
-            self.store.set_host_note(host, whole, now)
+            self._store_notes(host, _add_line(self.store.host_note(host), str(text)), now)
+
+    def _store_notes(self, host, text, now):
+        """Stores a host's notes as the door shows them, and gives them: what is read is what is stored, so a text that
+        was read and edited can be saved as it is. A secret typed into them is not kept."""
+        text = scrub.redact(text, self.config.secrets())
+        if len(text.encode()) > HOST_NOTES_MAX:
+            raise TooLong("host notes are at most %d bytes" % HOST_NOTES_MAX)
+        self.store.set_host_note(host, text, now)
+        return text
 
     # -- what the page and hk read ------------------------------------------------------------------------
 
