@@ -882,11 +882,23 @@ class CaseView(ItemView):
     def __init__(self, cid):
         super().__init__()
         self.cid, self.c, self.detail = cid, None, False
+        self.whole = {}    # its waiting prompts, whole (cli.case_news)
 
     def refresh(self, app):
+        """The case whole at first, then only what is new, as `hk ask` polls it: a long one read whole held the keys, and
+        the daemon, 0.3 to 0.7 s at every refresh. Whole again once anything but its conversation moved: a poll leaves the
+        evidence and a tool's review out, which move with the case's title and its end."""
+        get, c = app.client.get_json, None
         try:
-            self.c = app.client.get_json("/api/cases/%d" % self.cid)
-            app.blip = ""
+            if self.c is not None:
+                lines = self.c.get("lines") or []
+                news = cli.case_news(get, self.cid, cli._after(lines), self.whole)
+                if all(self.c.get(k) == v for k, v in news.items() if k not in ("lines", "agent")):
+                    c = {**self.c, "agent": news["agent"], "lines": lines + (news.get("lines") or [])}
+            if c is None:
+                c = get("/api/cases/%d" % self.cid)
+                self.whole = cli.whole_prompts(c)
+            self.c, app.blip = c, ""
         except cli.Fail as e:
             app.blip = "hk: %s (trying again)" % e.message
 

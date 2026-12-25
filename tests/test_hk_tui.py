@@ -24,6 +24,7 @@ import pytest
 
 from hk_testlib import HK
 from hkcore import cli, sessions, term, tui
+from hkcore.agent import SHOWN_MAX
 from hkcore.blocks import BIDI
 from hkcore.tui import App    # by name: the private leak gate reads the module's name and this one as a domain
 from test_hk_term import NOW, ODD, ODD_SHOWN, host_status, written_out
@@ -99,6 +100,18 @@ def case_detail(cid, **kw):
             "proposal": None, "fix": None, "lines": [{"id": 1, "ts": NOW - 3600, "kind": "opened", "text": "opened"}],
             "taps": ["resolve", "dismiss"], "expected_words": None, "resolve_check": None, "resolve_why": None,
             "sender": "", "close_reason": "", "triage_name": "the model", "agent": agent, **kw}
+
+
+def answer(case, path):
+    """What GET `path` of a case answers (web.py, CaseBook.detail): the whole, or with `?after=` only the lines added since,
+    with no evidence and no review, and each prompt cut as the status's are. A copy, as one read is no part of the next."""
+    case, after = json.loads(json.dumps(case)), re.search(r"\?after=(\d+)", path)
+    if after is None:
+        return case
+    case["lines"] = [ln for ln in case["lines"] if ln["id"] > int(after.group(1))]
+    for p in case["agent"]["prompts"]:
+        p.update(shown=p["shown"][:SHOWN_MAX], cut=p["cut"] or len(p["shown"]) > SHOWN_MAX)
+    return {k: v for k, v in case.items() if k not in ("evidence", "proposal")}
 
 
 def plain(text):
@@ -894,16 +907,17 @@ class _Client:
         self.st = st or status()
         self.cases = {cid: case_detail(cid) for cid in (21, 22, 23, 24, 25, 26)}
         self.cases.update(cases or {})
-        self.tools, self.posts, self.lock = list(tools), [], threading.Lock()
+        self.tools, self.posts, self.reads, self.lock = list(tools), [], [], threading.Lock()
 
     def get_json(self, path, timeout=None):
+        self.reads.append(path)
         if path == "/api/status":
             return self.st
         if path == "/api/tools":
             return self.tools
         if path.startswith("/api/history"):
             return {"points": []}
-        return self.cases[int(re.fullmatch(r"/api/cases/(\d+)", path).group(1))]
+        return answer(self.cases[int(re.fullmatch(r"/api/cases/(\d+)(\?after=\d+)?", path).group(1))], path)
 
     def post_json(self, path, body, timeout=None):
         with self.lock:
@@ -1205,6 +1219,47 @@ def test_the_conversation_tap_runs_zellij_only_on_enter(monkeypatch):
     assert ran[-1][5:8] == ["--", "/bin/sh", "-ic"] and ran[-1][-1] == RESUME
 
 
+def test_an_open_case_is_read_whole_once_and_then_polled_for_what_is_new():
+    """As `hk ask` polls (cli.case_news): a case read whole at every refresh held the keys for as long as the read took. A
+    line, a state and a waiting prompt come with the poll, and the prompt is still shown whole."""
+    lines = [{"id": i, "ts": NOW - 60 + i, "kind": "claude", "text": "line %d" % i} for i in (1, 2)]
+    client = _Client(cases={24: case_detail(24, lines=lines, evidence="what it rests on")})
+    app, view = _app(client=client), tui.CaseView(24)
+    view.refresh(app)
+    view.refresh(app)
+    assert client.reads == ["/api/cases/24", "/api/cases/24?after=2"]
+    long = "printf %s " + "x" * 900
+    client.cases[24]["lines"] += [{"id": 3, "ts": NOW, "kind": "claude-tool", "text": "Bash: ls", "detail": "a"}]
+    client.cases[24]["agent"].update(state="waiting", prompts=[dict(PROMPT, shown=long)])
+    client.reads.clear()
+    view.refresh(app)
+    view.refresh(app)
+    assert client.reads == ["/api/cases/24?after=2", "/api/cases/24", "/api/cases/24?after=3"]    # the prompt's whole, once
+    drawn = "\n".join(texts(view.frame(app, 1200, 60)))
+    assert "line 1" in drawn and drawn.count("Bash: ls") == 1 and long in drawn and "what it rests on" in drawn
+    assert "Allow prompt 31" in drawn and "Claude Code: waiting" in drawn
+
+
+def test_an_open_case_is_read_whole_again_when_more_than_its_conversation_moved():
+    """A poll leaves the evidence and a tool's review out: they move with the title (a group that grew) or the end."""
+    client = _Client(cases={23: case_detail(23, evidence="two listeners")})
+    app, view = _app(client=client), tui.CaseView(23)
+    view.refresh(app)
+    client.cases[23].update(title="disk sectors, 3 now", evidence="three listeners")
+    client.reads.clear()
+    view.refresh(app)
+    assert client.reads == ["/api/cases/23?after=1", "/api/cases/23"]
+    drawn = "\n".join(texts(view.frame(app, 100, 40)))
+    assert "three listeners" in drawn and "disk sectors, 3 now" in drawn
+
+    def down(path):
+        raise cli.Fail(3, "housekeepd is not answering")
+    client.get_json = down    # a read that fails leaves what was read on screen, and says why
+    view.refresh(app)
+    lines = texts(view.frame(app, 100, 40))
+    assert "hk: housekeepd is not answering (trying again)" in lines and "  three listeners" in lines
+
+
 def test_a_note_is_cleared_by_the_next_key():
     client = _Client()
     app = _drive(client, [], [[tui.Paste("x")]])
@@ -1403,6 +1458,7 @@ class _Handler(BaseHTTPRequestHandler):
             answers = {"/api/status": srv.status, "/api/tools": srv.tools, "/api/history": {"points": []}}
             m = re.fullmatch(r"/api/cases/(\d+)", path)
             value = srv.cases.get(int(m.group(1))) if m else answers.get(path)
+            value = answer(value, self.path) if m and value is not None else value
         time.sleep(srv.delays.get(path, 0))    # a slow read: the view is blocked in it, and keys pile up
         self._send(404, {"error": "not found"}) if value is None else self._send(200, value)
 
@@ -1456,7 +1512,7 @@ class FakeAPI(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
     def gets(self, path):
         with self.lock:
-            return sum(1 for m, p, _ in self.requests if m == "GET" and p == path)
+            return sum(1 for m, p, _ in self.requests if m == "GET" and p.split("?")[0] == path)
 
 
 @pytest.fixture

@@ -50,8 +50,8 @@ from hkcore.toolspec import CONFIRM_REQUIRED, PROPOSAL_BYTES_MAX
 DEFAULT_SOCKET = "/run/housekeepd/web.sock"
 DEFAULT_TOKEN = "/run/housekeepd/cli.token"
 GET_TIMEOUT_S = 15
-#   15 s: 36 times the slowest GET measured (0.42 s, a case with 498 KB of timeline; typical reads 0.06 to 0.15 s;
-#   2026-11-14 on a host at load 150)
+#   15 s: 20 times the slowest GET measured (0.74 s, a closed case of 600 KB read whole; typical reads 0.06 to 0.15 s;
+#   2026-12-24 on a host at load 117)
 DASH_ARGS = "[--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] [--color=auto|always|never] [[user@]host]"
 RUN_USAGE = "Usage: hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]"
 READ_USAGE = "Usage: hk read <tool> [host] [--host H] [--detail [--fresh]] [--raw] [key=value | --key value ...]"
@@ -2071,6 +2071,31 @@ def _poll_case(client, path):
         time.sleep(ASK_POLL_S)
 
 
+def _after(lines, after=0):
+    """The highest line id of `lines`, or `after`: what the next poll asks from. It only ever moves up, since a clock
+    stepping back can reorder the lines."""
+    return max([after] + [line.get("id") or 0 for line in lines])
+
+
+def case_news(get, cid, after, whole):
+    """What is new on case `cid` for a client that keeps up with it (`hk ask`, `hk tui`): its detail since line `after`
+    (`?after=`), a few KB however long the case is. A prompt that comes cut is replaced by its whole, read once with the
+    case: `whole` ({prompt id: prompt}) keeps those from one poll to the next. `get(path)` is the client's own read."""
+    case = get("/api/cases/%d?after=%d" % (cid, after))
+    agent = case.get("agent") if isinstance(case.get("agent"), dict) else {}
+    prompts = agent.get("prompts") or []
+    if any(p.get("cut") and p.get("id") not in whole for p in prompts):
+        whole.update(whole_prompts(get("/api/cases/%d" % cid)))
+    case["agent"] = {**agent, "prompts": [whole.get(p.get("id"), p) if p.get("cut") else p for p in prompts]}
+    return case
+
+
+def whole_prompts(case):
+    """{prompt id: prompt} of a case read whole."""
+    agent = case.get("agent") if isinstance(case.get("agent"), dict) else {}
+    return {p.get("id"): p for p in agent.get("prompts") or []}
+
+
 def _ask_exit(agent, asked):
     """`last` once the turn has ended. A case followed with nothing typed may never have had a conversation."""
     if not asked and not agent.get("state"):
@@ -2079,24 +2104,20 @@ def _ask_exit(agent, asked):
 
 
 def _follow(client, cid, after, wait, as_json, asked):
-    """Prints what is new on the case, and with `wait` goes on until its turn ends; the exit code. `after` only ever
-    moves to the highest line id seen, since a clock stepping back can reorder the lines. One more poll once the turn
-    has ended: a line can land between the lines and the state of one answer."""
-    printed, ended, running, said, quiet = set(), False, None, False, 0
+    """Prints what is new on the case (case_news), and with `wait` goes on until its turn ends; the exit code. One more
+    poll once the turn has ended: a line can land between the lines and the state of one answer."""
+    printed, whole, ended, running, said, quiet = set(), {}, False, None, False, 0
     while True:
-        case = _poll_case(client, "/api/cases/%d?after=%d" % (cid, after))
-        agent = case.get("agent") if isinstance(case.get("agent"), dict) else {}
-        for line in case.get("lines") or []:
-            after = max(after, line.get("id") or 0)
+        case = case_news(lambda path: _poll_case(client, path), cid, after, whole)
+        agent, lines = case["agent"], case.get("lines") or []
+        after = _after(lines, after)
+        for line in lines:
             said, quiet = False, 0
             say(json.dumps({"line": line}) + "\n" if as_json else _line_text(line, cid))
-        for p in agent.get("prompts") or []:
+        for p in agent["prompts"]:
             if p.get("id") not in printed:
                 printed.add(p.get("id"))
                 said, quiet = False, 0
-                if p.get("cut"):    # a poll with `after` carries a cut copy; the whole is fetched where it is read
-                    whole = _poll_case(client, "/api/cases/%d" % cid).get("agent")
-                    p = next((w for w in (whole or {}).get("prompts") or [] if w.get("id") == p.get("id")), p)
                 say(json.dumps({"prompt": p}) + "\n" if as_json else "".join(w + "\n" for w in term.prompt_block(p)))
         tool = (agent.get("live") or {}).get("tool") if isinstance(agent.get("live"), dict) else None
         if not isinstance(tool, dict):
@@ -2161,7 +2182,7 @@ def cmd_ask(client, argv):
     body = {"text": text, **finding} if words else {"look": True, **finding} if "--look" in found or finding else None
     if cid is not None:    # no such case is a refusal; and with words, only what comes after them is new
         lines = client.get_json("/api/cases/%d" % cid).get("lines") or []
-        after = max((line.get("id") or 0 for line in lines), default=0) if body else 0
+        after = _after(lines) if body else 0
     if body is not None:
         reply = client.post_json("/api/ask", {**body, **({"case": cid} if cid is not None else {})})
         cid = reply["case"]

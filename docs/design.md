@@ -3985,7 +3985,7 @@ Claude writes can pass for a prompt. The poll ends when `agent.state` is none of
 `agent.last`, since a Stop writes `stopped` at once: `ok` is exit 0, anything else 1. Housekeepd not answering is waited out
 for 60 s, since a restart carries the turn on. With `--case N` and no words nothing is posted: it prints the case from its
 start, which is how a prompt `hk status` cut is read whole. A prompt the poll brings cut is printed from one fetch of the
-case without `after`, once per prompt id. While a command runs, one `running: <tool line>` line names it (`agent.live`,
+case without `after`, once per prompt id (`cli.case_news`, `hk tui`'s poll too). While a command runs, one `running: <tool line>` line names it (`agent.live`,
 already redacted), once per run. A turn that has shown nothing for 3 polls (`ASK_QUIET_POLLS`: Claude is thinking, before its first
 text and between events) gets one `Claude is working…` line (`agent.working`, the server's words, said once per silence).
 `--json` is one object per line: `{"case"}`, `{"line"}`, `{"prompt"}`, `{"running"}`, `{"working"}`, `{"done"}`.
@@ -4063,7 +4063,10 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   dashboard view is `term.render_dashboard` fitted to the window; a finding's view is its line and the why of its case,
   its taps, then its card's section (`term.stream_lines`); a case's is its title and its conversation's state with the
   prompts that wait, whole (`term.prompt_block`, from the detail, never the status's cut copy), its taps, then the rest
-  of `cli.case_text`, what `hk show <id>` prints (`f` unfolds its tool outputs). So a view opens on what it is and what
+  of `cli.case_text`, what `hk show <id>` prints (`f` unfolds its tool outputs). A case is read whole when its view opens
+  and then polled for what is new (`cli.case_news`, as `hk ask` polls: 5 ms for a case whose whole takes 0.3 to 0.7 s);
+  it is read whole again once a field beside its lines and its conversation differs, since a poll leaves out the evidence
+  and a tool's review, which change with the title and the case's end. So a view opens on what it is and what
   can be done. Every piece of text goes through `term.safe` first; a body is cut into the width at any character, so a
   command or a log keeps every space.
 - **A frame is a head, one window and a keys row.** The head is a fixed row (two on the list: the verdict and the line
