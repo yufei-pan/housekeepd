@@ -894,7 +894,8 @@ class Engine:
         if not rows:
             raise HoldRefused(HOLD_UNKNOWN, NOT_RUN % (
                 "%s: the inventory has no container %s on %s, so whether it is exposed can't be told; a hold needs its "
-                "row, which the inventory's next run adds [%s]" % (tool.name, name, host.name, HOLD_UNKNOWN)))
+                "row, which the inventory's next run adds (none for one started with --rm) [%s]" % (
+                    tool.name, name, host.name, HOLD_UNKNOWN)))
         exposed = sorted({f for r in rows for f in (r["flags"] or "").split() if f.startswith("exposed:")})
         if exposed:
             raise HoldRefused(HOLD_EXPOSED, NOT_RUN % (

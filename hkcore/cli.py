@@ -946,9 +946,10 @@ INVENTORY_HELP = """%s
 
 What the inventory tool stored, one row a line: host, kind, source, name, version, flags. A program's flags say
 `running`, and what it exposes (`exposed:*`), as of the host's last whole read; one not running then keeps its row
-without them for 7 days. Each word must be in a row's name or source, in any case. A word that names a host (when
-several do, the first) is the host instead; --host H names it outright, and a -- anywhere on the line makes every word
-a word, so `hk inventory -- web1` searches that word on every host. At most 64 words.
+without them for 7 days. A container started with --rm has no row, unless a unit runs it. Each word must be in a row's
+name or source, in any case. A word that names a host (when several do, the first) is the host instead; --host H names
+it outright, and a -- anywhere on the line makes every word a word, so `hk inventory -- web1` searches that word on
+every host. At most 64 words.
 
 With no words and no --kind, or a host alone: the counts per host, then every row but the packages (their counts are in
 the first lines; --kind package lists them).

@@ -324,9 +324,11 @@ it doesn't know:
   owner can put such a link where a tool reads. `/dev` is no such tree: the walk opens regular files only, never a
   device, and a program can run from `/dev/shm`.
 - An owned process flags its package's row with `running` and `exposed:*`, in place, so `--changes` stays quiet. An
-  unowned one is a `binary` row (`hkinv.row_name`): its `system.slice` unit, flagged `service`; an interpreter as
-  `python+poller.py`; else its path with version-shaped parts as `*`, the version column keeping what was cut. A version
-  is what was cut, a hand-installed Node's header, a Go binary's build info with a real module version, or `sha256:<12>`.
+  unowned one is a `binary` row (`hkinv.row_name`): its `system.slice` unit, flagged `service`, unless the unit was made
+  at run time (`systemd-run`: its file is in `/run/systemd/transient`, and its name is that run's alone); an
+  interpreter as `python+poller.py`; else its path with version-shaped parts as `*`, the version column keeping what was
+  cut. A version is what was cut, a hand-installed Node's header, a Go binary's build info with a real module version,
+  or `sha256:<12>`.
   A unit's row has the flags of every unowned program in it, so a service that a launcher starts (`uv run`, a wrapper
   that stays) says itself what it exposes. Its version is that of the program that started first, by `/proc/<pid>/stat`
   start time (field 22, read after the last `)`, since comm can hold one; the pid breaks a tie; pids wrap, so the lowest
@@ -469,8 +471,12 @@ it doesn't know:
   (`hkinv.read_exposure` gives it `EVERY_LISTENER`; the user's pick of 2026-11-11, "Every listener exposed
   (Recommended)"), and the real flags come back when the config reads again; nothing is stored for it. The run stays
   whole: a state that can last is a finding, not exit 3 (the core's 2026-11-01 lesson). The card's count leaves out
-  throwaway containers, which come and go. When the package list didn't answer, the processes it would have given rows
-  to aren't named: the card already says `Not answered: packages`.
+  throwaway containers, which come and go. One of a single run, started with `--rm` and by no unit (a
+  `PODMAN_SYSTEMD_UNIT` label), has no row at all: the next run has another name, and of a week's 1,563 changes on seven
+  hosts 794 were test containers of that kind on one, which the scout read each night (2026-12-25; 34 more were
+  transient units). What it exposes is the Security card's to say, whose listeners don't ask who holds them. When the
+  package list didn't answer, the processes it would have given rows to aren't named: the card already says `Not
+  answered: packages`.
 - `_lib/tunnel-programs.txt`: the core ships it with one line, `frpc` (the one program the reader understands; the user's
   pick of 2026-11-12, "Core ships frpc; missing = unknown (Recommended)"), and a site may replace it with its own list. A
   list with no name in it (comments only, or empty) is the site saying no tunnel runs. A list that is missing or can't be

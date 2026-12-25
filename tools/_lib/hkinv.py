@@ -1385,6 +1385,7 @@ def script_path(exe, argv):
 
 # -- what runs -------------------------------------------------------------------------------------------------------
 
+TRANSIENT_UNITS = "/run/systemd/transient"    # where systemd keeps the file of a unit made at run time (`systemd-run`)
 _DELETED = " (deleted)"
 _NOT_FILES = ("/dev/", "/memfd:", "/SYSV", "/anon")    # shared memory and devices, which have inodes and "(deleted)" too
 _CONFIG_FLAGS = ("-c", "--config")    # frp's config flag (cmd/frpc/sub/root.go). Not read: `-c/path` (the value glued on)
@@ -1454,8 +1455,10 @@ def _by_root(status_text):
 def processes(proc="/proc"):
     """[Proc] for every process with an exe, by pid; a kernel thread has none, and one that ends meanwhile isn't listed.
     root_key tells a container's process from the host's: a hardened unit has a mount namespace of its own and the same
-    root, so a mount namespace of its own doesn't make a container (pid 1's makes the host's: `chrooted`). OSError when
+    root, so a mount namespace of its own doesn't make a container (pid 1's makes the host's: `chrooted`). `unit` is ""
+    for one in a unit made at run time (TRANSIENT_UNITS): its name is one run's, and the next has another. OSError when
     `proc` can't be listed."""
+    host = os.path.dirname(proc.rstrip("/"))
     found = []
     for name in sorted((n for n in os.listdir(proc) if n.isdigit()), key=int):
         base = "%s/%s" % (proc, name)
@@ -1465,11 +1468,13 @@ def processes(proc="/proc"):
         except OSError:
             continue
         deleted = exe.endswith(_DELETED)
-        argv = hktool.read_cmdline(name, os.path.dirname(proc.rstrip("/"))) or []
+        argv = hktool.read_cmdline(name, host) or []
         stat = _text(_proc_text(base + "/stat"))
+        unit = _cgroup_unit(_text(_proc_text(base + "/cgroup")))
+        if unit and os.path.lexists(os.path.join(at(host, TRANSIENT_UNITS), unit)):
+            unit = ""
         found.append(Proc(int(name), exe[:-len(_DELETED)] if deleted else exe,
-                          own_name(_text(_proc_text(base + "/comm")).strip()), argv,
-                          _cgroup_unit(_text(_proc_text(base + "/cgroup"))), deleted, root_key,
+                          own_name(_text(_proc_text(base + "/comm")).strip()), argv, unit, deleted, root_key,
                           _start_time(stat), _tty(stat), _by_root(_text(_proc_text(base + "/status")))))
     return found
 
