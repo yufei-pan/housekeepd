@@ -872,7 +872,8 @@ marked seeded and not reviewed.
                              case's: `hk case <case>` shows the review and says which)
     hk tool reject <proposal> [reason...]   say no; Claude Code is told not to propose it again unless asked
     hk tool rm <name>        delete an approved tool (also: remove, delete); what it replaced turns back on
-    hk run <tool> [k=v ...]  run a tool now and stream its output
+    hk run <tool> [k=v ...]  run a tool now and stream its output; a terminal shows what the card's detail view on the
+                             page shows, every line of a log included, and a pipe gets the markdown as it is
     hk history <metric>      a metric's history as a sparkline
     hk inventory [HOST] [WORDS...] [--host H] [--kind K] [--changes 7d] [--limit N] [--json]   what the inventory tool
                              stored (also: inv): bare or with a host alone, the counts per host and every row but
@@ -1240,8 +1241,8 @@ and `mounts`, one value a line, each after a fixed word or two:
   without a pull. `created` is the image's own time; `version`, `revision` and `source` are its OCI labels
   (`org.opencontainers.image.version`, `.revision`, `.source`). A label the image does not have reads `(no label)`,
   and an image with no `created` (the OCI image spec makes it optional) reads `(no time)`.
-- `mount` is a mount's path inside the container, one a line, or `mount (none)`, in a block of their own: a terminal
-  shows a log block's last 20 lines, so a container with many mounts keeps its first block whole. A mount's host
+- `mount` is a mount's path inside the container, one a line, or `mount (none)`, in a block of their own: the page folds
+  all but a log block's last 20 lines, so a container with many mounts keeps its first block whole. A mount's host
   folder, the container's environment and compose's folder label (the one that names the project's folder) are never
   read, so they can't be printed; its compose project and service labels are read and printed.
 - Every value is the image author's or the container's text: what can't print becomes a space and a run of spaces one,

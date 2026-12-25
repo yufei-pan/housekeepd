@@ -293,9 +293,8 @@ def card_lines(f, status, width, history=None):
     if sec.get("grey"):
         out += hard_wrap([(term.safe("○ " + str(sec["grey"])), "grey")], width)
     if sec.get("markdown"):
-        here = history and (lambda metric, spec, h=sec.get("host"): history(metric, {"host": h, **spec}))
-        out += [line for line in term.stream_lines(sec["markdown"], width, here, wrap_to=width, host=sec.get("host"))
-                if term.unmark(line[0]).strip()]
+        out += [line for line in term.stream_lines(sec["markdown"], width, history, wrap_to=width, host=sec.get("host"),
+                                                   card=True) if term.unmark(line[0]).strip()]
     return out
 
 

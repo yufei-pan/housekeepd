@@ -418,7 +418,7 @@ def test_run_renders_on_a_tty_unless_raw(srv):
     srv.engine.runs["pack"] = FakeRun(lines=[md[:20], md[20:]], exit=0)
     base = ["--socket", srv.sock, "--token-file", srv.token_file]
     out = tty_run(base + ["run", "pack"], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n")
-    assert "\x1b[1m## Pack\x1b[0m" in out and "● pack low" in out and "metrics" not in out and "```" not in out
+    assert "\x1b[1m## Pack\x1b[0m" in out and "● pack low" in out and "\x1b[2mv 1\x1b[0m" in out and "```" not in out
     out = tty_run(base + ["run", "pack", "--raw"], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n")
     assert out == md
 
@@ -433,6 +433,10 @@ def test_run_chart_fetches_history_from_the_daemon(srv):
     assert "Pack: ▁▂▃▄▅▆▇█" in out
     call = next(c for c in srv.engine.calls if c[0] == "history")
     assert call[1:3] == ("power.pack_v", "hub") and abs((call[4] - call[3]) - 6 * 3600) < 60
+    srv.engine.metric_hosts_result["power.pack_v"] = ["hub", "vps"]    # a metric of two hosts: the run's own is asked for
+    srv.engine.history_result[("power.pack_v", "vps")] = [(NOW + i, 8 - i, 8 - i, 8 - i) for i in range(8)]
+    out = tty_run(base + ["run", "c", "--host", "vps"], {"COLUMNS": "80", "TERM": "dumb"})
+    assert "Pack: █▇▆▅▄▃▂▁" in out
 
 
 def test_history_sparkline_and_json(srv):

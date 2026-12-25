@@ -219,8 +219,8 @@ def value(text, absent=NO_LABEL):
 
 def container_blocks(name, container, running, new):
     """The log blocks of one container, (title, lines) each: what it is and its two images, then its mounts, each line a
-    fixed word or two of ours and one cleaned value. Two blocks, so that a terminal, which shows a log block's last 20
-    lines (hkcore/term.py LOG_TAIL), never cuts the first block's 12 for a container with many mounts."""
+    fixed word or two of ours and one cleaned value. Two blocks, so that the page, which folds all but a log block's last
+    20 lines (web/md.js LOG_FOLD), never folds the first block's 12 for a container with many mounts."""
     lines = ["container " + name]
     if isinstance(container, str):
         return [(name, lines + ["not read: " + container])]

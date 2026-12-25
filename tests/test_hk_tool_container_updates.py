@@ -422,15 +422,16 @@ def test_a_null_anywhere_else_in_an_image_read_is_still_not_read(tmp_path):
     assert rc == 3 and "new image not read: regctl image config answered in a shape not asked for" in logs(text)["chat-bot"]
 
 
-def test_a_terminal_shows_each_block_whole_up_to_twenty_mounts(tmp_path):
-    """A terminal shows a log block's last 20 lines: what a container is and its images stay one block of 12, and its
-    mounts are a block of their own, so 20 mounts still show the container's name."""
-    from hkcore import term
+def test_the_page_folds_no_line_of_a_container_up_to_twenty_mounts(tmp_path):
+    """The page folds all but a log block's last 20 lines: what a container is and its images stay one block of 12, and
+    its mounts are a block of their own, so 20 mounts still show the container's name."""
+    assert "const LOG_FOLD = 20;" in (HK / "web" / "md.js").read_text()
     mounts = ["/m%d" % i for i in range(20)]
     rc, text = go(tmp_path, Fake(containers={**CONTAINERS, "app-web": CONTAINERS["app-web"][:4] + [mounts]}))
-    shown = "\n".join(line for line, _ in term.stream_lines(text, 200, {}))
-    assert rc == 0 and term.LOG_TAIL == 20
-    assert "container app-web" in shown and "compose project app" in shown and "mount /m0" in shown
+    blocks = [seg.body.split("\n") for seg in hkblocks.segments(text) if seg.kind == "log"]
+    assert rc == 0 and max(len(lines) for lines in blocks) == 20
+    at = next(i for i, lines in enumerate(blocks) if lines[0] == "container app-web")
+    assert "compose project app" in blocks[at] and blocks[at + 1] == ["mount " + m for m in mounts]
 
 
 def test_nothing_to_update_says_so(tmp_path):

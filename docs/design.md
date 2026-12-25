@@ -1118,7 +1118,7 @@ update), so a hung registry leaves `not read` lines for the reads rather than a 
 dockcheck's check, the first command, gets all 50 s, and one that takes them gives its own one line (`No container
 listing: ... gave no answer in 50 s`) and no read; a read gets what is left, at most `READ_S` (10 s, dockcheck's own
 per-registry limit). The values go into two log blocks per container (what it is with its two images, then its mounts,
-so that a terminal, which shows a block's last `term.LOG_TAIL` lines, keeps the first whole; a container whose own read
+so that the page, which folds all but a block's last 20 lines, folds none of the first; a container whose own read
 failed has the first block only, with its `not read` line), each line a fixed word or two of ours and one value cleaned
 by `hktool.clean_step` uncut: what can't print becomes a space, runs of spaces one, so no value can make a line, close a
 fence or open a block, and markdown carries only our own words and counts: when dockcheck exits with an error, its last
@@ -1139,16 +1139,20 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   a bad line.
 - `metrics`: `<name> <number>` lines, stored as history: a run's first 500 (`engine.METRICS_MAX`; the most a real run
   stored is 101). When a run brings more, a line on top of its card says so (`metrics: 1200 in this run, the first 500
-  kept`).
-- `chart`: JSON, either a history chart (metrics from the store) or data the tool computed.
-- `log`: lines shown as they are, in a box.
+  kept`). A card draws none; a run's output does (a table on the page, as many on a line as fit in a terminal).
+- `chart`: JSON, either a history chart (metrics from the store; of the host the output came from, unless it names one)
+  or data the tool computed.
+- `log`: lines shown as they are, in a box, under the title that may follow the word (`log <title>`). The page folds all
+  but the last 20 (`md.js` `LOG_FOLD`). A terminal draws every line of a run's output; only a box of `hk dashboard` cuts a
+  block, to its last 20 (`term.LOG_TAIL`), under a line that says how many it leaves out and the `hk read` that prints
+  them.
 - `action`: a button, `{"label", "tool", "args", "for"}`. `for` ties it to a finding's key, which makes it that
   finding's fix. It runs on the host whose run printed it: it has no host of its own, and a `host` among its arguments is
   dropped, in every spelling `hk run` reads as the host (`blocks._make_action`, `md.js` `makeAction`), so a finding's words
   and its button are always about one host. Each client is told that host and names it (the page's confirm, the terminal's
   `hk run ... --host` line; `--host '<host>'` for a run typed with none, whose stream names no host). A `unit-restart` button for a unit whose restart is no fix never leaves the run's text: `buttons.py`
   takes it out on the way through and leaves one dim line, `button dropped: unit-restart <unit> <why>`, where it stood
-  (see Units whose restart is no fix, under Cases).
+  (see Units whose restart is no fix, under Cases). A card draws none: its findings' rows have them.
 - `image`: a PNG or JPEG in base64. `images.py` decodes it into the run's output folder and puts a markdown image
   in its place, so the base64 never reaches the store or the API.
 - `detail`: markdown for the detail view alone (`Report.detail`). A card leaves it out (`blocks.drop_detail`, in
@@ -1166,6 +1170,11 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   unclosed block's text is dropped too, and its rows are kept, but the block isn't whole. Only a run of the tool named
   `inventory` (`toolspec.INVENTORY_TOOL`) writes the rows; another tool's block leaves the text and does nothing else.
   `Report.block` cuts each field at 400 characters, so a long version can't make a bad row.
+
+The page and the terminal draw the same of every kind, in a run's output and in a card: `web/md.js` and `term.py` are two
+renderers of one stream, and one test (`tests/test_hk_web_page.py`, `BLOCKS`) puts a sample of each kind, as messy as real
+output, through both and compares the words and their order, a log's red lines and the history a chart asks for. A new
+kind, or a new part of one, goes into that sample.
 
 Fences follow CommonMark, so a block inside a `log` fence is text. Inline `{{level:text}}` spans colour card text
 on the page and in the terminal; pushes and the digest get the bare text. A span's text holds no `{{` and no `}}`

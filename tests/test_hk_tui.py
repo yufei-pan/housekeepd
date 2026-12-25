@@ -1768,11 +1768,14 @@ def test_a_finding_cards_heading_is_wrapped_with_the_rest_and_keeps_the_host_and
 RESTART_BUTTON = '```action\n{"label": "Restart x", "tool": "unit-restart", "args": {"unit": "x"}}\n```\n'
 
 
-def test_a_buttons_line_in_a_card_names_the_host_of_its_section():
+def test_a_findings_card_draws_no_button_and_every_line_of_a_log():
+    """The view's taps are the finding's own buttons, and the page draws none in a card; its window scrolls, so a log is
+    whole."""
     st = status()
-    next(c for c in st["cards"] if c["id"] == "host@hub")["sections"][0]["markdown"] = RESTART_BUTTON
-    text = "\n".join(t for t, _ in tui.card_lines(st["findings"][0], st, 80))
-    assert "[Restart x] hk run unit-restart --host hub unit=x" in text
+    log = "```log hub, warnings\n%s\n```\n" % "\n".join("entry %d" % i for i in range(45))
+    next(c for c in st["cards"] if c["id"] == "host@hub")["sections"][0]["markdown"] = RESTART_BUTTON + log
+    lines = [t for t, _ in tui.card_lines(st["findings"][0], st, 80)]
+    assert lines[1:] == ["hub, warnings"] + ["entry %d" % i for i in range(45)]    # under the card's heading
 
 
 def test_a_buttons_line_in_a_runs_output_names_the_host_of_the_run():

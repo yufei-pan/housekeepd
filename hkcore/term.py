@@ -21,7 +21,7 @@ CODES = {"bold": "1", "dim": "2", "reverse": "7", "red": "31", "green": "32", "y
 LEVEL_STYLE = {"ok": "green", "note": "blue", "warn": "yellow", "fail": "red"}
 SPAN_STYLE = [{"dim": "dim"}.get(lv) or LEVEL_STYLE[lv] for lv in SPAN_LEVELS]
 CARD_STYLE = {"green": "green", "blue": "blue", "amber": "yellow", "red": "red", "grey": "grey"}
-LOG_TAIL = 20
+LOG_TAIL = 20    # a log block's lines in a dashboard's box: as many as the page shows unfolded (web/md.js LOG_FOLD)
 # metrics a history chart draws, each one request to the history: web/chart.js's number (the most a shipped chart asks for
 # is 3)
 MAX_METRICS = 8
@@ -278,6 +278,7 @@ def sparkline(values, width):
 # -- the markdown stream ----------------------------------------------------------------------------
 
 PAGE_ONLY = frozenset()    # lower-case names of the tools only the page runs: hk run refuses them (the CLI fills it)
+ANY_HOST = "<host>"    # a button's host in the output of a run typed with none, which doesn't say where it went
 
 
 def run_command(tool, host, args, label=None):
@@ -380,6 +381,25 @@ def _table(out, rows, width, wrap_to):
                   "clip", ready=True)
 
 
+def _code(out, body, wrap_to):
+    for line in body.split("\n"):
+        _emit(out, line, None, wrap_to, "clip")
+
+
+def _metrics(out, body, width):
+    """A metrics block, dim: each `<name> <number>` line, as many on a line as fit (a run can bring a hundred, and on a
+    terminal what comes last is what is read first)."""
+    cur = ""
+    for item in (" ".join(safe(line).split()) for line in lines(body)):
+        joined = " · ".join(x for x in (cur, item) if x)
+        if cur and vwidth(joined) > width:
+            out.append((cur, "dim"))
+            joined = item
+        cur = joined
+    if cur:
+        out.append((cur, "dim"))
+
+
 def _numbers(values):
     return [x for x in values if isinstance(x, (int, float))] if isinstance(values, list) else None
 
@@ -415,16 +435,22 @@ def _chart(out, spec, width, history, wrap_to):
         _emit(out, "… %d more not shown" % more, "dim", wrap_to, "clip")
 
 
-def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, findings="wrap", host=None, inside=False):
-    """The markdown stream as (plain text, style) lines. With `wrap_to`, lines are wrapped (prose) or clipped
-    (tables, code, logs) to that many columns; without it they stay whole and the terminal wraps them. Findings are
-    wrapped too, or with findings="clip" cut to one line each (the dashboard). Blank lines around markdown are
-    dropped, or kept with `keep_blank`. A `detail` block's body is drawn in place (the server leaves it out of a card's
-    markdown); a `detail` inside one (`inside`) is text, as code is. `host` is the one the text came from: a button's
-    `hk run` line names it, as a tap runs it there."""
-    out = []
+def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, host=None, card=False, box=None,
+                 inside=False):
+    """The markdown stream as (plain text, style) lines: what the page draws of the same text (web/md.js renderMarkdown; a
+    test holds the two together, block kind by block kind). `host` is the one the text came from: a button's `hk run`
+    line names it, as a tap runs it there, and a chart that names none asks for its history. With `wrap_to`, lines are
+    wrapped (prose, findings) or clipped (tables, code, logs) to that many columns; without it they stay whole and the
+    terminal wraps them. Blank lines around markdown are dropped, or kept with `keep_blank`. A `detail` block's body is
+    drawn in place; a `detail` inside one (`inside`) is text, as code is.
+    `card`: a card's section, which has no metrics, no button and no detail, as on the page. `box` is a card in one of the
+    dashboard's boxes, where rows are few: one line a finding, and the last LOG_TAIL lines of a log under a line that
+    counts the others; it is the command that prints them all."""
+    out, card = [], card or box is not None
     for seg in segments(text, keep_blank=keep_blank):
         kind = seg.kind
+        if card and kind in ("metrics", "action", "detail"):
+            continue
         if kind == "markdown":
             rows = []
             for line in seg.body.split("\n") + [None]:
@@ -445,32 +471,40 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, f
         elif kind == "status":
             p = parse(_fenced("status", seg.body))
             for f in p.findings:
-                _emit(out, "● " + f.text, LEVEL_STYLE[f.level], wrap_to, findings, indent=FINDING_INDENT)
+                _emit(out, "● " + f.text, LEVEL_STYLE[f.level], wrap_to, "wrap" if box is None else "clip",
+                      indent=FINDING_INDENT)
             for line in p.bad_lines:
                 _emit(out, line, None, wrap_to)
         elif kind == "log":
-            lines = seg.body.rstrip("\n").split("\n") if seg.body.strip() else []
-            for line in lines[-LOG_TAIL:]:
+            title = " ".join(seg.info.split()[1:])
+            if title:
+                _emit(out, title, "dim", wrap_to, "clip")
+            rows = seg.body.rstrip("\n").split("\n") if seg.body.strip() else []
+            earlier = 0 if box is None else max(0, len(rows) - LOG_TAIL)
+            if earlier:
+                _emit(out, "… %d earlier line%s: %s" % (earlier, "" if earlier == 1 else "s", box), "dim", wrap_to,
+                      "clip")
+            for line in rows[earlier:]:
                 _emit(out, line, "red" if _ERROR.search(line) else None, wrap_to, "clip")
         elif kind == "chart":
             p = parse(_fenced("chart", seg.body))
             for spec in p.charts:
-                _chart(out, spec, width, history, wrap_to)
-            for line in p.bad_lines:
-                _emit(out, line, None, wrap_to)
+                _chart(out, {"host": host, **spec} if host else spec, width, history, wrap_to)
+            if p.bad_lines:    # no JSON object: the block as it is, as code
+                _code(out, seg.body, wrap_to)
+        elif kind == "metrics":
+            _metrics(out, seg.body, wrap_to or width)
         elif kind == "action":
             p = parse(_fenced("action", seg.body))
             for a in p.actions:
-                _emit(out, "[%s] %s" % (a.label, run_command(a.tool, host, a.args)), None, wrap_to, "clip")
+                _emit(out, "[%s] %s" % (a.label, run_command(a.tool, host or ANY_HOST, a.args)), None, wrap_to, "clip")
             for line in p.bad_lines:
                 _emit(out, line, None, wrap_to)
         elif kind == "detail" and not inside:
-            out.extend(stream_lines(seg.body, width, history, wrap_to=wrap_to, keep_blank=keep_blank, findings=findings,
-                                    host=host, inside=True))
-        elif kind in ("code", "detail"):
-            for line in seg.body.split("\n"):
-                _emit(out, line, None, wrap_to, "clip")
-        # metrics: history for charts and agents, nothing to read on a screen
+            out.extend(stream_lines(seg.body, width, history, wrap_to=wrap_to, keep_blank=keep_blank, host=host,
+                                    inside=True))
+        else:    # code, and a detail inside a detail
+            _code(out, seg.body, wrap_to)
     return out
 
 
@@ -933,7 +967,7 @@ def _box(title, dot, edge, right, body, width, color):
 
 
 def _card_body(card, sections, inner, now, history):
-    """(body lines, header age) of a card: each section's grey reason and markdown, without blank lines; with
+    """(body lines, header age) of a card's box: each section's grey reason and markdown, without blank lines; with
     several sections, a line naming the host and the age of each."""
     body = []
     many = len(sections) > 1
@@ -944,9 +978,8 @@ def _card_body(card, sections, inner, now, history):
         if sec.get("grey"):
             _emit(body, "○ " + str(sec["grey"]), "grey", inner, indent="  ")
         if sec.get("markdown"):
-            here = history and (lambda metric, spec, h=sec["host"]: history(metric, {"host": h, **spec}))
-            body.extend(line for line in stream_lines(sec["markdown"], inner, here, wrap_to=inner, findings="clip",
-                                                      host=sec["host"])
+            body.extend(line for line in stream_lines(sec["markdown"], inner, history, wrap_to=inner, host=sec["host"],
+                                                      box="hk read %s %s" % (card.get("tool"), sec["host"]))
                         if unmark(line[0]).strip())
         elif not sec.get("grey"):
             body.append(("(no data yet)", "dim"))

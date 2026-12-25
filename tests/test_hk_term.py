@@ -34,22 +34,40 @@ def test_sparkline():
     assert sparkline([1, 2], 0) == ""
 
 
-def test_render_stream_status_and_log_fallbacks():
+def test_render_stream_status_metrics_and_log():
     text = ("## Pack\n\nsome *markdown* text\n\n"
             "```status\nwarn [pack] pack low\nok all fine\n```\n"
-            "```metrics\npack_v 51.2\n```\n"
-            "```log\n" + "\n".join("line%d" % i for i in range(30)) + "\nerror: boom\n```\n")
+            "```metrics\npack_v 51.2\nsoc 88\n```\n"
+            "```log pack.service, last 31 journal lines\n" + "\n".join("line%d" % i for i in range(30)) + "\nerror: boom\n```\n")
     out = render_stream(text, 80, False)
     assert out == plain(render_stream(text, 80, True))             # colour only adds escapes
     assert "## Pack\n" in out and "some *markdown* text" in out    # markdown passes through
     assert "● pack low\n" in out and "● all fine\n" in out and "warn" not in out
-    assert "pack_v" not in out and "51.2" not in out               # metrics hidden
-    assert "line10" not in out and "line11\n" in out and "error: boom" in out    # last 20 lines
-    assert len([l for l in out.splitlines() if l.startswith("line") or l.startswith("error")]) == 20
-    coloured = render_stream(text, 80, True)
+    assert "pack_v 51.2 · soc 88\n" in out                         # the metrics, as many on a line as fit
+    assert out.endswith("pack.service, last 31 journal lines\n" + "".join("line%d\n" % i for i in range(30)) + "error: boom\n")
+    coloured = render_stream(text, 80, True)    # a run's output: every line of the log, under its title
     assert "\x1b[1m## Pack\x1b[0m" in coloured                     # headings bold
     assert "\x1b[33m● pack low\x1b[0m" in coloured and "\x1b[32m● all fine\x1b[0m" in coloured
     assert "\x1b[31merror: boom\x1b[0m" in coloured and "\x1b[31mline0" not in coloured
+
+
+def test_metrics_are_packed_to_the_width_and_each_stays_whole():
+    rows = ["disk_pct.srv-%08x %d" % (i, i) for i in range(12)]
+    lines = stream_lines("```metrics\n%s\n```\n" % "\n".join(rows), 60)
+    assert all(vwidth(t) <= 60 and style == "dim" for t, style in lines) and len(lines) == 6
+    assert " · ".join(t for t, _ in lines) == " · ".join(rows)
+    assert [t for t, _ in stream_lines("```metrics\na %s\nb 1\n```\n" % ("9" * 80), 60)] == ["a " + "9" * 80, "b 1"]
+
+
+def test_a_boxs_log_says_how_many_lines_it_leaves_out_and_what_prints_them():
+    """Only a dashboard's box cuts a log block, to its last 20 lines, and says so; the title stays."""
+    def body(n, width=120):
+        st = host_status()
+        st["cards"] = [_card("journal", [("hub", "```log hub, warnings\n%s\n```\n" % "\n".join("entry %d" % i for i in range(n)))])]
+        return [l[2:-2].rstrip() for l in _box_of(render_dashboard(st, width, False).splitlines(), width, "journal")[1:-1]]
+    assert body(20) == ["hub, warnings"] + ["entry %d" % i for i in range(20)]
+    assert body(21) == ["hub, warnings", "… 1 earlier line: hk read journal hub"] + ["entry %d" % i for i in range(1, 21)]
+    assert body(45)[:3] == ["hub, warnings", "… 25 earlier lines: hk read journal hub", "entry 25"] and len(body(45)) == 22
 
 
 def test_render_stream_levels_synonyms_and_bad_lines():
@@ -81,28 +99,38 @@ def test_render_stream_action_and_chart():
     calls = []
 
     def history(metric, spec):
-        calls.append((metric, spec.get("since")))
+        calls.append((metric, spec.get("host"), spec.get("since")))
         return [1, 2, 3, 4, 5, 6, 7, 8] if metric != "a.y" else None
 
     out = render_stream(text, 80, False, history=history, host="hub")
     assert "[Restart smbd] hk run unit-restart --host hub unit=smbd" in out    # the host the run was on
     inside = '````detail\n```action\n{"label": "R", "tool": "t", "args": {"host": "vps"}}\n```\n````\n'
     assert "[R] hk run t --host hub\n" in render_stream(inside, 80, False, host="hub")    # whatever its arguments say
-    assert "[R] hk run t\n" in render_stream(inside, 80, False)
+    assert "[R] hk run t --host '<host>'\n" in render_stream(inside, 80, False)    # a run typed with no host
     assert "Pack voltage: " + "▁▂▃▄▅▆▇█" in out
     assert "Two\n" in out and "a.x: ▁" in out and "a.y: (no data)" in out
-    assert calls == [("power.pack_v", "24h"), ("a.x", None), ("a.y", None)]
+    assert calls == [("power.pack_v", "hub", "24h"), ("a.x", "hub", None), ("a.y", "hub", None)]    # the run's host
     assert "(no data)" in render_stream('```chart\n{"metric": "m"}\n```\n', 80, False)    # no callback
     inline = render_stream('```chart\n{"series": {"load": [1, 5, 3]}}\n```\n', 80, False)
     assert "load: " in inline and "(no data)" not in inline
 
 
-def test_a_dashboard_cards_button_line_names_the_host_of_its_section():
+def test_a_dashboard_box_draws_no_button_and_its_finding_keeps_its_own():
+    """A card's buttons are its findings' (the head's `→` lines, which name the host), so the box repeats none, as the
+    page's card draws none."""
     st = host_status()
-    next(c for c in st["cards"] if c["id"] == "host@gpu1")["sections"][0]["markdown"] = (
-        '```action\n{"label": "Restart x", "tool": "unit-restart", "args": {"unit": "x"}}\n```\n')
+    next(c for c in st["cards"] if c["id"] == "host@hub")["sections"][0]["markdown"] = (
+        'cpu 3%\n```action\n{"label": "Restart smbd", "tool": "unit-restart", "args": {"unit": "smbd"}}\n```\n')
     out = render_dashboard(st, 120, False, host=None, hide=set())
-    assert "[Restart x] hk run unit-restart --host gpu1 unit=x" in out
+    assert out.count("hk run unit-restart") == 1 and "  → hk run unit-restart --host hub unit=smbd\n" in out
+    assert "[Restart smbd]" not in out and "cpu 3%" in out
+
+
+def test_a_cards_chart_asks_for_the_history_of_its_sections_host():
+    st, asked = host_status(), []
+    st["cards"][0]["sections"][0]["markdown"] = '```chart\n{"title": "Pack", "metric": "power.pack_v"}\n```\n'
+    out = render_dashboard(st, 80, False, history=lambda metric, spec: asked.append((metric, spec["host"])) or [1, 2])
+    assert asked == [("power.pack_v", "hub")] and "Pack: ▁█" in out
 
 
 def test_a_button_of_a_tool_only_the_page_runs_is_drawn_without_a_command(monkeypatch):

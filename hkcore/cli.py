@@ -859,8 +859,7 @@ def _stream_tool(client, payload, host, raw):
     live = None
     if tty and not raw:
         know_page_only(client)
-        # the stream does not say which host a run with no host typed went to: a button's line then says where to put it
-        live = term.LiveStream(term_width(), want_color("auto"), history_values(client), host=host or "<host>")
+        live = term.LiveStream(term_width(), want_color("auto"), history_values(client), host=host)
     done = None
     try:
         for event in client.stream_run(payload):
