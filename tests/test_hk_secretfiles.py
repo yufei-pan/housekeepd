@@ -1,12 +1,10 @@
 """secret_paths: the exact values in the operator's key files join Config.secrets(), so every redaction point (pushes,
 the digest, stored lines, everything the triage model is sent) takes them out, and nothing read is ever logged."""
-import base64
 import json
 import os
 import random
 import re
 import string
-import sys
 import time
 import urllib.parse
 
@@ -21,7 +19,7 @@ from hkcore.llm import LLM
 from hkcore.notify import Notifier
 from hkcore.secretfiles import MIN_CHARS, SecretFiles, values_of
 from hkcore.store import Store
-from hkcore.triage import Triage, cap_output
+from hkcore.triage import Triage
 from hk_secret_corpus import FILES, LOGS, SECRETS
 from test_hk_triage import TOOLS, W_HOSTS
 

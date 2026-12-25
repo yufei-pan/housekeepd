@@ -6,7 +6,6 @@ import pytest
 
 from hk_testlib import HOSTS_TOML
 from hkcore import cases as cases_module
-from hkcore import scrub
 from hkcore.cases import (EXCERPT_MAX, OPEN_CASE, ASK_CODE_TTL_S, ASK_IDLE_CLOSE_S, DETAIL_MAX, FIX_TTL_S, LATE_PUSH_S, HOST_NOTES_MAX, P_ALERT, P_JUDGE, P_LOOK,
                           P_URGENT, WAIT_S, CaseBook, TooLong, needs_you, quoted_title)
 from hkcore.config import Config, ScoutConfig, load_hosts

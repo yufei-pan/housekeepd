@@ -38,7 +38,7 @@ def test_a_call_is_no_value_and_a_long_run_of_names_before_one_costs_linear_time
         assert redact(text) == text
         assert redact(text.replace("(x)", " x")) == text.replace(call + "(x)", "[redacted] x")
     start = time.process_time()
-    redact("pw:" * ((1 << 18) // 3) + "(")    # 0.3 s of CPU here; a read from each name to the end would take minutes
+    redact("pw:" * ((1 << 18) // 3) + "(")    # 0.3 s of CPU here
     assert time.process_time() - start < 5
 
 
@@ -284,8 +284,8 @@ def test_a_json_escape_before_a_token_counts_as_its_edge():
 
 
 def test_repeated_heads_with_no_end_cost_linear_time():
-    """R35: the END-seeking private-key rule stops at the next `-----BEGIN ` (claude-scrub's S9), so 256 KiB of heads
-    with no END (grep output, or planted log text) is not quadratic (6.4 s before; about 0.35 s measured here)."""
+    """256 KiB of BEGIN lines and body lines with no END line is read once and hidden, and a BEGIN line inside a block ends
+    nothing."""
     import time
     text = ("-----BEGIN " "PRIVATE KEY-----\n" + PEM_BODY[0] + "\n") * (256 * 1024 // 84)
     start = time.process_time()
