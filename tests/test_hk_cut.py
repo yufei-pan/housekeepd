@@ -12,7 +12,7 @@ from hk_testlib import make_tool
 from hkcore.toolspec import load_tools
 from test_hk_engine import HOSTS, LABELLED_RESTART, RUN, calls, fix_case, make_engine, make_tools, result, wait_for
 from test_hk_safelist import KEY, STILL, add_entry, restart_script, rule_case, settled, sight, ticks
-from test_hk_scrub import _rule_lines
+from test_hk_scrub import _prefixed_key, _rule_lines, _runs
 
 TOKEN = "ghp" + "_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"    # a GitHub token's shape: only a pattern knows it
 VALUE = "Zq9xWv7uTs5r"
@@ -110,7 +110,7 @@ CONTEXTS = {
     "crlf": lambda s: "x" * 300 + "\r\n" + s + "\r\nand more " + "y" * 300,
 }
 SYMBOLS = "ab,cd" + ";ef12" + "!Q"    # a quoted value with characters the unquoted rule refuses
-EXTRA = ['pass' 'word: "' + SYMBOLS + '"', '{"pass' 'word": "' + SYMBOLS + '"}']
+EXTRA = [('pass' 'word: "' + SYMBOLS + '"', SYMBOLS), ('{"pass' 'word": "' + SYMBOLS + '"}', SYMBOLS)]
 
 
 def windows(secret):
@@ -119,18 +119,15 @@ def windows(secret):
 
 @pytest.mark.parametrize("context", CONTEXTS)
 def test_a_cut_at_any_offset_of_any_rule_keeps_what_it_keeps_hidden(context):
-    """Head and tail, at every offset around each line: no 8-character window of a secret the whole text hides is in the
-    part that is kept, as stored and as the door shows it."""
+    """Head and tail, at every offset around each line of the proof: no 8-character window of its secret is in the part
+    that is kept, as stored and as the door shows it."""
     failures = []
-    for line in _rule_lines() + EXTRA:
+    for line, secret in _rule_lines() + EXTRA + [(_prefixed_key(), run) for run in _runs(2, 5)]:
         text = CONTEXTS[context](line)
-        secrets = [text[x:y] for x, y in scrub._spans(text, ())[0]]
-        if not secrets:
-            continue    # the known-value line: no pattern knows it
         i = text.index(line)
         for at in range(max(0, i - 4), i + len(line) + 4):
             for side, kept in (("head", scrub.part(text, 0, at)), ("tail", scrub.part(text, at, len(text)))):
-                if any(w in shown for shown in (kept, scrub.redact(kept)) for secret in secrets for w in windows(secret)):
+                if any(w in shown for shown in (kept, scrub.redact(kept)) for w in windows(secret)):
                     failures.append((side, line[:30], at - i))
     assert failures == []
 
@@ -319,15 +316,14 @@ def test_every_cut_of_outside_text_knows_the_key_files_values(engine, value):
     hides(engine.store.case(cid)["title"], value)
 
 
-def test_a_cut_inside_a_prefixed_key_keeps_none_of_it():
+@pytest.mark.parametrize("end", (["-----END " "PRIVATE KEY-----"], []), ids=("whole", "no END line"))
+def test_a_cut_inside_a_prefixed_key_keeps_none_of_it(end):
     """A 100-line key in journal lines (about 11.2 KB, an RSA-8192 key's size in that shape), 20 KB of log on each
     side, cut at 10 to 90% into the key: the kept head or tail, read alone, shows no body line. The tail's window
-    reaches CUT_REACH back for the key's BEGIN line."""
-    from test_hk_scrub import _runs
+    reaches CUT_REACH back for the key's BEGIN line, which is all that marks a tail of a key with no END line."""
     prefix = lambda i: "2026-11-08T10:%02d:%02d+0000 host-01 sshd-keygen[1234]: " % (i // 60 % 60, i % 60)
     body = _runs(100, 71)
-    key = "".join(prefix(i) + x + "\n" for i, x in enumerate(["-----BEGIN " "PRIVATE KEY-----"] + body +
-                                                              ["-----END " "PRIVATE KEY-----"]))
+    key = "".join(prefix(i) + x + "\n" for i, x in enumerate(["-----BEGIN " "PRIVATE KEY-----"] + body + end))
     log = "".join(prefix(i) + "request %d done in 12 ms\n" % i for i in range(500))
     assert len(key) // 1000 == 11 and len(log) // 1000 >= 20    # about 11.2 KB of key, 20 KB of log each side
     text = log + key + log

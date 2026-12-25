@@ -27,7 +27,7 @@ def test_push_why_sees_through_spans_and_control_characters():
 def test_value_rules_keep_their_context():
     assert redact("curl -H 'Authorization: Bearer Ab1Ab1Ab1Ab1Ab1Ab1'") == "curl -H 'Authorization: Bearer [redacted]'"
     assert redact("https://user:hunter2x@example.com/") == "https://user:[redacted]@example.com/"
-    assert redact("password=secret") == "password=secret"    # a placeholder, not a value (the check)
+    assert redact("password=secret") == "password=secret"    # under 8 characters: no value
     assert redact("nothing here") == "nothing here"
 
 
@@ -204,23 +204,81 @@ def test_the_door_keeps_one_memo_and_two_threads_over_a_change_of_the_set_stay_e
 
 
 def _rule_lines():
-    """A line for each of scrub's rules, every value made up and built from pieces (no literal is a key format)."""
-    b = "Ab1" * 14
-    return [
-        "sk-" "ant-api03-" + b, "sk-" "or-v1-" + "a1" * 20, "sk-" "proj-" + b, "gh" "p_" + b, "gl" "pat-" + b,
-        "AI" "za" + ("A1b" * 12)[:35], "AQ." + b, "ya" "29." + b, "AK" "IA" + "ABCDEFGH12345678", "xo" "xb-" + "1234567890ab",
-        "hf" "_" + b, "jina" "_" + b, "gs" "k_" + b, "xa" "i-" + b, "r8" "_" + b, "tskey-" "auth-" + "Ab1Cd2-" + b,
-        "np" "m_" + b[:36], "pypi-" "AgE" + b + b, "dckr" "_pat_" + b, "sk" "_live_" + b, "123456789:" "AA" + b[:33],
-        "AA" "AA" + "Ab1Cd2E" + ":APA" "91b" + (b * 4)[:134], "Ab1" "7Q~" + b[:31],
-        "SG." + b[:22] + "." + (b * 2)[:43], "ey" "J" + b[:9] + ".ey" "J" + b[:9] + "." + b[:9],
-        "$2b$12$" + (b * 2)[:53], "A" * 21 + "M" + ("b1%2B" * 19)[:94],
-        "https://alice:" + "Pw1" "x9q" + "@example.com/", "Authorization: token " + b[:18], "Bearer " + b[:18],
-        "sshpass -p " + "Pw1" "x9q", "mysql -u alice -p" + "Pw1" "x9q", "curl -u alice:" + "Pw1" "x9q" + " https://example.com",
-        "--to" "ken=" + b[:12], 'pass' 'word: "' + b[:12] + '"', "pass" "word: '" + b[:12] + "'", "tok" "en=" + b[:12],
-        "pass" "word " + b[:12], "Ab1cd-Ef2gh-Ij3kl-Mn4op-Qr5st", "known " + KEY + " value",
-        # the private-key rule with a prefix on every line (the old third rule's case)
-        "".join("u[1]: " + x + "\n" for x in ["-----BEGIN " "PRIVATE KEY-----"] + _runs(2, 5)) + "u[1]: -----END " "PRIVATE KEY-----",
+    """(line, secret) for each format of a token and each name that marks a value: what the door must hide of the line,
+    all of it and nothing else, whatever rules there are (it names the shapes, not the rules). The secrets come from a
+    seeded generator, each of its format's own alphabet and length, the alphabet's `_ - . ~ + /` among its first
+    characters."""
+    import random
+    rng = random.Random(40)
+    digits, upper = "0123456789", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    an = upper + upper.lower() + digits
+    url = an + "_-"
+
+    def s(n, chars=an, must=""):
+        out = [rng.choice(chars) for _ in range(n)]
+        for i, c in enumerate(must):
+            out[2 + 2 * i] = c
+        return "".join(out)
+
+    def v(n, must=""):    # a value the value rules take: it holds a letter and a digit
+        return "q7" + s(n - 2, an, must)
+
+    tokens = [
+        "sk-" "ant-api03-" + s(95, url, "_-"), "sk-" "or-v1-" + s(64, "0123456789abcdef"), "sk-" "proj-" + s(156, url, "_-"),
+        "sk-" "svcacct-" + s(156, url, "_-"), "sk-" "admin-" + s(120, url, "_-"), "sk-" + s(48),
+        *("gh" + kind + "_" + s(36) for kind in "pousr"), "github" "_pat_" + s(82, an, "_"), "gl" "pat-" + s(20, url, "_-"),
+        "AI" "za" + s(35, url, "_-"), "AQ." + s(50, url, "_-"), "ya" "29." + s(120, url, "_-"), "1//0" + s(60, url, "_-"),
+        "AK" "IA" + s(16, upper + "234567"), "AS" "IA" + s(16, upper + "234567"),
+        *("xo" "x" + kind + "-" + s(11, digits) + "-" + s(13, digits) + "-" + s(24) for kind in "abposr"),
+        "hf" "_" + s(34), "jina" "_" + s(60, url, "_-"), "gs" "k_" + s(52), "xa" "i-" + s(80), "r8" "_" + s(37),
+        "tskey-" "auth-k" + s(10) + "CNTRL-" + s(32), "np" "m_" + s(36), "pypi-" "AgEIcHlwaS5vcmc" + s(140, url, "_-"),
+        "dckr" "_pat_" + s(27, url, "_-"),
+        *(kind + s(24) for kind in ("sk" "_live_", "sk" "_test_", "rk" "_live_", "rk" "_test_")),
+        "7" + s(9, digits) + ":AA" + s(33, url, "_-"), "AA" "AA" + s(7, url) + ":APA" "91b" + s(134, url, "_-"),
+        s(3) + "8Q~" + s(33, url + "~.", "_-~.") + "z", "SG." + s(22, url, "_-") + "." + s(43, url, "_-"),
+        "ey" "J" + s(33, url, "_-") + ".ey" "J" + s(60, url, "_-") + "." + s(43, url, "_-"),
+        "A" * 21 + "M" + s(40) + "%2B" + s(40) + "%3D", "$2b$12$" + s(53, an + "./", "./"),
+        "$6$" + s(16, an + "./") + "$" + s(86, an + "./"),
+        "$argon2id$v=19$m=65536,t=3,p=4$" + s(22, an + "+/") + "$" + s(43, an + "+/"),
+        "q7Z" + s(2) + "".join("-" + s(5) for _ in range(4)),    # a Nextcloud app password: both cases and a digit
     ]
+    rows = [("x %s y", t) for t in tokens]
+    # the Authorization header's forms, 16 characters the shortest token
+    rows += [("Authorization: token %s", v(16, "_-.~+/")), ("authorization: Bot %s", v(16)), ('{"Authorization": "token %s"}', v(40)),
+             ("Authorization=token %s", v(40)), ("authorization: bearer %s", v(16, "_-.~+/")), ("BEARER %s", v(16)),
+             ("Authorization: Basic %s", v(22, "+/") + "==")]
+    # a value in quotes holds what an unquoted one stops at; 8 characters the shortest, 200 the longest
+    rows += [(line, v(16, ",;(){}")) for line in (
+        '{"pass' 'word": "%s"}', "pass" "word: '%s'", "'pass" "word' => '%s',", "pass" 'word := "%s"', 'export PASS' 'WORD="%s"',
+        "to" 'ken=>"%s"')]
+    rows += [('{"sec' 'ret": "%s"}', v(8, ",;")), ('{"to' 'ken": "%s"}', v(200, ",;")), ("pass" "word=%s", v(8)),
+             ("pass" "word => %s", v(12)), ("to" "ken := %s", v(12)), ("pass" "word=%s", "q7!@#%^+=?~*./-_x")]
+    # every name that marks a value, in the cases and joins it is written in, and behind a JSON escape
+    rows += [(name + "%s", v(12)) for name in (
+        "DB_PASS=", "pwd: ", "pw=", "passwd=", "PASSPHRASE=", "client_sec" "ret: ", "to" "ken=", "API_KEY=", "api-key: ",
+        "apikey=", "ACCESS_KEY=", "sec" "ret_key: ", "private-key=", "auth_key=", "authkey: ", "cred" "ential=", "cookie: ",
+        "to" "kens=", "sec" "rets: ", "Password=")]
+    rows += [('{"out": "x\\n' + name + '%s"}', v(12)) for name in ("pass=", "pwd: ")]
+    rows += [("tool --" + flag + " %s x", v(12)) for flag in (
+        "password", "passwd", "passphrase", "pass", "to" "ken", "sec" "ret", "api-key", "apikey", "auth-key", "authkey",
+        "access-key", "accesskey", "db-to" "ken", "TO" "KEN", "client-sec" "ret")]
+    rows += [("machine db.example.com login alice Pass" "word %s", v(12)), ("ALTER USER alice PASS" "WORD '%s';", v(12)),
+             ("https://alice:%s@example.com/", "q7z"), ("redis://:%s@db.example.com:6379/0", v(12))]
+    # the commands; docker's and redis-cli's flag far behind them (200 characters is the rules' reach)
+    rows += [(line, v(10)) for line in (
+        "curl -u alice@example.com:%s https://example.com", "podman login -u alice -p %s registry.example",
+        "docker login --config /srv/" + "d" * 150 + " -u alice -p %s registry.example",
+        "redis-cli -h db.example.com --user " + "u" * 150 + " -a %s ping", "sshpass -p%s ssh host", "sshpass -p %s ssh host",
+        "mysql -u alice -p%s db", "mariadb -p%s", "mysqldump -u alice -p%s db", "mysqladmin -p%s status")]
+    return [(line.replace("%s", secret), secret) for line, secret in rows]
+
+
+# Lines no table row stands for: a value only a key file knows, and a private key with a prefix on every line
+_OTHER_LINES = ["known " + KEY + " value"]
+
+
+def _prefixed_key():
+    return "".join("u[1]: " + x + "\n" for x in ["-----BEGIN " "PRIVATE KEY-----"] + _runs(2, 5)) + "u[1]: -----END " "PRIVATE KEY-----"
 
 
 def _runs(n, seed, width=64):
@@ -236,7 +294,8 @@ def _runs(n, seed, width=64):
     return out
 
 
-RULE_NOTES = ["intro\n  %s\nmiddle: plain\n%s again\nend" % (line, line) for line in _rule_lines()] + [
+RULE_NOTES = ["intro\n  %s\nmiddle: plain\n%s again\nend" % (line, line)
+              for line in [line for line, _ in _rule_lines()] + _OTHER_LINES + [_prefixed_key()]] + [
     "a\n" + PEM + "\nb", "key: |\n" + "\n".join("    " + x for x in PEM.split("\n")) + "\nb",    # indented (YAML)
     "a\n" + PEM.replace("-----END PRIVATE KEY-----", "-----END PRIVATE KEY----------BEGIN PRIVATE KEY-----\n" +
                         PEM_BODY[0] + "\n-----END PRIVATE KEY-----") + "\nb",    # two blocks run together
@@ -257,8 +316,29 @@ def test_redacting_twice_is_redacting_once():
         assert redact(once, known) == once, once
 
 
+def test_each_format_and_each_name_is_hidden_whole():
+    missed = [(line, redact(line)) for line, secret in _rule_lines() if redact(line) != line.replace(secret, scrub.REDACTED)]
+    assert missed == []
+
+
+def test_ordinary_text_beside_the_names_stays():
+    """An address and a path after a name, `go test`'s line, a word that ends in a name, a command after `&&`, and
+    placeholders."""
+    for text in ("to" "ken: https://auth.example.com/oauth/v2", "sec" "ret: /run/secrets/db1_pw", "--- PASS: TestParse2 (0.00s)",
+                 "compass=north-bearing42", "docker login registry.example && docker run -p 8080:80 web",
+                 "pass" "word: ${DB_PASS_2}", "sshpass -p $PASSWORD ssh host", "pass" "word: *default_pw1"):
+        assert redact(text) == text, text
+
+
+def test_a_stored_line_that_holds_a_labelled_password_goes_whole():
+    """A connection string kept in a key file is one value, and the rules find the password inside it too: the two hits are
+    one span, the longer."""
+    line = "Server=db-02;User=alice;Pass" "word=q7Zr9Xc4Vb2Nm6Kp;Database=main;Encrypt=true"
+    assert redact("using " + line + " now", (line,)) == "using [redacted] now"
+
+
 def test_every_rule_has_a_line_in_the_proof():
-    lines = _rule_lines()
+    lines = [line for line, _ in _rule_lines()] + _OTHER_LINES + [_prefixed_key()]
     for rx in scrub._TOKENS + [rx for rx, _ in scrub._VALUES]:
         assert any(rx.search(line) for line in lines + RULE_NOTES), rx.pattern[:40]
 
@@ -659,6 +739,21 @@ def test_a_long_text_with_a_few_hits_costs_little_memory():
     finally:
         tracemalloc.stop()
     assert out.count(M) == 2 and peak < 8 << 20, peak
+
+
+def test_a_key_with_no_begin_line_is_hidden_as_diff_lines_and_after_a_line_in_a_json_string():
+    """Its first line marks it, behind a diff's `+` and behind the `\\n` that ends the line before it in a JSON string."""
+    _, body = _made_key("pkcs8", seed=8)
+    for text in ("".join("+" + line + "\n" for line in body), json.dumps({"out": "key follows\n" + "\n".join(body)})):
+        assert _shows(body, redact(text)) == [], text[:20]
+
+
+def test_a_key_folded_at_48_columns_behind_a_journals_prefix_is_hidden_whole():
+    """An RSA-8192 key (about 6,500 characters of base64) in journal lines at KEY_LINE's width: more than twice the reach
+    from either armour line, so each line carries the walk on."""
+    body = _runs(136, 81, 48)
+    text = PREFIXED_SHAPES["journal-host64"]("\n".join([PK_HEAD, *body, PK_TAIL]) + "\n")
+    assert _shows(body, redact(text)) == []
 
 
 def test_text_that_names_a_begin_line_keeps_its_words():
@@ -1296,3 +1391,23 @@ def test_public_material_is_never_hidden(tmp_path):
     assert not hit and not [x for x in runs if scrub.key_spans(x)[0]], hit
 
 
+def test_the_stderr_door_hides_what_a_flush_sends():
+    import io
+    out = io.StringIO()
+    door = scrub.StderrDoor(out, lambda: (KEY,))
+    door.write("no line feed yet: " + KEY)
+    assert out.getvalue() == ""
+    door.flush()
+    assert out.getvalue() == "no line feed yet: [redacted]"
+
+
+def test_the_stderr_door_keeps_the_last_known_set_when_it_cant_be_read():
+    import io
+    sets = [(KEY,)]
+    out = io.StringIO()
+    door = scrub.StderrDoor(out, lambda: sets.pop())
+    door.write("first " + KEY + "\n")
+    door.write("then " + KEY + "\n")    # the set raises IndexError now
+    door.write("and " + KEY)
+    door.flush()
+    assert out.getvalue() == "first [redacted]\nthen [redacted]\nand [redacted]"

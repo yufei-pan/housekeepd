@@ -1,4 +1,4 @@
-"""Throwaway keys and public material for the key tests, made at test time with openssl, ssh-keygen and puttygen;
+"""Throwaway keys and public material for the key tests, made at test time with openssl and ssh-keygen;
 never a key from the host. A missing tool prints a `NOT CHECKED` line (have), and the tests that need it skip."""
 import base64
 import concurrent.futures
@@ -43,7 +43,7 @@ TYPES["pgp"] = None    # a GnuPG-armoured block of random bytes: a stand-in, no 
 for _b in (512, 768):
     TYPES["trad_rsa%d" % _b] = [["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:%d" % _b, "-out",
                                  "@.p8"], ["openssl", "pkey", "-in", "@.p8", "-traditional", "-out", "@"]]
-TOOLS = {"ssh-keygen", "openssl"}    # what keys(), public_material() and key_sets() run (key_sets puttygen too, if there)
+TOOLS = {"ssh-keygen", "openssl"}    # what keys(), public_material() and key_sets() run
 _told = set()
 
 
@@ -99,48 +99,36 @@ def _run(*cmd, cwd):
 
 
 # The folder test's key sets (claude-scrub's design, section 2.4): OpenSSH keys of every type and size, each with its
-# public line, an RSA key with its certificate and an EC certificate (ssh-keygen, openssl), and with puttygen three .ppk
-# keys (its default sizes) with their OpenSSH public keys, and its RSA key as an SSH2 private key with its SSH2 public
-# block.
+# public line, an RSA key with its certificate and an EC certificate (ssh-keygen, openssl).
 SSH_KINDS = {"ed25519": ["-t", "ed25519"], "rsa2048": ["-t", "rsa", "-b", "2048"], "rsa3072": ["-t", "rsa", "-b", "3072"],
              "rsa4096": ["-t", "rsa", "-b", "4096"], "ecdsa256": ["-t", "ecdsa", "-b", "256"],
              "ecdsa384": ["-t", "ecdsa", "-b", "384"], "ecdsa521": ["-t", "ecdsa", "-b", "521"]}
-PUTTY_KINDS = ("ed25519", "rsa", "ecdsa")
 
 
-def _set_jobs(putty):
+def _set_jobs():
     """The jobs that make one key set, each a list of commands run in order in the set's folder."""
     jobs = [[["ssh-keygen", "-q", *args, "-N", "", "-C", "made@up", "-f", kind]] for kind, args in SSH_KINDS.items()]
     for name, algo in (("rsa", ["RSA", "-pkeyopt", "rsa_keygen_bits:2048"]), ("ec", ["EC", "-pkeyopt", "ec_paramgen_curve:P-256"])):
         jobs.append([["openssl", "genpkey", "-algorithm", *algo, "-out", name + ".key"],
                      ["openssl", "req", "-new", "-x509", "-key", name + ".key", "-subj", "/CN=made.up", "-days", "1",
                       "-out", name + ".crt"]])
-    for kind in PUTTY_KINDS if putty else ():
-        job = [["puttygen", "-t", kind, "-O", "private", "-o", "ppk-" + kind, "--new-passphrase", "empty"],
-               ["puttygen", "ppk-" + kind, "-O", "public-openssh", "-o", "ppkpub-" + kind]]
-        if kind == "rsa":
-            job += [["puttygen", "ppk-rsa", "-O", "private-sshcom", "-o", "sshcom"],
-                    ["puttygen", "ppk-rsa", "-O", "public", "-o", "sshcompub"]]
-        jobs.append(job)
     return jobs
 
 
-def key_sets(n, folder, putty):
+def key_sets(n, folder):
     """n key sets made fresh, side by side (as many commands at once as the machine has CPUs): for each, file name ->
-    text. `<kind>` and `<kind>.pub` for each of SSH_KINDS, `rsa.key` and `rsa.crt`, `ec.key` and `ec.crt`; with putty
-    also `ppk-<kind>` and `ppkpub-<kind>` for each of PUTTY_KINDS, `sshcom` and `sshcompub`."""
+    text. `<kind>` and `<kind>.pub` for each of SSH_KINDS, `rsa.key` and `rsa.crt`, `ec.key` and `ec.crt`."""
     dirs = [Path(folder) / str(i) for i in range(n)]
     for d in dirs:
         d.mkdir(parents=True)
-        (d / "empty").write_text("")    # puttygen's new passphrase: none
 
     def make(d, job):
         for cmd in job:
             subprocess.run(cmd, cwd=d, check=True, capture_output=True)
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
-        for job in [pool.submit(make, d, job) for d in dirs for job in _set_jobs(putty)]:
+        for job in [pool.submit(make, d, job) for d in dirs for job in _set_jobs()]:
             job.result()
-    return [{p.name: p.read_text() for p in sorted(d.iterdir()) if p.name != "empty"} for d in dirs]
+    return [{p.name: p.read_text() for p in sorted(d.iterdir())} for d in dirs]
 
 
 def public_material(folder):

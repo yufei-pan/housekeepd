@@ -705,7 +705,7 @@ def test_a_key_folder_hides_nothing_of_another_keys_public_line(tmp_path, monkey
     key's lines leave the .pub, authorized_keys and known_hosts lines of another as they are, for every SSH type."""
     if not all([hk_keygen.have(t) for t in sorted(hk_keygen.TOOLS)]):
         pytest.skip("no openssl or ssh-keygen on PATH")
-    mine, other = hk_keygen.key_sets(2, tmp_path / "sets", False)
+    mine, other = hk_keygen.key_sets(2, tmp_path / "sets")
     known = tuple(dict.fromkeys(v for text in mine.values() for v in values_of(text)))
     monkeypatch.setattr(scrub, "_TOKENS", [])    # the known values and their pieces alone
     monkeypatch.setattr(scrub, "_VALUES", [])
