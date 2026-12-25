@@ -917,8 +917,9 @@ the update script through `/run/housekeepd-update-only`, which it writes just be
 after it in any case. The script deletes it on reading and trusts it only for its own unit within 120 s, so no
 state outlives the one run. The steps come from the failed run's own journal (its processes' lines, and systemd's own
 lines about the run: `journalctl _SYSTEMD_INVOCATION_ID=<id> + INVOCATION_ID=<id> _PID=1`), or from the unit's last 400
-lines only when systemd gave no run id; an id whose journal answered with no lines names no step (the run failed before it
-logged, and the last 400 lines would be an older run's). When journalctl gives no answer,
+lines only when systemd gave no run id; an id whose journal holds systemd's own lines alone names no step (the run failed before it
+logged, and the last 400 lines would be an older run's). When journalctl gives no answer, or not one line for the id
+(systemd logs some about every run, so the journal lost them or wasn't found, and journalctl exits 0 all the same),
 `hktool.read_journal` raises `hktool.NoAnswer`: the card's `main` catches it once, prints one line naming the read and
 exits 3, with no finding and no button, so the open finding, a case on it and the case's Retry code stay as they were
 ("Closing" below: a case's buttons follow what a run printed, so a finding printed without its button would void the

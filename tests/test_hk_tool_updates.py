@@ -698,7 +698,8 @@ class Systemd:
                 invocation = argv[1].split("=", 1)[1]
                 text = self.journals.get(invocation, "")    # what the run's processes logged
                 if argv[2:5] == ["+", "INVOCATION_ID=" + invocation, "_PID=1"]:    # or pid 1's lines about the run
-                    text += self.own.get(invocation, "")
+                    # systemd logs some about every run, so a test that names none gets one
+                    text += self.own.get(invocation, "" if text else "Finished Daily update.\n")
                 return 0, text, ""
             if argv[1] == "-u":
                 return 0, self.journals.get(argv[2], ""), ""
@@ -1339,18 +1340,34 @@ def test_a_reboot_check_that_never_answers_holds_its_own_note_and_no_other_findi
 
 def test_a_run_id_read_never_falls_back_to_an_older_run(monkeypatch):
     """The unit's last 400 lines hold an older run's failed step. The id's read gave no answer: no step and no Retry,
-    exit 3. The id's read answered with no lines (the run failed before it logged): that is the run's answer, so the
-    card names no step and offers no Retry for the older one, and the last 400 lines are never read."""
+    exit 3. The id's read answered with systemd's own lines alone (the run failed before it logged): that is the run's
+    answer, so the card names no step and offers no Retry for the older one, and the last 400 lines are never read."""
     monkeypatch.setenv("HK_HOST", "gpu1")
     older = {"update.service": "!! old-step failed\n"}
     sd = Systemd(GPU1_UNITS, older, silent=lambda argv: argv[1].startswith("_SYSTEMD_INVOCATION_ID="))
     rc, text = go([], sd)
     assert rc == 3 and "old-step" not in text and actions_of(text) == []
     assert not [c for c in sd.calls if c[:2] == ["journalctl", "-u"]]
-    sd = Systemd(GPU1_UNITS, older)    # the id answered, with no lines
+    sd = Systemd(GPU1_UNITS, older)    # the id answered, with no line of the run's processes
     rc, text = go([], sd)
     assert rc == 0 and "old-step" not in text and "daily update failed" in text and actions_of(text) == []
     assert not [c for c in sd.calls if c[:2] == ["journalctl", "-u"]]
+
+
+@pytest.mark.parametrize("result, says", [
+    ("exit-code", "update status not read: journalctl for update.service's log gave no answer\n"), ("success", "update ok")])
+def test_a_journal_without_one_line_of_a_run_is_no_answer(monkeypatch, capsys, result, says):
+    """systemd logs lines of its own about every run, so a journal that has none for the run's id lost them or wasn't found,
+    and journalctl exits 0 all the same. Read as "no failed step, no note", it closed a note that came back hours later,
+    and would void a failed run's Retry."""
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    units = {"update.service": dict(GPU1_UNITS["update.service"], Result=result)}
+    sd = Systemd(units, {"update.service": "  note  an older run's\n"}, own={GPU1_ID: ""})
+    rc, text = go([], sd)
+    assert rc == 3 and strip_spans(text).startswith(says) and "```status" not in text and actions_of(text) == []
+    assert not [c for c in sd.calls if c[:2] == ["journalctl", "-u"]]
+    if result == "success":
+        assert "notes of update.service not read" in capsys.readouterr().err
 
 
 # pid 1's lines about a run that was killed, as journalctl -o cat prints them for a failed oneshot (systemd 252 and 257,
