@@ -260,12 +260,13 @@ change takes it. Reviewers read this first and don't raise these again.
 ### What the CVE watch can't match
 - Kind: known limitation.
 - What the operator sees: the "Not asked" section of the CVE card's detail names what no feed answers for, and the
-  card's summary counts it (the packages in `Asked N of M`, the rest in `N more not asked`, but language packages inside
-  containers and a Go binary's dependencies, which it only names): every package of a pacman host such as Arch Linux
+  card's summary counts it (the packages in `Asked N of M`, the rest in `N more not asked`, but a Go binary's
+  dependencies, and what no package holds inside containers (an image's own programs), and language packages, which it
+  only names): every package of a pacman host such as Arch Linux
   (its summary also says so in words: "no feed covers Arch Linux, so its packages are not asked"; its running kernel is
   judged, and so are its Go programs), packages from repositories the feeds don't cover (a hypervisor vendor's kernel and
-  packages, Docker Engine, a VPN's own repository, a browser vendor's; a running kernel from one is named, "the running
-  kernel"), snaps, third-party multimedia repositories), your own apps, a hand-installed Node, vendor toolkits under
+  packages, Docker Engine, a VPN's own repository, a browser vendor's, third-party multimedia repositories; a running
+  kernel from one is named, "the running kernel"), snaps, your own apps, a hand-installed Node, vendor toolkits under
   `/opt`, source builds not running at a 6-hourly sample, an application's own code in a container, language packages
   inside containers, a Go binary's dependencies (only its main module and standard library are asked), and the main
   module of a Go build with no version, whose own CVEs go unasked ("Go builds with no release"). No automatic match can

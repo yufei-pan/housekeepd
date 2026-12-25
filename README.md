@@ -1632,10 +1632,10 @@ Each is explained in `docs/limitations.md`.
   1 s, or its input already closed), the line says it wasn't confirmed and that what was sent may still run, and names none of those words, though
   Claude Code may have cancelled them.
 - The "Not asked" section of the CVE card's detail names what no feed answers for (the summary counts it: the packages
-  in `Asked N of M`, the rest in `N more not asked`, but the kinds of thing never asked, a Go binary's dependencies and
-  language packages inside containers, which it only names; on a pacman host such as Arch Linux that is every package,
-  which the summary says in words; a running kernel from such a repository is named, `the running kernel`); no automatic
-  match can push for these.
+  in `Asked N of M`, the rest in `N more not asked`, but the kinds of thing never asked, a Go binary's dependencies, and
+  what no package holds inside containers (an image's own programs), and language packages, which it only names; on a
+  pacman host such as Arch Linux that is every package, which the summary says in words; a running kernel from a
+  repository no feed covers is named, `the running kernel`); no automatic match can push for these.
 - A CVE push can be off target, or stale after a vendor patch, and one CVE on three hosts, or on three things to fix on
   one host (packages, programs, containers), pushes three times; one Expected tap per thing per host ends each.
 - On a host with dnf the CVE card says "no pending security update names a known-exploited CVE" and no more than that: a

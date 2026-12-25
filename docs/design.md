@@ -668,8 +668,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   label and name, none cut; the card's capped line went with the card's info lines (2026-12-08). The summary counts
   it: `Asked N of M` the packages it leaves out, and `N more not asked` beside it every other thing it names (a label
   with a number counts that number, any other label one for each thing it names, a path one; `not_asked_lines` keeps
-  the number as it makes the rows), but the kinds of thing never asked (Go dependencies, language packages inside
-  containers).
+  the number as it makes the rows), but the kinds of thing never asked (Go dependencies; what no package holds inside
+  containers (an image's own programs), and language packages).
 - On dpkg and rpm the kernel is the running one: the package owning its file (`hkinv.kernel_package`). On dpkg it alone
   is asked, at its binary version under its unsigned source name, since a signed image's source and version are only a
   wrapper's. Every other kernel package is `other kernel packages`. On dpkg and rpm the distribution's own record covers

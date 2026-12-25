@@ -78,6 +78,8 @@ CONTAINERS_S = 240    # seconds for the questions about all the kept containers 
 #   run took 57 (2026-11-07), and an answer begun at the last moment may run out its own 150 (a 30 s step, ANSWER_S)
 NAME_MAX = 60
 ORIGINS_NOT_READ = "package origins not read"    # the split of packages by repository failed: every package went to the question
+UNHELD_IN_CONTAINERS = "what no package holds inside containers (an image's own programs), and language packages"
+#   a kind of thing never asked: no feed answers for it, and no row names it
 UNCAPPED = 1 << 16    # a cell's limit when nothing is to be cut
 KERNEL = "linux"    # the carrier of the running kernel's known-exploited hits on a pacman host, whatever package it came
 #   from: the key holds when an upgrade replaces the package while the old kernel still runs
@@ -669,8 +671,8 @@ def container_subjects(r, ctrs, procs, host_key):
             (r.no_list if read is None else r.no_feed).append(c.name)
             continue
         ecosystem, packages = read
-        if "language packages inside containers" not in r.tails:
-            r.tails.append("language packages inside containers")
+        if UNHELD_IN_CONTAINERS not in r.tails:
+            r.tails.append(UNHELD_IN_CONTAINERS)
         for source, version in packages:
             if source != "linux":    # the image's headers: it runs on the host's kernel, which is asked as the host's
                 r.subject(ecosystem, source, version).containers.add(c.name)
@@ -1189,7 +1191,8 @@ def head_line(facts, kev, listed, live, tapped):
     if facts.uncovered:
         words.append("no feed covers %s, so its packages are not asked" % cell(facts.uncovered, NAME_MAX))
     if facts.not_asked_more:    # beside the packages it counts: what else --detail's Not asked names, but the kinds of
-        #   thing never asked (a Go binary's dependencies, language packages inside containers), which it only names
+        #   thing never asked (a Go binary's dependencies; what no package holds inside containers (an image's own programs),
+        #   and language packages), which it only names
         words.append("%d more not asked" % facts.not_asked_more)
     if not kev:
         words.append("the known-exploited list not read")
@@ -1220,9 +1223,9 @@ def could_not_tell(facts):
     """The summary's count of each thing the watch could not tell, only where there is one, each named in --detail's
     About this run: the line for it moved there (the
     user's pick, 2026-12-08, "the summary keeps a count wherever the watch could not tell"). `Asked N of M` and `N more
-    not asked` beside it count what Not asked names, but the kinds of thing never asked (a Go binary's dependencies,
-    language packages inside containers), which it only names; what the watch did tell (packages no repository has,
-    replaced files) has no count."""
+    not asked` beside it count what Not asked names, but the kinds of thing never asked (a Go binary's dependencies; what
+    no package holds inside containers (an image's own programs), and language packages), which it only names; what the
+    watch did tell (packages no repository has, replaced files) has no count."""
     k, words = facts.kernel, []
     unjudged = sum(len(cves) for cves in k.not_judged.values()) if k else 0
     if unjudged:

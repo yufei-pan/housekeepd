@@ -2354,6 +2354,17 @@ def test_a_container_that_cannot_be_asked_about_keeps_its_open_findings(tool, ho
     fake.hits[("Debian:12", "libc6", "2.36-9")] = []    # fixed
     assert runs(1) == {} and open_idents(watch) == {key}    # one run without them: the debounce, as ever
     assert runs(1) == {} and open_idents(watch) == set()
+
+
+def test_a_containers_own_program_is_said_under_not_asked(tool, host, fake):
+    """No feed answers for a program an image brings itself (here the main one, in no package), and no row names it: Not
+    asked says so, once for every container."""
+    docker(host, [ctr("db", pid=70)])
+    kept(host, "c", 70)
+    r = go(tool, host, fake, ["--detail"])
+    assert "what no package holds inside containers (an image's own programs), and language packages" in r.not_asked()
+
+
 def test_a_host_record_that_does_not_read_leaves_the_containers_asked(tool, host, fake, watch):
     """Through the real Engine: a record of the host's that fails must not keep a flaw known to be exploited in a
     container from opening and pushing. Only the host's batch failing leaves them unasked."""
@@ -2524,7 +2535,7 @@ def test_the_summary_counts_what_not_asked_names_beyond_host_packages(tool, host
     r = go(tool, host, fake, ["--detail"])    # and the running kernel: the fake has no hits for its name
     assert r.not_asked() == ["2 snaps", "1 VendorA", "1 tool with no version", "1 throwaway container",
                              "no package list: nodb", "the running kernel", "/usr/local/bin/noded",
-                             "language packages inside containers"]
+                             "what no package holds inside containers (an image's own programs), and language packages"]
     asked_, packages = map(int, re.match(r"Asked (\d+) of (\d+); ", r.card[0]).groups())
     assert packages - asked_ == 1 and r.card[0].startswith("Asked %d of %d; 7 more not asked; " % (asked_, packages))
 
