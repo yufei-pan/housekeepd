@@ -710,7 +710,7 @@ class AgentRunner:
     def _gone_idle(self, case_id):
         with self._lock:
             self.store.update_case(case_id, agent_state="idle", agent_last="failed", agent_resume_at=None,
-                                   agent_push_result=0)
+                                   agent_push_result=0, agent_continued=0)
             self._forget_push(case_id)
 
     def _void_old_prompts(self, now):
@@ -732,7 +732,7 @@ class AgentRunner:
             # the turn was over, by a Stop (`stop_turn` wrote its word when it was called) or by a good result (the
             # process's end wrote its word at the daemon's stop, `_finish`), and the exit never got to go idle: nothing
             # to continue. Words after it start by themselves.
-            fields = {"agent_state": "queued" if held else "idle"}
+            fields = {"agent_state": "queued" if held else "idle", "agent_continued": 0}
             over = case["agent_last"] == "ok" and not held    # as `_finish` ends a good turn
             if over:
                 fields["agent_push_result"] = 0
@@ -1169,7 +1169,7 @@ class AgentRunner:
             drops = proc is not None and not proc.dropped    # a second Stop's are only what was held since the first
             fields = {"agent_held": None, "agent_resume_at": None, "agent_push_result": 0}
             if proc is None:
-                fields.update(agent_state="idle", agent_last="stopped")
+                fields.update(agent_state="idle", agent_last="stopped", agent_continued=0)
             else:    # `stopped` now as well as at the exit: a daemon stopping first writes no Stop's word at the exit
                 fields.update(agent_state="closing", agent_last="stopped")
             self.store.update_case(cid, **fields)
@@ -1950,7 +1950,7 @@ class AgentRunner:
             else:
                 given = _no_carry_on(proc.unseen if ran else [(w, proc.typed_at is not None) for w in proc.sent])
             told = _left(proc, given, held)
-            fields = {"agent_state": "idle", "agent_last": "failed", "agent_push_result": 0,
+            fields = {"agent_state": "idle", "agent_last": "failed", "agent_push_result": 0, "agent_continued": 0,
                       "agent_held": _held_text(told, held["at"] if held else self.clock()) if told else None}
             if not (ran or proc.resumed):
                 fields["agent_session"] = ""
@@ -2414,6 +2414,11 @@ class AgentRunner:
             del self._procs[proc.case_id]
             if proc.stop_at is not None:    # a Stop that came while the lines above were written still beats both
                 missing = limited = False
+            if not missing:    # this turn is over, so a restart counts from the next one; a session started over is
+                fields = {"agent_continued": 0}    # still the turn that the restart cut
+                if not (proc.resumed or proc.saw_init or proc.result):    # as `_abandon`: a session that never began is none
+                    fields["agent_session"] = ""
+                self.store.update_case(proc.case_id, **fields)
             case = _own_row(self._case(proc.case_id))
             held = _held_of(case)
             told = _left(proc, () if missing else unseen, held, goes_on=missing)    # the new session carries on this one

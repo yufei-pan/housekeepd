@@ -1,5 +1,6 @@
 """AgentRunner against the fake claude (tests/fake_claude.py): one conversation per case, its lines, its turn's edges.
 Deadlines move by the test clock and runner.tick; a real child is waited for with wait_until, never a fixed sleep."""
+import contextlib
 import datetime
 import io
 import json
@@ -11,6 +12,7 @@ import sqlite3
 import stat
 import sys
 import threading
+from unittest import mock
 
 import pytest
 
@@ -1209,28 +1211,30 @@ def test_missing_session_starts_a_new_one_with_the_evidence_again(runner, fake, 
 @pytest.mark.parametrize("frame", ["started", "init"])
 def test_a_first_line_killed_before_its_model_call_is_no_session_to_lose(runner, fake, clock, frame):
     """As probed on 2.1.330 (p16, p17 of the R57 probe): a new session's process killed outright at its first line's
-    `started` or `init` leaves no session in Claude Code. The next word's --resume finds none, and a new session starts
-    with the evidence. Killed at `started`, the first words were never shown taken, so they go along with the next; at
-    `init`, they were, and only the case's timeline in the evidence still has them: the known limitation of a reply
-    lost when Claude Code is killed the moment it starts on it (docs/limitations.md)."""
-    play(fake, [{"kill_at": frame}], [], [{"text": "fresh"}] + GOOD)
+    `started` or `init` leaves no session in Claude Code. One that never said `init` is no session here either: the next
+    word starts a new one. After an `init`, the next word's --resume finds none, and a new session starts with the
+    evidence. Killed at `started`, the first words were never shown taken, so they go along with the next; at `init`, they
+    were, and only the case's timeline in the evidence still has them: the known limitation of a reply lost when Claude
+    Code is killed the moment it starts on it (docs/limitations.md)."""
+    resumes = [[]] if frame == "init" else []
+    play(fake, [{"kill_at": frame}], *resumes, [{"text": "fresh"}] + GOOD)
     cid = runner.cases.open_note("the disk is odd", now=clock.t, host="hub")
     runner.ask(cid, "one", clock.t)
     wait_until(lambda: no_process(runner))
-    assert row(runner, cid)["agent_last"] == "failed"
+    assert row(runner, cid)["agent_last"] == "failed" and bool(row(runner, cid)["agent_session"]) is bool(resumes)
     runner.ask(cid, "two", clock.t)
     wait_until(lambda: "fresh" in texts(runner, cid, "claude"))
     settle(runner, clock, cid)
     spawns = fake.spawns()
     first = flag(spawns[0]["argv"], "--session-id")
-    assert len(spawns) == 3 and flag(spawns[1]["argv"], "--resume") == first
-    new = flag(spawns[2]["argv"], "--session-id")
+    assert [flag(s["argv"], "--resume") for s in spawns[1:-1]] == [first] * len(resumes) and len(spawns) == 2 + len(resumes)
+    new = flag(spawns[-1]["argv"], "--session-id")
     assert new != first and row(runner, cid)["agent_session"] == new
-    message = said(fake, 2)[0]
+    message = said(fake, len(spawns) - 1)[0]
     assert "the disk is odd" in message and "you: one" in message    # the timeline, quoted as data
     after_quotes = message[message.rindex("ends a quote.") + len("ends a quote."):]
     assert after_quotes == ("\n\none\n\ntwo" if frame == "started" else "\n\ntwo")    # what the person says
-    assert "the session is gone: starting a new one with the evidence" in texts(runner, cid, "agent")
+    assert ("the session is gone: starting a new one with the evidence" in texts(runner, cid, "agent")) is bool(resumes)
     assert row(runner, cid)["agent_last"] == "ok"
 
 def test_a_reply_to_a_missing_session_is_not_lost(runner, fake, clock, monkeypatch):
@@ -5098,15 +5102,64 @@ def test_restart_continues_once_untyped(tmp_path, fake, clock, daemon, marks):
 
 def test_continued_is_written_before_the_spawn(tmp_path, fake, clock, daemon, monkeypatch):
     cid = mid_turn(daemon, fake)
+    db = daemon.runner.config.db
     daemon.down()
+    at_the_spawn = []
 
     def cannot(*args, **kw):
+        with contextlib.closing(sqlite3.connect(db)) as side:
+            at_the_spawn.extend(side.execute("SELECT agent_continued FROM cases WHERE id=?", (cid,)).fetchone())
         raise OSError("cannot fork")
     monkeypatch.setattr(agent_module.subprocess, "Popen", cannot)
     runner = daemon.boot()
     case = row(runner, cid)
-    assert case["agent_continued"] == 1 and case["agent_state"] == "idle" and case["agent_last"] == "failed"
+    assert at_the_spawn == [1] and case["agent_state"] == "idle" and case["agent_last"] == "failed"
     assert json.loads(case["agent_held"])["text"] == agentrules.restart_message(None)
+
+
+@pytest.mark.parametrize("end", ["it fails", "it cannot start", "a Stop", "a Stop that housekeepd's own stop cut short",
+                                 "the limit", "a second restart"])
+def test_a_restart_counts_for_the_turn_it_cut_alone(tmp_path, fake, clock, daemon, monkeypatch, end):
+    """The turn a restart carried on ends (`end`) with no good result, and nobody types. A later turn, a tap's or the
+    limit's own retry, that another restart cuts was cut once: it carries on, and nothing says "restarted again"."""
+    reset = clock.t + 3600
+    carried = {"it fails": [[{"exit": 3}]], "it cannot start": [], "the limit": [out_of_limit(reset)]}.get(end, [WORKING])
+    cid = mid_turn(daemon, fake, *carried, WORKING, [{"text": "carried on"}] + GOOD)
+
+    def working():
+        return texts(daemon.runner, cid, "claude").count("working")
+
+    if end == "it cannot start":
+        with monkeypatch.context() as patch:
+            patch.setattr(agent_module.subprocess, "Popen", mock.Mock(side_effect=OSError("cannot fork")))
+            daemon.boot()
+    else:
+        daemon.boot()
+    if carried == [WORKING]:
+        wait_until(lambda: working() == 2)
+    if end == "a Stop":
+        daemon.runner.stop_turn(cid, "", clock.t)
+    elif end.startswith("a Stop that"):    # its process is still there, so only the row says that it was stopped
+        monkeypatch.setattr(daemon.runner, "_stop_process", lambda *a: ((), False))
+        daemon.runner.stop_turn(cid, "", clock.t)
+        daemon.boot()
+    elif end == "a second restart":
+        daemon.boot()
+    again = [t for t in texts(daemon.runner, cid, "agent") if "restarted again" in t]
+    assert len(again) == (end == "a second restart")
+    before = working()
+    if end == "the limit":
+        settle(daemon.runner, clock, cid, "limited")
+        clock.t = reset + 1
+        daemon.runner.tick(clock.t)
+    else:
+        settle(daemon.runner, clock, cid)
+        daemon.runner.look(cid, clock.t)    # Ask Claude, with no word typed
+    wait_until(lambda: working() == before + 1)
+    runner = daemon.boot()
+    settle(runner, clock, cid)
+    assert texts(runner, cid, "claude")[-2:] == ["working", "carried on"] and row(runner, cid)["agent_last"] == "ok"
+    assert [t for t in texts(runner, cid, "agent") if "restarted again" in t] == again
 
 
 def test_second_interruption_goes_idle_with_a_push(tmp_path, fake, clock, daemon):
@@ -5116,7 +5169,7 @@ def test_second_interruption_goes_idle_with_a_push(tmp_path, fake, clock, daemon
     assert not runner.notifier.pushes
     runner = daemon.boot()
     case = row(runner, cid)
-    assert case["agent_state"] == "idle" and case["agent_last"] == "failed" and case["agent_continued"] == 1
+    assert case["agent_state"] == "idle" and case["agent_last"] == "failed" and case["agent_continued"] == 0
     assert len(fake.spawns()) == 2 and not runner._procs
     assert any("restarted again" in t for t in texts(runner, cid, "agent"))
     assert [args[1] for args, _ in runner.notifier.pushes] == [    # named by its case
@@ -5401,10 +5454,10 @@ def a_word_waits_in_an_open_turn_a_task_outlives(daemon, fake, words, *more):
 
 
 def stays_stopped_after_a_second_restart(runner, fake, cid):
-    """The guard of `test_second_interruption_goes_idle_with_a_push`: no third spawn, the case `idle`/`failed` with
-    `agent_continued` still 1, its line and its push."""
+    """The guard of `test_second_interruption_goes_idle_with_a_push`: no third spawn, the case `idle`/`failed`, its line
+    and its push."""
     case = row(runner, cid)
-    assert (case["agent_state"], case["agent_last"], case["agent_continued"]) == ("idle", "failed", 1)
+    assert (case["agent_state"], case["agent_last"], case["agent_continued"]) == ("idle", "failed", 0)
     assert len(fake.spawns()) == 2 and not runner._procs
     assert "housekeepd restarted again before this turn finished: it stays stopped until you reply" in texts(
         runner, cid, "agent")
@@ -5466,7 +5519,7 @@ def test_words_a_carry_on_holds_are_still_held_when_it_is_cut_between_the_resume
     `--resume` begins with the lead, as all 25 of the R73 probe's did after a stop with a task still running (11 of them
     after a stop mid-turn, p02's six among them): the note's `queued`, the lead's `init` and its empty result, and only
     then the note's `started` and `init`. Neither the lead's `init` nor its result began the note's line, so neither
-    takes the word: cut there, the case stays stopped (`agent_continued` 1) with the word held, and the next message
+    takes the word: cut there, the case stays stopped with the word held, and the next message
     carries it. When the lead's `init` took it, it was held nowhere and the next message went without it."""
     never = tmp_path / "note.go"    # never written: the process stays between the lead's result and the note's take
     cid = a_word_waits_in_an_open_turn_a_task_outlives(
@@ -7605,10 +7658,10 @@ def test_a_typed_reply_told_while_an_untyped_turn_is_closing_keeps_its_mark_and_
 def test_a_typed_reply_in_the_outbox_of_an_untyped_turn_that_dies_before_its_init_starts_typed(
         runner, fake, clock, tmp_path, marks):
     """A word still unwritten in the outbox when the process ends is handed on with the mark it was typed with (`_left`,
-    `goes_on` False): it starts the next turn at once, typed. That start resumes a session the CLI never made (the
-    fake's second run fails as a real one does), and the fresh one after it carries the word on, typed too."""
+    `goes_on` False): it starts the next turn at once, typed. The CLI never made the session, so that start is a new
+    one: no --resume that fails first, and no line on the case that a session is gone."""
     started = tmp_path / "started"
-    play(fake, [{"start_after": str(started)}] + GOOD, [], [{"text": "y"}] + GOOD)
+    play(fake, [{"start_after": str(started)}] + GOOD, [{"text": "y"}] + GOOD)
     cid = look_case(runner, clock)
     runner.look(cid, clock.t)
     wait_until(lambda: cid in runner._procs and len(user_lines(fake)) == 1)
@@ -7617,8 +7670,9 @@ def test_a_typed_reply_in_the_outbox_of_an_untyped_turn_that_dies_before_its_ini
     assert not proc.saw_init and [w for w, _ in proc.outbox] == ["and this"]
     proc.popen.kill()    # the fake CLI this test started, gone before it says init
     settle(runner, clock, cid)
-    assert marks == [False, True, True] and len(fake.spawns()) == 3
-    assert said(fake, 2)[0].endswith("and this") and row(runner, cid)["agent_last"] == "ok"
+    assert marks == [False, True] and ["--session-id" in s["argv"] for s in fake.spawns()] == [True, True]
+    assert said(fake, 1)[0].endswith("and this") and row(runner, cid)["agent_last"] == "ok"
+    assert not [t for t in texts(runner, cid, "agent") if "session is gone" in t]
 
 
 def test_a_typed_word_in_the_outbox_of_a_process_nobody_typed_keeps_its_mark_at_a_failed_end(runner, clock):

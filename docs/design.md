@@ -2170,9 +2170,11 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   11 with the end between turns (p08 39 of the task-end probe and 10 of the event-order probe's); in the other 8
   of the task-end probe, p05 and p07's termd_0 and termd_1, a SIGTERM ended Claude Code first), but the fold was
   logged only at a Bash call's result, and a wrong guess there loses a turn, where the rule as written repeats
-  one, so the reader doesn't try. A good `result` the reader handles (not one read during a daemon's stop) resets
-  `agent_continued`, and so do typed words; an error `result` doesn't, so a failed `--resume` that starts a new
-  session keeps its count. A `result` that ran no model turn (`num_turns` 0) does neither: every good one in the probes'
+  one, so the reader doesn't try. `agent_continued` counts for the turn under way alone. A good `result` the reader handles (not one read during a daemon's stop) resets
+  it, and so do typed words and every other end of the turn outside a daemon's stop (a failure, a Stop, the limit, a second
+  restart's own stop), so a later turn that a restart cuts, a tap's or the limit's retry, is never called cut twice. An
+  error `result` doesn't reset it, so a failed `--resume` that starts a new session keeps its count: that is still the turn
+  the restart cut. A `result` that ran no model turn (`num_turns` 0) does neither: every good one in the probes'
   logs (27: the stop-and-resume probe's 25 and two of the task-end probe's) was the empty turn Claude Code runs
   for the `stopped` notice below, which answers no word of ours, so the reader sets no `over` and resets no
   `agent_continued` at it, and until the process has said `started` for a line of ours takes no word at it (after
@@ -2773,7 +2775,8 @@ verdict landing after that adds its line and leaves the answer.
 itself, urgent and security notes first and then oldest first. There is no daily cap, and with no `max_running` (the default) every
 such note starts at once; with one set, each free slot takes one note. The rest wait unmarked, so the queue never fills with notes, and whatever is queued
 goes first. None starts while the agent is off, `limit_reached`, or failing (below). The empty `agent_state` means one
-try: a spawn that fails clears a session that never began, but leaves `idle`, so nothing retries, and a Stop likewise.
+try: a spawn that fails, or a new session's process that ends before its first `init`, clears a session that never began, but
+leaves `idle`, so nothing retries, and a Stop likewise.
 A failed note stays under Needs you, and a tap or typed words can start it again. It changes nothing without a tap. It
 ends one of three ways: `hk settle`, one Inbox line and no push; a prompt, which pushes as any prompt does; or open,
 under Needs you, labelled `Claude looked` (`claude_label`: a session, and a last turn that didn't fail or hit the
