@@ -20,7 +20,6 @@ import os
 from pathlib import Path
 import re
 import stat
-import time
 
 import hktool
 from hktool import run_cmd
@@ -75,7 +74,7 @@ def _names(path):
     return [n for n in reversed(path.split("/")) if n not in ("", ".")]
 
 
-def _open_contained(root, rel, globs=(), one_fs=False, folder=False, ctimes=None):
+def _open_contained(root, rel, globs=(), one_fs=False, folder=False):
     """A descriptor to read the regular file `rel` under `root`, or with `folder` to list the folder `rel`, or None. Raises
     OSError or ValueError on the way.
     With `one_fs`, a folder on another device than the root is a step too far (a bind mount, or the /proc and /sys of
@@ -83,8 +82,7 @@ def _open_contained(root, rel, globs=(), one_fs=False, folder=False, ctimes=None
 
     Each step opens with O_PATH, which touches nothing: a FIFO can't block, and a device node in an image never sees an
     open from root on the host. Only a file seen to be regular is opened to read, through its own descriptor, so
-    swapping the name afterwards reaches nothing else. `globs` are off-limits globs, for a walk of the host itself.
-    `ctimes`, a list, gets the ctime of each symlink the walk passes (a link's own, as the O_PATH step sees it)."""
+    swapping the name afterwards reaches nothing else. `globs` are off-limits globs, for a walk of the host itself."""
     chain = [os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)]    # no O_NOFOLLOW: a magic link (F8)
     root_dev = os.fstat(chain[0]).st_dev
     walked = []    # the name of each descriptor in chain after the first
@@ -115,8 +113,6 @@ def _open_contained(root, rel, globs=(), one_fs=False, folder=False, ctimes=None
                     links += 1
                     if links > MAX_LINKS:
                         return None
-                    if ctimes is not None:
-                        ctimes.append(st.st_ctime)
                     target = os.readlink(name, dir_fd=chain[-1])
                     if target.startswith("/"):
                         del walked[:]
@@ -1725,38 +1721,6 @@ CMDLINE_MAX = 160    # the longest a command line is shown in a finding or a car
 #   the 100 it came with (48db5b7, no reason given) only 58%. A finding's key holds no command line (listen_key),
 #   so a longer cut changes its words in place and pushes nothing again.
 
-CHANGED_WORDS = ("Tunnel config changed since the tunnel started, so what runs may differ (a restart clears this line, "
-                 "a reload doesn't)")    # the words every card gives it, so the three say one thing
-
-
-def changed_line(tunnels):
-    """The card's line for the tunnel programs a file of whose config changed since they started, or "": frp read them
-    when it started, so what it runs may differ from what the cards review. Words only, on the Security card, the CVE
-    watch and the inventory alike: no finding, no push. The start moves only when the program starts again, so a restart
-    clears the line (and a stop, with no program) and a reload doesn't (docs/limitations.md). Each program is named with
-    its command line (masked), so one of several of the same name can be told."""
-    if not tunnels.changed:
-        return ""
-    return CHANGED_WORDS + ": " + "; ".join(
-        "%s (%s)" % (clean_name(os.path.basename(p.exe)), hktool.mask_cmdline(p.argv, CMDLINE_MAX))
-        for p in sorted(tunnels.changed, key=lambda p: p.pid))
-
-
-def boot_moment():
-    """When this host booted, as a time.time() moment: now less the time since boot by CLOCK_BOOTTIME, the clock a
-    process's start in /proc/<pid>/stat counts in (field 22, in clock ticks). Not /proc/stat's `btime`, which is whole
-    seconds."""
-    return time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
-
-
-CHANGED_SLACK_S = 1.0    # how much later than a program's start a file must have changed to count: the start is in
-#   clock ticks (10 ms) and a file's time in the kernel's coarse clock (a jiffy, 4 to 10 ms); a second covers that
-#   rounding, and a config written just before a restart (a deploy's write, then the start) stays before the start.
-#   It doesn't cover a wall-clock step since the start: the boot moment is worked out now, so a step moves the start by
-#   its size, and one over a second can show the line for a write before the start or hide one after it (rare, and the
-#   line is words only)
-
-
 def _config_file(argv):
     """The one config file a program was started with, and why not when there isn't one: (path, "") for exactly `-c x`,
     `-c=x`, `--config x` or `--config=x` after the program's name and nothing else; (None, TUNNEL_NO_CONFIG) for no
@@ -1978,26 +1942,7 @@ TUNNEL_UNREAD = "config not read"    # ... or a file that failed: missing, refus
 TUNNEL_INCLUDE = "an include not read"
 
 
-def _changed_at(root, path, globs):
-    """When a host file last changed, through the walker; None when it can't be opened. Its ctime, not its mtime: a copy
-    that keeps the old mtime (`cp -p`, `rsync -t`) and a file renamed into place change it too, and nothing can set it
-    back. It moves on a chmod, a chown, a touch or a new hard link as well. The latest of that and the ctime of each
-    symlink the path passes: a link re-pointed at an older file changes the link, not the file."""
-    ctimes = []
-    try:
-        fd = _open_contained(root, path, globs, ctimes=ctimes)
-        if fd is None:
-            return None
-        try:
-            return max(ctimes + [os.fstat(fd).st_ctime])
-        finally:
-            os.close(fd)
-    except (OSError, ValueError):
-        return None
-
-
-def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=None, changed=None, stamp=None,
-                   booted=None):
+def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=None):
     """{(ip, port)} the running tunnels in `procs` reach, from the configs on their command lines and the files their
     `includes` name, one level deep: frp reads `includes` from the main config only and takes only proxies from an
     included file (`pkg/config/load.go`, v0.72.0), so an included file's own `includes` is not followed. A file is read
@@ -2012,25 +1957,9 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
     `_config_file`), TUNNEL_OWN_ROOT, TUNNEL_UNREAD or TUNNEL_INCLUDE for a file or folder that gave nothing, or the
     shape `_config_targets` found in a file it didn't read whole. A file read whole that names no service (visitors
     only, an `includes` that matches nothing, an included file of comments only) publishes nothing, which is known, so
-    it is no reason.
-    `changed`, if given, gets each program's Proc when a file its reading took in (its config, each include read)
-    changed more than CHANGED_SLACK_S after the program started: frp read them when it started, so what it runs may
-    differ from what was read now. A file an `includes` pattern now matches that came after the start is one of them;
-    an included file removed since is not seen (its folder's own time moves with every other file in it, measured: an
-    includes folder of many files, of which the pattern takes a few, gave mostly false lines). `stamp(path)` gives when
-    a file changed (`_changed_at` by default), and `booted` the boot moment (`boot_moment()` by default). A file that
-    wasn't read is already a reason in `unknown`, so it is never also changed; a program whose start can't be read (0)
-    is never changed."""
-    if read is None or names is None or (changed is not None and stamp is None):
+    it is no reason."""
+    if read is None or names is None:
         globs = hktool.off_limits()
-    if changed is not None:
-        if stamp is None:
-            def stamp(path):
-                return _changed_at(root, path, globs)
-        if booted is None:
-            booted = boot_moment()
-        tick = os.sysconf("SC_CLK_TCK")
-        stamps = {}
     if read is None:
         def read(path):
             return _read(root, path, TUNNEL_CONFIG_LIMIT, globs)
@@ -2070,7 +1999,6 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
 
         main, how = _config_file(p.argv)
         whys, reached = [how] if how else [], set()    # this program's
-        took = []    # the files its reading took in
         todo = [(absolute(main) or main, TUNNEL_UNREAD, True)] if main else []    # (file, why it failed, a config)
         while todo:
             path, failed, config = todo.pop()
@@ -2078,7 +2006,6 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
             if got is None:
                 whys.append(failed)
                 continue
-            took.append(path)
             found, entries, shapes = got
             reached |= found
             whys.extend(shapes)
@@ -2092,13 +2019,6 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
         program = os.path.basename(p.exe)
         if unknown is not None:
             unknown.extend((program, why) for why in sorted(set(whys)))
-        if changed is not None and p.start:
-            started = booted + p.start / tick
-            for what in took:
-                if what not in stamps:
-                    stamps[what] = stamp(what)
-            if any(stamps[what] is not None and stamps[what] > started + CHANGED_SLACK_S for what in took):
-                changed.append(p)
     return targets
 
 
@@ -2162,10 +2082,9 @@ def read_exposure(host_procs, other_procs, run, root, silent):
     return socks, tunnels
 
 
-Tunnels = namedtuple("Tunnels", "targets ips unknown changed listed")
+Tunnels = namedtuple("Tunnels", "targets ips unknown listed")
 #   targets: {(ip, port)}; ips: this host's addresses (own_ips); unknown: [(tunnel program, why its targets aren't
-#   known)], sorted; changed: [Proc] of each tunnel program a file of whose config changed since it started
-#   (tunnel_targets); listed: False when the tunnel-programs list is missing, so no tunnel was looked for
+#   known)], sorted; listed: False when the tunnel-programs list is missing, so no tunnel was looked for
 
 
 def read_tunnels(host_procs, other_procs, run, root, silent, programs):
@@ -2175,22 +2094,21 @@ def read_tunnels(host_procs, other_procs, run, root, silent, programs):
     or with more than the one config flag, or in a root of its own, or a config or include failed or isn't a file the
     reader fully reads (`_config_file` and `_config_targets` read by one allow rule, so what they don't understand is
     unknown, never harmless; a file read whole that names no service publishes nothing, and that is known). The Security
-    card takes it from here and raises one finding a program, and says which program's config changed since it started;
-    read_exposure adds EVERY_LISTENER for the inventory, which names the program in a line and
-    stays whole. With no tunnel-programs list nothing is looked for (`listed` false), and each card says so
-    (TUNNEL_NO_LIST): a state that lasts until the list is put back, so no run is incomplete for it; read_exposure
-    counts every listener as exposed meanwhile, as for targets that aren't known."""
+    card takes it from here and raises one finding a program; read_exposure adds EVERY_LISTENER for the inventory, which
+    names the program in a line and stays whole. With no tunnel-programs list nothing is looked for (`listed` false), and
+    each card says so (TUNNEL_NO_LIST): a state that lasts until the list is put back, so no run is incomplete for it;
+    read_exposure counts every listener as exposed meanwhile, as for targets that aren't known."""
     if programs is None:
-        return Tunnels(set(), set(), [], [], False)
-    unknown, changed = [], []
-    targets = tunnel_targets(host_procs, programs, root=root, unknown=unknown, changed=changed)
+        return Tunnels(set(), set(), [], False)
+    unknown = []
+    targets = tunnel_targets(host_procs, programs, root=root, unknown=unknown)
     unknown += [(os.path.basename(p.exe), TUNNEL_OWN_ROOT) for p in other_procs if os.path.basename(p.exe) in programs]
     ips = set()
     if targets:
         ips, ok = own_ips(run)
         if not ok:
             silent.append("addresses")
-    return Tunnels(targets, ips, sorted(set(unknown)), changed, True)
+    return Tunnels(targets, ips, sorted(set(unknown)), True)
 
 
 def container_flags(c, targets, ips, vpn=False):

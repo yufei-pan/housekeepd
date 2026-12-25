@@ -1046,12 +1046,12 @@ def test_while_a_tunnels_targets_are_not_known_every_listener_is_flagged_as_the_
 
 
 def test_read_exposure_stands_every_listener_in_for_a_tunnel_whose_targets_are_not_known(monkeypatch):
-    """One answer for the CVE watch and the inventory, given where the tunnels are read."""
+    """Given where the tunnels are read, not by each reader of them."""
     monkeypatch.setattr(hkinv, "read_tunnels", lambda *a: hkinv.Tunnels({("127.0.0.1", 22)}, {"127.0.0.1"},
-                                                                         [("frpc", "a template")], [], True))
+                                                                         [("frpc", "a template")], True))
     run = lambda argv, timeout: (0, "", "")    # noqa: E731
     assert hkinv.read_exposure([], [], run, "/", [])[1].targets == {("127.0.0.1", 22), hkinv.EVERY_LISTENER}
-    monkeypatch.setattr(hkinv, "read_tunnels", lambda *a: hkinv.Tunnels({("127.0.0.1", 22)}, {"127.0.0.1"}, [], [], True))
+    monkeypatch.setattr(hkinv, "read_tunnels", lambda *a: hkinv.Tunnels({("127.0.0.1", 22)}, {"127.0.0.1"}, [], True))
     assert hkinv.read_exposure([], [], run, "/", [])[1].targets == {("127.0.0.1", 22)}
 
 
@@ -1458,7 +1458,7 @@ def test_with_no_tunnel_programs_list_nothing_is_read_and_the_reading_says_so(mo
     silent = []
     got = hkinv.read_tunnels([proc_of(["t", "-c", "/x.toml"])], [], lambda argv, timeout: pytest.fail("ran"), "/", silent,
                              None)
-    assert got == hkinv.Tunnels(set(), set(), [], [], False) and silent == []    # a state that lasts: no run is incomplete
+    assert got == hkinv.Tunnels(set(), set(), [], False) and silent == []    # a state that lasts: no run is incomplete
 
 
 def test_the_inventory_says_there_is_no_tunnel_programs_list_flags_every_listener_and_stays_whole(tool, world, monkeypatch):
@@ -1473,158 +1473,6 @@ def test_the_inventory_says_there_is_no_tunnel_programs_list_flags_every_listene
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: set())
     r = world.go(tool)
     assert hkinv.TUNNEL_NO_LIST not in r.text and "exposed:tunnel/41013" not in r.flags("binary", "proc", "/opt/web/server")
-
-
-# -- a tunnel's config changed since it started ------------------------------------------------------------------------
-
-BOOTED = 1_000_000.0    # a boot moment, for the stamps below: a program started at tick 100 started at BOOTED + 1 s
-
-
-def started_proc(argv, pid=300, ticks=100):
-    return proc_of(argv)._replace(pid=pid, start=ticks)
-
-
-def changed_of(procs, configs, stamps, names=lambda folder: None):
-    """(targets, [pid of each changed program], unknown) with each file's ctime given by `stamps`."""
-    changed, unknown = [], []
-    got = hkinv.tunnel_targets(procs, {"tunnelc"}, read=configs.get, names=names, unknown=unknown, changed=changed,
-                               stamp=stamps.get, booted=BOOTED)
-    return got, [p.pid for p in changed], unknown
-
-
-def test_a_config_changed_after_its_program_started_is_changed_and_one_changed_before_is_not():
-    tick = os.sysconf("SC_CLK_TCK")
-    start = BOOTED + 100 / tick
-    configs = {"/x.toml": SERVICE.encode()}
-    for when, changed in ((start - 60, []), (start + 0.5, []), (start + 1.5, [300]), (start + 86400, [300])):
-        got, pids, unknown = changed_of([started_proc(["t", "-c", "/x.toml"])], configs, {"/x.toml": when})
-        assert (got, pids, unknown) == (APP, changed, []), when    # under a second after the start is the start's
-
-
-def test_an_include_changed_after_the_start_is_changed_and_an_unread_file_never_is():
-    configs = {"/etc/t/main.toml": b'includes = ["/etc/t/conf.d/*.toml"]\n',
-               "/etc/t/conf.d/a.toml": SERVICE.encode(), "/etc/t/conf.d/b.toml": SERVICE.encode()}
-    names = lambda folder: ["a.toml", "b.toml", "notes.txt"] if folder == "/etc/t/conf.d" else None    # noqa: E731
-    old, new = BOOTED - 10, BOOTED + 10_000
-    stamps = {"/etc/t/main.toml": old, "/etc/t/conf.d/a.toml": old, "/etc/t/conf.d/b.toml": old, "/etc/t/conf.d/notes.txt": new}
-    proc = [started_proc(["t", "-c", "/etc/t/main.toml"])]
-    assert changed_of(proc, configs, stamps, names)[1] == []    # a file the pattern doesn't take is no change
-    for what in ("/etc/t/main.toml", "/etc/t/conf.d/a.toml", "/etc/t/conf.d/b.toml"):
-        assert changed_of(proc, configs, {**stamps, what: new}, names)[1] == [300], what    # a new include, too
-    got, pids, unknown = changed_of([started_proc(["t", "-c", "/gone.toml"])], configs, {"/gone.toml": new})
-    assert (pids, unknown) == ([], [("tunnelc", hkinv.TUNNEL_UNREAD)])    # not read: the state already, not a change
-
-
-def test_a_program_whose_start_is_not_known_is_never_changed_and_each_program_is_judged_by_its_own_start():
-    configs = {"/x.toml": SERVICE.encode()}
-    stamps = {"/x.toml": BOOTED + 50}
-    procs = [started_proc(["t", "-c", "/x.toml"], 300, ticks=0), started_proc(["t", "-c", "/x.toml"], 301, ticks=1),
-             started_proc(["t", "-c", "/x.toml"], 302, ticks=100 * os.sysconf("SC_CLK_TCK"))]
-    assert changed_of(procs, configs, stamps)[1] == [301]    # 300: no start; 302 started after the change
-
-
-def test_the_default_stamp_is_the_files_ctime_through_the_walker(world, monkeypatch):
-    """Written just now, so a program started a minute ago runs what it read before; a path the walker refuses is no
-    stamp, as it is no file."""
-    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: ["/etc/hidden*"])
-    world.put("etc/t.toml", SERVICE)
-    world.put("etc/hidden.toml", SERVICE)
-    since_boot = time.clock_gettime(time.CLOCK_BOOTTIME)
-    tick = os.sysconf("SC_CLK_TCK")
-    procs = [started_proc(["t", "-c", "/etc/t.toml"], 300, int((since_boot - 60) * tick)),
-             started_proc(["t", "-c", "/etc/t.toml"], 301, int((since_boot + 60) * tick)),
-             started_proc(["t", "-c", "/etc/hidden.toml"], 302, int((since_boot - 60) * tick))]
-    changed, unknown = [], []
-    hkinv.tunnel_targets(procs, {"tunnelc"}, root=str(world.root), unknown=unknown, changed=changed)
-    assert [p.pid for p in changed] == [300] and unknown == [("tunnelc", hkinv.TUNNEL_UNREAD)]
-    assert hkinv._changed_at(str(world.root), "/etc/hidden.toml", ["/etc/hidden*"]) is None
-
-
-def test_a_config_restored_with_its_old_mtime_is_still_changed(world, monkeypatch):
-    """The ctime, not the mtime: `cp -p` and `rsync -t` set the mtime back, and nothing sets the ctime back."""
-    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: [])
-    path = world.put("etc/t.toml", SERVICE)
-    hour_ago = time.time() - 3600
-    os.utime(str(path), (hour_ago, hour_ago))
-    since_boot = time.clock_gettime(time.CLOCK_BOOTTIME)
-    procs = [started_proc(["t", "-c", "/etc/t.toml"], 300, int((since_boot - 60) * os.sysconf("SC_CLK_TCK")))]
-    changed = []
-    hkinv.tunnel_targets(procs, {"tunnelc"}, root=str(world.root), changed=changed)
-    assert os.stat(str(path)).st_mtime < time.time() - 3000 and [p.pid for p in changed] == [300]
-
-
-def test_the_walker_gives_each_symlink_it_passes_its_own_ctime_and_changed_at_the_latest(world):
-    """frp read the file the link pointed at then: a re-pointed link changes the link, not the file. Each link the walker
-    passes (here a link to a link) gives its own ctime, and `_changed_at` takes the latest of them and the file's."""
-    root = str(world.root)
-    file = world.put("etc/a.toml", SERVICE)
-    time.sleep(0.05)    # a file's time is the kernel's coarse clock (4 to 10 ms)
-    (world.root / "etc/l1").symlink_to("a.toml")
-    time.sleep(0.05)
-    (world.root / "etc/main.toml").symlink_to("l1")
-    ctimes = []
-    os.close(hkinv._open_contained(root, "/etc/main.toml", ctimes=ctimes))
-    file_ctime = os.stat(str(file)).st_ctime
-    assert ctimes == [os.lstat(str(world.root / "etc/main.toml")).st_ctime, os.lstat(str(world.root / "etc/l1")).st_ctime]
-    assert file_ctime < ctimes[1] < ctimes[0]
-    assert hkinv._changed_at(root, "/etc/main.toml", []) == ctimes[0]    # not the file's alone
-    assert hkinv._changed_at(root, "/etc/a.toml", []) == file_ctime    # no link on the way
-
-
-def test_a_config_link_re_pointed_after_the_start_is_changed_through_the_stamp_the_tools_use(world):
-    """The path the tools take: `tunnel_targets` with no `stamp`, so `_changed_at` through the walker. Each config is the
-    name of a link, re-pointed at an older file after its program started, so the file keeps its old ctime and only the link
-    has a new one: 300 re-points its own link, 302's link is the second of two (the latest of the links on the way counts,
-    not the first), and 301's link was never touched, the control."""
-    etc = world.root / "etc"
-    for name in ("a.toml", "c.toml", "d.toml"):
-        world.put("etc/" + name, SERVICE)
-    (etc / "t.toml").symlink_to("a.toml")    # 300's config
-    (etc / "u.toml").symlink_to("a.toml")    # 301's: never touched
-    (etc / "m.toml").symlink_to("l1")    # 302's: a link to a link
-    (etc / "l1").symlink_to("d.toml")
-    time.sleep(0.05)    # the files and links are older than the start by more than the coarse clock's step
-    start = time.time()
-    ticks = int((start - hkinv.boot_moment()) * os.sysconf("SC_CLK_TCK"))
-    procs = [started_proc(["t", "-c", "/etc/t.toml"], 300, ticks), started_proc(["t", "-c", "/etc/u.toml"], 301, ticks),
-             started_proc(["t", "-c", "/etc/m.toml"], 302, ticks)]
-    time.sleep(hkinv.CHANGED_SLACK_S + 0.5)    # the re-pointing is more than the slack after the start
-    for link, target in (("t.toml", "c.toml"), ("l1", "a.toml")):
-        (etc / link).unlink()
-        (etc / link).symlink_to(target)
-    changed, unknown = [], []
-    hkinv.tunnel_targets(procs, {"tunnelc"}, root=str(world.root), changed=changed, unknown=unknown)
-    assert [p.pid for p in changed] == [300, 302] and unknown == []
-
-
-def test_read_tunnels_gives_the_changed_programs(world, monkeypatch):
-    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: [])
-    world.put("etc/t.toml", SERVICE)
-    since_boot = time.clock_gettime(time.CLOCK_BOOTTIME)
-    world.proc(300, "/opt/tun/tunnelc", argv=["/opt/tun/tunnelc", "-c", "/etc/t.toml"],
-               start=int((since_boot - 60) * os.sysconf("SC_CLK_TCK")))
-    procs = hkinv.processes(str(world.root / "proc"))
-    got = hkinv.read_tunnels(procs, [], world, str(world.root), [], {"tunnelc"})
-    assert got.targets == APP and [p.pid for p in got.changed] == [300] and got.listed
-
-
-def test_the_inventory_says_a_tunnels_config_changed_since_it_started_in_the_security_cards_words(tool, world, monkeypatch):
-    """The user's pick (2026-11-11), "Say so on the card", asked of the watch and not of one card: the inventory flags a
-    listener as exposed through the config it reads, so it says when that config may not be what runs. A line, as the
-    Security card's (`hkinv.changed_line`, one answer), and the run is whole."""
-    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
-    world.put("run/tunnel.toml", CONFIG)
-    argv = ["/opt/tun/tunnelc", "-c", "/run/tunnel.toml"]
-    since_boot = time.clock_gettime(time.CLOCK_BOOTTIME)
-    tick = os.sysconf("SC_CLK_TCK")
-    world.proc(300, "/opt/tun/tunnelc", argv=argv, start=int((since_boot - 60) * tick))    # the config was written just now
-    r = world.go(tool)
-    line = ("Tunnel config changed since the tunnel started, so what runs may differ (a restart clears this line, a reload "
-            "doesn't): tunnelc (/opt/tun/tunnelc -c /run/tunnel.toml)")
-    assert r.rc == 0 and line in r.text.splitlines() and "Not answered" not in r.text
-    shutil.rmtree(str(world.root / "proc/300"))
-    world.proc(300, "/opt/tun/tunnelc", argv=argv, start=int((since_boot + 60) * tick))    # started after the file was written
-    assert not [l for l in world.go(tool).text.splitlines() if l.startswith("Tunnel config changed")]
 
 
 # -- a target at a container's bridge address --------------------------------------------------------------------------
@@ -2162,20 +2010,17 @@ def test_a_tunnel_program_in_a_root_of_its_own_says_so(tool, world, monkeypatch)
 def test_a_tunnel_program_in_pid_1s_mount_namespace_off_its_root_is_still_in_a_root_of_its_own(tool, world,
                                                                                                 monkeypatch):
     """The tunnels are read before `chrooted` makes such a process the host's (`tools/inventory/run`): it names its
-    config by its root's paths, so a config that reads whole at the host's paths must not be taken for it. The twin of
-    the CVE watch's test of the same name. Pins the order against both ways of reversing it: the merge moved above
-    `host_pids`, which reads the program's targets (nothing is "Exposure not known", the stand-in flag is gone), and
-    the merge moved above `read_exposure` alone, which reads its config at the host's path, newer than the program's
-    start, so a "Tunnel config changed" line names a config it never reads."""
-    world.put("run/tunnel.toml", CONFIG)    # whole at the host's paths, written after the program started
-    world.own_root(300, "/opt/tun/tunnelc", argv=["/opt/tun/tunnelc", "-c", "/run/tunnel.toml"], start=100)
+    config by its root's paths, so a config that reads whole at the host's paths must not be taken for it. With the merge
+    above the exposure's reading, the program's targets would be read (nothing "Exposure not known", the stand-in flag
+    gone)."""
+    world.put("run/tunnel.toml", CONFIG)    # whole at the host's paths
+    world.own_root(300, "/opt/tun/tunnelc", argv=["/opt/tun/tunnelc", "-c", "/run/tunnel.toml"])
     world.proc(301, "/opt/web/server")
     world.ss = listener("127.0.0.1", 41020, "server", 301)    # a port no target of the config names
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
     r = world.go(tool)
     assert_exposure_not_known(r)
     assert r.flags("binary", "proc", "/opt/web/server") == STAND_IN
-    assert hkinv.CHANGED_WORDS not in r.text
 
 
 def test_a_config_that_could_not_be_read_is_exposure_not_known_and_the_run_is_whole(tool, world, monkeypatch):

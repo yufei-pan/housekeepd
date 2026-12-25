@@ -194,9 +194,7 @@ interface whose kind can't be read at all counts too. A tap is not one, and the 
 name, `tailscale0`, as on the host.
 The `ovpn` device, the unreadable kind and the tailnet's interface name (`tailscale0`) go beyond the option's words
 (`docs/limitations.md`). A container on the host's network is judged by the host's rule, as before.
-When a config file or an included one changed after its tunnel program started, the Security card and the inventory each say "Tunnel config changed since the tunnel started, so what runs may
-differ (a restart clears this line, a reload doesn't)", naming the program and its command line, with no finding and no push; the file's change time counts, so a `chmod` or a `touch`
-shows it too (see Known limits).
+The cards read the config files as they are now, not what the program loaded (see Known limits).
 `security` reviews each target a tunnel's config names as published to the internet, one finding per
 address and port whether or not something listens there, on this machine or another: key
 `tunnel:<address>/<port>`, covered by a list line `tunnel 127.0.0.1:6543` (`tunnel 6543` for any address; a `tcp` line
@@ -1505,13 +1503,9 @@ Each is explained in `docs/limitations.md`.
   if the local model named the wrong case for a different problem.
 - A service frp skips (`enabled = false`, or left out of a `start` list) still counts as published: the card shows it, and
   the inventory flags what listens on its port as exposed.
-- The cards read a tunnel's config files, not what frpc runs. After a hot reload (`frpc reload`, which `systemctl reload`
-  may run), the "Tunnel config changed since the tunnel started" line stays until frpc next restarts.
-- That line also shows after a `chmod`, `chown`, `touch`, new hard link or re-pointed symlink of the config with no change
-  to what it holds, until frpc next restarts.
-- An include file removed after a tunnel started gives no "changed" line, while frp keeps publishing the services it held,
-  until frpc restarts: a `tunnel:<address>/<port>` finding still open for one closes about 10 minutes later, and the
-  inventory's `exposed:tunnel/<port>` flag for it goes at its next run (every 6 hours).
+- The cards read a tunnel's config files, not what frpc runs: a service added and not loaded yet shows as published, and one
+  taken out without a restart or a reload stays published while its open `tunnel:<address>/<port>` finding closes about 10
+  minutes later and the inventory's `exposed:tunnel/<port>` flag goes at its next run (every 6 hours).
 - A different program taking over an approved published port doesn't push by its tunnel key (the key is the address and
   port); a socket bound beyond loopback still pushes by its own key.
 - A tunnel target written as a host name is never resolved: `localhost` counts as 127.0.0.1 and ::1, and any other name

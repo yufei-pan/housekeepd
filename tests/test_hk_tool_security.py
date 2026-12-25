@@ -455,9 +455,8 @@ def test_whole_tool_on_python_39(tmp_path):
 
 
 def test_the_tunnel_cards_paths_run_on_python_39(tmp_path):
-    """On Python 3.9, with the shipped list (it names frpc): a host tree with one, started a minute ago, whose config (read
-    through a link) was written after it started, and a target at a container's address: the stale line, the container
-    words and the engine's timeout."""
+    """On Python 3.9, with the shipped list (it names frpc): a host tree with one, its config read through a link, and a
+    target at a container's address: the container words and the engine's timeout."""
     py = py39()
     if py is None:
         pytest.skip("no Python 3.9 (uv python find 3.9)")
@@ -465,8 +464,7 @@ def test_the_tunnel_cards_paths_run_on_python_39(tmp_path):
     world = World(tmp_path / "root")
     world.put("etc/f.toml", '[[proxies]]\nlocalIP = "198.51.100.5"\nlocalPort = 80\n')
     (world.root / "etc/g.toml").symlink_to("f.toml")
-    world.proc(60, "/usr/bin/frpc", argv=["/usr/bin/frpc", "-c", "/etc/g.toml"],
-               start=int((time.clock_gettime(time.CLOCK_BOOTTIME) - 60) * os.sysconf("SC_CLK_TCK")))
+    world.proc(60, "/usr/bin/frpc", argv=["/usr/bin/frpc", "-c", "/etc/g.toml"])
     item = ctr("shop", pid=70)
     item["NetworkSettings"]["Networks"] = {"bridge": {"IPAddress": "198.51.100.5", "GlobalIPv6Address": ""}}
     shim = textwrap.dedent('''
@@ -490,7 +488,6 @@ def test_the_tunnel_cards_paths_run_on_python_39(tmp_path):
              "item": json.dumps([item])}
     r = subprocess.run([py, "-c", shim], capture_output=True, text=True, env=dict(os.environ, HK_HOST="web1"), timeout=60)
     assert r.returncode == 0, r.stderr
-    assert "Tunnel config changed since the tunnel started" in r.stdout
     assert "a tunnel publishes 198.51.100.5:80 (the address of container shop), not on the expected list" in r.stdout
 
 
@@ -1321,42 +1318,6 @@ def test_an_engine_that_hangs_costs_the_words_and_never_the_run(tunnel_host, mon
     assert asked == [(engine, question, 0.3) for engine, question in questions]
     assert [f.text for f in blocks.parse(out.getvalue()).findings] == [
         "a tunnel publishes 198.51.100.5:80 (at an address this host doesn't hold), not on the expected list"]
-
-
-def started(world, pid, seconds_ago):
-    """A tunnel program that started `seconds_ago` (negative: in the future, so every file it read is older)."""
-    since_boot = time.clock_gettime(time.CLOCK_BOOTTIME) - seconds_ago
-    world.proc(pid, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"],
-               start=int(since_boot * os.sysconf("SC_CLK_TCK")))
-
-
-def changed_lines(text):
-    return [l for l in text.splitlines() if l.startswith("Tunnel config changed")]
-
-
-def test_a_config_that_changed_after_its_tunnel_started_says_so_and_nothing_else(tunnel_host):
-    """The user's pick (2026-11-11), "Say so on the card": a line, no finding, no push. The file was just written, so a
-    program started a minute ago runs what it read before."""
-    rc0, text0, parsed0 = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
-    started(tunnel_host, 61, 60)
-    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
-    assert rc == rc0 == 0 and parsed.findings == parsed0.findings
-    assert changed_lines(text) == ["Tunnel config changed since the tunnel started, so what runs may differ (a restart clears "
-                                   "this line, a reload doesn't): tunneld (/usr/bin/tunneld -c /etc/t.toml)"]
-    assert changed_lines(text0) == []    # pid 60's start can't be read: never changed
-    shutil.rmtree(str(tunnel_host.root / "proc/61"))
-    started(tunnel_host, 61, -60)    # it started after the file was written
-    assert changed_lines(tunnel_go(tunnel_host, ss(LOOPBACK_APP))[1]) == []
-    shutil.rmtree(str(tunnel_host.root / "proc/61"))
-    started(tunnel_host, 61, 60)
-    (tunnel_host.root / "etc/t.toml").unlink()    # not read: that is the state already, not a change
-    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
-    assert unknown_keys(parsed) == ["tunnel:unknown:tunneld"] and changed_lines(text) == []
-
-
-def test_the_readme_and_the_design_quote_the_changed_line_words():
-    for doc in ("README.md", "docs/design.md"):
-        assert hkinv.CHANGED_WORDS in " ".join((HK / doc).read_text().split()), doc
 
 
 def test_no_tunnel_programs_list_is_one_security_finding_and_a_line_and_the_run_stays_whole(tmp_path, monkeypatch):

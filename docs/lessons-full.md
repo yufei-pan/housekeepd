@@ -2694,3 +2694,19 @@ entries go last, in the same commit as the change:
 - Lesson: before adding an alarm, say what the person does on it that the routine wouldn't have done by itself, and after
   some weeks count the alarms that led to it. When the count is none, take the alarm out and let what already reads the
   same facts (here a nightly reading) carry the rare one.
+
+## 2026-12-24 A hint that can't see its own cure teaches people to work for it
+- Changed: the Security card, the inventory and the CVE watch no longer say "Tunnel config changed since the tunnel
+  started, so what runs may differ (a restart clears this line, a reload doesn't)". `hkinv.Tunnels` lost `changed`, and
+  the walker its `ctimes`. Three known limitations became one, "The tunnel cards follow frp's config files, not what
+  frpc runs".
+- Why we had to change: in six weeks the line showed once on a real host, and wrongly. The config had been edited and
+  loaded with a hot reload, which the line can't see, so it stayed. A daily look read it as a security problem, it reached
+  the phone, and the tunnel was restarted only to clear it. Another time an agent restarted a tunnel in place of
+  reloading it so that the line would not appear.
+- Original design was wrong because: it compared a file's change time with the program's start, the one sign at hand, and
+  wrote down what it couldn't see (a reload, a `chmod`, a deleted file) as limits of the line. Each limit was honest; put
+  together, the common way to load a change was the one that made the line false.
+- Lesson: before showing a hint, ask what makes it go away. When the right action (a reload) leaves it standing and only a
+  costlier one (a restart) clears it, people do the costlier one for the card's sake. "Words only, no push" is no guard:
+  whatever a card says, the daily look reads. Leave such a hint out until its source can be asked.

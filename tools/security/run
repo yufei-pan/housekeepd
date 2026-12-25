@@ -20,8 +20,7 @@ it covers that program's state for any reason, never a real target's key. The ru
 named, so a target's finding still open when the state starts holds until the targets are known. The process list or the
 addresses not read is exit 3 with `note [tunnels]`. With no tunnel-programs list (hkinv.tunnel_programs None: missing or
 unreadable) no tunnel is looked for: a card line says so, and one security finding `tunnel:no-list`, in a whole run with
-the same `unknown` line. When a file a tunnel program's reading took in changed after the program started, a card line
-says what runs may differ: words only, no finding (the user's pick, 2026-11-11, "Say so on the card"). A target at an
+the same `unknown` line. The configs are read, not what the program runs. A target at an
 address this host doesn't hold is named as a running container's when one holds it (docker and podman are asked only
 then, for those words alone), else only as an address this host doesn't hold. The
 readers and the judge take text, so the tests feed them `ss -Hltnup` fixtures; process names are untrusted (they appear
@@ -310,7 +309,7 @@ def published(run, root):
     site names no tunnel program, or has no list."""
     programs = hkinv.tunnel_programs()    # read once: this answer decides both the early return and the reading
     if not programs:
-        return hkinv.Tunnels(set(), set(), [], [], programs is not None), []
+        return hkinv.Tunnels(set(), set(), [], programs is not None), []
     silent = []
     procs, host_procs, _ = hkinv.read_procs(at(root, "/proc"), silent)
     host = {p.pid for p in host_procs}
@@ -486,9 +485,9 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
     tapped = expected_keys(hktool.args(argv).get("expected"))
     report = Report()
     report.md(card_line(matches, tapped))
-    for line in (tunnel_line(tunnels, expected, tapped), hkinv.changed_line(tunnels)):
-        if line:
-            report.md(line)
+    published_line = tunnel_line(tunnels, expected, tapped)
+    if published_line:
+        report.md(published_line)
     if tunnels.unknown:
         report.md("Tunnel targets not known, so what it publishes isn't reviewed: " + hkinv.unknown_text(tunnels.unknown))
         report.unknown(EVERY_TARGET, "tunnel targets not known: " + hkinv.unknown_text(tunnels.unknown))
