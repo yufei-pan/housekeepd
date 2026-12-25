@@ -4171,7 +4171,10 @@ waits on; an answered one is kept 30 days, an open one until it is answered), `a
 `tool_states` (the tools turned off), `proposals` (every tool proposed and what became of it; the rows stay),
 `inventory` and `meta`. A database from an older version gains its new columns in place when opened. Lock order is the engine, then the CaseBook, then the
 store; the AgentRunner sits between the CaseBook and the store. The CaseBook never calls the engine. A closed finding goes at
-30 days, unless an open case still reads it: then it goes with that case.
+30 days, unless an open case still reads it: then it goes with that case. A timeline line's output (`timeline.detail`) goes
+at 30 days and the line stays; for a tool's line (`cases.OUTPUT_KINDS`, which always has one, `""` for nothing) the case's
+detail then says so in the line's `gone` (`output no longer kept (30 days)`), which the page's fold, `hk case` and `hk ask`
+show as sent, so a dropped output never reads as a tool that printed nothing.
 
 `inventory` is its own history: one open row per (host, kind, source, name), and each gone row beside it for a year.
 Only a scheduled run writes it, in one transaction per run (`Store.inventory_apply`), and a tool that printed no block

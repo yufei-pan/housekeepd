@@ -873,6 +873,28 @@ def test_detail_puts_the_triage_name_into_stored_text(store, notifier):
     assert book.shown("settled by {model}") == "settled by owl" and book.shown(None) is None
 
 
+def test_a_dropped_output_is_said_on_its_line_and_an_empty_one_is_not(store, book):
+    """Store.thin drops a line's output after 30 days and keeps the line: `gone` says so, for the page and hk alike. A tool
+    that printed nothing, and a line that never held an output, say nothing."""
+    cid, _ = open_fail(store, book)
+    for kind in ("tool", "claude-tool"):
+        store.add_line(cid, NOW - 31 * 86400, kind, "old", detail="what it printed")
+        store.add_line(cid, NOW - 31 * 86400, kind, "old, empty", detail="")
+        store.add_line(cid, NOW - 29 * 86400, kind, "newer", detail="kept")
+        store.add_line(cid, NOW - 29 * 86400, kind, "newer, empty", detail="")
+    before = max(ln["id"] for ln in store.lines(cid))
+    assert not [ln for ln in book.detail(cid, NOW)["lines"] if "gone" in ln]
+    store.thin(NOW)
+    lines = book.detail(cid, NOW)["lines"]
+    words = "output no longer kept (30 days)"
+    assert [(ln["kind"], ln["text"], ln["gone"]) for ln in lines if "gone" in ln] == [
+        (kind, text, words) for kind in ("tool", "claude-tool") for text in ("old", "old, empty")]
+    assert {ln["kind"] for ln in lines if ln["detail"] is None and "gone" not in ln} >= {"opened"}
+    store.add_line(cid, NOW - 31 * 86400, "tool", "late", detail="x")
+    store.thin(NOW)
+    assert [ln["gone"] for ln in book.detail(cid, NOW, after=before)["lines"]] == [words]    # a poll says it too
+
+
 def test_new_cases_store_the_token_never_the_name(store, notifier):
     book = named(store, notifier)
     cid, fid = capture(store, book)

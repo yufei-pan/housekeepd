@@ -23,7 +23,7 @@ from hkcore import scrub
 from hkcore.blocks import _BIDI_CHARS, one_line, strip_spans
 from hkcore.config import find_host
 from hkcore.notify import ACTIONS_MAX, BODY_MAX, LINE_MAX, PRIORITY, clean_text, cut_marked
-from hkcore.store import IDEA_PREFIX, MODEL
+from hkcore.store import IDEA_PREFIX, KEEP_30D, MODEL
 from hkcore.toolspec import canonical_args, expected_list, fix_label, overlay_file
 from hkcore.triage import cap_output, decides_push, find_tool, refused_restart
 
@@ -82,6 +82,8 @@ KEPT_QUIET = "kept quiet by " + MODEL
 OPEN_CASE = "Open the case to review it."    # a push body when the case has nothing to say: ntfy shows "triggered" for none
 SETTLED_BY = "Claude"    # who a settled note's verdict names: the answer is Claude's, not the triage model's
 SHOWN_KINDS = ("kept quiet", "closed", "needs Claude Code", "triage", "no verdict")    # lines that may hold MODEL
+OUTPUT_KINDS = ("tool", "claude-tool")    # lines that keep what a tool printed, "" for nothing: none is NULL until it is dropped
+OUTPUT_GONE = "output no longer kept (%d days)" % (KEEP_30D // 86400)    # Store.thin drops it then; the line stays
 
 NOTE_MAX = 4096    # bytes (UTF-8) of one inbox note
 #   3 times the longest measured note (1,287 bytes)
@@ -2176,7 +2178,8 @@ class CaseBook:
         whether an auto-fix holds it (`autofix_running`: the page hides the fix button then), and its conversation
         (`agent`: AgentRunner.view, or None with no runner) and a tool case's review (`proposal`: Proposals.review,
         left out of a poll, which is not where it is read). `no_verdict` says why
-        there is no why yet (None when there is one, or for a kind triage never sees). `after` (a line id): `lines`
+        there is no why yet (None when there is one, or for a kind triage never sees). A line whose output has been
+        dropped says so in `gone`, in the words every client shows. `after` (a line id): `lines`
         are only those added since, the prompts are cut like the status's, and there is no `evidence`: a poll
         is not where a command or the evidence is read (it is up to 64 KB, every 1.5 s). LookupError for no such case."""
         case = self._case(case_id)
@@ -2191,7 +2194,9 @@ class CaseBook:
         verdict = _verdict_of(case)
         lines = self.store.lines(case_id, after)
         no_verdict = None if verdict and verdict.get("why") else self.shown(self._why_missing(case))
-        lines = [{**ln, "text": self.shown(ln["text"])} if ln["kind"] in SHOWN_KINDS else ln for ln in lines]
+        lines = [{**ln, "text": self.shown(ln["text"])} if ln["kind"] in SHOWN_KINDS
+                 else {**ln, "gone": OUTPUT_GONE} if ln["kind"] in OUTPUT_KINDS and ln["detail"] is None
+                 else ln for ln in lines]
         offer = entry = None
         if self.safe is not None:
             offer = self.safe.case_offer(case_id, now, with_code)

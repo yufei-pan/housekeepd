@@ -1185,7 +1185,7 @@ function foldEl(summary, ln) {
     fillCharts(body);    // a chart fence in a tool's kept output is drawn, not left at "loading chart…"
     d.append(body);
   } else {
-    d.append(el("p", { class: "dim" }, "output no longer kept (30 days)"));
+    d.append(el("p", { class: "dim" }, String(ln.gone ?? "no output")));
   }
   return d;
 }
@@ -1194,9 +1194,7 @@ function foldEl(summary, ln) {
 // hkcore/blocks.py BIDI, written out as escapes.
 function plainFold(ln, text) {
   return el("details", { class: "tl-fold", "data-fold": ln.id }, el("summary", {}, text),
-    ln.detail === null || ln.detail === undefined
-      ? el("p", { class: "dim" }, "output no longer kept (30 days)")
-      : el("pre", { class: "tool-out" }, String(ln.detail)));
+    el("pre", { class: "tool-out" }, String(ln.detail)));
 }
 
 // One timeline line. What Claude says, and what a person or the daemon said to it, never goes near the data blocks:
@@ -1254,9 +1252,8 @@ function callHead(ln) {
 // One tool call: a compact row, and one tap shows the whole argument (it wraps in the open summary) and the output.
 function callEl(ln) {
   return el("details", { class: "tl-fold tl-call", "data-fold": ln.id }, el("summary", {}, callHead(ln)),
-    ln.detail === null || ln.detail === undefined
-      ? el("p", { class: "dim" }, "output no longer kept (30 days)")
-      : el("pre", { class: "tool-out" }, String(ln.detail)));
+    ln.gone ? el("p", { class: "dim" }, String(ln.gone))    // the server's words for one dropped since (cases.py)
+      : el("pre", { class: "tool-out" }, String(ln.detail ?? "")));
 }
 
 // Claude's tool calls with no words between them: one call is its own row; a run of them is one fold, whose summary

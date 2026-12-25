@@ -901,6 +901,26 @@ def test_hk_case_draws_a_reviews_suggestions_as_the_page_does(srv, book):
     assert run_hk(["show", str(cid)], srv)[1].count("→ hk expected") == 2
 
 
+def test_hk_case_and_hk_ask_say_that_an_output_is_no_longer_kept(srv, book):
+    """After 30 days the line stays and its output is dropped: with nothing under it, it read as a tool that printed
+    nothing. The words are the server's (`gone`), as the page's."""
+    cid = _rule_case(book)
+    old = time.time() - 31 * 86400
+    book.add_line(cid, old, "tool", "journal on hub", detail="l1\nl2")
+    book.add_line(cid, old, "claude-tool", "Bash: df -h", detail="50%")
+    book.add_line(cid, time.time() - 60, "claude-tool", "Bash: true", detail="")
+    book.thin(time.time())
+    for argv in (["case", str(cid)], ["case", str(cid), "--detail"], ["show", str(cid), "--detail"]):
+        lines = run_hk(argv, srv)[1].splitlines()
+        at = [i for i, l in enumerate(lines) if l == " " * 15 + "▸ output no longer kept (30 days)"]
+        assert len(at) == 2 and "journal on hub" in lines[at[0] - 1] and "Bash: df -h" in lines[at[1] - 1], argv
+        assert "Bash: true" in lines[at[1] + 1] and not any("folded" in l for l in lines), argv
+    detail = json.loads(run_hk(["case", str(cid), "--json"], srv)[1])
+    said = [cli._line_text(ln, cid) for ln in detail["lines"]]
+    assert said == ["tool: journal on hub\n    ▸ output no longer kept (30 days)\n",
+                    "tool: Bash: df -h\n    ▸ output no longer kept (30 days)\n", "tool: Bash: true\n"]
+
+
 def test_hk_case_says_why_there_is_no_why_and_lists_its_taps(srv, book):
     cid = _rule_case(book)
     book.update_case(cid, kind="capture", source="event", verdict=None, triage="queued")

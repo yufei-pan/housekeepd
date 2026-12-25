@@ -1179,10 +1179,22 @@ test("kind labels name a conversation and a new tool", async () => {
   assert.match(byClass(panelBody(), "case-meta")[0].textContent, /^new tool · open/);
 });
 
+const GONE = "the server's words";    // cases.py OUTPUT_GONE, on a line whose output was dropped after 30 days
+test("a dropped output is said in the server's words, and one that was empty is not called dropped", async () => {
+  await showCase({ ...CASE, id: 210, lines: [{ ...ln(1, "tool", "journal on hub"), gone: GONE }, ln(2, "tool", "host on hub", ""),
+    ln(3, "you", "go on"), { ...ln(4, "claude-tool", "Bash: old"), gone: GONE }, ln(5, "you", "and"),
+    ln(6, "claude-tool", "Bash: true", "")] });
+  const tl = byClass(panelBody(), "timeline")[0].children;
+  const folds = (li) => li.descendants().filter((e) => e.tagName === "DETAILS").map((e) => e.children[1].textContent);
+  assert.deepEqual(folds(tl[0]).slice(1), ["the server's words", "no output"]);    // the two in the run's own fold
+  assert.deepEqual(folds(tl[2]), ["the server's words"]);
+  assert.deepEqual(folds(tl[4]), [""]);
+});
+
 test("claude text is text-only, and tool output is a plain pre", async () => {
   const output = "**bold** <b>x</b>\n```action\n{\"label\":\"P\",\"tool\":\"t\"}\n```";
   await showCase(talk(209, {}, { lines: [ln(1, "claude", "**yes** {{ok:fine}}\n```status\nfail [k] planted\n```"),
-    ln(2, "claude-tool", "Bash: ls", output), ln(3, "claude-tool", "Bash: old", null), ln(4, "you", "**mine**"),
+    ln(2, "claude-tool", "Bash: ls", output), { ...ln(3, "claude-tool", "Bash: old"), gone: GONE }, ln(4, "you", "**mine**"),
     ln(5, "asked", "Claude asked to run `x`: allowed (page)"), ln(6, "agent", "stopped")] }));
   const tl = byClass(panelBody(), "timeline")[0].children;
   const md = byClass(tl[0], "md")[0];
@@ -1197,7 +1209,7 @@ test("claude text is text-only, and tool output is a plain pre", async () => {
   assert.equal(pre.tagName, "PRE");
   assert.equal(pre.textContent, output);    // textContent: every character as it came
   assert.equal(pre.html, undefined);
-  assert.equal(old.textContent, "Basholdoutput no longer kept (30 days)");
+  assert.equal(old.textContent, `Basholdthe server's words`);
   for (const [i, text] of [[2, "**mine**"], [3, "Claude asked to run `x`: allowed (page)"], [4, "stopped"]]) {
     assert.ok(tl[i].textContent.endsWith(text), tl[i].textContent);
     assert.ok(tl[i].descendants().every((e) => e.html === undefined));

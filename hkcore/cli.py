@@ -1609,7 +1609,9 @@ def case_text(c, detail=False, unfold="--detail"):
         what = "%s: %s" % (kind, text[0]) if kind and not once else text[0]
         out.append(term.safe("  %s  %s" % (_stamp(ln.get("ts"), "%m-%d %H:%M"), what)) + "\n")
         out += [_indented(t, " " * 15) for t in text[1:]]
-        if ln.get("detail"):
+        if ln.get("gone"):    # an output dropped since: never read as a tool that printed nothing
+            out.append(" " * 15 + "▸ " + term.safe(ln["gone"]) + "\n")
+        elif ln.get("detail"):
             if detail:
                 out.append(_indented(ln["detail"], " " * 15))
             else:
@@ -2043,7 +2045,9 @@ def _line_text(line, cid):
     who = line.get("kind") or "?"
     out = [term.safe("%s: %s" % (ASK_WHO.get(who, who), words[0])) + "\n"]
     out += [("    " + term.safe(w)).rstrip() + "\n" for w in words[1:]]
-    if line.get("detail"):
+    if line.get("gone"):
+        out.append("    ▸ " + term.safe(line["gone"]) + "\n")
+    elif line.get("detail"):
         n = len(term.lines(str(line["detail"])))
         out.append("    ▸ %d line%s of output (hk case %d --detail)\n" % (n, "" if n == 1 else "s", cid))
     return "".join(out)
