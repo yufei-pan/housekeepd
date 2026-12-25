@@ -2675,7 +2675,8 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   599.84 s, just inside it (reviews p90 506 s there, about 300 s alone). At most 8 tool runs
   (`MAX_CALLS`, master's value: the most any replayed run asked for was 6, p90 4, so a limit of 6 left one host's
   daily look no spare run), then `LAST_CALL` asks for the verdict. Tool output is capped at 16 KB. A request isn't
-  streamed, so one reply may use all the time the triage has left; only the probe (`GET /models`, answered in
+  streamed, so one reply may use all the time the triage has left, and no more (`llm.py`, below); only the probe (`GET
+  /models`, answered in
   milliseconds) keeps `REQUEST_TIMEOUT_S`, 10 s, and runs every `PROBE_EVERY_S` (120 s, about one xhigh call's p90 with
   2 in flight) while a case waits for its retry.
 - Everything it reads (logs, captures, tool output) may be written by an attacker. It is quoted between random
@@ -2699,8 +2700,10 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   by the case's kind (a review and a look take no fix: `suggestions` and `attention`), and its text leaves the kind out,
   since the page and `hk case` add it. A look's `resolved` keeps only an id with a why (`triage._resolved`); the store
   says which ids it may close (`CaseBook._look_resolved`).
-- `llm.py` ignores proxy settings and refuses redirects, so the key goes only to `triage_url`. Errors never quote
-  the key.
+- `llm.py` uses `http.client`, which reads no proxy settings and follows no redirect, so the key goes only to
+  `triage_url`. Errors never quote the key. What the server sends is bounded: an answer over 1 MiB (`ANSWER_MAX`, eight
+  times what 32768 tokens come to) fails the triage as `answer over 1 MiB`, and a request's time is for all of it, its
+  headers and its body, however slowly they come: a timer then shuts the socket, and the triage fails as `timeout`.
 - **The model never receives a secret.** `Triage._redacted` is the one door: every message is redacted of
   `Config.secrets()` and the token patterns as it is sent, whatever built it (title, evidence, a daily look's read,
   the host's notes, tool output), so a path added later is covered too. A tool's output is also redacted before it is
