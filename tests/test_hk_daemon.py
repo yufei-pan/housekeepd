@@ -198,7 +198,8 @@ def test_daemon_starts_runs_cards_and_serves_status(daemon):
     # the event opens a capture case (it pushes after the 3-minute wait, too long to wait for here)
     event = wait_for(lambda: next((f for f in daemon.get("/api/status")["findings"]
                                    if f["key"] == "event:1" and f["case"]), None), 10, 0.2)
-    assert event and event["text"] == "disk stall" and event["host"] == "vps", daemon.get("/api/status")
+    # vps is no host of this daemon's: the client speaks for itself
+    assert event and event["text"] == "disk stall" and event["host"] == "vps-firewatcher", daemon.get("/api/status")
     assert daemon.ntfy.posts == []    # nothing pushed at once; the warn is digest-only
     assert "triage off (no triage_url or triage_key)" in daemon.log.read_text()
 

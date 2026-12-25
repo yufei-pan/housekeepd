@@ -799,8 +799,8 @@ def test_a_pending_reboot_and_only_a_pending_reboot_gives_its_note_a_reboot_butt
     rc, text = go([], sd, modules_dir=modules_folder(tmp_path, installed))    # go's release is 7.2.11-arch1-1
     assert not [c for c in sd.calls if c[0] == "pacman"]    # the kernels are read from their folders
     from hkcore import blocks as hkblocks
-    actions = [(a.label, a.tool, a.args, a.for_key, a.host) for a in hkblocks.parse(text).actions]
-    assert actions == ([("Reboot", "reboot", {"if_pending": "true"}, "reboot", None)] if button else [])    # on the run's own host
+    actions = [(a.label, a.tool, a.args, a.for_key) for a in hkblocks.parse(text).actions]
+    assert actions == ([("Reboot", "reboot", {"if_pending": "true"}, "reboot")] if button else [])
 
 
 def test_a_failed_update_with_a_pending_reboot_has_both_buttons(monkeypatch, tmp_path):
@@ -1135,7 +1135,7 @@ def test_updates_button_carries_unit_and_exact_steps(monkeypatch):
     journal = "!! app (all hosts) failed\n\x1b[31m  FAILED  %s\x1b[0m\n  FAILED  app (all hosts)\n" % long
     rc, text = failed_run(journal, monkeypatch)
     from hkcore.blocks import Action
-    assert actions_of(text) == [Action("Retry", "update-retry", None,
+    assert actions_of(text) == [Action("Retry", "update-retry",
                                        {"unit": "update.service", "steps": json.dumps(["app (all hosts)", long],
                                                                                       separators=(",", ":"))},
                                        "update:update.service")]

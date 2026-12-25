@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import struct
 import sys
+import threading
 import time
 
 import hktool
@@ -105,7 +106,7 @@ Finding = namedtuple("Finding", "level key text")
 State = namedtuple("State", "load active sub enabled id", defaults=("", "", ""))    # one unit, from systemctl show
 TUNNEL = re.compile(r"^(tailscale\d+|tun\d+|wg\d+)$")    # ride on a NIC that is already counted
 Action = namedtuple("Action", "label tool args for_key")
-NOT_RESTARTABLE = (".scope", ".slice", ".device")    # systemctl restart refuses these unit types
+NOT_RESTARTABLE = (".scope", ".slice", ".device", ".target")    # systemctl restart refuses the first three, unit-restart a target
 
 
 class Judged:
@@ -118,11 +119,11 @@ class Judged:
     def add(self, level, key, text):
         self.findings.append(Finding(level, key, text))
 
-    def restart_button(self, host_name, unit, key):
-        # A transient scope, a slice or a device cannot be restarted: the finding stays, with no button.
+    def restart_button(self, unit, key):
+        # A transient scope, a slice, a device or a target is not restarted: the finding stays, with no button.
         if unit.endswith(NOT_RESTARTABLE):
             return
-        self.actions.append(Action("Restart %s" % unit, "unit-restart", {"host": host_name, "unit": unit}, key))
+        self.actions.append(Action("Restart %s" % unit, "unit-restart", {"unit": unit}, key))
 
     def extend(self, other):
         self.findings += other.findings
@@ -1402,7 +1403,7 @@ def update_running(states):
     return bool(upd and upd.active in ("activating", "active"))
 
 
-def judge_units(host_name, failed, states, core, containers=None):
+def judge_units(failed, states, core, containers=None):
     """Failed units, core units that are stopped, missing or crash-looping, tailscaled and core containers.
     failed: {unit: its LOAD column (parse_failed)}; states: {unit: State (a plain (LoadState, ActiveState) tuple works
     too)}; containers: {name: True/False/None}."""
@@ -1428,7 +1429,7 @@ def judge_units(host_name, failed, states, core, containers=None):
             continue
         j.add("fail" if unit in core_ids else "warn", key, "%s failed" % cell(unit, 80))
         if re.fullmatch(r"[A-Za-z0-9@._:\-]+", unit) and not unit.startswith("-"):
-            j.restart_button(host_name, unit, key)
+            j.restart_button(unit, key)
     for unit in sorted(core):
         st = states.get(unit)
         if not st:
@@ -1445,7 +1446,7 @@ def judge_units(host_name, failed, states, core, containers=None):
             j.add("fail", "core:" + unit, "%s cannot start (%s)" % (cell(unit, 80), cell(st.load, 20)))
     if ts_bad:
         j.add("fail", "tailscaled", "tailscaled is %s" % cell(ts.active, 20))
-        j.restart_button(host_name, "tailscaled.service", "tailscaled")
+        j.restart_button("tailscaled.service", "tailscaled")
     updating = update_running(states)
     for name, running in sorted((containers or {}).items()):
         if running is False and not updating:
@@ -1766,7 +1767,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     judged = Judged()
     for j in (judge_stopped(d["stopped"]), judge_unread(unread), judge_fserrors(fserrors), judge_disks(usage),
               judge_inodes(inodes), judge_nvme(nvme_devs), judge_ssds(ssd),
-              judge_units(name, failed or {}, states or {}, core, cont)):
+              judge_units(failed or {}, states or {}, core, cont)):
         judged.extend(j)
     apply(report, judged)
     for mount, u in sorted(unread.items()):    # its fill, inodes (and an XFS's stop) are not known: not gone
@@ -1819,4 +1820,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
 
 
 if __name__ == "__main__":
+    # a thread each for the mounts, the NVMe drives and the SSDs, which only wait for a child: at glibc's 8 MiB of stack
+    # each, 125 fill the 1 GiB a tool that only reads may map (the core's runner.READ_DATA_MAX), and a pool may hold more
+    threading.stack_size(2 << 20)
     sys.exit(main())

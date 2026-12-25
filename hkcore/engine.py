@@ -53,9 +53,8 @@ METRICS_MAX = 500    # metrics one run stores. The most a real run stored is 101
 FINDINGS_MAX = 1000    # findings a tool has open on one host, and security findings as many again: a run opens none past
 #   it. The most a real run of one tool on one host printed is 172 (2026-12-25), so this is nearly six times that
 EVENTS_DAY_MAX = 5000    # events one client may bring in 24 h, then TooManyEvents. It is there for the disk: the largest
-# event takes 194 KB of the store, so a sender gone wrong stops at about 1 GB a day, and 5000 is 34 times the busiest
-# real day (145 in 24 h)
-EVENT_HOST = re.compile(r"[A-Za-z0-9._-]{1,64}")    # a host name an event may bring that nobody configured
+#   event takes 194 KB of the store, so a sender gone wrong stops at about 1 GB a day, and 5000 is 34 times the busiest
+#   real day (145 in 24 h)
 
 GREY = "hk:grey"
 STOPPED = "stopped by housekeepd shutdown"
@@ -732,7 +731,7 @@ class Engine:
             env["HK_AGENT_PATH"] = ":".join(self.config.agent.path)
         return env
 
-    def _run(self, tool, host, args, detail, on_output, scheduled, case=None):
+    def _run(self, tool, host, args, detail, on_output, scheduled, case=None, by_hand=False):
         """One run, with an output folder of its own (removed again when it stays empty). Its output is read once on
         the way through (blocks.Walker), which cuts a line over blocks.LINE_MAX (`_cut_line`), with a block for each
         kind that leaves the text: an image block is decoded into that folder (images.ImageFilter), and an inventory
@@ -742,7 +741,8 @@ class Engine:
         this run on: that is what a card shows, and no guard. The guard is run_now's door, which every run for a button, a
         code or a rule passes. Only a local tool learns the folder. A `run_on = "local"` tool
         runs here for every host, as that host (HK_HOST); a tool with an `expected` param gets the host's Expected item
-        keys in it. An agent tool that isn't as approved raises LookupError instead."""
+        keys in it. `by_hand` says a person asked for this run itself, and the tool can read it (hktool.by_hand). An agent
+        tool that isn't as approved raises LookupError instead."""
         self._verify_agent_tool(tool)
         if tool.run_on == "local" and not host.local:    # every run of it, scheduled, manual or triage's
             here = next((h for h in self.hosts if h.local), None)
@@ -780,7 +780,8 @@ class Engine:
 
         try:
             r = self.runner(tool, host, args, detail, lib_dirs=self.lib_dirs,
-                            env=self._tool_env(host), on_output=sink)
+                            env=self._tool_env(host), on_output=sink, by_hand=by_hand,
+                            runtime=Path(self.config.socket).parent)
         except Exception as e:    # the run row is finished like any failed run
             self._log("running %s on %s" % (tool.name, host.name), e)
             r = RunResult(tool.name, host.name, started, self.clock(), None, False, False, "", False, "", None, None,
@@ -937,7 +938,7 @@ class Engine:
                 if twin:
                     self._running.add(key)
         try:
-            run_id, r = self._run(tool, host, args, detail, on_output, False, case)
+            run_id, r = self._run(tool, host, args, detail, on_output, False, case, by_hand=by_hand and case is None)
             self.apply(tool, host, run_id, r, self.clock(), scheduled=twin)
         finally:
             if twin:
@@ -1749,14 +1750,16 @@ class Engine:
         which triage judges and which pushes within WAIT_S by the rules (cases.py); nothing is pushed here. When it
         cannot be stored this raises, so the sender is told and can push it itself. `always_notify` (older senders:
         `push`) says the capture always pushes; `excerpt` is the capture's text, cut at EXCERPT_MAX bytes. A client past
-        EVENTS_DAY_MAX is refused too (TooManyEvents), so a sender gone wrong doesn't fill the store."""
+        EVENTS_DAY_MAX is refused too (TooManyEvents), so a sender gone wrong doesn't fill the store.
+        Its host is the one `client`, the token's name in the config, stands for (_client_host). The host the payload
+        names decides nothing: the case's first line quotes it when it names another."""
         if not isinstance(payload, dict):
             raise ValueError("an event is a JSON object")
         title = payload.get("title")
         if not isinstance(title, str) or not title.strip():
             raise ValueError("title: required text")
         fields = {}
-        for name, default in (("host", client), ("body", ""), ("source", "firewatcher"), ("excerpt", "")):
+        for name, default in (("host", ""), ("body", ""), ("source", "firewatcher"), ("excerpt", "")):
             value = payload.get(name, default)
             if value is None and name == "excerpt":
                 value = ""
@@ -1766,20 +1769,13 @@ class Engine:
         always = payload.get("always_notify", payload.get("push", True))
         if not isinstance(always, bool):
             raise ValueError("%s: expected true or false" % ("always_notify" if "always_notify" in payload else "push"))
-        known = find_host(self.hosts, fields["host"]) if fields["host"] else None
-        if known:
-            host = known.name
-        elif not fields["host"]:
-            host = client
-        elif fields["host"] == client or EVENT_HOST.fullmatch(fields["host"]):
-            host = fields["host"]    # the client's name (a key in the root-only config), or a plain name nobody configured
-        else:    # free text is never a case's host: it is printed in headers. The words stay in the evidence.
-            sent = "Host as sent: %s" % json.dumps(fields["host"][:scrub.cut_back(fields["host"], 200,
-                                                                                    self.config.secrets())])
-            fields["body"] = "%s\n%s" % (fields["body"], sent) if fields["body"] else sent
-            host, fields["host"] = "unknown", ""
+        watched, sent = self._client_host(client), fields["host"]
+        host = watched.name if watched else client
+        named = find_host(self.hosts, sent)
+        own = named == watched if watched else sent == client
         title = title.strip()
-        for prefix in (host, fields["host"]):    # the core adds "<host>: " itself (firewatcher's titles carry it)
+        # the core adds "<host>: " itself (firewatcher's titles carry it); a name that is another watched host's stays
+        for prefix in (host, sent if watched and named in (None, watched) else ""):
             rest = title[len(prefix) + 1:].strip() if prefix else ""
             if rest and title[:len(prefix) + 1].lower() == prefix.lower() + ":":
                 title = rest
@@ -1795,8 +1791,14 @@ class Engine:
             fid = self.store.upsert_finding(source, host, "event:%d" % eid, key="event:%d" % eid, level="note",
                                             text=title, now=now, seen_streak=1, missing_streak=0,
                                             expires=now + EVENT_KEEP_S)
-            self.cases.open_for_event(eid, host, title, fields["body"], excerpt, always, now, finding_id=fid)
+            self.cases.open_for_event(eid, host, title, fields["body"], excerpt, always, now, finding_id=fid,
+                                      client=client, sent_host="" if own else sent)
         return eid
+
+    def _client_host(self, client):
+        """The watched host an event client stands for: the one its name in `[tokens]` names, whole or before its last
+        `-` (`vps-firewatcher`), or None."""
+        return find_host(self.hosts, client) or find_host(self.hosts, client.rpartition("-")[0])
 
     # -- status --------------------------------------------------------------------------------------
 

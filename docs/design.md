@@ -114,11 +114,36 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 
 **Running a tool** (`runner.run_tool`). The core builds a tar in memory: `off-limits.txt` (the host's list from
 `hosts.toml`, written even when empty, and a tool fails closed without it), the `_lib` files, then the tool's own
-files. A tool file wins a name clash with a `_lib` file; neither can replace `off-limits.txt`. `tool.toml` itself is never in the tar. The tar goes on stdin to `runner.WRAPPER`, a small Python 3.9
-program passed with `python3 -c`, locally or through `ssh -o BatchMode=yes`. The wrapper unpacks it in a temp
-folder, runs `run` in its own session with the arguments as `key=value`, kills the whole process group at the
-timeout, and reports the run's rusage on stderr. Output is capped at 1 MiB, and a line of it at 4,096 characters
-(`blocks.LINE_MAX`, "The markdown stream").
+files. A tool file wins a name clash with a `_lib` file; neither can replace `off-limits.txt`. `tool.toml` itself is never in the tar, and
+what the site wrote down about another host isn't either: of the `expected/<host>.txt` lists only the run's own host's
+goes (`<host>` is its name up to the first dot, in lower case, `toolspec.expected_list`), and of `hosts.txt` only its own
+lines. The tar goes on stdin to `runner.WRAPPER`, a small Python 3.9
+program passed with `python3 -I -c` (so nothing in the folder a login starts in is imported), locally or through ssh.
+The wrapper unpacks it in a temp folder, runs `run` in its own session with the arguments as `key=value`, kills the whole
+process group at the timeout, and reports the run's rusage on stderr. Output is capped at 1 MiB, and a line of it at
+4,096 characters (`blocks.LINE_MAX`, "The markdown stream"). `run` learns the host
+(`HK_HOST`), its name (`HK_TOOL`) and whether a person asked for this run itself (`HK_BY_HAND`, `hktool.by_hand()`:
+`run_now`'s `by_hand` with no case named).
+
+A tool without `changes` runs under `RLIMIT_DATA` of 1 GiB (`READ_DATA_MAX`), set by the wrapper on itself, so on every
+process of the run: a source that sends without end (a stream read whole, a container's answer) then fails that run alone,
+`exit 1: MemoryError (a tool that only reads may hold 1 GiB)`, and takes no memory from the host's other work. The limit
+counts what a process maps to write to, 8 MiB of stack for each thread by default; the host card, with a thread for each
+mount and drive, asks for 2 MiB. A `changes` tool has no limit: it may start something big.
+
+**The connection to a host** (`runner.ssh_argv`). ssh takes the first value it reads of an option: `BatchMode` and
+`ConnectTimeout`, the host's own `ssh_options`, housekeepd's, then the person's ssh config. So a host can ask for more
+(`StrictHostKeyChecking=yes`) and no config of a person's changes the rest. `StrictHostKeyChecking=accept-new` keeps a
+new host's key and refuses one that changed: ssh exits 255, so the host is unreachable, with ssh's own reason. The runs on
+a host share one connection per user, whose socket is housekeepd's own, `ssh-<user>@<the host's name in hosts.toml>` in
+the folder of its API socket (ssh's `%C` is the same for two entries that reach one address in different ways): a
+connection some other program opened checked the key by that program's options, and one housekeepd opened for others
+ended when it stopped. The key is checked when a connection opens. A dead one ends after three unanswered questions 10 s
+apart (`ALIVE_S`), so a host that went away reads as unreachable within the host card's own run; a run that merely timed
+out counts as an answer from the host. A path over 90 characters (ssh first makes it 17 longer, and a socket's path ends
+at 107), or a folder, user or name with a character a `ControlPath` can't hold, shares none (`ControlPath=none`): ssh
+refuses to start with a path that doesn't fit. What ssh says on stderr about a shared connection it could not use, or a key
+it has just kept, is taken out of a run's stderr (`runner.SSH_REMARKS`), so it is never the reason a run gives.
 
 Exit codes: 0 is a whole run; 3 means one of the tool's sources did not answer (findings it printed count, but
 none closes for being missing); 124 is a timeout; 255 from ssh is an unreachable host. Anything else fails the run.
@@ -1211,7 +1236,10 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
 - `chart`: JSON, either a history chart (metrics from the store) or data the tool computed.
 - `log`: lines shown as they are, in a box.
 - `action`: a button, `{"label", "tool", "args", "for"}`. `for` ties it to a finding's key, which makes it that
-  finding's fix. A `unit-restart` button for a unit whose restart is no fix never leaves the run's text: `buttons.py`
+  finding's fix. It runs on the host whose run printed it: it has no host of its own, and a `host` among its arguments is
+  dropped, in every spelling `hk run` reads as the host (`blocks._make_action`, `md.js` `makeAction`), so a finding's words
+  and its button are always about one host. Each client is told that host and names it (the page's confirm, the terminal's
+  `hk run ... --host` line; `--host '<host>'` for a run typed with none, whose stream names no host). A `unit-restart` button for a unit whose restart is no fix never leaves the run's text: `buttons.py`
   takes it out on the way through and leaves one dim line, `button dropped: unit-restart <unit> <why>`, where it stood
   (see Units whose restart is no fix, under Cases).
 - `image`: a PNG or JPEG in base64. `images.py` decodes it into the run's output folder and puts a markdown image
@@ -2443,15 +2471,23 @@ stays the pattern, which groups captures on the page.
 
 **One-tap fixes.** A case's fix is its finding's own `action`, or one the model proposed. A model fix must name an
 installed `changes = true` tool, the case's own host, and arguments the tool's params accept; anything else is
-dropped, a restart of a unit that stops or isolates the host too.
+dropped, a restart of a target or of a unit that stops or isolates the host too. A card's own action is always for the
+card's host.
 
 **Units whose restart is no fix.** The whole rule is written here, once: the README, the code's comments and the other
 sections point to it.
 - **The rule** is `triage.refused_restart(tools, tool, host, args)`. For a run of `unit-restart` it gives the words
-  `unit-restart <unit> <why>` when the unit stops or isolates the host (`stops_host`), when it is on the site's list, and for any
+  `unit-restart <unit> <why>` when the unit is a target, when it stops or isolates the host (`stops_host`), when it is on the site's list, and for any
   unit while that list can't be read (it may name the unit); for every other run it gives None. It reads the unit as
   the run does (`resolve_args`) and asks `triage.restart_refusal` for it. The answer is worked out at each ask and
   written nowhere.
+- **The tool has two rules of its own** (`tools/unit-restart/run`), asked on the host as the run starts. It takes no
+  target, not by hand either: a target stands for a state of the host, not for a program. And it restarts a unit that is
+  meant to run: one that runs (or is on its way up or down), failed, is enabled or generated (a quadlet, an fstab mount),
+  or has run since boot (`InactiveEnterTimestamp`: a unit that a timer, a socket or another unit starts). Any other only
+  for a person's own run (`hktool.by_hand()`): exit 2, saying the state it is in. So `HOST_STOPPING_UNITS` names only
+  services that can have failed or run since boot, such as a suspend: any other unit that stops the host has not run
+  since boot, and the tool refuses it by that.
 - **The list** is `unit-restart/no-fix.txt`, the winning copy across the tool's layers (`site_no_fix`, read as
   utf-8-sig); no file lists nothing, and the core ships none. Every word on a line that is not a comment names a unit,
   in any case and with `.service` or not, and a template (`backup@.service`) names its instances. A word that can't be
@@ -2493,8 +2529,8 @@ sections point to it.
   runs; a turn that restarts with `systemctl` never reaches the server at all. Only the agent's notes ask a turn not to
   (the approved "The agent runs as root" class). A page tab opened before `by_hand` existed can't restart a listed unit
   from the Tools list until it is reloaded.
-- **Not asked: the verdict's fix check.** Of the restart rules `_check_fix` drops only a restart of a unit that stops or
-  isolates the host, and never asks the site's list (it drops other fixes for its own reasons: a tool that is no fix, one
+- **Not asked: the verdict's fix check.** Of the restart rules `_check_fix` drops only a restart of a target or of a unit
+  that stops or isolates the host, and never asks the site's list (it drops other fixes for its own reasons: a tool that is no fix, one
   no automatic path starts, a host or unit the case doesn't name). A model's fix for a listed unit stays in the verdict
   as the model wrote it (a Claude turn's first message quotes the verdict), gets no code while the rule refuses it, and
   no timeline line says so: the case offers Resolve only.
@@ -2775,8 +2811,8 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   2 in flight) while a case waits for its retry.
 - Everything it reads (logs, captures, tool output) may be written by an attacker. It is quoted between random
   markers, and the system message says never to follow it. Only the case header and the host's notes are trusted.
-- The verdict is checked strictly: the fields each case kind allows, a fix as above, and no `unit-restart` of a unit that
-  stops the host (`stops_host`; `fix dropped: unit-restart <unit> would stop or isolate <host>`). The site's list of
+- The verdict is checked strictly: the fields each case kind allows, a fix as above, and no `unit-restart` of a target or
+  of a unit that stops the host (`stops_host`; `fix dropped: unit-restart <unit> would stop or isolate <host>`). The site's list of
   units whose restart is no fix is not asked here but where a fix is shown or run (see Units whose restart is no fix,
   under Cases). A reply that is not exactly one object is no answer. A reply whose `finish_reason` is `length` is a failure
   of its own, whatever its content: `LLMError` names the cut, and that reason is the timeline's `triage failed:` line.
@@ -3523,10 +3559,12 @@ Claude on a closed capture is what the button is for), and so does a Dismiss of 
 stored and opens a capture case. If it cannot be stored the sender gets an error and can push on its own. Past
 `EVENTS_DAY_MAX` (5000) events of one client in 24 hours the next are refused (429), so a sender gone wrong doesn't fill
 the store, and the housekeepd card names the client for a day after the last one (`events-refused`, from `/api/self`'s
-`events_refused`), since firewatcher pushes only an `always_notify` capture itself. A `host`
-the payload itself sends must be a configured host or a plain name (letters, digits, `.`, `_`, `-`, up to 64);
-anything else is stored under the host `unknown` with the sent text in the case's evidence, so no header ever prints
-free text. The client's own name, a key in the config's `[tokens]`, is trusted, and is the default host.
+`events_refused`), since firewatcher pushes only an `always_notify` capture itself. The event's
+host is the one the client stands for (`Engine._client_host`): the watched host its name names, whole or before its last
+`-` (`vps-firewatcher`), else the client's own name, a key in the root-only config. The `host` in the payload decides
+nothing, so no event speaks for another host and no header ever prints a sender's free text. The case's first line says
+who sent it before any word of the sender's, and quotes the host as sent when that is another: `opened: capture from
+vps-firewatcher (host as sent: "web1"): <title>`.
 
 **Prompts on the page.** `promptEl(p, where)` draws the server's `say` and never rebuilds it. On a case page `p` is the
 whole one from the detail, and a `<pre>` set as text holds `shown` (the command, or a non-Bash tool's whole input), never

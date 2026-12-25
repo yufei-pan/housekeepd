@@ -21,7 +21,9 @@ below Python 3.11; docs/deps.md). There is nothing to `pip install`.
 - **The hub:** Linux with systemd, Python 3.13 (the version it is tested on) with SQLite 3.35 or later (any current
   distribution has it; the history uses `RETURNING`), run as root.
 - **Each watched host:** `python3` 3.9 or later, and ssh from the hub's root with a key (housekeepd uses
-  `BatchMode`, so a password prompt counts as unreachable). A tool runs as root unless its `tool.toml` names
+  `BatchMode`, so a password prompt counts as unreachable). The first connection keeps the host's key, and a host whose
+  key is another one later counts as unreachable, with ssh's reason (`Host key verification failed.`): once you know why it
+  changed, `ssh-keygen -R <address>` on the hub forgets the old one. A tool runs as root unless its `tool.toml` names
   another `user`. The host card colours its load from the kernel's CPU pressure and its memory's percentage from
   memory pressure (`/proc/pressure`). A kernel built with `CONFIG_PSI_DEFAULT_DISABLED`, as Rocky Linux 9's and
   AlmaLinux 9's are, starts with pressure off: add `psi=1` to its command line and reboot. Until then those two stay
@@ -95,7 +97,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
 | `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files (a container store in a folder of its own is one finding, with its count), new ssh login addresses, disks filling fast (from the host card's fill samples over 6 h; a filesystem whose trend it can't know, as one the host card could not read in the last 15 min, holds its finding) |
 | `journal`, `unit-status` | read-only evidence the triage model may ask for |
-| `unit-restart` | restarts one unit, on your tap or by a rule you approved |
+| `unit-restart` | restarts one unit that is meant to run (it runs, failed, is enabled or generated, or has run since boot), on your tap or by a rule you approved; any other unit only by hand, and a target never |
 | `update-retry` | reruns a failed daily update, only its failed steps, on your tap or by a rule you approved |
 | `container-updates` | on demand (`hk read container-updates <host>`), no card: the compose containers that have a newer image than the one they run, by `dockcheck.sh -n`, each with both images' created time and version, revision and source labels and its mount points inside the container; it updates nothing (see Container updates) |
 | `reboot` | reboots a host, on your tap on its pending-reboot note or in the Tools list, or by `hk run reboot --host H` (no fix code, rule or triage starts it; a Claude turn's `hk run` is judged by the permission mode); it waits for a running daily update |
@@ -138,8 +140,10 @@ installed, joined by "or". How that reads in the shapes that are not plain:
   note stays.
 
 Some tools read site data from their folder: `host/hosts.txt` (each host's purpose and core units) and
-`security/expected/<host>.txt` (the listeners you expect). Without them the tools still run: `security` notes
-that the host has no list, and the host card shows no purpose or core units. You add them through the site layer.
+`security/expected/<host>.txt` (the listeners you expect; `<host>` is the host's name up to its first dot, in lower case).
+Without them the tools still run: `security` notes
+that the host has no list, and the host card shows no purpose or core units. You add them through the site layer. A
+run carries only its own host's list and its own host's lines of `hosts.txt`.
 The daemon alone reads `unit-restart/no-fix.txt`, the units whose restart is no fix (see Triage); without it no unit is
 on the list.
 `reboot/consoles.txt` (site data, the core ships none) gives a host's console link for its reboot's output: one
@@ -532,8 +536,11 @@ The model gets one case at a time and may run only read-only tools: the cards wi
 installed tool that changes something, on the case's own host, with arguments that tool accepts. Nothing is sent
 anywhere but `triage_url`.
 
-**Units whose restart is no fix.** A restart of a unit that stops or isolates the host (`reboot.target`,
-`systemd-suspend.service`, the reboot tool's own `housekeepd-reboot` and the like) is never offered. Your site can name
+**Units whose restart is no fix.** A restart of a target, or of a service that stops or isolates the host
+(`systemd-suspend.service`, the reboot tool's own `housekeepd-reboot` and the like) is never offered. `unit-restart` itself
+takes no target, even by hand, and starts a unit that neither runs, failed, is enabled or generated, nor has run since boot
+only by hand: a button's tap, a rule or a Claude turn's `hk run` on one answers why (`it is inactive, static and has not
+run since boot`) and starts nothing. Your site can name
 more, in `unit-restart/no-fix.txt` in its tools folder, for example a unit that runs a whole nightly job when started,
 whose failed mark a restart would only trade for a new run. Every word on a line that is not a comment names a unit
 (`.service` may be left off, any case, several to a line), `#` starts a comment, and a template (`backup@.service`) names each of its instances. For a listed unit housekeepd offers no
@@ -958,13 +965,14 @@ the token is one of `[tokens]` in `housekeepd.toml` and its key names the client
 
     {"title": "smbd crashed", "host": "nas", "body": "…", "excerpt": "…the log lines…", "always_notify": false}
 
-Only `title` is required. `host` defaults to the client's name, and `always_notify` to true. A `host` you send
-should be a configured host, your own client name (kept as it is), or a plain name (letters, digits, `.`, `_`, `-`,
-up to 64 characters); anything else is stored under the host `unknown`, with the text you sent in the case's evidence, and the event is still accepted.
-firewatcher (a journal watcher) speaks this. Any answer but a 2xx means the event was not taken, so its sender should tell
-you by itself (firewatcher does for an `always_notify` capture, and keeps the others in its folder and journal). A client
-that sent 5000 events in 24 hours gets a 429, and the housekeepd card names it. When another program holds
-`events_listen`'s port, housekeepd runs without that listener, tries it again every minute, and the card warns.
+Only `title` is required, and `always_notify` defaults to true. The event's host is the one the client stands for, by
+its name: a watched host's name or alias, whole (`vps`) or before the last `-` (`vps-firewatcher`). A client that names no
+watched host speaks for itself, under its own name. A `host` you send decides nothing: the case's first line, which names
+the client, quotes it when it is another. firewatcher (a journal watcher) speaks this. Any answer but a 2xx means the
+event was not taken, so its sender should tell you by itself (firewatcher does for an `always_notify` capture, and keeps
+the others in its folder and journal). A client that sent 5000 events in 24 hours gets a 429, and the housekeepd card
+names it. When another program holds `events_listen`'s port, housekeepd runs without that listener, tries it again every
+minute, and the card warns.
 
 ## Writing a tool
 
@@ -1008,7 +1016,7 @@ value goes in on one line, cut to 80 characters, and a missing one gives the par
 Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices = [...]`) and `host`.
 
 `run` prints markdown: prose, plus fenced blocks housekeepd acts on (`status`, `metrics`, `chart`, `log`, `action`,
-`image`, `detail` (what only the detail view shows) and `inventory`; only the tool named `inventory` gives the host's rows to housekeepd). The helper `tools/_lib/hktool.py` (Python 3.9) writes them for you, and its docstring explains each:
+`image`, `detail` (what only the detail view shows) and `inventory`; only the tool named `inventory` gives the host's rows to housekeepd). An `action` is a button, and it runs on the host the run was on: a `host` among its arguments is dropped. The helper `tools/_lib/hktool.py` (Python 3.9) writes them for you, and its docstring explains each:
 
     import hktool
     r = hktool.Report()
@@ -1048,6 +1056,11 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
 - `group=(key, text)` on a `kind="security"` finding makes a tool's findings of that key one finding, one case and one
   push, each keeping its own key.
 - A param named `expected` is reserved: housekeepd fills it with the host's Expected keys on every run.
+- `hktool.by_hand()` says whether a person asked for this run itself (a typed `hk run`, the page's Tools list), and not a
+  button, a fix code, a rule, triage or a Claude turn. `unit-restart` starts a unit that is not meant to run only then.
+- A tool without `changes = true` may map at most 1 GiB in each of its processes (`RLIMIT_DATA`; 8 MiB of it for each
+  thread's stack, unless `threading.stack_size` says less). One that needs more fails, and its card says
+  `exit 1: MemoryError (a tool that only reads may hold 1 GiB)`: read a source you don't control up to a bound.
 
 The tool's folder and the `_lib` files go to the host as a tar and run in a temporary folder there. Tools run as
 root from the installed copy, never from your working tree, so review a new tool before you install it. Its tests

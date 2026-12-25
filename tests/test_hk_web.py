@@ -2280,7 +2280,7 @@ def test_a_turns_run_of_a_person_only_tool_runs_with_no_prompt_and_no_allow(turn
 
 @pytest.mark.parametrize("unit, words, spoil", [
     ("night.service", "is on your site's list of units whose restart is no fix", False),
-    ("poweroff.target", "would stop or isolate", False),
+    ("systemd-suspend.service", "would stop or isolate", False),
     ("nginx.service", "can't be offered while", True)],
     ids=["a unit on the site's list", "a unit that stops the host", "any unit while the list can't be read"])
 def test_a_turns_restart_that_is_no_fix_is_refused_and_a_typed_one_runs(turn_srv, unit, words, spoil):

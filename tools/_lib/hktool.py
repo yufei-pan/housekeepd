@@ -169,6 +169,12 @@ def host():
     return os.environ.get("HK_HOST") or os.uname().nodename
 
 
+def by_hand():
+    """A person asked for this run itself (a typed `hk run`, the page's Tools list): no button, fix code, rule, triage
+    or Claude turn did."""
+    return os.environ.get("HK_BY_HAND") == "1"
+
+
 OFF_LIMITS_FILE = "off-limits.txt"    # housekeepd writes the host's list (hosts.toml off_limits) into every tool's tar
 
 

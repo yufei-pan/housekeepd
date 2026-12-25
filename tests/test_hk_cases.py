@@ -2452,6 +2452,7 @@ def test_seeded_entries_reads_the_list_through_the_overlay(store, notifier, tmp_
     (site / "security" / "expected" / "vps.txt").rmdir()
     (site / "security" / "expected" / "vps.txt").write_text("# nothing seeded\ntcp 9 reviewed\n")
     assert book.seeded_entries("vps") == []
+    assert book.seeded_entries("HUB.lan") == book.seeded_entries("hub") != []    # one file name for every reader
 
 
 def test_scout_brief_holds_a_host_with_an_unreadable_list_and_drops_ones_with_no_list_or_nothing_left(store, notifier, tmp_path):

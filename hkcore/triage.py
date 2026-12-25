@@ -324,9 +324,9 @@ def _check_fix(fix, case, tools, hosts, today, seen="", known=()):
                                                                          _cut(_line(resolved["unit"]), 60, known))
     # only what no site can allow: the site's list is not asked here but where a fix is shown or run (CaseBook.offered,
     # Engine.run_now), so the verdict keeps a listed unit's fix as the model wrote it, and it gets no code while listed
-    if tool.name == "unit-restart" and stops_host(resolved.get("unit", "")):
-        return None, "fix dropped: unit-restart %s %s" % (_cut(_line(resolved.get("unit", "")), 60, known),
-                                                          _stops_words(host))
+    never = _never_a_fix(resolved.get("unit", ""), host) if tool.name == "unit-restart" else None
+    if never:
+        return None, "fix dropped: unit-restart %s %s" % (_cut(_line(resolved.get("unit", "")), 60, known), never)
     if "unit" in resolved and not _unit_seen(resolved["unit"], (case.get("title"), case.get("evidence"), seen)):
         return None, "fix dropped: %s: unit %s is not named in the case or in what the tools returned" % (
             tool.name, _cut(_line(resolved["unit"]), 60, known))
@@ -343,11 +343,12 @@ def _unit_ok(unit):
     return not unit.startswith("-") and _UNIT_NAME.fullmatch(unit) is not None
 
 
-# Units whose restart stops, reboots, suspends or isolates the host: the model never proposes them as a fix. `hk run`
-# and the page still run them, on the user's own word.
+# Services whose restart stops, reboots, suspends or isolates the host: never offered as a fix. `hk run` and the page
+# still run them, on the user's own word. The list is for one that has failed or run since boot (a suspend, say), which
+# the tool takes for one that is meant to run: a stopped one that never ran since boot and is not enabled or generated is
+# refused by the tool itself, and so is every target (tools/unit-restart/run), whatever its name.
 HOST_STOPPING_UNITS = frozenset((
-    "poweroff", "reboot", "halt", "kexec", "shutdown", "ctrl-alt-del", "soft-reboot", "rescue", "emergency",
-    "final", "exit", "umount", "sleep", "suspend", "hibernate", "hybrid-sleep", "suspend-then-hibernate",
+    "rescue", "emergency",
     "systemd-poweroff", "systemd-reboot", "systemd-halt", "systemd-kexec", "systemd-soft-reboot", "systemd-exit",
     "systemd-suspend", "systemd-hibernate", "systemd-hybrid-sleep", "systemd-suspend-then-hibernate",
     # the reboot tool's own transient timer and service (tools/reboot/run UNIT): its ExecStart is `systemctl reboot`, so a
@@ -425,16 +426,20 @@ def site_no_fix(tool, unit):
     return not names.isdisjoint(_listable(unit))
 
 
-def _stops_words(host):
-    return "would stop or isolate %s" % _cut(_line(host), 60)
+def _never_a_fix(unit, host):
+    """Why no site can have a restart of `unit` offered as a fix, as restart_refusal's words, else None."""
+    if str(unit).strip().lower().endswith(".target"):
+        return "is a target, and unit-restart takes none"
+    return "would stop or isolate %s" % _cut(_line(host), 60) if stops_host(unit) else None
 
 
 def restart_refusal(tool, unit, host):
     """Why a restart of `unit` on `host` is no fix, as words that go after "unit-restart <unit>"; None when it may be
-    offered. `tool` is unit-restart. A unit that stops or isolates the host, one on the site's list, and any unit
-    while the site's list can't be read."""
-    if stops_host(unit):
-        return _stops_words(host)
+    offered. `tool` is unit-restart. A target, a unit that stops or isolates the host, one on the site's list, and any
+    unit while the site's list can't be read."""
+    never = _never_a_fix(unit, host)
+    if never:
+        return never
     try:
         listed = site_no_fix(tool, unit)
     except ValueError as e:    # it may have listed this unit: no restart until it can be read
@@ -461,9 +466,9 @@ def refused_restart(tools, tool_name, host, args):
 
 def button_note(tools, action, host):
     """The dim line that takes a card's `unit-restart` button out of a run's text (buttons.ButtonFilter), or None when
-    the button stays: `action` is a blocks.Action, `host` the host the run read (the button's own host, when it has
-    one, wins). A button whose arguments the tool refuses stays: the tool itself says so."""
-    refused = refused_restart(tools, action.tool, action.host or host, action.args)
+    the button stays: `action` is a blocks.Action, `host` the host the run read, where a tap would run it. A button
+    whose arguments the tool refuses stays: the tool itself says so."""
+    refused = refused_restart(tools, action.tool, host, action.args)
     return "button dropped: " + refused if refused else None
 
 

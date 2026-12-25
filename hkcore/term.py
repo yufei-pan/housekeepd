@@ -409,12 +409,13 @@ def _chart(out, spec, width, history, wrap_to):
         _emit(out, safe(label) + ": " + (drawn or "(no data)"), None, wrap_to, "clip")
 
 
-def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, findings="wrap", inside=False):
+def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, findings="wrap", host=None, inside=False):
     """The markdown stream as (plain text, style) lines. With `wrap_to`, lines are wrapped (prose) or clipped
     (tables, code, logs) to that many columns; without it they stay whole and the terminal wraps them. Findings are
     wrapped too, or with findings="clip" cut to one line each (the dashboard). Blank lines around markdown are
     dropped, or kept with `keep_blank`. A `detail` block's body is drawn in place (the server leaves it out of a card's
-    markdown); a `detail` inside one (`inside`) is text, as code is."""
+    markdown); a `detail` inside one (`inside`) is text, as code is. `host` is the one the text came from: a button's
+    `hk run` line names it, as a tap runs it there."""
     out = []
     for seg in segments(text, keep_blank=keep_blank):
         kind = seg.kind
@@ -454,12 +455,12 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, f
         elif kind == "action":
             p = parse(_fenced("action", seg.body))
             for a in p.actions:
-                _emit(out, "[%s] %s" % (a.label, run_command(a.tool, a.host, a.args)), None, wrap_to, "clip")
+                _emit(out, "[%s] %s" % (a.label, run_command(a.tool, host, a.args)), None, wrap_to, "clip")
             for line in p.bad_lines:
                 _emit(out, line, None, wrap_to)
         elif kind == "detail" and not inside:
             out.extend(stream_lines(seg.body, width, history, wrap_to=wrap_to, keep_blank=keep_blank, findings=findings,
-                                    inside=True))
+                                    host=host, inside=True))
         elif kind in ("code", "detail"):
             for line in seg.body.split("\n"):
                 _emit(out, line, None, wrap_to, "clip")
@@ -467,10 +468,10 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, f
     return out
 
 
-def render_stream(text, width, color, history=None):
-    """A tool's markdown for a terminal. `history(metric, spec)` returns the numbers a chart block plots (or None);
-    without it charts say "(no data)"."""
-    return "".join(paint(t, s, color) + "\n" for t, s in stream_lines(text, width, history, keep_blank=True))
+def render_stream(text, width, color, history=None, host=None):
+    """A tool's markdown for a terminal, as a run on `host` printed it. `history(metric, spec)` returns the numbers a
+    chart block plots (or None); without it charts say "(no data)"."""
+    return "".join(paint(t, s, color) + "\n" for t, s in stream_lines(text, width, history, keep_blank=True, host=host))
 
 
 def _table_tail(text):
@@ -494,8 +495,8 @@ class LiveStream:
     what render_stream draws for the whole. `render` (text to what is drawn, empty for "") takes render_stream's place:
     `hk tui` keeps the (text, style) lines of stream_lines, to fit them to its screen."""
 
-    def __init__(self, width, color, history=None, render=None):
-        self._render = render or (lambda text: render_stream(text, width, color, history))
+    def __init__(self, width, color, history=None, render=None, host=None):
+        self._render = render or (lambda text: render_stream(text, width, color, history, host))
         self._settler = Settler()
         self._held = []    # trailing table rows, drawn with the rest of their table
 
@@ -936,7 +937,8 @@ def _card_body(card, sections, inner, now, history):
             _emit(body, "○ " + str(sec["grey"]), "grey", inner, indent="  ")
         if sec.get("markdown"):
             here = history and (lambda metric, spec, h=sec["host"]: history(metric, {"host": h, **spec}))
-            body.extend(line for line in stream_lines(sec["markdown"], inner, here, wrap_to=inner, findings="clip")
+            body.extend(line for line in stream_lines(sec["markdown"], inner, here, wrap_to=inner, findings="clip",
+                                                      host=sec["host"])
                         if unmark(line[0]).strip())
         elif not sec.get("grey"):
             body.append(("(no data yet)", "dim"))

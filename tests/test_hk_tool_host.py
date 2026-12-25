@@ -2327,20 +2327,21 @@ def test_ssd_health_states():
 # -- units -----------------------------------------------------------------------------------------
 
 def test_failed_core_unit_is_fail_other_is_warn_with_restart_action():
-    r = host.judge_units("vps", failed={"logrotate.service": "loaded", "frps.service": "loaded"}, states={}, core=host.load_hosts(HOSTS_TXT)["vps"]["core"])
+    r = host.judge_units(failed={"logrotate.service": "loaded", "frps.service": "loaded"}, states={}, core=host.load_hosts(HOSTS_TXT)["vps"]["core"])
     assert ("warn", "unit:logrotate.service") in keys(r) and ("fail", "unit:frps.service") in keys(r)
     acts = {a.args["unit"]: a for a in r.actions}
-    assert acts["logrotate.service"].args == {"host": "vps", "unit": "logrotate.service"}
+    assert acts["logrotate.service"].args == {"unit": "logrotate.service"}
     assert acts["logrotate.service"].tool == "unit-restart" and acts["logrotate.service"].label == "Restart logrotate.service"
     assert acts["logrotate.service"].for_key == "unit:logrotate.service"
     text = {f.key: f.text for f in r.findings}
     assert text["unit:frps.service"] == "frps.service failed"
 
 
-def test_a_failed_scope_slice_or_device_gets_no_restart_button():
-    # vm1's renderer leaves failed transient scopes behind; systemctl cannot restart them (2026-11-01 live page)
-    failed = ["h3cap-t2v226-1793587750.scope", "user-1000.slice", "dev-sdz.device", "logrotate.service"]
-    r = host.judge_units("vm1", failed=dict.fromkeys(failed, "loaded"), states={}, core=[])
+def test_a_failed_scope_slice_device_or_target_gets_no_restart_button():
+    # vm1's renderer leaves failed transient scopes behind; systemctl cannot restart them (2026-11-01 live page), and
+    # unit-restart takes no target
+    failed = ["h3cap-t2v226-1793587750.scope", "user-1000.slice", "dev-sdz.device", "app.target", "logrotate.service"]
+    r = host.judge_units(failed=dict.fromkeys(failed, "loaded"), states={}, core=[])
     assert {k for _, k in keys(r)} == {"unit:" + u for u in failed}    # every failure is still reported
     assert [a.args["unit"] for a in r.actions] == ["logrotate.service"]
 
@@ -2349,7 +2350,7 @@ def test_a_masked_failed_unit_gets_no_restart_button():
     # masked on purpose (`systemctl mask --now`), it can stay marked failed; systemctl refuses to start a masked unit,
     # and a Restart would argue against the mask
     failed = {"firmware-refresh.timer": "masked", "llm.service": "masked", "logrotate.service": "loaded"}
-    r = host.judge_units("gpu1", failed=failed, states={}, core=["llm.service"])
+    r = host.judge_units(failed=failed, states={}, core=["llm.service"])
     assert keys(r) == [("warn", "unit:firmware-refresh.timer"), ("fail", "unit:llm.service"),
                        ("warn", "unit:logrotate.service")]    # still reported, at its usual level
     text = {f.key: f.text for f in r.findings}
@@ -2360,7 +2361,7 @@ def test_a_masked_failed_unit_gets_no_restart_button():
 
 
 def test_update_units_are_left_to_the_updates_card():
-    r = host.judge_units("gpu1", failed=dict.fromkeys(["update.service", "apt-daily-upgrade.service",
+    r = host.judge_units(failed=dict.fromkeys(["update.service", "apt-daily-upgrade.service",
                                                        "dnf-automatic.service"], "loaded"),
                          states={}, core=["llm.service"])
     assert r.findings == [] and r.actions == []
@@ -2369,19 +2370,19 @@ def test_update_units_are_left_to_the_updates_card():
 def test_activating_core_service_is_not_failed():
     st = {"llm.service": ("loaded", "activating"), "sshd.service": ("loaded", "reloading"),
           "a.service": ("loaded", "deactivating")}
-    r = host.judge_units("gpu1", [], st, ["llm.service", "sshd.service", "a.service"])
+    r = host.judge_units([], st, ["llm.service", "sshd.service", "a.service"])
     assert r.findings == []
 
 
 def test_stopped_core_service_is_fail():
     st = {"llm.service": ("loaded", "inactive"), "sshd.service": ("loaded", "active")}
-    r = host.judge_units("gpu1", [], st, ["llm.service", "sshd.service"])
+    r = host.judge_units([], st, ["llm.service", "sshd.service"])
     assert keys(r) == [("fail", "core:llm.service")]
     assert r.findings[0].text == "llm.service is not running"
 
 
 def test_core_unit_not_found_is_a_warn_about_hosts_txt():
-    r = host.judge_units("gpu1", [], {"gone.service": ("not-found", "inactive")}, ["gone.service"])
+    r = host.judge_units([], {"gone.service": ("not-found", "inactive")}, ["gone.service"])
     assert keys(r) == [("warn", "core:gone.service")]
     assert r.findings[0].text == "gone.service not found on this host (check hosts.txt)"
 
@@ -2390,33 +2391,33 @@ def test_core_unit_not_found_is_a_warn_about_hosts_txt():
 def test_a_core_unit_that_cannot_load_and_is_not_running_is_fail(load):    # I8
     st = {"frps.service": host.State(load, "inactive", "dead", "", "frps.service"),
           "llm.service": host.State(load, "active", "running", "", "llm.service")}    # masked while running: up
-    r = host.judge_units("gpu1", [], st, ["frps.service", "llm.service"])
+    r = host.judge_units([], st, ["frps.service", "llm.service"])
     assert keys(r) == [("fail", "core:frps.service")] and r.findings[0].text == "frps.service cannot start (%s)" % load
     failed = {"frps.service": host.State(load, "failed", "failed", "", "frps.service")}
-    assert keys(host.judge_units("gpu1", {"frps.service": "loaded"}, failed, ["frps.service"])) == [("fail", "unit:frps.service")]
+    assert keys(host.judge_units({"frps.service": "loaded"}, failed, ["frps.service"])) == [("fail", "unit:frps.service")]
 
 
 def test_core_unit_in_auto_restart_is_fail():
     st = {"llm.service": host.State("loaded", "activating", "auto-restart", "enabled", "llm.service"),
           "frps.service": host.State("loaded", "activating", "start", "enabled", "frps.service")}
-    r = host.judge_units("gpu1", [], st, ["llm.service", "frps.service"])
+    r = host.judge_units([], st, ["llm.service", "frps.service"])
     assert keys(r) == [("fail", "core:llm.service")] and r.findings[0].text == "llm.service keeps restarting"
 
 
 def test_auto_restart_queued_counts_too():
     st = {"llm.service": host.State("loaded", "activating", "auto-restart-queued", "enabled", "llm.service")}
-    assert keys(host.judge_units("gpu1", [], st, ["llm.service"])) == [("fail", "core:llm.service")]
+    assert keys(host.judge_units([], st, ["llm.service"])) == [("fail", "core:llm.service")]
 
 
 def test_failed_core_unit_matches_through_its_alias():
     st = {"sshd.service": host.State("loaded", "failed", "failed", "enabled", "ssh.service")}
-    r = host.judge_units("vps", {"ssh.service": "loaded"}, st, ["sshd.service"])
+    r = host.judge_units({"ssh.service": "loaded"}, st, ["sshd.service"])
     assert keys(r) == [("fail", "unit:ssh.service")]
 
 
 def test_a_failed_core_unit_is_reported_once():
     st = {"llm.service": ("loaded", "failed")}
-    r = host.judge_units("gpu1", {"llm.service": "loaded"}, st, ["llm.service"])
+    r = host.judge_units({"llm.service": "loaded"}, st, ["llm.service"])
     assert keys(r) == [("fail", "unit:llm.service")]
 
 
@@ -2426,34 +2427,34 @@ TS_INACTIVE = host.State("loaded", "inactive", "dead", "enabled")
 def test_tailscaled_installed_but_disabled_is_left_alone():
     for enabled in ("disabled", "static", "masked", ""):
         off = host.State("loaded", "inactive", "dead", enabled)
-        assert host.judge_units("router", [], {"tailscaled.service": off}, []).findings == []
+        assert host.judge_units([], {"tailscaled.service": off}, []).findings == []
     on = host.State("loaded", "inactive", "dead", "enabled-runtime")
-    assert keys(host.judge_units("router", [], {"tailscaled.service": on}, [])) == [("fail", "tailscaled")]
+    assert keys(host.judge_units([], {"tailscaled.service": on}, [])) == [("fail", "tailscaled")]
 
 
 def test_tailscaled_down_is_fail_and_absent_is_fine():
-    down = host.judge_units("vps", [], {"tailscaled.service": TS_INACTIVE}, [])
+    down = host.judge_units([], {"tailscaled.service": TS_INACTIVE}, [])
     assert keys(down) == [("fail", "tailscaled")] and down.findings[0].text == "tailscaled is inactive"
-    r = host.judge_units("vps", {"tailscaled.service": "loaded"}, {"tailscaled.service": host.State("loaded", "failed", "failed", "enabled")}, [])
+    r = host.judge_units({"tailscaled.service": "loaded"}, {"tailscaled.service": host.State("loaded", "failed", "failed", "enabled")}, [])
     assert keys(r) == [("fail", "tailscaled")]    # once, with the button
-    assert r.actions[0].args == {"host": "vps", "unit": "tailscaled.service"} and r.actions[0].for_key == "tailscaled"
+    assert r.actions[0].args == {"unit": "tailscaled.service"} and r.actions[0].for_key == "tailscaled"
     for ok in ("active", "activating", "reloading"):
-        assert host.judge_units("vps", [], {"tailscaled.service": host.State("loaded", ok, "", "enabled")}, []).findings == []
-    assert host.judge_units("router", [], {"tailscaled.service": ("not-found", "inactive")}, []).findings == []
-    assert host.judge_units("router", [], {}, []).findings == []
+        assert host.judge_units([], {"tailscaled.service": host.State("loaded", ok, "", "enabled")}, []).findings == []
+    assert host.judge_units([], {"tailscaled.service": ("not-found", "inactive")}, []).findings == []
+    assert host.judge_units([], {}, []).findings == []
 
 
 def test_nextcloud_container_ignored_while_update_runs():
     cont = {"nextcloud-aio-nextcloud": False}
-    r = host.judge_units("web1", [], {"update.service": ("loaded", "activating")}, [], cont)
+    r = host.judge_units([], {"update.service": ("loaded", "activating")}, [], cont)
     assert r.findings == []
-    r = host.judge_units("web1", [], {"update.service": ("loaded", "active")}, [], cont)
+    r = host.judge_units([], {"update.service": ("loaded", "active")}, [], cont)
     assert r.findings == []
-    r = host.judge_units("web1", [], {"update.service": ("loaded", "inactive")}, [], cont)
+    r = host.judge_units([], {"update.service": ("loaded", "inactive")}, [], cont)
     assert keys(r) == [("fail", "container:nextcloud-aio-nextcloud")]
     assert r.findings[0].text == "nextcloud-aio-nextcloud is not running"
-    assert host.judge_units("web1", [], {}, [], {"nextcloud-aio-nextcloud": True}).findings == []
-    assert host.judge_units("web1", [], {}, [], {"nextcloud-aio-nextcloud": None}).findings == []
+    assert host.judge_units([], {}, [], {"nextcloud-aio-nextcloud": True}).findings == []
+    assert host.judge_units([], {}, [], {"nextcloud-aio-nextcloud": None}).findings == []
 
 
 def test_parse_show_pairs_by_order_so_aliases_match():
@@ -2707,7 +2708,7 @@ def test_main_local_fixture(tmp_path, monkeypatch):
     assert any(l.startswith("fail [unit:frps.service]") for l in blocks["status"][0].splitlines())
     action = json.loads(blocks["action"][0])
     assert action == {"label": "Restart frps.service", "tool": "unit-restart",
-                      "args": {"host": "hub", "unit": "frps.service"}, "for": "unit:frps.service"}
+                      "args": {"unit": "frps.service"}, "for": "unit:frps.service"}
 
 
 def test_main_detail_has_the_tables(tmp_path, monkeypatch):

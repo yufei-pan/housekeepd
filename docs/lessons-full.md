@@ -2822,3 +2822,36 @@ entries go last, in the same commit as the change:
 - Lesson: know who is asking before spending anything on the request, and give a refusal its answer only. Size what a door
   holds at once by what its known callers need, apart from the files and threads the main work runs on. An optional part
   that can't start is reported and tried again, never a reason for the whole not to start.
+
+## 2026-12-24 What a host says holds for that host alone
+- Changed: a button has no host of its own. The tool stream's `action` loses a `host` among its arguments, however hk
+  would spell it (it named another host to run on), and a button always runs on the host whose run printed it; `blocks.Action` has no `host`, and
+  each client is told the host an output came from. An event's host is the one its token's client stands for: the watched
+  host the client's name in `[tokens]` names, whole or before its last `-`, else the client's own name. The payload's
+  `host` is still accepted and decides nothing; the case's first line names the client and quotes a host sent that is
+  another, and the host `unknown` for a name that was no name is gone. A run's tar leaves out what the site wrote down
+  about other hosts: their `expected/<host>.txt` lists, and their lines of `hosts.txt`. A tool without `changes` runs
+  under 1 GiB of `RLIMIT_DATA`, so what it reads from one host or service costs that run alone.
+- Why we had to change: these formats let a message say more than its source knows, and nothing used it: no shipped or
+  site tool ever named another host in a button, no fix in the store did, and every real event came from the host its
+  client was named for. One host's events were filed under its long hostname, so its look, notes and fixes never saw them.
+- Original design was wrong because: it let the message say whom it is about, though the hub knows that better from
+  where the message came: which host it ran the tool on, which token the request carried.
+- Lesson: take the subject of a message from the channel it came by, never from its text. A field that names it anyway is
+  a second answer to a question already settled: remove it, or keep it as a quoted note that decides nothing. The same
+  holds the other way: send a host only what is about that host. This is 2026-11-05 "A label from outside is data, not a
+  name", for who a message is about.
+
+## 2026-12-24 Ask the state of a thing before keeping a list of names
+- Changed: `unit-restart` asks systemd what state the unit is in and restarts one that is meant to run (it runs, failed,
+  is enabled or generated, or has run since boot); any other only for a person's own run, which a tool can now read
+  (`hktool.by_hand()`, `HK_BY_HAND`). It takes no target, not by hand either. The core's list of units whose restart stops
+  the host went from 28 names to 13: only services that can have run or failed since boot.
+- Why we had to change: the list was meant to hold every unit whose restart stops or isolates the host, and it could not
+  stay whole: a unit has aliases, and each systemd release can add more.
+- Original design was wrong because: it answered "is a restart a fix here?" with the names of the units where it is not,
+  a list with no end that somebody else extends. What makes a restart a fix is that the unit is meant to run, and systemd
+  says that of any unit.
+- Lesson: when a rule keeps a list of someone else's names, look for the property the names share and ask for that. A name
+  list then holds only what the property gets wrong. This is 2026-11-11 "Read a config by an allow rule", for a list of
+  what is refused.

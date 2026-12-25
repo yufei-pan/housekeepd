@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Restart one systemd unit (housekeepd fix tool `unit-restart`; Python 3.9). The unit name is checked before it
-reaches systemctl: only [A-Za-z0-9@._:-], never a leading dash, and `--` ends the options."""
+reaches systemctl: only [A-Za-z0-9@._:-], never a leading dash, and `--` ends the options. A target is never restarted:
+it stands for a state of the host, not a program. A restart is for a unit that is meant to run (not_meant_to_run): any
+other is started only by hand."""
 import sys
 
 import hktool
@@ -26,8 +28,10 @@ def requested(argv):
 
 
 def unit_state(run, unit):
-    """{"ActiveState", "SubState", "Result", "Type"} from systemctl show (empty values when it cannot be read)."""
-    _, out, _ = run(["systemctl", "show", "-p", "ActiveState,SubState,Result,Type", "--", unit], timeout=10)
+    """{"LoadState", "ActiveState", "SubState", "Result", "Type", "UnitFileState", "InactiveEnterTimestamp"} from
+    systemctl show (empty values when it cannot be read)."""
+    _, out, _ = run(["systemctl", "show", "-p",
+                     "LoadState,ActiveState,SubState,Result,Type,UnitFileState,InactiveEnterTimestamp", "--", unit], timeout=10)
     state = {}
     for line in out.splitlines():
         if "=" in line:
@@ -36,11 +40,34 @@ def unit_state(run, unit):
     return state
 
 
+def not_meant_to_run(st):
+    """Why a unit in the state `st` (unit_state's) is not one a fix restarts, or None. It is one when it runs (or is on
+    its way up or down), failed, is enabled or generated (a quadlet, an fstab mount), or has run since boot (as one that a
+    timer or a socket starts): systemd has no InactiveEnterTimestamp for a unit that never ran since boot, which is how
+    the units that stop a host stand."""
+    active, enabled = st.get("ActiveState", ""), st.get("UnitFileState", "")
+    if not active:
+        return "systemctl did not say what state it is in"
+    if active != "inactive" or enabled in ("enabled", "enabled-runtime", "generated") or st.get("InactiveEnterTimestamp"):
+        return None
+    if st.get("LoadState") == "not-found":
+        return "there is no such unit"
+    return "it is inactive, %s and has not run since boot" % (enabled or "not enabled")
+
+
 def main(argv=None, run=run_cmd, out=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     unit = normalise(requested(argv))
     if unit is None:
         sys.stderr.write("unit-restart: need unit=<name> with only letters, digits and @ . _ : - (not starting with -)\n")
+        return 2
+    if unit.lower().endswith(".target"):
+        sys.stderr.write("unit-restart: %s is a target, and unit-restart takes none\n" % unit)
+        return 2
+    why = None if hktool.by_hand() else not_meant_to_run(unit_state(run, unit))
+    if why:
+        sys.stderr.write("unit-restart: %s: %s; a restart is for a unit that is meant to run (hk run unit-restart starts "
+                         "it by hand)\n" % (unit, why))
         return 2
     report = Report()
     rc, _, err = run(["systemctl", "restart", "--", unit], timeout=40)

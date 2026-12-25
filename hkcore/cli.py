@@ -837,7 +837,7 @@ def _show_kept(client, kept, raw):
     tty = sys.stdout.isatty()
     if tty and not raw:
         know_page_only(client)
-        say(term.render_stream(output, term_width(), want_color("auto"), history_values(client)))
+        say(term.render_stream(output, term_width(), want_color("auto"), history_values(client), kept["host"]))
     else:
         say(term.defuse(output) if tty else output)
     return _run_exit({"exit": kept["exit"]})
@@ -856,7 +856,8 @@ def _stream_tool(client, payload, host, raw):
     live = None
     if tty and not raw:
         know_page_only(client)
-        live = term.LiveStream(term_width(), want_color("auto"), history_values(client))
+        # the stream does not say which host a run with no host typed went to: a button's line then says where to put it
+        live = term.LiveStream(term_width(), want_color("auto"), history_values(client), host=host or "<host>")
     done = None
     try:
         for event in client.stream_run(payload):
