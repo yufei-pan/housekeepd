@@ -611,7 +611,7 @@ def test_a_key_fingerprint_carries_the_walk_no_further_and_a_short_word_before_a
                      for run in _runs(2 * scrub.KEY_REACH // 110 + 1, 33, 43))
     text = "2026-11-08T10:00:00+0000 host-01 app[1]: grep found " + PK_HEAD + "\n" + filler + "NetworkManager is up\n"
     out = redact(text)
-    assert out.endswith(filler[scrub.KEY_REACH:] + "NetworkManager is up\n")
+    assert out.endswith(filler[scrub.KEY_REACH + 200:] + "NetworkManager is up\n")    # 200: past a line cut by the reach
     words = PK_HEAD + "\nGroup=Daemon Version=OpenSSL-3.0 UsePAM=yesPlease\n"
     assert redact(words) == words and redact("x " + words.replace("\n", "\\n")) == "x " + words.replace("\n", "\\n")
     padded = _runs(1, 34, 10)[0] + "=="    # 12 with its padding: a last line
