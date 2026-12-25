@@ -2754,11 +2754,11 @@ def test_a_cve_finding_appears_only_as_an_open_finding(store, book):
 # -- a group's case --------------------------------------------------------------------------------------------------
 
 def group_case(store, book, members=3):
-    row = finding(store, level="warn", text="%d CVEs remote" % members, tool="cve", host="hub", ident="cve:net/webd")
-    keys = ["cve:net:CVE-2026-%d" % n for n in range(members)]
+    row = finding(store, level="warn", text="%d CVEs known exploited" % members, tool="cve", host="hub", ident="cve:kev/webd")
+    keys = ["cve:kev/webd:CVE-2026-%d" % n for n in range(members)]
     for key in keys:
         store.set_item("cve", "hub", key, "seen", key, NOW)
-    store.set_group("cve", "hub", "cve:net/webd", keys, True)
+    store.set_group("cve", "hub", "cve:kev/webd", keys, True)
     return book.open_for_finding(row, "security", NOW, card="CVE watch"), row
 
 
@@ -2767,10 +2767,10 @@ def test_expected_words_count_the_members(store, book):
     case = store.case(cid)
     assert book.expected_words(case) == "Mark these 3 as expected on hub? A new one still alerts."
     assert book.detail(cid, NOW)["expected_words"] == book.expected_words(case) and "expected" in book.taps(case)
-    store.set_item("cve", "hub", "cve:net:CVE-2026-0", "expected", "x", NOW)
-    store.set_item("cve", "hub", "cve:net:CVE-2026-1", "expected", "x", NOW)
+    store.set_item("cve", "hub", "cve:kev/webd:CVE-2026-0", "expected", "x", NOW)
+    store.set_item("cve", "hub", "cve:kev/webd:CVE-2026-1", "expected", "x", NOW)
     assert book.expected_words(case) == "Mark this as expected on hub? It will not alert again."
-    store.set_item("cve", "hub", "cve:net:CVE-2026-2", "expected", "x", NOW)
+    store.set_item("cve", "hub", "cve:kev/webd:CVE-2026-2", "expected", "x", NOW)
     assert book.expected_words(case) is None and "expected" not in book.taps(case)
 
 
@@ -2786,7 +2786,7 @@ def test_group_evidence_is_cut(store, book):
     cid, row = group_case(store, book)
     book.group_changed(cid, row, [(str(n), "CVE-2026-%d %s" % (n, "x" * 200)) for n in range(5000)], set(), True, NOW + 1)
     evidence = store.case(cid)["evidence"]
-    assert len(evidence.encode()) <= EXCERPT_MAX and evidence.startswith("warn CVE watch: 3 CVEs remote\nCVE-2026-0 ")
+    assert len(evidence.encode()) <= EXCERPT_MAX and evidence.startswith("warn CVE watch: 3 CVEs known exploited\nCVE-2026-0 ")
 
 
 @pytest.mark.parametrize("state, reply, last, on", [

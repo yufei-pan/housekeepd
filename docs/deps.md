@@ -55,7 +55,7 @@ rule, and a shape it doesn't know is "not answered", never "no vulnerabilities".
   `results`, a `/v1/query` answer only `vulns` and `next_page_token`. Any other key (`error`, `nextPageToken`,
   `partial`) is not answered, since `.get("vulns", [])` would turn it into OSV's real "no hits".
 - **`/v1/query` can be huge.** For Ubuntu's `linux` it answers 150 records a page at 60 to 85 MB a page, and passed 2.7 GB
-  at 40 pages without ending. So it is never asked for a distribution's package unless that package is exposed, and
+  at 40 pages without ending. So it is never asked for a distribution's package, and
   `linux` is never read through it: `GET /v1/vulns/<id>` reads one record at about 160 KB. No `linux` answer has been
   read whole, so no size below describes one.
 - **`/v1/query` has no canary,** so it is asked only for IDs the batch named for that same query, and every one must
@@ -88,10 +88,6 @@ rule, and a shape it doesn't know is "not answered", never "no vulnerabilities".
 - **A made-up ecosystem family is a 400 for the whole batch** (`error in query at index N`), not zero. Earlier notes said
   zero; that no longer holds. We refuse one before asking anyway, since it has no canary.
 - **A 400 on a short hash:** `{"commit": "abc1234"}` answers `invalid hash`. We never send a commit.
-- **Ratings.** `severity` is a list that may be absent, may hold CVSS 3 and 4 side by side, may hold the same CVSS 3
-  vector twice, and may hold `{"type": "Ubuntu", "score": "medium"}`, a word and no vector. Compare by component: `SC:H`
-  isn't `C:H`. Go's `stdlib` records have no `severity` at all (0 of 102): read their `CVE-` alias's record, or count
-  them as unrated.
 - **Not every ID carries its CVE.** `DEBIAN-CVE-…`, `UBUNTU-CVE-…` and `ALPINE-CVE-…` do. `DSA-…` and `USN-…` turn up in
   the same answers (2 of 273 Debian IDs, 11 of 59 Ubuntu) with no `aliases`. They name CVEs in `upstream`, in `CVE-…`
   or `UBUNTU-CVE-…` form, but not always: of 14 such records read, 3 name none (`DSA-5460-1`, `USN-6663-3`,
@@ -99,12 +95,11 @@ rule, and a shape it doesn't know is "not answered", never "no vulnerabilities".
   beside. A USN spans releases, so some of those 22 may not apply to this one **[not checked]**. `cves_of(record)`
   reads the ID, `aliases` and `upstream`; a record that names none is `[]`, to be counted, never dropped. `GHSA-…`,
   `GO-…`, `PYSEC-…` and `RUSTSEC-…` need `aliases`.
-- **One record by ID.** `GET /v1/vulns/<id>` is how `Feeds.osv_record` reads a `CVE-` alias. Asked on 2026-11-06, two
+- **One record by ID.** `GET /v1/vulns/<id>` is how `Feeds.osv_record` reads a hit's own record. Asked on 2026-11-06, two
   calls: a made-up ID is a 404 with `{"code":5,"message":"Vulnerability not found"}`; a real `CVE-` ID is a 200 and its
-  own record (the `GO-…` record it is an alias of is among its `aliases`), not that record: an alias read gives a rating,
-  and a fix only if its own `affected` has one. We take a 404 as "no such record" only when its body is a JSON object
-  with `code` 5 (gRPC's not-found, beside the `code` 3 of its 400s); any other 404 is not answered. Its `severity` may
-  be empty, like any record's.
+  own record (the `GO-…` record it is an alias of is among its `aliases`), not that record. We take a 404 as "no such
+  record" only when its body is a JSON object with `code` 5 (gRPC's not-found, beside the `code` 3 of its 400s); any
+  other 404 is not answered.
 - **The Linux kernel's own records** (read 2026-11-20 and again 2026-11-28, all 37 of the known-exploited list's kernel
   entries, through `Feeds.osv_record`): `GET /v1/vulns/<CVE>` answers each, 0.7 to 30 KB, about 270 KB together; one
   after another from the hub they took 9.2 s on 11-20 and 20.3 s on 11-28 (the slowest 4.7 s). The kernel's own CVE
@@ -136,7 +131,7 @@ rule, and a shape it doesn't know is "not answered", never "no vulnerabilities".
   `introduced` and then one `fixed`, one span ending in it (as in the Debian and Ubuntu records captured, one entry per
   release; no Alpine record is captured yet); otherwise only "a fix exists" may reach a push.
 - **What a read may cost.** An answer over `BODY_MAX` (32 MiB; `cvefeeds.TooBig` for a `/v1/query` one, which costs that package alone: the tool reads
-  its IDs one by one and says `ratings of <name>`) or past `ANSWER_S` (120 s, however slowly it trickles),
+  its IDs one by one) or past `ANSWER_S` (120 s, however slowly it trickles),
   and a run past `RUN_MAX` (320 MiB, all reads of one `Feeds`), are not answered. Sizes seen on 2026-11-06: the largest
   answer was a 1000-query batch of one query repeated, 19.4 MB; the largest to one real question 1.4 MB; KEV 1.8 MB;
   a run of that list, the longest paged question and 50 of those details about 72 MB. Peak

@@ -20,7 +20,6 @@ import os
 from pathlib import Path
 import re
 import stat
-import sys
 import time
 
 import hktool
@@ -33,10 +32,10 @@ OsInfo = namedtuple("OsInfo", "id version_id like pretty codename", defaults=(""
 #   only ever compared with Ubuntu's release names in its CVE records, so it is kept as written
 # origin: the repository's name; "" in no repository; None when the host didn't say (always, for rpm)
 Pkg = namedtuple("Pkg", "name version source source_version origin")
-# ports: (proto, host address, host port, container port) each, no repeats: "" is any address (the engine's 0.0.0.0, ::
-# and unset), a host port 0 one the engine picks, a container port 0 one its key doesn't spell; addresses: a running one's own addresses on the engine's networks (a bridge's), as `_ip`
-# spells them, () for none; shares: the name of the container whose network it is on (`--network container:<x>`), whose
-# network, ports and addresses it then holds as its own, "" for none (containers, _shared)
+# ports: (proto, host address, host port) each, no repeats: "" is any address (the engine's 0.0.0.0, ::
+# and unset), a host port 0 one the engine picks; addresses: a running one's own addresses on the engine's networks (a
+# bridge's), as `_ip` spells them, () for none; shares: the name of the container whose network it is on (`--network
+# container:<x>`), whose network, ports and addresses it then holds as its own, "" for none (containers, _shared)
 Ctr = namedtuple("Ctr", "engine name image digest built restart auto_remove ports network pid throwaway addresses shares",
                  defaults=((), ""))
 GoInfo = namedtuple("GoInfo", "module version go")
@@ -797,10 +796,10 @@ def _built(run, command, ids):
 def _ports(bindings):
     ports = []
     for key, hosts in _dict(bindings).items():
-        inner, _, proto = key.partition("/")
+        proto = key.partition("/")[2]
         for h in hosts if isinstance(hosts, list) else ():
             port, addr = _str(_dict(h).get("HostPort")), _str(_dict(h).get("HostIp"))
-            entry = (proto or "tcp", "" if addr in WILDCARDS else addr, _port(port) or 0, _port(inner) or 0)
+            entry = (proto or "tcp", "" if addr in WILDCARDS else addr, _port(port) or 0)
             if entry not in ports:
                 ports.append(entry)
     return ports
@@ -1561,18 +1560,16 @@ SOCKETS_LIMIT = 16 << 20
 
 
 def listens(pid, proc="/proc"):
-    """The listening TCP and unconnected UDP sockets a process holds, which `ss -l` lists too, in its own network
+    """Whether a process holds a listening TCP or an unconnected UDP socket, which `ss -l` lists too, in its own network
     namespace, which a container's is and `ss` on the host doesn't see: /proc/<pid>/net lists that namespace's sockets,
-    its fds name its own. [(`tcp` or `udp`, port, bound to a loopback address)] each, [] for none; a port None for one
-    whose address doesn't read. One that calls out over TCP or connected UDP doesn't listen."""
+    its fds name its own. One that calls out over TCP or connected UDP doesn't listen."""
     inodes = {t[8:-1] for _, t in _fd_targets(pid, proc) if t.startswith("socket:[")}
-    found = []
     for name, state in _LISTENING.items() if inodes else ():
         for line in _text(_proc_text("%s/%s/net/%s" % (proc, pid, name), SOCKETS_LIMIT)).splitlines()[1:]:
             f = line.split()
             if len(f) > 9 and f[3] == state and f[9] in inodes:
-                found.append((name[:3],) + _local_address(f[1]))
-    return found
+                return True
+    return False
 
 
 IFF_TUN = 0x0001    # tun_flags' bit for a tun, not a tap (include/uapi/linux/if_tun.h)
@@ -1593,12 +1590,11 @@ def has_vpn(pid, proc="/proc"):
     `tun_flags`, which alone decide for them (IFF_TUN set for a tun; a tap has IFF_TAP and is no VPN), and the others'
     `uevent` names their type (VPN_DEVTYPES). That sysfs is a mount of its own, which read_contained doesn't enter, so
     it is read with `_read` crossing mounts: the walker still keeps every step inside the container's root. A listed
-    interface where neither reads (no `tun_flags`, and no `uevent`) counts as a VPN, as a listener whose address doesn't
-    read reaches every way in (`_reaches`): can't tell, so it counts. A host's /sys bound over a container's own shows
-    the host's devices, so each listed interface the host has no entry for counts too, which labels a container with no
-    VPN in it. A list that can't be read (the process gone) is no VPN: every other read of the container fails then
-    too. The tailnet's interface is left out by its name (TAILNET_IFACES, as `beyond` leaves it out on the host): it
-    leads from the tailnet alone."""
+    interface where neither reads (no `tun_flags`, and no `uevent`) counts as a VPN: can't tell, so it counts. A host's
+    /sys bound over a container's own shows the host's devices, so each listed interface the host has no entry for counts
+    too, which labels a container with no VPN in it. A list that can't be read (the process gone) is no VPN: every other
+    read of the container fails then too. The tailnet's interface is left out by its name (TAILNET_IFACES, as `beyond`
+    leaves it out on the host): it leads from the tailnet alone."""
     root = "%s/%s/root" % (proc, pid)
     for line in _text(_proc_text("%s/%s/net/dev" % (proc, pid))).splitlines()[2:]:
         name = line.partition(":")[0].strip()
@@ -1614,22 +1610,6 @@ def has_vpn(pid, proc="/proc"):
         if uevent is None or not VPN_DEVTYPES.isdisjoint(_text(uevent).split()):
             return True
     return False
-
-
-_LOCAL = re.compile(r"([0-9A-F]{8}|[0-9A-F]{32}):([0-9A-F]{4})")
-
-
-def _local_address(text):
-    """(port, loopback) of a /proc/net table's local address, (None, False) for one that doesn't read. The kernel prints
-    the address 32 bits at a time in the host's byte order, so the words are turned back into bytes in that order."""
-    m = _LOCAL.fullmatch(text)
-    if not m:
-        return None, False
-    words = m.group(1)
-    ip = ipaddress.ip_address(b"".join(int(words[i:i + 8], 16).to_bytes(4, sys.byteorder) for i in range(0, len(words), 8)))
-    if ip.version == 6 and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    return int(m.group(2), 16), ip.is_loopback
 
 
 def cut_path(path):
@@ -2135,9 +2115,8 @@ def sock_flags(sock, targets, ips):
     return flags
 
 
-EVERY_LISTENER = ("*", 0)    # a target that reaches every listener here: what read_exposure gives the CVE watch and the
-#   inventory for a tunnel whose targets aren't known (the user's picks, 2026-11-11: such a tunnel may publish any of
-#   them, and the inventory's rows say so as the CVE watch counts them)
+EVERY_LISTENER = ("*", 0)    # a target that reaches every listener here: what read_exposure gives the inventory for a
+#   tunnel whose targets aren't known (the user's picks, 2026-11-11: such a tunnel may publish any of them)
 
 
 def tunneled(sock, targets, ips):
@@ -2172,9 +2151,9 @@ def exposed_flags(socks, targets, own):
 
 
 def read_exposure(host_procs, other_procs, run, root, silent):
-    """(sockets, Tunnels): read_sockets and read_tunnels, for the tools that flag each listener (the CVE watch and the
-    inventory). While a tunnel's targets aren't known, the targets hold EVERY_LISTENER: such a tunnel may publish any
-    listener here, so each one counts as exposed through it, in both tools alike, until its config reads again. So
+    """(sockets, Tunnels): read_sockets and read_tunnels, for the inventory, which flags each
+    listener. While a tunnel's targets aren't known, the targets hold EVERY_LISTENER: such a tunnel may publish any
+    listener here, so each one counts as exposed through it until its config reads again. So
     they do with no tunnel-programs list (missing or unreadable): which programs carry a tunnel isn't known, and no
     one has said none does."""
     rc, socks, _ = read_sockets(run)
@@ -2194,14 +2173,14 @@ Tunnels = namedtuple("Tunnels", "targets ips unknown changed listed")
 
 def read_tunnels(host_procs, other_procs, run, root, silent, programs):
     """Tunnels, for the `programs` that carry a tunnel (tunnel_programs(), read once by the caller so one answer decides
-    everything it does; None is no list): the one reading of the tunnels the CVE watch, the Security card and the
+    everything it does; None is no list): the one reading of the tunnels the Security card and the
     inventory share, and the one place that decides a tunnel's targets are unknown: it was started with no config named
     or with more than the one config flag, or in a root of its own, or a config or include failed or isn't a file the
     reader fully reads (`_config_file` and `_config_targets` read by one allow rule, so what they don't understand is
     unknown, never harmless; a file read whole that names no service publishes nothing, and that is known). The Security
     card takes it from here and raises one finding a program, and says which program's config changed since it started;
-    read_exposure adds EVERY_LISTENER for the CVE watch and the inventory, which say why in a line (`unknown_text`) and
-    stay whole. With no tunnel-programs list nothing is looked for (`listed` false), and each card says so
+    read_exposure adds EVERY_LISTENER for the inventory, which names the program in a line and
+    stays whole. With no tunnel-programs list nothing is looked for (`listed` false), and each card says so
     (TUNNEL_NO_LIST): a state that lasts until the list is put back, so no run is incomplete for it; read_exposure
     counts every listener as exposed meanwhile, as for targets that aren't known."""
     if programs is None:
@@ -2217,25 +2196,20 @@ def read_tunnels(host_procs, other_procs, run, root, silent, programs):
     return Tunnels(targets, ips, sorted(set(unknown)), changed, True)
 
 
-def container_flags(c, targets, ips, socks=None, vpn=False):
+def container_flags(c, targets, ips, vpn=False):
     """The exposed:* words of a container on a network of its own (a bridge), or on another's (its owner's ports and
     addresses, `Ctr.shares`): each published port's, as a listener's (`sock_flags`), and `exposed:tunnel/<port>` for
     each tunnel target at one of its own addresses (`container_at`), which frp on this host reaches without any port
     published. A target named by a host name is never placed at a container (`dialled`). While a tunnel's targets aren't
     known (EVERY_LISTENER), a running container with an address (its own, or its owner's when it shares that network)
     is reached by it as every listener on the host is: `exposed:tunnel/*`, whatever it listens on. With `vpn` (its
-    network has a VPN interface, `has_vpn`), whatever the VPN forwards reaches every listener there beyond loopback,
-    since which port it forwards, if any, isn't read (the user's pick, 2026-12-05): `exposed:vpn/*`, one word, as the
-    dozens of unconnected UDP sockets a program may hold, on ports that change every run, would otherwise each be one.
-    Without `socks` these are the words of the whole container (the inventory's). With them, a process's listeners in
-    the container's network namespace, its owner's for a sharer (`listens`), they are the words of the ways in that
-    reach one of those (`_reaches`), which the CVE watch counts it exposed through; `tunnel/*` reaches every one, and
-    `vpn/*` every one not bound to loopback alone."""
+    network has a VPN interface, `has_vpn`), `exposed:vpn/*`, one word, since which port the VPN forwards, if any, isn't
+    read (the user's pick, 2026-12-05). What listens inside isn't read: the words are the whole container's."""
     flags = []
-    for proto, addr, port, inner in c.ports:
-        if port and _reaches(socks, proto, inner):
+    for proto, addr, port in c.ports:
+        if port:
             flags += [f for f in sock_flags(Sock(proto, addr or "*", "", port, [], ()), targets, ips) if f not in flags]
-    if vpn and (socks is None or any(not loopback for _, _, loopback in socks)):
+    if vpn:
         flags.append("exposed:vpn/*")
     if EVERY_LISTENER in targets:
         if c.addresses:
@@ -2243,20 +2217,9 @@ def container_flags(c, targets, ips, socks=None, vpn=False):
         return flags
     for ip, port in sorted(targets, key=lambda t: (t[1], t[0])):
         flag = "exposed:tunnel/%d" % port
-        if flag not in flags and _reaches(socks, "", port) and container_at([c], ip, ips) is not None:
+        if flag not in flags and container_at([c], ip, ips) is not None:
             flags.append(flag)
     return flags
-
-
-def _reaches(socks, proto, port):
-    """Whether a way into a container at its own address and `port` (a published port's container port by its
-    `proto`; a tunnel target's by either, "") reaches one of `socks` (`listens`), or None, every listener. Docker's NAT
-    and its proxy, podman's bridge and frp all deliver to the container's address, so a listener bound to a loopback
-    address alone isn't reached. Where that can't be told, it is: a container port that didn't read (0), a protocol
-    whose listeners aren't read (sctp), and a listener whose address didn't read."""
-    if socks is None or not port or proto not in ("", "tcp", "udp"):
-        return True
-    return any(p is None or (p == port and proto in ("", kind) and not loopback) for kind, p, loopback in socks)
 
 
 def container_at(ctrs, ip, ips):

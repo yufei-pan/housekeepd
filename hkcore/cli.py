@@ -1524,9 +1524,9 @@ def cmd_expected(client, argv):
             "the item's\nkey as the page lists it (security: listen:tcp/9090:cockpit.socket, setuid: "
             "setuid:/usr/bin/sudo,\nlogins: login:root@203.0.113.9); a listener's port alone (listen:tcp/9090) "
             "names it when one program\nholds that port; a program's UDP ports in the host's ephemeral range are one "
-            "item,\nlisten:udp/ephemeral:<program>, never a port of them; cve: cve:net/openssl (all of one package's CVEs; cve:net/program/webd "
-            "and cve:net/container/db\nname a program no package owns and a container), cve:net/openssl:CVE-2026-1001 "
-            "(one), or cve:net:CVE-2026-1001 (that CVE on\neverything that carries it now). --undo\ntakes the same keys. "
+            "item,\nlisten:udp/ephemeral:<program>, never a port of them; cve: cve:kev/openssl (all of one package's CVEs; cve:kev/program/webd "
+            "and cve:kev/container/db\nname a program no package owns and a container), cve:kev/openssl:CVE-2026-1001 "
+            "(one), or cve:kev:CVE-2026-1001 (that CVE on\neverything that carries it now). --undo\ntakes the same keys. "
             "Words after TOOL are joined by spaces. Exit: 0 done, 2 no such item or a wrong\ncommand line, 3 housekeepd "
             "not answering.\n")
         return 0
@@ -1694,7 +1694,7 @@ in an argument:
   EOF
 
 Exit: 0 held, 2 refused, with the reason, which ends with its code in brackets (an exposed container, one with an open
-known-exploited or exposed CVE, a run that already started since the look was due, too many nights in a row, ...)
+known-exploited CVE, a run that already started since the look was due, too many nights in a row, ...)
 except for a host the tool doesn't run on or a tool turned off, 1 the hold's run did not end well (whether it is held
 is not known), 3 housekeepd not answering."""
 

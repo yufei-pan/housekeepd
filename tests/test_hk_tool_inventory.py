@@ -1916,19 +1916,12 @@ def test_tun_flags_are_read_only_as_the_kernel_prints_them(world, text):
     assert hkinv.has_vpn(70, str(world.root / "proc")) is (text == "0x3001\n")
 
 
-def test_a_vpn_reaches_every_listener_in_the_network_but_loopback_ones(world):
-    """The user's pick, 2026-12-05 ("count it as exposed"): which port the VPN forwards isn't read, so every listener
-    beyond loopback counts, under one word, `vpn/*`, the whole container's too. Its other ways in stay as they were."""
+def test_a_vpn_is_one_word_beside_the_containers_other_ways_in(world):
+    """The user's pick, 2026-12-05 ("count it as exposed"): which port the VPN forwards isn't read, so the whole container
+    counts, under one word, `vpn/*`. Its other ways in stay as they were."""
     docker(world, [bridge_ctr(ports=PUBLISHED_80)])
     [c] = hkinv.containers(world)[0]
-    for sock in (("udp", 41234, False), ("tcp", 41235, False)):
-        assert hkinv.container_flags(c, set(), set(), [sock], vpn=True) == ["exposed:vpn/*"], sock
-    assert hkinv.container_flags(c, set(), set(), [("tcp", 41234, True), ("udp", 80, True)], vpn=True) == []
-    assert hkinv.container_flags(c, set(), set(), [("tcp", None, False)], vpn=True) == \
-        ["exposed:tcp/8080", "exposed:vpn/*"]    # an address that doesn't read: every way in reaches it
-    socks = [("tcp", 41234, False), ("udp", 41234, False), ("tcp", 80, False), ("tcp", 8080, True)]
-    assert hkinv.container_flags(c, set(), set(), socks, vpn=True) == ["exposed:tcp/8080", "exposed:vpn/*"]
-    assert hkinv.container_flags(c, set(), set(), socks) == ["exposed:tcp/8080"]
+    assert hkinv.container_flags(c, set(), set()) == ["exposed:tcp/8080"]
     assert hkinv.container_flags(c, set(), set(), vpn=True) == ["exposed:tcp/8080", "exposed:vpn/*"]
     assert hkinv.container_flags(c, {hkinv.EVERY_LISTENER}, set(), vpn=True) == \
         ["exposed:tcp/8080", "exposed:vpn/*", "exposed:tunnel/*"]

@@ -1,6 +1,6 @@
 """A hold's door (docs/design.md, "Holding a container back"): every run of a tool marked `holds_container` (the shipped
 update-hold) passes Engine.run_now, which refuses, with a code and before anything runs, a container the inventory
-marks exposed, one it has no row for, and one with an open known-exploited or exposed CVE finding: by hand, from
+marks exposed, one it has no row for, and one with an open CVE finding: by hand, from
 `hk run` (/api/run) and from a fix code alike. A run that names a case (a Claude turn's `hk run`) is refused,
 `no_scout_turn`, unless it is `Engine.hold`'s own (`via_hold`, a keyword no request carries): a turn holds with `hk hold`,
 which gives the weigh's start itself, so the scout's own `hk run update-hold` is refused too, by hand or not, with or
@@ -109,10 +109,9 @@ def test_a_container_the_inventory_has_no_row_for_is_refused(e):
     assert holds(e) == []
 
 
-@pytest.mark.parametrize("tier", ["kev", "net"])
-def test_an_open_cve_finding_on_the_container_is_refused(e, tier):
-    fid = cve_finding(e, "cve:%s/container/bot-core" % tier)
-    assert "has an open CVE finding (cve:%s/container/bot-core)" % tier in refused(e, hkengine.HOLD_CVE)
+def test_an_open_cve_finding_on_the_container_is_refused(e):
+    fid = cve_finding(e, "cve:kev/container/bot-core")
+    assert "has an open CVE finding (cve:kev/container/bot-core)" in refused(e, hkengine.HOLD_CVE)
     e.store.close_finding(fid, e.clock.t)    # closed: the hold may go ahead
     e.run_now("update-hold", "vps", ARGS, False, None, by_hand=True, confirm=True)
     assert len(holds(e)) == 1
@@ -232,11 +231,10 @@ def test_the_case_is_asked_before_the_containers_checks(e):
 
 
 @pytest.mark.parametrize("name", ["bot-core", "web.1", "a" * 120, "x+y@z", "über"])
-def test_the_doors_cve_keys_are_the_cve_tools_own(name):
+def test_the_doors_cve_key_is_the_cve_tools_own(name):
     sys.path.insert(0, str(HK / "tools" / "cve"))    # its feeds module, as test_hk_tool_cve.py loads it
     cve = load_run("cve")
-    assert hkengine.hold_cve_keys(name) == [cve.member_key(tier, cve.carrier(name, cve.CONTAINER), "X").rpartition(":")[0]
-                                            for tier in ("kev", "net")]
+    assert hkengine.hold_cve_key(name) == cve.group_key(cve.carrier(name, cve.CONTAINER))
     assert hkengine.CVE_CARRIER_MAX == cve.GROUP_NAME_MAX
 
 
@@ -276,7 +274,7 @@ def test_a_long_names_refusal_keeps_its_code_in_a_fix_codes_reason(e, code):
         e.store.inventory_apply("vps", INVENTORY + [("container", "docker", LONG, "sha256:9", flags)], True,
                                 e.clock.t + 1)
     if code == "hold_cve":
-        cve_finding(e, hkengine.hold_cve_keys(LONG)[0])
+        cve_finding(e, hkengine.hold_cve_key(LONG))
     words = refused(e, code, container=LONG)
     assert len(words.encode()) > hkengine.FIX_REASON_MAX    # the cut has something to take
     cid = e.finding_case(cve_finding(e, "cve:kev/container/other"), e.clock.t)

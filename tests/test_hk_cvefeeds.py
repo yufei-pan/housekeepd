@@ -667,7 +667,7 @@ def test_detail_ids_that_are_not_ids_are_refused(fake, feeds, ids):
 
 
 @pytest.mark.parametrize("record", [
-    "x", {}, {"id": "a b"}, {"id": "CVE-2023-0001", "severity": "high"}, {"id": "CVE-2023-0001", "severity": [{}]},
+    "x", {}, {"id": "a b"},
     {"id": "CVE-2023-0001", "aliases": "CVE-2023-0002"}, {"id": "CVE-2023-0001", "aliases": [7]},
     {"id": "CVE-2023-0001", "upstream": "CVE-2023-0002"}, {"id": "CVE-2023-0001", "upstream": [None]},
     {"id": "CVE-2023-0001", "affected": {}}, {"id": "CVE-2023-0001", "affected": [{"package": "curl"}]},
@@ -719,19 +719,13 @@ def test_a_record_that_is_not_there_is_none(fake, feeds):
     ("status", 404), ("status", 404, "<html>not found</html>"), ("status", 404, '{"code": 3, "message": "x"}'),
     ("status", 404, "[]"), ("status", 500), ("status", 503, '{"code": 5}'), ("status", 400, '{"code": 5}'),
     ("raw", b""), ("raw", b"<html>"), ("json", []), ("json", {}), ("json", {"vulns": []}),
-    ("json", {"id": "a b"}), ("json", {"id": "CVE-2023-0001", "severity": "x"}),
+    ("json", {"id": "a b"}), ("json", {"id": "CVE-2023-0001", "affected": "x"}),
     ("hang", 60)])
 def test_a_record_that_could_not_be_read_is_not_answered(fake, pauses, reply):
     # Only OSV's own "not found" is an absence: a 404 from anything else, or any other status, couldn't look.
     fake.replies["/v1/vulns"] += [reply] * 3
     with pytest.raises(NotAnswered):
         feeds_of(fake, pauses, timeout=0.3).osv_record("CVE-2023-0001")
-
-
-def test_a_record_with_no_severity_is_a_record(fake, feeds):
-    record = feed_fixture("osv-record-advisory.json")
-    fake.vulns["DSA-5460-1"] = record
-    assert "severity" not in feeds.osv_record("DSA-5460-1")
 
 
 @pytest.mark.parametrize("osv_id", ["", "a b", "CVE-2023-1/../x", "x?y=1", None, 7, "a\nb"])
@@ -812,46 +806,6 @@ def test_a_try_covers_an_empty_answer_too(fake, feeds):
 
 
 # Reading records
-
-
-V3 = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:%s/I:%s/A:%s"
-V4 = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:%s/VI:%s/VA:%s/SC:%s/SI:N/SA:N"
-
-
-def scored(*scores):
-    return {"id": "X-1", "severity": [{"type": "CVSS_V3", "score": s} for s in scores]}
-
-
-@pytest.mark.parametrize("record,want", [
-    (scored(V3 % ("H", "N", "N")), "high"),
-    (scored(V3 % ("N", "H", "N")), "high"),
-    (scored("CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"), "high"),
-    (scored(V4 % ("H", "N", "N", "N")), "high"),
-    (scored(V4 % ("N", "H", "N", "N")), "high"),
-    (scored(V4 % ("N", "N", "N", "H")), "low"),    # SC:H alone
-    (scored(V4 % ("N", "N", "H", "N")), "low"),    # VA:H alone
-    (scored(V3 % ("N", "N", "H")), "low"),    # A:H alone
-    (scored("CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"), "low"),
-    (scored("CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"), "low"),
-    (scored("CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"), "low"),
-    (scored("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"), "low"),
-    (scored(V3 % ("N", "N", "N"), V3 % ("H", "N", "N")), "high"),    # any record's vector may qualify
-    ({"id": "X-1"}, None),
-    ({"id": "X-1", "severity": []}, None),
-    ({"id": "X-1", "severity": [{"type": "Ubuntu", "score": "high"}]}, None),
-    (scored("AV:N/AC:L/Au:N/C:C/I:C/A:C"), None),    # CVSS 2: no version we read
-    (scored("CVSS:3.1/AV:N/AC:L"), None),    # cut short: not a low
-    (scored("CVSS:9.9/AV:N/AC:L/PR:N/UI:N/C:H/I:H"), None),
-    (scored("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/C:H/I:H"), None),    # 3's components in a 4
-    (scored("CVSS:3.\u0661/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"), None),    # an Arabic-Indic digit is no version digit
-    (scored("CVSS:4.\u0660/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N"), None),
-    (feed_fixture("osv-record-no-severity.json"), None),
-    (feed_fixture("osv-record-both-cvss.json"), "low"),
-    (feed_fixture("osv-record-other-releases.json"), "low"),
-    (feed_fixture("osv-record-ubuntu.json"), "high"),
-])
-def test_rating_v3_v4_and_no_cross_reading(record, want):
-    assert cvefeeds.rating(record) == want
 
 
 @pytest.mark.parametrize("osv_id,want", [
@@ -944,10 +898,10 @@ def test_fix_of_a_record_with_no_affected():
 
 def test_dnf_text_parses_with_its_security_lines():
     listed = cvefeeds.parse_dnf_list((FEED_FIXTURES / "dnf-list.txt").read_text())
-    assert listed == [("RLSA-2026:86033", "Important", "kernel-5.14.0-687.59.1.el9_8.x86_64"),
-                      ("RLSA-2026:93930", "Moderate", "kernel-5.14.0-687.65.1.el9_8.x86_64"),
-                      ("RLSA-2026:86033", "Important", "kernel-core-5.14.0-687.59.1.el9_8.x86_64"),
-                      ("RLSA-2026:93930", "Moderate", "kernel-core-5.14.0-687.65.1.el9_8.x86_64")]
+    assert listed == [("RLSA-2026:86033", "kernel-5.14.0-687.59.1.el9_8.x86_64"),
+                      ("RLSA-2026:93930", "kernel-5.14.0-687.65.1.el9_8.x86_64"),
+                      ("RLSA-2026:86033", "kernel-core-5.14.0-687.59.1.el9_8.x86_64"),
+                      ("RLSA-2026:93930", "kernel-core-5.14.0-687.65.1.el9_8.x86_64")]
     info = cvefeeds.parse_dnf_info((FEED_FIXTURES / "dnf-info.txt").read_text())
     # only the CVEs field counts: CVE-2026-63899 is named in the first notice's description alone
     assert info == {"RLSA-2026:86033": ["CVE-2026-31678", "CVE-2026-52935", "CVE-2026-99999"],
@@ -958,7 +912,7 @@ def test_dnf_says_lines_and_an_epoch_in_a_package_are_read():
     text = ("Security: kernel-core-5.14.0-100.60.1.el9_4.x86_64 is an installed security update\n"
             "Security: kernel-core-5.14.0-100.50.1.el9_4.x86_64 is the currently running version\n"
             "RLSA-2026:0207 Moderate/Sec.  openssl-libs-1:3.2.2-6.el9_5.x86_64\n")
-    assert cvefeeds.parse_dnf_list(text) == [("RLSA-2026:0207", "Moderate", "openssl-libs-1:3.2.2-6.el9_5.x86_64")]
+    assert cvefeeds.parse_dnf_list(text) == [("RLSA-2026:0207", "openssl-libs-1:3.2.2-6.el9_5.x86_64")]
     assert cvefeeds.parse_dnf_info(text.split("\n")[0] + "\n") == {}
 
 
@@ -968,7 +922,7 @@ def test_dnf_with_nothing_to_say_is_empty():
 
 
 def test_dnf_a_notice_with_no_severity():
-    assert cvefeeds.parse_dnf_list("RLSA-2026:1 Sec. a-1-1.x86_64\n") == [("RLSA-2026:1", "", "a-1-1.x86_64")]
+    assert cvefeeds.parse_dnf_list("RLSA-2026:1 Sec. a-1-1.x86_64\n") == [("RLSA-2026:1", "a-1-1.x86_64")]
 
 
 def test_dnf_continuation_is_a_colon_and_a_space():

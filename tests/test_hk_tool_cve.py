@@ -1,8 +1,6 @@
 """The CVE tool (tools/cve/run): what it asks, how it judges, what it prints. A made-up host under a temp root, its
 programs' answers faked, the feeds on loopback (FakeFeeds). No test reaches a real feed, /proc or program."""
 import io
-import ipaddress
-import itertools
 import json
 import os
 import re
@@ -22,23 +20,21 @@ import hkinv
 from hkinv import OsInfo
 from hkcore import blocks
 from hkcore.toolspec import load_tools
-from test_hk_engine import HOSTS as ENGINE_HOSTS, RUN as ENGINE_RUN, SIX_H, calls, feed, make_engine, open_idents, wait
+from test_hk_engine import HOSTS as ENGINE_HOSTS, RUN as ENGINE_RUN, SIX_H, feed, make_engine, open_idents
 from test_hk_hkinv import go_binary
-from test_hk_tool_inventory import World, ctr, ctr_id, docker, listener, uv_tool
+from test_hk_tool_inventory import World, ctr, docker, listener, uv_tool
 
 sys.path.insert(0, str(HK / "tools" / "cve"))
 import cvefeeds    # noqa: E402
 
 DEBIAN = "Debian:13"
 UBUNTU = "Ubuntu:24.04:LTS"
-HIGH = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
-LOW = "CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:L/I:N/A:N"
 A, B, C, D, E = "CVE-2026-1001", "CVE-2026-1002", "CVE-2026-1003", "CVE-2026-1004", "CVE-2026-1005"
 RELEASE = "6.12.1-amd64"
 NEVER_RAN = "6.12.1-1"
 
 
-def record(osv_id, eco=DEBIAN, name="openssl", aliases=(), upstream=(), vector=None, fixed=None, urgency=None):
+def record(osv_id, eco=DEBIAN, name="openssl", aliases=(), upstream=(), fixed=None, urgency=None):
     """An OSV record as the real ones are shaped: most fields absent, other releases' entries beside its own."""
     events = [{"introduced": "0"}] + ([{"fixed": fixed}] if fixed else [])
     own = {"package": {"name": name, "ecosystem": eco}, "ranges": [{"type": "ECOSYSTEM", "events": events}]}
@@ -51,8 +47,6 @@ def record(osv_id, eco=DEBIAN, name="openssl", aliases=(), upstream=(), vector=N
         out["aliases"] = list(aliases)
     if upstream:
         out["upstream"] = list(upstream)
-    if vector:
-        out["severity"] = [{"type": "CVSS_V3", "score": vector}]
     return out
 
 
@@ -77,24 +71,16 @@ def write_tty(world, pid, tty):
     (world.root / "proc" / str(pid) / "stat").write_text("%d (x) S 1 1 1 %d %s\n" % (pid, tty, " ".join(["1"] * 15)))
 
 
-def kernel_address(text):
-    """An address as /proc/net prints it on this host: 32 bits at a time, each in the host's byte order."""
-    raw = ipaddress.ip_address(text).packed
-    return "".join("%08X" % int.from_bytes(raw[i:i + 4], sys.byteorder) for i in range(0, len(raw), 4))
-
-
-def write_socket(world, pid, inode, table="tcp", state="0A", port=5432, addr=None, local=None):
+def write_socket(world, pid, inode, table="tcp", state="0A"):
     """A socket in /proc/<pid>/net/<table>, the table of the process's own network namespace: `0A` TCP's LISTEN, `01`
-    ESTABLISHED (UDP's for a connected socket), `07` an unconnected UDP socket. Bound to `addr`, any address of the
-    table's IP version unless named; `local` is the whole local address field as written (one that doesn't read)."""
+    ESTABLISHED (UDP's for a connected socket), `07` an unconnected UDP socket."""
     net = world.root / "proc" / str(pid) / "net"
     net.mkdir(exist_ok=True)
-    local = local or "%s:%04X" % (kernel_address(addr or ("::" if table.endswith("6") else "0.0.0.0")), port)
     with (net / table).open("a") as f:
         if not f.tell():
             f.write("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n")
-        f.write("   0: %s 00000000:0000 %s 00000000:00000000 00:00000000 00000000   999        0 %d 1\n"
-                % (local, state, inode))
+        f.write("   0: 00000000:1538 00000000:0000 %s 00000000:00000000 00:00000000 00000000   999        0 %d 1\n"
+                % (state, inode))
 
 
 class Host(World):
@@ -167,10 +153,6 @@ def kev_key(carrier, cve=A):
     return "cve:kev/%s:%s" % (carrier, cve)
 
 
-def net_key(carrier, cve=A):
-    return "cve:net/%s:%s" % (carrier, cve)
-
-
 KEPT = ("Not answered: ", "Known exploited, Debian rates it unimportant: ")    # the lines the card keeps beside its
 #   summary (the user's pick, 2026-12-08, "One line per finding"): a run that couldn't finish, and the pushes Debian rates
 #   unimportant
@@ -196,10 +178,9 @@ class Out:
     def __contains__(self, words):
         return words in self.text
 
-    def of(self, tier, cve=A):
-        """The keys of this run's members of `tier` and `cve`, whatever carries it."""
-        head = "cve:%s/" % tier
-        return {k for k in self.findings if k.startswith(head) and k[len(head):].partition(":")[2] == cve}
+    def of(self, cve=A):
+        """The keys of this run's members of `cve`, whatever carries it."""
+        return {k for k in self.findings if k.startswith("cve:kev/") and k.partition("/")[2].partition(":")[2] == cve}
 
     def not_asked(self):
         """--detail's Not asked rows, in order (the card's `Not asked:` line until 2026-12-08); a run needs --detail."""
@@ -260,6 +241,14 @@ def openssl_on_kev(host, fake, cve=A, **options):
     host.files["libssl3"] = ["/usr/lib/libssl.so.3", "/usr/share/doc/libssl3"]
     hit(fake, record("DEBIAN-" + cve, **options))
     fake.add_kev(cve, "OpenSSL", "OpenSSL")
+
+
+def webd_runs(host, fake, *records):
+    """Package webd 1.0-1, which a service runs, and OSV's `records` of it; the test says which CVE is on the list."""
+    host.package("webd", "1.0-1")
+    host.files["webd"] = ["/usr/sbin/webd"]
+    host.running(50, "/usr/sbin/webd", "webd")
+    hit(fake, *records, name="webd", version="1.0-1")
 
 
 def osv_bodies(fake):
@@ -356,7 +345,7 @@ def test_an_exe_a_terminal_started_is_not_something_that_runs(tool, host, fake):
     openssl_on_kev(host, fake)
     host.files["libssl3"].append("/usr/bin/ssl-tool")
     host.running(50, "/usr/bin/ssl-tool", "libssl3", tty=34825)
-    assert not go(tool, host, fake).of("kev", A)
+    assert not go(tool, host, fake).of(A)
 
 
 def test_a_script_a_terminal_started_is_not_something_that_runs(tool, host, fake):
@@ -366,7 +355,7 @@ def test_a_script_a_terminal_started_is_not_something_that_runs(tool, host, fake
     host.running(50, "/usr/bin/python3.13", "python3.13", argv=["/usr/bin/python3.13", "/usr/bin/tool-svc"], tty=34825)
     hit(fake, record("DEBIAN-" + A, name="tool-svc"), name="tool-svc", version="1-1")
     fake.add_kev(A)
-    assert not go(tool, host, fake).of("kev", A)
+    assert not go(tool, host, fake).of(A)
 
 
 def test_a_terminal_program_that_listens_runs(tool, host, fake):
@@ -425,55 +414,13 @@ def test_a_listener_is_read_from_the_processs_own_namespace(tool, host):
     assert hkinv.listens(80, proc)
 
 
-@pytest.mark.parametrize("table, addr, want", [
-    ("tcp", "0.0.0.0", ("tcp", 443, False)), ("tcp", "198.51.100.5", ("tcp", 443, False)),
-    ("tcp", "127.0.0.1", ("tcp", 443, True)), ("tcp", "127.0.0.11", ("tcp", 443, True)),
-    ("tcp6", "::", ("tcp", 443, False)), ("tcp6", "::1", ("tcp", 443, True)), ("tcp6", "::ffff:127.0.0.1", ("tcp", 443, True)),
-    ("udp", "0.0.0.0", ("udp", 443, False)), ("udp6", "2001:db8::5", ("udp", 443, False)), ("udp6", "::1", ("udp", 443, True))])
-def test_a_listener_is_read_with_its_port_and_whether_only_loopback_reaches_it(tool, host, table, addr, want):
-    host.proc(80, "/usr/bin/server")
-    listen_inside(host, 80, table=table, addr=addr)
-    assert hkinv.listens(80, str(host.root / "proc")) == [want]
-
-
-@pytest.mark.skipif(sys.byteorder != "little", reason="the lines of a little-endian kernel (x86, arm64)")
-@pytest.mark.parametrize("table, local, want", [
-    ("tcp", "0100007F:1538", ("tcp", 5432, True)), ("tcp", "0B00007F:A217", ("tcp", 41495, True)),
-    ("tcp", "00000000:0035", ("tcp", 53, False)), ("udp", "0200A8C0:0035", ("udp", 53, False)),
-    ("tcp6", "00000000000000000000000001000000:1538", ("tcp", 5432, True)),
-    ("tcp6", "00000000000000000000000000000000:0050", ("tcp", 80, False)),
-    ("tcp6", "0000000000000000FFFF00000100007F:0050", ("tcp", 80, True))])
-def test_a_listeners_address_is_read_as_a_little_endian_kernel_prints_it(tool, host, table, local, want):
-    """Five local addresses as an x86 kernel wrote them in containers' namespaces (127.0.0.11 is docker's resolver
-    there), and two in the kernel's format that no capture held (a private address, an IPv4-mapped loopback), so the
-    test's own writer (`kernel_address`) is not the only judge of the reader."""
-    host.proc(80, "/usr/bin/server")
-    listen_inside(host, 80, table=table, local=local)
-    assert hkinv.listens(80, str(host.root / "proc")) == [want]
-
-
-def test_each_of_a_processs_listeners_is_read_with_its_own_port_and_loopback(tool, host):
-    host.proc(80, "/usr/bin/server")
-    listen_inside(host, 80, 80, addr="127.0.0.1")
-    listen_inside(host, 80, 443)
-    listen_inside(host, 80, 9000)
-    assert hkinv.listens(80, str(host.root / "proc")) == [("tcp", 80, True), ("tcp", 443, False), ("tcp", 9000, False)]
-
-
-@pytest.mark.parametrize("local", ["ZZZZZZZZ:01BB", "0100007F", "0100007F:1BB", "0100007f:01BB", "00000000000000000000000001000000"])
-def test_a_listener_whose_address_does_not_read_has_no_port(tool, host, local):
-    host.proc(80, "/usr/bin/server")
-    listen_inside(host, 80, local=local)
-    assert hkinv.listens(80, str(host.root / "proc")) == [("tcp", None, False)]
-
-
 def test_a_folder_held_open_is_not_a_file_of_its_package(tool, host, fake):
     """A plain open() of a folder (Go's os.Open) leaves no O_DIRECTORY in its fdinfo, so the folder is dropped where the
     package's list is read: it is the parent of another line."""
     openssl_on_kev(host, fake)
     host.files["libssl3"] += ["/usr/lib/ssl", "/usr/lib/ssl/openssl.cnf"]    # a dpkg list names its folders too
     host.running(50, "/usr/sbin/webd", "webd", maps=[LOCALE], fds=["/usr/lib/ssl"])
-    assert not go(tool, host, fake).of("kev", A)
+    assert not go(tool, host, fake).of(A)
     host.running(51, "/usr/sbin/other", "other", maps=[LOCALE], fds=["/usr/lib/ssl/openssl.cnf"])    # a file of it still counts
     assert kev_key("openssl") in go(tool, host, fake).findings
 
@@ -514,7 +461,7 @@ def test_a_kev_a_kept_container_holds_and_nothing_in_it_loads_is_no_warn(tool, h
     member(host, kept(host, "c", 70, maps=(LOCALE,)), 71)    # a second process of it, mapping the same
     libc_on_kev(fake)
     r = go(tool, host, fake, ["--detail"])
-    assert not r.of("kev", A) and r.rc == 0
+    assert not r.of(A) and r.rc == 0
     assert "1 known exploited, no service runs any" in r.text.splitlines()[0]
     unloaded = r.text.split("**Known exploited, no service runs it**")[1].split("**")[0]
     assert "- %s (GNU glibc): libc6 (container db)" % A in unloaded
@@ -598,7 +545,7 @@ def test_a_container_package_none_of_those_ways_reach_does_not_run(tool, host, f
     (root / "usr/bin").mkdir(parents=True)
     (root / "usr/bin/app-helper").write_text("elf")    # no setuid bit
     app_on_kev(fake)
-    assert not go(tool, host, fake).of("kev", A)
+    assert not go(tool, host, fake).of(A)
 
 
 @pytest.mark.parametrize("console, shell, state, warns", [
@@ -689,7 +636,7 @@ def test_a_stopped_or_unread_container_is_counted_never_clear(tool, host, fake):
     host.proc(70, "/usr/sbin/app", root=host.container_root("c", database=False))
     r = go(tool, host, fake, ["--detail"])
     assert r.not_asked() == ["1 stopped container", "no package list: nodb", "the running kernel"]
-    assert set(r.parsed.unknown) == {"cve:kev/container/nodb", "cve:net/container/nodb"}    # a stopped one runs nothing
+    assert set(r.parsed.unknown) == {"cve:kev/container/nodb"}    # a stopped one runs nothing
     assert "; 3 more not asked; " in r.card[0]
 
 
@@ -833,103 +780,23 @@ def test_a_kev_line_names_eight_packages_and_counts_the_rest(tool):
     assert parts[0] == "lib00 1.0-r0 in container db; fixed in 1.0-r1, needs a rebuilt image"
 
 
-# -- the exposed tier ------------------------------------------------------------------------------------------------
-
-def exposed_daemon(host, fake, *records, addr="0.0.0.0"):
-    host.package("webd", "1.0-1")
-    host.running(50, "/usr/sbin/webd", "webd")
-    host.ss = listener(addr, 8443, "webd", 50)
-    hit(fake, *records, name="webd", version="1.0-1")
-
-
-def test_exposed_remote_no_login_high_is_a_net_warn(tool, host, fake):
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH, fixed="1.0-2"))
-    r = go(tool, host, fake)
-    f = r.findings[net_key("webd")]
-    assert (f.level, f.kind, f.known) == ("warn", "security", "hide")
-    assert f.text == "%s remote, no login, high impact: webd (exposed tcp/8443); a fix exists" % A
-    assert r.metrics["exposed"] == 1
-
-
-def test_exposed_through_a_tunnel_counts(tool, host, fake, monkeypatch):
-    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH), addr="127.0.0.1")
-    host.put("etc/t.toml", "[[proxies]]\nlocalPort = 8443\n")
-    host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
-    host.owned["/usr/bin/tunneld"] = "systemd"
-    assert "webd (exposed tunnel/8443)" in go(tool, host, fake).findings[net_key("webd")].text
-
-
-def test_exposed_low_is_no_finding(tool, host, fake):
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=LOW))
-    r = go(tool, host, fake, ["--detail"])
-    assert not r.findings and "unrated" not in r and r.metrics["known"] == 1
-
-
-def test_loopback_is_not_exposed(tool, host, fake):
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH), addr="127.0.0.1")
-    assert not go(tool, host, fake).findings
-
-
-def test_debian_unimportant_is_skipped(tool, host, fake):
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH, urgency="unimportant"))
-    r = go(tool, host, fake, ["--detail"])
-    assert not r.findings and "unrated" not in r
-
-
-def test_unrated_is_counted_and_reads_its_alias_once(tool, host, fake):
-    exposed_daemon(host, fake, record("GO-2026-1", name="webd", aliases=[A]), record("GHSA-aaaa-bbbb-cccc", name="webd", aliases=[B]))
-    fake.vulns[A] = {"id": A, "severity": [{"type": "CVSS_V3", "score": HIGH}]}
-    r = go(tool, host, fake, ["--detail"])
-    assert net_key("webd") in r.findings
-    assert not r.of("net", B) and "webd: 1 unrated" in r
-    assert sum(q[1].startswith("/v1/vulns/") for q in fake.requests) == 2
-    r = go(tool, host, fake, ["--detail"])
-    assert sum(q[1] == "/v1/vulns/" + A for q in fake.requests) == 2    # once a run
-
-
-def test_a_record_two_programs_expose_is_one_unrated_in_the_summary(tool, host, fake):
-    """The summary counts each record with no rating once; the detail's line counts it for each program it exposes."""
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd"))
-    host.running(51, "/usr/sbin/webd-admin", "webd")
-    host.ss += listener("0.0.0.0", 8444, "webd-admin", 51)
-    r = go(tool, host, fake, ["--detail"])
-    assert "- webd: 1 unrated, webd-admin: 1 unrated" in r.detail.splitlines()
-    assert r.card[0].endswith("; 1 unrated")
-
-
 # -- a daemon chrooted into a folder of the host's tree ----------------------------------------------------------------
 
 def chrooted_daemon(host, fake):
-    """`mdnsd` of package `mdnsd`, chrooted into /etc/mdnsd (as avahi chroots), listening beyond loopback and mapping
-    the host's libssl; its own CVE is rated high, libssl's is on the list."""
+    """`mdnsd` of package `mdnsd`, chrooted into /etc/mdnsd (as avahi chroots), mapping the host's libssl, whose CVE is
+    on the list."""
     openssl_on_kev(host, fake)
     host.package("mdnsd", "0.8-1")
     host.owned["/usr/sbin/mdnsd"] = "mdnsd"
     host.chrooted(90, "/usr/sbin/mdnsd", "etc/mdnsd")
     write_maps(host, 90, ["/usr/lib/libssl.so.3"])
-    host.ss = listener("0.0.0.0", 41353, "mdnsd", 90)
-    hit(fake, record("DEBIAN-" + B, name="mdnsd", vector=HIGH), name="mdnsd", version="0.8-1")
 
 
-def test_a_chrooted_daemon_runs_and_is_exposed_as_the_hosts(tool, host, fake):
+def test_a_chrooted_daemon_runs_as_the_hosts(tool, host, fake):
     """Judged by nothing before: not the host's (its root isn't pid 1's) and in no container, so libssl's known-exploited
-    CVE read "no service runs it" and the daemon's listener "Exposure not known"."""
+    CVE read "no service runs it"."""
     chrooted_daemon(host, fake)
-    r = go(tool, host, fake, ["--detail"])
-    assert kev_key("openssl") in r.findings and net_key("mdnsd", B) in r.findings
-    assert "mdnsd (exposed tcp/41353)" in r.findings[net_key("mdnsd", B)].text
-    assert "Exposure not known" not in r.text
-
-
-def test_a_chrooted_tunnel_program_is_still_in_a_root_of_its_own(tool, host, fake, monkeypatch):
-    """It names its config by the chroot's paths, so the tunnel reading keeps it out: its targets aren't known."""
-    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
-    host.chrooted(60, "/usr/bin/tunneld", "srv/tunnel", argv=["/usr/bin/tunneld", "-c", "/t.toml"])
-    host.owned["/usr/bin/tunneld"] = "systemd"
-    r = go(tool, host, fake, ["--detail"])
-    assert "Tunnel targets not known, so every listener here counts as exposed through it: tunneld (%s)" \
-        % hkinv.TUNNEL_OWN_ROOT in r.text
+    assert kev_key("openssl") in go(tool, host, fake).findings
 
 
 # -- a process in a root of its own, in pid 1's mount namespace ------------------------------------------------------
@@ -937,28 +804,24 @@ def test_a_chrooted_tunnel_program_is_still_in_a_root_of_its_own(tool, host, fak
 def browser_child(host, fake, **where):
     """Firefox's remote data decoder (comm `RDD Process`) in a root of its own (`where`: `World.own_root`'s, by default
     a packaged browser's sandboxed child's), the only process that maps libvpx, whose CVE is on the known-exploited
-    list; here it also listens beyond loopback, and the browser's package has a high-rated CVE of its own."""
+    list."""
     host.package("libvpx9", "1.13.0-1", source="libvpx")
     host.files["libvpx9"] = ["/usr/lib/x86_64-linux-gnu/libvpx.so.9"]
     hit(fake, record("DEBIAN-" + A, name="libvpx"), name="libvpx", version="1.13.0-1")
     fake.add_kev(A, "Google", "Chromium libvpx")
     host.package("firefox", "140.0-1")
     host.owned["/usr/lib/firefox/firefox"] = "firefox"
-    hit(fake, record("DEBIAN-" + B, name="firefox", vector=HIGH), name="firefox", version="140.0-1")
     host.own_root(80, "/usr/lib/firefox/firefox", comm="RDD Process", **where)
     write_maps(host, 80, ["/usr/lib/x86_64-linux-gnu/libvpx.so.9"])
-    host.ss = listener("0.0.0.0", 41353, "RDD Process", 80)
 
 
-def test_a_process_in_pid_1s_mount_namespace_runs_and_is_exposed_as_the_hosts(tool, host, fake):
+def test_a_process_in_pid_1s_mount_namespace_runs_as_the_hosts(tool, host, fake):
     """Judged by nothing before: its root link names a folder the host's tree holds nothing at (here an empty folder
     under the temp root; a real browser's is an exited helper's `/proc/<pid>/fdinfo`, the shape of the inventory's
-    second real-kernel test), so libvpx read "no service runs it" and the listener "Exposure not known"."""
+    second real-kernel test), so libvpx read "no service runs it"."""
     browser_child(host, fake)
     r = go(tool, host, fake, ["--detail"])
-    assert r.findings[kev_key("libvpx")].group == "cve:kev/libvpx"
-    assert "firefox (exposed tcp/41353)" in r.findings[net_key("firefox", B)].text
-    assert "1 known exploited, 1 of them running" in r and "Exposure not known" not in r
+    assert r.findings[kev_key("libvpx")].group == "cve:kev/libvpx" and "1 known exploited, 1 of them running" in r
 
 
 def test_a_process_in_a_root_and_mount_namespace_of_its_own_is_judged_by_nothing(tool, host, fake):
@@ -966,506 +829,6 @@ def test_a_process_in_a_root_and_mount_namespace_of_its_own_is_judged_by_nothing
     browser_child(host, fake, root=Path("/"), mount_ns="mnt:[4026532999]")
     r = go(tool, host, fake, ["--detail"])
     assert not r.findings and "1 known exploited, no service runs any" in r
-    assert "Exposure not known: RDD Process:41353" in r
-
-
-def test_a_tunnel_program_in_pid_1s_mount_namespace_off_its_root_is_still_in_a_root_of_its_own(tool, host, fake,
-                                                                                               monkeypatch):
-    """The tunnels are read before it becomes the host's: it names its config by its root's paths."""
-    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
-    host.own_root(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/t.toml"])
-    host.owned["/usr/bin/tunneld"] = "systemd"
-    r = go(tool, host, fake, ["--detail"])
-    assert "Tunnel targets not known, so every listener here counts as exposed through it: tunneld (%s)" \
-        % hkinv.TUNNEL_OWN_ROOT in r.text
-
-
-def container_with_programs(host, fake, name="svc", network="bridge", ports=None, pid=70, listens=True):
-    """A kept running container `name` whose main process `pid` runs webd (CVE A, high), which listens in the
-    container's own network namespace unless `listens` is False; libidle (CVE B, high) is in its image, run by none."""
-    root = host.container_root(name)
-    (root / "var/lib/dpkg/status").write_text(
-        "Package: webd\nStatus: install ok installed\nVersion: 2.0-1\n\n"
-        "Package: libidle\nStatus: install ok installed\nVersion: 3.0-1\n\n")
-    (root / "var/lib/dpkg/info").mkdir()
-    (root / "var/lib/dpkg/info/webd.list").write_text("/usr/sbin/webd\n")
-    (root / "var/lib/dpkg/info/libidle.list").write_text("/usr/lib/libidle.so\n")
-    docker(host, [ctr(name, pid=pid, network=network, ports=ports)])
-    host.proc(pid, "/usr/sbin/webd", root=root)
-    if listens:
-        listen_inside(host, pid)
-    for package, version in (("webd", "2.0-1"), ("libidle", "3.0-1")):
-        hit(fake, record("DEBIAN-" + (A if package == "webd" else B), eco="Debian:12", name=package, vector=HIGH),
-            name=package, version=version, eco="Debian:12")
-
-
-INODES = itertools.count(4430)
-
-
-def listen_inside(host, pid, port=443, table="tcp", addr=None, local=None):
-    """`pid` holding a listening socket in its own network namespace, as `hkinv.listens` reads it: TCP's, or an
-    unconnected UDP one for a `udp` table; on any address unless `addr` names one (`write_socket`). One socket a call."""
-    inode = next(INODES)
-    write_fds(host, pid, ["socket:[%d]" % inode])
-    write_socket(host, pid, inode, table, "07" if table.startswith("udp") else "0A", port, addr, local)
-
-
-def package_in(fake, root, package, path, cve=C):
-    """`package` 1.0-1 in the container at `root`, listing `path`, with a high-rated remote CVE `cve`."""
-    with (root / "var/lib/dpkg/status").open("a") as f:
-        f.write("Package: %s\nStatus: install ok installed\nVersion: 1.0-1\n\n" % package)
-    (root / "var/lib/dpkg/info").mkdir(exist_ok=True)
-    (root / ("var/lib/dpkg/info/%s.list" % package)).write_text(path + "\n")
-    hit(fake, record("DEBIAN-" + cve, eco="Debian:12", name=package, vector=HIGH), name=package, version="1.0-1",
-        eco="Debian:12")
-
-
-def program_in(host, fake, root, pid, exe, package, argv=None, cve=C):
-    """Process `pid` of the container at `root` running `exe`, which `package` lists (`package_in`). It listens on
-    nothing unless the test says so (`listen_inside`)."""
-    package_in(fake, root, package, exe, cve)
-    host.proc(pid, exe, argv=argv, root=root)
-
-
-def cron_beside(host, fake, pid=71):
-    """A cron daemon in the container `svc` (container_with_programs) beside its server: busybox, whose package has a
-    high-rated remote CVE (C); it listens on nothing."""
-    program_in(host, fake, host.root / "containers/svc", pid, "/bin/busybox", "busybox", argv=["/usr/sbin/crond", "-f"])
-
-
-PUBLISHED = {"443/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8443"}]}
-DNS = {"53/tcp": [{"HostIp": "0.0.0.0", "HostPort": "53"}], "53/udp": [{"HostIp": "0.0.0.0", "HostPort": "53"}]}
-
-
-def test_a_container_programs_enter_net_and_its_image_does_not(tool, host, fake):
-    container_with_programs(host, fake, ports=PUBLISHED)
-    r = go(tool, host, fake)
-    assert "webd (exposed tcp/8443)" in r.findings[net_key("container/svc")].text
-    assert not r.of("net", B)
-
-
-def test_a_host_network_container_programs_enter_net(tool, host, fake):
-    container_with_programs(host, fake, network="host")
-    host.ss = listener("0.0.0.0", 9443, "webd", 70)
-    assert "webd (exposed tcp/9443)" in go(tool, host, fake).findings[net_key("container/svc")].text
-
-
-@pytest.mark.parametrize("owned", [True, False], ids=["its package", "no package"])
-def test_a_bridge_container_counts_as_exposed_only_its_programs_that_listen(tool, host, fake, owned):
-    """A DNS container's shape (the user's pick, 2026-12-02, "Count only listeners"): its server listens on the
-    published port, TCP and UDP, in the container's network namespace and its cron daemon (busybox) beside it on
-    nothing, so busybox's package stays out of `net`. The server's package enters it; a server no package lists is
-    named, as before."""
-    container_with_programs(host, fake, ports=DNS, listens=False)
-    listen_inside(host, 70, 53)
-    listen_inside(host, 70, 53, "udp")
-    cron_beside(host, fake)
-    if not owned:
-        (host.root / "containers/svc/var/lib/dpkg/info/webd.list").write_text("/usr/sbin/other\n")
-    r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and not r.of("net", C) and not r.of("net", B) and "Exposure not known" not in r
-    if owned:
-        assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed tcp/53, udp/53) in container svc")
-    else:
-        assert not r.of("net", A) and "programs of svc" in r
-
-
-def test_a_host_network_container_counts_as_exposed_only_its_programs_that_listen(tool, host, fake):
-    container_with_programs(host, fake, network="host")
-    cron_beside(host, fake)
-    host.ss = listener("0.0.0.0", 9443, "webd", 70)
-    r = go(tool, host, fake, ["--detail"])
-    assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed tcp/9443) in container svc")
-    assert not r.of("net", C) and "Exposure not known" not in r
-
-
-@pytest.mark.parametrize("way", ["a published port", "a tunnel target"])
-def test_a_bridge_container_reached_with_no_process_found_listening_is_exposure_not_known(tool, host, fake,
-                                                                                          monkeypatch, way):
-    """No process found listening is no answer: nothing may listen there (a service not up yet), or the kernel holds
-    the socket, or the listener is a sandboxed child (none of its processes), or the reads failed. So the card says so
-    rather than counting nothing exposed."""
-    container_with_programs(host, fake, ports=PUBLISHED if way == "a published port" else None, listens=False)
-    if way == "a tunnel target":
-        tunnel_to_bridge(host, monkeypatch)
-    r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and "Exposure not known: svc" in r and not r.of("net", A)
-
-
-@pytest.mark.parametrize("listening", ["the app", "the owner"])
-def test_a_listener_on_a_containers_network_is_counted_where_it_runs(tool, host, fake, listening):
-    """A VPN container publishes the port of the app on its network (`network_mode: service:<vpn>`). The one whose
-    process listens is exposed, the other isn't, and neither is unknown: the listener was found on the network they
-    share."""
-    container_with_programs(host, fake, network="container:" + ctr_id("vpn-gw"), listens=listening == "the app")
-    program_in(host, fake, host.container_root("vpn-gw"), 80, "/usr/sbin/vpnd", "vpnd")
-    if listening == "the owner":
-        listen_inside(host, 80)
-    item = json.loads(host.answers[("docker", "inspect")][1]) + [ctr("vpn-gw", pid=80, ports=PUBLISHED)]
-    host.answers[("docker", "inspect")] = (0, json.dumps(item), "")
-    r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and "Exposure not known" not in r
-    if listening == "the app":
-        assert r.of("net", A) == {net_key("container/svc")} and not r.of("net", C)
-    else:
-        assert r.of("net", C) == {net_key("container/vpn-gw", C)} and not r.of("net", A)
-
-
-@pytest.mark.parametrize("listed", [True, False], ids=["its package", "no package"])
-def test_a_bridge_containers_listening_script_exposes_the_scripts_package_too(tool, host, fake, listed):
-    """A daemon that is a script (`python3 -u /usr/bin/appd`) listening in the container's network namespace: the
-    interpreter's package and the script's are both exposed, as on the host (`owned_exposure`), the script by the path
-    its command line gives inside the container, looked up in the container's own file lists. A script beside it that
-    listens on nothing (jobd) exposes nothing. A script no package lists (the image's own code) is named no more than on
-    the host, and credits no package for a file beside it (appd's package lists appd-ctl alone)."""
-    container_with_programs(host, fake, ports=PUBLISHED, listens=False)
-    root = host.root / "containers/svc"
-    program_in(host, fake, root, 72, "/usr/bin/python3.11", "python3.11", argv=["python3", "-u", "/usr/bin/appd"])
-    listen_inside(host, 72)
-    host.proc(73, "/usr/bin/python3.11", argv=["python3", "/usr/bin/jobd"], root=root)
-    package_in(fake, root, "jobd", "/usr/bin/jobd", cve=E)
-    package_in(fake, root, "appd", "/usr/bin/appd" if listed else "/usr/bin/appd-ctl", cve=D)
-    r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and "programs of svc" not in r and "Exposure not known" not in r and not r.of("net", E)
-    assert "python3.11 (exposed tcp/8443)" in r.findings[net_key("container/svc", C)].text
-    if listed:
-        assert r.of("net", D) == {net_key("container/svc", D)}
-        assert "appd (exposed tcp/8443)" in r.findings[net_key("container/svc", D)].text
-    else:
-        assert not r.of("net", D)
-
-
-def test_a_container_whose_file_lists_do_not_read_is_not_asked_for_its_programs(tool, host, fake):
-    container_with_programs(host, fake, ports=PUBLISHED)
-    (host.root / "containers/svc/var/lib/dpkg/info/webd.list").unlink()
-    r = go(tool, host, fake, ["--detail"])
-    assert "programs of svc" in r and r.rc == 0
-
-
-def test_a_container_on_anothers_network_counts_its_programs_on_the_owners_ports(tool, host, fake):
-    """An app behind a VPN container (`network_mode: service:<vpn>`): what reaches the owner's published port reaches it."""
-    container_with_programs(host, fake, network="container:" + ctr_id("vpn-gw"))
-    assert not go(tool, host, fake).of("net", A)    # its owner not listed: nothing reaches it
-    host.proc(80, "/usr/sbin/vpnd", root=host.container_root("vpn-gw", database=False))
-    item = json.loads(host.answers[("docker", "inspect")][1]) + [ctr("vpn-gw", pid=80, ports=PUBLISHED)]
-    host.answers[("docker", "inspect")] = (0, json.dumps(item), "")
-    r = go(tool, host, fake)
-    assert "webd (exposed tcp/8443)" in r.findings[net_key("container/svc")].text and not r.of("net", B)
-    assert r.of("net", A) == {net_key("container/svc")}    # of() answers (every other use of it is a negative one)
-
-
-def bridged_address(host):
-    """The container `svc` (container_with_programs) on a bridge of its own at 198.51.100.5, publishing no port."""
-    item = json.loads(host.answers[("docker", "inspect")][1])
-    item[0]["NetworkSettings"]["Networks"] = {"bridge": {"IPAddress": "198.51.100.5", "GlobalIPv6Address": ""}}
-    host.answers[("docker", "inspect")] = (0, json.dumps(item), "")
-
-
-def tunnel_to_bridge(host, monkeypatch, port=443):
-    """A tunnel whose target is the bridge address of the container `svc` (198.51.100.5), which publishes no port, on
-    `port`: by default the one its server listens on (`container_with_programs`)."""
-    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
-    host.put("etc/t.toml", '[[proxies]]\nlocalIP = "198.51.100.5"\nlocalPort = %d\n' % port)
-    host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
-    host.owned["/usr/bin/tunneld"] = "systemd"
-    bridged_address(host)
-
-
-def test_a_tunnel_target_at_a_containers_bridge_address_puts_its_programs_in_net(tool, host, fake, monkeypatch):
-    container_with_programs(host, fake)
-    assert not go(tool, host, fake).of("net", A)    # no port published, no tunnel: not exposed
-    tunnel_to_bridge(host, monkeypatch)
-    r = go(tool, host, fake)
-    assert r.rc == 0 and "webd (exposed tunnel/443)" in r.findings[net_key("container/svc")].text
-    assert not r.of("net", B)    # the image's other packages stay out, as for a published port
-
-
-def test_a_container_a_tunnel_reaches_whose_processes_are_not_seen_is_exposure_not_known(tool, host, fake, monkeypatch):
-    container_with_programs(host, fake)
-    tunnel_to_bridge(host, monkeypatch)
-    (host.root / "proc/70/exe").unlink()    # its root reads, its process isn't listed
-    assert "Exposure not known: svc" in go(tool, host, fake, ["--detail"])
-
-
-@pytest.mark.parametrize("published, unknown", [("0.0.0.0", True), ("127.0.0.1", False)])
-def test_a_container_whose_processes_are_not_seen_is_exposure_not_known_when_published_beyond_loopback(
-        tool, host, fake, published, unknown):
-    """Its process unseen, a container is "Exposure not known" only when something outside reaches it: a port published
-    on loopback reaches nothing outside unless a tunnel names its port or its address, as on the host
-    (`container_flags`)."""
-    container_with_programs(host, fake, ports={"443/tcp": [{"HostIp": published, "HostPort": "9443"}]})
-    (host.root / "proc/70/exe").unlink()    # its root reads, its process isn't listed
-    assert ("Exposure not known: svc" in go(tool, host, fake, ["--detail"])) == unknown
-
-
-def test_with_no_tunnel_programs_list_every_listener_counts_as_exposed_the_summary_names_it_and_the_run_stays_whole(
-        tool, host, fake, monkeypatch):
-    """The user's pick (2026-11-12), "Core ships frpc; missing = unknown": a missing list counts every listener as
-    exposed, as a tunnel whose targets aren't known does, so a loopback-only program's exposed CVE is a finding as for a
-    config the reader can't read; a list that says none runs is not."""
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH), addr="127.0.0.1")
-    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: None)
-    r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and "- " + hkinv.TUNNEL_NO_LIST in r.detail.splitlines() and "Not answered" not in r
-    assert r.card[0].endswith("; no tunnel list")
-    assert "webd (exposed tunnel/8443)" in r.findings[net_key("webd")].text
-    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: set())
-    r = go(tool, host, fake, ["--detail"])
-    assert hkinv.TUNNEL_NO_LIST not in r.text and "no tunnel list" not in r.card[0] and not r.of("net", A)
-
-
-def test_the_cve_detail_says_a_tunnels_config_changed_since_it_started_in_the_security_cards_words_and_the_summary_counts_it(
-        tool, host, fake, monkeypatch):
-    """The user's pick (2026-11-11), "Say so on the card", asked of the watch and not of one card: the CVE watch counts a
-    listener exposed through the config it reads, so it says when that config may not be what runs. A line, as the
-    Security card's (`hkinv.changed_line`, one answer): no finding, no key, no push. Since the pick of 2026-12-08 the line
-    is in the detail and the summary counts the tunnels it names."""
-    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH), addr="127.0.0.1")
-    host.put("etc/t.toml", "[[proxies]]\nlocalPort = 8443\n")
-    host.owned["/usr/bin/tunneld"] = "systemd"
-    argv = ["/usr/bin/tunneld", "-c", "/etc/t.toml"]
-    since_boot = time.clock_gettime(time.CLOCK_BOOTTIME)
-    tick = os.sysconf("SC_CLK_TCK")
-    host.proc(60, "/usr/bin/tunneld", argv=argv, start=int((since_boot - 60) * tick))    # the config was written just now
-    r = go(tool, host, fake, ["--detail"])
-    line = ("Tunnel config changed since the tunnel started, so what runs may differ (a restart clears this line, a reload "
-            "doesn't): tunneld (/usr/bin/tunneld -c /etc/t.toml)")
-    assert r.rc == 0 and "- " + line in r.detail.splitlines() and "webd (exposed tunnel/8443)" in r.findings[net_key("webd")].text
-    assert r.card[0].endswith("; 1 tunnel whose config changed since start")
-    shutil.rmtree(str(host.root / "proc/60"))
-    host.proc(60, "/usr/bin/tunneld", argv=argv, start=int((since_boot + 60) * tick))    # started after the file was written
-    again = go(tool, host, fake, ["--detail"])
-    assert "Tunnel config changed" not in again.text and "changed since start" not in again.card[0]
-    assert list(again.findings) == list(r.findings)    # words only: the same findings either way
-
-
-@pytest.mark.parametrize("state", ["a config that is not read", "no list"])
-def test_while_a_tunnels_targets_are_not_known_a_bridge_containers_programs_are_exposed_through_it(
-        tool, host, fake, monkeypatch, state):
-    """Every listener counts as exposed through such a tunnel (the user's picks, 2026-11-11 and 2026-11-12), and a
-    container's own listeners are in its own namespace, so the container counts as `tunnel/*` whatever it publishes, as
-    the host's own do."""
-    container_with_programs(host, fake)
-    bridged_address(host)
-    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"} if state != "no list" else None)
-    if state != "no list":
-        host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/gone.toml"])
-        host.owned["/usr/bin/tunneld"] = "systemd"
-    r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and "webd (exposed tunnel/*)" in r.findings[net_key("container/svc")].text
-    assert not r.of("net", B)    # the image's other packages stay out, as for a published port
-    (host.root / "proc/70/exe").unlink()    # its root reads, its process isn't listed
-    assert "Exposure not known: svc" in go(tool, host, fake, ["--detail"])
-
-
-# -- which way into a container leads to which listener ----------------------------------------------------------------
-
-WAYS_IN = {"443/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8443"}], "80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}],
-           "53/udp": [{"HostIp": "0.0.0.0", "HostPort": "53"}]}
-
-
-def admind_beside(host, fake, **where):
-    """admind (its package's CVE C high) in the container `svc` (container_with_programs) beside its server, listening
-    as `where` says (`listen_inside`)."""
-    program_in(host, fake, host.root / "containers/svc", 71, "/usr/sbin/admind", "admind")
-    listen_inside(host, 71, **where)
-
-
-@pytest.mark.parametrize("where, how", [
-    (dict(port=80), "tcp/8080"), (dict(port=53, table="udp"), "udp/53"), (dict(port=80, table="tcp6", addr="::"), "tcp/8080"),
-    (dict(port=9000), None), (dict(port=80, addr="127.0.0.1"), None), (dict(port=80, table="tcp6", addr="::1"), None),
-    (dict(port=53), None), (dict(port=80, table="udp"), None),
-    (dict(local="ZZZZZZZZ:0050"), "tcp/8080, tcp/8443, udp/53")],
-    ids=["a published port", "udp", "IPv6 on ::", "an unpublished port", "loopback", "IPv6 loopback",
-         "tcp on a udp port", "udp on a tcp port", "an address that doesn't read"])
-def test_a_containers_process_is_exposed_through_the_published_ports_that_lead_to_its_listener(tool, host, fake, where,
-                                                                                                how):
-    """Docker's NAT and its proxy, and podman's bridge, deliver a published port to the container's own address on its
-    container port: webd on 443 is reached through 8443 alone, and admind through the port it listens on, never on
-    loopback alone. A listener whose port doesn't read counts through every way in, as before."""
-    container_with_programs(host, fake, ports=WAYS_IN)
-    admind_beside(host, fake, **where)
-    r = go(tool, host, fake, ["--detail"])
-    if how:
-        assert r.findings[net_key("container/svc", C)].text.endswith(": admind (exposed %s) in container svc" % how)
-    else:
-        assert not r.of("net", C)
-    assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed tcp/8443) in container svc")
-    assert r.rc == 0 and "Exposure not known" not in r
-
-
-def test_a_process_listening_on_several_ports_is_exposed_through_the_ways_in_that_lead_to_each(tool, host, fake):
-    """Each listener is matched on its own: webd on loopback 80 is not reached through 8080, on 443 it is through 8443,
-    and on 9000 no published port leads to it."""
-    container_with_programs(host, fake, ports=dict(PUBLISHED, **{"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}]}),
-                            listens=False)
-    listen_inside(host, 70, 80, addr="127.0.0.1")
-    listen_inside(host, 70, 443)
-    listen_inside(host, 70, 9000)
-    r = go(tool, host, fake, ["--detail"])
-    assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed tcp/8443) in container svc")
-    assert r.rc == 0 and "Exposure not known" not in r
-
-
-@pytest.mark.parametrize("bindings, how", [
-    ({"web/tcp": [{"HostIp": "0.0.0.0", "HostPort": "9000"}]}, "tcp/9000"),
-    ({"9/sctp": [{"HostIp": "0.0.0.0", "HostPort": "9"}]}, "sctp/9")], ids=["no container port", "sctp"])
-def test_a_published_port_whose_listener_cant_be_told_leads_to_every_listener(tool, host, fake, bindings, how):
-    """A binding whose container port doesn't read, or whose protocol's listeners aren't read, counts for every listener
-    in the container, loopback ones too, as before: which it leads to can't be told."""
-    container_with_programs(host, fake, ports=dict(PUBLISHED, **bindings))
-    admind_beside(host, fake, port=80, addr="127.0.0.1")
-    r = go(tool, host, fake)
-    both = ", ".join(sorted([how, "tcp/8443"]))
-    assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed %s) in container svc" % both)
-    assert r.findings[net_key("container/svc", C)].text.endswith(": admind (exposed %s) in container svc" % how)
-
-
-@pytest.mark.parametrize("where, exposed", [(dict(port=443), True), (dict(port=443, table="udp"), True),
-                                            (dict(port=9000), False), (dict(port=443, addr="127.0.0.1"), False)],
-                         ids=["its port", "its port, udp", "another port", "loopback"])
-def test_a_tunnel_target_at_a_containers_address_leads_to_the_listeners_on_its_port(tool, host, fake, monkeypatch,
-                                                                                    where, exposed):
-    """frp dials the container's address on the target's port, either protocol (the tunnel match doesn't read which):
-    webd on 443 is reached, and admind as it listens."""
-    container_with_programs(host, fake)
-    tunnel_to_bridge(host, monkeypatch, port=443)
-    admind_beside(host, fake, **where)
-    r = go(tool, host, fake)
-    assert "webd (exposed tunnel/443)" in r.findings[net_key("container/svc")].text
-    assert (net_key("container/svc", C) in r.findings) == exposed
-    if exposed:
-        assert "admind (exposed tunnel/443)" in r.findings[net_key("container/svc", C)].text
-
-
-def test_while_a_tunnels_targets_are_not_known_a_containers_loopback_listener_is_exposed_through_it(tool, host, fake,
-                                                                                                    monkeypatch):
-    """Such a tunnel may run in the container's own network namespace (a listed tunnel program in a container makes
-    the targets not known, hkinv.read_tunnels), where it reaches loopback: every listener counts through `tunnel/*`."""
-    container_with_programs(host, fake, ports=PUBLISHED)
-    bridged_address(host)
-    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: None)
-    admind_beside(host, fake, port=80, addr="127.0.0.1")
-    r = go(tool, host, fake)
-    assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed tcp/8443, tunnel/*) in container svc")
-    assert r.findings[net_key("container/svc", C)].text.endswith(": admind (exposed tunnel/*) in container svc")
-
-
-def test_a_listener_on_an_owners_network_is_exposed_only_through_the_ports_that_lead_to_it(tool, host, fake):
-    """A VPN container publishes the port of the app on its network; its own client listens on its tunnel's UDP port,
-    which no published port leads to, so the client is not exposed and the app is."""
-    container_with_programs(host, fake, network="container:" + ctr_id("vpn-gw"))
-    program_in(host, fake, host.container_root("vpn-gw"), 80, "/usr/sbin/vpnd", "vpnd")
-    listen_inside(host, 80, 51820, "udp")
-    item = json.loads(host.answers[("docker", "inspect")][1]) + [ctr("vpn-gw", pid=80, ports=PUBLISHED)]
-    host.answers[("docker", "inspect")] = (0, json.dumps(item), "")
-    r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and "Exposure not known" not in r and not r.of("net", C)
-    assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed tcp/8443) in container svc")
-
-
-def test_a_container_reached_where_nothing_listens_is_exposure_not_known_whatever_listens_elsewhere(tool, host, fake):
-    """Its server listens on loopback alone, which the published port doesn't reach, and admind beside it on a port
-    no way in leads to: no process is exposed, and what the port leads to can't be told (a sandboxed child, a service
-    not up yet), so the card says so."""
-    container_with_programs(host, fake, ports=PUBLISHED, listens=False)
-    listen_inside(host, 70, 443, addr="127.0.0.1")
-    admind_beside(host, fake, port=9000)
-    r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and "Exposure not known: svc" in r and not r.of("net", A) and not r.of("net", C)
-
-
-VPN = {"lo": "ether", "eth0": "ether", "tun0": "tun"}    # an OpenVPN client's container (World.interfaces)
-
-
-@pytest.mark.parametrize("kind, exposed", [("tun", True), ("wireguard", True), ("ovpn", True), ("tap", False),
-                                           ("tailnet", False)])
-def test_a_containers_listener_behind_a_vpn_interface_is_exposed_through_it(tool, host, fake, kind, exposed):
-    """The user's pick, 2026-12-05 ("count it as exposed"): a VPN client's forwarded port leads into the container's
-    network from the internet, and which port it forwards isn't read, so every listener there beyond loopback counts,
-    as `vpn/*`, with no port published. A tap or the tailnet's interface is no such way in."""
-    container_with_programs(host, fake)
-    name = "tailscale0" if kind == "tailnet" else "vpn0"
-    host.interfaces(70, host.root / "containers/svc", {"lo": "ether", "eth0": "ether", name: kind})
-    r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and "Exposure not known" not in r and not r.of("net", B)
-    if exposed:
-        assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed vpn/*) in container svc")
-    else:
-        assert not r.of("net", A)
-
-
-def test_behind_a_vpn_a_loopback_listener_is_not_exposed_and_one_beyond_it_is(tool, host, fake):
-    """webd listens on loopback alone, which the VPN's interface doesn't reach; admind on all addresses, TCP and UDP,
-    which it does. The published port still leads to 443 alone."""
-    container_with_programs(host, fake, ports=PUBLISHED, listens=False)
-    listen_inside(host, 70, 443, addr="127.0.0.1")
-    admind_beside(host, fake, port=41234)
-    listen_inside(host, 71, 41234, "udp")
-    host.interfaces(70, host.root / "containers/svc", VPN)
-    r = go(tool, host, fake, ["--detail"])
-    assert r.findings[net_key("container/svc", C)].text.endswith(": admind (exposed vpn/*) in container svc")
-    assert r.rc == 0 and not r.of("net", A) and "Exposure not known" not in r
-
-
-@pytest.mark.parametrize("table, addr, exposed", [("tcp6", "::", True), ("udp6", "::", True), ("tcp6", "::1", False),
-                                                  ("udp6", "::1", False)])
-def test_behind_a_vpn_an_ipv6_listener_on_every_address_counts_and_one_on_loopback_doesnt(tool, host, fake, table,
-                                                                                          addr, exposed):
-    """On `::`, every address, the VPN's interface reaches it; on `::1` alone, loopback, it doesn't, and with nothing
-    else listening the container reads `Exposure not known`."""
-    container_with_programs(host, fake, listens=False)
-    listen_inside(host, 70, 41234, table, addr)
-    host.interfaces(70, host.root / "containers/svc", VPN)
-    r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and bool(r.of("net", A)) is exposed and ("Exposure not known: svc" in r) is not exposed
-    if exposed:
-        assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed vpn/*) in container svc")
-
-
-@pytest.mark.parametrize("how", ["not seen", "on the host's root"])
-def test_a_vpn_containers_unseen_process_is_exposure_not_known(tool, host, fake, how):
-    """A container whose main process isn't seen, or runs on the host's root, has no processes of its own to judge:
-    one a VPN interface reaches, publishing nothing, reads `Exposure not known`, as one a published port reaches. The
-    host's own processes are not its: a host daemon's listener counts nothing for it."""
-    container_with_programs(host, fake)
-    root = host.root / "containers/svc"
-    if how == "not seen":
-        (host.root / "proc/70/exe").unlink()    # its root reads, its process isn't listed
-    else:
-        shutil.rmtree(str(host.root / "proc/70"))
-        host.proc(70, "/usr/sbin/webd")
-        host.put("var/lib/dpkg/status", "Package: webd\nStatus: install ok installed\nVersion: 2.0-1\n\n")
-        listen_inside(host, 1, 22)    # a host daemon on that root, beyond loopback
-        root = host.root
-    host.interfaces(70, root, VPN)
-    assert "Exposure not known: svc" in go(tool, host, fake, ["--detail"])
-
-
-def test_an_app_on_a_vpn_containers_network_is_exposed_through_the_vpn(tool, host, fake):
-    """An app behind a VPN container (`network_mode: service:<vpn>`), publishing nothing: its listener counts through
-    the VPN, and so does the VPN client's own socket beyond loopback (every listener there, as the user's pick says)."""
-    container_with_programs(host, fake, network="container:" + ctr_id("vpn-gw"))
-    gateway = host.container_root("vpn-gw")
-    program_in(host, fake, gateway, 80, "/usr/sbin/vpnd", "vpnd")
-    listen_inside(host, 80, 41194, "udp")
-    item = json.loads(host.answers[("docker", "inspect")][1]) + [ctr("vpn-gw", pid=80)]
-    host.answers[("docker", "inspect")] = (0, json.dumps(item), "")
-    host.interfaces(80, gateway, VPN)
-    host.interfaces(70, host.root / "containers/svc", VPN)    # the same network: the kernel shows it to both
-    r = go(tool, host, fake, ["--detail"])
-    assert r.findings[net_key("container/svc")].text.endswith(": webd (exposed vpn/*) in container svc")
-    assert r.findings[net_key("container/vpn-gw", C)].text.endswith(": vpnd (exposed vpn/*) in container vpn-gw")
-    assert r.rc == 0 and "Exposure not known" not in r
-
-
-def test_a_host_network_containers_vpn_interface_is_the_hosts_and_changes_nothing(tool, host, fake):
-    container_with_programs(host, fake, network="host")
-    host.interfaces(70, host.root / "containers/svc", VPN)
-    host.ss = listener("0.0.0.0", 9443, "webd", 70)
-    assert go(tool, host, fake).findings[net_key("container/svc")].text.endswith(
-        ": webd (exposed tcp/9443) in container svc")
 
 
 @pytest.fixture
@@ -1478,28 +841,6 @@ def watch(tmp_path):
     yield e
     e.close()
     e.store.close()
-
-
-def test_a_high_rated_remote_cve_behind_a_vpn_pushes_as_exposed(tool, host, fake, watch):
-    """Through the real Engine, as for any `net` item: the first whole run is the silent baseline, and the VPN's
-    interface turning up makes webd's CVE a new exposed item, which pushes."""
-    container_with_programs(host, fake)
-    first = go(tool, host, fake)
-    assert first.rc == 0 and not first.of("net", A)
-    feed(watch, "cve", "hub", [], extra=first.text, step=SIX_H)
-    host.interfaces(70, host.root / "containers/svc", VPN)
-    feed(watch, "cve", "hub", [], extra=go(tool, host, fake).text, step=SIX_H)
-    wait(watch)
-    [(kind, text)] = [c[:2] for c in calls(watch)]
-    assert kind == "security" and text.startswith("hub: %s remote, no login, high impact: webd (exposed vpn/*)" % A)
-
-
-def test_exposure_that_cannot_be_told_is_counted_not_clear(tool, host, fake):
-    """The summary counts what the detail's line lists, which is no program here: a socket the kernel holds."""
-    host.ss = "tcp LISTEN 0 64 0.0.0.0:41049 0.0.0.0:*\n"    # the kernel's: no process
-    r = go(tool, host, fake, ["--detail"])
-    assert "- Exposure not known: kernel:41049" in r.detail.splitlines()
-    assert r.card[0].endswith("; 1 with exposure not known")
 
 
 # -- one finding per CVE ---------------------------------------------------------------------------------------------
@@ -1517,17 +858,18 @@ def go_program(host, fake, tmp_path, *records, module="example.com/tool", versio
     return exe
 
 
-def test_ghsa_and_go_ids_are_one_cve(tool, host, fake):
-    exposed_daemon(host, fake, record("GO-2026-1", name="webd", aliases=[A]),
-                   record("GHSA-aaaa-bbbb-cccc", name="webd", aliases=[A], vector=HIGH))
+def test_ghsa_and_go_ids_are_one_cve(tool, host, fake, tmp_path):
+    go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A]),
+               record("GHSA-aaaa-bbbb-cccc", eco="Go", name="example.com/tool", aliases=[A]))
+    fake.add_kev(A)
     r = go(tool, host, fake)
-    assert [k for k in r.findings] == [net_key("webd")] and r.metrics["known"] == 1    # rated by the better record
+    assert list(r.findings) == [kev_key("program/server")] and r.metrics["known"] == 1
 
 
 def test_id_with_no_cve_alias_keys_by_itself(tool, host, fake):
-    exposed_daemon(host, fake, record("GHSA-aaaa-bbbb-cccc", name="webd", vector=HIGH))
-    r = go(tool, host, fake, ["--detail"])
-    assert net_key("webd", "GHSA-aaaa-bbbb-cccc") in r.findings and "; 1 advisory names no CVE" in r.card[0]
+    webd_runs(host, fake, record("GHSA-aaaa-bbbb-cccc", name="webd"))
+    r = go(tool, host, fake, ["--detail", "rows=all"])
+    assert "webd 1.0-1 (Debian:13): GHSA-aaaa-bbbb-cccc" in r and "; 1 advisory names no CVE" in r.card[0]
 
 
 def test_usn_cves_count_for_kev_and_an_advisory_with_none_is_counted(tool, host, fake):
@@ -1558,38 +900,41 @@ def test_a_new_place_is_a_member_of_its_own_and_leaves_the_others_words(tool, ho
 
 
 def test_expected_item_prints_no_finding_and_counts(tool, host, fake):
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH))
-    r = go(tool, host, fake, ["expected=%s,other" % net_key("webd")])
+    webd_runs(host, fake, record("DEBIAN-" + A, name="webd"))
+    fake.add_kev(A)
+    r = go(tool, host, fake, ["expected=%s,other" % kev_key("webd")])
     assert not r.findings and "1 expected" in r
 
 
-def test_expected_on_one_tier_leaves_the_other(tool, host, fake):
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH))
-    host.files["webd"] = ["/usr/sbin/webd"]
+# -- one group per carrier -------------------------------------------------------------------------------------------
+
+HEAD = "CVEs known exploited: webd"
+
+
+def two_cves(host, fake):
+    webd_runs(host, fake, record("DEBIAN-" + A, name="webd"), record("DEBIAN-" + B, name="webd"))
     fake.add_kev(A)
-    assert list(go(tool, host, fake, ["expected=" + net_key("webd")]).findings) == [kev_key("webd")]
+    fake.add_kev(B)
 
 
-# -- one group per carrier and tier ----------------------------------------------------------------------------------
-
-NET_HEAD = "CVEs remote, no login, high impact: webd (exposed tcp/8443)"
-
-
-def test_exposed_cves_of_one_program_are_one_group(tool, host, fake):
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH), record("DEBIAN-" + B, name="webd", vector=HIGH))
+def test_the_cves_of_one_package_are_one_group(tool, host, fake):
+    two_cves(host, fake)
     r = go(tool, host, fake)
-    assert set(r.findings) == {net_key("webd"), net_key("webd", B)}
-    assert {(f.group, f.head) for f in r.findings.values()} == {("cve:net/webd", NET_HEAD)}
-    assert "```status security known=hide again=warn group\nwarn [cve:net/webd] " + NET_HEAD in r and not r.parsed.bad_lines
+    assert set(r.findings) == {kev_key("webd"), kev_key("webd", B)}
+    assert {(f.group, f.head) for f in r.findings.values()} == {("cve:kev/webd", HEAD)}
+    assert "```status security known=hide again=warn group\nwarn [cve:kev/webd] " + HEAD in r and not r.parsed.bad_lines
 
 
-def test_known_exploited_is_a_group_of_its_own(tool, host, fake):
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH))
-    host.files["webd"] = ["/usr/sbin/webd"]
-    fake.add_kev(A)
-    r = go(tool, host, fake)
-    assert r.findings[kev_key("webd")].group == "cve:kev/webd" and r.findings[net_key("webd")].group == "cve:net/webd"
-    assert r.text.count("again=warn group") == 2
+def test_a_remote_flaw_nobody_is_known_to_exploit_is_a_count_and_no_finding(tool, host, fake):
+    """However exposed its program is (the user's pick, 2026-12-24, "End it"): it comes with the nightly update, and only
+    a flaw known to be exploited pushes."""
+    webd_runs(host, fake, dict(record("DEBIAN-" + A, name="webd", fixed="1.0-2"),
+                               severity=[{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}]))
+    host.ss = listener("0.0.0.0", 8443, "webd", 50)
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 0 and not r.findings and r.card == ["Asked 4 of 4; 1 more not asked; none known exploited; 1 known CVE, "
+                                                       "0 read, 0 with a fix"]
+    assert "webd 1.0-1 (Debian:13): 1" in r and set(r.metrics) == {"kev", "known"} and "expos" not in r.text
 
 
 def test_a_kev_in_a_container_groups_by_the_container(tool, host, fake):
@@ -1601,13 +946,13 @@ def test_a_kev_in_a_container_groups_by_the_container(tool, host, fake):
 
 
 def three_carriers(host, fake, tmp_path):
-    """One CVE, rated high, exposed in three things to fix: the host's package `webd` (tcp/8443), the Go program
-    `server` (tcp/41700) and the container `svc`'s `webd` (9443 published to everyone)."""
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH))
-    daemon_ss = host.ss
-    go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A], vector=HIGH))
-    host.ss += daemon_ss
-    container_with_programs(host, fake, ports={"443/tcp": [{"HostIp": "0.0.0.0", "HostPort": "9443"}]})
+    """One CVE on the list, live in three things to fix: the host's package `webd`, the Go program `server` and the
+    container `svc`, whose server maps its libc6."""
+    webd_runs(host, fake, record("DEBIAN-" + A, name="webd"))
+    go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A]))
+    docker(host, [ctr("svc", pid=70)])
+    kept(host, "c", 70)
+    libc_on_kev(fake)
 
 
 def test_a_cve_on_a_host_package_a_go_program_and_a_container_is_three_members_in_three_groups(tool, host, fake,
@@ -1615,14 +960,11 @@ def test_a_cve_on_a_host_package_a_go_program_and_a_container_is_three_members_i
     three_carriers(host, fake, tmp_path)
     r = go(tool, host, fake)
     assert {k: (f.group, f.head) for k, f in r.findings.items()} == {
-        net_key("webd"): ("cve:net/webd", "CVEs remote, no login, high impact: webd (exposed tcp/8443)"),
-        net_key("program/server"): ("cve:net/program/server",
-                                    "CVEs remote, no login, high impact: server (exposed tcp/41700)"),
-        net_key("container/svc"): ("cve:net/container/svc",
-                                   "CVEs remote, no login, high impact: webd (exposed tcp/9443) in container svc")}
-    assert r.findings[net_key("container/svc")].text == \
-        "%s remote, no login, high impact: webd (exposed tcp/9443) in container svc" % A
-    assert r.text.count("again=warn group") == 3 and r.metrics["exposed"] == 1    # the card's counts stay per CVE
+        kev_key("webd"): ("cve:kev/webd", "CVEs known exploited: webd"),
+        kev_key("program/server"): ("cve:kev/program/server", "CVEs known exploited: server"),
+        kev_key("container/svc"): ("cve:kev/container/svc", "CVEs known exploited: container svc")}
+    assert r.findings[kev_key("container/svc")].text == "%s known exploited (GNU glibc): libc6 2.36-9 in container svc" % A
+    assert r.text.count("again=warn group") == 3 and r.metrics["kev"] == 1    # the card's counts stay per CVE
 
 
 def test_a_carrier_that_stops_leaves_the_others_keys_and_groups_as_they_were(tool, host, fake, tmp_path):
@@ -1630,10 +972,10 @@ def test_a_carrier_that_stops_leaves_the_others_keys_and_groups_as_they_were(too
     groups, and only its own member is gone."""
     three_carriers(host, fake, tmp_path)
     before = {k: f.group for k, f in go(tool, host, fake).findings.items()}
-    assert set(before) == {net_key("webd"), net_key("program/server"), net_key("container/svc")}
+    assert set(before) == {kev_key("webd"), kev_key("program/server"), kev_key("container/svc")}
     shutil.rmtree(str(host.root / ("proc/%d" % GO_PID)))    # the Go program stops
     after = {k: f.group for k, f in go(tool, host, fake).findings.items()}
-    assert after == {k: g for k, g in before.items() if k != net_key("program/server")}
+    assert after == {k: g for k, g in before.items() if k != kev_key("program/server")}
 
 
 def test_a_package_and_a_program_of_one_name_are_two_carriers(tool, host, fake, tmp_path):
@@ -1646,10 +988,10 @@ def test_a_package_and_a_program_of_one_name_are_two_carriers(tool, host, fake, 
     hit(fake, record("DEBIAN-" + A, name="server"), name="server", version="1.0-1")
     fake.add_kev(A)
     r = go(tool, host, fake)
-    assert r.of("kev", A) == {kev_key("server"), kev_key("program/server")}
-    assert {r.findings[k].group for k in r.of("kev", A)} == {"cve:kev/server", "cve:kev/program/server"}
-    assert go(tool, host, fake, ["expected=" + kev_key("program/server")]).of("kev", A) == {kev_key("server")}
-    assert go(tool, host, fake, ["expected=" + kev_key("server")]).of("kev", A) == {kev_key("program/server")}
+    assert r.of(A) == {kev_key("server"), kev_key("program/server")}
+    assert {r.findings[k].group for k in r.of(A)} == {"cve:kev/server", "cve:kev/program/server"}
+    assert go(tool, host, fake, ["expected=" + kev_key("program/server")]).of(A) == {kev_key("server")}
+    assert go(tool, host, fake, ["expected=" + kev_key("server")]).of(A) == {kev_key("program/server")}
 
 
 def test_a_container_that_newly_loads_a_told_cve_is_a_new_key(tool, host, fake):
@@ -1662,36 +1004,24 @@ def test_a_container_that_newly_loads_a_told_cve_is_a_new_key(tool, host, fake):
     assert set(go(tool, host, fake).findings) - told == {kev_key("container/one")}
 
 
-def source_daemons(host, fake, *daemons):
-    """Each of `daemons`, (program, binary package, port), a host package built from the source `samba`, running and
-    exposed beyond loopback; one CVE on the source, rated high."""
-    for pid, (program, package, port) in enumerate(daemons, 51):
+def test_two_programs_of_one_source_are_one_member_named_by_the_source(tool, host, fake):
+    """smbd and nmbd are built from one source: one update fixes both, so one case, not two, named by the source and
+    neither by a program nor by a binary package."""
+    for pid, (program, package) in enumerate((("smbd", "samba-smb"), ("nmbd", "samba-nmb")), 51):
         host.package(package, "4.1-1", source="samba")
+        host.files[package] = ["/usr/sbin/" + program]
         host.running(pid, "/usr/sbin/" + program, package)
-        host.ss += listener("0.0.0.0", port, program, pid)
-    hit(fake, record("DEBIAN-" + A, name="samba", vector=HIGH), name="samba", version="4.1-1")
-
-
-def test_two_exposed_programs_of_one_source_are_one_member_named_by_the_source(tool, host, fake):
-    """smbd and nmbd are built from one source: one update fixes both, so one case, not two."""
-    source_daemons(host, fake, ("smbd", "samba-smb", 445), ("nmbd", "samba-nmb", 139))
+    hit(fake, record("DEBIAN-" + A, name="samba"), name="samba", version="4.1-1")
+    fake.add_kev(A)
     r = go(tool, host, fake)
-    f = r.findings[net_key("samba")]
-    assert set(r.findings) == {net_key("samba")} and f.group == "cve:net/samba"
-    assert f.head == "CVEs remote, no login, high impact: nmbd (exposed tcp/139), smbd (exposed tcp/445)"
-
-
-def test_an_exposed_program_is_named_by_its_packages_source_not_by_the_program_or_the_package(tool, host, fake):
-    source_daemons(host, fake, ("smbd", "samba-smb", 445))
-    r = go(tool, host, fake)
-    assert set(r.findings) == {net_key("samba")}    # neither `smbd` nor `samba-smb`
-    assert r.findings[net_key("samba")].group == "cve:net/samba"
+    assert set(r.findings) == {kev_key("samba")}
+    assert (r.findings[kev_key("samba")].group, r.findings[kev_key("samba")].head) == ("cve:kev/samba", "CVEs known exploited: samba")
 
 
 def test_expected_on_one_carrier_leaves_the_other(tool, host, fake, tmp_path):
     three_carriers(host, fake, tmp_path)
-    r = go(tool, host, fake, ["expected=" + net_key("program/server")])
-    assert set(r.findings) == {net_key("webd"), net_key("container/svc")} and "1 expected" in r
+    r = go(tool, host, fake, ["expected=" + kev_key("program/server")])
+    assert set(r.findings) == {kev_key("webd"), kev_key("container/svc")} and "1 expected" in r
 
 
 # What a key's parts can be: names, each tried as a host package's, a program's and a container's, one called `container`
@@ -1704,18 +1034,17 @@ def test_every_member_key_is_its_group_key_a_colon_and_its_id_and_reads_back_alo
     keys = {}
     heads = ("", tool.PROGRAM, tool.CONTAINER)    # a host package, a program no package owns, a kept container
     assert len(set(heads)) == 3    # three different heads: an empty PROGRAM would pass the clash check below
-    for tier in ("kev", "net"):
-        for name in NAMES:
-            for head in heads:
-                part = tool.carrier(name, head)
-                group = "cve:%s/%s" % (tier, part)
-                assert blocks.GROUP_KEY.fullmatch(group) and ":" not in part and part.count("/") == head.count("/"), group
-                for ident in IDS:
-                    key = tool.member_key(tier, part, ident)
-                    assert key == group + ":" + ident and tool.group_of(key) == group
-                    keys.setdefault(key, []).append((tier, name, head, ident))
-    clashes = {k: v for k, v in keys.items() if len({(t, h, i) for t, _, h, i in v}) > 1}
-    assert clashes == {}    # no package is a program or a container, no tier is another, no ID is another
+    for name in NAMES:
+        for head in heads:
+            part = tool.carrier(name, head)
+            group = "cve:kev/" + part
+            assert blocks.GROUP_KEY.fullmatch(group) and ":" not in part and part.count("/") == head.count("/"), group
+            for ident in IDS:
+                key = tool.member_key(part, ident)
+                assert key == group + ":" + ident and tool.group_of(key) == group
+                keys.setdefault(key, []).append((head, ident))
+    clashes = {k: v for k, v in keys.items() if len(set(v)) > 1}
+    assert clashes == {}    # no package is a program or a container, no ID is another
     assert len(tool.carrier("x" * 500, tool.CONTAINER)) == len("container/") + tool.GROUP_NAME_MAX
     assert len("cve:kev/" + tool.carrier("x" * 500, tool.CONTAINER)) == 121    # GROUP_KEY's own limit
     assert max(len(h) for h in heads) == len(tool.CONTAINER)    # the longest head is what GROUP_NAME_MAX is sized for
@@ -1728,10 +1057,10 @@ def test_a_carrier_names_that_differ_only_outside_our_set_are_one(tool):
 
 
 def test_a_program_name_stays_inside_the_group_key(tool):
-    group = "cve:net/" + tool.carrier("we]b d:x/y\u00e9")
-    assert blocks.GROUP_KEY.fullmatch(group) and group.count("/") == 1 and group == "cve:net/we_b_d_x_y_"
+    group = "cve:kev/" + tool.carrier("we]b d:x/y\u00e9")
+    assert blocks.GROUP_KEY.fullmatch(group) and group.count("/") == 1 and group == "cve:kev/we_b_d_x_y_"
     report = tool.Report()
-    report.status("warn", "text", key=tool.member_key("net", "we_b_d_x_y_", A), kind="security", group=(group, "CVEs: we]b d"))
+    report.status("warn", "text", key=tool.member_key("we_b_d_x_y_", A), kind="security", group=(group, "CVEs: we]b d"))
     out = io.StringIO()
     report.emit(out)
     parsed = blocks.parse(out.getvalue())
@@ -1739,11 +1068,11 @@ def test_a_program_name_stays_inside_the_group_key(tool):
 
 
 def test_a_tapped_cve_leaves_the_group_as_it_was(tool, host, fake):
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH), record("DEBIAN-" + B, name="webd", vector=HIGH))
-    untapped = go(tool, host, fake).findings[net_key("webd", B)]
-    r = go(tool, host, fake, ["expected=" + net_key("webd")])
-    assert list(r.findings) == [net_key("webd", B)] and "1 expected" in r
-    assert (r.findings[net_key("webd", B)].group, r.findings[net_key("webd", B)].head) == (untapped.group, untapped.head)
+    two_cves(host, fake)
+    untapped = go(tool, host, fake).findings[kev_key("webd", B)]
+    r = go(tool, host, fake, ["expected=" + kev_key("webd")])
+    assert list(r.findings) == [kev_key("webd", B)] and "1 expected" in r
+    assert (r.findings[kev_key("webd", B)].group, r.findings[kev_key("webd", B)].head) == (untapped.group, untapped.head)
 
 
 # -- what's asked ----------------------------------------------------------------------------------------------------
@@ -1866,34 +1195,6 @@ def test_two_binaries_of_one_source_rpm_are_one_carrier(tool, host, fake):
     assert set(r.findings) == {key} and r.findings[key].group == "cve:kev/kernel"
     assert "kernel %s" % ROCKY_KERNEL in r.findings[key].text and "kernel-core %s" % ROCKY_KERNEL in r.findings[key].text
     assert r.findings[key].head == "CVEs known exploited: kernel, kernel-core"
-
-
-def test_an_exposed_binary_of_a_source_rpm_is_the_source_carrier_on_the_network_tier(tool, host, fake):
-    """The same rule as the known-exploited tier's: sshd runs from openssh-server, built from the source RPM openssh, so its
-    member is `cve:net/openssh:<ID>` (not the binary package's name), and one update of that source is one case."""
-    rocky(host, fake)
-    host.answers[("rpm", "-qa")] = (0, RPM_QA + "openssh-server\t0:9.0-1\topenssh-9.0-1.src.rpm\n", "")
-    host.answers[("rpm", "-q", "--qf")] = (0, host.answers[("rpm", "-q", "--qf")][1] + "openssh-server\tx86_64\n", "")
-    host.answers[("dnf", "-C", "-q", "updateinfo", "list")] = (0, "RLSA-2026:86033 Important/Sec. openssh-server-9.0-2.el9.x86_64\n", "")
-    host.proc(50, "/usr/sbin/sshd")
-    host.answers[("rpm", "-qf")] = (0, RPM_OWNERS + "openssh-server\t/usr/sbin/sshd\n", "")
-    host.ss = listener("0.0.0.0", 22, "sshd", 50)
-    r = go(tool, host, fake)
-    key = net_key("openssh", "CVE-2026-52935")
-    assert key in r.findings and all(k.startswith("cve:net/openssh:") for k in r.findings)    # the notice names several CVEs
-    assert {f.group for f in r.findings.values()} == {"cve:net/openssh"}
-
-
-def test_rocky_severity_rates_an_exposed_program(tool, host, fake):
-    rocky(host, fake)
-    host.answers[("dnf", "-C", "-q", "updateinfo", "list")] = (0, "RLSA-2026:86033 Important/Sec. webd-1.0-2.el9.x86_64\n"
-                                                                  "RLSA-2026:93930 Moderate/Sec.  webd-1.0-3.el9.x86_64\n", "")
-    host.proc(50, "/usr/sbin/webd")
-    host.answers[("rpm", "-qf")] = (0, RPM_OWNERS + "webd\t/usr/sbin/webd\n", "")
-    host.ss = listener("0.0.0.0", 443, "webd", 50)
-    r = go(tool, host, fake)
-    assert net_key("webd", "CVE-2026-52935") in r.findings
-    assert not [k for k in r.findings if "CVE-2026-63899" in k]
 
 
 def test_stale_dnf_cache_is_not_answered_exit_3(tool, host, fake):
@@ -2827,27 +2128,28 @@ def test_package_in_no_repository_is_a_detail_line(tool, host, fake):
 
 
 def test_a_go_program_asks_its_module_and_stdlib(tool, host, fake, tmp_path):
-    go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A], vector=HIGH))
+    go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A]))
+    fake.add_kev(A)
     r = go(tool, host, fake, ["--detail"])
     assert ("Go", "example.com/tool", "1.2.3") in asked(fake) and ("Go", "stdlib", "1.26.10") in asked(fake)
-    assert "server (exposed tcp/41700)" in r.findings[net_key("program/server")].text
+    assert kev_key("program/server") in r.findings
     assert "Go dependencies" in r
 
 
 def test_a_go_program_a_terminal_started_is_asked_and_does_not_run(tool, host, fake, tmp_path):
-    go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A], vector=HIGH))
+    go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A]))
     fake.add_kev(A)
     host.ss = ""
     stat = host.root / "proc/80/stat"
     stat.write_text("80 (server) S 1 1 1 34825 %s\n" % " ".join(["1"] * 15))
     r = go(tool, host, fake)
-    assert ("Go", "example.com/tool", "1.2.3") in asked(fake) and not r.of("kev", A)
+    assert ("Go", "example.com/tool", "1.2.3") in asked(fake) and not r.of(A)
     stat.write_text("80 (server) S 1 1 1 0 %s\n" % " ".join(["1"] * 15))
     assert kev_key("program/server") in go(tool, host, fake).findings
 
 
 def test_a_go_program_counts_by_any_process_and_names_only_what_serves(tool, host, fake, tmp_path):
-    go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A], vector=HIGH))
+    go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A]))
     fake.add_kev(A)
     host.ss = ""
     stat = host.root / "proc/80/stat"
@@ -2858,7 +2160,7 @@ def test_a_go_program_counts_by_any_process_and_names_only_what_serves(tool, hos
     other.write_bytes((host.root / "opt/tool/server").read_bytes())
     host.running(82, "/opt/tool/aaa-lsp", tty=34825)
     r = go(tool, host, fake)
-    assert r.of("kev", A) == {kev_key("program/server")}    # `aaa-lsp`, a terminal's process, is no carrier of it
+    assert r.of(A) == {kev_key("program/server")}    # `aaa-lsp`, a terminal's process, is no carrier of it
     assert "aaa-lsp" not in r.findings[kev_key("program/server")].text
 
 
@@ -2876,24 +2178,22 @@ def test_go_stdlib_versions(tool, go, sent):
 
 def test_a_language_tool_a_terminal_started_does_not_run(tool, host, fake):
     uv_tool(host, "root", "sample-tool", "2.3.4")
-    hit(fake, record("PYSEC-2026-1", eco="PyPI", name="sample-tool", aliases=[A], vector=HIGH), name="sample-tool",
+    hit(fake, record("PYSEC-2026-1", eco="PyPI", name="sample-tool", aliases=[A]), name="sample-tool",
         version="2.3.4", eco="PyPI")
     host.running(50, "/usr/bin/python3.13", "python3", argv=["python3", "/usr/local/bin/sample-tool"], tty=34825)
     fake.add_kev(A)
-    assert not go(tool, host, fake).of("kev", A)
+    assert not go(tool, host, fake).of(A)
 
 
 def test_a_tool_of_a_language_is_asked_and_its_program_found(tool, host, fake):
     uv_tool(host, "root", "sample-tool", "2.3.4")
-    hit(fake, record("PYSEC-2026-1", eco="PyPI", name="sample-tool", aliases=[A], vector=HIGH), name="sample-tool",
+    hit(fake, record("PYSEC-2026-1", eco="PyPI", name="sample-tool", aliases=[A]), name="sample-tool",
         version="2.3.4", eco="PyPI")
     host.running(50, "/usr/bin/python3.13", "python3", argv=["python3", "/usr/local/bin/sample-tool"])
-    host.ss = listener("0.0.0.0", 8000, "python3", 50)
     fake.add_kev(A)
     r = go(tool, host, fake)
     assert ("PyPI", "sample-tool", "2.3.4") in asked(fake)
     assert kev_key("program/sample-tool") in r.findings
-    assert "sample-tool (exposed tcp/8000)" in r.findings[net_key("program/sample-tool")].text
 
 
 def test_snaps_and_unowned_programs_are_labelled(tool, host, fake):
@@ -2936,9 +2236,9 @@ def test_a_silent_container_release_leaves_the_host_asked(tool, host, fake):
 
 @pytest.mark.parametrize("lost, why", [("the feed", "no feed for its OS"), ("the list", "no package list")])
 def test_a_container_that_cannot_be_asked_about_keeps_its_open_findings(tool, host, fake, watch, lost, why):
-    """Through the real Engine, a finding on each tier: the container's release lost its feed, or its package list went,
-    so its CVEs are not known, not gone. Both hold beside whole runs, and close once it is asked about and has none."""
-    tiers = {"cve:kev/container/svc", "cve:net/container/svc"}
+    """Through the real Engine: the container's release lost its feed, or its package list went, so its CVEs are not
+    known, not gone. Its finding holds beside whole runs, and closes once it is asked about and has none."""
+    key = "cve:kev/container/svc"
 
     def runs(count):
         for _ in range(count):
@@ -2949,23 +2249,22 @@ def test_a_container_that_cannot_be_asked_about_keeps_its_open_findings(tool, ho
 
     docker(host, [])
     assert runs(1) == {} and open_idents(watch) == set()    # the baseline
-    container_with_programs(host, fake, ports=PUBLISHED)
-    cron_beside(host, fake)
-    fake.add_kev(C, "BusyBox", "BusyBox")
-    assert runs(1) == {} and open_idents(watch) == tiers
-    status = host.root / "containers/svc/var/lib/dpkg/status"
+    docker(host, [ctr("svc", pid=70)])
+    status = kept(host, "c", 70) / "var/lib/dpkg/status"
+    libc_on_kev(fake)
+    assert runs(1) == {} and open_idents(watch) == {key}
     if lost == "the feed":
         fake.hits[("Debian:12", "openssl", "0.9.8")] = []
     else:
         status.rename(status.with_name("aside"))
-    assert runs(4) == dict.fromkeys(tiers, "container svc was not asked about: " + why)
-    assert open_idents(watch) == tiers
+    assert runs(4) == {key: "container svc was not asked about: " + why}
+    assert open_idents(watch) == {key}
     if lost == "the feed":
         del fake.hits[("Debian:12", "openssl", "0.9.8")]
     else:
         status.with_name("aside").rename(status)
-    fake.hits.update({("Debian:12", "webd", "2.0-1"): [], ("Debian:12", "busybox", "1.0-1"): []})    # both fixed
-    assert runs(1) == {} and open_idents(watch) == tiers    # one run without them: the debounce, as ever
+    fake.hits[("Debian:12", "libc6", "2.36-9")] = []    # fixed
+    assert runs(1) == {} and open_idents(watch) == {key}    # one run without them: the debounce, as ever
     assert runs(1) == {} and open_idents(watch) == set()
 
 
@@ -2988,7 +2287,7 @@ def test_a_silent_control_with_an_unpackaged_go_binary_is_exit_3(tool, host, fak
 
 
 def test_a_silent_control_beside_a_silent_container_release_is_exit_3(tool, host, fake):
-    openssl_on_kev(host, fake)
+    openssl_on_kev(host, fake, fixed="3.0-2")
     host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
     old_container(host, fake)    # shape 3: no Go question, the host's release answers
     fake.hits[("Go", "stdlib", "1.20.0")] = []
@@ -2996,37 +2295,11 @@ def test_a_silent_control_beside_a_silent_container_release_is_exit_3(tool, host
     r = go(tool, host, fake, ["--detail"])
     assert r.rc == 3 and "Not answered" in r and "no feed for the OS of" not in r
     assert "the Debian:12 canary had too few hits" in r and "no canary had enough hits" not in r    # OSV is up: not said down
-    assert kev_key("openssl") in r.findings    # the host's own answer is kept, not thrown away
+    assert r.findings[kev_key("openssl")].text.endswith("; fixed in 3.0-2")    # the host's own answer is kept, not thrown
+    #   away, its record's read too: the miss is written after the last read
     fake.hits[("Go", "stdlib", "1.20.0")] = [FakeFeeds.ANCIENT_ID]    # Go answering again: the release is only its own
     r = go(tool, host, fake, ["--detail"])
     assert r.rc == 0 and "no feed for the OS of: old" in r and "Not answered" not in r
-
-
-def test_a_new_exposed_hit_with_no_vector_is_rated_beside_a_silent_container_release(tool, host, fake):
-    """Shape 3: the image's release says nothing, and Go's data changed. OSV is up, so the host's exposed hit still reads its
-    CVE's own record for the rating: the miss is written after the ratings, not before."""
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", aliases=[A]))    # no vector of its own
-    fake.vulns[A] = {"id": A, "severity": [{"type": "CVSS_V3", "score": HIGH}]}
-    old_container(host, fake)
-    fake.hits[("Go", "stdlib", "1.20.0")] = []
-    fake.hits[("Debian:12", "openssl", "0.9.8")] = []
-    r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 3 and "the Debian:12 canary had too few hits" in r
-    assert net_key("webd") in r.findings and "unrated" not in r
-    assert sum(q[1] == "/v1/vulns/" + A for q in fake.requests) == 1
-
-
-def test_a_new_exposed_hit_with_no_vector_is_rated_beside_a_silent_control_and_an_unpackaged_go_binary(tool, host, fake, tmp_path):
-    """Shape 2: Go's own questions went unanswered. The Debian hit is still rated."""
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", aliases=[A]))
-    fake.vulns[A] = {"id": A, "severity": [{"type": "CVSS_V3", "score": HIGH}]}
-    listening = host.ss
-    go_program(host, fake, tmp_path)
-    host.ss = listening + host.ss    # both listen
-    fake.hits[("Go", "stdlib", "1.20.0")] = []
-    r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 3 and "the Go canary had too few hits" in r.findings["cve:not-asked"].text
-    assert net_key("webd") in r.findings and "unrated" not in r
 
 
 def test_every_canary_silent_is_exit_3(tool, host, fake):
@@ -3129,123 +2402,6 @@ def test_snap_failing_is_a_label_not_exit_3(tool, host, fake):
     assert "; 3 more not asked; " in r.card[0]
 
 
-@pytest.mark.parametrize("argv, why", [(["/usr/bin/tunneld", "-c", "/etc/gone.toml"], "config not read"),
-                                       (["/usr/bin/tunneld"], "no config named"),
-                                       (["/usr/bin/tunneld", "--config-dir", "/etc/t.d", "-c", "/etc/t.toml"],
-                                        hkinv.TUNNEL_ARGS)], ids=["missing", "no config", "options"])
-def test_a_tunnel_whose_targets_cannot_be_read_counts_every_listener_exposed_in_a_whole_run(tool, host, fake,
-                                                                                         monkeypatch, argv, why):
-    """It may publish any listener here (the user's pick, 2026-11-11, "One finding, whole runs"): a loopback-only
-    program's exposed CVE is a finding of its program's group, the summary counts the tunnel and the detail says why in
-    one line, and the run is whole."""
-    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
-    host.running(60, "/usr/bin/tunneld", argv=argv)
-    host.package("webd", "1.0-1")
-    host.running(50, "/usr/sbin/webd", "webd")
-    host.ss = listener("127.0.0.1", 6543, "webd", 50)
-    hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
-    r = go(tool, host, fake, ["--detail"])
-    f = r.findings[net_key("webd")]
-    assert r.rc == 0 and "webd (exposed tunnel/6543)" in f.text and f.group == "cve:net/webd"
-    assert "Not answered" not in r
-    assert ("- Tunnel targets not known, so every listener here counts as exposed through it: tunneld (%s)" % why
-            in r.detail.splitlines()) and r.card[0].endswith("; 1 tunnel with targets not known")
-
-
-def test_unknown_targets_give_the_same_exposed_findings_as_a_config_naming_every_listener(tool, host, fake, monkeypatch):
-    """The measured case in small: what a readable config publishes, the unknown state counts too, and more."""
-    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
-    host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
-    host.package("webd", "1.0-1")
-    host.running(50, "/usr/sbin/webd", "webd")
-    host.ss = listener("127.0.0.1", 6543, "webd", 50)
-    hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
-    host.put("etc/t.toml", "[[proxies]]\nlocalPort = 6543\n")
-    readable = go(tool, host, fake, ["--detail"])
-    host.put("etc/t.toml", '[[proxies]]\nlocalPort = "{{.Envs.P}}"\n')
-    unknown = go(tool, host, fake, ["--detail"])
-    assert readable.rc == unknown.rc == 0
-    assert {k: f.text for k, f in readable.findings.items()} == {k: f.text for k, f in unknown.findings.items()}
-    assert "Tunnel targets not known" in unknown and "Tunnel targets not known" not in readable
-
-
-def test_a_store_beside_a_service_counts_every_listener_as_exposed_until_the_config_reads_cleanly(tool, host, fake, monkeypatch):
-    """frp publishes the services of a store too, and the reader doesn't read it: the one normal service beside it is the
-    fleet's shape, and it must not read as "the targets are these"."""
-    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
-    host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
-    host.package("webd", "1.0-1")
-    host.running(50, "/usr/sbin/webd", "webd")
-    host.ss = listener("127.0.0.1", 9999, "webd", 50)    # nothing in the config names 9999
-    hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
-    host.put("etc/t.toml", '[[proxies]]\nname = "app"\nlocalPort = 6543\n')
-    assert not go(tool, host, fake, ["--detail"]).of("net", A)    # read whole: 9999 is not published
-    host.put("etc/t.toml", '[store]\npath = "/var/lib/frp/store.json"\n[[proxies]]\nname = "app"\nlocalPort = 6543\n')
-    r = go(tool, host, fake, ["--detail"])
-    assert net_key("webd") in r.findings    # not read whole: whatever listens here may be published
-    assert ("- Tunnel targets not known, so every listener here counts as exposed through it: tunneld (%s)" % hkinv.SHAPE_NAME
-            in r.detail.splitlines())
-
-
-def test_a_tunnel_config_that_names_no_target_and_is_not_frps_is_the_state_too(tool, host, fake, monkeypatch):
-    """A file the reader doesn't fully read (another tool's YAML): the program may publish what the file says in a form
-    we don't take, so every listener counts as exposed through it."""
-    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
-    host.put("etc/t.yaml", "tunnel: 0f3a\ningress:\n  - hostname: app.example\n    service: http://app:80\n")
-    host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.yaml"])
-    r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and "Exposure not known" not in r
-    assert ("- Tunnel targets not known, so every listener here counts as exposed through it: tunneld (%s)" % hkinv.SHAPE_TOML
-            in r.detail.splitlines())
-
-
-@pytest.mark.parametrize("config", ['serverAddr = "203.0.113.5"\n[[visitors]]\nname = "v"\ntype = "stcp"\n',
-                                    'version = "v1"\nproxies = []\n[[visitors]]\nname = "v"\ntype = "stcp"\n'],
-                         ids=["visitors", "version and an empty proxies list"])
-def test_a_frp_config_with_visitors_only_publishes_nothing_so_no_listener_counts_as_exposed(tool, host, fake, monkeypatch,
-                                                                                          config):
-    """It reads whole and names no `[[proxies]]`: known, not unknown (which would flag every listener)."""
-    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
-    host.put("etc/t.toml", config)
-    host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
-    host.package("webd", "1.0-1")
-    host.running(50, "/usr/sbin/webd", "webd")
-    host.ss = listener("127.0.0.1", 6543, "webd", 50)
-    hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
-    r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and "Tunnel targets not known" not in r and not r.of("net", A)
-
-
-def test_a_plugin_beside_a_leftover_local_port_counts_every_listener_exposed(tool, host, fake, monkeypatch):
-    """frp hands every connection to a socks5 plugin and never dials the block's localPort, so the config names no target
-    and the plugin reaches the whole host: a program on another port counts as exposed, not only the leftover port."""
-    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
-    host.put("etc/t.toml", '[[proxies]]\nname = "sock"\nlocalPort = 6543\n[proxies.plugin]\ntype = "socks5"\n')
-    host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
-    host.package("webd", "1.0-1")
-    host.running(50, "/usr/sbin/webd", "webd")
-    host.ss = listener("127.0.0.1", 6544, "webd", 50)
-    hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
-    r = go(tool, host, fake, ["--detail"])
-    assert net_key("webd") in r.findings
-    assert ("- Tunnel targets not known, so every listener here counts as exposed through it: tunneld (%s)" % hkinv.SHAPE_NO_TARGET
-            in r.detail.splitlines())
-
-
-def test_a_target_named_by_a_host_name_we_cannot_place_counts_as_this_hosts(tool, host, fake, monkeypatch):
-    """Failing toward a push: a listener on that port is flagged, as for the host's own address. Another machine's
-    address is still not this host's."""
-    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
-    host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
-    host.package("webd", "1.0-1")
-    host.running(50, "/usr/sbin/webd", "webd")
-    host.ss = listener("127.0.0.1", 6543, "webd", 50)
-    hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
-    for target, flagged in (("some-other-box", True), ("192.0.2.50", False)):
-        host.put("etc/t.toml", '[[proxies]]\nlocalIP = "%s"\nlocalPort = 6543\n' % target)
-        assert (net_key("webd") in go(tool, host, fake).findings) is flagged
-
-
 def test_an_image_whose_date_is_gone_does_not_stop_the_run(tool, host, fake):
     old_container(host, fake)
     host.answers[("docker", "image", "inspect")] = (1, "", "No such image")
@@ -3256,21 +2412,7 @@ def test_an_image_whose_date_is_gone_does_not_stop_the_run(tool, host, fake):
 
 # -- a daemon that is a script ---------------------------------------------------------------------------------------
 
-def test_a_script_daemon_runs_and_its_package_is_exposed(tool, host, fake):
-    host.package("python3.13", "3.13-1")
-    host.package("salt-master", "3007-1")
-    host.running(50, "/usr/bin/python3.13", "python3.13", argv=["/usr/bin/python3.13", "-u", "/usr/bin/salt-master"])
-    host.owned["/usr/bin/salt-master"] = "salt-master"
-    host.files["salt-master"] = ["/usr/bin/salt-master"]
-    host.ss = listener("0.0.0.0", 4505, "python3.13", 50)
-    hit(fake, record("DEBIAN-" + A, name="salt-master", vector=HIGH), name="salt-master", version="3007-1")
-    fake.add_kev(A, "SaltStack", "Salt")
-    r = go(tool, host, fake)
-    assert "salt-master (exposed tcp/4505)" in r.findings[net_key("salt-master")].text
-    assert kev_key("salt-master") in r.findings and "no service runs any" not in r
-
-
-def test_a_script_daemon_that_is_not_exposed_still_runs_for_kev(tool, host, fake):
+def test_a_script_daemon_runs_its_package(tool, host, fake):
     host.package("python3.13", "3.13-1")
     host.package("tool-svc", "1-1")
     host.files["tool-svc"] = ["/usr/bin/tool-svc"]
@@ -3280,13 +2422,6 @@ def test_a_script_daemon_that_is_not_exposed_still_runs_for_kev(tool, host, fake
     assert kev_key("tool-svc") in go(tool, host, fake).findings
 
 
-def test_python_dash_m_names_no_script(tool, host, fake):
-    host.package("python3.13", "3.13-1")
-    host.running(50, "/usr/bin/python3.13", "python3.13", argv=["/usr/bin/python3.13", "-m", "http.server"])
-    go(tool, host, fake)
-    assert not [c for c in host.calls if c[:2] == ["dpkg-query", "-S"] and any("http" in a for a in c)]
-
-
 def test_a_file_a_program_was_handed_is_no_script(tool, host, fake):
     openssl_on_kev(host, fake)
     host.files["libssl3"] += ["/usr", "/usr/share/doc/libssl3/README"]
@@ -3294,57 +2429,33 @@ def test_a_file_a_program_was_handed_is_no_script(tool, host, fake):
     host.running(50, "/usr/bin/less", "less", argv=["less", "/usr/share/doc/libssl3/README"])
     host.running(51, "/usr/bin/find", "findutils", argv=["find", "/usr", "-name", "x"])
     r = go(tool, host, fake)
-    assert not r.of("kev", A) and "1 known exploited, no service runs any" in r
+    assert not r.of(A) and "1 known exploited, no service runs any" in r
 
 
 def test_a_daemons_config_credits_no_package(tool, host, fake):
     host.package("nginx", "1.26-1")
     host.package("nginx-common", "1.26-1")
     host.running(50, "/usr/sbin/nginx", "nginx", argv=["nginx", "-c", "/etc/nginx/nginx.conf"])
-    host.owned["/etc/nginx/nginx.conf"] = "nginx-common"
-    host.ss = listener("0.0.0.0", 80, "nginx", 50)
-    hit(fake, record("DEBIAN-" + A, name="nginx-common", vector=HIGH), name="nginx-common", version="1.26-1")
+    host.files["nginx-common"] = ["/etc/nginx/nginx.conf"]
+    hit(fake, record("DEBIAN-" + A, name="nginx-common"), name="nginx-common", version="1.26-1")
+    fake.add_kev(A)
     r = go(tool, host, fake)
-    assert not r.of("net", A) and r.rc == 0
-    assert not [c for c in host.calls if c[:2] == ["dpkg-query", "-S"] and "/etc/nginx/nginx.conf" in c]
-
-
-def test_an_interpreter_handed_a_listed_folder_with_its_slash_does_not_cost_the_run(tool, host, fake):
-    host.package("python3.13", "3.13-1")
-    host.running(50, "/usr/bin/python3.13", "python3.13", argv=["python3", "/usr/share/doc/coreutils/"])
-    host.owned["/usr/share/doc/coreutils"] = "coreutils"    # dpkg answers a listed folder without its slash
-    host.ss = listener("0.0.0.0", 8000, "python3.13", 50)
-    r = go(tool, host, fake)
-    assert r.rc == 0 and "package owners" not in r
-
-
-# -- a container's own program --------------------------------------------------------------------------------------------
-
-def test_a_container_program_in_no_package_is_named(tool, host, fake):
-    container_with_programs(host, fake, ports=PUBLISHED)
-    root = host.root / "containers/svc"
-    (root / "var/lib/dpkg/info/webd.list").write_text("/usr/sbin/other\n")    # the lists read fine; none holds the program
-    r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and r.not_asked() == ["programs of svc", "the running kernel", "language packages inside containers"]
-    assert "; 2 more not asked; " in r.card[0]
+    assert not r.findings and r.rc == 0 and "1 known exploited, no service runs any" in r
 
 
 # -- an answer too big for one package ---------------------------------------------------------------------------------
 
-def test_a_detail_answer_over_its_size_is_that_packages_alone(tool, host, fake, monkeypatch):
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH))
-    openssl_on_kev(host, fake, cve=B)
-    host.running(51, "/usr/sbin/sslrun", "sslrun", maps=["/usr/lib/libssl.so.3"])
-    real = cvefeeds.Feeds.osv_detail
+def test_a_detail_answer_over_its_size_is_read_record_by_record(tool, host, fake, monkeypatch, tmp_path):
+    """One answer for a Go module over the size: its IDs are read one by one, so nothing of it is lost."""
+    go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A], fixed="1.2.4"))
+    fake.add_kev(A)
 
     def too_big(self, query, ids):
-        if query["name"] == "webd":
-            raise cvefeeds.TooBig("an answer over 1 bytes")
-        return real(self, query, ids)
+        raise cvefeeds.TooBig("an answer over 1 bytes")
     monkeypatch.setattr(cvefeeds.Feeds, "osv_detail", too_big)
-    r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and "ratings of webd" in r.not_asked() and kev_key("openssl", B) in r.findings
-    assert "; 2 more not asked; " in r.card[0]    # its ratings, and the running kernel
+    r = go(tool, host, fake)
+    assert r.rc == 0 and r.findings[kev_key("program/server")].text.endswith(" in server; fixed in 1.2.4")
+    assert "/v1/vulns/GO-2026-1" in [q[1] for q in fake.requests]
 
 
 # -- the card's words -------------------------------------------------------------------------------------------------
@@ -3433,12 +2544,13 @@ def test_an_empty_kev_is_not_answered_and_never_reads_as_none(tool, host, fake):
     assert "none known exploited" not in r
 
 
-def test_a_detail_read_that_fails_is_exit_3_and_keeps_the_rest(tool, host, fake):
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH))
+def test_a_detail_read_that_fails_is_exit_3_and_keeps_the_rest(tool, host, fake, tmp_path):
+    go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A]))
+    openssl_on_kev(host, fake)
+    host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
     fake.replies["/v1/query"] = [("status", 500)] * 3
     r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 3 and "OSV did not answer" in r.findings["cve:not-asked"].text
-    assert "unrated" not in r
+    assert r.rc == 3 and "OSV did not answer" in r.findings["cve:not-asked"].text and kev_key("openssl") in r.findings
 
 
 def test_a_feed_that_failed_is_not_asked_again_that_run(tool, host, fake):
@@ -3498,7 +2610,7 @@ def test_a_multiarch_package_keeps_its_name_for_its_file_list(tool, host, fake):
 
 
 def test_a_spent_budget_is_one_note(tool, host, fake):
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH))
+    webd_runs(host, fake, record("DEBIAN-" + A, name="webd"))
     r = go(tool, host, fake, budget=1 << 12)
     assert r.rc == 3 and r.findings["cve:not-asked"].text.count("did not answer") >= 1
     assert r.findings["cve:not-asked"].text.count("OSV") == 1
@@ -3590,17 +2702,18 @@ def test_one_cve_a_host_program_runs_and_a_container_holds_unread_is_counted_onc
 # -- --detail --------------------------------------------------------------------------------------------------------
 
 def busy_host(host, fake):
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH), record("DEBIAN-" + B, name="webd"))
+    webd_runs(host, fake, record("DEBIAN-" + A, name="webd"), record("DEBIAN-" + B, name="webd"))
+    fake.add_kev(A)
     openssl_on_kev(host, fake, cve=C)
     today = time.strftime("%Y-%m-%d")
     fake.add_kev("CVE-2026-2222", "VendorZ", "Gadget", today)
 
 
-def test_detail_is_tiers_then_fortnight_then_counts_never_every_id(tool, host, fake):
+def test_detail_is_findings_then_fortnight_then_counts_never_every_id(tool, host, fake):
     busy_host(host, fake)
     r = go(tool, host, fake, ["--detail"])
     text = r.text
-    order = [text.index(w) for w in ("Exposed, remote", "Known exploited, no service runs it", "Added to the list in the last 14 days",
+    order = [text.index(w) for w in ("Known exploited, something runs", "Known exploited, no service runs it", "Added to the list in the last 14 days",
                                      "By package")]
     assert order == sorted(order)
     assert "VendorZ Gadget CVE-2026-2222" in text
@@ -3629,7 +2742,7 @@ def test_judge_is_pure(tool):
     judged = tool.judge(facts, kev, set())
     assert [(f.key, f.text) for f in judged.findings] == [(kev_key("openssl"), "%s known exploited (OpenSSL OpenSSL): openssl; a fix exists" % A)]
     assert judged.card[0].startswith("Asked 4 of 4; 1 known exploited, 1 of them running")
-    assert judged.metrics == {"kev": 1, "exposed": 0, "known": 1}
+    assert judged.metrics == {"kev": 1, "known": 1}
     assert tool.judge(facts, kev, {kev_key("openssl")}).findings == []
 
 
@@ -3718,7 +2831,7 @@ def test_a_source_with_a_machine_package_held_is_not_live_for_its_independent_on
     image(host, "app", 70, {"libfoo1": ("foo", "amd64", ["/usr/lib/libfoo.so.1"]), "foo-data": ("foo", "all", ["/usr/share/foo/x"])})
     foo_on_kev(fake)
     r = go(tool, host, fake)
-    assert not r.of("kev", A) and "1 known exploited, no service runs any" in r
+    assert not r.of(A) and "1 known exploited, no service runs any" in r
 
 
 def test_a_mixed_sources_script_package_installed_and_unused_is_held(tool, host, fake):
@@ -3735,7 +2848,7 @@ def test_a_source_whose_only_independent_package_is_data_or_docs_is_not_held(too
     image(host, "app", 70, {"libfoo1": ("foo", "amd64", ["/usr/lib/libfoo.so.1"]),
                             "foo-doc": ("foo", "all", ["/usr/share/doc/foo/examples/demo.py", "/usr/share/foo/x"])})
     foo_on_kev(fake)
-    assert not go(tool, host, fake).of("kev", A)
+    assert not go(tool, host, fake).of(A)
 
 
 def test_an_alpine_noarch_package_is_live_held_at_all(tool, host, fake):
@@ -3802,7 +2915,7 @@ def test_a_file_a_terminal_program_holds_open_is_not_running(tool, host, fake):
     host.running(50, "/usr/bin/java", "openjdk", tty=34825)    # a person's, serving no one
     held_open(host, 50, JAR)
     r = go(tool, host, fake)
-    assert not r.of("kev", A) and "1 known exploited, no service runs any" in r
+    assert not r.of(A) and "1 known exploited, no service runs any" in r
 
 
 def test_maps_of_any_length_are_read_to_the_libraries_at_their_end(tool, host, fake):
@@ -3865,10 +2978,10 @@ def test_a_host_package_runs_where_a_service_runs_maps_or_holds_open_a_file_of_i
     hit(fake, record("DEBIAN-" + A, name="foo"), name="foo", version="1.0-1")
     fake.add_kev(A, "VendorF", "Foo")
     r = go(tool, host, fake)
-    assert not r.of("kev", A) and "1 known exploited, no service runs any" in r
+    assert not r.of(A) and "1 known exploited, no service runs any" in r
     HOST_LIVE[how](host)
     r = go(tool, host, fake)
-    assert r.of("kev", A) == {kev_key("foo")}
+    assert r.of(A) == {kev_key("foo")}
     assert r.findings[kev_key("foo")].text.startswith("%s known exploited (VendorF Foo): foo 1.0-1" % A)
 
 
@@ -3878,7 +2991,7 @@ def test_a_host_source_with_a_machine_package_is_not_live_for_its_independent_on
     host.machines["foo-data"] = "all"
     hit(fake, record("DEBIAN-" + A, name="foo"), name="foo", version="1.0-1")
     fake.add_kev(A, "VendorF", "Foo")
-    assert not go(tool, host, fake).of("kev", A)
+    assert not go(tool, host, fake).of(A)
 
 
 def test_a_host_sources_script_package_installed_and_unused_is_held(tool, host, fake):
@@ -3923,8 +3036,8 @@ def wire_values(value):
 def test_it_sends_only_names_and_versions(tool, host, fake, tmp_path):
     busy_host(host, fake)
     go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A]))
-    container_with_programs(host, fake, ports=PUBLISHED)
-    host.answers[("uname",)] = (0, RELEASE + "\n", "")
+    docker(host, [ctr("svc", pid=70)])
+    kept(host, "c", 70)
     go(tool, host, fake)
     bodies = osv_bodies(fake)
     assert bodies
@@ -4164,100 +3277,36 @@ def uhost(tmp_path):
     return h
 
 
-def ubuntu_daemon(host, fake, *keys, vector=HIGH, addr="0.0.0.0"):
-    """webd 1.0-1 from Ubuntu, running and listening on `addr`, with a record of each CVE in `keys`."""
+def ubuntu_daemon(host, fake, *keys):
+    """webd 1.0-1 from Ubuntu, which a service runs, with a record of each CVE in `keys`, all on the list."""
     host.package("webd", "1.0-1", "Ubuntu")
     host.files["webd"] = ["/usr/sbin/webd"]
     host.running(50, "/usr/sbin/webd", "webd")
-    host.ss = listener(addr, 8443, "webd", 50)
-    hit(fake, *[record("UBUNTU-" + k, eco=UBUNTU, name="webd", vector=vector) for k in keys], name="webd", version="1.0-1",
-        eco=UBUNTU)
+    hit(fake, *[record("UBUNTU-" + k, eco=UBUNTU, name="webd") for k in keys], name="webd", version="1.0-1", eco=UBUNTU)
+    for k in keys:
+        fake.add_kev(k)
 
 
 def ubuntu_asked(fake):
     return [r[1] for r in fake.requests if r[1].startswith("/ubuntu/")]
 
 
-def test_ubuntu_not_affected_clears_the_exposed_tier(tool, uhost, fake):
+def test_ubuntu_not_affected_clears_the_hit(tool, uhost, fake):
     ubuntu_daemon(uhost, fake, A)
-    ubuntu_says(fake, A, "not-affected")
-    r = go(tool, uhost, fake, ["--detail"])
-    assert not r.findings and r.rc == 0 and r.metrics["exposed"] == 0
-    assert "Ubuntu says not affected or fixed in this release: %s (webd)" % A in r
-    assert "%s (webd): not-affected" % A in r
-    assert ubuntu_asked(fake) == ["/ubuntu/%s.json" % A]
-
-
-def test_ubuntu_not_affected_clears_the_known_exploited_tier(tool, uhost, fake):
-    ubuntu_daemon(uhost, fake, A, vector=LOW, addr="127.0.0.1")
-    fake.add_kev(A)
     ubuntu_says(fake, A, "not-affected")
     r = go(tool, uhost, fake, ["--detail"])
     assert not r.findings and r.metrics["kev"] == 0
-    assert "%s (webd): not-affected" % A in r
+    assert "Ubuntu says not affected or fixed in this release: %s (webd)" % A in r
+    assert "%s (webd): not-affected" % A in r and ubuntu_asked(fake) == ["/ubuntu/%s.json" % A]
 
 
-@pytest.mark.parametrize("vector, kev", [(HIGH, False), (LOW, True)])
-def test_ubuntu_no_such_package_in_this_release_pushes_and_says_so(tool, uhost, fake, vector, kev):
-    ubuntu_daemon(uhost, fake, A, vector=vector)
-    if kev:
-        fake.add_kev(A)
+def test_ubuntu_no_such_package_in_this_release_pushes_and_says_so(tool, uhost, fake):
+    ubuntu_daemon(uhost, fake, A)
     ubuntu_says(fake, A, "DNE")
     r = go(tool, uhost, fake, ["--detail"])
-    assert (kev_key if kev else net_key)("webd") in r.findings
+    assert kev_key("webd") in r.findings
     assert "Ubuntu's status didn't clear it (Ubuntu has no such package in this release): %s (webd)" % A in r
     assert "%s (webd): DNE (Ubuntu has no such package in this release)" % A in r
-
-
-def test_ubuntu_needs_triage_keeps_an_exposed_hit_on_the_card_with_no_push(tool, uhost, fake):
-    ubuntu_daemon(uhost, fake, A)
-    ubuntu_says(fake, A, "needs-triage")
-    r = go(tool, uhost, fake, ["--detail"])
-    assert not r.findings and r.rc == 0 and r.card[0].endswith("; 1 waiting on Ubuntu's triage")
-    assert "Waiting on Ubuntu's triage for this host's release, so these packages don't push for being exposed: %s (webd)" % A in r
-
-
-def test_the_wait_is_this_hosts_releases_and_a_container_of_another_release_still_pushes_the_same_cve(tool):
-    """The host's package waits on Ubuntu's triage of this host's release; a kept container on another release isn't asked
-    and pushes the same CVE. The summary counts what waits and the detail names it, so the wait doesn't read as the CVE
-    not pushing."""
-    host = tool.Subject("webd", UBUNTU, "1.0-1", packages={"webd"}, exposed={("", "webd"): {"tcp/8443"}}, runs=True)
-    old = tool.Subject("webd", DEBIAN, "1.0-1", containers={"old"}, exposed={("old", "webd"): {"tcp/8443"}})
-    for s in (host, old):
-        v = s.vuln(A)
-        v.rating, v.read = "high", True
-    host.vulns[A].ubuntu = "needs-triage"
-    judged = tool.judge(tool.Facts(subjects=[host, old], now=1793520000.0), {}, set())
-    assert [f.key for f in judged.findings] == [net_key("container/old")]    # the container's push
-    assert "Waiting on Ubuntu's triage for this host's release, so these packages don't push for being exposed: %s (webd)" % A \
-        in about(judged.detail) and judged.card[0].endswith("; 1 waiting on Ubuntu's triage")
-
-
-def test_ubuntu_needs_triage_on_a_known_exploited_hit_still_pushes(tool, uhost, fake):
-    ubuntu_daemon(uhost, fake, A)
-    fake.add_kev(A)
-    ubuntu_says(fake, A, "needs-triage")
-    r = go(tool, uhost, fake)
-    assert kev_key("webd") in r.findings and not r.of("net", A)
-
-
-def test_ubuntu_needs_triage_on_the_list_alone_says_no_wait(tool, uhost, fake):
-    ubuntu_daemon(uhost, fake, A, vector=LOW)    # exposed (it listens on 0.0.0.0) but low: no push waits, so no line
-    fake.add_kev(A)
-    ubuntu_says(fake, A, "needs-triage")
-    r = go(tool, uhost, fake, ["--detail"])
-    assert kev_key("webd") in r.findings and "Waiting" not in r and "%s (webd): needs-triage" % A in r
-
-
-def test_ubuntu_needs_triage_on_a_high_hit_no_listener_reaches_says_no_wait(tool, uhost, fake):
-    """High, but only loopback listens here: not exposed, so no push is held back for being exposed, and the card says
-    no wait (the other half of the test above: its hit is exposed and low)."""
-    ubuntu_daemon(uhost, fake, A, addr="127.0.0.1")
-    fake.add_kev(A)
-    ubuntu_says(fake, A, "needs-triage")
-    r = go(tool, uhost, fake, ["--detail"])
-    assert kev_key("webd") in r.findings and not r.of("net", A)
-    assert "Waiting" not in r and "%s (webd): needs-triage" % A in r
 
 
 @pytest.mark.parametrize("word", ["needed", "pending", "deferred", "ignored"])
@@ -4265,8 +3314,8 @@ def test_ubuntu_saying_affected_pushes_as_before(tool, uhost, fake, word):
     ubuntu_daemon(uhost, fake, A)
     ubuntu_says(fake, A, word)
     r = go(tool, uhost, fake, ["--detail"])
-    assert net_key("webd") in r.findings
-    assert "Waiting" not in r and "Ubuntu says not affected or fixed" not in r    # no wait, and not on the cleared line
+    assert kev_key("webd") in r.findings
+    assert "Ubuntu says not affected or fixed" not in r    # not on the cleared line
     assert "%s (webd): %s\n" % (A, word) in r.text
 
 
@@ -4278,14 +3327,13 @@ def test_the_detail_says_first_what_ubuntu_said_when_it_leaves_the_hit_pushing(t
     ubuntu_daemon(uhost, fake, A)
     ubuntu_says(fake, A, word)
     r = go(tool, uhost, fake, ["--detail"])
-    assert net_key("webd") in r.findings and "Ubuntu" not in r.card[0]
+    assert kev_key("webd") in r.findings and "Ubuntu" not in r.card[0]
     assert about(r.detail.splitlines()) == ["Ubuntu's status didn't clear it (Ubuntu says %s): %s (webd)" % (word, A)]
     assert "- %s (webd): %s" % (A, word) in r.detail.splitlines()    # and Ubuntu's own status, its row
 
 
 def test_ubuntu_released_at_or_below_the_installed_version_clears(tool, uhost, fake):
     ubuntu_daemon(uhost, fake, A, B)
-    fake.add_kev(B)
     ubuntu_says(fake, A, "released", fixed="1.0-1")
     ubuntu_says(fake, B, "released", fixed="0.9-4")
     r = go(tool, uhost, fake, ["--detail"])
@@ -4298,7 +3346,7 @@ def test_ubuntu_released_above_the_installed_version_pushes(tool, uhost, fake):
     ubuntu_daemon(uhost, fake, A)
     ubuntu_says(fake, A, "released", fixed="1.0-2")
     r = go(tool, uhost, fake, ["--detail"])
-    assert net_key("webd") in r.findings
+    assert kev_key("webd") in r.findings
     assert "%s (webd): released in 1.0-2, above the installed 1.0-1" % A in r
 
 
@@ -4307,7 +3355,7 @@ def test_dpkg_that_cannot_compare_pushes_and_says_why(tool, uhost, fake):
     ubuntu_says(fake, A, "released", fixed="1.0-1")
     uhost.dpkg_fails = True
     r = go(tool, uhost, fake, ["--detail"])
-    assert net_key("webd") in r.findings
+    assert kev_key("webd") in r.findings
     assert "Ubuntu's status didn't clear it (dpkg could not compare the versions): %s (webd)" % A in r
 
 
@@ -4325,14 +3373,6 @@ def test_ubuntu_not_answering_holds_the_asked_hits_back_and_the_run_is_incomplet
     assert len(ubuntu_asked(fake)) == 3    # its tries for the first; the second isn't asked into the same silence
 
 
-def test_ubuntu_not_answering_holds_back_a_known_exploited_hit_too(tool, uhost, fake):
-    ubuntu_daemon(uhost, fake, A, vector=LOW)
-    fake.add_kev(A)
-    fake.replies["/ubuntu"] = [("status", 503)] * 3
-    r = go(tool, uhost, fake)
-    assert r.rc == 3 and set(r.findings) == {"cve:not-asked"}
-
-
 def test_what_ubuntu_answered_before_it_fell_silent_stands(tool, uhost, fake):
     ubuntu_daemon(uhost, fake, A, B, C)
     ubuntu_says(fake, A, "not-affected")
@@ -4347,7 +3387,7 @@ def test_a_tapped_hit_is_never_asked_into_the_silence(tool, uhost, fake):
     """A tapped hit is not asked about and prints nothing either way: only A's tries are spent."""
     ubuntu_daemon(uhost, fake, A, B)
     fake.replies["/ubuntu"] = [("status", 503)] * 3
-    r = go(tool, uhost, fake, ["expected=" + net_key("webd", B)])
+    r = go(tool, uhost, fake, ["expected=" + kev_key("webd", B)])
     assert r.rc == 3 and set(r.findings) == {"cve:not-asked"} and ubuntu_asked(fake) == ["/ubuntu/%s.json" % A] * 3
 
 
@@ -4356,7 +3396,7 @@ def test_a_record_of_an_unknown_shape_costs_that_cve_alone(tool, uhost, fake):
     fake.replies["/ubuntu"] = [("json", [])]    # A's answer: a list
     ubuntu_says(fake, B, "not-affected")
     r = go(tool, uhost, fake, ["--detail"])
-    assert net_key("webd") in r.findings and not r.of("net", B) and r.rc == 0
+    assert kev_key("webd") in r.findings and not r.of(B) and r.rc == 0
     assert "Ubuntu's status didn't clear it (Ubuntu's record has an unknown shape): %s (webd)" % A in r
     assert ubuntu_asked(fake) == ["/ubuntu/%s.json" % A, "/ubuntu/%s.json" % B]    # once each, no tries again
 
@@ -4375,7 +3415,7 @@ def test_ubuntu_record_that_cannot_tell_pushes_and_says_why(tool, uhost, fake, s
     ubuntu_daemon(uhost, fake, A)
     setup(fake)
     r = go(tool, uhost, fake, ["--detail"])
-    assert net_key("webd") in r.findings
+    assert kev_key("webd") in r.findings
     assert "Ubuntu's status didn't clear it (%s): %s (webd)" % (why, A) in r
 
 
@@ -4384,44 +3424,31 @@ def test_a_body_that_is_no_record_never_crashes_the_run(tool, uhost, fake, body)
     ubuntu_daemon(uhost, fake, A)
     fake.replies["/ubuntu"] = [("json", body)]
     r = go(tool, uhost, fake, ["--detail"])
-    assert r.rc == 0 and net_key("webd") in r.findings and "Ubuntu's record has an unknown shape" in r
+    assert r.rc == 0 and kev_key("webd") in r.findings and "Ubuntu's record has an unknown shape" in r
     assert r.card[0].endswith("; 1 Ubuntu status not read")
 
 
-def test_an_id_that_starts_cve_but_is_none_is_not_asked_and_says_so(tool, uhost, fake):
-    ubuntu_daemon(uhost, fake)
-    hit(fake, record("CVE-2026-1", eco=UBUNTU, name="webd", vector=HIGH), name="webd", version="1.0-1", eco=UBUNTU)
-    r = go(tool, uhost, fake, ["--detail"])
-    assert r.rc == 0 and net_key("webd", "CVE-2026-1") in r.findings and not ubuntu_asked(fake)
-    assert "Ubuntu's status didn't clear it (its ID names no CVE): CVE-2026-1 (webd)" in r
-
-
 def test_ubuntu_is_asked_only_for_what_would_push(tool, uhost, fake):
-    ubuntu_daemon(uhost, fake, A, B, C)
-    fake.records[(UBUNTU, "webd", "1.0-1")][2]["severity"] = [{"type": "CVSS_V3", "score": LOW}]    # C: exposed, rated low
-    r = go(tool, uhost, fake, ["--detail", "expected=" + net_key("webd", B)])
-    assert ubuntu_asked(fake) == ["/ubuntu/%s.json" % A]    # B is tapped, C would not push
+    ubuntu_daemon(uhost, fake, A, B)
+    hit(fake, *[record("UBUNTU-" + k, eco=UBUNTU, name="webd") for k in (A, B, C)], name="webd", version="1.0-1", eco=UBUNTU)
+    r = go(tool, uhost, fake, ["--detail", "expected=" + kev_key("webd", B)])
+    assert ubuntu_asked(fake) == ["/ubuntu/%s.json" % A]    # B is tapped, C is not on the list
     assert "Ubuntu's status didn't clear it (Ubuntu has no record of it): %s (webd)" % A in r
 
 
 def test_a_known_exploited_tap_skips_the_question(tool, uhost, fake):
-    ubuntu_daemon(uhost, fake, A, vector=LOW)
-    fake.add_kev(A)
+    ubuntu_daemon(uhost, fake, A)
     r = go(tool, uhost, fake, ["expected=" + kev_key("webd")])
     assert not r.findings and not ubuntu_asked(fake)
 
 
-@pytest.mark.parametrize("tier", ["net", "kev"])
-def test_a_tap_in_the_old_form_is_not_asked_of_ubuntu(tool, uhost, fake, tier):
-    """`cve:<tier>:<ID>`, as stored before the carriers, is a tap of every carrier's member of that CVE: Ubuntu isn't asked
-    about it, and its member prints, so the engine can copy the tap (it would be lost if Ubuntu's `needs-triage` held the
-    member back and nothing printed)."""
-    ubuntu_daemon(uhost, fake, A, vector=LOW if tier == "kev" else HIGH)    # kev: rated low, so its net member isn't asked
-    if tier == "kev":
-        fake.add_kev(A)
-    ubuntu_says(fake, A, "needs-triage")
-    r = go(tool, uhost, fake, ["expected=cve:%s:%s" % (tier, A)])
-    assert r.of(tier, A) == {"cve:%s/webd:%s" % (tier, A)} and not ubuntu_asked(fake)
+def test_a_tap_in_the_old_form_is_not_asked_of_ubuntu(tool, uhost, fake):
+    """`cve:kev:<ID>`, as stored before the carriers, is a tap of every carrier's member of that CVE: Ubuntu isn't asked
+    about it, and its member prints, so the engine can copy the tap."""
+    ubuntu_daemon(uhost, fake, A)
+    ubuntu_says(fake, A, "not-affected")
+    r = go(tool, uhost, fake, ["expected=cve:kev:" + A])
+    assert r.of(A) == {kev_key("webd")} and not ubuntu_asked(fake)
 
 
 def test_a_kept_container_on_another_release_is_not_cleared_by_the_hosts(tool, uhost, fake):
@@ -4447,17 +3474,18 @@ def test_ubuntu_with_no_release_name_is_not_asked_and_says_so(tool, host, fake):
     host.__class__ = UbuntuHost
     ubuntu_daemon(host, fake, A)
     r = go(tool, host, fake, ["--detail"])
-    assert net_key("webd") in r.findings and not ubuntu_asked(fake)
+    assert kev_key("webd") in r.findings and not ubuntu_asked(fake)
     assert "Ubuntu's status didn't clear it (this release's name not known): %s (webd)" % A in r
 
 
 def test_a_debian_host_never_asks_ubuntu(tool, host, fake):
     host.put("etc/os-release", 'ID=debian\nVERSION_ID=13\nVERSION_CODENAME=trixie\nPRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n')
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH))
+    webd_runs(host, fake, record("DEBIAN-" + A, name="webd"))
+    fake.add_kev(A)
     fake.ubuntu_records[A] = {"id": A, "packages": [{"name": "webd", "statuses": [
         {"release_codename": "trixie", "status": "not-affected", "description": ""}]}]}
     r = go(tool, host, fake, ["--detail"])
-    assert net_key("webd") in r.findings and not ubuntu_asked(fake) and "Ubuntu" not in r
+    assert kev_key("webd") in r.findings and not ubuntu_asked(fake) and "Ubuntu" not in r
 
 
 def test_debian_unimportant_on_the_list_pushes_with_a_note(tool, host, fake):
@@ -4496,14 +3524,6 @@ def test_the_unimportant_note_names_a_containers_push_alone(tool, host, fake):
     r = go(tool, host, fake)
     assert r.findings[kev_key("container/db")].text.endswith(": libc6 2.36-9 in container db")
     assert "Known exploited, Debian rates it unimportant: %s (libc6)" % A in r.text.splitlines()
-
-
-def test_debian_unimportant_still_keeps_an_exposed_hit_off_net_while_its_kev_pushes(tool, host, fake):
-    exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH, urgency="unimportant"))
-    host.files["webd"] = ["/usr/sbin/webd"]
-    fake.add_kev(A, "VendorW", "Webd")
-    r = go(tool, host, fake)
-    assert sorted(r.findings) == [kev_key("webd")]
 
 
 # -- Ubuntu's status beside the known-exploited words and a container's loads -----------------------------------------
@@ -4569,25 +3589,19 @@ def test_a_debian_unimportant_kev_on_the_host_and_in_a_loading_container_pushes_
 # The user's pick, 2026-12-08, "One line per finding (Recommended)": one summary line and one line per finding; the
 # info lines move to the detail; the summary keeps a count wherever the watch could not tell.
 
-def changed(*programs):
-    return hkinv.CHANGED_WORDS + ": " + "; ".join("%s (/usr/bin/%s -c /etc/%s.toml)" % (p, p, p) for p in programs)
-
-
 def with_ubuntu(s, cve, ubuntu=None, unread=""):
     v = s.vuln(cve)
-    v.rating, v.read, v.ubuntu, v.ubuntu_unread = "high", True, ubuntu, unread
+    v.read, v.ubuntu, v.ubuntu_unread = True, ubuntu, unread
 
 
 def told_facts(tool, n=2):
     """Facts holding every line the card printed beside its summary until the pick: each thing the watch could not
-    tell `n` times (1 or 2), an exposed Ubuntu package with four kinds of answer from Ubuntu (one that clears the hit,
+    tell `n` times (1 or 2), an Ubuntu package with four kinds of answer from Ubuntu (one that clears the hit,
     one in its triage, one not read, one that says the flaw stands), and a known-exploited package Debian rates
-    unimportant, which a service runs. With n=2 the unrated records are three, one of them exposed by both programs, one
-    tunnel has two reasons, and the exposure not known is three entries, one program's on two ports."""
+    unimportant, which a service runs."""
     k = tool.Kernel("7.3.6-arch1-1", "7.3.6", not_open=["CVE-2024-36971"],
                     not_judged={tool.OSV_NO_RANGES: ["CVE-2016-5195"], tool.OSV_NO_RECORD: ["CVE-2010-3904"][:n - 1]})
-    webd = tool.Subject("webd", UBUNTU, "1.0-1", packages={"webd"}, orphans={"webd"}, runs=True,
-                        exposed={("", "webd"): {"tcp/8443"}})
+    webd = tool.Subject("webd", UBUNTU, "1.0-1", packages={"webd"}, orphans={"webd"}, runs=True)
     with_ubuntu(webd, A, "not-affected")
     with_ubuntu(webd, B, "needs-triage")
     with_ubuntu(webd, C, unread="Ubuntu has no record of it")
@@ -4596,18 +3610,12 @@ def told_facts(tool, n=2):
         with_ubuntu(webd, E, unread="Ubuntu's record has an unknown shape")
     ssl = tool.Subject("openssl", DEBIAN, "3.0-1", packages={"libssl3"}, runs=True)
     ssl.vuln(A).unimportant = True
-    web, lib = (UBUNTU, "webd", "1.0-1"), (UBUNTU, "libweb", "2.0-1")    # (ecosystem, package, version) of a record
     return tool.Facts(
         subjects=[webd, ssl], packages=9, asked=8, no_repository=1, now=1793520000.0, kernel=k,
         not_asked=["1 VendorA", "no package list: db2", "/opt/app/server"][:n + 1], not_asked_more=n,
         replaced=["nginx", "sshd"][:n],
-        unrated={"webd": {web + (A,), lib + (B,)}, "nginx": {lib + (B,), (UBUNTU, "nginx", "1.26-1", C)}} if n > 1
-        else {"webd": {web + (A,)}},
         advisories=set(["GHSA-1", "GHSA-2"][:n]),
-        lists_unread=["db"], packages_unread=["libssl3"][:n - 1],
-        tunnels_unknown=[("tunneld", "a template"), ("tunnelc", "no config named"), ("tunneld", "config not read")][:2 * n - 1],
-        tunnels_changed=changed(*["tunnelx", "tunnely"][:n]), tunnels_changed_count=n,
-        exposure_unknown=["kernel:41049", "svc:8080", "svc:8443"][:2 * n - 1])
+        lists_unread=["db"], packages_unread=["libssl3"][:n - 1])
 
 
 def kev_of(*cves):
@@ -4620,28 +3628,22 @@ ON_NOTHING = kev_of("CVE-2020-0001")    # a list read whole that names nothing h
 def test_the_card_is_the_summary_and_the_unimportant_line_and_every_other_line_is_first_in_the_detail(tool):
     judged = tool.judge(told_facts(tool), kev_of(A), set())
     assert judged.card == [
-        "Asked 8 of 9; 2 more not asked; 1 known exploited, 1 of them running; 3 exposed and rated high; 5 known CVEs, "
-        "5 read, 0 with a fix; 2 kernel CVEs not judged; 3 unrated; 2 advisories name no CVE; "
-        "1 waiting on Ubuntu's triage; 2 Ubuntu statuses not read; "
-        "2 file lists not read whole; 2 tunnels with targets not known; 2 tunnels whose config changed since start; "
-        "3 with exposure not known",
+        "Asked 8 of 9; 2 more not asked; 1 known exploited, 1 of them running; 5 known CVEs, "
+        "5 read, 0 with a fix; 2 kernel CVEs not judged; 2 advisories name no CVE; 2 Ubuntu statuses not read; "
+        "2 file lists not read whole",
         "Known exploited, Debian rates it unimportant: %s (openssl)" % A]
     assert about(judged.detail) == [    # the lines the card printed until the pick, in its words and order, but replaced
         #   files and Not asked (each whole in a section of its own) and Debian's unimportant line (still on the card)
         "Running kernel 7.3.6: none of the 1 known-exploited kernel CVE with version data is open; 2 more have none and "
         "are not judged",
         "1 package no repository has, with 5 known CVEs",
-        "nginx: 2 unrated, webd: 2 unrated, 2 advisories name no CVE",
+        "2 advisories name no CVE",
         "Ubuntu says not affected or fixed in this release: %s (webd)" % A,
-        "Waiting on Ubuntu's triage for this host's release, so these packages don't push for being exposed: %s (webd)" % B,
         "Ubuntu's status didn't clear it (Ubuntu has no record of it): %s (webd)" % C,
         "Ubuntu's status didn't clear it (Ubuntu says needed): %s (webd)" % D,
+        "Ubuntu's status didn't clear it (Ubuntu says needs-triage): %s (webd)" % B,
         "Ubuntu's status didn't clear it (Ubuntu's record has an unknown shape): %s (webd)" % E,
-        "File lists not read whole, so all they hold counts as live: container db; host packages libssl3",
-        "Tunnel targets not known, so every listener here counts as exposed through it: tunnelc (no config named), "
-        "tunneld (a template, config not read)",
-        changed("tunnelx", "tunnely"),
-        "Exposure not known: kernel:41049, svc:8080, svc:8443"]
+        "File lists not read whole, so all they hold counts as live: container db; host packages libssl3"]
     detail = "\n".join(judged.detail)
     assert "**2 programs run replaced files**\n\n- nginx\n- sshd\n" in detail    # whole in its section, its count its title
     assert "**Not asked**\n\n- 1 VendorA\n- no package list: db2\n- /opt/app/server\n" in detail    # whole, as before
@@ -4651,47 +3653,23 @@ def test_the_card_is_the_summary_and_the_unimportant_line_and_every_other_line_i
 def test_each_count_says_one_in_the_singular(tool):
     judged = tool.judge(told_facts(tool, n=1), kev_of(A), set())
     assert judged.card[0].startswith("Asked 8 of 9; 1 more not asked; ") and judged.card[0].endswith(
-        "; 1 kernel CVE not judged; 1 unrated; 1 advisory names no CVE; 1 waiting on Ubuntu's triage; "
-        "1 Ubuntu status not read; "
-        "1 file list not read whole; 1 tunnel with targets not known; 1 tunnel whose config changed since start; "
-        "1 with exposure not known")
+        "; 1 kernel CVE not judged; 1 advisory names no CVE; 1 Ubuntu status not read; 1 file list not read whole")
     assert "**1 program runs replaced files**\n\n- nginx\n" in "\n".join(judged.detail)
-
-
-def test_no_tunnel_list_is_a_clause_and_its_line_is_in_the_detail(tool):
-    facts = tool.Facts(packages=4, asked=4, now=1793520000.0, tunnels_listed=False)
-    judged = tool.judge(facts, ON_NOTHING, set())
-    assert judged.card == ["Asked 4 of 4; none known exploited; 0 known CVEs, 0 read, 0 with a fix; no tunnel list"]
-    assert about(judged.detail) == [hkinv.TUNNEL_NO_LIST]
 
 
 def test_what_the_watch_did_tell_moves_with_no_count(tool):
     """Packages no repository has, replaced files, Ubuntu clearing a hit, and Ubuntu's word that a flaw stands are facts:
     the detail says them, and the summary has no clause for them."""
-    webd = tool.Subject("webd", UBUNTU, "1.0-1", packages={"webd"}, orphans={"webd"}, runs=True,
-                        exposed={("", "webd"): {"tcp/8443"}})
+    webd = tool.Subject("webd", UBUNTU, "1.0-1", packages={"webd"}, orphans={"webd"}, runs=True)
     with_ubuntu(webd, A, "not-affected")
     with_ubuntu(webd, C, "needed")
     facts = tool.Facts(subjects=[webd], packages=4, asked=4, no_repository=1, replaced=["nginx"], now=1793520000.0)
     judged = tool.judge(facts, ON_NOTHING, set())
-    assert judged.card == ["Asked 4 of 4; none known exploited; 1 exposed and rated high; 2 known CVEs, 2 read, 0 with a fix"]
+    assert judged.card == ["Asked 4 of 4; none known exploited; 2 known CVEs, 2 read, 0 with a fix"]
     assert about(judged.detail) == ["1 package no repository has, with 2 known CVEs",
                                     "Ubuntu says not affected or fixed in this release: %s (webd)" % A,
                                     "Ubuntu's status didn't clear it (Ubuntu says needed): %s (webd)" % C]
     assert "**1 program runs replaced files**" in judged.detail
-
-
-def test_a_hit_in_ubuntus_triage_is_counted_as_one_ubuntu_could_not_tell_yet(tool):
-    """The user's pick of 2026-11-11 had a `needs-triage` hit stay on the card with no push: its line is in the detail,
-    and the summary counts it, as a thing not told yet."""
-    webd = tool.Subject("webd", UBUNTU, "1.0-1", packages={"webd"}, runs=True, exposed={("", "webd"): {"tcp/8443"}})
-    with_ubuntu(webd, B, "needs-triage")
-    with_ubuntu(webd, C, "needs-triage")
-    judged = tool.judge(tool.Facts(subjects=[webd], packages=4, asked=4, now=1793520000.0), ON_NOTHING, set())
-    assert not judged.findings and judged.card == [
-        "Asked 4 of 4; none known exploited; 2 known CVEs, 2 read, 0 with a fix; 2 waiting on Ubuntu's triage"]
-    assert about(judged.detail) == ["Waiting on Ubuntu's triage for this host's release, so these packages don't push for "
-                                    "being exposed: %s (webd), %s (webd)" % (B, C)]
 
 
 def test_a_whole_run_with_nothing_untold_is_the_summary_alone(tool):

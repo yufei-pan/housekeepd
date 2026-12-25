@@ -6,8 +6,8 @@ timeout = "2m"    # its waits are 84 s at most: two docker questions (DOCKER_S 3
 #   20 s, which `run_cmd` can return about 4 s late; a call that runs out its limit ends the run, so only the last one
 #   adds it), and 36 s more for the rest; whole runs took 0.02 to 0.09 s with 21 running containers, 14 of them
 #   compose ones (2026-11-30)
-holds_container = "container"    # run_now's door: never an exposed container, nor one with an open known-exploited or
-#   exposed CVE finding, whoever asks
+holds_container = "container"    # run_now's door: never an exposed container, nor one with an open CVE
+#   finding, whoever asks
 label = "Hold {container} back from tonight's update"
 
 [params]

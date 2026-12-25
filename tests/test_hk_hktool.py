@@ -634,26 +634,26 @@ def test_retry_rules_skip_whole_and_builtins(tmp_path):
 
 # -- a group of findings ---------------------------------------------------------------------------------------------
 
-WEBD = ("cve:net/webd", "CVEs remote: webd")
+WEBD = ("cve:kev/webd", "CVEs known exploited: webd")
 
 
 def test_status_group_prints_its_head_first():
     r = Report()
     r.status("warn", "first", key="k:1", kind="security", known="hide", again="warn", group=WEBD)
     r.status("warn", "second", key="k:2", kind="security", known="hide", again="warn", group=WEBD)
-    assert emit(r) == ("```status security known=hide again=warn group\nwarn [cve:net/webd] CVEs remote: webd\n"
+    assert emit(r) == ("```status security known=hide again=warn group\nwarn [cve:kev/webd] CVEs known exploited: webd\n"
                        "warn [k:1] first\nwarn [k:2] second\n```\n")
 
 
 def test_status_groups_are_blocks_apart():
     r = Report()
     r.status("warn", "a", key="k:1", kind="security", group=WEBD)
-    r.status("warn", "b", key="k:2", kind="security", group=("cve:kev/webd", "CVEs known exploited: webd"))
+    r.status("warn", "b", key="k:2", kind="security", group=("cve:kev/apid", "CVEs known exploited: apid"))
     r.status("note", "plain", key="n")
     text = emit(r)
-    assert text.index("note [n] plain") < text.index("[cve:net/webd]") < text.index("[cve:kev/webd]")
+    assert text.index("note [n] plain") < text.index("[cve:kev/webd]") < text.index("[cve:kev/apid]")
     assert text.count("group\n") == 2
-    assert [f.group for f in parse(text).findings] == ["", "cve:net/webd", "cve:kev/webd"]
+    assert [f.group for f in parse(text).findings] == ["", "cve:kev/webd", "cve:kev/apid"]
 
 
 def test_status_group_is_only_for_security():

@@ -6,7 +6,7 @@ port a tunnel running here publishes.
 A socket on 127.0.0.0/8, ::1 or lo, or on the tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48, tailscale0), is ignored;
 every other one ("beyond": *, 0.0.0.0, [::], LAN, public, link-local, docker bridges) must match a `tcp` or `udp` line of
 the list or it is a warn. Firewalls are ignored on purpose. Apart from that, each target the configs of the site's tunnel
-programs name (hkinv.read_tunnels, the reading the CVE watch shares) is reviewed on its own, by its address and port,
+programs name (hkinv.read_tunnels, the reading the inventory shares) is reviewed on its own, by its address and port,
 whether or not something listens there, here or on another machine: a tunnel publishes it to the internet, which a line
 for a socket's bind doesn't cover. A target is covered by a `tunnel <address>:<port>` line (`tunnel <port>` for any
 address), or an Expected tap on its key `tunnel:<address>/<port>`. The finding may say what listens there, in words only:
@@ -306,7 +306,7 @@ def detail_lines(matches, tapped=()):
 # -- what a tunnel publishes -------------------------------------------------------------------------------
 
 def published(run, root):
-    """(hkinv.Tunnels, what didn't answer): hkinv's reading, which the CVE watch shares. No process is read when the
+    """(hkinv.Tunnels, what didn't answer): hkinv's reading, which the inventory shares. No process is read when the
     site names no tunnel program, or has no list."""
     programs = hkinv.tunnel_programs()    # read once: this answer decides both the early return and the reading
     if not programs:

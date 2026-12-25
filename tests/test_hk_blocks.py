@@ -248,10 +248,10 @@ def test_drop_status_lines_drops_a_block_left_empty_and_survives_odd_fences():
 
 # -- a group block: one thing, its members each their own ------------------------------------------------------------
 
-HEAD_WORDS = "CVEs remote, no login, high impact: webd (exposed tcp/8443)"
-GROUP_HEAD = "warn [cve:net/webd] " + HEAD_WORDS
+HEAD_WORDS = "CVEs known exploited: webd"
+GROUP_HEAD = "warn [cve:kev/webd] " + HEAD_WORDS
 GROUP_FENCE = "status security known=hide again=warn group"
-ONE, TWO, THREE = ("warn [cve:net:CVE-2026-100%d] CVE-2026-100%d remote" % (n, n) for n in (1, 2, 3))
+ONE, TWO, THREE = ("warn [cve:kev/webd:CVE-2026-100%d] CVE-2026-100%d known exploited" % (n, n) for n in (1, 2, 3))
 
 
 def fenced(info, *lines):
@@ -260,15 +260,15 @@ def fenced(info, *lines):
 
 def test_a_group_block_gives_members_and_no_head():
     p = parse(fenced(GROUP_FENCE, GROUP_HEAD, ONE, TWO))
-    assert [f.key for f in p.findings] == ["cve:net:CVE-2026-1001", "cve:net:CVE-2026-1002"]
-    assert {(f.group, f.head) for f in p.findings} == {("cve:net/webd", HEAD_WORDS)} and p.bad_lines == []
+    assert [f.key for f in p.findings] == ["cve:kev/webd:CVE-2026-1001", "cve:kev/webd:CVE-2026-1002"]
+    assert {(f.group, f.head) for f in p.findings} == {("cve:kev/webd", HEAD_WORDS)} and p.bad_lines == []
     assert p.findings[0].kind == "security" and p.findings[0].again == "warn"
 
 
 def test_group_word_is_read_in_any_case():
     for word in ("GROUP", "Group"):
         p = parse(fenced("status security " + word, GROUP_HEAD, ONE))
-        assert [f.group for f in p.findings] == ["cve:net/webd"] and p.bad_lines == []
+        assert [f.group for f in p.findings] == ["cve:kev/webd"] and p.bad_lines == []
 
 
 def test_a_bad_group_head_reads_as_plain_lines():
@@ -276,12 +276,12 @@ def test_a_bad_group_head_reads_as_plain_lines():
         p = parse(fenced(GROUP_FENCE, head, ONE, TWO))
         assert not any(f.group or f.head for f in p.findings), head
         assert "status group" in p.bad_lines, head
-        assert {"cve:net:CVE-2026-1001", "cve:net:CVE-2026-1002"} <= {f.key for f in p.findings}, head
+        assert {"cve:kev/webd:CVE-2026-1001", "cve:kev/webd:CVE-2026-1002"} <= {f.key for f in p.findings}, head
 
 
 def test_group_on_a_plain_block_is_ignored():
     p = parse(fenced("status group", GROUP_HEAD, ONE))
-    assert [f.key for f in p.findings] == ["cve:net/webd", "cve:net:CVE-2026-1001"]
+    assert [f.key for f in p.findings] == ["cve:kev/webd", "cve:kev/webd:CVE-2026-1001"]
     assert not any(f.group for f in p.findings)
 
 
@@ -294,12 +294,12 @@ def test_group_face():
 
 def test_drop_status_lines_shows_a_group_as_one_line():
     text = "before\n\n" + fenced(GROUP_FENCE, GROUP_HEAD, ONE, TWO, THREE) + "\nafter\n"
-    out = blocks.drop_status_lines(text, lambda f: f.key == "cve:net:CVE-2026-1002")
-    assert "warn [cve:net/webd] 2 " + HEAD_WORDS in out.splitlines()
+    out = blocks.drop_status_lines(text, lambda f: f.key == "cve:kev/webd:CVE-2026-1002")
+    assert "warn [cve:kev/webd] 2 " + HEAD_WORDS in out.splitlines()
     assert "```status security known=hide again=warn" in out.splitlines() and "group\n" not in out
     assert "CVE-2026-100" not in out and "before" in out and "after" in out
     [f] = parse(out).findings
-    assert (f.key, f.text, f.kind, f.group) == ("cve:net/webd", "2 " + HEAD_WORDS, "security", "")
+    assert (f.key, f.text, f.kind, f.group) == ("cve:kev/webd", "2 " + HEAD_WORDS, "security", "")
 
 
 def test_drop_status_lines_shows_a_group_even_with_nothing_hidden():
@@ -309,19 +309,19 @@ def test_drop_status_lines_shows_a_group_even_with_nothing_hidden():
 
 def test_drop_status_lines_with_one_member_left_shows_its_text():
     out = blocks.drop_status_lines(fenced(GROUP_FENCE, GROUP_HEAD, ONE, TWO), lambda f: f.key.endswith("1002"))
-    assert "warn [cve:net/webd] CVE-2026-1001 remote" in out.splitlines()
+    assert "warn [cve:kev/webd] CVE-2026-1001 known exploited" in out.splitlines()
 
 
 def test_drop_status_lines_drops_a_group_left_empty():
     text = "before\n\n" + fenced(GROUP_FENCE, GROUP_HEAD, ONE, TWO) + "\nafter\n"
-    out = blocks.drop_status_lines(text, lambda f: f.key.startswith("cve:net:"))
-    assert "status" not in out and "cve:net" not in out and "before" in out and "after" in out
+    out = blocks.drop_status_lines(text, lambda f: f.key.startswith("cve:kev/webd:"))
+    assert "status" not in out and "cve:kev" not in out and "before" in out and "after" in out
 
 
 def test_hidden_is_never_asked_of_a_groups_head():
     asked = []
     blocks.drop_status_lines(fenced(GROUP_FENCE, GROUP_HEAD, ONE), lambda f: asked.append(f.key))
-    assert asked == ["cve:net:CVE-2026-1001"]
+    assert asked == ["cve:kev/webd:CVE-2026-1001"]
 
 
 # -- the walker: one reading of a run's output as it streams, a block per kind -----------------------------------------

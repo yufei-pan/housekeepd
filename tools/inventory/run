@@ -18,7 +18,7 @@ this host's history, with no state here. --detail shows every row but packages a
 
 Exposed: beyond loopback and the tailnet by the Security card's rule, or reached by a tunnel. Firewalls are ignored, as
 that card's are. Which programs are tunnels is the site's to say (hkinv.tunnel_programs). While a tunnel's targets
-aren't known, every listener here is flagged as exposed through it, as the CVE watch counts them (hkinv.read_exposure),
+aren't known, every listener here is flagged as exposed through it (hkinv.read_exposure),
 a card line names the program (`Exposure not known`), and the run stays whole; its real flags come back when its config
 reads. A container on a bridge (its own, or its owner's when it shares that network) is exposed as hkinv.container_flags
 finds it reached: a published port, as a listener here on that port would be, a tunnel whose target is its own address,
@@ -247,8 +247,8 @@ def main(argv=None, root="/", run=run_cmd, out=None):
     procs, host_procs, host_key = hkinv.read_procs(at(root, "/proc"), silent)
     host_pids = {p.pid for p in host_procs}
     socks, tunnels = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, silent)
-    host_procs = host_procs + hkinv.chrooted(procs, host_key, at(root, "/proc"), root)    # after the tunnels, as the CVE
-    #   watch's gather: a chrooted tunnel stays in a root of its own
+    host_procs = host_procs + hkinv.chrooted(procs, host_key, at(root, "/proc"), root)    # after the tunnels: a
+    #   chrooted one names its config by the chroot's paths, so it stays in a root of its own
     targets, ips = tunnels.targets, tunnels.ips
     unclear = {program for program, _ in tunnels.unknown}    # whatever the why: a state that lasts is not exit 3
     by_pid = hkinv.exposed_flags(socks, targets, ips)

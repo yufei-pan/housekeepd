@@ -974,7 +974,7 @@ def test_hk_scout_help_says_what_exit_1_is(srv):
 def test_hk_expected_help_names_a_group_key(srv):
     code, out, err = run_hk(["expected", "--help"], srv)
     assert code == 0 and err == "" and "--undo\ntakes the same keys" in out
-    assert all(k in out for k in ("cve:net/openssl ", "cve:net/openssl:CVE-2026-1001", " cve:net:CVE-2026-1001"))
+    assert all(k in out for k in ("cve:kev/openssl ", "cve:kev/openssl:CVE-2026-1001", " cve:kev:CVE-2026-1001"))
 
 
 def test_hk_help_lists_the_case_commands(srv):

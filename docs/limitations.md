@@ -280,8 +280,8 @@ change takes it. Reviewers read this first and don't raise these again.
   vendor's, snaps, third-party multimedia repositories), your own apps, a hand-installed Node, vendor toolkits under
   `/opt`, source builds not running at a 6-hourly sample, an application's own code in a container, language packages
   inside containers, a Go binary's dependencies (only its main module and standard library are asked), and the main
-  module of a Go build with no version, whose own CVEs go unasked ("Go builds with no release"). A record with no rating is counted on the card ("3 unrated") and named in its detail ("frontd: 3 unrated"), never read as clear. No automatic match can push for
-  these; only the scout's daily reading covers them.
+  module of a Go build with no version, whose own CVEs go unasked ("Go builds with no release"). No automatic match can
+  push for these; only the scout's daily reading covers them.
 - Why: no feed has most of them, and the known-exploited list has rarely named them. Arch Linux has a security tracker
   of its own, which nearly stopped being filled: of the 814 flaws CISA listed as exploited from January 2024 to
   2026-12-24 it names 9, so its silence read as an all-clear. Language packages in images give many unreachable hits,
@@ -298,27 +298,23 @@ change takes it. Reviewers read this first and don't raise these again.
   meet. On an Ubuntu host each hit that would push in a package of the host's own release (a kept container on that
   release shares it) is first asked of Ubuntu's own record; a container on another release, or any container on a host
   that isn't Ubuntu, is judged by the feeds alone. One Ubuntu says this release doesn't have (`not-affected`), or fixed
-  at or below the installed version, doesn't push; an exposed one Ubuntu hasn't triaged yet (`needs-triage`) waits
-  with no push until Ubuntu decides, counted on the card and named in its detail, while a known-exploited one still
-  pushes. A fix above the installed version (`released`) pushes as before: the network push says a fix exists, the
-  known-exploited push names the fixed version, and `--detail` gives the version.
+  at or below the installed version, doesn't push. A fix above the installed version (`released`) pushes and names the
+  fixed version.
   When ubuntu.com doesn't answer (after its tries), the hits it was to be asked about wait, as when OSV doesn't answer:
   they print nothing that run, the card says "Not answered: ubuntu.com did not answer" and its summary counts them as
   Ubuntu statuses not read, nothing pushes or closes, and
   the run is exit 3. A real new hit first seen during an outage waits for the next run that gets an answer (runs are 6
-  hours apart), a known-exploited one too. When Ubuntu answered but its record doesn't settle the hit, or the hit can't be
+  hours apart). When Ubuntu answered but its record doesn't settle the hit, or the hit can't be
   asked about at all, the hit pushes and the card's detail says why (its summary counts each as an Ubuntu status not
   read; a status that says the flaw stands is an answer, and isn't counted): Ubuntu has no record of the CVE, its record has a shape not
-  read, Ubuntu has no such package in this release, its status says the flaw stands (`needed`, `pending`, `deferred` or
-  `ignored`), dpkg couldn't compare the versions, the ID names no CVE (not sent to ubuntu.com), or the release's name
-  isn't known (not sent either). A hit Debian
-  rates `unimportant` (OSV's
-  record carries Debian's urgency) doesn't push for being exposed; a known-exploited one still pushes, and the card
-  says "Known exploited, Debian rates it unimportant". A
+  read, Ubuntu has no such package in this release, its status says the flaw stands or isn't looked at yet (`needed`, `pending`, `deferred`,
+  `ignored` or `needs-triage`), dpkg couldn't compare the versions, or the release's name
+  isn't known (not sent to ubuntu.com). A hit Debian rates `unimportant` (OSV's record carries Debian's urgency) still
+  pushes, and the card says "Known exploited, Debian rates it unimportant". A
   program run by hand with no terminal (what an agent's shell starts, `setsid`, `nohup` after its session closes) counts
   as running, so it can push too. One CVE on three hosts is three pushes, and one CVE on N things to fix on a host (a
   host package, a program no package owns, a kept container) is N pushes, each its own case. One Expected tap per
-  package, program or container and tier per host ends each.
+  package, program or container per host ends each.
 - Why: telling whether a CVE truly reaches this use takes reading the code, and Ask Claude is one tap on the push.
   This trades a rare false push for not missing a real one. The distribution's own triage is what the feeds lag, so it
   is asked for the few hits that would push, not for every hit. One CVE on several things is a case each, so each case
@@ -333,6 +329,10 @@ change takes it. Reviewers read this first and don't raise these again.
   said such pushes stay possible; a program with no terminal, 2026-11-06, "Accept, write it down (Recommended)".
   One CVE on N things is N pushes, 2026-11-14: asked how CVE cases should be cut, the user picked "Per thing to fix
   (Recommended)".
+  That only a flaw known to be exploited pushes, 2026-12-24: asked "Besides exploited flaws, the CVE watch pushes for a
+  flaw in a program that can be reached from outside. (…) End that half?", the user picked "End it (Recommended)": "A flaw
+  known to be exploited still pushes at once; the others arrive with the nightly update or in the scout's nightly read.
+  What you lose: a new remote flaw, not yet known to be exploited, no longer pushes within 6 hours."
   Ubuntu's own status, 2026-11-11: asked "Cause: OSV lists a CVE Ubuntu hasn't evaluated as hitting every version, and
   lags Ubuntu's verdicts (…). Change the CVE watch?", the user picked "Ask Ubuntu's status (Recommended)": "For the few
   hits that would push, read ubuntu.com's CVE record. 'not-affected' clears the hit. 'needs-triage' stays on the card
@@ -365,14 +365,12 @@ change takes it. Reviewers read this first and don't raise these again.
     whose key is kept joins its open case with one more push;
   - a thing first printed in those runs takes its CVE's old known or expected state for good, so a new thing with an
     old CVE stays quiet then;
-  - a CVE that doesn't print in those runs (Ubuntu holding it in triage, say, or a tapped network-tier CVE that is also
-    known exploited and untapped while Ubuntu hasn't triaged it) loses its old state, and pushes once when it prints;
+  - a CVE that doesn't print in those runs loses its old state, and pushes once when it prints;
   - after an incomplete or cut-off first run, an Undo on a CVE Expected entry is redone by the next run (Undo on the
-    old-form entry removes both);
-  - the first run's card shows a tapped CVE as exposed without its "expected" count, with no push.
+    old-form entry removes both).
 
   Deploying with no CVE finding open, and not tapping Undo on a CVE Expected entry until each host's first whole CVE
-  run, leaves only the CVEs held in triage.
+  run, leaves none of this.
 - Why: each fix is permanent code for an event that happens once per install: matching old keys when a group is
   compared, copying old `seen` items with exceptions of their own, taking old taps into Ubuntu's triage hold.
 - Revisit when: another change renames CVE keys, so the upgrade would happen again, or an operator loses a tap to it.
@@ -425,9 +423,8 @@ change takes it. Reviewers read this first and don't raise these again.
 - What the operator sees: a service behind an approved tunnel target is replaced by another program on the same
   loopback port. What doesn't push is the Security card's tunnel finding: it is keyed by its address and port, not by
   what listens there, so the new program raises no new one (the words of the finding change if it is still open). What
-  still pushes: a socket bound beyond loopback, by its own `listen:` key; and on the CVE watch the other program counts as
-  exposed through the tunnel (`exposed:tunnel/<port>`), so its high-rated remote CVEs push as `cve:net` as for any exposed
-  program. A container's port shows as `docker-proxy` whatever runs behind it either way.
+  still pushes: a socket bound beyond loopback, by its own `listen:` key. The inventory flags the other program as exposed
+  through the tunnel (`exposed:tunnel/<port>`). A container's port shows as `docker-proxy` whatever runs behind it either way.
 - Why: putting the program in the key brings back the matching of targets to listeners, and with it a published target
   that shows nowhere when no listener matches (a service not running, one on another machine).
 - Revisit when: a program change behind a published port goes unnoticed and mattered.
@@ -436,14 +433,13 @@ change takes it. Reviewers read this first and don't raise these again.
   pushes for that (a port bound beyond loopback still pushes by its own key, and container ports show as docker-proxy
   either way). Fixing it would bring back the matching that hides services with no listener. Revisit if a program change
   behind a published port ever goes unnoticed and mattered. Accept as a known limitation?", beside "Each named service
-  (Recommended)" for what the card reviews. Words corrected 2026-11-11 after review: the CVE watch still pushes; only the
-  Security card's tunnel key stays quiet.
+  (Recommended)" for what the card reviews.
 
 ### A service switched off in a frp config still counts as published
 - Kind: known limitation.
 - What the operator sees: frp skips a service marked `enabled = false`, or one left out of a `start` list. The reader
   doesn't read those two keys, so such a service shows on the Security card as published (a `tunnel:<address>/<port>`
-  finding to tap), and the CVE watch counts whatever listens on that port as exposed through the tunnel. It fails toward a
+  finding to tap), and the inventory flags whatever listens on that port as exposed through the tunnel. It fails toward a
   push, and so did the tool before this change. No config seen so far uses either key.
 - Why: reading `enabled` is a few lines, but `start` means matching each service's name against a list, and the reader
   keeps no names (those files hold tokens).
@@ -459,9 +455,9 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: frp resolves a target's host name through /etc/hosts or DNS; the watch resolves neither.
   `localhost` counts as 127.0.0.1 and ::1. On a host whose /etc/hosts gives `localhost` only 127.0.0.1, another program
-  that listens only on `[::1]` (or on `[::]` alone) on that port counts as exposed through the tunnel though frp can't
-  reach it, so a high-rated remote CVE in it pushes: toward a push. A hosts file that maps `localhost` elsewhere
-  (127.0.1.1, a tailnet address) is missed: frp reaches the listener there and the CVE watch doesn't count it for the
+  that listens only on `[::1]` (or on `[::]` alone) on that port is flagged as exposed through the tunnel in the inventory
+  though frp can't reach it. A hosts file that maps `localhost` elsewhere
+  (127.0.1.1, a tailnet address) is missed: frp reaches the listener there and the inventory doesn't flag it for the
   tunnel (measured with the host's LAN address, where the listener is exposed on the LAN anyway; by the rule a tailnet
   address is missed the same way, and there it matters). Any other name counts every listener on its port on that host,
   the same way. A target written as an address is not affected.
@@ -482,10 +478,9 @@ change takes it. Reviewers read this first and don't raise these again.
 - What the operator sees: frp keeps a tcp service and a udp one apart (measured with real tunnels: a tcp service never
   reaches a udp listener, nor the reverse). The watch doesn't read a service's `type`, so a tcp service on a port also
   counts a udp listener on that port at the same address as exposed through the tunnel, and a udp service counts a tcp
-  one: the CVE watch counts that program as exposed (`exposed:tunnel`, so a high-rated remote CVE in it pushes), the
-  inventory flags it, and the Security card's words name it as listening at the target. It errs toward a push, and so did
-  the tool before this change.
-- Why: fixing it means reading each service's `type` and carrying it through three tools and the tests, for a mix (two
+  one: the inventory flags that program (`exposed:tunnel`), and the Security card's words name it as listening at the
+  target. It errs toward exposure, and so did the tool before this change.
+- Why: fixing it means reading each service's `type` and carrying it through two tools and the tests, for a mix (two
   different programs on one port's tcp and udp, behind a tunnel) that no watched host has so far.
 - Revisit when: a host has two different programs on one port's tcp and udp behind a tunnel.
 - Approved: 2026-11-12, "Accept (Recommended)": asked "CVE stack: the watch doesn't read whether a frp service is tcp or
@@ -562,12 +557,9 @@ change takes it. Reviewers read this first and don't raise these again.
   showing their targets, and no "Tunnel config changed since the tunnel started" line appears. Editing an included
   file, or adding one the pattern now takes, is seen. A `tunnel:<address>/<port>` finding for one of those services,
   still open (not yet tapped Expected or put on the list), closes about 10 minutes (two runs) later, saying it cleared,
-  while frp may still be publishing it (a warn: no push). The CVE watch drops the same services from what a tunnel
-  exposes, so a high-rated remote CVE in one stops counting as exposed: its open `cve:net` finding closes 6 to 12 hours
-  later, silently (the CVE watch runs every 6 hours and a finding closes at its second missing run; a `cve:net` finding
-  is a warning, so no push, and Resolved follows only a pushed failure), while the service stays reachable until the
-  program restarts, when it is really gone. The inventory's rows drop their `exposed:tunnel/<port>` flag for those
-  services at its next run (also every 6 hours).
+  while frp may still be publishing it (a warn: no push); the service stays reachable until the program restarts, when it
+  is really gone. The inventory's rows drop their `exposed:tunnel/<port>` flag for those services at its next run (every 6
+  hours).
 - Why: the line is read off the files the reading took in, and a removed file isn't read, so it has no time to compare.
   The includes folder's own time would show a removal, but it moves whenever an entry in the folder is created, removed
   or renamed: measured, most of its lines were false (the pattern takes a few of the folder's many files), so it was
@@ -621,18 +613,15 @@ change takes it. Reviewers read this first and don't raise these again.
     or `RootImage=`. It is judged by nothing: a known-exploited CVE in a host package only it loads stays in the card's
     detail under "Known exploited, no service runs it", with no push (unless that package counts as live another way: a
     setuid or setgid file, scripts or architecture-independent files, or a file list not read whole), a package database
-    in its root is never read, and an exposed listener of it in the host's network namespace is named under "Exposure
-    not known"; one in a network namespace of its own (an LXC or nspawn container with its own address) is not seen at
+    in its root is never read, and an exposed listener of it in the host's network namespace is named on the inventory
+    under "Exposure not known"; one in a network namespace of its own (an LXC or nspawn container with its own address) is not seen at
     all. (A throwaway container is left out by design.)
   - A program a kept container runs in a sandbox of its own under that container (off the container's root) is not
     one of the container's processes: a known-exploited CVE in a package of the container's own that only it loads
     stays in the card's detail under "Known exploited, no service runs it" (naming the container's package), with no
     push, as "A known-exploited CVE in a container's library pushes only while it is live" says. On a container's host network
-    an exposed listener of the child reads "Exposure not known"; on a bridge the child's listener isn't read at all:
-    the container's ways in (its published ports, tunnel targets and a VPN interface in its network) count as exposure
-    of its own programs that listen where a way in leads, never of the child. Where the child's is the only listener a
-    way in leads to on the network of a container that a published port, a tunnel or a VPN reaches, the container reads
-    "Exposure not known"; beside another listener found where a way in leads, nothing says so.
+    an exposed listener of the child reads "Exposure not known" on the inventory; on a bridge the child's listener isn't
+    read at all.
   - A program chrooted into a folder of the host's tree that holds a system of its own (a debootstrap-style tree)
     counts as the host's: its programs are named under "Not asked" by path (a Go binary is asked by its build
     info), but the tree's own package database and libraries are never judged.
@@ -669,58 +658,14 @@ change takes it. Reviewers read this first and don't raise these again.
   network; an LXC or nspawn container with its own address is not seen at all; no fleet host has one.", the user
   picked "Add it to the limitation (Recommended)": "Correct the entry and its README line: a listener in a network
   namespace of its own (an LXC or nspawn container with its own address) is not seen at all. Revisit when a fleet
-  host first runs such a container." The entry's VPN words (a VPN interface in a container's network among its ways in):
-  the user's answer of 2026-12-05, "count it as exposed.", on the option "count every listener beyond loopback in a
-  container whose network has a VPN interface (tun or wg) as exposed, named `vpn` (a few lines; a false label wherever
-  no port is forwarded)." OpenVPN's in-tree `ovpn` device and an interface whose kind can't be read counting as a VPN,
-  and the tailnet's `tailscale0` left out by its name: 2026-12-05, decided on the user's behalf (not their words; they
-  may reverse it).
-
-### A program reached only through a listener doesn't count as exposed
-- Kind: known limitation.
-- What the operator sees: the CVE watch counts a program as exposed only where something outside reaches the place it
-  listens itself, or may (through a tunnel whose targets aren't known, or a VPN interface in its container's network),
-  on the host and in a container alike. A program that a listener hands requests to without listening itself, such as an
-  app server behind a Unix socket (php-fpm, gunicorn or puma behind a web server, on the host or in the same container)
-  or a CGI helper, is not counted as exposed, nor is one that listens only where no way in leads, such as a TCP backend
-  behind a reverse proxy in its container or another (on the host: on loopback alone, and no tunnel's target leads to
-  its port; in a container: on loopback alone, or, with no VPN interface in its network, on a port (of its protocol)
-  that no published port or tunnel target leads to; both only while a tunnel's targets are known): a high-rated remote
-  CVE in its package raises no `cve:net` finding and no push for it (one does when another program of the same source
-  package listens itself: CVEs are matched by source package). A known-exploited CVE in it still pushes when it runs as
-  a service as the watch runs (every 6 hours); a CGI helper runs only while it serves a request, so a run seldom sees it
-  (not measured), and one started from a terminal that listens on no TCP or UDP port doesn't count (see "A
-  known-exploited CVE in a program run from a terminal doesn't push").
-- Why: which program a listener hands its requests to is written in the listener's config (its upstreams, its handlers),
-  which the watch doesn't read. The watch's ways in are the published ports, the tunnel targets and a VPN interface in
-  the container's network, so a container's port that neither publishes nor tunnels to is reached only through such a
-  program, as far as the watch can tell, unless a VPN interface is there: a VPN client's forwarded port is a way in
-  whose port the watch doesn't read, so in such a network every listener beyond loopback counts (`vpn/*`, the user's
-  answer of 2026-12-05). A way in it doesn't read (IPsec with no interface of its own, say) is not counted, nor is a VPN
-  on a tap device (its `tun_flags` read as a tap; the option says tun or wg). Counting every program that listens on a
-  Unix socket would bring back part of the over-count that the listener rule removed, such as a
-  supervisor's control socket.
-- Revisit when: such a program's remote CVE is seen unpushed.
-- Approved: 2026-12-04, decided on the user's behalf (not their words; they may reverse it), on the user's pick of
-  2026-12-02, "Count only listeners (Recommended)", whose text said: "A program reached only through the listener (a CGI
-  helper, say) would stop counting as exposed, the same as on the host." Widened the same day to a program that listens
-  only where no way in leads (a TCP backend behind a reverse proxy): decided on the user's behalf (not their words; they
-  may reverse it, "count proxied backends as exposed"), recording the shape of that pick's "the same as on the host".
-  The entry's VPN words: the user's answer of 2026-12-05, "count it as exposed.", on the option "count every listener
-  beyond loopback in a container whose network has a VPN interface (tun or wg) as exposed, named `vpn` (a few lines; a
-  false label wherever no port is forwarded)." A VPN interface became one of the watch's ways in, which counts more
-  programs as exposed, never fewer. OpenVPN's in-tree `ovpn` device and an interface whose kind can't be read counting
-  as a VPN, and the tailnet's `tailscale0` left out by its name: 2026-12-05, decided on the user's behalf (not their
-  words; they may reverse it).
+  host first runs such a container."
 
 ### A container whose interfaces' kind can't be read counts as behind a VPN
 - Kind: known limitation.
 - What the operator sees: a running container on a network of its own with an interface whose kind can't be read
   (neither its `tun_flags` nor its `uevent` reads in what the container's `/sys` shows) counts as having a VPN
-  interface: the inventory flags it, and the containers on its network, `exposed:vpn/*`, its hold is refused
-  (`hold_exposed`), and the CVE watch counts its listeners beyond loopback as exposed through the VPN, so a high-rated
-  remote CVE in one of them raises a `cve:net` finding, which can push. With no VPN in it, the label is false, and the
-  refusal and those findings rest on it. It happens where the container has no sysfs at its `/sys` (its `lo` reads
+  interface: the inventory flags it, and the containers on its network, `exposed:vpn/*`, and its hold is refused
+  (`hold_exposed`). With no VPN in it, the label is false, and the refusal rests on it. It happens where the container has no sysfs at its `/sys` (its `lo` reads
   neither way), or where the host's `/sys` is bound over its own (a monitoring container that binds `/sys:/sys`, say)
   and the host has no interface of one of its names (a bridge container's `eth0`, on a host whose network card has
   another name).
@@ -735,30 +680,6 @@ change takes it. Reviewers read this first and don't raise these again.
   2026-12-05 on a VPN container's listeners, "count it as exposed.", on the option "count every listener beyond loopback
   in a container whose network has a VPN interface (tun or wg) as exposed, named `vpn` (a few lines; a false label
   wherever no port is forwarded)."
-
-### Some interpreter command lines credit the wrong script as exposed, or none
-- Kind: known limitation.
-- What the operator sees: when an exposed process is an interpreter running a script, the CVE watch counts the
-  script's package as exposed beside the interpreter's, on the host and in a container alike. It reads the script from
-  the command line by one rule for every interpreter: the first argument that is not a flag, where only `-W`, `-X`,
-  `-cp`, `-classpath`, `--class-path`, `-r` and `--require` take the next word as their value. So:
-  - another flag that takes a value as its own word (`perl -I /dir`, `java --add-opens x`, `bash -o pipefail`, `php -d
-    k=v`) makes that value the script. The real script's package is not counted as exposed, so a high-rated remote CVE
-    in it raises no `cve:net` finding. Where the value is a folder that packages list, the first package the host's
-    package manager names for it is counted as exposed instead (in a Debian or Ubuntu container, the first its own dpkg
-    lists name; in an Alpine container no folder is credited, as the watch reads only apk's file lines): a false label,
-    which can push.
-  - a module (`python3 -m appd`) or a script named by a relative path counts no script.
-- Why: reading these right takes a table of value flags per interpreter (python and node can run a folder, perl and
-  ruby can't), a module looked up through the interpreter's module path, and a relative script through the process's
-  working folder, on the host and in containers. Measured on one host on 2026-12-04, counted by hand from the processes'
-  command lines: 7 of its 28 listening interpreter processes name no script the watch can credit (5 modules run with
-  `-m`, `php -S <address> <script>`, and a server whose command line is rewritten as its title; three more run inline
-  code with `-c`, which names no script). Each runs the interpreter's own code (`-m http.server`) or code that no OS
-  package holds (a virtual environment, an app's own folder), so no package's exposure was missed there.
-- Revisit when: a listener in one of these shapes runs a script or module that a package lists, or a script's remote CVE
-  goes unpushed, or a folder's package is labelled exposed.
-- Approved: 2026-12-04, decided on the user's behalf (not their words; they may reverse it).
 
 ### A case's fix lags an edit of the no-restart list
 - Kind: known limitation.
@@ -1885,11 +1806,10 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: a held container keeps its old image for the nights it is held (at most 7 in a row), and so
   waits for every security fix the new image carries: a fix for a CVE that no feed knows of, and a fix for a CVE a
-  feed lists that is not known to be exploited. Of its CVE findings, only an open known-exploited or exposed one
+  feed lists that is not known to be exploited. An open CVE finding on it, which is of a flaw known to be exploited,
   refuses its hold (`hold_cve`).
 - Why: a hold is for a release that would lose data or leave the container down tonight; the user's pick of
-  2026-11-26 refuses a hold on a container with an open known-exploited or exposed CVE finding, and on an exposed
-  container.
+  2026-11-26 refuses a hold on a container with an open known-exploited CVE finding, and on an exposed container.
 - Revisit when: a held container is found open to a CVE whose fix it waited for.
 - Approved: 2026-12-01, the user: "Approve all eight (Recommended)", for the fixes no CVE feed knows of; the fixes for
   listed CVEs not known to be exploited: 2026-12-02, decided on the user's behalf (not their words; they may reverse
@@ -1898,7 +1818,7 @@ change takes it. Reviewers read this first and don't raise these again.
 ### A CVE finding or an exposure that appears after the weigh doesn't end that night's hold
 - Kind: known limitation.
 - What the operator sees: a hold's door (`hold_exposed`, `hold_cve`) is asked only when the hold is written. If, after
-  that and before that night's update run, the CVE watch opens a known-exploited or exposed finding for the held
+  that and before that night's update run, the CVE watch opens a finding for the held
   container, or the inventory starts counting it exposed (a new tunnel, published port or VPN interface), the hold
   stands: nothing releases it by itself (the Updates card's Upgrade now does, by hand). That night's run leaves the
   container on its old image, and while that finding or exposure stands the next night's look can't hold it again, so it

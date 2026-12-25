@@ -173,9 +173,9 @@ OFF_NO_WHY = "turned off"    # the reason when nobody gave one: Tool.off is neve
 
 # A hold (a tool whose tool.toml says `holds_container`) passes run_now's door only for a container that is not exposed
 # (the inventory's `exposed:*` flags: beyond loopback and the tailnet, a tunnel, a VPN in its network), that the
-# inventory knows, and that carries no open known-exploited or exposed CVE finding (the user's pick of 2026-11-26, Q46:
-# a hold never delays an exposed container or a known-exploited fix). Each refusal names its code, in its words and in
-# /api/run's `code`.
+# inventory knows, and that carries no open CVE finding, which is always of a flaw known to be exploited (the user's pick
+# of 2026-11-26: a hold never delays an exposed container or a known-exploited fix). Each refusal names its code, in its
+# words and in /api/run's `code`.
 HOLD_EXPOSED, HOLD_UNKNOWN, HOLD_CVE = "hold_exposed", "hold_not_in_inventory", "hold_cve"
 # `hk hold` (Engine.hold): the scout's hold runs this core tool, which takes `container`, `reason` and `weigh_start` from
 # the caller and `skip` from the tool's own default (a site's list of what its run leaves out); its own refusals are its
@@ -183,16 +183,14 @@ HOLD_EXPOSED, HOLD_UNKNOWN, HOLD_CVE = "hold_exposed", "hold_not_in_inventory", 
 HOLD_TOOL = "update-hold"
 HOLD_NO_TURN, HOLD_NO_AT, HOLD_BAD_REASON = "no_scout_turn", "not_scheduled", "bad_reason"
 HOLD_BAD_ARGUMENT, HOLD_RUN_FAILED = "bad_argument", "run_failed"
-HOLD_TIERS = ("kev", "net")    # the CVE watch's two tiers that raise findings: known-exploited, and exposed with no login
 CVE_CARRIER = re.compile(r"[^A-Za-z0-9._+@-]")    # tools/cve/run's carrier(): anything past its set is `_`,
 CVE_CARRIER_MAX = 103    # cut at its GROUP_NAME_MAX (a test holds both equal to the tool's)
 
 
-def hold_cve_keys(name):
-    """The CVE watch's group keys for a container carrier, one per tier that raises findings:
-    `cve:<tier>/container/<name>`, the name cleaned and cut as tools/cve/run's carrier() does it."""
-    part = "container/" + CVE_CARRIER.sub("_", name)[:CVE_CARRIER_MAX]
-    return ["cve:%s/%s" % (tier, part) for tier in HOLD_TIERS]
+def hold_cve_key(name):
+    """The CVE watch's group key for a container carrier, `cve:kev/container/<name>`, the name cleaned and cut as
+    tools/cve/run's carrier() does it."""
+    return "cve:kev/container/" + CVE_CARRIER.sub("_", name)[:CVE_CARRIER_MAX]
 
 
 class HoldRefused(ValueError):
@@ -867,7 +865,7 @@ class Engine:
         turn, a fix code, a rule and triage never run it. For such a tool this replaces the `person_only` check: a
         detail view's button is neither `by_hand` nor a finding's. Leaving `page` out can only refuse.
         A tool marked `holds_container` (a hold) runs, by hand too, only for a container the inventory has a row for,
-        not exposed, with no open known-exploited or exposed CVE finding (`_hold_door`): otherwise HoldRefused, a
+        not exposed, with no open CVE finding (`_hold_door`): otherwise HoldRefused, a
         ValueError(NOT_RUN) with the refusal's `code`. A run that names a `case` is a Claude turn's (`hk` sends
         HK_CASE), and a turn holds with `hk hold` (`Engine.hold`, which asks `scout_turn_on` itself and gives the
         weigh's start, never an argument, the turn's own word), so a run that names a case is HoldRefused with
@@ -918,8 +916,8 @@ class Engine:
 
     def _hold_door(self, tool, host, name):
         """HoldRefused unless the container `name` may be held on `host`: the inventory has an open container row by
-        that exact name with no `exposed:*` flag, and no open CVE finding has its known-exploited or exposed group key
-        (hold_cve_keys). Asked at each run, from the store as it is now; nothing is written."""
+        that exact name with no `exposed:*` flag, and no open CVE finding has its group key (hold_cve_key). Asked at each
+        run, from the store as it is now; nothing is written."""
         rows = [r for r in self.store.inventory_rows(host=host.name, kinds=("container",), words=(name,))["rows"]
                 if r["name"] == name]
         if not rows:
@@ -931,11 +929,11 @@ class Engine:
             raise HoldRefused(HOLD_EXPOSED, NOT_RUN % (
                 "%s: %s on %s is exposed (%s), and an exposed container is never held "
                 "[%s]" % (tool.name, name, host.name, ", ".join(exposed), HOLD_EXPOSED)))
-        for key in hold_cve_keys(name):
-            if self.store.open_finding(CVE_TOOL, host.name, key) is not None:
-                raise HoldRefused(HOLD_CVE, NOT_RUN % (
-                    "%s: %s on %s has an open CVE finding (%s), and a hold never delays its fix [%s]"
-                    % (tool.name, name, host.name, key, HOLD_CVE)))
+        key = hold_cve_key(name)
+        if self.store.open_finding(CVE_TOOL, host.name, key) is not None:
+            raise HoldRefused(HOLD_CVE, NOT_RUN % (
+                "%s: %s on %s has an open CVE finding (%s), and a hold never delays its fix [%s]"
+                % (tool.name, name, host.name, key, HOLD_CVE)))
 
     def hold(self, case_id, host_name, container, reason):
         """`hk hold` (`POST /api/hold`): one container held out of tonight's update for the scout turn running on

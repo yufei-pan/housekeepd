@@ -122,7 +122,7 @@ class Tool:
     keep_detail: bool = False    # its scheduled runs pass --detail: the stored output is the detail view's, the card
     #   leaves out its `detail` blocks
     holds_container: str = ""    # the param naming a container this tool holds back from its update: run_now's door
-    #   refuses an exposed container and one with an open known-exploited or exposed CVE finding (needs changes, never auto)
+    #   refuses an exposed container and one with an open CVE finding (needs changes, never auto)
 
 
 class ToolOff(LookupError):

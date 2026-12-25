@@ -93,7 +93,7 @@ _OSV_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _NOTICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*")
 _DNF_SAYS = re.compile(r"Security: \S+ is (?:an installed security update|the currently running version)")
-_DNF_LIST = re.compile(r"(%s)\s+(?:(\w+)/)?Sec\.\s+(\S+)" % _NOTICE.pattern)
+_DNF_LIST = re.compile(r"(%s)\s+(?:\w+/)?Sec\.\s+(\S+)" % _NOTICE.pattern)    # with the notice's severity or none
 _DNF_RULE = re.compile(r"={20,}")
 _DNF_LABEL = re.compile(r"\s*(Update ID|Type|Updated|Bugs|CVEs|Description|Severity|Rights|Files|Installed): ?(.*)")
 _DNF_MORE = re.compile(r"\s+: ?(.*)")    # a continuation line is dnf's colon, then its text
@@ -241,12 +241,11 @@ def _good_affected(entry):
 
 
 def _good_record(record):
-    """A record whose fields rating, cves_of and fix_of read have the shape they expect."""
+    """A record whose fields cves_of, fix_of and is_unimportant read have the shape they expect."""
     if not (isinstance(record, dict) and _good_id(record.get("id"))):
         return False
-    severity, affected = record.get("severity", []), record.get("affected", [])
-    return (_dicts(severity) and all(isinstance(s.get("score"), str) for s in severity)
-            and _texts(record.get("aliases", [])) and _texts(record.get("upstream", []))
+    affected = record.get("affected", [])
+    return (_texts(record.get("aliases", [])) and _texts(record.get("upstream", []))
             and _dicts(affected) and all(_good_affected(a) for a in affected))
 
 
@@ -461,7 +460,7 @@ class Feeds:
 
     def osv_record(self, osv_id):
         """The one record with this ID (a `CVE-` alias reads the same way), or None when OSV says there is none: its
-        404, in its own error shape. Anything else that couldn't be read is NotAnswered. Its `severity` may be empty."""
+        404, in its own error shape. Anything else that couldn't be read is NotAnswered."""
         if not _good_id(osv_id):
             raise ValueError("not an OSV ID: %r" % (osv_id,))
         url = "%s/v1/vulns/%s" % (self.osv_url, urllib.parse.quote(osv_id, safe=""))
@@ -520,40 +519,6 @@ class Feeds:
     def kev(self):
         """The known-exploited list: CVE id to its entry as CISA wrote it."""
         return self._tried(self._kev_once)
-
-
-def _vector(score):
-    """The vector's components as a dict and the impact keys of its CVSS version, or None for what isn't one we read
-    (a word like `medium`, CVSS 2, one cut short): that must stay unrated, never read as low."""
-    parts = score.split("/")
-    version = parts[0]
-    if re.fullmatch(r"CVSS:3\.[0-9]", version):    # ASCII digits, as for an ID above: `\d` takes other scripts' too
-        impact = ("C", "I")
-    elif re.fullmatch(r"CVSS:4\.[0-9]", version):
-        impact = ("VC", "VI")
-    else:
-        return None
-    components = dict(p.split(":", 1) for p in parts[1:] if ":" in p)
-    if not all(k in components for k in ("AV", "PR", "UI") + impact):
-        return None
-    return components, impact
-
-
-def rating(record):
-    """"high" when any vector is remote, needs no login and no user, and has high impact on the thing itself; "low" when
-    there are vectors and none is; None with no vector we can read. Compared by component, so `SC:H` never reads as
-    `C:H`."""
-    answer = None
-    for severity in record.get("severity", []):
-        read = _vector(severity["score"])
-        if read is None:
-            continue
-        components, impact = read
-        reachable = components["AV"] == "N" and components["PR"] == "N" and components["UI"] == "N"
-        if reachable and any(components[k] == "H" for k in impact):
-            return "high"
-        answer = "low"
-    return answer
 
 
 def cve_of_id(osv_id):
@@ -680,8 +645,8 @@ def is_unimportant(record, ecosystem, name):
 
 
 def parse_dnf_list(text):
-    """`dnf -q updateinfo list --security` as [(notice, severity, package)], the package as dnf prints it (name, version
-    and architecture), a notice with no severity as "". A line we don't know is NotAnswered: dnf may be saying it
+    """`dnf -q updateinfo list --security` as [(notice, package)], the package as dnf prints it (name, version
+    and architecture). A line we don't know is NotAnswered: dnf may be saying it
     couldn't answer. dnf's own `Security:` lines are about what's installed, not notices."""
     notices = []
     for line in text.splitlines():
@@ -690,7 +655,7 @@ def parse_dnf_list(text):
         match = _DNF_LIST.fullmatch(line.rstrip())
         if not match:
             raise NotAnswered("a line dnf's list doesn't have")
-        notices.append((match.group(1), match.group(2) or "", match.group(3)))
+        notices.append(match.groups())
     return notices
 
 

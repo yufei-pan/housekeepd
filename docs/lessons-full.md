@@ -2671,3 +2671,22 @@ entries go last, in the same commit as the change:
   that did happen, by year, and again when it has been silent for weeks. Where it covers next to nothing, say "not
   asked": a wrong all-clear is worse than a gap that has a name. This is RULES' "An absence counts as evidence only when
   the source was asked and answered", for a source that answers and no longer knows.
+
+## 2026-12-24 A second alarm for what the nightly update fixes anyway is noise
+- Changed: the CVE watch raises findings for flaws known to be exploited alone. The exposed tier is gone: no
+  `cve:net/<carrier>:<CVE>` finding, no `N exposed and rated high`, `N unrated`, tunnel or `exposure not known` words on
+  its card, no `exposed` metric, and `hk hold` is refused (`hold_cve`) for an open `cve:kev/container/<name>` alone. The
+  tool reads no tunnel, no container's ports and no CVSS vector any more; `hkinv.listens` answers yes or no,
+  `hkinv.container_flags` lost its `socks`, and `Ctr.ports` its container port. The scout's prompt says that a new remote
+  flaw in what is exposed is its to find. In a store from before, an open `cve:net` finding closes after two whole runs
+  (about 12 hours) with no push and no "Resolved"; its `known` and `seen` items show nowhere, and an Expected one stays in
+  the list of Expected entries until its Undo.
+- Why we had to change: in seven weeks the tier pushed eight times and none needed more than that night's update. The one
+  push that led to an action was for a flaw the program could not reach. The code that told which program was exposed
+  through which way in was the tool's largest part, with a third of its tests and three known limitations.
+- Original design was wrong because: it took "remote, high impact, reachable" for "act now". On hosts that update every
+  night the question an alarm answers is whether to act before the update, and a CVSS vector doesn't say; that someone is
+  known to exploit the flaw does.
+- Lesson: before adding an alarm, say what the person does on it that the routine wouldn't have done by itself, and after
+  some weeks count the alarms that led to it. When the count is none, take the alarm out and let what already reads the
+  same facts (here a nightly reading) carry the rare one.
