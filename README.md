@@ -427,7 +427,9 @@ whose card's latest run shows exactly that button. One already open when you app
 once a day, and only one fix runs or is checked per host and key at a time, whichever entries or cards share it: the
 others wait, and their cases take the normal path. Its verdict comes from the finding: it worked when the finding
 clears by the check deadline, three card runs after the fix, but at least 5 and at most 30 minutes after it. A fix
-that worked sends no push. A fix that fails, a finding still there at that time, a problem that comes back within 26
+that worked sends no push. When no run of the card saw the finding after the fix (its host didn't answer, say), nobody knows
+whether it worked: the entry stays active, the case says it was not checked, and pushes as it would without a fix. A fix
+that fails, a finding still there at that time, a problem that comes back within 26
 hours of the last run ("again the next night" for a daily job; a different fix button for the same problem is a
 different rule, not a comeback), or a fix that can't run (its tool is gone, broken or
 no longer `auto`) sends one push at fail priority and pauses the entry until you resume or remove it. A host that is

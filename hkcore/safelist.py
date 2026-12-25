@@ -49,6 +49,8 @@ CHECK_RUNS, CHECK_MIN_S, CHECK_MAX_S = 3, 300, 1800    # the check deadline: CHE
 # results of a run whose tool started: they count for came back ("unchecked" ran too, and "at most once a day" counts it)
 RAN = ("running", "checking", "worked", "failed", "unchecked")
 AFTER_RESTART = "judged by the finding after a restart"
+CARD_OFF = "its card was turned off"    # why a run ends unchecked
+NO_LOOK = "no run of its card saw the finding after it"    # and the other why: the host away, a source silent
 PAUSED = ". Auto-fix paused."
 HOST_DOWN_TWICE = "the host stopped answering during the fix, twice"
 
@@ -499,11 +501,11 @@ class SafeList:
                         self._note(run["case_id"], now, "auto-fix worked: the finding cleared"
                                    + not_confirmed(run["reason"], run["ended"] is not None))
 
-    def _unchecked(self, run, now, **fields):
-        """The finding closed because its card was turned off: nothing says the fix worked, so the run ends unchecked
-        (never counted worked, never in the digest's fixed lines)."""
-        self.store.update_safe_run(run["id"], result="unchecked", judged=now, reason="its card was turned off", **fields)
-        self._note(run["case_id"], now, "auto-fix not checked: its card was turned off")
+    def _unchecked(self, run, now, why=CARD_OFF, **fields):
+        """Nothing says whether the fix worked (`why`), so the run ends unchecked: never counted worked, never in the
+        digest's fixed lines, and no failure either, so no push and no pause."""
+        self.store.update_safe_run(run["id"], result="unchecked", judged=now, reason=why, **fields)
+        self._note(run["case_id"], now, "auto-fix not checked: " + why)
 
     def _worked(self, run, now):
         """The run worked. Its host and key stay held until the verdict time plus the largest check window among
@@ -515,10 +517,10 @@ class SafeList:
         self.store.update_safe_run(run["id"], result="worked", deadline=now + window, judged=now)
 
     def tick(self, now):
-        """Runs past their deadline are judged by their finding: closed, it worked; still open, it failed (a push,
-        and the entry pauses); gone altogether (thinned), it failed too. Each run is judged in its own try: one bad
-        row never stops the others, and the first error is raised once all have been judged. Called under the
-        engine's lock."""
+        """Runs past their deadline are judged by their finding: closed, it worked; seen again since the fix, it failed (a
+        push, and the entry pauses); gone altogether (thinned), it failed too; still open and not seen since, it ends
+        unchecked, and the finding's case decides as any does. Each run is judged in its own try: one bad row never
+        stops the others, and the first error is raised once all have been judged. Called under the engine's lock."""
         with self._lock():
             first = None
             for run in self.store.safe_runs(open_only=True):
@@ -543,6 +545,9 @@ class SafeList:
             return
         if finding["closed"] is not None:
             self._worked(run, now)
+            return
+        if finding["last_seen"] <= (run["ended"] or run["started"]):    # nobody looked, or no run could tell
+            self._unchecked(run, now, NO_LOOK, ended=run["ended"] or now)
             return
         text = one_line(finding["text"] or "")
         if run["ended"] is None:    # the tool never reported (a restart, or a run that never came back)

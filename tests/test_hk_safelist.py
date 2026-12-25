@@ -761,6 +761,37 @@ def test_tool_ok_but_finding_stays_fails_at_the_check_deadline(engine):
     assert runs(engine)[0]["result"] == "failed" and engine.store.entry(eid)["state"] == "paused"
 
 
+@pytest.mark.parametrize("card", ["its host is away", "it can't look there", "it was gone once"])
+@pytest.mark.parametrize("reported", [True, False], ids=["the tool said ok", "a restart cut the run"])
+def test_a_fix_that_no_run_of_the_card_saw_fail_is_no_failure(engine, card, reported):
+    """The finding is still open at the check deadline only because no run of its card saw it since the fix: the host
+    didn't answer, the tool says it could not look, or one run no longer had it and the second is yet to come. That is no
+    "still there": nothing pushes a failed fix and the rule stays on. The finding's own case then goes its normal way."""
+    eid = add_entry(engine)
+    sight(engine)
+    settled(engine)
+    run = runs(engine)[0]
+    if not reported:    # as SafeList's start leaves a run that was under way
+        engine.store.update_safe_run(run["id"], result="running", ended=None, reason="judged by the finding after a restart")
+    if card == "its host is away":
+        feed(engine, "host", "vps", [], exit=255, unreachable=True, reason="unreachable: no route")
+    elif card == "it can't look there":
+        feed(engine, "host", "vps", ["unknown [%s] systemctl did not answer" % KEY])
+    else:
+        feed(engine, "host", "vps", [])
+    engine.clock.t = run["deadline"]
+    ticks(engine)
+    [run] = runs(engine)
+    assert (run["result"], run["reason"]) == ("unchecked", "no run of its card saw the finding after it")
+    assert run["ended"] is not None and engine.store.entry(eid)["state"] == "active"
+    [(_, push)] = fail_pushes(engine)    # the fail's own push, held until now
+    assert push[1] == "vps: app.service failed" and "auto-fix" not in push[2]
+    case = engine.store.finding(run["finding_id"])["case_id"]
+    assert "auto-fix not checked: no run of its card saw the finding after it" in [ln["text"] for ln in engine.store.lines(case)]
+    sight(engine, times=2)    # back, and still failing: one try an episode, so nothing runs by itself again
+    assert len(restarts(engine)) == 1 and len(fail_pushes(engine)) == 1
+
+
 def test_not_confirmed_fix_that_leaves_the_finding_says_so_not_reported_ok(engine):
     """The tool answered with a note ("nothing was started"), so the fix is not confirmed: when the finding is still
     there at the check deadline, the push says it could not confirm the fix, not that it reported ok."""
@@ -984,6 +1015,7 @@ def test_one_bad_run_row_does_not_stop_the_others_verdicts(engine):
     eid = add_entry(engine)
     sight(engine)
     settled(engine)
+    sight(engine, times=1)    # still there after the fix
     engine.store.add_safe_run(entry_id=9999, host="vps", key="k", finding_id=9999, started=1.0, deadline=2.0,
                               result="checking")    # an orphan row older than the real one
     with pytest.raises(Exception):

@@ -2700,9 +2700,11 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   never waits for triage. Its tool's result (`engine.fix_result`) decides the first step: `failed` pushes "auto-fix
   failed: <label> (<reason>)" at once and pauses; `worked` or `not confirmed` becomes `checking` until the check
   deadline, the tool's end plus three card runs, clamped to 5–30 minutes. The finding closing by then makes it
-  `worked` (no push); still open then, it is `failed` ("… reported ok, but … is still there" when the tool said
-  `worked`, "… could not confirm it worked, and … is still there" when it said `not confirmed`), pushed and
-  paused. An unreachable host is `host down`: no run, no pause, and the next sighting tries again; a second
+  `worked` (no push); seen by a run of its card since and still open then, it is `failed` ("… reported ok, but … is still
+  there" when the tool said `worked`, "… could not confirm it worked, and … is still there" when it said `not confirmed`),
+  pushed and paused. Still open only because no run has seen it since (its host away, the tool could not look there, or one
+  run without it and the second yet to come), it ends `unchecked`: no push and no pause, a line on the case, and the case
+  then pushes the finding itself as any does. An unreachable host is `host down`: no run, no pause, and the next sighting tries again; a second
   `host down` for the same entry in the same episode (the same finding) counts as a run that `failed` ("the host
   stopped answering during the fix, twice"), pushed and paused, so a fix that cuts its own ssh session is not
   retried all night. A restart turns a `running` run into `checking` with a fresh 30-minute deadline (`judged by
