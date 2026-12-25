@@ -1336,6 +1336,35 @@ def make_fix_case(srv):
     return case["id"]
 
 
+def test_every_code_on_a_captures_push_works_after_its_case_settled(tool_srv, monkeypatch):
+    """What the phone's buttons post, once the case has closed: the Fix runs, once, and Ask Claude reaches its door. A
+    repeat counted on another case keeps the capture's own buttons."""
+    from hkcore.triage import Verdict
+    from test_hk_engine import wait_for
+    engine, store = tool_srv.engine, tool_srv.store
+    engine.agent.off_reason = lambda: ""
+    looks = []
+    monkeypatch.setattr(engine.agent, "look", lambda cid, now, **kw: looks.append(cid) or True)
+    fix = {"tool": "unit-restart", "host": "vps", "args": {"unit": "frps.service"}}
+    pushed = []
+    for _ in range(2):
+        engine.on_event("vps-firewatcher", {"title": "frps keeps dying", "host": "vps", "always_notify": False}, engine.clock.t)
+        [cid] = [c["id"] for c in store.cases(open_only=True, limit=10)]
+        engine.cases.verdict(cid, Verdict(["restart it"], push=True, fix=fix, repeats=pushed[0] if pushed else None), None,
+                             engine.clock.t)
+        assert store.case(cid)["closed"] is not None
+        pushed.append(cid)
+    assert store.came_back(pushed[0])[0] == 1
+    for cid, extra in zip(pushed, engine.notifier.extras):
+        paths = ["/" + a["url"].split("/", 3)[3] for a in extra["actions"]]
+        assert [p.split("/")[2] for p in paths] == ["fix", "ask"]
+        assert post(tool_srv, paths[0], code=False) == (202, {"case": cid})
+        assert wait_for(lambda: any(ln["text"].endswith("worked") for ln in store.lines(cid)))
+        assert post(tool_srv, paths[0], code=False)[0] == 410
+        assert post(tool_srv, paths[1], code=False)[0] == 202 and looks[-1] == cid
+    assert len([c for c in engine.runner.calls if c[0] == "unit-restart"]) == 2
+
+
 def test_fix_code_runs_once_second_tap_and_fake_message_fail(tool_srv):
     cid = make_fix_case(tool_srv)
     [button] = tool_srv.engine.notifier.extras[0]["actions"]
@@ -1910,6 +1939,18 @@ def offered(srv):
     tap(srv.engine, code)
     [o] = srv.engine.safe.offers(srv.engine.clock.t, with_code=True)
     return o
+
+
+def test_a_turns_run_through_the_api_earns_the_offer(safe_srv):
+    """`/api/run` naming a case, as a Claude turn's `hk run` does: the fix it made can be learned as a tapped one can."""
+    from test_hk_safelist import WORDS, look_case, offers
+    cid = look_case(safe_srv.engine)
+    turn = {"tool": "unit-restart", "host": "vps", "args": {"unit": "app.service"}, "case": str(cid), "by_hand": True,
+            "confirm": True}
+    status, _, _ = unix_request(safe_srv.sock, "POST", "/api/run", turn, user(safe_srv))
+    assert status == 200
+    [offer] = offers(safe_srv.engine)
+    assert (offer["words"], offer["case"]) == (WORDS, cid)
 
 
 def test_safe_code_route_approves_once(safe_srv):
@@ -3298,6 +3339,25 @@ def test_suggest_on_a_closed_scout_case_is_400(agent_srv):
     status, answer = call(agent_srv, "POST", "/api/suggest", {"case": scout, **IDEA})
     assert (status, answer["code"]) == (400, "no_scout_turn")
     assert agent_srv.store.suggestion_by_key("old-cron") is None
+
+
+def test_withdraw_closes_the_suggestion_and_refuses_with_its_codes(agent_srv):
+    scout = running_scout(agent_srv)
+    cid = filed_idea(agent_srv, scout)
+    said = {"case": scout, "withdraw": cid, "why": "the job is gone"}
+    status, answer = page_post(agent_srv, "/api/suggest/withdraw", said)
+    assert (status, answer["code"]) == (403, "cli_only")
+    for fields, want in (({"why": None}, (400, "bad_why")), ({"why": " "}, (400, "bad_why")), ({"withdraw": None}, (400, "bad_case")),
+                         ({"withdraw": 999999}, (404, "no_case")), ({"case": "x"}, (400, "no_scout_turn")),
+                         ({"withdraw": "x"}, (400, "bad_case")), ({"withdraw": -1}, (400, "bad_case")),
+                         ({"withdraw": True}, (400, "bad_case")), ({"withdraw": 10 ** 30}, (404, "no_case")),
+                         ({"withdraw": scout}, (409, "not_waiting"))):
+        status, answer = call(agent_srv, "POST", "/api/suggest/withdraw", {**said, **fields})
+        assert (status, answer["code"]) == want and answer["error"]
+    assert agent_srv.store.case(cid)["closed"] is None
+    assert call(agent_srv, "POST", "/api/suggest/withdraw", {**said, "withdraw": str(cid)}) == (200, {"case": cid})
+    assert agent_srv.store.case(cid)["close_reason"] == "withdrawn: the job is gone"
+    assert call(agent_srv, "POST", "/api/suggest/withdraw", said)[1]["code"] == "not_waiting"    # once
 
 
 def test_accept_and_task_need_the_run_code_from_a_page(agent_srv):

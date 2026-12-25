@@ -2910,3 +2910,35 @@ entries go last, in the same commit as the change:
   stop; that the page itself offered the command at that moment was not looked at.
 - Lesson: where a limitation says "don't do this now", look first at who offers it. A command the server builds is empty
   while running it would clash with what is going on, so every client is right without a rule of its own.
+
+## 2026-12-24 A repeat is counted on the case it repeats, by an id the model was shown
+- Changed: a capture's verdict may hold `repeats`, the id of an earlier case on the host that this is the same problem as.
+  The model is shown those cases with their ids (`CaseBook.earlier_cases`), the code takes only an id from that same list
+  (`_repeatable`), and the case named gets an `again` line, opens again if it had closed by itself, and says its count after
+  its name everywhere (the brief's `title`), and in the capture's push; a capture is named by its why's first sentence. The
+  brief has a new field, `yours`: only the user's word ends this case, and a suggestion that counts is no longer one of the
+  waiting ones. A line of kind `again` or `repeats` is new on timelines.
+- Why we had to change: one disk stalled nine times in five weeks. Every capture opened and settled a case of its own, the
+  model wrote "Recurrence of case N" into seven of them from the user's host notes, and case N, a suggestion the user had
+  answered "Watch only for now", closed itself as idle after three of those stalls. The user had to remember the count.
+- Original design was wrong because: a case closed when its one event was dealt with, and the only link between two events of
+  one problem was a sentence in the model's words, which no code read. An idle close asks "has anyone written here", which is
+  not whether the problem is over.
+- Lesson: when a model already writes that this is the same thing as record N, give it a field for N, show it the records it
+  may name with their ids, and check the answer against the list it was shown by one rule; then count on the record named, from
+  its own lines, not in a number beside them. A record that counts something still going on ends only by a person's word: no idle
+  close, no later read that finds nothing at the moment. The 2026-11-16 and 2026-11-26 lessons (a model names a record by a
+  number it was shown), for repeats.
+
+## 2026-12-24 Who files a record can take it back while nobody has touched it
+- Changed: `hk suggest --withdraw CASE WHY` and its route, `POST /api/suggest/withdraw` `{case, withdraw, why}` (200 `{case}`; CLI
+  token only; codes `no_scout_turn`, `no_case`, `bad_case`, `bad_why`, `not_waiting`). The scout closes a suggestion of its own that is
+  done, moot or replaced, `withdrawn: <why>`, only while it waits as it was filed.
+- Why we had to change: `hk suggest` could only file. A suggestion that had become wrong kept its Accept button, which starts
+  an agent on it, and the scout could only write "Please don't accept" into its nightly summary, whose first line alone reaches
+  the digest: three nights running for one. About one filing in seven was done or moot when the user reached it.
+- Original design was wrong because: filing was seen as one act, and what waits as frozen until the user came. The one who
+  knows it has gone stale had no way to say so where the button is.
+- Lesson: a queue that waits for a person and is filled by a program gives that program a way to take back its own entries
+  from the first version, on a route of its own that can do nothing else, bounded by one test: nobody has touched it since.
+  What a person has tapped, answered or talked about is theirs.

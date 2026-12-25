@@ -697,7 +697,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _case_routes(self, method, path, query, who):
         """The cases, a note's Dismiss by its finding, the one-tap fix, host notes, Expected by item, and what a turn says
-        through hk (tell, settle, the scout's suggest and hold); None when `path` is none of them."""
+        through hk (tell, settle, the scout's suggest, its withdrawal and hold); None when `path` is none of them."""
         srv, now = self.server, self.server.clock()
         if m := _FIX.fullmatch(path):
             self._method(method, "POST")
@@ -827,6 +827,13 @@ class _Handler(BaseHTTPRequestHandler):
             if who == "page":    # the scout's filing: nothing on the page says this
                 raise _Reply(403, "only hk suggest files a suggestion", code="cli_only")
             self._json(201, {"case": self._suggest(req, now)})
+            return True
+        if path == "/api/suggest/withdraw":
+            self._method(method, "POST")
+            req = self._object()
+            if who == "page":    # a person has Dismiss: nothing on the page says this
+                raise _Reply(403, "only hk suggest --withdraw withdraws a suggestion", code="cli_only")
+            self._json(200, {"case": self._withdraw(req, now)})
             return True
         if path == "/api/hold":
             self._method(method, "POST")
@@ -1309,6 +1316,28 @@ class _Handler(BaseHTTPRequestHandler):
         except SuggestRefused as e:
             raise _Reply(e.status, str(e), code=e.code)
 
+    def _withdraw(self, req, now):
+        """{case, withdraw, why}: the running scout turn on `case` takes back the suggestion `withdraw`; returns its case.
+        The book decides, as for `_suggest`."""
+        if not isinstance(req.get("why"), str):
+            raise _Reply(400, "why: required text", code="bad_why")
+        try:
+            named = self._case_of(req.get("withdraw"))
+        except _Reply as e:    # not a number, or one no row can have: the route's codes for those too
+            said, code = ("no such case", "no_case") if e.status == 404 else ("expected a case's number", "bad_case")
+            raise _Reply(e.status, "withdraw: " + said, code=code)
+        if named is None:
+            raise _Reply(400, "withdraw: the suggestion's case is required", code="bad_case")
+        try:
+            scout = self._case_of(req.get("case"))
+        except _Reply:    # no case at all can be a scout's: the book says so, with its code
+            scout = None
+        try:
+            self.server.engine.cases.withdraw(scout, named, req["why"], now)
+        except SuggestRefused as e:
+            raise _Reply(e.status, str(e), code=e.code)
+        return named
+
     def _hold(self, req):
         """{case, host, container, reason}: the scout's hold of one container for tonight (Engine.hold), run on an engine
         worker so a stop finishes its run's row; returns {held, host, words}, the tool's words. Every refusal has its
@@ -1555,9 +1584,10 @@ class _Handler(BaseHTTPRequestHandler):
                     # `by_hand` as sent, and `case`, which names a Claude turn's run (hk sends HK_CASE): the door reads
                     # the two (`Engine.run_now`: a person_only tool runs for either; a restart that is no fix, only
                     # by hand with no case)
-                    r = self.server.engine.run_now(tool.strip(), (host or "").strip() or None, args, flags["detail"],
-                                                   out, by_hand=flags["by_hand"], confirm=flags["confirm"], case=case,
-                                                   page=page)
+                    asked = (tool.strip(), (host or "").strip() or None, args, flags["detail"], out)
+                    how = {"by_hand": flags["by_hand"], "confirm": flags["confirm"], "page": page}
+                    r = (self.server.engine.run_now(*asked, **how) if case is None
+                         else self.server.engine.run_in_turn(case, *asked, **how))
                     offer = None
                 else:
                     r, offer = self.server.engine.run_from_finding(tool.strip(), (host or "").strip() or None, args,

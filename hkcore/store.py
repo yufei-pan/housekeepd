@@ -592,6 +592,11 @@ class Store:
         """The time of the case's latest line, or None when it has none."""
         return self._query("SELECT max(ts) FROM timeline WHERE case_id=?", (case_id,))[0][0]
 
+    def came_back(self, case_id: int):
+        """(how often, first time, last time) of the case's `again` lines; (0, None, None) with none."""
+        return tuple(self._query("SELECT count(*), min(ts), max(ts) FROM timeline WHERE case_id=? AND kind='again'",
+                                 (case_id,))[0])
+
     def agent_cases(self, states: tuple) -> list:
         """The cases whose agent_state is in `states`, open or closed, oldest first."""
         marks = ",".join("?" * len(states))

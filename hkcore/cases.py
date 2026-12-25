@@ -44,7 +44,7 @@ HOG_AGAIN_S = 86400    # at most one hog case per (host, key) per day
 #   a day: of 189 gaps between stretches of one hog (2026-11-02 to 11-14) 93% are inside 24 h with no break that splits
 #   episodes; at 24 h the stretches opened 51 cases in 12 days, at 12 h it would be 72, at 6 h 96; a nightly job recurs
 #   every 24 to 27.6 h, so each night gets its case
-FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this long
+FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this long; a capture's, past its settling
 #   the maintainer's pick (2026-11-07): a push read the next morning still works (the one fix code used in the
 #   measured week was used 173 s after it was issued)
 ASK_IDLE_CLOSE_S = 7 * 86400    # an idle ask with no open prompt closes after this long with no new line
@@ -73,6 +73,7 @@ RESOLVE_WORDS = ("resolve", "resolved", "fixed")    # the route's and hk's, one 
 
 FINDING_CASE = "finding"    # a finding's case that only a tap opened: no rule behind it, no triage, it never pushes
 FINDING_KINDS = ("rule", "security", "hog", "detector", FINDING_CASE)
+OWN_KINDS = (FINDING_CASE, "detector")    # a finding's cases that never push: the user's word closes them (own_look)
 # the notifier kind a case pushes with; others push as themselves
 PUSH_KIND = {"rule": "fail", "autofix": "fail", "tool": "proposal"}
 SUFFIX = {"push": " (pushed)", "quiet": "", "digest": " (no verdict)"}    # quiet: Engine.status adds its suffix
@@ -93,6 +94,7 @@ UNREACHABLE = "hk:unreachable"    # the engine's host-down finding: no daily loo
 # day and far inside the model's 262,144-token context.
 LOOK_EVIDENCE_MAX = 65536
 LOOK_KINDS = ("look", "review")
+REPEATED_KINDS = ("suggestion", "look", "capture")    # a problem that comes back is counted on a case of these (_repeatable)
 CONVERSATION_KINDS = ("ask", "tool", "scout", "suggestion")    # no finding of their own: their colour is the conversation's
 NO_VERDICT_KINDS = CONVERSATION_KINDS + (FINDING_CASE,)    # triage never looks at these: nothing says a verdict is missing
 SEEDED = re.compile(r"#.*\bseeded\b.*\bnot reviewed\b", re.I)    # a repo list entry nobody has reviewed yet
@@ -111,12 +113,16 @@ NO_RESOLVE = {    # kinds that never take Resolve, and why: each has its own wor
     "scout": "a scout's look is not a problem to resolve: Stop or Dismiss it",
     "suggestion": "a suggestion is accepted, kept as a task or dismissed (Done, once accepted)"}
 IDEA_TAPS = {"new": ("accept", "task", "dismiss"), "task": ("accept", "dismiss"), "accepted": ("dismiss",)}
-RETRY_TAPS = ("accept", "dismiss")    # an accepted idea whose turn failed: Accept starts it again
+RETRY_TAPS = ("accept", "dismiss")    # an accepted idea whose turn failed (_cut_off): Accept starts it again
 ACCEPT_WORDS = "The user accepted this suggestion. Work out the steps and carry them out."
+WITHDRAWN = "withdrawn: "    # the start of the close reason of an idea the scout took back
 IDEA_DONE_IDLE = "done: idle for 7 days"    # an accepted idea nobody closed: no person's reason
 IDEA_RECENT_S = 90 * 86400    # how far back the scout is told of closed ideas one by one
 #   three months, the user kept it (2026-11-14): the oldest idea is 8 days old, so none has aged past it yet; older
 #   ones are counted, never dropped
+REPEAT_S = 30 * 86400    # a closed case that a capture's problem may be counted on again: closed this long ago at most
+#   three times the longest gap measured between two stalls of one disk (9 days, 2026-11-17 to 12-22). One that counts
+#   repeats already stays open until the user ends it, so this bounds only the first time a problem comes back
 HOST_LINES_MAX = 8    # New on hosts lines in the digest, then "… N more"
 SCOUT_FIRST_WINDOW_S = 86400    # how far a first scout's inventory changes go back: it has no last run to start from
 #   a day: the inventory runs every 6 hours, so a first look sees four reads of changes
@@ -126,9 +132,15 @@ REPLACED = "replaced by the next day's look"    # how a scout still on at the ne
 
 
 def _turn_failed(case):
-    """No turn is at work on the case and the last one failed: what an accepted idea reads to offer Accept again, and
-    to close `expired` and not done."""
+    """No turn is at work on the case and the last one failed: what an accepted idea reads to offer Accept again."""
     return case["agent_state"] in IDLE_STATES and case["agent_last"] == "failed"
+
+
+def _cut_off(case):
+    """An open suggestion the user accepted whose last turn failed: nobody is doing what they approved. It waits under
+    Needs you with Accept again, and never closes by itself."""
+    return (case["kind"] == "suggestion" and case["closed"] is None and case["idea"] == "accepted"
+            and _turn_failed(case))
 
 
 def _full(cap, n):
@@ -208,6 +220,12 @@ def quoted_title(title, known=()):
     return text[:scrub.cut_back(text, TITLE_IN_NOTE - 1, known)].rstrip() + "…"
 
 
+def _first_paragraph(text):
+    """A scout's filing up to its first blank line, and up to the second for one filed `Again: <what changed>` (_filing)."""
+    parts = re.split(r"\n[ \t]*\n", text or "", maxsplit=2)
+    return "\n".join(parts[:2] if parts[0].startswith("Again: ") else parts[:1]).strip()
+
+
 class TooLong(ValueError):
     """Host notes over HOST_NOTES_MAX, or an inbox note over NOTE_MAX."""
 
@@ -269,16 +287,24 @@ def parse_after(value, today):
 LOOK_SECURITY = "a security problem in the daily look: "    # a security case a look opens: its title's start
 
 
-def _idea_waiting(case):
-    """A suggestion still as it was filed: open and untouched, so what `max_waiting` counts. A security filing isn't."""
-    return case["kind"] == "suggestion" and case["closed"] is None and case["idea"] == "new"
-
-
 def _turned_down(case):
     """An idea a person closed with their own say: `dismissed`, or `done: <words>`. The scout is told of these whatever
     their age."""
     word, _, words = (case["close_reason"] or "").partition(": ")
     return word == "dismissed" or (word == "done" and bool(words) and case["close_reason"] != IDEA_DONE_IDLE)
+
+
+def _ended_by_word(case):
+    """A word closed the case, and not housekeepd by itself: the user's Dismiss, Resolve or Done, or the scout taking its
+    suggestion back. A problem that comes back after that is a new one."""
+    reason = case["close_reason"] or ""
+    return (reason.partition(": ")[0] in ("dismissed", "done", RESOLVED_BY_USER) and reason != IDEA_DONE_IDLE
+            or reason.startswith(WITHDRAWN))
+
+
+def _case_hosts(case):
+    """The hosts a case is about: a scout's filing may name several (`card` holds them all), any other case has one."""
+    return case["card"].split(", ") if case["source"] == "scout" and case.get("card") else [case["host"]]
 
 
 def _attention(case):
@@ -299,7 +325,8 @@ NEEDS_YOU_KINDS = ("review", "look", "security", "tool")
 
 def needs_you(brief, linked, counted=()):
     """True for an open case that waits on the user: one with a prompt waiting, unless the verdict already counts its
-    finding (`counted`: the case ids of the warn and fail findings), whatever its triage state; or one with no shown
+    finding (`counted`: the case ids of the warn and fail findings), whatever its triage state; one only their word ends
+    (`yours`: CaseBook._yours); or one with no shown
     finding of its own (`linked`: the case ids of the findings in status): a note for Claude Code, a Security review,
     what a daily look raised, a tool Claude wrote, and a security case with no finding. A case still in triage is
     not the user's yet. Counted in the verdict (Engine.status), listed by the page and `hk` (term.own_cases), so the
@@ -307,6 +334,8 @@ def needs_you(brief, linked, counted=()):
     if brief.get("closed") is not None:
         return False
     if brief.get("agent_state") == "waiting" and brief.get("id") not in counted:
+        return True
+    if brief.get("yours"):
         return True
     return (brief.get("id") not in linked and brief.get("triage") not in PENDING_TRIAGE
             and (bool(brief.get("needs_claude")) or brief.get("kind") in NEEDS_YOU_KINDS))
@@ -441,6 +470,76 @@ class CaseBook:
     def _log(what, exc):
         sys.stderr.write("housekeepd: %s: %s\n%s" % (what, exc, "".join(traceback.format_exception(exc))))
 
+    # -- a problem that comes back -----------------------------------------------------------------------
+
+    def _repeatable(self, case, now):
+        """{id: case} of what capture `case` may be counted on, the oldest first: the suggestions that name its host,
+        and the plain items a daily look raised and the captures that pushed there, open or closed at most REPEAT_S ago.
+        Not one that a word closed (_ended_by_word), an older filing of a key filed again since, a capture that was
+        itself counted on another case, or one the user dismissed after it had settled (its `dismissed` line: its close
+        reason stays). One rule: what the triage model is shown (earlier_cases) and what its answer may name (_count)."""
+        rows = {}
+        for c in self.store.cases(since=now - REPEAT_S, limit=1000000) + self.store.cases(open_only=True, limit=1000000):
+            if case["host"] not in _case_hosts(c) or c["id"] == case["id"] or _ended_by_word(c):
+                continue
+            if (c["kind"] == "look" and _attention(c)) or (
+                    c["kind"] == "suggestion" and self.store.suggestion_by_key(c["ident"][len(IDEA_PREFIX):])["id"] == c["id"]) or (
+                    c["kind"] == "capture" and c["decided"] == "push" and not (_verdict_of(c) or {}).get("repeats")
+                    and not any(ln["kind"] == "dismissed" for ln in self.store.lines(c["id"]))):
+                rows[c["id"]] = c
+        return dict(sorted(rows.items()))
+
+    def earlier_cases(self, case, now):
+        """The cases a capture's verdict may name as the one it repeats, as text for the triage model: a line each with
+        its id, its title and a capture's first why line (its title is only the log pattern that matched)."""
+        lines = []
+        for c in self._repeatable(case, now).values() if case.get("kind") == "capture" else ():
+            why = ((_verdict_of(c) or {}).get("why") or [""]) if c["kind"] == "capture" else [""]
+            words = self.came_back(c)
+            lines.append("- id %d, %s of %s: %s%s%s" % (
+                c["id"], {"look": "a daily look's item"}.get(c["kind"], c["kind"]), self._day(c["opened"]).isoformat(),
+                one_line(c["title"] or ""), " (%s)" % one_line(str(why[0])) if why[0] else "", ", " + words if words else ""))
+        return "\n".join(lines)
+
+    def came_back(self, case):
+        """How often the open case's problem came back (its `again` lines), in the words every client shows: "came back 6
+        times since 03-02, last 03-19 14:05". "" for a case that counts none, or has closed."""
+        if case["closed"] is not None or case["kind"] not in REPEATED_KINDS:
+            return ""
+        n, first, last = self.store.came_back(case["id"])
+        if not n:
+            return ""
+        first, last = (datetime.datetime.fromtimestamp(ts, self.zone).strftime("%m-%d %H:%M") for ts in (first, last))
+        return "came back once, %s" % last if n == 1 else "came back %d times since %s, last %s" % (n, first[:5], last)
+
+    def _name(self, case):
+        """What a case that counts is called: a capture's title is only the log pattern that matched, so the first
+        sentence of its why, which titled its push; any other case's own title."""
+        why = (_verdict_of(case) or {}).get("why") if case["kind"] == "capture" else None
+        first = _first_sentence(scrub.push_why(why, self.config.secrets())) if why else ""
+        return first or case["title"] or ""
+
+    def _count(self, case, v, now):
+        """A capture's verdict `v` names the case it repeats (`repeats`, an id). When it says push too and that case is
+        one _repeatable allows, the case gets an `again` line at the capture's time and opens again if it had closed by
+        itself, so one case counts the problem and waits under Needs you until the user ends it (_yours). The verdict
+        keeps only an id that counted, for the push (_push). A line on the capture says which case, by its own title, so
+        a wrong id shows as one."""
+        named = v["repeats"]
+        other = self._repeatable(case, now).get(named) if v.get("push") is True else None    # quiet: nothing to count
+        if other is None:
+            v["repeats"] = None
+            self.store.update_case(case["id"], verdict=json.dumps(v))
+            self.store.add_line(case["id"], now, "repeats", "not counted on case %d: %s" % (
+                named, "no suggestion, item or pushed capture on %s that may count it" % case["host"]
+                if v.get("push") is True else "the verdict says no push"))
+            return
+        self.store.add_line(named, case["opened"], "again", "case %d: %s" % (case["id"], (v.get("why") or [""])[0]))
+        if other["closed"] is not None:
+            self.store.update_case(named, closed=None, close_reason=None)
+        self.store.add_line(case["id"], now, "repeats", "counted on case %d (%s): %s" % (
+            named, one_line(self._name(other)), self.came_back(self.store.case(named))))
+
     # -- opening -------------------------------------------------------------------------------------
 
     def open_for_finding(self, finding, kind, now, *, card="", actions=None):
@@ -454,7 +553,7 @@ class CaseBook:
         ident = "%s/%s" % (finding["tool"], finding["ident"])
         with self._locked():
             case = self.store.open_case_for("finding", finding["host"], ident)
-            if case is not None and case["kind"] == FINDING_CASE and kind not in (FINDING_CASE, "detector"):
+            if case is not None and case["kind"] == FINDING_CASE and kind not in OWN_KINDS:
                 self._close(case, "a %s case follows" % kind, now)
                 case = None
             if case is not None:
@@ -685,12 +784,18 @@ class CaseBook:
 
     def suggestion_counts(self, now):
         """{"waiting": open and untouched, "today": filed this local day, however they ended, "tasks": kept for later}.
-        A --security filing is none of these."""
+        A --security filing is none of these, and one that waits under Needs you (_yours) is neither waiting nor a task:
+        it is counted where its row stands."""
         midnight = datetime.datetime.combine(self._day(now), datetime.time(0), tzinfo=self.zone).timestamp()
         rows = [c for c in self.store.suggestions(since=midnight) if c["kind"] == "suggestion"]
-        return {"waiting": sum(_idea_waiting(c) for c in rows),
+        return {"waiting": sum(self._idea_waiting(c) for c in rows),
                 "today": sum(c["opened"] >= midnight for c in rows),
-                "tasks": sum(c["closed"] is None and c["idea"] == "task" for c in rows)}
+                "tasks": sum(c["closed"] is None and c["idea"] == "task" and not self._yours(c) for c in rows)}
+
+    def _idea_waiting(self, case):
+        """A suggestion still as it was filed: open and untouched, so what every count of waiting suggestions takes,
+        `max_waiting` too. A security filing isn't, nor one that counts a problem that comes back (_yours)."""
+        return case["kind"] == "suggestion" and case["closed"] is None and case["idea"] == "new" and not self._yours(case)
 
     def _filing(self, scout_case, key, title, body, hosts, again, now):
         """The fields a filing shares, once what it says is checked and the key's memory allows it. SuggestRefused
@@ -752,14 +857,33 @@ class CaseBook:
                                                          "the best for when the list has room" % counts["waiting"])
             return self._file(filing, now, kind="suggestion", idea="new", decided="none", decided_at=now)
 
+    def withdraw(self, scout_case, case_id, why, now):
+        """The scout takes back a suggestion that is done, moot or replaced: it closes `withdrawn: <why>`, which the key's
+        memory keeps as any close reason. Only for the live turn of `scout_case`, and only a suggestion as it was filed:
+        waiting, with no tap, no word to Claude on it (a turn, once started, leaves `agent_state` set) and no repeat counted
+        (_idea_waiting). SuggestRefused says why not."""
+        with self._locked():
+            if not scout_turn_on(self.store.case(scout_case) if isinstance(scout_case, int) else None):
+                raise SuggestRefused(400, "no_scout_turn", "only a running scout turn can withdraw a suggestion")
+            case = self.store.case(case_id)
+            if case is None:
+                raise SuggestRefused(404, "no_case", "no case %d" % case_id)
+            why = _reason(why, self.config.secrets())
+            if not why:
+                raise SuggestRefused(400, "bad_why", "withdrawing needs its reason: what made it done, moot or replaced")
+            if not self._idea_waiting(case) or case["agent_state"]:
+                raise SuggestRefused(409, "not_waiting", "case %d is not a suggestion still waiting as it was filed: only "
+                                                         "the user ends it" % case_id)
+            self._close(case, WITHDRAWN + why, now)
+            self.store.add_line(scout_case, now, "withdrew", "case %d (%s): %s" % (case_id, case["title"], why))
+
     def open_scout_security(self, scout_case, *, key, title, body, hosts=(), again="", now):
         """A security matter of the scout's: a security case under the key's memory, whatever the limits on suggestions.
-        No count per run: the push window folds a flood of them into one summary push. It has no verdict, so tick holds it to today's digest_at (now, once that
-        has passed) and decide pushes it, once; the deadline is stored, so a restart keeps it."""
+        No count per run: the push window folds a flood of them into one summary push. It has no verdict and is due at
+        once: the next tick pushes it, with the filing's first paragraph (_push)."""
         with self._locked():
             filing = self._filing(scout_case, key, title, body, hosts, again, now)
-            at = datetime.datetime.combine(self._day(now), self.config.digest_at, tzinfo=self.zone).timestamp()
-            return self._file(filing, now, kind="security", security=1, deadline=max(at, now))
+            return self._file(filing, now, kind="security", security=1, deadline=now)
 
     def _suggestion(self, case_id):
         """The open suggestion `case_id`. LookupError for no such case, ValueError for anything else."""
@@ -797,14 +921,19 @@ class CaseBook:
                 self.store.add_line(case_id, now, "task", "kept as a task by the user")
 
     def _age_suggestion(self, case, now):
-        """A waiting suggestion expires, a task never does, and an accepted one is done once idle, or expires if its
-        last turn failed (the read is of the last turn, not of Accept's own). A turn at work holds both off: someone is on it."""
-        if case["agent_state"] not in IDLE_STATES:
+        """A waiting suggestion expires, a task never does, and an accepted one is done once idle, unless it waits for the
+        user (_yours). A turn at work holds both off: someone is on it."""
+        if case["agent_state"] not in IDLE_STATES or self._yours(case):
             return
         if case["idea"] == "new" and now - (self.store.last_line_ts(case["id"]) or case["opened"]) >= IDEA_EXPIRE_S:
             self._close(case, "expired", now)
         elif case["idea"] == "accepted":
-            self._close_if_idle(case, now, "expired" if _turn_failed(case) else IDEA_DONE_IDLE)
+            self._close_if_idle(case, now, IDEA_DONE_IDLE)
+
+    def _yours(self, case):
+        """An open case that only the user's word ends, so it waits under Needs you (needs_you) and never closes by
+        itself: accepted work that was cut off (_cut_off), and one that counts a problem that comes back (_count)."""
+        return _cut_off(case) or bool(self.came_back(case))
 
     def add_agent_line(self, case_id, now, kind, text, detail=None):
         """One line of a conversation; returns its id. A lone surrogate (a stream-json escape can carry one) becomes
@@ -952,7 +1081,7 @@ class CaseBook:
                                         if c["closed"] is None and _claude_label(c) == "for Claude Code"),
                     "quiet": quiet, "agent_tools_line": self._agent_tools_line(now),
                     "suggestion_lines": [c["title"] for c in filed],
-                    "suggestions_more": counts["waiting"] - sum(_idea_waiting(c) for c in filed),
+                    "suggestions_more": counts["waiting"] - sum(self._idea_waiting(c) for c in filed),
                     "scout_line": self._scout_line(cases, since, counts["waiting"]),
                     "tasks_line": self._tasks_line(counts["tasks"], now), "host_lines": self._host_lines(since),
                     "look_pending": any(c["closed"] is None and c["triage"] in IN_QUEUE
@@ -979,14 +1108,17 @@ class CaseBook:
 
     def _scout_line(self, cases, since, waiting):
         """`Scout: <what it said>`, of the newest scout opened since the last digest. One still on from before that
-        counts: while it is, no other opens. So does one that closed `looked` since, though it opened before. With the list full it says so first, whether or not there was a look."""
+        counts: while it is, no other opens. So does one that closed `looked` since, though it opened before. With the list
+        full it says so first, whether or not there was a look, then how many of its suggestions it withdrew since."""
         scouts = [c for c in cases if c["kind"] == "scout" and (c["opened"] >= since or (c["closed"] is None and look_on(c)) or (
             c["close_reason"] == "looked" and c["closed"] >= since))]
-        said = self._scout_said(max(scouts, key=lambda c: (c["opened"], c["id"]))) if scouts else ""
+        said = [self._scout_said(max(scouts, key=lambda c: (c["opened"], c["id"])))] if scouts else []
+        gone = sum((c["close_reason"] or "").startswith(WITHDRAWN) for c in cases)    # closed ones are since then
+        if gone:
+            said.insert(0, "withdrew %d suggestion%s" % (gone, "" if gone == 1 else "s"))
         if _full(self.config.scout.max_waiting, waiting):
-            full = "it has stopped filing: %d are waiting" % waiting
-            said = "%s; %s" % (full, said) if said else full
-        return "Scout: " + said if said else ""
+            said.insert(0, "it has stopped filing: %d are waiting" % waiting)
+        return "Scout: " + "; ".join(said) if said else ""
 
     def _tasks_line(self, tasks, now):
         if not tasks or datetime.datetime.fromtimestamp(now, self.zone).weekday() != 0:
@@ -1125,6 +1257,9 @@ class CaseBook:
         if case.get("push_id") is not None and joined:    # one more push on a group's case: what it is for leads
             lines.insert(0, "%s since the last push" % joined[-1])
         v = _as_dict(verdict)
+        same = self.store.case(v["repeats"]) if v and v.get("repeats") else None    # the case that counts it (_count)
+        if same is not None and self.came_back(same):
+            lines.append("%s: %s" % (one_line(self._name(same)), self.came_back(same)))
         why_at = None
         if v and v.get("why"):
             lines.append(scrub.push_why(v["why"], self.config.secrets()))
@@ -1145,7 +1280,8 @@ class CaseBook:
                 lines.append("Matched: %s" % text)    # short; the log pattern that matched goes under it
                 text = first
             event = self.store.event(case["event_id"]) if case.get("event_id") is not None else None
-            lines.append((event or {}).get("body") or "")
+            lines.append(_first_paragraph(case["evidence"]) if case["source"] == "scout" else
+                         (event or {}).get("body") or "")
         kind = PUSH_KIND.get(case["kind"], case["kind"])
         page = self.config.page_url
         fix = None if self._spent(case) else self._ensure_fix(case, verdict, now)    # no button that dies at once
@@ -1166,8 +1302,8 @@ class CaseBook:
             lines[why_at] = cut_marked(lines[why_at], max(0, len(lines[why_at].encode()) - over))
             body = "\n".join(x for x in lines if x) or OPEN_CASE
         try:
-            pid = self.notifier.queue(kind, "%s: %s" % (case["host"], text), body,
-                                      PRIORITY[kind], click=page + "#case/%d" % case["id"] if page else None,
+            pid = self.notifier.queue(kind, "%s: %s" % (case["host"], text), body, PRIORITY[kind],
+                                      click=page + "#case/%d" % (same or case)["id"] if page else None,
                                       actions=actions, security=bool(case.get("security")), case_id=case["id"])
         except Exception as e:
             self._log("queueing the push of case %d" % case["id"], e)
@@ -1229,8 +1365,8 @@ class CaseBook:
 
     def _ensure_fix(self, case, verdict, now):
         """The case's valid fix code ({"code", "label"}), issued now when it has a fix and none is valid; None when
-        it has no fix or is closed. A code runs exactly that one fix, once, until the case closes, its card's button
-        changes (refresh_actions) or FIX_TTL_S. The code keeps where the fix came from and, for a card's button on a
+        it has no fix or is closed. A code runs exactly that one fix, once, until the case closes (a capture's settling
+        aside: _close), its card's button changes (refresh_actions) or FIX_TTL_S. The code keeps where the fix came from and, for a card's button on a
         finding's case, which finding it fixes. A code the site's list hides (`_shown`) is still the case's one code:
         while it is hidden the case has no fix to send and gets no other."""
         if case.get("closed") is not None:
@@ -1332,11 +1468,12 @@ class CaseBook:
 
     def _settle(self, case, now):
         """Closes what is done: a capture with its decision and its verdict (or with none coming: triage off or
-        given up), and a hog the triage model kept quiet (its finding stays, as a note)."""
-        if case["closed"] is not None or case["decided"] is None:
+        given up), and a hog the triage model kept quiet (its finding stays, as a note). Never one that is the user's to
+        end (_yours): a capture can count a repeat before its own triage ends."""
+        if case["closed"] is not None or case["decided"] is None or self._yours(case):
             return
         if case["kind"] == "capture" and (case["verdict"] or case["triage"] not in ("queued", "running", "retry")):
-            self._close(case, "settled" if case["verdict"] else "no verdict coming", now)
+            self._close(case, "settled" if case["verdict"] else "no verdict coming", now, keep_fix=True)
         elif case["kind"] == "hog" and case["decided"] == "quiet":
             self._close(case, KEPT_QUIET, now)
         elif case["kind"] == "security" and self._gone(case) is not None and not self._off_orphan(case):
@@ -1439,6 +1576,8 @@ class CaseBook:
             case = self.store.case(case_id)
             if case["closed"] is not None:
                 return
+            if v and case["kind"] == "capture" and v.get("repeats") is not None:
+                self._count(case, v, now)    # before the push, which says the count
             if case["decided"] is None and self.held(case, now):
                 return    # an auto-fix decides first: the hold lifts at its verdict, and the next tick decides it
             if case["decided"] is None:
@@ -1553,7 +1692,8 @@ class CaseBook:
     def _look_resolved(self, look, items, now):
         """A daily look's `resolved` items ({"id", "why"}, triage._resolved): an open item a look raised on the look's
         host closes `resolved by the daily look: <why>` where the user's Resolve would close it (resolve_refused), except
-        three kinds. A security item closes by the user's own Resolve: an event that has passed is not a fix. One with
+        four kinds. One that counts a problem that comes back waits for the user's word (_yours).
+        A security item closes by the user's own Resolve: an event that has passed is not a fix. One with
         a turn at work closes by it too, which stops the turn; and one holding the user's words for Claude Code, which
         a close would lose. Each of them, closed or not, gets a line on the look's case; ids that are no such item share one
         line, since the model may name any number of them. Nothing pushes. A wrong close can come back: the next look may
@@ -1570,6 +1710,8 @@ class CaseBook:
                 refused = "a turn is at work on it"
             elif case["agent_held"]:
                 refused = "it holds your words for Claude Code"
+            elif self.came_back(case):
+                refused = "it counts a problem that comes back: it closes by your own word"
             else:
                 refused = self.resolve_refused(case)
             if refused:
@@ -1610,7 +1752,9 @@ class CaseBook:
 
     # -- closing --------------------------------------------------------------------------------------
 
-    def _close(self, case, reason, now):
+    def _close(self, case, reason, now, keep_fix=False):
+        """`keep_fix`: its push's Fix button works on for the code's own time (FIX_TTL_S). A capture settles as it pushes,
+        so its button was dead when it reached the phone."""
         if case["closed"] is not None:
             return
         if case["triage"] in ("queued", "retry"):
@@ -1618,7 +1762,8 @@ class CaseBook:
             self.store.add_line(case["id"], now, "triage", "closed before triage")
         self.store.update_case(case["id"], closed=now, close_reason=reason)
         self.store.add_line(case["id"], now, "closed", reason)
-        self.store.expire_fix_codes(case["id"], now)
+        if not keep_fix:
+            self.store.expire_fix_codes(case["id"], now)
 
     def settle_note(self, case_id, answer, now):
         """Claude's answer closes the note it is working on (`hk settle`): the answer becomes the verdict (`by` names
@@ -1672,7 +1817,7 @@ class CaseBook:
                     # pushes (and settles, see _settle)
                     self._close(self.store.case(other["id"]), "its tool is off: %s" % off if off else "resolved", now)
             case, _ = self._case_of_finding(finding_id)
-            if case is None:
+            if case is None or self.came_back(case):    # a capture open again for its count outlives its event's note
                 return
             if off and case["kind"] == "security" and case["source"] == "finding":
                 self._left_open(case, off, now)
@@ -1781,8 +1926,8 @@ class CaseBook:
         stands). Dismiss: an open case that is not a finding's closes (`dismissed`, or `dismissed: <reason>`), with no push;
         an accepted suggestion closes `done`, or `done: <reason>`, since it was wanted. Two kinds of finding's case
         close the same way: one whose finding is an open note (tool_note), which stays linked to the note and so sets
-        it aside until it goes (note_dismissed), and a person's own look at a warn or a fail (own_look), which lets go
-        of its finding (_let_go), and the finding stays on its card. ValueError for any other finding's case (it closes
+        it aside until it goes (note_dismissed), and a person's own look or a detector's case at a warn or a fail
+        (own_look, _let_go), and the finding stays on its card. ValueError for any other finding's case (it closes
         when its finding clears) and for a security case not decided yet (it pushes first): a tap can never silence a
         rule fail or a security push. The reason is redacted before the cut, so no part of a secret survives it.
         A capture that has closed (it settles by itself once triage has decided) while its event note is still on the
@@ -1796,6 +1941,7 @@ class CaseBook:
                 raise ValueError(refused)
             if case["closed"] is not None and self.event_note(case) is not None:
                 self.store.add_line(case_id, now, "dismissed", "its note dismissed by the user" + (": " + why if why else ""))
+                self.store.expire_fix_codes(case_id, now)    # not a problem: nothing left to fix (_close, `keep_fix`)
                 return True
             if case["closed"] is not None:
                 return False
@@ -1810,37 +1956,38 @@ class CaseBook:
 
     def dismiss_refused(self, case):
         """Why `dismiss` refuses this case, or None when it takes it (or answers that it had closed already): the one
-        rule, so Engine.dismiss_cases can check every case of a list before it closes any. A tap's `finding` case that
-        has closed answers that it had, however it closed: a person's own look let go of its finding as it closed, so
-        own_look can't tell it any more, and no open finding names a closed one but a dismissed note's."""
+        rule, so Engine.dismiss_cases can check every case of a list before it closes any. A tap's `finding` case or a
+        detector's that has closed answers that it had, however it closed: neither ever pushes, and own_look reads open
+        cases only."""
         note = self.tool_note(case) is not None
-        if case["closed"] is not None and (case["source"] != "finding" or case["kind"] == FINDING_CASE
+        if case["closed"] is not None and (case["source"] != "finding" or case["kind"] in OWN_KINDS
                                            or self.event_note(case) is not None or note):
             return None
         own = self.own_look(case) is not None
         return _dismiss_refused(case, self._off_orphan(case), self.zone, note=note, own=own)
 
     def own_look(self, case):
-        """The open warn or fail a person's own look is about, else None: a `finding` case, which only a tap opens
-        (Engine.finding_case), still linked to its open finding, which is not a note (a note's case is tool_note's) and
-        not of kind `detector` (open_for_finding keeps a look at a detector's warn as the detector's case, which
-        closes when its finding clears: a look closed before that would come back as a detector case, with no Dismiss).
-        Dismiss and Resolve's word close it (_dismiss_refused's `own`): that hides nothing, since the finding stays on
-        its card, counted, and the rule or security case it would open still opens and pushes (Engine._observe,
-        open_for_finding). The one rule for the case page, `hk`, the TUI and the API."""
-        if case["source"] != "finding" or case["kind"] != FINDING_CASE or case.get("finding_id") is None:
+        """The open warn or fail that a case of the user's to close is about, else None: a person's own look (a `finding`
+        case, which only a tap opens: Engine.finding_case) or a detector's case, still open and linked to its open finding,
+        which is not a note (a note's case is tool_note's). Dismiss and Resolve's word close it (_dismiss_refused's
+        `own`): neither kind ever pushes, so that hides nothing, since the finding stays on its card, counted, and the
+        rule or security case it would open still opens and pushes (Engine._observe, open_for_finding). The one rule for
+        the case page, `hk`, the TUI and the API."""
+        if (case["closed"] is not None or case["source"] != "finding" or case["kind"] not in OWN_KINDS
+                or case.get("finding_id") is None):
             return None
         f = self.store.finding(case["finding_id"])
-        if (f is None or f["closed"] is not None or f["case_id"] != case["id"] or f["level"] == "note"
-                or f["kind"] == "detector"):
+        if f is None or f["closed"] is not None or f["case_id"] != case["id"] or f["level"] == "note":
             return None
         return f
 
     def _let_go(self, own):
         """A person's own look has closed (Dismiss, Resolve): its finding lets go of it, so a later Look into it opens a
-        new case, and a note the finding turns into is never read as dismissed (note_dismissed reads a note's link). The
-        closed case keeps its timeline and conversation under Closed. Nothing for None (not an own look)."""
-        if own is not None:
+        new case, and a note the finding turns into is never read as dismissed (note_dismissed reads a note's link). A
+        detector's finding keeps the link, by which Engine._observe knows not to open a case again for the same warn (it
+        lets go when the level changes). The closed case keeps its timeline and conversation under Closed. Nothing for
+        None (not an own look)."""
+        if own is not None and own["kind"] != "detector":
             self.store.set_finding_case(own["id"], None)
 
     def check_of(self, case):
@@ -1862,9 +2009,9 @@ class CaseBook:
     def resolve_refused(self, case):
         """Why Resolve is refused for this case, or None when it takes it. With a check (check_of) it runs the check.
         Without one the user's word closes the case wherever Dismiss may close it (_dismiss_refused: not a finding's
-        case, which closes when its finding clears, but a person's own look at a warn or a fail (own_look), whose close
-        hides nothing; not a tool's note's, which Dismiss closes but whose note goes on; and not a security case before
-        it has pushed), so a fixed matter reads `resolved by the user` and not `dismissed`. A tool, a scout and a
+        case, which closes when its finding clears, but a person's own look or a detector's case at a warn or a fail
+        (own_look), whose close hides nothing; not a tool's note's, which Dismiss closes but whose note goes on; and not a
+        security case before it has pushed), so a fixed matter reads `resolved by the user` and not `dismissed`. A tool, a scout and a
         suggestion have their own words to end, and a daily look is triage's read of a host, not a problem."""
         if case["closed"] is not None:
             return "the case is closed"
@@ -1980,7 +2127,9 @@ class CaseBook:
         """The case's colour as a finding level, the one source for the page and hk: the level of its open finding
         when it has one (a security listener is amber, like its card); without one a security case is `fail` and
         any other `warn`; a case kept quiet is `note`, a closed one `ok`. A conversation or a written tool is `note`
-        unless a prompt waits (`warn`)."""
+        unless a prompt waits (`warn`). One only the user's word ends (_yours) is `warn`."""
+        if self._yours(case):
+            return "warn"
         if case["kind"] in CONVERSATION_KINDS:
             if case["closed"] is not None:
                 return "ok"
@@ -2002,15 +2151,19 @@ class CaseBook:
     def brief(self, case):
         why = (_verdict_of(case) or {}).get("why") or []
         quiet = case["decided"] == "quiet"
+        again = self.came_back(case)    # the title says it, as sent: one place for the page, `hk` and the TUI
+        title = "%s (%s)" % (self._name(case), again) if again else case["title"]
         return {"id": case["id"], "host": case["host"], "kind": case["kind"], "source": case["source"],
-                "title": case["title"], "opened": case["opened"], "closed": case["closed"],
+                "title": title,
+                "opened": case["opened"], "closed": case["closed"],
                 "decided": case["decided"], "quiet": quiet,
                 "quiet_text": "kept quiet by %s" % self.triage_name if quiet else "",
                 "needs_claude": bool(case.get("needs_claude")), "claude_label": _claude_label(case),
                 "agent_state": case.get("agent_state") or "",
                 "why": case.get("agent_why") or (str(why[0]) if isinstance(why, list) and why else ""),
                 "triage": case["triage"], "level": self.level_of(case), "idea": case.get("idea") or "",
-                "hosts": case["card"].split(", ") if case["source"] == "scout" and case.get("card") else [case["host"]]}
+                "yours": self._yours(case),
+                "hosts": _case_hosts(case)}
 
     def briefs(self, open_only=False, since=None):
         return [self.brief(c) for c in self.store.cases(open_only=open_only, since=since)]
@@ -2110,8 +2263,7 @@ class CaseBook:
         if case["kind"] == "suggestion":
             if case["closed"] is not None:
                 return []
-            retry = case["idea"] == "accepted" and _turn_failed(case)
-            return list(RETRY_TAPS if retry else IDEA_TAPS.get(case["idea"], ()))
+            return list(RETRY_TAPS if _cut_off(case) else IDEA_TAPS.get(case["idea"], ()))
         out = ["resolve"] if self.resolve_refused(case) is None else []
         out += ["noise", "should-push"] if decides_push(case) else []
         if self.expectable_items(case):
@@ -2136,12 +2288,17 @@ class CaseBook:
         or a detector's `note`, linked to this case), else None. Only a case of a kind that never pushes (a tap's
         `finding` case, a detector's): a rule case that holds an auto-fix failure's push stays at `fail`'s rules after its
         finding dropped to note, and no Dismiss may close it before it pushed."""
-        if case["source"] != "finding" or case["kind"] not in (FINDING_CASE, "detector") or case.get("finding_id") is None:
+        if case["source"] != "finding" or case["kind"] not in OWN_KINDS or case.get("finding_id") is None:
             return None
         f = self.store.finding(case["finding_id"])
         if f is None or f["closed"] is not None or f["case_id"] != case["id"] or note_refused(f):
             return None
         return f
+
+    def closed_by_user(self, f):
+        """True for open finding row `f` of a detector whose case has closed: the user's word is all that closes one while
+        its finding shows at that level (finding_changed lets go of the case it closes)."""
+        return f["case_id"] is not None and self._case_of_finding(f["id"])[0] is None
 
     def note_dismissed(self, f):
         """True for open finding row `f` when it is a note a person dismissed: its case, still linked, closed `dismissed`.
@@ -2230,8 +2387,8 @@ class CaseBook:
         """The evidence the triage model gets: a daily look's is read now (the open items the looks raised, the items
         they closed, the host's open findings, and its cases of the last 24 h or since the last look that read it (closed
         `looked`) began, whichever reaches further back: titles and first why lines, but nothing the scout filed, which
-        it would raise as attention items, and a --security one only until it has pushed, or a look finding the same
-        hole would push it a second time); every other case's is what it opened with. A finding the page lists with a
+        it would raise as attention items, except a --security one, or a look finding the same hole would push it a
+        second time); every other case's is what it opened with. A finding the page lists with a
         fix button (Engine.fixable) carries its number, which an item's `finding` names it by. The open items and the
         closes come first and outside the cap, so every item the look may name by id (_look_resolved) is shown, and a
         look's closes are still there when the next one reads."""
@@ -2251,7 +2408,7 @@ class CaseBook:
             for c in self.store.cases(open_only=True, limit=1000000):    # an old one still open: it is seen too
                 rows.setdefault(c["id"], c)
             recent = sorted((c for c in rows.values() if c["host"] == host and c["id"] != case["id"]
-                             and (c["source"] != "scout" or (c["kind"] == "security" and c["decided"] is not None))
+                             and (c["source"] != "scout" or c["kind"] == "security")
                              and (c["source"] != "finding" or self._looked_at((c["ident"] or "").partition("/")[0]))),
                             key=lambda c: (c["opened"], c["id"]), reverse=True)
 

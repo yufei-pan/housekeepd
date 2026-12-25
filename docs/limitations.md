@@ -18,7 +18,7 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: anyone who can read the ntfy topic can copy a real fix button into a fake message. A tap
   on the fake still runs only the one fix housekeepd proposed for that case, once (a second tap, real or fake,
-  fails), and only from a `page_devices` device. A code works until it is used, its case closes or 24 h pass. The
+  fails), and only from a `page_devices` device. A code works until it is used, its case closes (an event's settles as it pushes, and its code works on) or 24 h pass. The
   same goes for the safe list's offer button ("Do this automatically next time"): a copied one can approve only the
   one offer housekeepd made, once, from a `page_devices` device. That offer is the rule the user's own fix just
   applied, and it works until it is used or 24 h pass. A prompt's push also carries the whole command, so anyone with
@@ -889,20 +889,17 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: OSV can be asked by hash.
 - Approved: 2026-11-06, "Accept, write it down (Recommended)".
 
-### A look can push the same matter as a held filing
+### A look can push the same matter as a security case that opened while it ran
 - Kind: known limitation.
-- What the operator sees: when the morning's daily look finds by itself what the scout filed with `--security` earlier,
-  held for digest time, two pushes come about half an hour apart with different titles, and two cases to close. The next
-  day's look says `still open` and pushes nothing, so the worst case is one extra push per matter. The same comes by
-  timing: a look reads its evidence once, then runs its tools for a minute or two; a security case a finding opens in
-  that window (a new root login, say) isn't in what the look read, so a look that raises the same matter can't name
-  that case, and a second security case and push follow.
+- What the operator sees: a look reads its evidence once, then runs its tools for a minute or two; a security case that
+  opens in that window (a new root login, a scout's filing) isn't in what the look read, so a look that raises the same
+  matter can't name that case, and a second security case and push follow, with another title. The next day's look says
+  `still open` and pushes nothing, so the worst case is one extra push per matter.
 - Why: the titles differ, so stopping it needs a comparison of meaning, as in "The same idea can come back in other
-  words". Showing the held case to the look would let it push early.
+  words".
 - Revisit when: it happens more than once a month.
-- Approved: 2026-11-06, "Accept, write it down (Recommended)". Widened 2026-11-16 to the timing case below, decided
-  on the user's behalf (not their words; they may reverse it):
-  "Accept, and widen the held-filing limitation (Recommended)".
+- Approved: 2026-11-16, decided on the user's behalf (not their words; they may reverse it), as a widening of the entry
+  of 2026-11-06 for a filing held to digest time, which is no longer held.
 
 ### A look's security item that names an open security case doesn't push
 - Kind: known limitation.
@@ -1783,20 +1780,6 @@ change takes it. Reviewers read this first and don't raise these again.
   that a tool's note never pushes, doesn't hold for it.
 - Revisit when: a hog the operator knows about stays on the card for days.
 - Approved: 2026-12-02, the user: "Accept it (Recommended)".
-
-### A look opened at a detector's warn has no Dismiss, and Resolve does not close it while the warn shows
-- Kind: known limitation.
-- What the operator sees: a look opened with Look into it at a warn or a fail is the operator's own and closes on their
-  Dismiss or Resolve, except at a finding of kind `detector` (of the shipped tools, only disk-trend's warn "fills in
-  about N h", at 3 to 24 hours to full). There the look becomes the detector's own case once the warn has shown in two
-  runs in a row, and closes as a detector's case does (when its finding clears, for one) or when a Resolve check finds
-  the finding gone: it has no Dismiss, and Resolve does not close it while the warn shows. disk-trend judges a 6-hour
-  slope, so after a clean-up its check may still find the warn for hours (not measured).
-- Why: a detector's case opens by itself and never pushes. Keeping it closed while the same warn shows would need the
-  detector's rule to remember that a person closed it (state per finding, as a dismissed note keeps), and closing only
-  the look would bring a new detector case at the next sighting, again with no Dismiss.
-- Revisit when: such a case is seen to bother the operator.
-- Approved: 2026-12-08, decided on the user's behalf (not their words; they may reverse it).
 
 ### A Claude turn's restart that is no fix is refused
 - Kind: known limitation.

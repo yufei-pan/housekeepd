@@ -1649,8 +1649,8 @@ finding, note, look, review, ask, tool, scout, suggestion).
 
 **A tap on a finding.** `Engine.finding_case` is where Look into it on a finding goes: under the engine's lock, the case
 the finding has (open or closed), else a new one of kind `finding` (`open_for_finding`), so two taps reach one case. A
-`finding` case has source `finding`, so it closes when its finding does; while its finding is a warn or a fail, not of
-kind `detector`, it is the person's own look, which their Dismiss or Resolve also closes (below, "A person's own look
+`finding` case has source `finding`, so it closes when its finding does; while its finding is a warn or a fail
+it is the person's own look, which their Dismiss or Resolve also closes (below, "A person's own look
 closes on their word"), and while it is a tool's note that `cases.note_refused` takes, Dismiss sets the note aside
 (Dismiss on a tool's note, below). It is decided (`none`) from the start with triage off, so `tick` never decides it, it
 never pushes, and it says no verdict is missing. Its colour is its finding's, and it is linked to the finding, so
@@ -1666,14 +1666,16 @@ case) is the one answer the page and `hk` show.
 scheduled, changing nothing, on that host, not `events`) is checked; `detail` names the check in `resolve_check`
 (`{tool, host}`, or None). Without a check Resolve closes by the user's word wherever Dismiss may close the case
 (`_dismiss_refused`, asked with the verb `resolved` and with no `note`, so a tool's note's finding case is the
-exception: its word would close a case whose note goes on): a person's own look at a warn or a fail (`own`, below),
+exception: its word would close a case whose note goes on): a person's own look or a detector's case at a warn or a fail
+(`own`, below),
 `capture`, `note`, `ask`, a look's attention item, `review` and `autofix` once its finding is closed; a security note, a
 security case from a look or the scout, and a security case whose tool is off (Dismiss's orphan), once they have pushed,
 so a fixed security matter reads `resolved by the user` and not `dismissed`, which the daily look and the scout read as
 "not a problem". The daily look closes an attention item too, but never a security one (below). Kinds: `rule`,
 `detector`, `hog`, `finding` and `security` from a finding are checked while their finding is open and its tool can run.
 What the word never closes: a finding's case, which closes when its finding clears (so for `events`, such as logins, and
-a tool that can't run now, it has no Resolve), unless it is a person's own look or a check could not look at its finding
+a tool that can't run now, it has no Resolve), unless it is a person's own look, a detector's case or a check could not
+look at its finding
 ("A check", below); and a security case before it has
 pushed (it pushes first, as for Dismiss). `tool` (Approve or Reject), `scout`, `suggestion` (Accept, task, Dismiss:
 their own words, which the scout reads) and the daily look itself (`look`, ident `daily`) have none. A case with no
@@ -1687,11 +1689,9 @@ as `dismiss_case` does, so a closed case can't spawn later.
 
 **A person's own look closes on their word** (the user, 2026-12-06, on a look they had opened by Look into it at a warn
 that stays up for a day after its last flag: "cannot resolve.."; their pick "Ask housekeepd to fix it (Recommended)").
-`CaseBook.own_look(case)` is the one rule: a `finding` case (only a tap opens one), linked to its open finding
-(`findings.case_id` is the case's id) at `warn` or `fail`, not of kind `detector`. A look at a detector's finding is no
-own look: at a detector's warn, `open_for_finding` keeps the look (kind `finding`) as the detector's case from its next
-sighting (above), which closes when its finding clears, so a look closed before that would come back as a detector case,
-with no Dismiss; at a detector's fail the look gives way to a rule case, as any fail's. It keeps the rules it had.
+`CaseBook.own_look(case)` is the one rule: an open `finding` case (only a tap opens one) or a `detector` case (neither
+ever pushes: `OWN_KINDS`), linked to its open finding (`findings.case_id` is the case's id) at `warn` or `fail`. A
+detector's case was left out until 2026-12-24, and the user tapped Resolve twice on one that stayed open.
 `_dismiss_refused` takes an own look as `own`, so `taps`, `dismiss_refused` and `resolve_refused` agree, and with them
 the case page, `hk case <id>`, `hk tui` and the API. Dismiss closes it `dismissed` (with the reason, as any Dismiss),
 and Resolve with no check closes it by the word. Resolve with a check runs it exactly as for any case; when the case is
@@ -1705,9 +1705,12 @@ nothing: the finding is no note, so `note_dismissed` never reads it, and it stay
 with no Dismiss on its row (`Engine._dismisses`; `dismiss_finding` refuses a warn's or a fail's row first, by
 `note_refused`, whatever its case takes). `Engine._observe` opens a rule case for a `fail` that has passed the debounce
 whatever case the row links, and `open_for_finding` looks only at open cases, so a rule or security case opens and
-pushes as it would have (a hog's finding is a note, and a detector's has no own look). At the close the finding lets go
+pushes as it would have (a hog's finding is a note). At the close the finding lets go
 of the case (`CaseBook._let_go`: `case_id` to NULL): a later Look into it opens a new case, and a note the finding later
-drops to shows and counts, where a link kept to a case closed `dismissed` would read as a dismissed note. The closed
+drops to shows and counts, where a link kept to a case closed `dismissed` would read as a dismissed note. A detector's
+finding keeps the link: by it `Engine._observe` knows the user closed the case (`CaseBook.closed_by_user`) and opens no
+other for the same warn, whose words may change at every run; it lets go when the level changes, so a note it drops to
+shows, and Look into it goes on in the closed case until then. The closed
 case keeps its timeline and conversation under Closed, where a reply still reaches Claude (the page's reply box and `hk
 ask --case N` take a closed case); a second Dismiss answers `already` (`dismiss_refused` answers so for every closed
 `finding` case, which no open finding names but a dismissed note's). A note's case keeps its own rules (Dismiss sets the
@@ -1721,8 +1724,8 @@ attention item's `case`, but only these may be named under `resolved`), and then
 (resolved by the daily look: <why>): <title>`); both lists stand outside the evidence's cap, so a cut never reaches an
 item it may name under `resolved` or a close the next look must see. The other open cases, which an attention item may
 name as its `case`, sit inside the cap (`LOOK_EVIDENCE_MAX`): the model is shown no id for one the cap cut from the middle,
-so its item opens as it would without an id. Open cases a scout raised are left out of the evidence besides (a security one already
-decided stays in), so the model is shown no id to name them by. The other closed cases are those of the last 24 h or since the
+so its item opens as it would without an id. Open cases a scout raised are left out of the evidence besides (its security ones
+stay in), so the model is shown no id to name them by. The other closed cases are those of the last 24 h or since the
 last look that read the host began, whichever reaches further back, so a close made after a look began is read by the
 next look however late that starts. That last look is the last one closed `looked` (`last_closed_case` with that reason): one that
 gave up or was dismissed read nothing and closed nothing, and does not move the window. The verdict may name, under
@@ -1735,7 +1738,8 @@ else is counted, and the first three are quoted, in an `attention` line on the l
 case id and a why: …`; `CaseBook.verdict` gives a look's note that kind). Then `CaseBook._look_resolved`, which runs
 before the look's attention items, accepts only the id of an attention case open on the look's host when the verdict
 comes in. Those are the ids the evidence listed, since that list stands outside the cap and one look per host is open
-at a time, so an id the look was not shown never closes. It refuses three kinds the user's Resolve takes. A security
+at a time, so an id the look was not shown never closes. It refuses four kinds the user's Resolve takes. One that counts a problem that comes
+back (below) waits for the user's word: nothing wrong this morning is not the end of it. A security
 item closes by that Resolve alone: an event that has passed (a login, a listener gone by the morning) is not a fix, and
 text an outsider writes into a host's journal could otherwise steer the look into closing one. An item with a turn at
 work or a prompt open (`agent_state` not idle) closes by it too, which stops the turn. So does one that holds the user's
@@ -1780,17 +1784,40 @@ its case closes as when its finding clears, `cleared before the push` or `resolv
 waived there: it keeps automatic watching from a flap, and here a person says it is fixed and asked for this run. Each
 check adds a `check` line, `the user's check: <words>`, with the run's whole output (a run's own output cap bounds it) and its run id,
 before any close line it causes; a reason goes on that line and after the close reason (`resolved: <reason>`). The
-answer is `{check, words, closed, run}`. A person's own look that the check left open closes by their word then (above,
-"A person's own look closes on their word"). The daily look's evidence says how each closed case closed (`closed (<reason>)`),
-so a fixed case never reads like a dismissed one; `hk case` and the page show `close_reason` already.
+answer is `{check, words, closed, run}`. A person's own look or a detector's case that the check left open closes by their
+word then (above, "A person's own look closes on their word"). The daily look's evidence says how each closed case closed
+(`closed (<reason>)`), so a fixed case never reads like a dismissed one; `hk case` and the page show `close_reason` already.
+
+**A problem that comes back is counted on one case.** An event's case settles within minutes, so a disk that stalled nine
+times had nine closed cases, and the suggestion the user had answered "Watch only for now" had closed itself as idle. The
+triage model is shown the host's earlier cases with a capture's evidence (`CaseBook.earlier_cases`: a line each with the
+id, the kind, the day and the title, and a capture's first why line), and its verdict may name the one this is a repeat
+of, `"repeats": <id>`, the number alone. The field's words tell the model to take an id from that list only, whatever the
+host's notes name, and of several that fit the one that already came back, else the oldest, so one problem keeps one
+count. `CaseBook._repeatable` is the one rule for what it is shown and what counts: on the same host, a suggestion that
+names it (the newest filing of its key; one about several hosts counts on each), a plain item a daily look raised, or a
+capture that pushed and was not itself counted on another case; open, or closed in the last 30 days (`REPEAT_S`) by
+anything but the user's own word or the scout's withdrawal (`_ended_by_word`), and never a capture whose note the user
+dismissed after it had settled (its `dismissed` line; its close reason stays `settled`). `CaseBook._count` runs before the
+push, and only for a verdict that says push: the named case gets an `again` line at the capture's time (`case <n>: <first
+why line>`) and, if it had closed by itself, opens again; the capture gets a `repeats` line with that case's id, title and
+count, so a wrong id shows as one, or with why it was not counted. There is no column for the count: `CaseBook.came_back`
+reads the `again` lines (`Store.came_back`) and gives the one wording every client shows, which `brief` puts after the
+case's name (as `Engine.status` does with a finding's suffixes) and `_push` leads the capture's body with after that name
+(`CaseBook._name`: the title, but for a capture the first sentence of its why, since its title is only the log pattern
+that matched); the push's click opens the case that counts. Such a case is `yours` (`CaseBook._yours`): under Needs you at
+level `warn`, counted there alone (a suggestion that counts is in no list or count of waiting suggestions and tasks), and
+never closed by itself: not by idleness, nor with its event's note, nor by a daily look's `resolved` (a disk that is well
+this morning has still stalled). Dismiss, Resolve, or Done on an accepted suggestion ends it, and a repeat after that
+starts a case of its own. Two captures of one occurrence count as two when the model names the case for both.
 
 **Scouts and suggestions.** A `scout` case is one turn of the daily scout (`[scout]`, off until `at` is set), and a
 `suggestion` is an idea it filed. Both have source `scout`, open decided (`none`) with triage off, as a `finding` case does,
 and are in `CONVERSATION_KINDS`, so neither ever reaches `_push`, says a verdict is missing, or is in `NEEDS_YOU_KINDS`.
 A `--security` filing is a third case: kind `security`, so it pushes once and counts as needing you.
-`evidence_for` leaves the first two out, or a look would raise them as attention items, and the third only while it is
-held, before its push: after it, a look is told it is open, and nothing else stops a look that finds the same hole by
-itself from filing it again (the look's own case has another title and source, so it is a second case and a second push). A scout's good turn ends in `close_scout`:
+`evidence_for` leaves the first two out, or a look would raise them as attention items. The third it lists with its id, which is
+how a look that finds the same hole by itself names it (the look's own case has another title and source, so it would be a
+second case and a second push). A scout's good turn ends in `close_scout`:
 the last `claude` line before its `closed` line is its summary (`scout_summaries`), and it closes `looked`.
 
 `CaseBook.suggest` files for a scout case with a turn at work (running, or waiting on a prompt: `scout_turn_on`), and
@@ -1799,20 +1826,35 @@ first host named, or the home host, and `card` holds them all when there are sev
 memory: `Store.suggestion_by_key` looks by ident alone, so a key is global, and `thin` keeps `idea:` rows past the year,
 dropping only their timelines. An open key is refused, naming its case; a closed one is refused with its date and reason,
 unless `again` says what changed, which goes on top of the body. A closed row's `close_reason` is `dismissed`, `dismissed:
-<reason>`, `expired`, `done`, `done: <reason>` (Dismiss on an accepted one) or `done: idle for 7 days`; `expired` is also an accepted one whose last turn failed, left 7 days. `[scout] max_new`, when set, counts what was filed on the local day, however it ended
-and `again` included; `max_waiting`, when set, counts the waiting ones: open, with `idea` `new`. Neither is set by
-default, and nothing caps a filing (2026-11-07, the user: "no cap"): the push window folds a flood of pushes. A title is
+<reason>`, `expired`, `done`, `done: <reason>` (Dismiss on an accepted one), `done: idle for 7 days` or `withdrawn: <why>` (the scout's own). `[scout] max_new`, when set, counts what was filed on the local day, however it ended
+and `again` included; `max_waiting`, when set, counts the waiting ones: open, with `idea` `new`, and counting no problem
+that comes back (below, `CaseBook._idea_waiting`). Neither is set by default, and nothing caps a filing (2026-11-07, the user: "no cap"): the push window folds a flood of pushes. A title is
 one line, and a body has no size of its own beyond the route's 64 KiB: a push cuts what is long.
 
 `idea` is `new`, `task` or `accepted`, and `taps` follow it: Accept, Make it a task and Dismiss; Accept and Dismiss; Dismiss.
-`CaseBook.accept` returns False on a repeat, so the engine starts a turn only on True. `Engine.accept_case` checks the agent is on first (`AgentOff`, a 503, nothing changed), then `accept`, then `look` with `cases.ACCEPT_WORDS`: a person's look, with no slot, the words where `NO_WORDS` would be, the title and body quoted as all evidence is. Where `look` starts no turn it returns False, and the words go as typed words go, with no `you` line (`ask(..., you=False)`), so they take no slot: a live process takes them on stdin, a process closing holds them for its `--resume`, and a limited case starts now. Its turns run in `turn_mode`, as every turn does. An accepted idea whose last turn failed (`agent_last` is `failed`, no turn at work) offers Accept again, which starts the turn again; nothing is stored for it, and `CaseBook.accept` clears `agent_last` in the same step so a double tap is a repeat. A repeat answers 200 with `already`, so a double tap starts nothing. `Engine.dismiss_case(case_id, now, reason="")` hands the reason to `dismiss`, or to a tool case's Reject, and returns False for a case closed already (the route answers `already`, with how it closed). `tick` closes a `new` one `expired` 30 days after its last line (its filing, when it has no other) and an `accepted` one after 7 days idle, as an ask (`done: idle for 7 days`, or `expired` when its last turn failed, by the read that offers Accept again; it reads the last turn only, not Accept's own), but leaves one
-with a turn at work, and never touches a `task`. `verdict.suggestions` counts the waiting ones and joins `verdict.text`;
-`need_you` and `hk status`'s exit never see them.
+`CaseBook.accept` returns False on a repeat, so the engine starts a turn only on True. `Engine.accept_case` checks the agent is on first (`AgentOff`, a 503, nothing changed), then `accept`, then `look` with `cases.ACCEPT_WORDS`: a person's look, with no slot, the words where `NO_WORDS` would be, the title and body quoted as all evidence is. Where `look` starts no turn it returns False, and the words go as typed words go, with no `you` line (`ask(..., you=False)`), so they take no slot: a live process takes them on stdin, a process closing holds them for its `--resume`, and a limited case starts now. Its turns run in `turn_mode`, as every turn does. An accepted idea whose last turn failed (`agent_last` is `failed`, no turn at work) offers Accept again, which starts the turn again; nothing is stored for it, and `CaseBook.accept` clears `agent_last` in the same step so a double tap is a repeat. A repeat answers 200 with `already`, so a double tap starts nothing. `Engine.dismiss_case(case_id, now, reason="")` hands the reason to `dismiss`, or to a tool case's Reject, and returns False for a case closed already (the route answers `already`, with how it closed). `tick` closes a `new` one `expired` 30 days after its last line (its filing, when it has no other) and an `accepted` one after 7 days idle, as an ask (`done: idle for 7 days`), but leaves one
+with a turn at work, and never touches a `task`. An accepted one whose last turn failed (`_cut_off`, the read that offers
+Accept again; it reads the last turn only, not Accept's own) is what the user approved and nobody did: it never closes by
+itself and counts as needing them (`CaseBook._yours`, the brief's `yours`, level `warn`) until Accept or Done, as does any
+that counts a problem that comes back (above). Until
+2026-12-24 it closed `expired` after the 7 days, and four accepted fixes that a restart had cut off went that way, one of
+them built and tested. `verdict.suggestions` counts the waiting ones and joins `verdict.text`; `need_you` and `hk
+status`'s exit never see any other suggestion. A suggestion is counted as one or the other: one that needs you is in
+`need_you` and out of every count of waiting suggestions and tasks (the verdict's, `hk show --suggestions`, the digest's
+lines, `max_waiting`).
+
+`CaseBook.withdraw` is the scout taking one back that is done, moot or replaced (`hk suggest --withdraw`): for a scout case
+with a turn at work, and only a suggestion as it was filed (`idea` `new`, nothing at work on it or ever said there, no repeat
+counted), so nothing the user touched and no security matter. It closes `withdrawn: <why>`, `hk suggest`'s key memory
+tells the next runs of it under `closed_recent`, and a `withdrew` line on the scout's case and the digest's `Scout:` line say
+so. Before, three nights' summaries asked the user not to accept a suggestion that still offered Accept.
 
 `open_scout_security` is `suggest`'s security branch: a `security` case under the same key memory, with no count per
-turn and outside both limits: the push window folds a flood of them into one summary. It has no verdict and no `_apply`: its `deadline` is today's `digest_at`,
-or now when that has passed, so `tick` holds it across a restart and `decide` pushes it once, and Dismiss waits for that push
-as on any security case.
+turn and outside both limits: the push window folds a flood of them into one summary. It has no verdict and its `deadline` is
+now, so the next `tick` pushes it once (across a restart too), and Dismiss waits for that push as on any security case. The
+push's body is the filing's first paragraph (`_first_paragraph`; with the `Again:` line of one filed again). Until 2026-12-24 it
+was held to `digest_at` with no words but "Open the case to review it.": the scout runs at night, so a public exploit
+found at one waited seven hours, and the user had asked to be pinged when something about security is found.
 
 **Conversations.** An `ask` case is a conversation with Claude Code that started from the user's words, on the local
 host (else the first). It is decided (`none`) from the start, so it never pushes and closes by Dismiss, or by itself
@@ -2702,7 +2744,10 @@ refused is refused, token or not. `hk` sends no login header.
 
 The model proposes none on a look, a review or a security case: no fix tool ends a CVE or an unexpected
 listener. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`). `POST
-/api/fix/<code>` from a page device runs it once. The code dies when its case closes or after 24 hours. An open case
+/api/fix/<code>` from a page device runs it once. The code dies when its case closes or after 24 hours. A capture's case
+settles in the step that queues its push, so its code outlives that close (`CaseBook._close`'s `keep_fix`) and dies with its 24
+hours, its use, or a Dismiss of the capture's note; the case page draws the button for as long as the server sends one, on a
+closed case too. Until 2026-12-24 that button was dead before it reached the phone. An open case
 follows its card's current button: when the button changes, the old code is void and a tap on it is 410 "this fix has
 changed". The result is a second push: worked (exit 0 and every status line `ok`), failed (a bad exit, a timeout or a
 `fail` line), or not confirmed (a `note` or `warn` line, or its output was cut off).
@@ -2711,8 +2756,12 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
 - **What qualifies.** The fix was the card's own button for its finding (source `card`, never the model's), on the
   finding's own host, with a tool that says `auto = true`, giving no value to a param marked `auto = false` (an Upgrade
   now's `release`), and its result was `worked` (not `not confirmed`). It came
-  from a case's fix button, or from the home page's run of a finding's button (`/api/run` with `for: {tool, host,
-  key}`, checked against the finding's current buttons; the run itself goes ahead either way).
+  from a case's fix button, from the home page's run of a finding's button (`/api/run` with `for: {tool, host,
+  key}`, checked against the finding's current buttons; the run itself goes ahead either way), or from a Claude turn's `hk
+  run` (`/api/run` with the `case` hk sends) that is the current button of that case's own open finding
+  (`Engine.run_in_turn`: the same check, made before the run, as the card runs again after it). There the offer is on the case
+  and in the safe list, with no push of its own, and the turn's answer doesn't name it. A fix the user had Claude make was never
+  learned before, so the same unit failed again and waited for them again.
 - **The rule** is five values compared exactly: the host, the card tool, the finding's key, the fix tool and the
   button's own arguments in canonical form (`toolspec.canonical_args`, not `resolve_args`, so a tool that gains an
   optional param keeps its entries matching). It is never a pattern, and there is no way to write one by hand.
@@ -2908,6 +2957,11 @@ Stored text never holds the model's name: the code writes the token `{model}` an
 `triage_name` when it shows the text. At every start, `store.py` rewrites text an older version stored with the
 model's old fixed name, matching on structure (the field, the timeline kind, the case's state), never on text alone.
 
+A capture's verdict has `why`, `push`, `repeats` (the id of the earlier case it repeats: "A problem that comes back is counted
+on one case", under Cases) and `fix`. The earlier cases stand in the quoted evidence, capped as a tool's output is, and are no
+place a fix's unit may be named: they name other days' units. The local store's fullest host had 37 such lines, 6.7 KB, when
+this was built.
+
 **The daily look.** At `look_at` each reachable host gets a look case: processes, services, its findings and recent
 cases, and the inbox notes that are due. Its lines go into the digest, which waits up to 15 minutes for them.
 Its verdict's fields are `why`, `digest`, `attention` (what needs the user, a case each: a plain item that names an
@@ -3077,7 +3131,8 @@ it; the scout reviews it, through `listeners:<host>`.
   `still running`, `failed: <reason>` (the reason being its last `agent` line but `started`), or the person's own
   words for a Stop or Dismiss (`stopped`, `dismissed: <reason>`), which is no failure. `status.scout.last_line` is the
   same answer, computed once (`_scout_said`). With
-  `max_waiting` set and reached it starts `it has stopped filing: n are waiting`, whether or not there was a look. On a local
+  `max_waiting` set and reached it starts `it has stopped filing: n are waiting`, whether or not there was a look; then
+`withdrew n suggestions`, those closed `withdrawn` since the last digest. On a local
   Monday, `Tasks: n waiting`. A CVE has no line of its own here: it shows as an open finding. Over the size limit,
   cleared lines go first, then the look's, the fixed ones, the host lines, the suggestions, the inbox's, then the open
   findings; a paused line, the `Off:` lines and the `Scout:` and `Tasks:` lines are never dropped. No line is cut by a
@@ -3574,7 +3629,7 @@ next look it was dismissed. `Store.thin` keeps a case an open finding points at,
 `Engine._observe` lets go of the case (`case_id` to NULL) when a run reports the row in other words or at another level,
 so a newer kernel, a new count or a note turned warn is counted and coloured again, in the digest and on the page (its age
 runs from its first sighting: the row is the same); and a detector's note opens no new case while it is dismissed
-(`_observe` asks `note_dismissed` after that let-go, so other words open one). A row that closes (two runs without it)
+(`_observe` asks `closed_by_user` after that let-go, so other words open one). A row that closes (two runs without it)
 keeps its link, which nothing reads for a note once the row is closed; a later report is a new row with no case. No new column, and
 nothing pushes: a `finding` case is decided `none` when it closes, and a detector's is decided `digest` at its deadline,
 or `none` by a Dismiss that comes first. Not a warn or a fail (no Dismiss, as the pick says), a security finding (it pushes, and Expected or its clearing ends
@@ -3975,7 +4030,10 @@ allow"). It needs `HK_CASE` and posts
 to `POST /api/suggest` `{case, key, title, body, hosts?, again?, security?}`, CLI token only (a page caller gets 403, code
 `cli_only`), as `/api/settle`. The answer is 201 `{case}`, or `SuggestRefused`'s status, words and `code`. A field of the
 wrong type is refused under the code of what it fills, and a `case` no row can have is `no_scout_turn`. `-` reads the body
-from stdin, which is how it keeps backticks, quotes and words a deny rule would match in an argument.
+from stdin, which is how it keeps backticks, quotes and words a deny rule would match in an argument. `hk suggest --withdraw
+CASE [--json] (- | WHY...)` posts `{case, withdraw, why}` to `POST /api/suggest/withdraw`, CLI token only too, and answers 200
+`{case}`; its refusals are `no_scout_turn`, `no_case` (404), `bad_case`, `bad_why` and `not_waiting` (409: the user's now, closed, or no
+plain suggestion). It takes none of the filing's options (exit 2), and is under the same allow rule, `hk suggest`.
 
 `hk hold [--json] HOST CONTAINER (- | REASON...)` needs `HK_CASE` and posts `{case, host, container, reason}` to `POST
 /api/hold`, CLI token only (`cli_only` for a page caller), with a 180 s timeout (`HOLD_TIMEOUT_S`: the most one run of

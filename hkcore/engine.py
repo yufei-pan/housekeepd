@@ -1327,6 +1327,8 @@ class Engine:
         if prev and (prev["text"] != text or prev["level"] != level) and self.cases.note_dismissed(prev):
             # a dismissed note in other words, or at another level, is a new one: shown again, and counted
             self.store.set_finding_case(fid, None)
+        if prev and prev["kind"] == "detector" and prev["level"] != level and self.cases.closed_by_user(prev):
+            self.store.set_finding_case(fid, None)    # the user's close was about the level it had then
         pushed = prev["pushed"] if prev else 0
         since = prev["first_seen"] if prev else now
         if prev and prev["case_id"] is not None:
@@ -1345,8 +1347,9 @@ class Engine:
         elif level == "fail":
             case_kind = "rule" if passed and not pushed else None
         elif kind == "detector":
-            # not for a note its person dismissed (read after the let-go above, so words that changed still open one)
-            case_kind = "detector" if passed and not self.cases.note_dismissed(self.store.finding(fid)) else None
+            # not again once the user closed its case (read after the let-go above, so another level, or a dismissed
+            # note's other words, still opens one)
+            case_kind = "detector" if passed and not self.cases.closed_by_user(self.store.finding(fid)) else None
         if case_kind:
             # the case pushes (or not) within WAIT_S (cases.py); open_for_finding finds the open one
             row = self.store.finding(fid)
@@ -1662,13 +1665,32 @@ class Engine:
             if problem is not None:
                 with self._lock:
                     self._fixing.discard(problem)
+        return r, self._offer_run(fix, r)
+
+    def _offer_run(self, fix, r):
+        """The safe-list offer a run earned: `fix` is what _button_fix said of it before it ran (None: no button's), `r`
+        its result. None when it earned none."""
         if fix is None or fix_result(r)[0] != "worked":
-            return r, None
+            return None
         try:
-            return r, self.safe.offer_for_fix({**fix, "run_id": r.run_id}, self.clock())
+            return self.safe.offer_for_fix({**fix, "run_id": r.run_id}, self.clock())
         except Exception as e:    # the run's result stands whatever became of the offer
-            self._log("offering a run of %s for the safe list" % tool_name, e)
-            return r, None
+            self._log("offering a run of %s for the safe list" % r.tool, e)
+            return None
+
+    def run_in_turn(self, case_id, tool_name, host_name, raw_args, detail, on_output, **how):
+        """A Claude turn's `hk run` (`/api/run` naming the case hk sends), as run_now runs it. When it is the current button
+        of that case's own open finding, and it worked, the case gets the safe-list offer that a tap on the button earns:
+        a fix the user had Claude make can be learned too, and it still takes their one tap. The turn is told nothing of
+        it."""
+        case = self.store.case(case_id)
+        f = self.store.finding(case["finding_id"]) if case and case["finding_id"] is not None else None
+        fix = None    # read before the run: the card runs again after it, and its button may be gone
+        if f is not None and f["closed"] is None:
+            fix = self._button_fix(tool_name, host_name, raw_args, {"tool": f["tool"], "host": f["host"], "key": f["ident"]})
+        r = self.run_now(tool_name, host_name, raw_args, detail, on_output, case=case_id, **how)
+        self._offer_run(fix and {**fix, "case_id": case_id}, r)
+        return r
 
     def _button_fix(self, tool_name, host_name, raw_args, finding):
         """The safe list's view of the run when it is one of the open finding's current buttons, else None."""
@@ -2131,7 +2153,8 @@ class Engine:
                               "order": tool.order, "color": _color(rank, any(s["grey"] for s in sections)),
                               "sections": sections})
         off = [{"name": r["name"], "why": self._off_text(r), "since": r["at"]} for r in self.store.tool_states()]
-        waiting = self.cases.suggestion_counts(now)["waiting"]    # never in `need`: a suggestion is no problem
+        # never in `need` too: a waiting suggestion is no problem, and one that needs you is not counted as waiting
+        waiting = self.cases.suggestion_counts(now)["waiting"]
         # read after `agent`: a turn that starts in between is still left out of the user's sessions
         turns = self.agent.turn_sessions()
         titles = {c["id"]: c["title"] for c in open_cases}

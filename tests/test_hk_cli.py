@@ -2942,7 +2942,9 @@ def test_what_a_tool_verb_means_under_hk_agent():
     (["prompts", "--socket", "b"], ["prompts"], "b"),
     (["prompt", "1", "answer", "x", "--socket", "b"], ["prompt", "1", "answer", "x"], "b"),
     (["prompt", "--other", "--socket", "1", "answer", "--socket", "b"],
-     ["prompt", "--other", "--socket", "1", "answer"], "b")])
+     ["prompt", "--other", "--socket", "1", "answer"], "b"),
+    (["suggest", "--withdraw", "5", "--socket", "b", "gone", "--socket", "that"],
+     ["suggest", "--withdraw", "5", "gone", "--socket", "that"], "b")])
 def test_for_ask_settle_and_a_prompts_reason_the_global_options_end_at_the_first_word(argv, rest, sock, monkeypatch):
     monkeypatch.delenv("HK_SOCKET", raising=False)
     got, found, _ = cli.take_globals(argv)
@@ -3517,6 +3519,26 @@ def test_a_send_cut_with_no_answer_is_down(tmp_path):
     assert e.value.code == 3 and "not answering" in str(e.value)
 
 
+def test_hk_suggest_withdraw_takes_one_back_with_its_reason(srv, book):
+    scout = _scout(srv)
+    cid, other = (srv.engine.cases.suggest(scout, key=key, title="t", body="b", now=time.time()) for key in ("a", "c"))
+    assert _suggest(srv, ["--withdraw", str(cid), "it", "was", "--done", "today"], scout) == (0, "case %d: withdrawn\n" % cid, "")
+    assert book.case(cid)["close_reason"] == "withdrawn: it was --done today"
+    code, out, _ = _suggest(srv, ["--json", "--withdraw=#%d" % other, "-"], scout, input="moot: `x` is gone\n")
+    assert (code, json.loads(out)) == (0, {"case": other})
+    assert book.case(other)["close_reason"] == "withdrawn: moot: `x` is gone"
+    code, out, err = _suggest(srv, ["--withdraw", str(cid), "again"], scout)
+    assert code == 2 and out == "" and "still waiting as it was filed" in err and "Usage" not in err
+
+
+@pytest.mark.parametrize("argv, word", [(["--withdraw", "5"], "reason"), (["--withdraw", "x", "why"], "case id"),
+                                        (["--withdraw", "5", "--key", "a", "why"], "not with --key"),
+                                        (["--security", "--withdraw", "5", "why"], "not with --security")])
+def test_hk_suggest_withdraw_says_what_is_wrong(srv, book, argv, word):
+    code, out, err = _suggest(srv, argv)
+    assert code == 2 and out == "" and word in err and "Usage: hk suggest" in err
+
+
 def test_hk_suggest_help_needs_no_case(srv):
     code, out, _ = run_hk(["suggest", "-h"], srv)
     assert code == 0 and "hk suggest --key KEY --title TITLE" in out
@@ -3669,6 +3691,18 @@ def test_hk_show_suggestions(real_inv):
 
 
 def test_hk_show_suggestions_says_when_there_are_none(real_inv):
+    assert run_hk(["show", "--suggestions"], real_inv)[:2] == (0, "No suggestions waiting.\n")
+
+
+@pytest.mark.parametrize("kept", [False, True])
+def test_hk_show_suggestions_leaves_out_one_that_needs_you(real_inv, kept):
+    """One that counts a problem that came back is a row under Needs you in `hk status`, so it is not listed as
+    waiting too, as on the page and in the verdict."""
+    cases = real_inv.engine.cases
+    cid = cases.suggest(_scout(real_inv), key="stall", title="A disk has stalled", body="b", now=time.time())
+    if kept:
+        cases.make_task(cid, time.time())
+    real_inv.store.add_line(cid, time.time(), "again", "case 9: a short stall")    # what a counted repeat writes
     assert run_hk(["show", "--suggestions"], real_inv)[:2] == (0, "No suggestions waiting.\n")
 
 

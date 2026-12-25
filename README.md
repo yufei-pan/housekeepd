@@ -285,6 +285,12 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
 - An **event** and a **hog** push when the model says so. An event sent with `always_notify` always pushes. With no
   verdict in time they go to the digest, and a late "push" verdict still pushes them once. A pushed event's title is the
   first sentence of the model's why, and its body holds the whole why.
+- A **problem that comes back** is counted on one case. When the model pushes an event and names an earlier case of that
+  host as the same problem (a suggestion, what a daily look raised, or an event that pushed), that case opens again and
+  waits under Needs you with its count, as in `(came back 4 times since 03-02, last 03-19 14:05)`; the push says it too
+  and opens that case. An event's case that counts is named there by the first sentence of the model's why, not by the
+  log pattern that matched. It never closes by itself, a "watch only" you accepted included: Dismiss, Resolve or Done ends it,
+  and what comes back after that is a new case.
 - An **urgent note** (`hk tell --urgent`) pushes unless the model says no. A `--security` note always pushes.
 - With **triage off**: rule fails, security alerts and urgent notes push after the wait, without a why. An event
   pushes only with `always_notify`. A hog goes to the digest.
@@ -292,8 +298,8 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   daily look, inbox answers, what the scout filed (`Suggestions:`, and how many more wait), what is new on the hosts
   (`New on hosts:`: a unit, a kept container or a service, at most 8; never a package, and nothing from a host's first
   run), what was fixed automatically (not also listed as cleared), every paused auto-fix (in each digest until it is
-  resumed or removed), how many events and hogs the model kept quiet, one `Scout:` line on what it looked at (or that
-  it is still running, waiting for the usage limit, failed, or has stopped filing because the list is full) and, on a
+  resumed or removed), how many events and hogs the model kept quiet, one `Scout:` line on what it looked at (how many
+  of its suggestions it withdrew, or that it is still running, waiting for the usage limit, failed, or has stopped filing because the list is full) and, on a
   Monday, `Tasks: n waiting`. Nothing kept quiet is hidden: it stays on its case and on the page.
 - At most 4 pushes in 10 minutes; the rest merge into one summary. At most 100 a day; the rest are held back and
   counted in the digest, and the first one held back in a day sends one line that says so. A security alert and the
@@ -339,10 +345,12 @@ and takes you to it. A case page has a reply box from the start (words that say 
 finding with no case of its own (a failed unit, a pending reboot) has **Look into it** too, on its row: one tap opens a
 case about it and takes you there, with a turn that finds out why and changes nothing without asking. That case doesn't
 push, closes when the finding clears, and steps aside if the finding later opens its own rule, security or hog case,
-which pushes as ever. On a warn or a fail it is your own look (not on a finding of kind `detector`, such as
-disk-trend's: that look is kept as the detector's case, which closes when the finding clears), so you can also close it
+which pushes as ever. On a warn or a fail it is your own look, so you can also close it
 yourself, with **Dismiss** or **Resolve** (see Resolve): the finding stays on its card and in the count until its tool
-stops reporting it, and a later Look into it opens a new case. A finding that has a case links to it, as always.
+stops reporting it, and a later Look into it opens a new case. A detector's warn (disk-trend, say) differs: the case
+on it, your look or the one the detector opens by itself, closes on your word the same way and stays the warn's own, so
+while the warn goes on at the same level no other case opens for it, and you go on in that one. A finding that has a case
+links to it, as always.
 Claude's text arrives as it is written, and the page follows it only while you are at the bottom: scroll up to read and
 it stays put. The tool it is running shows as `Running: <command> (3 min)`, and each finished tool is a folded line with
 its output on the timeline. While a turn has shown nothing yet (Claude is thinking), the page and `hk ask` say `Claude
@@ -399,7 +407,8 @@ argument values only, such as `Restart smbd.service` (`Run: <tool> <values>` for
 needs `page_url`: without it, pushes carry no button and no link to the case. The fix is the card's own button for
 that finding, or one the model proposed and housekeepd checked. The model proposes none on a security case: a restart
 ends no CVE and no unexpected listener. Your tap is the approval. The button's code works
-once, from a `page_devices` device, until its case closes or 24 hours pass. An open case follows its card's current
+once, from a `page_devices` device, until its case closes or 24 hours pass; an event's case closes as it pushes, so there
+the button works on for its 24 hours, unless you dismiss the note. An open case follows its card's current
 button: when the button changes, an older push's button answers "this fix has changed" and the case page has the
 new one. A second push says whether the fix worked, failed, or is not confirmed (it exited 0 but said `note` or
 `warn`, such as "still restarting", or its output was cut off). With `fix_buttons = "view"` the button opens the
@@ -416,7 +425,8 @@ in"). `hk list` says `page only`.
 **The safe list.** When a card's own fix button worked, with a tool that says `auto = true`, the result push offers
 that exact rule with one more button, **Do this automatically next time**, and says it in one line: "From now on,
 on vps: when the host card finds `app.service failed`, Restart app.service, at most once a day." The case page shows
-the same offer, and so does the home page after you run a finding's button there. One tap approves it, from a
+the same offer, and so does the home page after you run a finding's button there. When Claude makes that very fix with
+`hk run` in a turn on the finding's case, the case page shows the offer too. One tap approves it, from a
 `page_devices` device, once, within 24 hours. A model's fix never gets an offer. `GET /api/safe` lists the entries
 and the open offers; an entry can be paused, resumed or removed (`/api/safe/entry/<id>/pause`), and `hk` (as root)
 can approve an open offer by its id (`/api/safe/offer/<id>/approve`): `hk safe` lists them, `hk safe pause 3`,
@@ -475,7 +485,7 @@ case, or a detector's), closed as dismissed, under Closed, and no daily look see
 findings. The note's buttons go with it: a pending-reboot note's Reboot button is on its row, so a dismissed one has
 none until the note is new again (the Tools list and `hk run reboot --host H` still reboot). Warn and fail findings have
 no Dismiss, and neither does a hog (the model decides whether its case pushes) or a security finding (Expected, or it
-clears); a look you opened at a warn or a fail (not one of kind `detector`) takes Dismiss on its case, and the finding
+clears); a look you opened at a warn or a fail, and a detector's case, take Dismiss on the case, and the finding
 stays.
 
 **Expected.** On a security case, **Expected** (or `hk case <id> expected`) marks its item fine from then on. On a
@@ -489,7 +499,7 @@ SSD that gives no health, a tunnel's target while the targets aren't known, a ke
 about, a container that is down while the update runs), the case and its finding close on your word, and the answer says
 so. A later run that sees it raises it again (a security item comes back amber, with no push). A security case that has
 not pushed yet stays open until it has. A case you opened yourself
-with Look into it on a warn or a fail (not one of kind `detector`) closes as any when its check finds the finding gone;
+with Look into it on a warn or a fail, or a detector's, closes as any when its check finds the finding gone;
 when the check finds it still there or can't tell, it closes all the same, as resolved by you, and the answer says the
 finding stays on its card until its tool stops reporting it; when nothing can check it, it closes at once, as resolved
 by you. Any other case it takes (a note, a capture, a conversation, what a daily look raised) closes as `resolved by the
@@ -827,18 +837,20 @@ swap sets off, the diff against the version you approved last and every file in 
 **Suggestions.** A suggestion is a quiet case the daily scout files: an idea for you to take or leave, never a problem.
 `hk show --suggestions` lists them. On the page they are the Suggestions section under the notes, each with its
 hosts and age, the tasks folded under it, then the scout's last line and **Look now** (`hk scout`, which needs the agent and the scout's notes file, not an `at`).
-It never pushes, and it doesn't count in "needs you" or in `hk status`'s exit. The verdict only adds the count, as in
+It never pushes, and it doesn't count in "needs you" or in `hk status`'s exit, but for work you accepted that was cut off,
+and for one that counts a problem that comes back: that one is a row under Needs you, and is left out of the waiting ones
+and the tasks. The verdict only adds the count of those waiting, as in
 `All good · 3 suggestions`, and `hk`'s dashboard has one dim line pointing at them. Its taps are **Accept**, **Make it a
 task** (it leaves the list and stays, with no expiry, until you Accept or Dismiss it) and **Dismiss**, with an optional
-reason, which the scout reads. A suggestion's page shows its body as plain words and code: nothing in it can draw a button, a colour or an image. **Accept** starts Claude at once, whatever the limit on background turns. Its turns
+reason, which the scout reads. The scout reads again each night what still waits, and withdraws what is done, moot or replaced. A suggestion's page shows its body as plain words and code: nothing in it can draw a button, a colour or an image. **Accept** starts Claude at once, whatever the limit on background turns. Its turns
 run in `turn_mode`, as every turn does (in `default`, a tap for each change); Accept during a turn tells that turn.
 If Accept's turn fails, Accept is offered again. Its title and body reach Claude quoted as data, so what a suggestion says to run comes to you as
-the exact command, with Deny beside it. With the agent off Accept is refused and the idea stays as it was. An accepted one closes `done` by **Done** on its page (`hk case <id> dismiss` is the same verb; your reason is kept: `done: <reason>`), or after 7 days idle (`expired`, if its last turn failed and nobody tried again: the read is of the last turn only, so Accept's own turn may have gone well before a later one failed). One left waiting
+the exact command, with Deny beside it. With the agent off Accept is refused and the idea stays as it was. An accepted one closes `done` by **Done** on its page (`hk case <id> dismiss` is the same verb; your reason is kept: `done: <reason>`), or after 7 days idle; one whose last turn failed or was cut off stays under Needs you, with Accept, until you tap one of the two. One left waiting
 closes `expired` 30 days after it was filed or last talked about, and it may come back. housekeepd remembers every key, on all hosts, with no end: an
 open key can't be filed twice, and a closed one comes back only saying what changed. Nothing caps what it files by
 default; a config may set `[scout] max_new` (what it files in a local day, however those ended) and `[scout] max_waiting`
 (with that many waiting it files only security matters). A security matter is a security case: it counts toward neither,
-and waits for `digest_at` to push, once. Past 4 pushes in 10 minutes the rest go as one summary, so a flood never floods. `[scout] at` turns the scout on; see `housekeepd.toml.example` for its keys.
+and pushes at once, whatever the hour, with its first paragraph. Past 4 pushes in 10 minutes the rest go as one summary, so a flood never floods. `[scout] at` turns the scout on; see `housekeepd.toml.example` for its keys.
 
 The scout looks once a day at `[scout] at`, taking a slot like any turn nobody asked for; `hk scout` starts one now, beside
 that, and needs no `at`. One runs at a time: one still on at the next `at` is replaced by the new one (its prompts denied, saying a newer run took over). A good turn closes its case, and its closing
@@ -895,7 +907,7 @@ marked seeded and not reviewed.
                              stays away until its tool reports it in other words, at another level, or stops
     hk resolve <id> [reason] you or Claude fixed it (also: resolved, fixed): a finding's case runs its check now and
                              closes only if the finding is gone (exit 1 if still there or the check can't tell),
-                             but a look you opened at a warn or a fail closes all the same (not kind `detector`);
+                             but a look you opened at a warn or a fail, or a detector's case, closes all the same;
                              another case closes as resolved by you, never as dismissed
     hk show [<id>]           the same as hk cases and hk case <id>, and it never taps a case
     hk show --suggestions    the suggestions waiting, then the tasks
@@ -956,6 +968,9 @@ It is refused for a security note, for anything but a note, and when Claude isn'
 `hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] (- | BODY...)` is how a scout turn files one
 idea (`HK_CASE` names its case; `-` reads stdin, so a heredoc keeps the body whole). Only the scout's rules allow it: in any
 other turn it goes to the mode (a tap in `default`), and the server then refuses it. Exit 2 prints the server's words.
+`hk suggest --withdraw CASE (- | WHY...)` is how it takes one back that is done, moot or replaced: only a suggestion still
+waiting as it was filed (no tap, no word to Claude on it), never a security matter. It closes `withdrawn: <why>`, which
+its next runs read, and the digest's `Scout:` line counts it.
 `hk hold [--json] HOST CONTAINER (- | REASON...)` is how a scout turn holds one container out of tonight's update (see
 "Holding a container back"), the same way: `HK_CASE` names its case, `-` reads the reason from stdin, only the scout's
 rules allow it, and the server decides the rest. It posts `{case, host, container, reason}` to `POST /api/hold` (CLI
@@ -1677,8 +1692,6 @@ Each is explained in `docs/limitations.md`.
 - A note's Dismiss can't be taken back: a note dismissed by mistake stays hidden until its tool reports it in other
   words or at another level, or stops reporting it for two runs and then reports it again.
 - A hog's note has no Dismiss: it goes by itself once the process calms down.
-- A look opened at a disk-trend warn ("fills in about N h") becomes the detector's case: it has no Dismiss, and
-  Resolve does not close it while the warn shows.
 - A Claude turn's restart that is no fix (a unit that stops or isolates the host, a unit on your no-restart list, any
   unit while that list can't be read) is refused with the door's words, even if a prompt of Claude Code's own comes up
   for it and you allow it (none seen: the only prompts seen for such a restart came from an ask rule the core no longer

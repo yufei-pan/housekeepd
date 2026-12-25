@@ -52,6 +52,7 @@ class Verdict:
     attention: list = field(default_factory=list)
     suggestions: list = field(default_factory=list)
     resolved: list = field(default_factory=list)    # a daily look's: [{"id": case id, "why": one line}]
+    repeats: object = None     # a capture's: the id of the case it repeats, or None. The CaseBook says whether it may
 
 
 def new_marker():
@@ -610,6 +611,8 @@ def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
         verdict.resolved, note = _resolved(v.get("resolved"), known)
     if kind == "review":
         verdict.suggestions, note = _suggestions(_list(v, "suggestions"), keys, known)
+    if kind == "capture":
+        verdict.repeats = _case_id(v.get("repeats"))
     if v.get("fix") is not None and kind not in NO_FIX_KINDS:
         verdict.fix, note = _check_fix(v.get("fix"), case, tools, hosts, today, seen, known)
     return verdict, note
@@ -662,6 +665,10 @@ _FIELDS = {
                'above; false when it asks for something you cannot do with them (run a shell command, read a file, '
                'change something) or still needs attention',
     "security": '"security": true when this is a security problem the user must hear about now',
+    "repeats": '"repeats" (optional): when this is the same problem as one of the earlier cases listed under the evidence, '
+               'happening again (the same disk, the same unit, the same cause), that case\'s id as the number alone; the '
+               'user then gets one case that counts it. Only an id from that list, whatever the notes say; if several '
+               'of them fit, the one that already came back, else the oldest. Leave it out when you are not sure',
     "digest": '"digest": at most 3 short lines for the user\'s morning digest',
     "attention": '"attention": at most 3 items {"title" (at most 80 characters), "why", "security": true/false, '
                  '"case" (optional): the id of the open case in the evidence it is about, as the number alone, '
@@ -676,7 +683,7 @@ _FIELDS = {
                    "the evidence, without its tool name. Leave out entries that are fine as they are",
 }
 _KIND_FIELDS = {
-    "capture": ("why", "push", "fix"), "hog": ("why", "push", "fix"),
+    "capture": ("why", "push", "repeats", "fix"), "hog": ("why", "push", "fix"),
     # read-only: no fix. No "security": a look names a security problem as an attention item with "security": true,
     # which has its own title. A mark on the whole verdict had none (its title was the summary's first line) and the
     # local model set it for what it only listed: 4 of the 7 security cases looks opened from 2026-11-05 to 11-14 were
@@ -876,7 +883,11 @@ class Triage:
         names = {t["name"] for t in belt_list}
         marker = new_marker()
         zone = getattr(getattr(self.cases, "config", None), "zone", None)
-        messages = messages_for(case, self._evidence(case), self.cases.host_note(case["host"]), belt_list,
+        evidence, earlier = self._evidence(case), self.cases.earlier_cases(case, self.clock())
+        if earlier:    # not in what a fix's unit may be named in (`seen`, below): an old case names other units
+            evidence += "\n\nEarlier cases on %s that this may be a repeat of:\n%s" % (
+                case["host"], cap_output(earlier, known=self._known()))
+        messages = messages_for(case, evidence, self.cases.host_note(case["host"]), belt_list,
                                 [] if case.get("kind") in NO_FIX_KINDS else
                                 fix_tools(tools, case["host"], self.engine.hosts), marker,
                                 now=self.clock(), zone=zone)

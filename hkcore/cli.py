@@ -11,6 +11,7 @@ of the home page. The same program: `hwstat` is `hk dashboard` with hwstat's own
     hk case <id> resolve|dismiss|noise|should-push|expected|accept|task [reason...]    hk expected HOST TOOL KEY [--undo]
     hk resolve <id> [--json] [reason...]    hk dismiss --finding N [--json] [reason...]
     hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] [--json] BODY... | -
+    hk suggest --withdraw CASE [--json] WHY... | -
     hk hold [--json] HOST CONTAINER REASON... | -
     hk safe [--json]              hk safe pause|resume|remove ENTRY    hk safe approve OFFER
     hk ask [--case N] [--no-wait] [--json] TEXT... | -    hk ask --case N [--look]    hk ask --finding N    hk stop <case>
@@ -64,7 +65,7 @@ RESOLVE_USAGE = "Usage: hk resolve <id> [--json] [reason...]"
 DISMISS_USAGE = "Usage: hk dismiss --finding N [--json] [reason...]   (a case: hk case <id> dismiss)"
 SHOW_USAGE = "Usage: hk show [<id>] [--open] [--detail] [--json]   |   hk show --suggestions [--json]"
 SUGGEST_USAGE = ("Usage: hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] [--json] "
-                 "BODY... | -   (with HK_CASE set)")
+                 "BODY... | -   |   hk suggest --withdraw CASE [--json] WHY... | -   (with HK_CASE set)")
 SETTLE_USAGE = "Usage: hk settle [--json] [--] <answer>...   |   hk settle -   (with HK_CASE set)"
 HOLD_USAGE = "Usage: hk hold [--json] HOST CONTAINER REASON... | -   (with HK_CASE set)"
 HOLD_TIMEOUT_S = 180
@@ -127,8 +128,8 @@ Commands:
   resolve     you or Claude fixed it (also: resolved, fixed); every word after the id is the reason:
                 hk resolve <id> [--json] [reason...]
               a case about a finding runs the finding's check now and closes only if it is gone (exit 1 when it is
-              still there or the check could not tell), but a look you opened at a warn or a fail closes all the
-              same (not kind `detector`), and so does a finding the check says it could not look at, on your word;
+              still there or the check could not tell), but a look you opened at a warn or a fail, or a detector's
+              case, closes all the same, and so does a finding the check says it could not look at, on your word;
               another case closes as resolved by you, never as dismissed
   dismiss     a note with no case to name, by its finding (N from hk status, [finding N]); the reason is kept:
                 hk dismiss --finding N [--json] [reason...]
@@ -141,6 +142,8 @@ Commands:
                 hk settle [--json] [--] <answer>...    (hk settle - reads stdin)
   suggest     the scout's filing of one idea (HK_CASE; hk suggest -h says it all):
                 hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] [--json] BODY... | -
+              or its taking back one that is done, moot or replaced, which closes with the reason:
+                hk suggest --withdraw CASE [--json] WHY... | -
   hold        the scout's hold of one container out of tonight's update (HK_CASE; hk hold -h says it all):
                 hk hold [--json] HOST CONTAINER REASON... | -
   scout       start the scout's look now, beside its daily one; one runs at a time:
@@ -1279,9 +1282,10 @@ def cmd_settle(client, argv):
 
 
 def _show_suggestions(client, as_json):
-    """The waiting suggestions, then the tasks, from the status's open cases: one list for the page and for this."""
+    """The waiting suggestions, then the tasks, from the status's open cases: one list for the page and for this. One
+    that only the user's word ends (`yours`) is a row under Needs you, in `hk status`, and not listed here too."""
     open_cases = client.get_json("/api/status").get("open_cases") or []
-    ideas = [c for c in open_cases if isinstance(c, dict) and c.get("kind") == "suggestion"]
+    ideas = [c for c in open_cases if isinstance(c, dict) and c.get("kind") == "suggestion" and not c.get("yours")]
     waiting, tasks = ([c for c in ideas if c.get("idea") == idea] for idea in ("new", "task"))
     if as_json:
         say(json.dumps({"waiting": waiting, "tasks": tasks}) + "\n")
@@ -1505,7 +1509,7 @@ def cmd_resolve(client, argv):
         say(RESOLVE_USAGE + "\n\nYou or Claude fixed the case. On a case about a finding (a failing check, a security item, "
             "a hog),\nit runs that finding's tool on its host now, as its scheduled run would, and closes the case only if "
             "the\nfinding is gone; otherwise the case stays open and hk says what is still there. A case you opened "
-            "with Look\ninto it on a warn or a fail (not kind `detector`) closes all the same, as resolved by you, and "
+            "with Look\ninto it on a warn or a fail, or a detector's, closes all the same, as resolved by you, and "
             "the finding stays\non its card. Where the check ran but says it could not look at this one finding, "
             "your word ends it: the case\nand the finding close (a security case not before it has pushed). On a case "
             "with no finding (a note, a\ncapture, an ask, a security note once it has pushed), it closes it as "
@@ -1648,25 +1652,41 @@ refusals are words to act on, exit 2. KEY names the idea for good: lower case, s
 and `:._-`, at most 81. A key with an open case can't be filed; a closed one comes back only with --again saying what
 changed, which goes on top of the body. A title is one line.
 --host names what it is about (repeat it for more; none means the home host). --security files a security matter,
-pushed at digest time. Options end at the first other word; `-` alone reads the body from stdin,
+pushed at once with the title and the body's first paragraph. Options end at the first other word; `-` alone reads the body from stdin,
 which is how a body keeps its quotes, backticks and rule words:
 
   hk suggest --key old-cron --title 'An old cron job' - <<'EOF'
   What it found, and why it matters.
   EOF
 
-Exit: 0 filed, 2 refused with the reason or a wrong command line, 3 housekeepd not answering."""
+hk suggest --withdraw CASE WHY takes back a suggestion that is done, moot or replaced by another. It closes with the
+reason, which the scout's next runs read. Only one still waiting as it was filed: the user has not tapped it, nor
+talked to Claude about it, and a security matter is never withdrawn.
+
+Exit: 0 filed or withdrawn, 2 refused with the reason or a wrong command line, 3 housekeepd not answering."""
 
 
 def cmd_suggest(client, argv):
     found, words = split_options(argv, SUGGEST_USAGE, flags=("--security", "--json"),
-                                 valued=("--key", "--title", "--again"), repeated=("--host",), words_from=0)
+                                 valued=("--key", "--title", "--again", "--withdraw"), repeated=("--host",), words_from=0)
     if found.get("--help"):
         say(SUGGEST_HELP % SUGGEST_USAGE + "\n")
         return 0
     case = os.environ.get("HK_CASE", "").strip()
     if not case.isascii() or not case.isdigit():
         raise UsageError("HK_CASE must name the case: only a running scout turn files a suggestion", SUGGEST_USAGE)
+    if "--withdraw" in found:
+        extra = sorted(set(found) - {"--withdraw", "--json"})
+        if extra:
+            raise UsageError("--withdraw takes a suggestion back: it goes with its reason, not with %s" % ", ".join(extra),
+                             SUGGEST_USAGE)
+        why = _stdin_text() if words == ["-"] else _utf8(" ".join(words))
+        if not why.strip():
+            raise UsageError("the reason is needed (the words, or - to read stdin)", SUGGEST_USAGE)
+        answer = client.post_json("/api/suggest/withdraw", {"case": case, "why": why, "withdraw": _case_id(
+            found["--withdraw"], SUGGEST_USAGE)})
+        say(json.dumps(answer) + "\n" if "--json" in found else "case %s: withdrawn\n" % answer.get("case"))
+        return 0
     for name in ("--key", "--title"):
         if name not in found:
             raise UsageError("%s is needed" % name, SUGGEST_USAGE)
@@ -1962,7 +1982,7 @@ turn, with no words, to find out what happened.
 
 --finding N (12, '#12', finding/12 or the tag hk status shows, '[finding 12]', after a finding with no case) goes to
 that finding's case, opening one if it has none, and starts that same turn: it finds out why and changes nothing without
-asking. A case it opens closes when the finding clears, or, on a warn or a fail (not kind `detector`), when you Dismiss
+asking. A case it opens closes when the finding clears, or, on a warn or a fail, when you Dismiss
 or Resolve it, or, on a tool's note, when you Dismiss it, and doesn't push for opening. A finding that has closed is
 refused. Words after it are typed on that case, as with --case.
 
@@ -2431,9 +2451,9 @@ def cmd_prompt(client, argv):
 FREE_TEXT_OPTIONS = {"ask": ("--no-wait", "--json", "--look", "--case", "--finding", "-h", "--help"),
                      "dismiss": ("--finding", "--json", "-h", "--help"),
                      "settle": ("--json", "-h", "--help"),    # what may stand before the words of these verbs
-                     "suggest": ("--key", "--title", "--host", "--again", "--security", "--json", "-h", "--help"),
+                     "suggest": ("--key", "--title", "--host", "--again", "--withdraw", "--security", "--json", "-h", "--help"),
                      "hold": ("--json", "-h", "--help")}
-SUGGEST_VALUED = ("--key", "--title", "--host", "--again")
+SUGGEST_VALUED = ("--key", "--title", "--host", "--again", "--withdraw")
 
 
 def take_globals(argv):
