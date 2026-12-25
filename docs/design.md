@@ -1314,11 +1314,11 @@ markdown goes through `blocks.parse()`, and its findings are matched against the
 - **Closing.** A finding missing from two whole runs in a row closes. An incomplete run (exit 3) closes nothing, and
   neither does a run cut off at the output cap: what was past the cut is not known to be gone. Either one counts what it
   printed and moves no miss streak. `_could_not_tell` is the one answer every place that acts on an absence asks:
-  `_apply_ok` asks it once for the four places of a scheduled run (the close of a missing finding, the `seen` members a
-  group drops, the CVE watch's old-form items, and the inventory's rows), and a Resolve check asks it for its own run
-  (see "A check" below). Two of the five act on one finding's absence, `_apply_ok`'s close of a missing finding and the
+  `_apply_ok` asks it once for the three places of a scheduled run (the close of a missing finding, the `seen` members a
+  group drops, and the inventory's rows), and a Resolve check asks it for its own run
+  (see "A check" below). Two of the four act on one finding's absence, `_apply_ok`'s close of a missing finding and the
   Resolve check, and they ask it through `_could_not_tell_about`, which adds the run's `unknown [<key>]` lines (the
-  three run-wide readers, the `seen` members a group drops, the CVE watch's old-form items and the inventory's rows,
+  two run-wide readers, the `seen` members a group drops and the inventory's rows,
   ask the run's answer alone): a key the tool says it could not look at (a mount the host card could not read) holds its
   open finding as an incomplete run would, for that finding alone (no miss, no close, a check answers `unknown` with the
   tool's words, or "it could not look at <key>" when the line has none), and the rest of the run counts as whole. The
@@ -1383,25 +1383,11 @@ host's expected keys to the tool in its `expected` param on every run, and the t
 list. Undo removes the item. On a group it marks every current member and closes the row and case quietly. A later new
 member is a new item: a new case and a push. Undo by the group's key forgets all its expected members. `hk expected`
 takes either key. On a closed group case the tap marks only what that case listed, and it isn't offered while another case
-owns the group's open row. A member undone on its open case rejoins with no second push: that case told it. The CVE
-watch's key before the carrier, `cve:net:<CVE>`, still names that CVE on everything that carries it now: `hk expected` and
-its Undo by it take the old item while it stands and every carrier's member that has an item (`Engine._item_keys`), not
-a carrier that brings the CVE later, which is new and pushes.
-
-**The CVE watch's carrier carry.** Its items were one per CVE per host until 2026-11-14 (`cve:<tier>:<CVE>`); they
-are one per CVE and carrier now. An old item named no carrier, so it stood for every one: in any run, a member with no
-item whose old key has a `known` or `expected` one takes a copy (`Store.copy_item`: its state, first sighting and time of
-change, so an Expected's date holds, and the member's own words; `Engine._copy_old`). A `seen` item is never copied: it
-says an old push was told, not for which carrier, and copied it would only turn a new carrier's push into amber. At the
-end of every whole run (not incomplete, not cut off) every old item on the host goes, in any state, its CVE printed or
-not (`Engine._drop_copied`), so a carrier after that run is new, however long its CVE was absent. None waits for its CVE:
-a waiting one would be copied to whatever carried the CVE next, and hide a new thing with an old CVE (a CVE held back
-by Ubuntu's triage pushes once when it prints, if rated needed). An incomplete run copies but deletes nothing, so a
-carrier it didn't print can still inherit. Only the CVE watch's items (`CVE_TOOL`) are touched. This goes against
-"re-keying carries an old item over only to the same who" (2026-11-03): the old key named no who, so the old item did
-cover every carrier until then, and reading the carriers back out of stored words would parse text that was cut. A
-closed case's `listed` keeps the old keys, and its old items are gone after the first whole run, so its Expected tap then
-marks nothing.
+owns the group's open row. A member undone on its open case rejoins with no second push: that case told it.
+`cve:kev:<CVE>`, a CVE watch's key with no carrier in it, names that CVE on everything that carries it now: `hk expected` and
+its Undo by it take every carrier's member that has an item (`Engine._item_keys`), not
+a carrier that brings the CVE later, which is new and pushes. (It was the item's own key until 2026-11-14, and an accepted
+form stays accepted.)
 
 **Hogs.** The host tool reports a process at 90 % of a core for 30 minutes, or at 30 % of memory for 10 minutes,
 as a hog with a hold. It stays hidden until the hold passes, then opens at most one case per process name per day.

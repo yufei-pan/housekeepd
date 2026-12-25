@@ -305,7 +305,7 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: telling whether a CVE truly reaches this use takes reading the code, and Ask Claude is one tap on the push.
   This trades a rare false push for not missing a real one, on a list that names only flaws known to be exploited. One
   CVE on several things is a case each, so each case closes only when its own thing is fixed and a new thing with an old
-  CVE pushes. The upgrade to these keys has one-time effects of its own: "Upgrading to per-thing CVE keys" below.
+  CVE pushes.
 - Revisit when: more than one false push a month.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)"; a record's conditions and a program with no terminal,
   2026-11-06, the same pick; Debian's `unimportant`, 2026-11-11, "Push, with a note (Recommended)": "A known-exploited CVE
@@ -316,28 +316,6 @@ change takes it. Reviewers read this first and don't raise these again.
   with the nightly update or in the scout's nightly read. What you lose: a new remote flaw, not yet known to be exploited,
   no longer pushes within 6 hours." The question named what it drops, "Ask Ubuntu's status (Recommended)" (2026-11-11)
   among them.
-
-### Upgrading to per-thing CVE keys
-- Kind: known limitation.
-- What the operator sees: once, in the runs from the upgrade to each host's first whole CVE run (one 6-hour gap when
-  the first run is whole):
-  - a CVE that shows at the upgrade, in an open case or amber, under a key that changed shape (a container's, a
-    program's, a package now named by its source, a network-tier package once named by its program) pushes once more:
-    the old case closes as resolved with no push, and the renamed group opens a new case and pushes. A CVE in a group
-    whose key is kept joins its open case with one more push;
-  - a thing first printed in those runs takes its CVE's old known or expected state for good, so a new thing with an
-    old CVE stays quiet then;
-  - a CVE that doesn't print in those runs loses its old state, and pushes once when it prints;
-  - after an incomplete or cut-off first run, an Undo on a CVE Expected entry is redone by the next run (Undo on the
-    old-form entry removes both).
-
-  Deploying with no CVE finding open, and not tapping Undo on a CVE Expected entry until each host's first whole CVE
-  run, leaves none of this.
-- Why: each fix is permanent code for an event that happens once per install: matching old keys when a group is
-  compared, copying old `seen` items with exceptions of their own, taking old taps into Ubuntu's triage hold.
-- Revisit when: another change renames CVE keys, so the upgrade would happen again, or an operator loses a tap to it.
-- Approved: 2026-11-14, asked how to handle the one-time effects of the new CVE keys at the deploy, the user picked
-  "Accept, write it down (Recommended)".
 
 ### Two things of one name on a host share a CVE case
 - Kind: known limitation.

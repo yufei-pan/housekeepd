@@ -2683,7 +2683,8 @@ entries go last, in the same commit as the change:
   the list of Expected entries until its Undo. The question to ubuntu.com about each hit that would push (2026-11-11) went
   with the tier: it had held back exposed hits, and never cleared one on the known-exploited list. So no CVE's ID leaves an
   Ubuntu host for it, `Feeds.ubuntu_record` and `hkinv.OsInfo.codename` are gone, and a run there no longer waits on a
-  third feed.
+  third feed. `hk expected HOST cve cve:kev:<CVE>` still names that CVE on everything that carries it; `cve:net:<CVE>` names
+  nothing (exit 2), and an Expected entry the tier left goes by its own key as the list shows it.
 - Why we had to change: in seven weeks the tier pushed eight times and none needed more than that night's update. The one
   push that led to an action was for a flaw the program could not reach. The code that told which program was exposed
   through which way in was the tool's largest part, with a third of its tests and three known limitations.

@@ -1572,9 +1572,6 @@ Each is explained in `docs/limitations.md`.
   one host (packages, programs, containers), pushes three times; one Expected tap per thing per host ends each.
 - Two things of one name on a host (a Docker and a Podman container, or two copies of a program no package owns) are
   one thing to the CVE watch: one case, and the second one's copy of a CVE doesn't push.
-- The upgrade to per-thing CVE keys has one-time effects up to each host's first whole CVE run: a CVE showing then
-  under a renamed key pushes once more, a thing first seen then takes its CVE's old state, and an Undo of a CVE Expected entry then may not
-  hold. Deploy with no CVE finding open, and wait for that run before an Undo.
 - The CVE watch sends package names and versions to OSV, and a Go program's module path and a local Rust crate's name
   too; a module path can name a private code host.
 - The scout can't watch a video: it reads a video's title and description and what people wrote about it, never

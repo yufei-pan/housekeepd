@@ -121,28 +121,14 @@ def old_key(key):
     return None
 
 
-# The CVE watch's items gained their carrier (2026-11-14): `cve:net:<ID>` became `cve:net/<carrier>:<ID>`, one item per
-# CVE and thing that carries it (tools/cve/run). An old item named no carrier, so until then it stood for every one: a
-# member with no item takes a copy of an old `known` or `expected` item's state, in any run (_copy_old); every whole run
-# deletes every old item, so a carrier after that one is new (_drop_copied); `hk expected` by the old key names every
-# carrier's member (_item_keys). Only the CVE watch's own items: no other tool's key is touched.
 CVE_TOOL = "cve"
-COPIED = ("cve:kev", "cve:net")    # the CVE watch's tiers
 
 
-def copied_from(key):
-    """The old key `cve:<tier>:<ID>` of a CVE member key `cve:<tier>/<carrier>:<ID>`, or None. The carrier holds no `:`,
-    so the first one after the tier's `/` ends it, whatever the ID holds."""
-    for tier in COPIED:
-        part, sep, ident = key[len(tier) + 1:].partition(":") if key.startswith(tier + "/") else ("", "", "")
-        if part and sep and ident:
-            return tier + ":" + ident
-    return None
-
-
-def is_old_cve(key):
-    """A CVE item's key in its form before the carrier, `cve:<tier>:<ID>`."""
-    return any(key.startswith(tier + ":") for tier in COPIED)
+def every_carrier(key):
+    """`cve:kev:<ID>`, which names that CVE on everything that carries it, for a member's key `cve:kev/<carrier>:<ID>`
+    (tools/cve/run), else None. The carrier holds no `:`, so the first one ends it, whatever the ID holds."""
+    head, sep, ident = key.partition(":")[2].partition(":")
+    return "cve:kev:" + ident if key.startswith("cve:kev/") and head != "kev/" and ident else None
 
 
 def carry_who(new_key, old_text):
@@ -1031,8 +1017,8 @@ class Engine:
     def _apply_ok(self, tool, host, run_id, r, now):
         """A run that printed its findings. One that can't say a finding is gone (_could_not_tell: an incomplete run,
         exit 3, a source did not answer; or one cut off at the output cap) counts what it printed, new and changed
-        findings alike, but acts on no absence (`unsure`, asked at four places below): it closes nothing for being
-        missing and moves no miss streak, drops no group member, no old-form CVE item and no inventory row. What the
+        findings alike, but acts on no absence (`unsure`, asked at three places below): it closes nothing for being
+        missing and moves no miss streak, drops no group member and no inventory row. What the
         silent source, or the output past the cut, would have shown is not known to be gone. A group's level and the
         open case's buttons follow what it printed, as for a whole run. A key the run says it could not look at (an
         `unknown [<key>]` line, `_could_not_tell_about`) is the same for that one finding alone: it neither closes nor
@@ -1056,8 +1042,6 @@ class Engine:
         if GREY in rows:
             self._close(rows[GREY], now)
         expected = self._baseline(tool, host, current, rows, r.incomplete, now)
-        if tool.name == CVE_TOOL and not unsure:
-            self._drop_copied(host.name)
         groups = _fold(current)
         quick = tool.every is not None and tool.every >= NO_DEBOUNCE_EVERY_S
         for ident, f in current.items():
@@ -1122,8 +1106,7 @@ class Engine:
         - anything else is new: it stays a security finding, and its case marks the item seen (_observe).
         A group's member is ruled as any line, by its group's open row; _fold makes one finding of what is left.
         Until the baseline is taken (only incomplete runs so far) every one is treated as known. An item stored under
-        a key's old form (REKEYED) that names the same who is moved to the new key first, so it keeps its state; a CVE
-        member with no item takes a copy of its old key's (_copy_old)."""
+        a key's old form (REKEYED) that names the same who is moved to the new key first, so it keeps its state."""
         sec = {i: f for i, f in current.items() if f.kind == "security"}
         mark = "baseline:%s:%s" % (tool.name, host.name)
         taken = self.store.meta_get(mark) is not None
@@ -1138,8 +1121,6 @@ class Engine:
             item = self.store.item(tool.name, host.name, ident) if taken else None
             if taken and item is None:
                 item = self._carry_over(tool.name, host.name, ident, rows)
-            if taken and item is None and tool.name == CVE_TOOL:
-                item = self._copy_old(tool.name, host.name, ident, f.text)
             state = item["state"] if item else ("known" if not taken else None)
             row = rows.get(f.group or ident)
             ruling = _ruling(state, f, row)
@@ -1162,27 +1143,6 @@ class Engine:
         if old in rows:
             rows[ident] = {**rows.pop(old), "ident": ident, "key": ident}
         return self.store.item(tool, host, ident)
-
-    def _copy_old(self, tool, host, ident, text):
-        """A copy of the old `known` or `expected` item of the CVE member ident (copied_from), with its state, first
-        sighting and time of change (an Expected's date on the page) and ident's own text, or None. In any run, an
-        incomplete one too: without it each carrier would be new, a case and a push. The old item stays for the carriers
-        still to print. A `seen` one is never copied: it would only turn a new carrier's push into amber. A key of the old
-        form has no old item."""
-        old = self.store.item(tool, host, copied_from(ident))
-        if old is None or old["state"] not in ("known", "expected"):
-            return None
-        self.store.copy_item(tool, host, old["key"], ident, text)
-        return self.store.item(tool, host, ident)
-
-    def _drop_copied(self, host):
-        """At the end of a whole CVE run: every old-form item on the host goes, in any state and printed or not. The
-        carriers this run showed took their copies first, and a later carrier has nothing to copy, so it is new, however
-        long its CVE was absent. An incomplete or cut-off run deletes nothing: a carrier it didn't print can still
-        inherit."""
-        for i in self.store.items(host=host):
-            if i["tool"] == CVE_TOOL and is_old_cve(i["key"]):
-                self.store.delete_item(CVE_TOOL, host, i["key"])
 
     def _reached(self, tool, host, now):
         """A run the host answered (any exit, or a timeout) proves it is up, whatever the tool did."""
@@ -1340,8 +1300,8 @@ class Engine:
         entry): the item is expected from now on, and its open finding and case close as mark_expected's do. A group's
         key marks every member not yet expected. A member's key marks that one, and its group stands with one fewer, unless
         it was the last: then the group goes as an item does. The tool and host are matched in any case, a listener's
-        old port-only key names its one item on that port, and a CVE's old key (`cve:net:<ID>`, before the carrier)
-        names every carrier's member of that tier and ID: it meant that CVE on this host. Returns the key, the item's
+        old port-only key names its one item on that port, and `cve:kev:<ID>` names every carrier's member of that CVE.
+        Returns the key, the item's
         when it names one. LookupError when there is no such baseline item."""
         tool_name, host_name = self._item_names(tool, host)
         with self._lock:
@@ -1363,17 +1323,16 @@ class Engine:
             return keys[0] if len(keys) == 1 else str(key).strip()
 
     def _item_keys(self, tool, host, key, state=None):
-        """The keys of the items `key` names (in `state`, when given): the item of that key; for a CVE key in its old
-        form (`cve:net:<ID>`), that item if it is still there and every member whose key derives from it, one a carrier; for a
-        listener's in its old form (REKEYED: `listen:tcp/9090`), the one item that has it as its old key, when exactly
-        one does. [] when none."""
+        """The keys of the items `key` names (in `state`, when given): the item of that key; for `cve:kev:<ID>`, that
+        CVE's member on every carrier (`every_carrier`); for a listener's in its old form (REKEYED: `listen:tcp/9090`), the
+        one item that has it as its old key, when exactly one does. [] when none."""
         key = str(key).strip()
         mine = [i["key"] for i in self.store.items(host=host, state=state) if i["tool"] == tool]
         named = [k for k in mine if k == key]
-        if tool == CVE_TOOL and is_old_cve(key):
-            return named + [k for k in mine if copied_from(k) == key]
         if named:
             return named
+        if tool == CVE_TOOL and key.startswith("cve:kev:"):
+            return [k for k in mine if every_carrier(k) == key]
         if any(key.startswith(p) and ":" not in key[len(p):] for p in REKEYED):
             hits = [k for k in mine if old_key(k) == key]
             if len(hits) == 1:
