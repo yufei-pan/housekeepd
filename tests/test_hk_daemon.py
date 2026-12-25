@@ -16,12 +16,13 @@ import sys
 import tempfile
 import threading
 import time
+from unittest.mock import ANY
 import zoneinfo
 
 import pytest
 
-from hk_testlib import HK, FakeNtfy, make_fake_claude, make_tool, unix_request
-from hkcore.config import _system_timezone
+from hk_testlib import HK, FakeEngine, FakeNtfy, make_fake_claude, make_tool, unix_request
+from hkcore.config import Config, _system_timezone
 from hkcore.store import Store
 from hkcore.toolspec import UNAPPROVED, folder_digest
 
@@ -39,7 +40,7 @@ def free_port():
 
 PORT_TRIES = 3    # the port is free when picked and bound later, so another worker can take it in between: seen once at
 #   32 workers; three tries need three losses in a row
-TAKEN = "cannot listen: [Errno 98]"    # the daemon's start log for EADDRINUSE (bin/housekeepd)
+TAKEN = "no event can arrive: 127.0.0.1:"    # the daemon's start log when its events port is taken (bin/housekeepd)
 
 
 class Daemon:
@@ -63,11 +64,12 @@ class Daemon:
         self.proc = None
 
     def start(self):
-        """Starts the daemon and waits for its start log. A start that died because another worker took its events port
-        in the meantime starts again on a new one."""
+        """Starts the daemon and waits for its start log. One that runs without its events listener, because another
+        worker took the port in the meantime, starts again on a new one."""
         for _ in range(PORT_TRIES - 1):
             if self._start():
                 return self
+            self.stop()
             self._new_port()
         assert self._start(), self.log.read_text()
         return self
@@ -79,7 +81,7 @@ class Daemon:
                                                'events_listen = "127.0.0.1:%d"' % self.port))
 
     def _start(self):
-        """True when it started; False when it exited because its events port was taken."""
+        """True when it started; False when it runs without its events listener, its port taken."""
         # Today's digest counts as sent, so it is never the push a test waits for, whatever the time of day.
         (self.base / "db").mkdir(exist_ok=True)
         before = self.log.read_text() if self.log.exists() else ""
@@ -94,13 +96,11 @@ class Daemon:
                                          start_new_session=True)
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
-            if self.proc.poll() is not None:
-                assert TAKEN in self.log.read_text()[len(before):], self.log.read_text()
-                return False
+            assert self.proc.poll() is None, self.log.read_text()
             try:
                 if (unix_request(self.sock, "GET", "/api/health", timeout=2)[0] == 200
                         and self.log.read_text().count("started: ") > started):    # the web comes up before the start log
-                    return True
+                    return TAKEN not in self.log.read_text()[len(before):]
             except OSError:
                 pass
             time.sleep(0.1)
@@ -353,6 +353,46 @@ def test_a_start_whose_events_port_another_worker_took_starts_on_a_new_one(daemo
     conn.request("GET", "/api/health")
     assert conn.getresponse().status == 200
     conn.close()
+
+
+def test_a_taken_events_port_costs_only_the_events(daemon):
+    """Another program holds the listener's port: the daemon starts, checks and serves the page, and says so."""
+    make_tool(daemon.tools, "calm", 'title = "Calm"\ncard = true\nhost = "hub"\n', CALM)
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", daemon.port))
+        taken.listen()
+        assert daemon._start() is False
+        assert unix_request(daemon.sock, "GET", "/api/health") == (200, ANY, b'{"ok": true}')
+        assert daemon.get("/api/self")["events_error"] == "127.0.0.1:%d: Address already in use" % daemon.port
+        assert "started: " in daemon.log.read_text() and ", events on" not in daemon.log.read_text()
+        assert wait_for(lambda: card_colors(daemon.get("/api/status")) == {"calm": "green"}, 10)
+
+
+def test_the_events_listener_starts_once_its_port_is_free():
+    module, engine, port = _daemon_module(), FakeEngine(), free_port()
+    base = Path(tempfile.mkdtemp(prefix="hkd-", dir="/tmp"))
+    config = Config(socket=base / "run" / "web.sock", events_listen=("127.0.0.1", port), cli_token=base / "none")
+    try:
+        with socket.socket() as taken:
+            taken.bind(("127.0.0.1", port))
+            taken.listen()
+            servers = module.web.make_servers(engine, config)
+            assert len(servers) == 1 and engine.events_error
+            module.retry_events(engine, config, servers)
+            assert len(servers) == 1
+        module.retry_events(engine, config, servers)
+        assert len(servers) == 2 and engine.events_error == ""
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/api/health")
+        assert conn.getresponse().status == 200
+        conn.close()
+        module.retry_events(engine, config, servers)    # and is not made twice
+        assert len(servers) == 2
+        servers[1].shutdown()
+    finally:
+        for s in servers:
+            s.server_close()
+        shutil.rmtree(base, ignore_errors=True)
 
 
 def test_daemon_bad_config_exits_with_the_reason(tmp_path):

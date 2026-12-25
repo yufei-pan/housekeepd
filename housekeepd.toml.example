@@ -27,6 +27,7 @@ digest_at = "08:00"
 timezone = ""
 
 # Where event clients on this machine (such as firewatcher) post events ("host:port"; "" or false turns the listener off).
+# When another program holds the port, housekeepd runs without it, says so on its card and tries again every minute.
 events_listen = "127.0.0.1:8446"
 
 # The triage model's OpenAI-compatible API (e.g. "http://127.0.0.1:8080/v1"). It triages every case: the why in

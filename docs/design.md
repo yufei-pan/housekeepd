@@ -3136,8 +3136,19 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
 only a socket is ever removed (a dead one of an earlier run, replaced at start): anything else there stops the start
 with its path named, and is kept. `tailscale serve` proxies to it. A connection silent for `IDLE_S` (120 s) is closed:
 longer than the proxy's 90 s idle keep-alive, so the proxy, not this server, closes the connections it keeps spare. An
-optional loopback TCP listener serves only `/api/health` and `/api/events`, with no cap on connections at once (its one
-client sends about ten events a day; `IDLE_S` frees a silent one).
+optional loopback TCP listener serves only `/api/health` and `/api/events`. When its address can't be had (another
+program holds the port), the daemon runs without it, logs that, tries again every minute (`EVENTS_RETRY_S`), and the
+housekeepd card warns (`events`, from `/api/self`'s `events_error`): the senders push by themselves meanwhile.
+
+Each listener holds at most 128 connections (`CONNECTIONS_MAX`); one more is answered 503 at once. The unit's
+`LimitNOFILE` covers both and every run (its reason is beside it), so callers never take the files a run needs. A caller
+who isn't let in is answered before its body is read, and its connection ends within a second (`LINGER_S`: time for a
+body already on its way, so it reads the answer and no broken pipe); only a known one's body is waited for (`_let_in`).
+After a chunked body the connection closes whatever the answer. A refused request's journal line holds at most 200
+characters of its request line (`LOG_LINE_MAX`, cut after a whole piece: the redaction reads it after the cut), and
+`send_error` answers the status's phrase alone.
+
+`/api/health` answers 200 `{"ok": true}` while `Engine.health` is "", else 503 `{"ok": false, "why": "<its words>"}`.
 
 **Who may act as the user:**
 

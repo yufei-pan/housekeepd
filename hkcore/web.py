@@ -1647,13 +1647,23 @@ def socket_in_use(path):
 
 
 def make_servers(engine, config, *, clock=time.time):
-    """The unix-socket server on config.socket and, when config.events_listen is set, the loopback
-    listener (health and events only). Not started: the caller runs serve_forever on each."""
+    """The unix-socket server on config.socket and, when there is one, the loopback listener (make_events_server). Not
+    started: the caller runs serve_forever on each."""
     servers = [_UnixServer(config.socket, engine, config, clock)]
-    if config.events_listen:
-        try:
-            servers.append(_TCPServer(tuple(config.events_listen), engine, config, clock))
-        except BaseException:
-            servers[0].server_close()
-            raise
-    return servers
+    events = make_events_server(engine, config, clock=clock)
+    return [*servers, events] if events else servers
+
+
+def make_events_server(engine, config, *, clock=time.time):
+    """The loopback listener on config.events_listen (health and events only), or None with none asked for, or when its
+    address can't be had now (another program holds the port): `engine.events_error` then says so on the housekeepd
+    card. The page, the pushes and every check work without it, so it never keeps the daemon from starting."""
+    if not config.events_listen:
+        return None
+    try:
+        server = _TCPServer(tuple(config.events_listen), engine, config, clock)
+    except OSError as e:
+        engine.events_error = "%s:%d: %s" % (*config.events_listen, e.strerror or e)
+        return None
+    engine.events_error = ""
+    return server

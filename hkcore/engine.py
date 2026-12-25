@@ -432,6 +432,7 @@ class Engine:
         self._closed = False    # close() found no worker left: start_worker starts none from then on
         self.started = clock()
         self.last_tick = self.started
+        self.events_error = ""    # why the loopback listener isn't there (web.make_events_server), "" when it is
         self.stopping = False
         self._apply_tool_states()
         self._close_departed()
@@ -2243,6 +2244,7 @@ class Engine:
                 # those ran in the hour (a tool since removed has runs but is not held), and how many are off
                 "tools_loaded": len(self.tools), "tools_off": sum(1 for t in self.tools.values() if t.off),
                 "tools_ran": len({s["tool"] for s in tools} & set(self.tools)),
+                "events_error": self.events_error,
                 "tools": tools, "secret_paths": self.config.secret_problems(),
                 "broken_tools": [{"name": t.name, "error": t.error} for _, t in sorted(self.tools.items())
                                  if t.error and not t.off]}
