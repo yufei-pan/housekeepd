@@ -544,7 +544,7 @@ test("the page draws every short piece of its marks, repeated, in one pass", () 
     ["```status\nwarn [k] a", "b\n```\n"], ["```log\na", "b\n```\n"], ["`", "a`"]];
   const slow = [];
   const pieces = marks.flatMap((a) => ["", ...marks].map((b) => a + b));
-  pieces.push("**a ", "__a ", " **a", " __a");    // a marker that opens and none that closes takes three
+  pieces.push("**a ", "__a ", " **a", " __a");    // three marks each, more than the pairs above hold
   for (const piece of pieces) {
     for (const [head, tail] of around) {
       if (!onePass((n) => head + piece.repeat(n / piece.length) + tail)) slow.push([head, piece, tail]);
