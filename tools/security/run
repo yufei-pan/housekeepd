@@ -347,7 +347,7 @@ def target_key(ip, port):
     return "%s:%s/%d" % (TUNNEL, ip.replace("]", ")"), port)
 
 
-EVERY_TARGET = TUNNEL + ":*/*"    # every target's key as a pattern, for Report.unknown: while a tunnel's targets aren't
+EVERY_TARGET = TUNNEL + ":*/*"    # stands for every target's key in Report.unknown: while a tunnel's targets aren't
 #   known, the ones it published can't be named. The `/` leaves out the states' own keys, which have none (NO_LIST_KEY,
 #   `tunnel:unknown:<program>`): each of those is known on every run, so it closes when its state ends
 

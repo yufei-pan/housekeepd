@@ -2634,9 +2634,10 @@ entries go last, in the same commit as the change:
   a name", for a label that is missing, and RULES' "An absence counts as evidence only when the source was asked and
   answered".
 
-## 2026-12-24 A tool that can't name what it could not look at says it with a pattern
-- Changed: the key of a status block's `unknown [<key>] <why>` line is read as a shell pattern (`fnmatch`, in the engine's
-  `_could_not_tell_about`), where it was one finding's exact key. The Security card prints `unknown [tunnel:*/*]` while a
+## 2026-12-24 A tool that can't name what it could not look at says it for a whole kind
+- Changed: an `unknown [<key>] <why>` line of a status block names one finding's key, and now one more form stands for
+  the keys a tool can't name: `<prefix>:*/*` is every finding of that prefix with a `/` after it (the engine's
+  `_could_not_tell_about`); nothing else in a key is a pattern. The Security card prints `unknown [tunnel:*/*]` while a
   tunnel program's targets aren't known or the tunnel-programs list is missing, so an open `tunnel:<address>/<port>`
   finding holds for as long as that lasts. The parsers are unchanged (`blocks.parse`, `md.js`): the key was text to them
   already. The same day two tools that can name their keys learned to print the line: the host card for an SSD it finds
@@ -2648,9 +2649,10 @@ entries go last, in the same commit as the change:
   after it did.
 - Original design was wrong because: the line took a key per thing on the view that a tool knows what it could not read. A
   mount that hangs has a name; the targets in a config that doesn't parse have none.
-- Lesson: where a source says "I could not look" per key, let it say it for a set of keys too, by a pattern, since the
-  thing it could not read may be the very list of names. Shape the pattern so that it takes only what was not looked at:
-  `tunnel:*` would also have held `tunnel:unknown:<program>` and `tunnel:no-list`, the states' own findings, which every
-  run knows, so one program's lasting state would have kept another's open after it was fixed. A literal key that holds a
-  pattern's character (a mount's path) still matches itself, and can only hold a finding, never open or close one. And
-  when a new part ends a limitation, look for the entries that were written before it: their revisit lines named this one.
+- Lesson: where a source says "I could not look" per key, let it say it for a set of keys too, since the thing it could
+  not read may be the very list of names. Give that one written form, shaped so that it takes only what was not looked
+  at: `tunnel:*` would also have held `tunnel:unknown:<program>` and `tunnel:no-list`, the states' own findings, which
+  every run knows, so one program's lasting state would have kept another's open after it was fixed. One form is all the
+  job needs, not a pattern language: every other key names itself, a mount's path with a `*` in it included, and a
+  narrow form can be widened later where a wide one can't be taken back. And when a new part ends a limitation, look for
+  the entries that were written before it: their revisit lines named this one.

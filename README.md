@@ -1009,8 +1009,10 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   `unknown`, "<tool> on <host> could not tell: <text>"), nothing opens for it, and the rest of the run counts as whole.
   The key is a finding's own: a `group=` key holds the group's row, and its members with it, when the run prints none of
   them (a run that prints one makes the group a printed finding, which still drops a member the run did not print on a
-  whole run); the key of one member of a group holds nothing. A tool that can't name the keys it could not look at gives
-  a shell pattern (`tunnel:*/*`, every target's key, while a tunnel's targets aren't known). Use it for a state that
+  whole run); the key of one member of a group holds nothing. A tool that can't name the keys it could not look at
+  prints `<prefix>:*/*`, which stands for every key of that prefix with a `/` after it (`tunnel:*/*`, every target's
+  key, while a tunnel's targets aren't known); it is the one such form, and any other key names itself. Use it for a
+  state that
   lasts until it is fixed or ends by itself (the host card's mount that does not answer: until it answers or is
   restarted), where exit 3 would hold the whole card that long.
 - `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first.

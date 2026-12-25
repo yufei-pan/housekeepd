@@ -344,8 +344,8 @@ _METRIC_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
 # are its members. A block without a good head reads as a plain one, with `status group` in bad_lines.
 # A line `unknown [<key>] <why>` in any status block (the word in any case, the words optional) is no finding: the tool
 # says it could not look at that key (hktool's Report.unknown), and it goes to Parsed.unknown, never to the findings or
-# bad_lines. The engine leaves that key's open finding as it is (`_could_not_tell_about`, which reads the key as a shell
-# pattern: `tunnel:*/*`). Without a key it is a bad line.
+# bad_lines. The engine leaves that key's open finding as it is (`_could_not_tell_about`, which also reads the one form
+# `<prefix>:*/*`, such as `tunnel:*/*`). Without a key it is a bad line.
 FINDING_KINDS = ("security", "hog", "detector")
 _KIND_SYNONYMS = {"sec": "security"}
 _HIDE = ("hide", "none", "off")

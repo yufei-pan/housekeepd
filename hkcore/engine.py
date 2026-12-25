@@ -12,7 +12,6 @@ import collections
 from concurrent.futures import Future, ThreadPoolExecutor
 import dataclasses
 import datetime
-from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
@@ -287,19 +286,19 @@ def _could_not_tell(r, known=()):
 
 def _could_not_tell_about(ident, unsure, parsed):
     """Why a run can't say whether the finding `ident` is gone, or "" when it can: the run's own answer (`unsure`,
-    _could_not_tell's), else the words of the run's `unknown [<ident>]` line (the tool says it could not look at that
-    key, `Parsed.unknown`). The line's key is read as a shell pattern, for a tool that can't name the keys it could not
-    look at (`tunnel:*/*`). A finding's own key may hold a `*` or a `?` too (a mount's path): it always matches itself,
-    and the most it does beyond that is hold another open finding of the same card for as long as the line is printed;
-    no such line opens or closes one. The two places that act on one finding's absence ask it: `_apply_ok`'s close of a
-    missing finding and a Resolve check. `_apply_ok` looks at what the run printed first and never asks about a printed
-    finding; the Resolve check asks about its case's finding, printed or not, and counts a printed one as there only
-    when the run was applied (`applied and ident in printed`)."""
+    _could_not_tell's), else the words of the run's `unknown` line for it (the tool says it could not look there,
+    `Parsed.unknown`): the line of its own key, or, for a key with a `/` after its prefix, the line `<prefix>:*/*`,
+    which a tool prints when it can't name the keys it could not look at (`tunnel:*/*`). That one form is all that
+    stands for more than its own text. The two places that act on one finding's absence ask it: `_apply_ok`'s close of
+    a missing finding and a Resolve check. `_apply_ok` looks at what the run printed first and never asks about a
+    printed finding; the Resolve check asks about its case's finding, printed or not, and counts a printed one as there
+    only when the run was applied (`applied and ident in printed`)."""
     if unsure:
         return unsure
-    for key, why in parsed.unknown.items():
-        if fnmatchcase(ident, key):
-            return one_line(why) or "it could not look at %s" % one_line(ident)
+    prefix, _, rest = ident.partition(":")
+    for key in (ident, prefix + ":*/*") if "/" in rest else (ident,):
+        if key in parsed.unknown:
+            return one_line(parsed.unknown[key]) or "it could not look at %s" % one_line(ident)
     return ""
 
 

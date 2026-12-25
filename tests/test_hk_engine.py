@@ -5962,31 +5962,33 @@ def test_an_unknown_line_opens_nothing_and_a_printed_finding_wins_over_it(engine
     assert row_of(engine, "host", "vps", "disk:/srv/fuse")["missing_streak"] == 0
 
 
-def test_an_unknown_line_may_name_the_keys_it_covers_by_a_pattern(engine):
-    """A tool that can't name what it could not look at gives a shell pattern: every open finding whose key it matches
-    holds, one it doesn't match closes as usual, and it opens nothing."""
-    other = "warn [disk:/home] /home at 91%"
+def test_an_unknown_line_may_stand_for_every_key_of_a_prefix_that_has_a_slash(engine):
+    """`<prefix>:*/*`, for a tool that can't name what it could not look at: every open finding of that prefix with a
+    `/` after it holds. Another prefix's, and a key with no `/`, closes as usual, and the line opens nothing."""
+    target = "warn [tunnel:127.0.0.1/6543] a tunnel publishes 127.0.0.1:6543"
+    others = ["warn [tunnel:no-list] no tunnel list", "warn [tunnel:unknown:frpc] targets not known", DISK_FAIL]
     for _ in range(2):
-        feed(engine, "host", "vps", [DISK_FAIL, "warn [disk:/srv/b] /srv/b at 91%", other])
+        feed(engine, "host", "vps", [target, "warn [tunnel:::1/22] a tunnel publishes [::1]:22"] + others)
     for _ in range(4):
-        feed(engine, "host", "vps", ["unknown [disk:/srv/*] no mount under /srv could be read"])
-    assert open_idents(engine) == {"disk:/srv/fuse", "disk:/srv/b"}
+        feed(engine, "host", "vps", ["unknown [tunnel:*/*] no tunnel's config could be read"])
+    assert open_idents(engine) == {"tunnel:127.0.0.1/6543", "tunnel:::1/22"}
     assert {r["missing_streak"] for r in open_rows(engine)} == {0}
     for _ in range(2):
         feed(engine, "host", "vps", [])
     assert open_idents(engine) == set()
 
 
-@pytest.mark.parametrize("key", ["disk:/srv/a*", "disk:/srv/*", "disk:/srv/a?b", "disk:/srv/[a", "disk:/srv/[!a-",
-                                 "disk:/a\\b", "disk:/srv/a b)", "tunnel:::1/22"])
-def test_a_key_that_holds_a_patterns_character_still_names_itself(key):
-    """A mount's path may hold any of them; a key never holds a `]` (Report.unknown and Report.status write it `)`), so
-    `[` opens no set."""
+@pytest.mark.parametrize("key, other", [
+    ("disk:/srv/a*", "disk:/srv/ab"), ("disk:/srv/a?b", "disk:/srv/axb"), ("disk:/srv/*", "disk:/srv/b"),
+    ("disk:/srv/[a", "disk:/srv/a"), ("disk:/a\\b", "disk:/ab"), ("disk:/srv/a b)", "disk:/srv/a b"),
+    ("tunnel:::1/22", "tunnel:::1/2")])
+def test_a_key_that_holds_a_patterns_character_names_only_itself(key, other):
+    """A mount's path may hold any of them: the line holds that key and no other."""
     from hkcore.blocks import parse
     from hkcore.engine import _could_not_tell_about
     read = parse(status_block(["unknown [%s] why" % key]))
     assert list(read.unknown) == [key] and _could_not_tell_about(key, "", read) == "why"
-    assert _could_not_tell_about("unit:smbd", "", read) == ""
+    assert _could_not_tell_about(other, "", read) == ""
 
 
 def test_resolve_when_the_check_could_not_look_at_the_key_says_so_in_the_tools_words(engine):

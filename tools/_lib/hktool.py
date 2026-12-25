@@ -16,10 +16,11 @@ whose read failed while the rest of the run stands (a mount that did not answer)
 that key's open finding as it is (no miss counted, nothing closed, and a Resolve check on it answers the state
 `unknown`, "<tool> on <host> could not tell: <text>"), opens nothing for it, and counts every other finding of the run
 as on any whole run. A finding the run prints under the same key is that finding, and the line is ignored for it. The
-key is a finding's own, or a shell pattern of them where the tool can't name what it could not look at (`tunnel:*/*`,
-every target's key): a security group's key holds the group's row, and its members with it, when the run prints none of
-them (a run that prints one makes the group a printed finding, which still drops a member the run did not print on a
-whole run); the key of one member holds nothing, and no shipped tool prints `unknown` for a member.
+key is a finding's own; where the tool can't name what it could not look at, `<prefix>:*/*` stands for every key of
+that prefix with a `/` after it (`tunnel:*/*`, every target's key), and nothing else in a key is a pattern. A security
+group's key holds the group's row, and its members with it, when the run prints none of them (a run that prints one
+makes the group a printed finding, which still drops a member the run did not print on a whole run); the key of one
+member holds nothing, and no shipped tool prints `unknown` for a member.
 
 A `detail` block (detail(text)) is markdown only the detail view shows: the card leaves it out, and a whole run, the
 stored detail, hk read and a case's timeline draw it in place. Findings, metrics and card buttons never come from it;
@@ -314,8 +315,8 @@ class Report:
 
     def unknown(self, key, text=None):
         """"I could not look at `key`": an `unknown [<key>] <text>` line in the plain status block (see the module's
-        docstring). The key, or a shell pattern of keys, is required and cleaned as status() cleans one; the words are
-        optional, one line, no colour."""
+        docstring). The key (or `<prefix>:*/*`) is required and cleaned as status() cleans one; the words are optional,
+        one line, no colour."""
         k = _one_line(key).replace("]", ")") if key is not None else ""
         if not k:
             raise ValueError("unknown needs a key")
