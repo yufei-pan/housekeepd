@@ -141,7 +141,8 @@ the folder of its API socket (ssh's `%C` is the same for two entries that reach 
 connection some other program opened checked the key by that program's options, and one housekeepd opened for others
 ended when it stopped. The key is checked when a connection opens. A dead one ends after three unanswered questions 10 s
 apart (`ALIVE_S`), so a host that went away reads as unreachable within the host card's own run, before the core would
-have to kill it (which says nothing of the host: "Unreachable hosts", under The engine). A path over 90 characters (ssh first makes it 17 longer, and a socket's path ends
+have to kill it (which says nothing of the host: "Unreachable hosts", under The engine).
+A path over 90 characters (ssh first makes it 17 longer, and a socket's path ends
 at 107), or a folder, user or name with a character a `ControlPath` can't hold, shares none (`ControlPath=none`): ssh
 refuses to start with a path that doesn't fit. What ssh says on stderr about a shared connection it could not use, or a key
 it has just kept, is taken out of a run's stderr (`runner.SSH_REMARKS`), so it is never the reason a run gives.
@@ -1274,7 +1275,8 @@ folder first on its path.
 
 **The review** is `CaseBook.detail`'s `proposal` (a poll leaves it out), read from the frozen copy each time: plain
 words at the top (first `It doesn't load any more: <why>` when it did as it was proposed and no longer does, a host its
-`tool.toml` names gone from the fleet, say; the facts are then left out, as what is unread would stand as its default), the facts from the parsed tool (`facts`, and `facts_words`, the same as sentences, built once for the
+`tool.toml` names gone from the fleet, say; the facts are then left out, as what is unread would stand as its default), the
+facts from the parsed tool (`facts`, and `facts_words`, the same as sentences, built once for the
 page and `hk`, with `warn` on what acts on the hosts: `changes = false` is the tool's own word and nothing checks it,
 so the sentence is `Says it only reads; housekeepd can't check that`, followed by `Claude can run it with no tap
 through `hk read``, which any turn can; a tool that is scheduled gets `Runs by itself every <every> as <user> on
@@ -1302,7 +1304,8 @@ staying open under Needs you; a tool on triage's belt leaves it, and the new one
 "can't run", which pushes and pauses. `hk case <case>` prints it.
 
 **Approve** holds the engine lock throughout. The state must be `open` (410 otherwise), the frozen digest must
-match and the copy must still load (409; the proposal stays open). A temp folder `.new-<name>` under `paths.agent_tools` is copied and chmodded and its digest checked
+match and the copy must still load (409; the proposal stays open).
+A temp folder `.new-<name>` under `paths.agent_tools` is copied and chmodded and its digest checked
 again; the old folder is renamed to `.old-<name>`, the new one renamed in, and the old removed. The row, one
 `set_tool_off(x, "replaced by <name>")` per replaced tool, the case's close and `reload_tools()` follow, and the tool
 is due at once. A failed reload says so in the answer, and the tool is live from the next start. A repo tool that took
@@ -1420,7 +1423,8 @@ markdown goes through `blocks.parse()`, and its findings are matched against the
 
 **Is it doing its work?** `Engine.health(now)` is the one answer, "" while it is: no check started for `HEALTH_STALE_S`
 (120 s; then it says only that), no scheduled run reached any host for `GREY_WARN_S` (10 minutes: a run that ended
-"cannot start", or on an unreachable host, or that the core had to kill, reached none; judged only while some tool asks a host that is not
+"cannot start", or on an unreachable host, or that the core had to kill, reached none; judged only while some tool
+asks a host that is not
 `may_be_off` at least twice in that time, and either way round, so a clock set back is said too), or pushes have failed
 for `GREY_WARN_S` (`notify.failing`, under Pushes: a shorter outage is over at a retry), which it then says until one goes
 out. Each reads
@@ -2001,7 +2005,8 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   caution (`_unproved`). A turn a typed word starts begins at once and takes no
   slot (`no_words`). A turn a person typed into (`typed_at`: set when it is claimed for a typed word, or when one is
   written to it) pushes its result when it ends if it ran TYPED_PUSH_S from then, and its failure doesn't count as a note
-  outage (`_note_failure`); nor does that of a turn a person's tap started or reached. A look carried on by a restart or a limit's retry starts as the look's own, untyped, so it
+  outage (`_note_failure`); nor does that of a turn a person's tap started or reached.
+  A look carried on by a restart or a limit's retry starts as the look's own, untyped, so it
   takes a slot and its failure counts; a session gone at a `--resume` is the exception: the look it starts over keeps a
   person's `typed_at`.
 - *Slots.* `max_running` is not set by default, and then nothing waits for a slot (2026-11-07, the user: "No cap").
@@ -2172,8 +2177,8 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   11 with the end between turns (p08 39 of the task-end probe and 10 of the event-order probe's); in the other 8
   of the task-end probe, p05 and p07's termd_0 and termd_1, a SIGTERM ended Claude Code first), but the fold was
   logged only at a Bash call's result, and a wrong guess there loses a turn, where the rule as written repeats
-  one, so the reader doesn't try. `agent_continued` counts for the turn under way alone. A good `result` the reader handles (not one read during a daemon's stop) resets
-  it, and so do typed words and every other end of the turn outside a daemon's stop (a failure, a Stop, the limit, a second
+  one, so the reader doesn't try. `agent_continued` counts for the turn under way alone. A good `result` the
+  reader handles (not one read during a daemon's stop) resets it, and so do typed words and every other end of the turn outside a daemon's stop (a failure, a Stop, the limit, a second
   restart's own stop), so a later turn that a restart cuts, a tap's or the limit's retry, is never called cut twice. An
   error `result` doesn't reset it, so a failed `--resume` that starts a new session keeps its count: that is still the turn
   the restart cut. A `result` that ran no model turn (`num_turns` 0) does neither: every good one in the probes'
@@ -2711,7 +2716,8 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   there" when the tool said `worked`, "… could not confirm it worked, and … is still there" when it said `not confirmed`),
   pushed and paused. Still open only because no run has seen it since (its host away, the tool could not look there, or one
   run without it and the second yet to come), it ends `unchecked`: no push and no pause, a line on the case, and the case
-  then pushes the finding itself as any does. An unreachable host is `host down`: no run, no pause, and the next sighting tries again; a second
+  then pushes the finding itself as any does.
+  An unreachable host is `host down`: no run, no pause, and the next sighting tries again; a second
   `host down` for the same entry in the same episode (the same finding) counts as a run that `failed` ("the host
   stopped answering during the fix, twice"), pushed and paused, so a fix that cuts its own ssh session is not
   retried all night. A restart turns a `running` run into `checking` with a fresh 30-minute deadline (`judged by
@@ -2786,7 +2792,8 @@ ends one of three ways: `hk settle`, one Inbox line and no push; a prompt, which
 under Needs you, labelled `Claude looked` (`claude_label`: a session, and a last turn that didn't fail or hit the
 limit; a failed one reads `for Claude Code`, and the digest's "Needs Claude Code" counts the notes that label says, a
 failed pick-up's included). A failed turn nobody asked for (`_Process.nobodys`: a start of housekeepd's own that no typed
-word and no tap reached, the rule that also sends its prompt to the digest at night; `_note_failure`, in `_finish` and `_abandon`) stores its time
+word and no tap reached, the rule that also sends its prompt to the digest at night; `_note_failure`, in
+`_finish` and `_abandon`) stores its time
 in the `agent_failing` meta row, and no note is picked up for `LIMIT_RETRY_S` from it (checked again before each note,
 since a spawn that can't start fails at once), so one outage can't spend every waiting note's only try; then they go
 one at a time, none while one runs, so a long outage spends a note an hour. The row stays until a turn ends well: the
