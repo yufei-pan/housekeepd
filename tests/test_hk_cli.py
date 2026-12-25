@@ -808,8 +808,7 @@ def test_hk_tell_400_exits_2_with_reason(srv, book):
 def _rule_case(book, **kw):
     fields = dict(host="hub", source="finding", kind="rule", title="restic backup failed", ident="k1",
                   evidence="fail Backups: restic backup failed", opened=time.time() - 720, priority=0, triage="done",
-                  verdict=json.dumps({"why": ["restic could not lock the repo:", "a stale lock from the 03:00 run"],
-                                      "suggestions": ["unlock it"]}))
+                  verdict=json.dumps({"why": ["restic could not lock the repo:", "a stale lock from the 03:00 run"]}))
     fields.update(kw)
     return book.add_case(**fields)
 
@@ -865,7 +864,7 @@ def test_hk_case_folds_tool_output(srv, book):
     assert out.splitlines()[0].startswith("case %d · hub · rule · open · opened " % cid)
     assert "restic backup failed" in out.splitlines()[1]
     for text in ("fail Backups: restic backup failed", "Why (owl):", "  restic could not lock the repo:",
-                 "  a stale lock from the 03:00 run", "  - unlock it", "Fix: Run: unit-restart restic",
+                 "  a stale lock from the 03:00 run", "Fix: Run: unit-restart restic",
                  "journal unit=restic.service", "▸ 3 lines of output folded (--detail shows them)"):
         assert text in out, text
     assert "l2" not in out and "SECRETFIXCODE123" not in out and "\x1b" not in out
@@ -879,6 +878,27 @@ def test_hk_case_folds_tool_output(srv, book):
     assert code == 2 and "no case" in err.lower()
     code, out, err = run_hk(["case", "abc"], srv)
     assert code == 2 and err.splitlines()[-1].startswith("Usage: hk case")
+
+
+def test_hk_case_draws_a_reviews_suggestions_as_the_page_does(srv, book):
+    """As the server stores them (triage._suggestions, then CaseBook._after_verdict's `expected`): the item and the words,
+    and the command of the Expected tap the page gives an item it can mark."""
+    cid = _rule_case(book, source="look", kind="review", title="Security review: vps", ident="review:security,setuid",
+                     host="vps", verdict=json.dumps({"why": ["Two entries are worth a look."], "suggestions": [
+                         {"item": "listen:tcp/9090:cockpit.socket", "suggestion": "Expected: the admin page of this host.",
+                          "expected": {"tool": "security", "host": "vps", "key": "listen:tcp/9090:cockpit.socket"}},
+                         {"item": "setuid:/opt/a b/run", "suggestion": "Ask who put it there. \x1b[31m",
+                          "expected": {"tool": "setuid", "host": "vps", "key": "setuid:/opt/a b/run"}},
+                         {"item": "listen:tcp/8080", "suggestion": "Not a baseline item: look at it."}]}))
+    code, out, err = run_hk(["case", str(cid)], srv)
+    assert code == 0 and err == "" and "{" not in out
+    assert ("\nSuggestions:\n"
+            "  - listen:tcp/9090:cockpit.socket: Expected: the admin page of this host.\n"
+            "    → hk expected vps security listen:tcp/9090:cockpit.socket\n"
+            "  - setuid:/opt/a b/run: Ask who put it there. \ufffd[31m\n"
+            "    → hk expected vps setuid 'setuid:/opt/a b/run'\n"
+            "  - listen:tcp/8080: Not a baseline item: look at it.\n") in out
+    assert run_hk(["show", str(cid)], srv)[1].count("→ hk expected") == 2
 
 
 def test_hk_case_says_why_there_is_no_why_and_lists_its_taps(srv, book):

@@ -28,6 +28,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -1590,7 +1591,8 @@ def case_text(c, detail=False, unfold="--detail"):
         items = v.get(key)
         if isinstance(items, list) and items:
             out.append("\n%s:\n" % name)
-            out += [_indented(bullet + str(x)) for x in items]
+            for x in items:
+                out += _suggested(x) if isinstance(x, dict) else [_indented(bullet + str(x))]
     if c.get("no_verdict") and not (isinstance(v.get("why"), list) and v["why"]):
         out.append("\n" + term.safe("No verdict yet: %s" % c["no_verdict"]) + "\n")
     out += _proposal_lines(c.get("proposal"))
@@ -1615,6 +1617,17 @@ def case_text(c, detail=False, unfold="--detail"):
                 out.append(" " * 15 + "▸ %d line%s of output folded (%s shows them)\n"
                            % (n, "" if n == 1 else "s", unfold))
     return "".join(out)
+
+
+def _suggested(s):
+    """A Security review's suggestion as the page draws it (app.js suggestionsEl): the item and the words, then, where the
+    item is one Expected can mark (`expected`: {"tool", "host", "key"}), its tap's command."""
+    out = [_indented("- %s: %s" % (s.get("item"), s.get("suggestion")))]
+    ex = s.get("expected")
+    if isinstance(ex, dict):
+        out.append("    → " + term.safe(shlex.join(["hk", "expected", str(ex.get("host")), str(ex.get("tool")),
+                                                    str(ex.get("key"))])) + "\n")
+    return out
 
 
 def _proposal_lines(p):

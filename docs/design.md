@@ -3906,8 +3906,10 @@ tui`), as on the page, and the others are drawn. A history chart asks for at mos
 left out: each is a request to the daemon (`term.MAX_METRICS`, `web/chart.js`; the most a shipped chart asks for is 3).
 
 Three verbs exist so a permission rule can let them through with no tap: two only read, and the third only answers the
-agent's own note. `hk show` prints what `hk cases` and `hk case <id>` print, and more than one positional is exit 2: `hk
-case`'s two-word form changes a case, which is what made its prefix unsafe to allow. `hk read` is `hk run`'s POST without `confirm`, with a
+agent's own note. `hk show` prints what `hk cases` and `hk case <id>` print (`cli.case_text`, which `hk tui` shows too: a
+Security review's suggestion is `- <item>: <words>` with the `hk expected HOST TOOL KEY` that its Expected tap on the page
+stands for), and more than one positional is exit 2: `hk case`'s two-word form changes a case, which is what made its
+prefix unsafe to allow. `hk read` is `hk run`'s POST without `confirm`, with a
 second bare word as the host; `run_now` refuses a `changes` or `needs_confirm` tool with a 409 whose message is
 `toolspec.CONFIRM_REQUIRED`, and `hk read` rewords exactly that ("<tool> takes a confirm: use hk run"). `hk read <tool>
 [host] --detail` with no parameters first asks `GET /api/detail`, and when it answers `kept` prints the stored output as a
