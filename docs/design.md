@@ -1174,7 +1174,8 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
 The page and the terminal draw the same of every kind, in a run's output and in a card: `web/md.js` and `term.py` are two
 renderers of one stream, and one test (`tests/test_hk_web_page.py`, `BLOCKS`) puts a sample of each kind, as messy as real
 output, through both and compares the words and their order, a log's red lines and the history a chart asks for. A new
-kind, or a new part of one, goes into that sample.
+kind, or a new part of one, goes into that sample. Each has its own form of a thing: a chart is a sparkline in a terminal, a
+button its `hk run` line, a picture the markdown line that names it.
 
 Fences follow CommonMark, so a block inside a `log` fence is text. Inline `{{level:text}}` spans colour card text
 on the page and in the terminal; pushes and the digest get the bare text. A span's text holds no `{{` and no `}}`
