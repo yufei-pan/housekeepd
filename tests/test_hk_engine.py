@@ -16,8 +16,8 @@ from hk_testlib import HOSTS_TOML, FakeNtfy, make_tool, wait_until
 from hkcore.blocks import segments, strip_spans
 from hkcore.cases import HOG_AGAIN_S, WAIT_S
 from hkcore.config import AgentConfig, Config, find_host, load_hosts
-from hkcore.engine import (CUT_NOTE, DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, HEALTH_STALE_S, METRICS_MAX, UNREACHABLE,
-                           UNREACHABLE_AFTER_S, Engine, fold_notes)
+from hkcore.engine import (CUT_NOTE, DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, HEALTH_STALE_S, METRICS_MAX, SILENT_S, UNREACHABLE,
+                           UNREACHABLE_AFTER_S, WATCHES, Engine, fold_notes)
 from hkcore.notify import digest_text
 from hkcore.runner import RunResult
 from hkcore.store import Store
@@ -705,6 +705,119 @@ def test_grey_warn_closes_when_its_host_becomes_unreachable(engine):
     assert "hk:grey" in open_idents(engine)
     unreachable_minutes(engine, "router", 4)
     assert open_idents(engine) == {"hk:unreachable"}
+
+
+# -- a watch with no fresh data ---------------------------------------------------------------------------------
+
+
+BOOM = {"exit": 1, "reason": "exit 1: ss -HltnupS failed (124)"}
+
+
+def watch_run(engine, tool, host="router", *, step=300, **run):
+    """One run of `tool`, good unless `run` says otherwise, on a host whose own card answers."""
+    feed(engine, "host", host, [], step=step)
+    feed(engine, tool, host, [], step=0, **run)
+    engine.cases.tick(engine.clock.t)
+
+
+@pytest.fixture
+def watches(tmp_path):
+    folder = tmp_path / "tools"
+    make_tools(folder)
+    make_tool(folder, "logins", 'title = "Logins"\nevery = "5m"\nhost = "all"\nevents = true\n', RUN)
+    make_tool(folder, "setuid", 'title = "setuid files"\nevery = "24h"\nhost = "all"\n', RUN)
+    make_tool(folder, "cve", 'title = "CVE watch"\ncard = true\nevery = "6h"\nhost = "all"\nkeep_detail = true\n', RUN)
+    e = make_engine(tmp_path, tools=load_tools(folder, [h.name for h in HOSTS]))
+    yield e
+    e.close()
+    e.store.close()
+
+
+@pytest.mark.parametrize("tool, title", [("security", "Security"), ("logins", "Logins")])
+def test_a_watch_with_no_fresh_data_for_an_hour_pushes_once_and_its_resolved(watches, tool, title):
+    watch_run(watches, tool)
+    for _ in range(12):    # the first failed run, and 55 minutes more of them
+        watch_run(watches, tool, **BOOM)
+    assert level_of(watches, "router", "hk:grey") == "warn" and calls(watches) == []
+    watch_run(watches, tool, **BOOM)    # an hour after the first
+    assert level_of(watches, "router", "hk:grey") == "fail"
+    wait(watches)
+    [push] = calls(watches)
+    assert push[:2] == ("fail", "router: %s: no fresh data for 60 min (%s)" % (title, BOOM["reason"]))
+    for _ in range(12):    # it goes on: no second push
+        watch_run(watches, tool, **BOOM)
+    wait(watches)
+    assert kinds(watches) == ["fail"]
+    watch_run(watches, tool)
+    assert kinds(watches) == ["fail", "resolved"] and level_of(watches, "router", "hk:grey") is None
+    assert calls(watches)[1][1].startswith("Resolved: router: %s: no fresh data for " % title)
+    assert [c["kind"] for c in watches.store.cases(limit=10)] == ["rule"] and SILENT_S == 3600
+
+
+def test_a_card_that_is_no_watch_only_warns_however_long_it_is_silent(watches):
+    for _ in range(40):
+        watch_run(watches, "updates", **BOOM)
+    wait(watches)
+    assert level_of(watches, "router", "hk:grey") == "warn" and calls(watches) == []
+    assert WATCHES == ("security", "logins", "setuid", "cve")
+
+
+@pytest.mark.parametrize("tool, every", [("setuid", 86400), ("cve", 21600)])
+def test_a_slow_watchs_failed_run_is_repeated_in_an_hour_and_its_second_failure_pushes(watches, tool, every):
+    def ran(output=None):
+        """What the engine's own schedule does at this moment: the instance's run, once it is due."""
+        watches.runner.script[(tool, "router")] = output or "all quiet\n"
+        for f in watches.tick(watches.clock.t):
+            f.result(10)
+        watches.cases.tick(watches.clock.t)
+        return watches.next_due[(tool, "router")] - watches.clock.t
+
+    failed = result(tool, "router", 0, exit=1, reason="exit 1: find failed")
+    cut = result(tool, "router", 0, exit=255, unreachable=True, reason="unreachable: ssh exit 255")
+    assert ran() == every
+    for once in (failed, cut):    # one failed run, or one a reboot cut: an hour later it has fresh data, and nobody hears of it
+        watches.clock.t += every
+        assert ran(once) == SILENT_S
+        watches.clock.t += SILENT_S
+        assert ran() == every and level_of(watches, "router", "hk:grey") is None
+    watches.clock.t += every
+    assert ran(failed) == SILENT_S and level_of(watches, "router", "hk:grey") is None
+    watches.clock.t += SILENT_S
+    assert ran(failed) == SILENT_S and level_of(watches, "router", "hk:grey") == "fail"    # and again in an hour: "Resolved" comes soon
+    wait(watches)
+    assert kinds(watches) == ["fail"] and calls(watches)[0][1].endswith("no fresh data for 60 min (exit 1: find failed)")
+    watches.clock.t += SILENT_S
+    assert ran() == every and kinds(watches) == ["fail", "resolved"]
+
+
+def test_the_hour_starts_when_the_host_answers_again(watches):
+    watch_run(watches, "security")
+    unreachable_minutes(watches, "router", 180)    # three hours off
+    assert kinds(watches) == ["fail"]    # the host's own
+    watch_run(watches, "security", **BOOM)    # its first runs after the start fail
+    assert kinds(watches) == ["fail", "resolved"] and level_of(watches, "router", "hk:grey") == "warn"
+    for _ in range(11):
+        watch_run(watches, "security", **BOOM)
+    wait(watches)
+    assert level_of(watches, "router", "hk:grey") == "warn" and kinds(watches) == ["fail", "resolved"]
+    watch_run(watches, "security", **BOOM)
+    wait(watches)
+    assert kinds(watches) == ["fail", "resolved", "fail"]
+
+
+def test_an_outage_of_the_host_keeps_the_watchs_push_for_its_resolved(watches):
+    for _ in range(14):
+        watch_run(watches, "security", **BOOM)
+    wait(watches)
+    assert kinds(watches) == ["fail"]
+    unreachable_minutes(watches, "router", 10)
+    assert kinds(watches) == ["fail", "fail"]
+    watch_run(watches, "security", **BOOM)    # back, and still silent: told already
+    wait(watches)
+    assert kinds(watches) == ["fail", "fail", "resolved"] and level_of(watches, "router", "hk:grey") == "fail"
+    watch_run(watches, "security")
+    assert kinds(watches) == ["fail", "fail", "resolved", "resolved"]
+    assert calls(watches)[-1][1].startswith("Resolved: router: Security: no fresh data for ")
 
 
 def test_restart_does_not_repush_or_resolve(tmp_path):

@@ -3046,3 +3046,15 @@ entries go last, in the same commit as the change:
 - Lesson: let a push rest on what a tool can state (a listener not on the list, a login from a new address). What a
   model's reading alone found goes to the next digest, first in it. When a flag keeps needing rules about what else must
   hold before it counts, ask whether the flag earns them.
+
+## 2026-12-25 A silence is told by the second read that fails, not by the clock
+- Changed: the warning for a card with no fresh data (`hk:grey`) is a `fail` for `security`, `logins`, `setuid` and `cve`
+  after an hour of failed runs on a host that answers, so it opens a rule case, pushes once and gets its "Resolved". A run of
+  those four that failed is due again in an hour, in place of a day or six hours. Every other card warns as before.
+- Why we had to change: whoever can make a watch's run fail could keep it from telling, and the card's amber reached nobody.
+- Original design was wrong because: a failed run was treated alike for a card that shows a temperature and for one whose
+  absence is itself a sign. And the plain way to put it right, "no fresh data for an hour", would have pushed nine times in
+  the week before it was built, each for one daily or six-hourly run that a reboot had cut.
+- Lesson: before a silence becomes an alert, count from the store how often it would have fired and why. Let the read that
+  fails say it, not the time since the last good one, and ask a slow source again soon after a failure: the second answer
+  tells a cut run from a source that is gone.

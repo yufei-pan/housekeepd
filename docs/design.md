@@ -512,7 +512,7 @@ it doesn't know:
   list-sockets` (the key's `cockpit.socket`). Either failing fails the run (exit 1, the reason on stderr): what a failed
   `ss` printed may end on a cut line, which reads as a listener the kernel holds, and a failed list leaves a socket
   unit's listener keyed `systemd`, so either would push a false new listener. A failed run opens and closes nothing,
-  and the card greys and warns after 10 minutes. Where systemd isn't the init (`/run/systemd/system` isn't a folder:
+  and the card greys, warns after 10 minutes and pushes after an hour ("A silent watch", under The engine). Where systemd isn't the init (`/run/systemd/system` isn't a folder:
   sd_booted(3)'s own test, which also holds for a host with no `systemctl`) there are no socket units and `list-sockets`
   isn't run: it would exit 1, saying it can't operate, and grey the card of a host that never had a socket unit.
   `ss -p` reads every process's open files before it lists the sockets, so a socket opened in between has no process
@@ -1474,6 +1474,16 @@ error.
 - **Unreachable hosts.** A host that has not answered for 3 minutes gets one host finding (a `fail`, or a `warn`
   when `may_be_off`), and its cards' grey warnings go. A tool that fails while its host answers greys its card and
   keeps the last good output; after 10 minutes it warns.
+- **A silent watch.** `security`, `logins`, `setuid` and `cve` (`WATCHES`) look for what somebody may want to hide, and a
+  program on the host can make their runs fail. So their warning becomes a `fail` after an hour of failed runs (`SILENT_S`)
+  on a host that answers: a rule case, one push, and "Resolved" with the next good run (the user's pick of 2026-12-24,
+  "Yes, one push and its "Resolved" (Recommended)"). An hour is twelve failed runs of a 5-minute watch. A slower one runs
+  again an hour after a failed run, in place of a day or six hours, so two failures an hour apart tell of it. A failed run
+  says it, never the clock: in the week to 2026-12-25 a clock alone would have pushed nine times, each for one daily or
+  six-hourly run that a reboot had cut, and this rule not once (no 5-minute watch was silent for more than 11 minutes). The
+  hour starts again when the host's unreachable finding closes, so a first failed run after a night off says nothing. A
+  push already sent keeps its finding through an outage, for its "Resolved". An incomplete run (exit 3) is fresh data: its
+  card says what it could not read. A tool whose own `tool.toml` is broken never runs, and its card says so with no push.
 - **Status.** `Engine.status()` builds the JSON that the page, `hk` and the digest share: the verdict, what needs
   you, every card with its sections, findings and buttons. Display text is built here once (the "kept quiet by
   <name>" suffix, for example), so the page and the CLI never disagree.
