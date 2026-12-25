@@ -3162,7 +3162,8 @@ or a quote mark on every line, a colour, JSON's escapes, another service's lines
 runs (`scrub.key_spans`), and only the runs are hidden, never the text between them: each line of a log keeps its time
 and its words, and the armour stays, so a reader sees that a key was there. A run is 12 or more characters of base64,
 padding counted, with both cases (hex ids, sha256 sums and overlay2 paths are one case). It is a key's when it is within
-`KEY_REACH` (4,096 characters) after a BEGIN line; after a run that starts as every DER or OpenSSH private key does,
+`KEY_REACH` (4,096 characters) after a BEGIN line (an encrypted traditional key's `DEK-Info:` header met within it
+carries the reach on: in `journalctl -o json` its first line stands four entries behind the BEGIN line); after a run that starts as every DER or OpenSSH private key does,
 which is a key's too, so a key with no BEGIN line is found from its first line; or after a key's run of 48 or more, a
 whole line (`KEY_LINE`; a key fingerprint in an ssh server's log is 43, and no key's line). An `=` that more base64
 follows is no padding, so `Version=OpenSSL` is two short words. And the same way back from an END line, so the last lines of a key are found with no BEGIN

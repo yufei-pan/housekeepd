@@ -618,6 +618,20 @@ def test_a_key_fingerprint_carries_the_walk_no_further_and_a_short_word_before_a
     assert redact(PK_HEAD + "\n" + padded) == PK_HEAD + "\n" + scrub.REDACTED
 
 
+def test_an_encrypted_keys_dek_info_line_carries_the_walk_to_its_first_line():
+    """A traditional encrypted key printed one journal entry a line, each entry long: its first line stands four entries
+    behind its BEGIN line, past the reach, and its DEK-Info line carries the walk on. A DEK-Info line with no open key
+    opens none."""
+    body = _runs(3, 36)
+    entry = lambda line: '{"_CMDLINE": "%s", "MESSAGE": "%s"}\n' % ("x" * (scrub.KEY_REACH // 3), line)
+    head = ["-----BEGIN RSA " "PRIVATE KEY-----", "Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-256-CBC," + "0A1B" * 8, ""]
+    text = "".join(map(entry, head + body + ["-----END RSA " "PRIVATE KEY-----"]))
+    out = redact(text)
+    assert _shows(body, out) == [] and _streamed_lines(text) == out
+    alone = "".join(map(entry, head[2:] + body))
+    assert redact(alone) == alone and _streamed_lines(alone) == alone
+
+
 def test_text_that_names_a_begin_line_keeps_its_words():
     for last in ("last deploy: 3e79b19fb11d9bf272d063182ef39cdb7162cc20", "image id 3E79B19FB11D9BF272D063182EF39CDB",
                  "the word internationalization", "sha256:" + "0123456789abcdef" * 4):
@@ -1192,14 +1206,12 @@ def test_a_key_cut_short_or_folded_narrower_shows_no_line(t):
 def test_a_whole_key_streamed_a_line_at_a_time_is_the_stored_copy(t):
     """The live stream of a key with its BEGIN line, a line per call as the runner feeds it, is redact() of the whole
     text in every shape of hk_keygen.shapes() and in journalctl's four forms at their largest real entries
-    (hk_keygen.LARGEST_JSON), as is and with CRLF. Not the traditional encrypted key in those four forms: its headers put
-    the first body line four entries behind the BEGIN line, past KEY_REACH, so only its END line hides it."""
+    (hk_keygen.LARGEST_JSON), as is and with CRLF. The traditional encrypted key too: its headers put the first body line
+    four entries behind the BEGIN line, and its DEK-Info line carries the reach there."""
     _ready()
     shapes, missed = dict(hk_keygen.shapes(), **{n + " (largest)": f for n, f in hk_keygen.JOURNAL_LARGEST.items()}), []
     for i, key in enumerate(_p1_keys(t)[:2]):
         for sn, sf in shapes.items():
-            if t == "trad_rsa2048_enc" and sn.partition(" ")[0] in hk_keygen.JOURNAL_LARGEST:
-                continue
             for vn in ("as-is", "crlf"):
                 text = "before line\n" + hk_keygen.VARIANTS[vn](sf(key)) + "after line\n"
                 if _streamed_lines(text) != redact(text):

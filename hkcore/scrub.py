@@ -229,7 +229,8 @@ _KEY_START = re.compile(
 _KEY_PARTS = re.compile(
     r"-----(BEGIN|END) ([A-Z0-9 ]+)-----"
     r"|(?:\\[nrt]|(?<![A-Za-z0-9+/]))((?=[A-Za-z0-9+/=]{12})(?![A-Za-z0-9+/]{1,11}+=[A-Za-z0-9+/])"
-    r"(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])[A-Za-z0-9+/]++={0,2})")
+    r"(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])[A-Za-z0-9+/]++={0,2})"
+    r"|DEK-Info:")    # an encrypted traditional key's header, between its BEGIN line and its first line
 # A run this long is a key's line, so the walk goes on from it. 48: over a key fingerprint's 43 characters, which are no
 # key's line and stand all through an ssh server's log; a key's own lines are 64 (PEM) or 70 (OpenSSH).
 KEY_LINE = 48
@@ -249,6 +250,9 @@ def key_spans(text, left=0):
         if m.group(1):    # any other armour line ends a key's reach: a certificate after a key stays readable
             reach = m.end() + KEY_REACH if m.group(1) == "BEGIN" and "PRIVATE KEY" in m.group(2) else 0
             continue
+        if not m.group(3):    # DEK-Info: an open key's reach goes on from it (in a journal each header is an entry)
+            reach = m.end() + KEY_REACH if m.start() < reach else reach
+            continue
         x, y = m.span(3)
         starts = _KEY_START.match(text, x)
         if starts or x < reach:
@@ -261,7 +265,7 @@ def key_spans(text, left=0):
             floor = m.start() - KEY_REACH if m.group(1) == "END" and "PRIVATE KEY" in m.group(2) else len(text)
             continue
         x, y = m.span(3)
-        if y > floor:
+        if m.group(3) and y > floor:
             spans.append((x, y))
             if y - x >= KEY_LINE:
                 floor = x - KEY_REACH
