@@ -655,13 +655,13 @@ class _LLMHandler(BaseHTTPRequestHandler):
 
 class FakeFeeds(ThreadingHTTPServer):
     """The public vulnerability feeds on loopback, built from what the real ones answered (tests/fixtures/cve): `osv`
-    is the base of a fake OSV.dev, `kev` and `tracker` the URLs of the two lists. No test reaches a real feed.
+    is the base of a fake OSV.dev, `kev` the URL of the known-exploited list. No test reaches a real feed.
 
     OSV answers by `hits` and `records`, each keyed (ecosystem, name, version): the IDs for a batch, the whole records
     for /v1/query. As the real one does, it pages at `page_size`, gives `{}` for a query with no hits, refuses over
     1000 queries or a family it doesn't know with a 400, and has hits for an ancient version (`ANCIENT`; two on Ubuntu), which a key in
-    `hits` overrides. `dead_pages` makes every page after the first a 500. `kev_doc` and `tracker_doc` are served as
-    they stand, padded past the floor at the start.
+    `hits` overrides. `dead_pages` makes every page after the first a 500. `kev_doc` is served as it
+    stands, padded past the floor at the start.
 
     `vulns` holds records by ID for GET /v1/vulns/<id> (replies key "/v1/vulns"), the kernel's canary's real one
     from the start (KERNEL_CANARY); an ID it lacks is a 404 whose body is the error shape OSV gives a 400: `code` and
@@ -692,10 +692,9 @@ class FakeFeeds(ThreadingHTTPServer):
         self.endless = set()    # package names whose /v1/query fails: a real one for a kernel never ends
         self.page_size = 1000
         self.dead_pages = False
-        self.replies = {"/v1/querybatch": [], "/v1/query": [], "/v1/vulns": [], "/kev": [], "/tracker": [], "/ubuntu": [],
+        self.replies = {"/v1/querybatch": [], "/v1/query": [], "/v1/vulns": [], "/kev": [], "/ubuntu": [],
                         "/redhat": []}
         self.kev_doc = padded_kev()
-        self.tracker_doc = padded_tracker()
         self.requests = []
         self._released = threading.Event()
         self._thread = None
@@ -707,10 +706,6 @@ class FakeFeeds(ThreadingHTTPServer):
     @property
     def kev(self):
         return self.osv + "/kev"
-
-    @property
-    def tracker(self):
-        return self.osv + "/tracker"
 
     @property
     def ubuntu(self):
@@ -850,8 +845,6 @@ class _FeedsHandler(BaseHTTPRequestHandler):
             return self._json(record if record is not None else '{"message":"Not Found"}', 404)    # its 404 as it came
         if path == "/kev":
             return self._json(self.server.kev_doc)
-        if path == "/tracker":
-            return self._json(self.server.tracker_doc)
         data = json.loads(body)
         return self._batch(data["queries"]) if path == "/v1/querybatch" else self._query(data)
 
@@ -923,14 +916,6 @@ def padded_kev(size=1000):
     doc["vulnerabilities"] = real + [dict(real[0], cveID="CVE-2000-%05d" % i) for i in range(size - len(real))]
     doc["count"] = len(doc["vulnerabilities"])    # the real list states its own length
     return doc
-
-
-def padded_tracker(size=1000):
-    """The captured tracker groups, padded to `size` with made-up fixed groups."""
-    real = feed_fixture("tracker.json")
-    fixed = next(g for g in real if g["status"] == "Fixed")
-    return real + [dict(fixed, name="AVG-%d" % (90000 + i), packages=["filler-%d" % i])
-                   for i in range(size - len(real))]
 
 
 class FakeNtfy(ThreadingHTTPServer):

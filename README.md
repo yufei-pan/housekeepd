@@ -91,7 +91,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
 | `guests` | Proxmox VMs and containers on a host |
 | `inventory` | what is on each host, every 6 hours: packages, what runs from no package, hand-written units, named folders, containers, and what each exposes; housekeepd keeps the rows as the host's history |
-| `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record (the running kernel of a pacman host by the known-exploited list's kernel entries, and of a RHEL-family host by Red Hat's record of each for its main product, which Rocky and Alma follow, an entry Red Hat doesn't judge for its release counted as not judged; a RHEL host on extended support may see a kernel flaw it already fixed shown as open, naming the main release's newer build or, where the main product says the flaw stands, no build ("no fix yet" with Red Hat's word, or "no fix" for Will not fix and Out of support scope), until it runs the main release's fix, once Red Hat lists one there); pushes only what is known exploited and runs, or remote, no login and high impact on an exposed program, and on Ubuntu not what Ubuntu's own record says this release doesn't have (or, for an exposed one, hasn't triaged yet); its card is one summary line (counting what it could not tell), the findings, and two lines where they apply (a source that didn't answer; a known-exploited push Debian rates unimportant), and its detail names the rest |
+| `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record (no feed covers a pacman host's packages, so its card says they are not asked; the running kernel of a pacman host is judged by the known-exploited list's kernel entries, and that of a RHEL-family host by Red Hat's record of each for its main product, which Rocky and Alma follow, an entry Red Hat doesn't judge for its release counted as not judged; a RHEL host on extended support may see a kernel flaw it already fixed shown as open, naming the main release's newer build or, where the main product says the flaw stands, no build ("no fix yet" with Red Hat's word, or "no fix" for Will not fix and Out of support scope), until it runs the main release's fix, once Red Hat lists one there); pushes only what is known exploited and runs, or remote, no login and high impact on an exposed program, and on Ubuntu not what Ubuntu's own record says this release doesn't have (or, for an exposed one, hasn't triaged yet); its card is one summary line (counting what it could not tell), the findings, and two lines where they apply (a source that didn't answer; a known-exploited push Debian rates unimportant), and its detail names the rest |
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
 | `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files, new ssh login addresses, disks filling fast (from the host card's fill samples over 6 h; a filesystem whose trend it can't know, as one the host card could not read in the last 15 min, holds its finding) |
 | `journal`, `unit-status` | read-only evidence the triage model may ask for |
@@ -1411,8 +1411,6 @@ Each is explained in `docs/limitations.md`.
 - A container with a kernel package installed (pacman or apt) gets a reboot note with a Reboot button on every run:
   it runs on its host's kernel, which none of its own kernels match, and a tap reboots the container and the note
   comes back.
-- On a pacman host the tracker's kernel groups are matched to the installed kernel package, not the running kernel:
-  they count on the card, and a known-exploited one pushes only through the known-exploited list's own kernel entries.
 - On a pacman host a known-exploited kernel bug whose OSV record has no version data (25 of the 37 kernel entries on
   2026-11-28, all assigned before 2024-02), or that has no OSV record, is counted on the card and named in its detail,
   never judged, so it can't push.
@@ -1593,8 +1591,9 @@ Each is explained in `docs/limitations.md`.
   Claude Code may have cancelled them.
 - The "Not asked" section of the CVE card's detail names what no feed answers for (the summary counts it: the packages
   in `Asked N of M`, the rest in `N more not asked`, but the kinds of thing never asked, a Go binary's dependencies and
-  language packages inside containers, which it only names), and a record with no rating is counted, never clear; no
-  automatic match can push for these. A finding still open on a kept container that joins it (its package list is gone or
+  language packages inside containers, which it only names; on a pacman host such as Arch Linux that is every package,
+  which the summary says in words), and a record with no rating is counted, never clear; no automatic match can push for
+  these. A finding still open on a kept container that joins it (its package list is gone or
   can't be read, or the feed went silent on its release) stays open until the watch can ask about the container again: a
   Resolve on it answers that the check could not tell, and an Expected tap closes it.
 - A CVE push can be off target, or stale after a vendor patch, and one CVE on three hosts, or on three things to fix on

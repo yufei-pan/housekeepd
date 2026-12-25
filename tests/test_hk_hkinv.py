@@ -1283,7 +1283,6 @@ def test_maps_are_read_whole_whatever_their_length(tmp_path):
 
 DEBIAN_INFO = hkinv.OsInfo("debian", "13", "", "Debian 13")
 ROCKY_INFO = hkinv.OsInfo("rocky", "9.8", "rhel centos fedora", "Rocky 9.8")
-ROLLING_INFO = hkinv.OsInfo("rolling", "", "", "Rolling")    # pacman: neither dpkg's family nor rpm's
 
 
 def test_machines_by_dpkg_and_rpm_in_one_call_and_unanswered_names_say_so():
@@ -1296,16 +1295,6 @@ def test_machines_by_dpkg_and_rpm_in_one_call_and_unanswered_names_say_so():
     assert hkinv.machines({"libfoo1:amd64", "foo-php"}, DEBIAN_INFO, run) == ({"libfoo1:amd64": {"amd64"}, "foo-php": {"all"}}, True)
     assert calls[0][:3] == ["dpkg-query", "-W", "-f=${binary:Package}\\t${Architecture}\\n"]
     assert hkinv.machines({"kernel", "foo", "gone"}, ROCKY_INFO, run) == ({"kernel": {"x86_64"}, "foo": {"noarch"}}, False)
-
-
-def test_machines_on_pacman_are_read_from_its_own_records(tmp_path):
-    local = tmp_path / "var/lib/pacman/local"
-    for folder, name, machine in [("foo-1:2.0-1", "foo", "any"), ("foo-bar-1.0-1", "foo-bar", "x86_64"), ("odd-1-1", "other", "any")]:
-        (local / folder).mkdir(parents=True)
-        (local / folder / "desc").write_text("%%NAME%%\n%s\n\n%%VERSION%%\n1\n\n%%ARCH%%\n%s\n\n" % (name, machine))
-    assert hkinv.machines({"foo", "foo-bar"}, ROLLING_INFO, None, str(tmp_path)) == ({"foo": {"any"}, "foo-bar": {"x86_64"}}, True)
-    assert hkinv.machines({"odd"}, ROLLING_INFO, None, str(tmp_path)) == ({}, False)    # its record names another
-    assert hkinv.machines({"foo"}, ROLLING_INFO, None, str(tmp_path / "none")) == ({}, False)
 
 
 def test_container_package_files_name_the_sources_whose_packages_are_all_architecture_independent(tmp_path):

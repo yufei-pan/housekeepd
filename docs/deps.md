@@ -138,8 +138,8 @@ rule, and a shape it doesn't know is "not answered", never "no vulnerabilities".
 - **What a read may cost.** An answer over `BODY_MAX` (32 MiB; `cvefeeds.TooBig` for a `/v1/query` one, which costs that package alone: the tool reads
   its IDs one by one and says `ratings of <name>`) or past `ANSWER_S` (120 s, however slowly it trickles),
   and a run past `RUN_MAX` (320 MiB, all reads of one `Feeds`), are not answered. Sizes seen on 2026-11-06: the largest
-  answer was a 1000-query batch of one query repeated, 19.4 MB; the largest to one real question 1.4 MB; KEV 1.8 MB,
-  the tracker 0.9 MB; a run of both lists, the longest paged question and 50 of those details about 73 MB. Peak
+  answer was a 1000-query batch of one query repeated, 19.4 MB; the largest to one real question 1.4 MB; KEV 1.8 MB;
+  a run of that list, the longest paged question and 50 of those details about 72 MB. Peak
   memory on Python 3.9, a hostile feed sending objects of one 18-byte ID each, measured under a cap: one page just under
   `BODY_MAX` peaks at 624 MiB, batch or detail; a feed that never ends is stopped by the budget at 1.8 GiB for
   `querybatch` pages (8 s) and 5.6 GiB for `/v1/query` pages (18 s), since detail records are kept whole. That is one
@@ -160,23 +160,6 @@ rule, and a shape it doesn't know is "not answered", never "no vulnerabilities".
   an operator keeps.
 - **Pitfall:** OSV compares by the distro's record, so ask with the source package and its full version. An upstream
   version against an upstream range misses every backport.
-
-## The Arch Linux tracker
-
-- **What we use:** `https://security.archlinux.org/issues/all.json`, one list of about 2400 groups (900 KB) with
-  `name`, `packages`, `status`, `severity`, `affected`, `fixed` and `issues`. The host's own `vercmp` compares versions.
-- **`fixed` null means no fix exists.** Under any status but `Unknown` and `Not affected`, every installed
-  version is open, whatever `affected` says: that is only the version the group was filed against. Under `Unknown` it
-  is *undecided*, not a hit (see below).
-- **`Unknown` status means the tracker hasn't decided,** and such a group may even have a `fixed` (13 of 15; 4 are High
-  and 4 hold KEV CVEs). A version below a real `fixed` is a hit whatever the status word, since `fixed` is the tracker's
-  own answer. An `Unknown` group with no fix is *undecided*: `vercmp_open` hands back its name, for a card to count.
-- **`Not affected` wins over everything else in the group,** a `fixed` value (78 groups) or a `Critical` severity
-  included.
-- **Stale open groups.** Many `Vulnerable` groups with no fix are long-standing, and name a version far behind what is
-  installed. They are what the tracker says, so they count; don't read one as news.
-- **Pitfall:** `severity` is `Unknown` on some groups with a real fix. A new `status` or `severity` word makes the whole
-  list not answered, because a word we can't read must not pass as "not open".
 
 ## CISA KEV
 
@@ -373,11 +356,7 @@ Facts in this section were measured on 2026-12-12 and 2026-12-13, from this proj
   (`minimal`) has no cache folder at all. By dnf's API docs `from_repo` is an empty string when its history has no record
   (a package installed with `rpm -i`, or from before the history): the line is `name<TAB>`, read as no repository, not as
   a failed read **[from docs and source, not run on a real dnf]**. `rpm -qa` also lists `gpg-pubkey` once per signing key:
-  keys, not packages. `pacman -Sl` prints `repo name version [installed]` (the marker is translated, so the tool reads any
-  trailing bracket); installed packages are in `core` and `extra`, and `pacman -Qm` lists the foreign ones. A repository
-  holding the package at another version than the installed one prints it too, as `[installed: <version>]` (pacman 7.0.0
-  `print_installed`), so a package in two repositories appears twice; a plain `[installed]` is the one holding that very
-  version. Cuts of both are in `tests/fixtures/cve/`.
+  keys, not packages. A cut of it is in `tests/fixtures/cve/`.
 - **Pitfall:** `-C` reads the cache only, so its answer is as old as the cache. A line the parser doesn't know is not
   answered, since dnf may be saying it couldn't look. The cache's age is the newest file in any
   `/var/cache/dnf/<repository>/repodata`, since dnf touches one there when a repository hasn't changed **[not verified

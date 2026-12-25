@@ -1,5 +1,5 @@
-"""The public vulnerability feeds, for the CVE tool (Python 3.9; standard library only): OSV.dev, CISA's KEV list, the
-tracker, Ubuntu's and Red Hat's own records of a CVE, and the text dnf prints; and the rules that judge a running kernel
+"""The public vulnerability feeds, for the CVE tool (Python 3.9; standard library only): OSV.dev, CISA's KEV list,
+Ubuntu's and Red Hat's own records of a CVE, and the text dnf prints; and the rules that judge a running kernel
 by the list's kernel entries: from OSV's record of each and the upstream version its release starts with, or from Red
 Hat's record of each for one release of Red Hat Enterprise Linux.
 
@@ -18,7 +18,6 @@ import urllib.request
 
 OSV_URL = "https://api.osv.dev"
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
-TRACKER_URL = "https://security.archlinux.org/issues/all.json"
 UBUNTU_URL = "https://ubuntu.com/security/cves"    # + /<CVE>.json
 REDHAT_URL = "https://access.redhat.com/hydra/rest/securitydata/cve"    # + /<CVE>.json: Red Hat's Security Data API.
 #   The list's 38 kernel entries were answered with 29 bytes (a 404) to 75 KB, the smallest record 0.7 KB, 415 KB in all,
@@ -26,11 +25,11 @@ REDHAT_URL = "https://access.redhat.com/hydra/rest/securitydata/cve"    # + /<CV
 USER_AGENT = "housekeepd-cve"
 
 BATCH_MAX = 1000    # queries OSV takes in one querybatch, canaries included: 1001 is a 400 [measured 2026-11-06]
-FEED_FLOOR = 1000    # entries KEV or the tracker must hold: both have well over this, and an empty list says nothing
+FEED_FLOOR = 1000    # entries KEV must hold: it has well over this (1768 in the capture), and an empty list says nothing
 MAX_PAGES = 100    # pages of one question; the longest seen is 15, so more is a feed going round in circles
 # Sizes, from the 2026-11-06 captures: the largest answer OSV gave was 1000 queries of one query repeated, 19.4 MB;
 # one real question's largest is 1.4 MB (59 Ubuntu records), the longest paged one 15 pages and about 1.5 MB, KEV is
-# 1.8 MB and the tracker 0.9 MB. A real run is both lists, that paged question and some 50 detail reads: about 73 MB.
+# 1.8 MB. A real run is that list, that paged question and some 50 detail reads: about 72 MB.
 BODY_MAX = 32 << 20    # bytes of one answer: 23 times the largest real question, and over the 19.4 MB probe
 RUN_MAX = 320 << 20    # bytes one Feeds reads in all, tries and pages included: over 4 times the real run
 ANSWER_S = 120    # seconds for one whole answer: a 19 MB one took 21
@@ -62,9 +61,6 @@ CANARY_MIN = {"Ubuntu": 2}    # hits a canary needs, by family; 1 for the rest
 # treats a release silent while it is set as not answered.
 CONTROL = "Go"
 
-TRACKER_STATUS = {"Vulnerable", "Testing", "Fixed", "Not affected", "Unknown"}
-TRACKER_SEVERITY = {"Critical", "High", "Medium", "Low", "Unknown"}
-TRACKER_NOT_OPEN = {"Not affected"}    # the tracker says so; an `Unknown` group is judged by its fix, in vercmp_open
 # Ubuntu's words for a source package in one release (docs/deps.md); any other is no answer
 UBUNTU_STATUSES = {"not-affected", "DNE", "needs-triage", "needed", "pending", "deferred", "released", "ignored"}
 # Red Hat's words for a package in the base product its record lists no fix for (docs/deps.md, "Red Hat's CVE records"):
@@ -94,7 +90,6 @@ _DISTRO_CVE = re.compile(r"(?:DEBIAN-|UBUNTU-|ALPINE-)?(CVE-[0-9]{4}-[0-9]{4,})"
 _BATCH_KEYS = frozenset({"results"})
 _PAGE_KEYS = frozenset({"vulns", "next_page_token"})    # the keys of a result and of a /v1/query answer, and no others
 _OSV_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
-_AVG = re.compile(r"AVG-[0-9]+")    # ASCII digits, as for a CVE ID above: `\d` takes other scripts' too
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _NOTICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*")
 _DNF_SAYS = re.compile(r"Security: \S+ is (?:an installed security update|the currently running version)")
@@ -120,14 +115,12 @@ KERNEL_PRODUCTS = ("Kernel", "Android Kernel")    # the list's own words for the
 #   Microkernel` are other products (read 2026-11-20 and 2026-11-28)
 KERNEL_ECOSYSTEM, KERNEL_NAME = "Linux", "Kernel"    # OSV's names for it in the kernel's own CVE authority's records
 KERNEL_CANARY = ("CVE-2026-31431", "6.19.11")    # a kernel entry on the list whose record must read open at this version:
-#   its spans run 6.19.0 to 6.19.12 (read 2026-11-20 and 2026-11-28), and it is the one kernel bug both the tracker and
-#   the list name. Not so, and the list's naming or OSV's record shape changed: the kernel was not asked
+#   its spans run 6.19.0 to 6.19.12 (read 2026-11-20 and 2026-11-28). Not so, and the list's naming or OSV's record shape changed: the kernel was not asked
 _RELEASE = re.compile(r"([0-9]+\.[0-9]+\.[0-9]+)(?![0-9.])(?!-rc)")    # ASCII digits: `\d` takes other scripts' too
 _KERNEL_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){0,3}")    # a 2.4 or 2.6 stable release has four numbers (OSV's
 #   record of CVE-2026-46303 has a first range from a four-number `2.6.32` release to `2.6.33`, read 2026-11-28); a release since 3.0 has three
 _KERNEL_EVENTS = ("introduced", "fixed", "last_affected")
 
-Hit = namedtuple("Hit", "group cve_ids severity package fixed")
 UbuntuStatus = namedtuple("UbuntuStatus", "status fixed")    # fixed: the version of a `released`, else None
 KernelVerdict = namedtuple("KernelVerdict", "open fixed")    # fixed: the versions that end the spans holding it
 RedHatKernel = namedtuple("RedHatKernel", "fixes states")    # fixes: the base product's version-releases; states: its
@@ -263,18 +256,6 @@ def _good_kev(entry):
             and isinstance(entry.get("dateAdded"), str) and bool(_DATE.fullmatch(entry["dateAdded"])))
 
 
-def _good_group(group):
-    if not isinstance(group, dict):
-        return False
-    name, fixed = group.get("name"), group.get("fixed")
-    status, severity, issues = group.get("status"), group.get("severity"), group.get("issues")
-    return (isinstance(name, str) and bool(_AVG.fullmatch(name))
-            and isinstance(status, str) and status in TRACKER_STATUS
-            and isinstance(severity, str) and severity in TRACKER_SEVERITY
-            and isinstance(group.get("affected"), str) and "fixed" in group and (fixed is None or _is_text(fixed))
-            and _texts(group.get("packages")) and _texts(issues) and all(_CVE.fullmatch(i) for i in issues))
-
-
 def _at_floor(count):
     if count < FEED_FLOOR:
         raise NotAnswered("%d entries, under the floor of %d" % (count, FEED_FLOOR))
@@ -311,7 +292,7 @@ class Feeds:
     read and `deadline` the whole answer, so a feed that trickles can't hold a run. `budget` is the bytes this object
     may read in all; `left` is what remains of it."""
 
-    def __init__(self, osv=OSV_URL, kev=KEV_URL, tracker=TRACKER_URL,
+    def __init__(self, osv=OSV_URL, kev=KEV_URL,
                  timeout=30,    # seconds urllib waits on one socket step (connect, first byte, a read). `deadline` is only
                  #   checked between reads, so without it a stalled read hangs the run until the tool's 10-minute limit,
                  #   which fails the whole run. 30 s covers every Ubuntu record measured on 2026-11-11: 22 real hits, 14
@@ -319,7 +300,7 @@ class Feeds:
                  #   records, median 0.8 s, p95 3.4 s, max 4.6 s. The slow tail looks like a large record on a cold cache (an
                  #   inference from the timings, not measured), and the next try is fast
                  tries=3, pause=time.sleep, budget=None, deadline=ANSWER_S, ubuntu=UBUNTU_URL, redhat=REDHAT_URL):
-        self.osv_url, self.kev_url, self.tracker_url, self.ubuntu_url = osv.rstrip("/"), kev, tracker, ubuntu.rstrip("/")
+        self.osv_url, self.kev_url, self.ubuntu_url = osv.rstrip("/"), kev, ubuntu.rstrip("/")
         self.redhat_url = redhat.rstrip("/")
         self.timeout, self.tries, self.pause, self.deadline = timeout, tries, pause, deadline
         self.left = RUN_MAX if budget is None else budget
@@ -539,17 +520,6 @@ class Feeds:
     def kev(self):
         """The known-exploited list: CVE id to its entry as CISA wrote it."""
         return self._tried(self._kev_once)
-
-    def _tracker_once(self):
-        groups = self._fetch(self.tracker_url)
-        if not isinstance(groups, list) or not all(_good_group(g) for g in groups):
-            raise NotAnswered("a list of an unknown shape")
-        _at_floor(len(groups))
-        return groups
-
-    def tracker_groups(self):
-        """Every group on the tracker, as it wrote them. `Unknown` ones stay in the list; vercmp_open reads them."""
-        return self._tried(self._tracker_once)
 
 
 def _vector(score):
@@ -898,30 +868,3 @@ def is_cve(text):
 def is_version(text):
     """True for text in the shape of a dpkg version, safe to hand to dpkg as one."""
     return isinstance(text, str) and bool(_DEB_VERSION.fullmatch(text))
-
-
-def vercmp_open(groups, installed, vercmp):
-    """(hits, undecided) for the tracker's groups on a host. `installed` maps a package name to its version;
-    `vercmp(a, b)` compares two versions as the host's package manager does, below zero when a is older.
-
-    A version below a group's real `fixed` is a Hit whatever the status word, `Unknown` included: the fix is the
-    tracker's own answer. `fixed: null` means no fix exists, so every version is open (unless the status is `Unknown`:
-    see below), and `affected` is only the version the group was filed against. `Not affected` is neither, whatever else the group says. An `Unknown` group
-    with no fix is the tracker not deciding: its name goes in `undecided`, once, for a card to count."""
-    hits, undecided = [], []
-    for group in groups:
-        if group["status"] in TRACKER_NOT_OPEN:
-            continue
-        fixed = group["fixed"]
-        for package in group["packages"]:
-            version = installed.get(package)
-            if version is None:
-                continue
-            if fixed is not None:
-                if vercmp(version, fixed) < 0:
-                    hits.append(Hit(group["name"], group["issues"], group["severity"], package, fixed))
-            elif group["status"] != "Unknown":
-                hits.append(Hit(group["name"], group["issues"], group["severity"], package, None))
-            elif group["name"] not in undecided:
-                undecided.append(group["name"])
-    return hits, undecided

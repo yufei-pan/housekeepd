@@ -242,7 +242,7 @@ def host(tmp_path):
 
 def go(tool, host, fake, argv=(), **feeds):
     out = io.StringIO()
-    made = cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, tracker=fake.tracker, ubuntu=fake.ubuntu, redhat=fake.redhat,
+    made = cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, ubuntu=fake.ubuntu, redhat=fake.redhat,
                           pause=lambda s: None, **feeds)
     rc = tool.main(list(argv), run=host, feeds=made, out=out, root=str(host.root))
     return Out(rc, out.getvalue())
@@ -1983,65 +1983,23 @@ def pacman_host(host, packages="openssl 3.6.5-1\nwebd 1.0-1\nmine 0.1-1\nvkvm 1.
     host.put("etc/os-release", "ID=rolling\nPRETTY_NAME=Rolling\n")
     host.answers[("uname",)] = (0, release + "\n", "")
     host.answers[("pacman", "-Q")] = (0, packages, "")
-    host.answers[("pacman", "-Sl")] = (0, (HK / "tests/fixtures/cve/pacman-sl.txt").read_text(), "")
     host.answers[("pacman", "-Qm")] = (0, "mine 0.1-1\n", "")
     host.answers[("pacman", "-Qo")] = (0, PACMAN_OWNERS, "")
-    host.answers[("vercmp",)] = (0, "-1\n", "")
-    for name, version in (line.split() for line in packages.splitlines()):    # pacman's own records: what each is built for
-        host.put("var/lib/pacman/local/%s-%s/desc" % (name, version), "%%NAME%%\n%s\n\n%%ARCH%%\nx86_64\n" % name)
 
 
-def group(name, packages, cves, status="Vulnerable", severity="High", fixed=None):
-    return {"name": name, "packages": packages, "status": status, "severity": severity, "affected": "1.0-1",
-            "fixed": fixed, "issues": cves}
-
-
-def test_pacman_uses_the_tracker(tool, host, fake):
+def test_a_pacman_hosts_packages_are_not_asked_and_the_card_says_so_by_the_systems_name(tool, host, fake, tmp_path):
+    """No feed covers them, so the card never reads as if they were clear; its Go programs are asked, and its kernel (below)."""
     pacman_host(host)
-    fake.tracker_doc = [group("AVG-1", ["openssl"], [A], fixed="3.6.6-1"), group("AVG-2", ["webd"], [B], status="Unknown")] + \
-        fake.tracker_doc
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 0 and not r.findings and not fake.batches()
+    assert r.card[0].startswith("Asked 0 of 4; no feed covers Rolling, so its packages are not asked; 0 known CVEs, ")
+    assert r.not_asked() == ["4 Rolling"]
+    assert not [c for c in host.calls if c[0] == "vercmp" or c[:2] in (["pacman", "-Sl"], ["pacman", "-Qlq"])]
+    exe = go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A], fixed="1.2.4"))
+    host.answers[("pacman", "-Qo")] = (1, PACMAN_OWNERS, "error: No package owns %s\n" % exe)
     fake.add_kev(A)
-    host.answers[("pacman", "-Qlq")] = (0, "/usr/lib/libssl.so.3\n", "")
-    host.running(50, "/usr/bin/x", maps=["/usr/lib/libssl.so.3"])
-    host.answers[("pacman", "-Qo")] = (0, PACMAN_OWNERS + "/usr/bin/x is owned by other 1-1\n", "")
-    r = go(tool, host, fake, ["--detail"])
-    assert not fake.batches()
-    assert r.rc == 0 and r.findings[kev_key("openssl")].text.endswith(": openssl 3.6.5-1; fixed in 3.6.6-1")
-    assert "; 1 undecided" in r.card[0] and "Asked 3 of 4" in r and "1 packages no repository has" not in r
-    assert "1 package no repository has" in r and "0 known CVEs" not in r
-    assert r.not_asked()[0] == "1 vendor-kvm"    # only core, extra and multilib are the tracker's
-
-
-def test_pacman_tracker_severity_rates_an_exposed_program(tool, host, fake):
-    pacman_host(host)
-    fake.tracker_doc = [group("AVG-1", ["webd"], [A]), group("AVG-2", ["webd"], [B], severity="Low"),
-                        group("AVG-3", ["webd"], [C], severity="Unknown")] + fake.tracker_doc
-    host.proc(50, "/usr/sbin/webd")
-    host.answers[("pacman", "-Qo")] = (0, PACMAN_OWNERS + "/usr/sbin/webd is owned by webd 1.0-1\n", "")
-    host.ss = listener("0.0.0.0", 443, "webd", 50)
-    r = go(tool, host, fake, ["--detail"])
-    assert list(r.findings) == [net_key("webd")] and "webd: 1 unrated" in r
-
-
-def test_a_pacman_that_cannot_list_its_repositories_is_not_answered_but_asks_the_tracker(tool, host, fake):
-    pacman_host(host)
-    host.answers[("pacman", "-Sl")] = (1, "", "error: failed\n")
-    fake.tracker_doc = [group("AVG-1", ["openssl"], [A], fixed="3.6.6-1")] + fake.tracker_doc
-    fake.add_kev(A)
-    host.answers[("pacman", "-Qlq")] = (0, "/usr/lib/libssl.so.3\n", "")
-    host.running(50, "/usr/bin/x", maps=["/usr/lib/libssl.so.3"])
-    host.answers[("pacman", "-Qo")] = (0, PACMAN_OWNERS + "/usr/bin/x is owned by other 1-1\n", "")
-    r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 3 and "pacman did not answer" in r.findings["cve:not-asked"].text
-    assert kev_key("openssl") in r.findings and "Asked 4 of 4" in r    # the tracker was asked of every package
-    assert r.not_asked() == ["package origins not read"] and "more not asked" not in "\n".join(r.card)
-
-
-def test_a_package_the_distribution_holds_is_asked_whatever_testing_repository_lists_it_first(tool, host, fake):
-    pacman_host(host)
-    host.answers[("pacman", "-Sl")] = (0, "core-testing openssl 3.6.5-1 [installed]\n" + (HK / "tests/fixtures/cve/pacman-sl.txt").read_text(), "")
-    r = go(tool, host, fake, ["--detail"])
-    assert "Asked 3 of 4" in r and "core-testing" not in r    # nor in --detail's Not asked
+    r = go(tool, host, fake)
+    assert kev_key("program/server") in r.findings and "so its packages are not asked; 1 known exploited, " in r.card[0]
 
 
 # -- the running kernel of a pacman host, by the known-exploited list's kernel entries (R60) -----------------------------
@@ -2082,7 +2040,7 @@ def test_a_pacman_kernel_past_every_fix_has_no_finding_and_its_line_counts_the_e
     pacman_host(host)
     kernel_list(fake)
     r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and not r.findings and "none known exploited" in r
+    assert r.rc == 0 and not r.findings and "none known exploited" not in r    # its packages were not asked
     assert ("Running kernel 7.2.14: none of the 12 known-exploited kernel CVEs with version data is open; 25 more have "
             "none and are not judged") in r
     assert sorted(kernel_reads(fake)) == sorted(kernel_records()) and kernel_reads(fake)[0] == KERNEL_CANARY
@@ -2129,37 +2087,6 @@ def test_the_kernels_key_holds_through_an_upgrade_that_replaces_its_package(tool
         pacman_host(host, "openssl 3.6.5-1\n%s\n" % installed, release=release)
         keys.append(set(go(tool, host, fake).findings))
     assert keys[0] == keys[1] == {CANARY_KEY}
-
-
-def tracker_kernel_group(host, fake, installed="linux 6.19.10.arch1-1"):
-    """The tracker's real kernel group for the canary (AVG-2908, fixed in 6.19.12-1), and the installed `linux` below
-    it: its file list read, and nothing runs it."""
-    host.answers[("pacman", "-Q")] = (0, "openssl 3.6.5-1\n%s\n" % installed, "")
-    host.answers[("pacman", "-Sl")] = (0, (HK / "tests/fixtures/cve/pacman-sl.txt").read_text()
-                                       + "core %s [installed]\n" % installed, "")
-    name, version = installed.split()
-    host.put("var/lib/pacman/local/%s-%s/desc" % (name, version), "%%NAME%%\n%s\n\n%%ARCH%%\nx86_64\n" % name)
-    host.answers[("pacman", "-Qlq")] = (0, "/usr/lib/modules/6.19.10-arch1-1/vmlinuz\n", "")
-    fake.tracker_doc = [group("AVG-2908", ["linux", "linux-lts", "linux-zen", "linux-hardened"], [KERNEL_CANARY],
-                              status="Fixed", fixed="6.19.12-1")] + fake.tracker_doc
-
-
-def test_the_trackers_kernel_group_counts_and_makes_no_finding_by_itself(tool, host, fake):
-    pacman_host(host)
-    tracker_kernel_group(host, fake)
-    r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and not r.findings
-    assert "1 known exploited, no service runs any" in r and r.metrics["kev"] == 1
-    assert "%s (Linux Kernel): linux" % KERNEL_CANARY in r.text.split("**Known exploited, no service runs it**")[1]
-    assert ["vercmp", "6.19.10.arch1-1", "6.19.12-1"] in host.calls
-
-
-def test_the_tracker_and_the_list_open_on_one_kernel_cve_are_one_finding(tool, host, fake):
-    pacman_host(host, release="6.19.10-arch1-1")
-    tracker_kernel_group(host, fake)
-    r = go(tool, host, fake)
-    assert list(r.findings) == [CANARY_KEY] and "1 known exploited, 1 of them running" in r
-    assert r.findings[CANARY_KEY].text.endswith(": linux 6.19.10; fixed in 6.19.12")
 
 
 def test_entries_with_no_record_or_no_version_data_are_counted_and_named_not_judged(tool, host, fake):
@@ -2256,8 +2183,8 @@ def test_kev_not_answering_reads_no_kernel_record(tool, host, fake):
 def test_a_release_with_no_upstream_version_is_not_asked(tool, host, fake, release):
     pacman_host(host, release=release)
     r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and r.not_asked() == ["1 vendor-kvm", "the running kernel"] and kernel_reads(fake) == []
-    assert "Running kernel" not in r and "; 1 more not asked; " in r.card[0]    # vendor-kvm: in Asked's total
+    assert r.rc == 0 and r.not_asked() == ["4 Rolling", "the running kernel"] and kernel_reads(fake) == []
+    assert "Running kernel" not in r and "; 1 more not asked; " in r.card[0]    # the packages: in Asked's total
 
 
 def test_a_pacman_uname_that_fails_is_the_running_kernel_not_answering(tool, host, fake):
@@ -2288,12 +2215,12 @@ def test_the_kernels_records_are_read_before_a_batch_that_spends_the_budget(tool
     pacman_host(host, release="6.19.10-arch1-1")
     docker(host, [ctr("one", pid=70)])
     host.proc(70, "/usr/sbin/app", root=host.container_root("c"))
-    small = sum(len(json.dumps(doc)) for doc in (fake.kev_doc, fake.tracker_doc, fake.vulns[KERNEL_CANARY]))
+    small = sum(len(json.dumps(doc)) for doc in (fake.kev_doc, fake.vulns[KERNEL_CANARY]))
     fake.replies["/v1/querybatch"] = [("raw", b" " * (1 << 20) + b"{}")] * 3
     r = go(tool, host, fake, ["--detail"], budget=small + (1 << 16))
     assert r.rc == 3 and "budget" in r.findings["cve:not-asked"].text
     assert CANARY_KEY in r.findings and "Running kernel 6.19.10: 1 of the 1" in r
-    assert [q[1] for q in fake.requests][:4] == ["/kev", "/tracker", "/v1/vulns/" + KERNEL_CANARY, "/v1/querybatch"]
+    assert [q[1] for q in fake.requests][:3] == ["/kev", "/v1/vulns/" + KERNEL_CANARY, "/v1/querybatch"]
 
 
 # -- the running kernel of a RHEL-family host, by Red Hat's record of each of the list's kernel entries ----------------
@@ -2857,23 +2784,6 @@ def test_an_expected_rhel_kernel_member_prints_no_finding_and_counts(tool, host,
     redhat_list(fake, BUG)
     r = go(tool, host, fake, ["expected=" + BUG_KEY])
     assert r.rc == 0 and not r.findings and "1 expected" in r
-
-
-def test_vercmp_that_fails_is_the_tracker_not_answering(tool, host, fake):
-    pacman_host(host)
-    host.answers[("vercmp",)] = (127, "", "not found")
-    fake.tracker_doc = [group("AVG-1", ["openssl"], [A], fixed="3.6.6-1")] + fake.tracker_doc
-    r = go(tool, host, fake)
-    assert r.rc == 3 and "the tracker did not answer" in r.findings["cve:not-asked"].text
-
-
-def test_a_tracker_group_with_no_fixed_key_is_exit_3_with_a_note_not_a_crash(tool, host, fake):
-    pacman_host(host)
-    bare = group("AVG-1", ["openssl"], [A], fixed="3.6.6-1")
-    del bare["fixed"]
-    fake.tracker_doc = [bare] + fake.tracker_doc
-    r = go(tool, host, fake)
-    assert r.rc == 3 and "the tracker did not answer" in r.findings["cve:not-asked"].text
 
 
 def test_not_covered_origins_are_not_asked_and_labelled(tool, host, fake):
@@ -3455,7 +3365,8 @@ def test_one_known_cve_is_singular(tool, host, fake):
 def test_no_package_asked_is_not_none_known_exploited(tool, host, fake):
     host.put("etc/os-release", 'ID=debian\nPRETTY_NAME="Debian GNU/Linux forky/sid"\n')
     r = go(tool, host, fake)
-    assert "no package asked" in r and "none known exploited" not in r and r.rc == 0
+    assert "Asked 0 of 3; no feed covers Debian GNU/Linux forky/sid, so its packages are not asked; " in r and r.rc == 0
+    assert "none known exploited" not in r
 
 
 def test_no_package_asked_because_osv_failed_is_not_none_known_exploited(tool, host, fake):
@@ -3469,7 +3380,7 @@ def test_no_package_asked_with_other_subjects_left_is_not_none_known_exploited(t
     host.put("etc/os-release", 'ID=debian\nPRETTY_NAME="Debian GNU/Linux forky/sid"\n')
     old_container(host, fake)    # a derivative with no ecosystem: its own packages go unasked, its container is a subject
     r = go(tool, host, fake)
-    assert "Asked 0 of" in r and "no package asked" in r and "none known exploited" not in r
+    assert "Asked 0 of" in r and "so its packages are not asked" in r and "none known exploited" not in r
 
 
 def test_a_known_exploited_hit_in_a_container_outranks_no_package_asked(tool, host, fake):
@@ -3479,7 +3390,7 @@ def test_a_known_exploited_hit_in_a_container_outranks_no_package_asked(tool, ho
     libc_on_kev(fake)
     r = go(tool, host, fake)    # the host's own packages go unasked, the container was asked and answered
     head = r.text.splitlines()[0]
-    assert head.startswith("Asked 0 of") and "; 1 known exploited, " in head and "no package asked" not in head
+    assert head.startswith("Asked 0 of") and "so its packages are not asked; 1 known exploited, " in head
     assert kev_key("container/webapp") in r.findings
 
 
@@ -3552,7 +3463,7 @@ def test_the_lists_are_asked_first(tool, host, fake):
     docker(host, [ctr("one", pid=70)])
     host.proc(70, "/usr/sbin/app", root=host.container_root("c"))
     go(tool, host, fake)
-    assert [q[1] for q in fake.requests][:4] == ["/kev", "/tracker", "/v1/vulns/" + KERNEL_CANARY, "/v1/querybatch"]
+    assert [q[1] for q in fake.requests][:3] == ["/kev", "/v1/vulns/" + KERNEL_CANARY, "/v1/querybatch"]
 
 
 def test_the_kernel_is_never_a_query(tool, host, fake):
@@ -3884,16 +3795,6 @@ def test_one_running_and_one_held_are_each_called_what_they_are(tool, host, fake
     assert B in runs and A not in runs and A in held
 
 
-def test_a_pacman_package_built_for_any_machine_is_held_interpreted_code(tool, host, fake):
-    pacman_host(host)
-    host.put("var/lib/pacman/local/openssl-3.6.5-1/desc", "%%NAME%%\n%s\n\n%%ARCH%%\nany\n" % "openssl")
-    fake.tracker_doc = [group("AVG-1", ["openssl"], [A], fixed="3.6.6-1")] + fake.tracker_doc
-    fake.add_kev(A)
-    host.answers[("pacman", "-Qlq")] = (0, "/usr/share/openssl/x\n", "")
-    r = go(tool, host, fake)
-    assert kev_key("openssl") in r.findings and "held as interpreted code" in r
-
-
 def test_a_file_a_terminal_program_holds_open_is_not_running(tool, host, fake):
     host_foo(host)
     hit(fake, record("DEBIAN-" + A, name="foo"), name="foo", version="1.0-1")
@@ -4075,10 +3976,10 @@ def test_runs_on_python_39(tmp_path, fake):
                 return 0, (POLICY if len(argv) == 2 else NAMES), ""
             key = " ".join(argv[:2])
             return (0, ANSWERS[key], "") if key in ANSWERS else (127, "", "not found")
-        feeds = cvefeeds.Feeds(osv=%(osv)r, kev=%(kev)r, tracker=%(tracker)r, ubuntu=%(osv)r + "/ubuntu", pause=lambda s: None)
+        feeds = cvefeeds.Feeds(osv=%(osv)r, kev=%(kev)r, ubuntu=%(osv)r + "/ubuntu", pause=lambda s: None)
         sys.exit(tool.main(["--detail"], run=run, feeds=feeds, root=%(root)r))
     ''') % {"lib": str(lib), "run": str(lib / "run"), "answers": answers, "osv": fake.osv, "kev": fake.kev,
-            "tracker": fake.tracker, "root": str(root), "release": RELEASE}
+            "root": str(root), "release": RELEASE}
     r = subprocess.run([py, "-I", "-c", shim], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr + r.stdout
     assert "warn [%s]" % kev_key("systemd") in r.stdout and ": systemd 257-1; fixed in 257-2" in r.stdout
@@ -4088,18 +3989,17 @@ def test_runs_on_python_39(tmp_path, fake):
 
 DEB = OsInfo("debian", "13", "", "Debian")
 RPM = OsInfo("rocky", "9.8", "rhel", "Rocky")
-PAC = OsInfo("rolling", "", "", "Rolling")
 
 
-@pytest.mark.parametrize("info, argv", [(DEB, ["dpkg-query", "-L", "a", "b"]), (PAC, ["pacman", "-Qlq", "a", "b"]),
+@pytest.mark.parametrize("info, argv", [(DEB, ["dpkg-query", "-L", "a", "b"]),
                                         (RPM, ["rpm", "-ql", "a", "b"])])
 def test_package_files_is_one_call(info, argv):
     calls = []
 
     def run(a, timeout=10, errors="replace"):
         calls.append(a)
-        return 0, "/usr/bin/a\n/usr/share/\n\npackage diverts others to: /x\n", ""
-    assert hkinv.package_files(["b", "a"], info, run) == ({"/usr/bin/a"}, True)    # pacman marks a folder with a `/`
+        return 0, "/usr/bin/a\n\npackage diverts others to: /x\n", ""
+    assert hkinv.package_files(["b", "a"], info, run) == ({"/usr/bin/a"}, True)
     assert calls == [argv]
 
 
@@ -4109,7 +4009,7 @@ def test_package_files_drop_a_folder_that_is_the_parent_of_another_line():
     out = "/.\n/usr\n/usr/bin\n/usr/bin/a\n/usr/lib/x\n/usr/lib/x/y\n/var/empty-dir\n/usr/lib\n"
     assert hkinv.package_files(["a"], DEB, lambda a, t=10, errors="replace": (0, out, "")) == (
         {"/usr/bin/a", "/usr/lib/x/y", "/var/empty-dir"}, True)
-    assert hkinv.files_only(["/a", "/a/b", "relative", "/c/"]) == {"/a/b"}
+    assert hkinv.files_only(["/a", "/a/b", "relative"]) == {"/a/b"}
 
 
 def test_package_files_that_fail_say_so():
@@ -4165,36 +4065,6 @@ def test_an_empty_repository_is_no_repository():
                                    (124, "", "")])
 def test_dnf_repos_that_do_not_read_say_so(reply):
     assert hkinv.dnf_repos(lambda a, t=10, errors="replace": reply)[1] is False
-
-
-def test_pacman_repos_are_the_installed_ones_by_a_marker_in_any_language():
-    said = ("core acl 2.4.0-1 [installed]\ncore glibc 2.43-1\nextra webd 1.0-1 [installed: 0.9-1]\n"
-            "vendor-kvm vkvm 1.0-1 [installiert]\nextra other 1-1\n")
-    assert hkinv.pacman_repos(lambda a, t=10, errors="replace": (0, said, "")) == (
-        {"acl": "core", "webd": "extra", "vkvm": "vendor-kvm"}, True)
-
-
-def pacman_said(said, **options):
-    return hkinv.pacman_repos(lambda a, t=10, errors="replace": (0, said, ""), **options)[0]
-
-
-def test_pacmans_first_repository_that_holds_the_installed_version_wins():
-    assert pacman_said("extra a 1-1 [installed]\nmultilib a 1-1 [installed]\n") == {"a": "extra"}
-    # `both` is installed from core at 2.0-1; custom holds 1.9-1, and pacman marks it installed under that repository too
-    assert pacman_said("custom both 1.9-1 [installed: 2.0-1]\ncore both 2.0-1 [installed]\n") == {"both": "core"}
-    assert pacman_said("core both 2.0-1 [installed]\ncustom both 1.9-1 [installed: 2.0-1]\n") == {"both": "core"}
-    assert pacman_said("custom both 1.9-1 [installed: 2.0-1]\nother both 1.8-1 [installed: 2.0-1]\n") == {"both": "custom"}
-
-
-def test_a_testing_repository_listed_first_is_not_the_distributions_own_label():
-    said = "core-testing glibc 2.1-1 [installed]\ncore glibc 2.1-1 [installed]\n"
-    assert pacman_said(said) == {"glibc": "core-testing"}    # on its own: the first one holds that very version
-    assert pacman_said(said, prefer=("core", "extra", "multilib")) == {"glibc": "core"}
-
-
-@pytest.mark.parametrize("reply", [(1, "", "failed"), (0, "", ""), (0, "core acl [installed]\n", ""), (127, "", "")])
-def test_pacman_repos_that_do_not_read_say_so(reply):
-    assert hkinv.pacman_repos(lambda a, t=10, errors="replace": reply)[1] is False
 
 
 @pytest.mark.parametrize("exe, argv, script", [
@@ -4733,7 +4603,7 @@ def told_facts(tool, n=2):
         replaced=["nginx", "sshd"][:n],
         unrated={"webd": {web + (A,), lib + (B,)}, "nginx": {lib + (B,), (UBUNTU, "nginx", "1.26-1", C)}} if n > 1
         else {"webd": {web + (A,)}},
-        undecided=n, advisories=set(["GHSA-1", "GHSA-2"][:n]),
+        advisories=set(["GHSA-1", "GHSA-2"][:n]),
         lists_unread=["db"], packages_unread=["libssl3"][:n - 1],
         tunnels_unknown=[("tunneld", "a template"), ("tunnelc", "no config named"), ("tunneld", "config not read")][:2 * n - 1],
         tunnels_changed=changed(*["tunnelx", "tunnely"][:n]), tunnels_changed_count=n,
@@ -4751,7 +4621,7 @@ def test_the_card_is_the_summary_and_the_unimportant_line_and_every_other_line_i
     judged = tool.judge(told_facts(tool), kev_of(A), set())
     assert judged.card == [
         "Asked 8 of 9; 2 more not asked; 1 known exploited, 1 of them running; 3 exposed and rated high; 5 known CVEs, "
-        "5 read, 0 with a fix; 2 kernel CVEs not judged; 3 unrated; 2 undecided; 2 advisories name no CVE; "
+        "5 read, 0 with a fix; 2 kernel CVEs not judged; 3 unrated; 2 advisories name no CVE; "
         "1 waiting on Ubuntu's triage; 2 Ubuntu statuses not read; "
         "2 file lists not read whole; 2 tunnels with targets not known; 2 tunnels whose config changed since start; "
         "3 with exposure not known",
@@ -4761,7 +4631,7 @@ def test_the_card_is_the_summary_and_the_unimportant_line_and_every_other_line_i
         "Running kernel 7.3.6: none of the 1 known-exploited kernel CVE with version data is open; 2 more have none and "
         "are not judged",
         "1 package no repository has, with 5 known CVEs",
-        "nginx: 2 unrated, webd: 2 unrated, 2 undecided, 2 advisories name no CVE",
+        "nginx: 2 unrated, webd: 2 unrated, 2 advisories name no CVE",
         "Ubuntu says not affected or fixed in this release: %s (webd)" % A,
         "Waiting on Ubuntu's triage for this host's release, so these packages don't push for being exposed: %s (webd)" % B,
         "Ubuntu's status didn't clear it (Ubuntu has no record of it): %s (webd)" % C,
@@ -4781,7 +4651,7 @@ def test_the_card_is_the_summary_and_the_unimportant_line_and_every_other_line_i
 def test_each_count_says_one_in_the_singular(tool):
     judged = tool.judge(told_facts(tool, n=1), kev_of(A), set())
     assert judged.card[0].startswith("Asked 8 of 9; 1 more not asked; ") and judged.card[0].endswith(
-        "; 1 kernel CVE not judged; 1 unrated; 1 undecided; 1 advisory names no CVE; 1 waiting on Ubuntu's triage; "
+        "; 1 kernel CVE not judged; 1 unrated; 1 advisory names no CVE; 1 waiting on Ubuntu's triage; "
         "1 Ubuntu status not read; "
         "1 file list not read whole; 1 tunnel with targets not known; 1 tunnel whose config changed since start; "
         "1 with exposure not known")
@@ -4831,8 +4701,8 @@ def test_a_whole_run_with_nothing_untold_is_the_summary_alone(tool):
 
 
 def test_not_answered_stays_on_the_card_before_the_summary_and_its_counts(tool):
-    facts = tool.Facts(packages=4, asked=4, undecided=1, now=1793520000.0, not_answered=["OSV did not answer"])
+    facts = tool.Facts(packages=4, asked=4, advisories={"GHSA-1"}, now=1793520000.0, not_answered=["OSV did not answer"])
     judged = tool.judge(facts, ON_NOTHING, set())
     assert judged.card == ["Not answered: OSV did not answer",
-                           "So far: Asked 4 of 4; none known exploited; 0 known CVEs, 0 read, 0 with a fix; 1 undecided"]
-    assert about(judged.detail) == ["1 undecided"]
+                           "So far: Asked 4 of 4; none known exploited; 0 known CVEs, 0 read, 0 with a fix; 1 advisory names no CVE"]
+    assert about(judged.detail) == ["1 advisory names no CVE"]

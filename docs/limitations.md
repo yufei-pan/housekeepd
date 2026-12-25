@@ -274,17 +274,22 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: the "Not asked" section of the CVE card's detail names what no feed answers for, and the
   card's summary counts it (the packages in `Asked N of M`, the rest in `N more not asked`, but language packages inside
-  containers and a Go binary's dependencies, which it only names): packages from repositories
-  the feeds don't cover (a hypervisor vendor's kernel and packages, Docker Engine, a VPN's own repository, a browser
+  containers and a Go binary's dependencies, which it only names): every package of a pacman host such as Arch Linux
+  (its summary also says so in words: "no feed covers Arch Linux, so its packages are not asked"; its running kernel is
+  judged, and so are its Go programs), packages from repositories the feeds don't cover (a hypervisor vendor's kernel and packages, Docker Engine, a VPN's own repository, a browser
   vendor's, snaps, third-party multimedia repositories), your own apps, a hand-installed Node, vendor toolkits under
   `/opt`, source builds not running at a 6-hourly sample, an application's own code in a container, language packages
   inside containers, a Go binary's dependencies (only its main module and standard library are asked), and the main
   module of a Go build with no version, whose own CVEs go unasked ("Go builds with no release"). A record with no rating is counted on the card ("3 unrated") and named in its detail ("frontd: 3 unrated"), never read as clear. No automatic match can push for
   these; only the scout's daily reading covers them.
-- Why: no feed has most of them, and the known-exploited list has rarely named them. Language packages in images give
-  many unreachable hits, and the only fix for them is a new image.
+- Why: no feed has most of them, and the known-exploited list has rarely named them. Arch Linux has a security tracker
+  of its own, which nearly stopped being filled: of the 814 flaws CISA listed as exploited from January 2024 to
+  2026-12-24 it names 9, so its silence read as an all-clear. Language packages in images give many unreachable hits,
+  and the only fix for them is a new image.
 - Revisit when: a real miss on one of these that the scout's reading didn't catch.
-- Approved: 2026-11-05, "Accept, write it down (Recommended)"; a Go build with no version, 2026-11-06, the same pick.
+- Approved: 2026-11-05, "Accept, write it down (Recommended)"; a Go build with no version, 2026-11-06, the same pick; a
+  pacman host's packages, 2026-12-24, "Yes, and the card says "not asked" there (Recommended)", asked whether
+  that tracker may go and the card say "not asked" for its packages.
 
 ### A CVE push can be off target, stale or repeated per host
 - Kind: known limitation.
@@ -496,8 +501,8 @@ change takes it. Reviewers read this first and don't raise these again.
   ubuntu.com (an egress rule that leaves it out), every CVE run there says "Not answered: ubuntu.com did not answer".
   Nothing closes there, the metrics stop, and a brand-new host takes no baseline, so it pushes nothing. No host is in this
   state.
-- Why: the tool holds no state, so it can't tell an outage from a block; the same already holds for OSV, the
-  known-exploited list and the Debian tracker.
+- Why: the tool holds no state, so it can't tell an outage from a block; the same already holds for OSV and the
+  known-exploited list.
 - Revisit when: a host is in that state for more than a day, or the engine learns to say a tool has been incomplete for
   long.
 - Approved: 2026-11-11, "Accept (Recommended)": asked "If an Ubuntu host can reach the other feeds but never ubuntu.com (an
@@ -1703,26 +1708,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a watched host is a container with a kernel package installed.
 - Approved: 2026-11-17, decided on the user's behalf (not their words; they may reverse it): a known limitation with a
   README line.
-
-### On a pacman host the tracker's kernel groups are matched to the installed kernel package, not the running kernel
-- Kind: known limitation.
-- What the operator sees: on a pacman host the tracker's groups for a kernel package (`linux`, `linux-lts` and the
-  like) are compared with the installed package's version, not with the kernel that runs: from an upgrade to the
-  reboot, a bug the upgrade fixed reads as fixed to the tracker while the old kernel still runs. They count on the
-  card ("N known CVEs"; one for a known-exploited CVE as "known exploited, no service runs any", with its `--detail`
-  row), and one for a known-exploited CVE makes no finding for being the kernel: it is judged as any package is (a
-  finding only where a service is seen running, mapping or holding open a file of the package, or its file list
-  doesn't read). The running kernel's known-exploited bugs push through the list's own kernel entries, judged against
-  the kernel as it runs (the two entries below say what that leaves out).
-- Why: the tracker names a kernel only by its package and version, which an upgrade replaces before the reboot;
-  matching its groups to the running kernel needed a translation of the release back into a package version (the earlier
-  `hkinv.replaced_kernel`, which needed kernel-modules-hook's folder), and the tracker has filed one kernel group since
-  early 2023 (CVE-2026-31431, which the list's records judge too). One question, one answer: the source that names the
-  kernel as it runs answers it.
-- Revisit when: the tracker files a kernel group for a known-exploited CVE that the list's kernel records can't judge.
-- Approved: 2026-11-26, the user: "The second source alone (Recommended)", on a question that carried this entry. It
-  replaces "A pacman host without kernel-modules-hook has its running kernel Not asked until the reboot" (decided
-  on the user's behalf, 2026-11-17), which no longer holds: no hook or folder is read.
 
 ### A known-exploited kernel bug with no version data is not judged
 - Kind: known limitation.

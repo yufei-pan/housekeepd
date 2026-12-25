@@ -30,7 +30,7 @@ import tomli    # tools/_lib/tomli: the parser Python ships as `tomllib` from 3.
 
 Sock = namedtuple("Sock", "proto addr iface port names pids", defaults=((),))    # addr as ss prints it: *, 0.0.0.0, ...
 OsInfo = namedtuple("OsInfo", "id version_id like pretty codename", defaults=("",))    # codename: noble, trixie, or ""
-#   only ever compared with a tracker's release names, so it is kept as written
+#   only ever compared with Ubuntu's release names in its CVE records, so it is kept as written
 # origin: the repository's name; "" in no repository; None when the host didn't say (always, for rpm)
 Pkg = namedtuple("Pkg", "name version source source_version origin")
 # ports: (proto, host address, host port, container port) each, no repeats: "" is any address (the engine's 0.0.0.0, ::
@@ -414,62 +414,37 @@ def kernel_package(release, os_info, run=run_cmd):
 def files_only(lines):
     """The files among the paths of package lists, as a set. A list names its folders too, which a process may hold open
     without running anything of the package: in a dpkg or rpm list a folder with anything of the package under it is the
-    parent of another line, and pacman marks one with a trailing `/` (apk lists files only). So both go. A folder a dpkg
-    or rpm list names with nothing under it (an empty `conf.d`) can't be told from a file, so it stays, and counts like a
-    file when held open."""
+    parent of another line, so it goes (apk lists files only). A folder a dpkg or rpm list names with nothing under it (an
+    empty `conf.d`) can't be told from a file, so it stays, and counts like a file when held open."""
     paths = {line for line in lines if line.startswith("/")}    # dpkg adds lines about diversions
-    folders = {p.rsplit("/", 1)[0] for p in paths} | {p.rstrip("/") for p in paths if p.endswith("/")} | {"/."}    # dpkg's root
-    return {p for p in paths if not p.endswith("/") and p not in folders}
+    return paths - {p.rsplit("/", 1)[0] for p in paths} - {"/."}    # dpkg's root
 
 
 def package_files(names, os_info, run=run_cmd):
-    """({path}, ok): every file the host's packages `names` list (`files_only`), in one call. ok False says nothing."""
-    argv = {"dpkg": ["dpkg-query", "-L"], "pacman": ["pacman", "-Qlq"], "rpm": ["rpm", "-ql"]}
+    """({path}, ok): every file the packages `names` of a dpkg or rpm host list (`files_only`), in one call. ok False says
+    nothing."""
+    argv = {"dpkg": ["dpkg-query", "-L"], "rpm": ["rpm", "-ql"]}
     rc, out, _ = run(argv[package_manager(os_info)] + sorted(names), COMMAND_S, errors="surrogateescape")
     return files_only(out.splitlines()), rc == 0
 
 
-INDEPENDENT = frozenset(("all", "noarch", "any"))    # the machine of a package with no machine code in it: dpkg's word,
-#   rpm's and apk's, pacman's. Interpreters read such code (PHP, Python, Perl, jars) and never map it.
-_PACMAN_LOCAL = "var/lib/pacman/local"
+INDEPENDENT = frozenset(("all", "noarch"))    # the machine of a package with no machine code in it: dpkg's word, then
+#   rpm's and apk's. Interpreters read such code (PHP, Python, Perl, jars) and never map it.
 
 
-def machines(names, os_info, run=run_cmd, root="/"):
-    """({name: {machine}}, ok): what each of the host's packages `names` is built for, as its database spells it (one
-    machine, or several for packages side by side). One call; pacman's own records are read instead, since the labels
-    of `pacman -Qi` are translated. ok False when a name got no answer."""
+def machines(names, os_info, run=run_cmd):
+    """({name: {machine}}, ok): what each of the packages `names` of a dpkg or rpm host is built for, as its database
+    spells it (one machine, or several for packages side by side), in one call. ok False when a name got no answer."""
     names = set(names)
-    if package_manager(os_info) == "pacman":
-        found = _pacman_machines(names, root)
-    else:
-        argv = {"dpkg": ["dpkg-query", "-W", "-f=${binary:Package}\\t${Architecture}\\n"],
-                "rpm": ["rpm", "-q", "--qf", "%{NAME}\\t%{ARCH}\\n"]}[package_manager(os_info)]
-        out = run(argv + sorted(names), COMMAND_S)[1]    # its exit says only that some name got no line
-        found = {}
-        for line in out.splitlines():
-            name, _, machine = line.partition("\t")
-            if name in names and machine:
-                found.setdefault(name, set()).add(machine)
-    return found, names <= set(found)
-
-
-def _pacman_machines(names, root):
-    """{name: {machine}} from each installed package's `desc` in a folder named name-version-release: a `%FIELD%` line,
-    then its value, for its name and its machine."""
+    argv = {"dpkg": ["dpkg-query", "-W", "-f=${binary:Package}\\t${Architecture}\\n"],
+            "rpm": ["rpm", "-q", "--qf", "%{NAME}\\t%{ARCH}\\n"]}[package_manager(os_info)]
+    out = run(argv + sorted(names), COMMAND_S)[1]    # its exit says only that some name got no line
     found = {}
-    try:
-        folders = os.listdir(at(root, _PACMAN_LOCAL))
-    except OSError:
-        return found
-    for folder in folders:
-        if folder.rsplit("-", 2)[0] not in names:
-            continue
-        lines = _text(read_contained(root, "%s/%s/desc" % (_PACMAN_LOCAL, folder)) or b"").splitlines()
-        fields = {key.strip("%"): value for key, value in zip(lines, lines[1:]) if key[:1] == "%" == key[-1:]}
-        machine = fields.get("ARCH")
-        if fields.get("NAME") in names and machine:
-            found.setdefault(fields["NAME"], set()).add(machine)
-    return found
+    for line in out.splitlines():
+        name, _, machine = line.partition("\t")
+        if name in names and machine:
+            found.setdefault(name, set()).add(machine)
+    return found, names <= set(found)
 
 
 def setuid_files(paths, root="/"):
@@ -533,7 +508,6 @@ def holds_script(paths, root="/"):
 DNF_CACHE = "/var/cache/dnf"
 _DNF_REPO = re.compile(r"(.+)-[0-9a-f]{16}")    # a cache folder is the repository's id, a dash and a hash
 _DNF_REPOQUERY = ["dnf", "-C", "-q", "repoquery", "--installed", "--qf", "%{name}\\t%{from_repo}"]
-_SYNC_INSTALLED = re.compile(r"(\S+) (\S+) (\S+) \[([^\]]*)\]")    # pacman -Sl: repo name version [installed]
 
 
 def dnf_cache(root="/"):
@@ -571,29 +545,6 @@ def dnf_repos(run=run_cmd):
             return {}, False
         found.setdefault(f[0], set()).add(f[1] or "@commandline")    # no record of where it came from is no repository
     return found, bool(found)
-
-
-def pacman_repos(run=run_cmd, prefer=()):
-    """({installed package name: its repository}, ok), from `pacman -Sl`. A trailing bracket marks an installed package
-    whatever language pacman speaks. A repository that holds a package at a version other than the installed one marks it
-    too (`[installed: 2.0-1]`), so a plain `[installed]` is the repository that holds that very version, and wins. Among
-    those the first of `prefer` that has it, else the first listed. A package in no repository is not listed (pacman -Qm
-    names those)."""
-    rc, out, _ = run(["pacman", "-Sl"], COMMAND_S)
-    found = {}    # name: [repositories with the very version, repositories with another]
-    for line in out.splitlines() if rc == 0 else ():
-        if not line.rstrip().endswith("]"):
-            continue
-        m = _SYNC_INSTALLED.fullmatch(line.strip())
-        if not m:
-            return {}, False
-        plain = not re.search(r"[\s:\uff1a]", m.group(4))    # `[installed: 2.0-1]` says another version, in any language
-        found.setdefault(m.group(2), ([], []))[0 if plain else 1].append(m.group(1))
-    chosen = {}
-    for name, (same, other) in found.items():
-        repos = same or other
-        chosen[name] = next((r for r in repos if r in prefer), repos[0])
-    return chosen, bool(chosen)
 
 
 # -- packages in a container -----------------------------------------------------------------------------------------

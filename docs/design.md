@@ -580,7 +580,7 @@ it doesn't know:
   `open_files` leaves out the same. A folder held open is listed as a path (a plain open of one, Go's `os.Open`, carries
   no `O_DIRECTORY` in its fdinfo), and the package lists leave their folders out where each is read (`files_only`) when
   they can say so: in a dpkg or rpm list a folder with anything of the package under it is the parent of another line,
-  pacman marks one with a trailing `/`, and apk lists files only, so those match nothing. A folder a dpkg or rpm list
+  and apk lists files only, so those match nothing. A folder a dpkg or rpm list
   names with nothing under it (an empty `conf.d`, or `/etc` for a package whose files all sit deeper) can't be told from
   a file, so it counts like one when held open (some survive on a real host's dpkg lists).
 - Flags stay within the 400-character field, the rest counted as `exposed:+N`.
@@ -592,11 +592,17 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
 - What is asked, each by its own source: Debian and Ubuntu packages through OSV by source name and source version, since
   a backport keeps its old upstream version; a host with `dnf` through `dnf -C updateinfo`, its cache alone, and, when it
   is RHEL-family with a minor release (`rhel` in os-release's `ID` or `ID_LIKE`, a `VERSION_ID` of `<major>.<minor>`), its
-  running kernel also through Red Hat's record of each of the known-exploited list's kernel entries (below); a host with
-  `pacman` through the tracker and the host's `vercmp`, and its running kernel through the known-exploited list's own
-  kernel entries (below); a kept running container's OS packages through OSV, read by
+  running kernel also through Red Hat's record of each of the known-exploited list's kernel entries (below); a pacman
+  host's running kernel through the same entries, by OSV's records (below); a kept running container's OS packages through OSV, read by
   `hkinv.container_packages`, once per image digest; running Go binaries with no package, their main module and
   `stdlib`; uv, npm and cargo tools. All OSV questions go in one `osv_batch`, each once however many places hold it.
+- **No feed covers a pacman host's packages**, so none is asked: they count under Not asked by the system's name, as
+  those of a Debian or Ubuntu release OSV has no records for do, and the summary says so in words (`Asked 0 of 812; no
+  feed covers Arch Linux, so its packages are not asked`; `Facts.uncovered`), never "none known exploited" of packages
+  nobody asked about. Its running kernel is judged (below), and so are its Go programs, tools and containers. Until
+  2026-12-24 Arch Linux's own security tracker was asked of them, and its silence read as an all-clear (the user's pick
+  that day, "Yes, and the card says "not asked" there (Recommended)": it named 9 of the 814 flaws CISA had listed as
+  exploited since January 2024; lesson 2026-12-24).
 - Packages by origin: `apt-cache policy`'s `o=` value `Debian` or `Ubuntu` is covered; any other value is "Not asked",
   labelled by it; a package with no repository is asked under the host's ecosystem and is its own line in `--detail`; one the
   host said nothing of is `origin not known`. On `rpm` hosts `dnf -C -q repoquery --installed` says each package's
@@ -606,11 +612,7 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   distribution's, and `@commandline` is no repository, nor is an empty `from_repo` (dnf's history has no record of where
   a package came from: one `rpm -i` is not a failed read). `gpg-pubkey` is a key rpm lists, not a package: it is neither
   asked nor counted. A failing `repoquery` is not answered, but dnf's notices stand and every package is taken as asked,
-  with no split. On `pacman` hosts `pacman -Sl` says it: repositories other than `core`, `extra` and `multilib` are Not
-  asked, labelled by name; a package in none (`pacman -Qm`) is the host's own and stays asked. A package listed by
-  several repositories takes the one that holds the installed version (pacman marks the others `[installed: <version>]`),
-  the first of `core`, `extra`, `multilib` among them, else the first listed. A failing `-Sl` is not answered, but the
-  tracker is still asked, of every package.
+  with no split.
 - A canary that has no hits fails its own ecosystem and no other (`osv_batch` answers `None` for each of its queries).
   Every request also carries a control, `Go stdlib 1.20.0`, so "OSV is down" and "this release has nothing" are told
   apart, and every request of a run carries the canaries of all the run's ecosystems. A request is no answer only when
@@ -637,9 +639,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   runs on the host's kernel.
 - **On pacman the running kernel is judged by the known-exploited list** (`kernel_subject`; the user's picks of
   2026-11-17, "Add a second source for the kernel (Recommended)", and 2026-11-26,
-  "The second source alone (Recommended)"). The tracker's kernel groups stopped in early 2023 but for one, and name
-  only Arch Linux's own kernels, while the list holds 37 kernel entries (2026-11-28). Each run, after the tracker
-  and before the OSV batch (so a budget the batch spends can't take them), OSV's record of each kernel entry is
+  "The second source alone (Recommended)"). The list holds 37 kernel entries (2026-11-28). Each run, before the OSV batch
+  (so a budget the batch spends can't take them), OSV's record of each kernel entry is
   read (`Feeds.osv_record`, one GET each, 20 s in all from the hub on 2026-11-28; no cache), the canary's first,
   and judged against the upstream version the release starts with (`cvefeeds.upstream_version`: Linux's Makefile
   builds the release as `VERSION.PATCHLEVEL.SUBLEVEL`, then `-rcN` on a release candidate, then the packager's own
@@ -668,12 +669,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   known-exploited list` gives the version, the open entries with their fixes, the others, and the not judged by reason.
   A record read that fails is `OSV did not answer`: the reading stops (`Run.ask`), what it judged before stands, and the
   card prints no count of the kernel's. KEV not answering reads no record. Only the list's own CVE IDs leave the host
-  for it. The tracker is asked of every installed package from the distribution's own repositories, or from no repository, at
-  its installed version (one from another repository is counted Not asked), kernel packages too, with none marked as the running kernel: a tracker hit on a kernel package counts like any package's (`no service runs any`
-  unless something is seen running a file of it), so its known-exploited CVE pushes through the list, and through the tracker only if something is seen running a file
-  of that package. This
-  replaced the earlier translation (`hkinv.replaced_kernel`, 2026-11-17), which turned the running release back into a
-  package version for the tracker where kernel-modules-hook kept its folder (lesson 2026-11-28).
+  for it. This replaced the earlier translation (`hkinv.replaced_kernel`, 2026-11-17), which turned the running release
+  back into a package version where kernel-modules-hook kept its folder (lesson 2026-11-28).
 - **On a RHEL-family host the running kernel is also judged by Red Hat's record of each of the list's kernel entries**
   (`redhat_kernel_subject`; the user's Accept of 2026-12-12 of a suggestion whose step 1 reads "look up each kernel
   entry on the known-exploited list in Red Hat's public record for that flaw (38 entries today). Show "affected, no fix
@@ -728,17 +725,16 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   and fix) and a Go, PyPI, npm or crates.io package with a hit, since for a distribution's package it can be gigabytes:
   `linux` on Ubuntu never ended. There, an ID that spells no CVE (`USN-`, `DSA-`) is read alone with `osv_record`, once a
   run whatever package named it, and a hit on the list is read the same way from its own ID, for its fix. One `Feeds`
-  serves a run, with KEV, the tracker and a host's kernel records (OSV's on pacman, Red Hat's on a RHEL-family host)
-  asked first, so a spent budget can't take the small answers. `cves_of` keys
+  serves a run, with KEV and a host's kernel records (OSV's on pacman, Red Hat's on a RHEL-family host) asked first, so a spent budget can't take the small answers. `cves_of` keys
   the records, `upstream` counted, so `GHSA-` and `GO-` of one CVE are one item. An ID naming no CVE keys by itself and is
   counted on the card. Only a record of one CVE rates it; a CVE's rating is the best
   of its records. `fix_of` says whether a fix exists, and its version only when the record has one span for the package
-  (deps.md); the tracker's group and dnf's update line name theirs.
+  (deps.md); dnf's update line names its own.
 - `cve:kev/<carrier>:<CVE>`, `warn`, `security`, `known=hide again=warn` (the carrier: **Groups**, below): on the list
   and something of it runs (`runs`: a file of
   its packages among the exes, the scripts, and the mapped and open files (`hkinv.open_files`, read only when the list
   hits a host package) of host processes, or a setuid or setgid one; or every package of it is architecture-independent
-  (`hkinv.machines`: dpkg's `all`, rpm's and apk's `noarch`, pacman's `any`), which counts held at all, since
+  (`hkinv.machines`: dpkg's `all`, rpm's and apk's `noarch`), which counts held at all, since
   interpreters read such code (PHP, Python, Perl, jars) and never map it; or one of its files is Python, Perl, PHP or
   Ruby code (`hkinv.holds_script`: by suffix, or an executable whose first line starts one of those interpreters;
   docs and the crash reporter's, debugger's and packaging checker's hooks, `SCRIPT_TOOLING`, left out), which counts
@@ -775,8 +771,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   fix print once, and past 8 the rest are counted. A dnf host's package shows the version rpm lists, none when several
   sit side by side (kernels), but the running kernel's package on a host Red Hat's records judge, which names the running
   version.
-- `cve:net/<carrier>:<CVE>`, the same shape: rated high (a CVSS vector remote, no login, no user, high impact; tracker
-  `Critical` or `High`; dnf `Critical` or `Important`) on a program exposed as the inventory's flags say
+- `cve:net/<carrier>:<CVE>`, the same shape: rated high (a CVSS vector remote, no login, no user, high impact; dnf
+  `Critical` or `Important`) on a program exposed as the inventory's flags say
   (`hkinv.read_exposure`). A process counts where something outside reaches where it listens, as on the host. A
   container counts the programs in it that listen where a way in leads, each looked up in its own file lists, never the
   whole image, and an interpreter's script too, as on the host (`owned_exposure`); one beside them that listens on
@@ -821,8 +817,7 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   targets aren't known), the kernel may hold the socket (WireGuard), the listener may be a sandboxed child, or the reads
   failed. So a reached container whose processes all listen where no way in leads (on loopback alone, or on ports no way
   in leads to) reads `Exposure not known` too. A record with no vector on an exposed program reads its `CVE-` alias,
-  once a run; what is still unrated is `<program>: N unrated`, an `Unknown` tracker group with no fix `N undecided`,
-  neither clear.
+  once a run; what is still unrated is `<program>: N unrated`, never clear.
 - **Debian's `unimportant`** (`cvefeeds.is_unimportant`, the urgency OSV's record carries from Debian's tracker) keeps a
   hit off `net`. Debian uses it for code not built into the binary package, for non-issues in practice, and for
   packages outside security support, so it is not "not affected": it is Debian's rating. On the known-exploited tier
@@ -886,7 +881,7 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
 - **Groups: one per thing to fix** (the user's pick, 2026-11-14, "Per thing to fix (Recommended)"). Each CVE prints once
   per carrier, what you fix: a host package by its source name (`openssh`, which fixes sshd and its other programs at
   once; on a dnf host the source RPM's name, from `rpm -qa`'s SOURCERPM, since dnf lists a notice once per binary, kernel
-  and kernel-core alike, and pacman's tracker names no source, so there it is the package), a host program no package
+  and kernel-core alike), a host program no package
   owns as `program/<name>` (a Go binary, a uv, npm or cargo tool: a distro package and a download of one name are two
   carriers), or a kept container as `container/<name>`. On the known-exploited tier the carriers are, when the host runs it, each program it is known by,
   else its package, and each kept container that loads it; on the network tier, what the host exposes of a package is the
@@ -927,8 +922,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   the card's counts read `So far:`.
 - The card says `K known CVEs, M read, N with a fix`: OSV gives a fix only in a whole record, and most aren't read, so the
   fix count is of what was read and the card names the total beside it. `no package asked` stands in for `none known
-  exploited` whenever `Asked` is 0 and nothing is on the list: OSV failing, or every package Not asked with a container
-  or a Go binary left, never "none" about nothing. A hit on the list outranks it, since a container may have been asked.
+  exploited` whenever `Asked` is 0 and nothing is on the list (OSV failing, or every package Not asked with a container
+  or a Go binary left), unless the summary has said that no feed covers the system: never "none" about nothing. A hit on the list outranks it, since a container may have been asked.
   When the split of packages by repository failed, every package went to the question and `--detail`'s Not asked says
   `package origins not read`. A running kernel with no IDs (dpkg or rpm), the running kernel of an rpm host Red
   Hat's records don't judge (no minor release in its `VERSION_ID`, not RHEL-family such as Fedora, a major release with no
@@ -948,7 +943,7 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   joined as its other words are: beside `Asked N of M`, `N more not asked` (what Not asked names beyond host packages,
   but the kinds of thing never asked);
   then (`could_not_tell`) kernel CVEs not judged, unrated records (each once, however many programs expose it),
-  undecided, advisories that name no CVE, hits waiting on Ubuntu's triage, Ubuntu statuses not read (ubuntu.com not
+  advisories that name no CVE, hits waiting on Ubuntu's triage, Ubuntu statuses not read (ubuntu.com not
   answering included), file lists not read whole, tunnels with targets not known, no tunnel list, tunnels whose config
   changed since start (each tunnel program the line names), and what has its exposure not known (`N with exposure not
   known`, one for each entry its detail line names: a container, a listener no row took, as `name:port` (one per port),

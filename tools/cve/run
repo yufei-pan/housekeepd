@@ -3,11 +3,11 @@
 No state and no cache: every run asks again.
 
 Asked, each by its own rule: Debian and Ubuntu packages by source and source version through OSV; a host with `dnf`
-through its own answer from cache; a host with `pacman` through the tracker and the host's `vercmp`; running containers'
-OS packages, running Go binaries, and uv, npm and cargo tools through OSV. Of the kernel's packages only the running
-one is asked, on a dpkg host. On a pacman host the running kernel is judged by the known-exploited list's own kernel
-entries, each by OSV's record of it, against the upstream version `uname -r` starts with (the tracker asks of installed
-packages, the kernel's among them, like any other). On a host built from Red Hat Enterprise Linux (RHEL, Rocky, Alma:
+through its own answer from cache; running containers' OS packages, running Go binaries, and uv, npm and cargo tools
+through OSV. Of the kernel's packages only the running one is asked, on a dpkg host. No feed covers a pacman host's
+packages, so they are not asked, and the card says so by the system's name; its running kernel is judged by the
+known-exploited list's own kernel entries, each by OSV's record of it, against the upstream version `uname -r` starts
+with. On a host built from Red Hat Enterprise Linux (RHEL, Rocky, Alma:
 `rhel` in os-release's ID or ID_LIKE, and a VERSION_ID of a major and a minor release, `9.3`; CentOS Stream and the like
 have no minor release and their kernels are numbered apart) it is judged by the same entries, each by Red Hat's record of
 it for the main product of that major release alone (the one Rocky and Alma follow), against the version-release of the
@@ -26,8 +26,8 @@ detail, so a tap on the card shows them at once.
 
 What prints as a finding, `known=hide again=warn`, so the first whole run is a silent baseline and an item that closed
 and came back shows amber, with no new push, one per CVE and thing that carries it, the carrier: what you fix, a host
-package (by its source name; pacman's tracker names no source, so its package name), a host program no package owns (a
-Go binary, a uv, npm or cargo tool: `program/<name>`), or a kept container (`container/<name>`):
+package (by its source name), a host program no package owns (a Go binary, a uv, npm or cargo tool:
+`program/<name>`), or a kept container (`container/<name>`):
 - `cve:kev/<carrier>:<CVE>`: on CISA's known-exploited list, and a service or a kept running container's process runs,
   maps or has open a file of it, or one of its files is setuid or setgid;
 - `cve:net/<carrier>:<CVE>`: remote, no login, high impact, on a program exposed beyond loopback and the tailnet, by a
@@ -75,8 +75,6 @@ COVERED_ORIGINS = ("Debian", "Ubuntu")    # apt's `o=` values OSV has records fo
 LANGUAGES = {"uv": "PyPI", "npm": "npm", "cargo": "crates.io"}
 LANGUAGE_ECOSYSTEMS = ("Go",) + tuple(LANGUAGES.values())
 NO_FEED = {"snap": ("snap", "snaps"), "flatpak": ("flatpak", "flatpaks")}
-PACMAN_REPOS = ("core", "extra", "multilib")    # the tracker's: a package from any other repository is not asked
-TRACKER_HIGH = ("Critical", "High")
 DNF_HIGH = ("Critical", "Important")
 DNF_COMMAND = ["dnf", "-C", "-q", "updateinfo"]
 DNF_STALE_S = 3 * 86400
@@ -217,9 +215,9 @@ class Facts:
     not_asked_more: int = 0    # the summary's count of what Not asked names, except host packages (`Asked N of M`
     #   counts those) and the kinds of thing never asked
     not_answered: list = dataclasses.field(default_factory=list)
+    uncovered: str = ""    # the host's system by name, when no feed covers its packages
     unrated: dict = dataclasses.field(default_factory=dict)    # {exposing program: {(ecosystem, package, version, ID)}},
     #   each record with no rating that the program exposes
-    undecided: int = 0
     advisories: set = dataclasses.field(default_factory=set)    # IDs of records that name no CVE
     replaced: list = dataclasses.field(default_factory=list)    # programs running a deleted file
     exposure_unknown: list = dataclasses.field(default_factory=list)
@@ -326,6 +324,13 @@ def base_name(package):
 
 # -- the host's own packages -----------------------------------------------------------------------------------------
 
+def not_covered(r):
+    """One more of the host's packages that is not asked because no feed covers its system: counted by the system's name,
+    which the summary says too (`Facts.uncovered`)."""
+    r.facts.uncovered = r.info.pretty or r.info.id or "this OS"
+    r.count(r.facts.uncovered)
+
+
 def dpkg_subjects(r, pkgs, kernel):
     """Debian and Ubuntu: by source and source version. Of the kernel's packages only the running one is asked, at its
     own version, which is the kernel's: a signed image's source version is the wrapper's."""
@@ -336,7 +341,7 @@ def dpkg_subjects(r, pkgs, kernel):
         elif p.origin and p.origin not in COVERED_ORIGINS:
             r.count(p.origin)
         elif not ecosystem:
-            r.count(r.info.pretty or r.info.id or "this OS")
+            not_covered(r)
         elif is_kernel(p) and base_name(p.name) != kernel:
             r.count("other kernel package", "other kernel packages")
         else:
@@ -346,66 +351,6 @@ def dpkg_subjects(r, pkgs, kernel):
             if p.origin == "":
                 s.orphans.add(p.name)
             r.facts.asked += 1
-
-
-def tracker_subjects(r, pkgs):
-    """A host with pacman: the tracker's groups, compared by the host's own vercmp. It knows the distribution's own
-    repositories (`pacman -Sl` says which one each package came from); a package from any other is not asked. Every
-    package is asked at its installed version, a kernel's too, and none is marked as the running kernel: that is judged
-    by the known-exploited list's own kernel entries (`kernel_subject`), since an upgrade replaces the running kernel's
-    package before the reboot. So a tracker hit on a kernel package counts like any package's."""
-    compared = {}
-
-    def vercmp(a, b):
-        if (a, b) not in compared:
-            rc, out, _ = r.run(["vercmp", a, b], hkinv.COMMAND_S)
-            if rc != 0 or not re.fullmatch(r"-?\d+\s*", out):
-                raise NotAnswered("vercmp failed")
-            compared[a, b] = int(out)
-        return compared[a, b]
-
-    def repositories():
-        found, ok = hkinv.pacman_repos(r.run, PACMAN_REPOS)
-        if not ok:
-            raise NotAnswered("pacman -Sl failed")
-        return found
-    repos = r.ask("pacman", repositories)
-    if repos is None:
-        r.named[ORIGINS_NOT_READ] = 0    # every package was asked: nothing more
-    asked = []    # with no split, every package goes to the tracker: what it names is still true
-    for p in pkgs:
-        repo = "" if p.origin == "" or repos is None else repos.get(p.name)    # a package in no repository is the host's own to keep
-        if repo is None:
-            r.count("origin not known")
-        elif repo not in PACMAN_REPOS and repo:
-            r.count(repo)
-        else:
-            asked.append(p)
-
-    version = {p.name: p.version for p in asked}
-
-    def question():
-        return cvefeeds.vercmp_open(r.feeds.tracker_groups(), version, vercmp)
-    answer = r.ask("the tracker", question)
-    if answer is None:
-        return
-    hits, undecided = answer
-    r.facts.undecided = len(undecided)
-    r.facts.asked = len(asked)
-    origins = {p.name: p.origin for p in asked}
-    for hit in hits:
-        s = r.subject("", hit.package, version[hit.package])
-        s.packages.add(hit.package)
-        if origins[hit.package] == "":
-            s.orphans.add(hit.package)
-        rating = "high" if hit.severity in TRACKER_HIGH else None if hit.severity == "Unknown" else "low"
-        for key in hit.cve_ids or [hit.group]:
-            v = s.vuln(key)
-            v.read, v.rating, v.fix = True, best(v.rating, rating), v.fix or hit.fixed is not None
-            if hit.fixed:
-                v.fixed.add(hit.fixed)
-        if not hit.cve_ids:
-            r.facts.advisories.add(hit.group)
 
 
 def dnf_subjects(r, pkgs):
@@ -495,15 +440,16 @@ def host_subjects(r, pkgs, kernel):
         dpkg_subjects(r, pkgs, kernel)
     elif manager == "rpm":
         dnf_subjects(r, pkgs)
-    else:
-        tracker_subjects(r, pkgs)
+    else:    # pacman's: its running kernel is judged apart (kernel_subject)
+        for _ in pkgs:
+            not_covered(r)
 
 
 def kernel_subject(r, kev, release):
     """A pacman host's running kernel, by the known-exploited list's own kernel entries (`cvefeeds.is_kernel_entry`):
     OSV's record of each, read once a run, judged against the upstream version `release` starts with
-    (`cvefeeds.upstream_version`, `cvefeeds.kernel_verdict`). Asked after the tracker and before the OSV batch, so a
-    budget the batch spends can't take them. The canary (`cvefeeds.KERNEL_CANARY`) is read first: not a kernel entry on
+    (`cvefeeds.upstream_version`, `cvefeeds.kernel_verdict`). Asked before the OSV batch, so a budget the batch spends
+    can't take them. The canary (`cvefeeds.KERNEL_CANARY`) is read first: not a kernel entry on
     the list, or its record not open at its version, and the kernel's records did not answer, so no verdict is printed.
     An open entry is a hit on one subject, `linux` at the upstream version, which runs (the running kernel always
     does): its key is the same whatever package the kernel came from. A record with no version data, or OSV's own 404,
@@ -1055,7 +1001,7 @@ def judge_running(r, kev, served, maps):
     if not hits:
         return
     running = in_use(served, maps, r.proc)[0]
-    machines, ok = hkinv.machines({n for s in hits for n in s.packages}, r.info, r.run, r.root)
+    machines, ok = hkinv.machines({n for s in hits for n in s.packages}, r.info, r.run)
     if not ok:
         r.facts.miss("package machines")
     for s in hits:
@@ -1542,6 +1488,8 @@ def untold(subjects):
 
 def head_line(facts, kev, listed, live, net, tapped):
     words = ["Asked %d of %d" % (facts.asked, facts.packages)]
+    if facts.uncovered:
+        words.append("no feed covers %s, so its packages are not asked" % cell(facts.uncovered, NAME_MAX))
     if facts.not_asked_more:    # beside the packages it counts: what else --detail's Not asked names, but the kinds of
         #   thing never asked (a Go binary's dependencies, language packages inside containers), which it only names
         words.append("%d more not asked" % facts.not_asked_more)
@@ -1557,10 +1505,10 @@ def head_line(facts, kev, listed, live, net, tapped):
         words.append("%d known exploited, %s" % (len(listed), ", ".join(parts)))
     elif listed:
         words.append("%d known exploited, no service runs any" % len(listed))
-    elif not facts.asked:
-        words.append("no package asked")
-    else:
+    elif facts.asked:
         words.append("none known exploited")
+    elif not facts.uncovered:    # which has said it
+        words.append("no package asked")
     if net:
         words.append("%d exposed and rated high" % len(net))
     known = {k for s in facts.subjects for k in s.vulns}
@@ -1588,8 +1536,6 @@ def could_not_tell(facts):
     unrated = set().union(*facts.unrated.values())    # a record two programs expose is one
     if unrated:
         words.append("%d unrated" % len(unrated))
-    if facts.undecided:
-        words.append("%d undecided" % facts.undecided)
     if facts.advisories:
         words.append("1 advisory names no CVE" if len(facts.advisories) == 1
                      else "%d advisories name no CVE" % len(facts.advisories))
@@ -1679,8 +1625,6 @@ def about_lines(facts):
         lines.append("%s no repository has%s" % (plural(facts.no_repository, "package"),
                                                  ", with %s" % plural(len(known), "known CVE") if known else ""))
     counts = ["%s: %d unrated" % (cell(p, NAME_MAX), len(n)) for p, n in sorted(facts.unrated.items())]
-    if facts.undecided:
-        counts.append("%d undecided" % facts.undecided)
     if facts.advisories:
         counts.append("%s no CVE" % ("1 advisory names" if len(facts.advisories) == 1
                                      else "%d advisories name" % len(facts.advisories)))

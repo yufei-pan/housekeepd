@@ -7,7 +7,7 @@ import sys
 import pytest
 
 from hk_testlib import (FEED_FIXTURES, HK, KERNEL_CANARY, FakeFeeds, feed_fixture, kernel_entries, kernel_records,
-                        padded_kev, padded_tracker, py39, redhat_entries, redhat_records, rpm_vercmp)
+                        padded_kev, py39, redhat_entries, redhat_records, rpm_vercmp)
 
 sys.path.insert(0, str(HK / "tools" / "cve"))
 import cvefeeds    # noqa: E402
@@ -37,7 +37,7 @@ def feeds(fake, pauses):
 
 def feeds_of(fake, pauses=None, **options):
     pauses = [] if pauses is None else pauses
-    return cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, tracker=fake.tracker, ubuntu=fake.ubuntu, redhat=fake.redhat,
+    return cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, ubuntu=fake.ubuntu, redhat=fake.redhat,
                           pause=pauses.append, **options)
 
 
@@ -173,7 +173,7 @@ def test_the_control_silent_with_a_release_silent_keeps_what_answered_and_says_s
     assert feeds.osv_batch([CURL, NGINX]) == [None, ["DEBIAN-CVE-2023-0002"]]    # Debian:13 answers: its answer stands
     assert feeds.control_silent is True    # and the caller is told the silent release can't be explained
     del fake.hits[("Go", "stdlib", "1.20.0")]    # the control answering: the same release is only its own
-    other = cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, tracker=fake.tracker, pause=lambda s: None)
+    other = cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, pause=lambda s: None)
     assert other.osv_batch([CURL, NGINX]) == [None, ["DEBIAN-CVE-2023-0002"]] and other.control_silent is False
 
 
@@ -513,10 +513,10 @@ def test_detail_lets_go_of_a_page_before_it_fetches_the_next(fake, feeds, monkey
 # What an answer and a run may cost. Real sizes (2026-11-06 captures): the largest answer OSV gave was 1000 queries
 # of one query repeated, 19.4 MB, which no host's own question comes near; the largest answer to one real question is
 # 1.4 MB (59 Ubuntu records); the longest paged question was 15 pages and 14854 IDs, about 1.5 MB; the KEV list is
-# 1.8 MB and the tracker 0.9 MB. A real run is both lists, that question, and some 50 detail reads.
+# 1.8 MB. A real run is that list, that question, and some 50 detail reads.
 BATCH_PROBE, LARGEST_DETAIL, LONGEST_PAGED = 19_435_013, 1_376_436, 1_500_000
-KEV_SIZE, TRACKER_SIZE = 1_830_574, 907_658
-REAL_RUN = KEV_SIZE + TRACKER_SIZE + LONGEST_PAGED + 50 * LARGEST_DETAIL
+KEV_SIZE = 1_830_574
+REAL_RUN = KEV_SIZE + LONGEST_PAGED + 50 * LARGEST_DETAIL
 
 
 def test_the_limits_are_sized_from_the_captures():
@@ -534,8 +534,6 @@ def test_a_feeds_has_one_budget_for_all_it_reads(fake, pauses):
         feeds.kev()
     assert len(fake.requests) == 1 and pauses == []    # spent is spent: no try again
     fake.requests.clear()
-    with pytest.raises(NotAnswered, match="budget"):
-        feeds.tracker_groups()
     with pytest.raises(NotAnswered, match="budget"):
         feeds.osv_batch([CURL])
     assert fake.requests == []    # nothing is asked of a spent budget
@@ -564,7 +562,7 @@ def test_a_new_feeds_has_a_whole_budget(fake, pauses):
 def test_a_budget_is_left_for_the_next_question_after_a_small_one(fake, pauses):
     feeds = feeds_of(fake, pauses, budget=10 ** 7)
     feeds.kev()
-    feeds.tracker_groups()
+    feeds.osv_batch([CURL])
     assert 0 < feeds.left < 10 ** 7 - 100
 
 
@@ -743,7 +741,7 @@ def test_a_record_ask_with_a_bad_id_is_refused(fake, feeds, osv_id):
     assert fake.requests == []
 
 
-# KEV and the tracker
+# KEV
 
 
 def test_kev_is_keyed_by_cve(feeds):
@@ -795,57 +793,6 @@ def test_a_kev_entry_of_another_shape_is_not_answered(fake, feeds, change):
     fake.kev_doc["vulnerabilities"][1] = dict(fake.kev_doc["vulnerabilities"][1], **change)
     with pytest.raises(NotAnswered):
         feeds.kev()
-
-
-def test_tracker_groups_come_back_whole(fake, feeds):
-    groups = feeds.tracker_groups()
-    assert len(groups) == 1000 and groups[:6] == feed_fixture("tracker.json")
-
-
-def test_empty_tracker_is_not_answered(fake, feeds):
-    fake.tracker_doc = []
-    with pytest.raises(NotAnswered, match="0"):
-        feeds.tracker_groups()
-
-
-def test_a_small_tracker_is_not_answered(fake, feeds):
-    fake.tracker_doc = padded_tracker(999)
-    with pytest.raises(NotAnswered, match="999"):
-        feeds.tracker_groups()
-
-
-@pytest.mark.parametrize("change", [
-    {"status": "Mystery"}, {"severity": "Dire"}, {"fixed": 7}, {"fixed": ""}, {"affected": None}, {"packages": "vim"},
-    {"packages": [7]}, {"issues": "CVE-2023-0001"}, {"name": None},
-    # a tracker name is `AVG-` and ASCII digits (`\d` takes other scripts' too)
-    {"name": "AVG-\u0662\u0663"},
-    # a value that can't even be looked up in a set is still an answer we can't read
-    {"status": ["Vulnerable"]}, {"status": {}}, {"severity": {}}, {"severity": ["High"]}, {"status": None},
-    # only a real CVE id reaches a hit, and so a key and a line of text
-    {"issues": ["see\nnote [x] planted text"]}, {"issues": ["CVE-2023-0001", "x"]}, {"issues": [7]},
-    {"issues": ["CVE-2023-0001 "]}, {"issues": ["cve-2023-0001"]}, {"issues": ["CVE-2023-1"]}])
-def test_a_tracker_group_of_another_shape_is_not_answered(fake, feeds, change):
-    fake.tracker_doc[2] = dict(fake.tracker_doc[2], **change)
-    with pytest.raises(NotAnswered):
-        feeds.tracker_groups()
-
-
-def test_a_tracker_group_with_no_fixed_key_is_not_answered(fake, feeds):
-    """vercmp_open reads group["fixed"]: a missing key is not the null that means unfixed, and used to be a KeyError."""
-    group = dict(fake.tracker_doc[2])
-    del group["fixed"]
-    fake.tracker_doc[2] = group
-    with pytest.raises(NotAnswered, match="unknown shape"):
-        feeds.tracker_groups()
-    fake.tracker_doc = [{k: v for k, v in g.items() if v is not None} for g in fake.tracker_doc]    # nulls dropped
-    with pytest.raises(NotAnswered):
-        feeds.tracker_groups()
-
-
-def test_a_tracker_of_another_shape_is_not_answered(fake, feeds):
-    fake.tracker_doc = {"groups": []}
-    with pytest.raises(NotAnswered):
-        feeds.tracker_groups()
 
 
 def test_three_tries_then_not_answered(fake, pauses):
@@ -1048,71 +995,6 @@ def test_dnf_info_a_line_it_does_not_know_is_not_answered(text):
         cvefeeds.parse_dnf_info(text)
 
 
-# The tracker's versions
-
-
-def plain_vercmp(a, b):
-    """A stand-in for `vercmp`: compares the numbers in each version."""
-    def numbers(v):
-        return [int(x) for x in v.replace("-", ".").split(".")]
-    return (numbers(a) > numbers(b)) - (numbers(a) < numbers(b))
-
-
-def group_of(**change):
-    return dict(feed_fixture("tracker.json")[-1], **change)
-
-
-def test_tracker_fixed_null_and_unknown():
-    groups = feed_fixture("tracker.json")
-    installed = {"pam": "1.7.1-1", "vim": "9.0.1-1", "libtiff": "4.0.0-1", "firefox": "80.0-1",
-                 "gnome-remote-desktop": "42.0-1", "poppler": "22.08.0-1", "poppler-glib": "22.08.0-2"}
-    hits, undecided = cvefeeds.vercmp_open(groups, installed, plain_vercmp)
-    by = {g["name"]: g for g in groups}
-    assert hits == [cvefeeds.Hit("AVG-2901", by["AVG-2901"]["issues"], "High", "pam", None),    # no fix: open anywhere
-                    # Unknown, but below the fix the tracker itself names: a hit, whatever the status word
-                    cvefeeds.Hit("AVG-2843", by["AVG-2843"]["issues"], "Unknown", "vim", "9.0.1225-1"),
-                    cvefeeds.Hit("AVG-2812", by["AVG-2812"]["issues"], "Unknown", "poppler", "22.08.0-2")]
-    assert undecided == ["AVG-2842"]    # Unknown and no fix: names only, for a count
-
-
-def test_tracker_a_package_not_installed_is_no_hit():
-    assert cvefeeds.vercmp_open(feed_fixture("tracker.json"), {}, plain_vercmp) == ([], [])
-
-
-def test_tracker_testing_status_reads_as_open_until_the_fix():
-    group = group_of(status="Testing", packages=["a"], fixed="2.0-1")
-    assert [h.package for h in cvefeeds.vercmp_open([group], {"a": "1.0-1"}, plain_vercmp)[0]] == ["a"]
-    assert cvefeeds.vercmp_open([group], {"a": "2.0-1"}, plain_vercmp) == ([], [])
-
-
-@pytest.mark.parametrize("status", ["Vulnerable", "Testing", "Fixed", "Unknown"])
-def test_tracker_a_version_below_a_real_fix_is_a_hit_whatever_the_status_word(status):
-    group = group_of(status=status, packages=["a"], fixed="2.0-1")
-    hits, undecided = cvefeeds.vercmp_open([group], {"a": "1.0-1"}, plain_vercmp)
-    assert [(h.package, h.fixed) for h in hits] == [("a", "2.0-1")] and undecided == []
-    assert cvefeeds.vercmp_open([group], {"a": "2.0-1"}, plain_vercmp) == ([], [])
-    assert cvefeeds.vercmp_open([group], {"a": "3.0-1"}, plain_vercmp) == ([], [])
-
-
-def test_tracker_not_affected_is_never_a_hit_nor_undecided():
-    for fixed in ("2.0-1", None):
-        group = group_of(status="Not affected", packages=["a"], fixed=fixed)
-        assert cvefeeds.vercmp_open([group], {"a": "1.0-1"}, plain_vercmp) == ([], [])
-
-
-@pytest.mark.parametrize("status,hit", [("Vulnerable", True), ("Testing", True), ("Fixed", True), ("Unknown", False)])
-def test_tracker_no_fix_is_open_unless_the_tracker_has_not_decided(status, hit):
-    group = group_of(status=status, packages=["a"], fixed=None)
-    hits, undecided = cvefeeds.vercmp_open([group], {"a": "1.0-1"}, plain_vercmp)
-    assert (len(hits), undecided) == ((1, []) if hit else (0, [group["name"]]))
-
-
-def test_tracker_undecided_counts_a_group_once_and_only_for_what_is_installed():
-    group = group_of(status="Unknown", packages=["a", "b", "c"], fixed=None, name="AVG-77")
-    assert cvefeeds.vercmp_open([group], {"a": "1", "b": "1"}, plain_vercmp) == ([], ["AVG-77"])
-    assert cvefeeds.vercmp_open([group], {"c9": "1"}, plain_vercmp) == ([], [])
-
-
 # Python 3.9, as the hosts run it
 
 
@@ -1124,17 +1006,17 @@ def test_the_client_on_python_39(fake, tmp_path):
     script = tmp_path / "drive.py"
     script.write_text(    # the hang gets a short timeout of its own; the lines that must succeed get the default
         "import sys\nsys.path.insert(0, sys.argv[1])\nimport cvefeeds\n"
-        "urls = dict(osv=sys.argv[2], kev=sys.argv[3], tracker=sys.argv[4], pause=lambda s: None)\n"
+        "urls = dict(osv=sys.argv[2], kev=sys.argv[3], pause=lambda s: None)\n"
         "try:\n    cvefeeds.Feeds(timeout=0.2, tries=2, **urls).kev()\nexcept cvefeeds.NotAnswered as e:\n"
         "    print('timed', e)\n"
         "f = cvefeeds.Feeds(**urls)\n"
-        "print(len(f.kev()), len(f.tracker_groups()))\n"
+        "print(len(f.kev()))\n"
         "print(f.osv_batch([{'ecosystem': 'Go', 'name': 'x', 'version': '1'}]))\n")
-    r = subprocess.run([py, "-I", str(script), str(HK / "tools" / "cve"), fake.osv, fake.kev, fake.tracker],
+    r = subprocess.run([py, "-I", str(script), str(HK / "tools" / "cve"), fake.osv, fake.kev],
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stderr
     lines = r.stdout.splitlines()
-    assert lines[0].startswith("timed") and lines[1:] == ["1000 1000", "[[]]"]
+    assert lines[0].startswith("timed") and lines[1:] == ["1000", "[[]]"]
 
 
 # -- Ubuntu's own record -----------------------------------------------------------------------------------------------

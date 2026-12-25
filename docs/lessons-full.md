@@ -2654,3 +2654,20 @@ entries go last, in the same commit as the change:
   run knows, so one program's lasting state would have kept another's open after it was fixed. A literal key that holds a
   pattern's character (a mount's path) still matches itself, and can only hold a finding, never open or close one. And
   when a new part ends a limitation, look for the entries that were written before it: their revisit lines named this one.
+
+## 2026-12-24 A feed that still answers can have stopped saying anything
+- Changed: the CVE watch no longer asks Arch Linux's security tracker. A pacman host's packages are not asked, and its
+  card says so in words (`Asked 0 of 812; no feed covers Arch Linux, so its packages are not asked`), where it said
+  `Asked 811 of 812; none known exploited`. `cvefeeds.Feeds` lost `tracker_groups` and its `tracker` argument, `hkinv`
+  lost `pacman_repos` and the pacman half of `machines` and `package_files`, and the summary's `N undecided` is gone. The
+  running kernel's rule and the questions about Go programs, tools and containers are unchanged.
+- Why we had to change: the tracker answered every run, in the shape we knew and well over its floor of 1000 entries, and
+  it had nearly stopped being filled. Of the 814 flaws CISA listed as exploited from January 2024 to 2026-12-24 it named
+  9, and it had none of three that the watch did match on Debian, Ubuntu or Alpine. In seven weeks it opened no case on
+  any pacman host, and nothing on the card said how little its silence meant.
+- Original design was wrong because: it checked that the feed answered (its shape, its floor), never that it was still
+  being filled. A floor on the total can't see that: old entries hold it up for good.
+- Lesson: before a source's silence is shown as "nothing found", measure what it covers against a second list of things
+  that did happen, by year, and again when it has been silent for weeks. Where it covers next to nothing, say "not
+  asked": a wrong all-clear is worse than a gap that has a name. This is RULES' "An absence counts as evidence only when
+  the source was asked and answered", for a source that answers and no longer knows.

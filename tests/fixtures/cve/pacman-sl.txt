@@ -1,7 +1,0 @@
-core acl 2.4.0-1 [installed]
-core glibc 2.43-1
-core openssl 3.6.5-1 [installed]
-extra webd 1.0-1 [installed]
-extra other 1.2-1
-multilib lib32-webd 1.0-1
-vendor-kvm vkvm 1.0-1 [installed]
