@@ -1,9 +1,11 @@
 """hkcore.term: sparkline, the markdown stream in a terminal, and the dashboard boxes (pure functions)."""
+import json
 import re
 import unicodedata
 
 import pytest
 
+from hk_testlib import HK
 from hkcore import sessions, term
 from hkcore.blocks import BIDI
 from hkcore.cases import needs_you
@@ -59,6 +61,17 @@ def test_render_stream_draws_nothing_for_an_unknown_line():
     """`unknown [<key>] <why>` is no finding and no bad line (blocks.Parsed.unknown): the terminal shows nothing of it."""
     out = render_stream("```status\nwarn [k] shown\nunknown [disk:/srv/a] /srv/a did not answer\n```\n", 80, False)
     assert "● shown" in out and "unknown" not in out and "did not answer" not in out
+
+
+def test_a_history_chart_asks_for_the_pages_number_of_metrics_at_most_and_says_how_many_it_left_out():
+    page = (HK / "web" / "chart.js").read_text()
+    assert term.MAX_METRICS == int(re.search(r"export const MAX_METRICS = (\d+);", page).group(1))
+    names = ["m%d" % i for i in range(term.MAX_METRICS + 3)]
+    asked = []
+    out = render_stream("```chart\n%s\n```\n" % json.dumps({"title": "T", "metrics": names}), 80, False,
+                        lambda name, spec: asked.append(name) or [1, 2])
+    assert asked == names[:term.MAX_METRICS] and out.splitlines()[-1] == "… 3 more not shown"
+    assert "more not shown" not in render_stream('```chart\n{"metrics": ["a", "b"]}\n```\n', 80, False)
 
 
 def test_render_stream_action_and_chart():
