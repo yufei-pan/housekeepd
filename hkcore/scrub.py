@@ -302,8 +302,8 @@ def _forms(v):
 # for none (a redact with no known values).
 @functools.lru_cache(maxsize=2)
 def _known(known):
-    """`known` (a tuple) as every form of every value, each with how much of its start a cut must leave to be hidden: all of
-    it, but for a value that looks like a key (the start of a `NAME=value` line is the name)."""
+    """`known` (a tuple) as every form of every value, each as (the form, the start a cut must leave, the end one must or
+    None): the whole form, but for a value that looks like a key (the start of a `NAME=value` line is the name)."""
     forms = {}
     for v in {str(k) for k in known if k and len(str(k)) >= KNOWN_MIN}:
         keyed, m = key_shaped(v), _HASH.fullmatch(v)
@@ -311,12 +311,11 @@ def _known(known):
         for f in _forms(v):
             least = PIECE_MIN + max((len(p) for p in public if f.startswith(p)), default=0) if keyed else len(f)
             forms[f] = min(least, forms.get(f, len(f)))
-    return tuple(forms.items())
+    return tuple((f, f[:least], f[-PIECE_MIN:] if least < len(f) else None) for f, least in forms.items())
 
 
-def _cut_spans(text, form, least, end):
-    """Where `text` holds `form`, or its first `least` characters or more with `end` right after them (a cut)."""
-    start = form[:least]
+def _cut_spans(text, form, start, end):
+    """Where `text` holds `form`, or its start `start` and as much more as agrees, with `end` right after that (a cut)."""
     at = text.find(start)
     while at >= 0:
         n = len(start)
@@ -330,11 +329,13 @@ def _cut_spans(text, form, least, end):
 
 def _known_spans(text, known):
     """Where `text` holds a known value in one of its forms, or a piece of one that a cut left."""
-    back, spans = text[::-1], []
-    for form, least in _known(tuple(known)):
-        spans += _cut_spans(text, form, least, _HEAD_END)
-        if least < len(form):    # a key's: its end too, the text and the form read backwards
-            spans += [(len(text) - y, len(text) - x) for x, y in _cut_spans(back, form[::-1], PIECE_MIN, _TAIL_END)]
+    back, spans = None, []
+    for form, head, tail in _known(tuple(known)):
+        if head in text:    # asked first: most texts hold none of the forms
+            spans += _cut_spans(text, form, head, _HEAD_END)
+        if tail and tail in text:    # a key's: its end too, the text and the form read backwards
+            back = back or text[::-1]
+            spans += [(len(text) - y, len(text) - x) for x, y in _cut_spans(back, form[::-1], tail[::-1], _TAIL_END)]
     return spans
 
 
