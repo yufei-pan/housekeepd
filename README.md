@@ -837,8 +837,9 @@ and pushes at once, whatever the hour, with its first paragraph. Past 4 pushes i
 
 The scout looks once a day at `[scout] at`, taking a slot like any turn nobody asked for; `hk scout` starts one now, beside
 that, and needs no `at`. One runs at a time: one still on at the next `at` is replaced by the new one (its prompts denied, saying a newer run took over). A good turn closes its case, and its closing
-text is what the next run reads. A failed one is the usual "Claude Code is failing" push and stays open until the next `at`, which closes it and tries again; out of
-limit is `limited`, as anywhere.
+text is what the next run reads. A failed one stays open until the next `at`, which closes it and tries again; out of
+limit is `limited`, as anywhere. A failed look that nobody started or answered is the usual "Claude Code is failing" push; one you started with
+`hk scout` or the page, or whose prompt you answered, says so on its case alone.
 
 The scout's turn runs in `[agent] turn_mode`, as every turn does, with an allow list of its own and every turn's
 asks and denies, and `Bash`, `Read`, `WebSearch` and `WebFetch` its only tools: it reads the fleet through `hk`, the web
