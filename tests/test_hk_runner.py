@@ -497,10 +497,13 @@ def test_a_tool_reads_its_hosts_off_limits_list(tmp_path, where):
     assert r.ok and r.output == "[]\n", r
 
 
-def test_wrapper_argv_shape():
-    argv = wrapper_argv("python3", 30.0, "vps", "disk", True, {"day": "2026-11-01"})
-    assert argv[:3] == ["python3", "-I", "-c"] and argv[4:] == ["30.0", "vps", "disk", "1", "day=2026-11-01"]
-    assert wrapper_argv("p", 5, "h", "t", False, {})[4:] == ["5", "h", "t", "0"]
+def test_wrapper_argv_shape(tmp_path):
+    reads = tool_of(tmp_path / "a", ECHO, 'timeout = "30s"\n', name="disk")
+    argv = wrapper_argv("python3", reads, "vps", True, {"day": "2026-11-01"})
+    assert argv[:3] == ["python3", "-I", "-c"]
+    assert argv[4:] == ["30.0", "vps", "disk", "1", str(1 << 30), "day=2026-11-01"]
+    changes = tool_of(tmp_path / "b", ECHO, 'timeout = "5s"\nchanges = true\n')
+    assert wrapper_argv("p", changes, "h", False, {})[4:] == ["5.0", "h", "t", "0", "0"]
 
 
 def test_a_stray_module_where_the_run_starts_is_not_imported(tmp_path, host, monkeypatch):
@@ -513,6 +516,26 @@ def test_a_stray_module_where_the_run_starts_is_not_imported(tmp_path, host, mon
     r = run_on(host, tool_of(tmp_path, "#!/usr/bin/env python3\nimport json, hktool\nprint(json.dumps(hktool.host()))\n"),
                tmp_path)
     assert r.ok and r.output == '"%s"\n' % host.name, r
+
+
+HOLDS = """#!/usr/bin/env python3
+import os, resource, subprocess, sys
+print("limit", resource.getrlimit(resource.RLIMIT_DATA)[0], flush=True)
+subprocess.run([sys.executable, "-c", "import resource; print('child', resource.getrlimit(resource.RLIMIT_DATA)[0])"])
+held = bytearray(1200 << 20)    # mapped, never written to: over the limit, it is refused before it costs anything
+print("held")
+"""
+
+
+def test_a_tool_that_only_reads_may_hold_1_gib_and_one_that_changes_things_what_it_needs(tmp_path, host):
+    r = run_on(host, tool_of(tmp_path / "a", HOLDS), tmp_path)
+    limit = 1 << 30
+    assert r.output == "limit %d\nchild %d\n" % (limit, limit) and r.exit == 1 and not r.unreachable and not r.timed_out
+    assert r.reason == "exit 1: MemoryError (a tool that only reads may hold 1 GiB)"
+    r = run_on(host, tool_of(tmp_path / "b", HOLDS, "changes = true\n"), tmp_path)
+    assert r.ok and r.output.endswith("held\n"), r
+    r = run_on(host, tool_of(tmp_path / "c", ECHO), tmp_path)    # the next run is as before
+    assert r.ok, r
 
 
 def test_kvm_ssh_argv():

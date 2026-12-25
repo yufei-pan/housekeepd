@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import struct
 import sys
+import threading
 import time
 
 import hktool
@@ -1793,4 +1794,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
 
 
 if __name__ == "__main__":
+    # a thread each for the mounts, the NVMe drives and the SSDs, which only wait for a child: at glibc's 8 MiB of stack
+    # each, 125 fill the 1 GiB a tool that only reads may map (the core's runner.READ_DATA_MAX), and a pool may hold more
+    threading.stack_size(2 << 20)
     sys.exit(main())

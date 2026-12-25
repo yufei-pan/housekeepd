@@ -27,10 +27,16 @@ STDERR_TAIL = 4096
 SSH_SETUP_S = 25       # core-side limit = tool.timeout + this: ssh connect (10 s) + the wrapper's 5 s grace + margin
 DRAIN_S = 2            # how long the readers may take once the wrapper has exited
 #   the readers end with the pipe; no run in the measured week needed more
+READ_DATA_MAX = 1 << 30    # RLIMIT_DATA of every process of a tool without `changes`
+#   what it maps to write to (its heap, 8 MiB for each thread's stack), so a source that sends without end ends that run
+#   and nothing else. The largest of 192,630 runs to 2026-12-24 held 177 MiB in memory, and the most a run was seen to map
+#   is 355 MiB (the host card's 42 threads on the largest host); node, npm, docker and ssh start under it. A `changes`
+#   tool may start something big
 RUSAGE = b"HK-RUSAGE "
 INCOMPLETE = 3         # a tool's exit when one of its sources did not answer (see hktool.INCOMPLETE)
 
-# Python 3.9 (the oldest a watched host may have). argv: timeout host tool detail(1|0) k=v ...; stdin: the tar.
+# Python 3.9 (the oldest a watched host may have). argv: timeout host tool detail(1|0) data(bytes, 0 for no limit) k=v ...;
+# stdin: the tar.
 WRAPPER = r'''
 import io, json, os, resource, shutil, signal, subprocess, sys, tarfile, tempfile, time
 
@@ -58,7 +64,7 @@ def end_group(proc, grace):
 
 
 def main(argv):
-    timeout, host, tool, detail = float(argv[0]), argv[1], argv[2], argv[3] == "1"
+    timeout, host, tool, detail, most = float(argv[0]), argv[1], argv[2], argv[3] == "1", int(argv[4])
     data = sys.stdin.buffer.read()
     work = tempfile.mkdtemp(prefix="hk-")
     try:
@@ -68,7 +74,10 @@ def main(argv):
             else:
                 tar.extractall(work)
         env = dict(os.environ, HK_HOST=host, HK_TOOL=tool, PYTHONPATH=work, PYTHONDONTWRITEBYTECODE="1")
-        cmd = [os.path.join(work, "run")] + (["--detail"] if detail else []) + argv[4:]
+        cmd = [os.path.join(work, "run")] + (["--detail"] if detail else []) + argv[5:]
+        if most:    # on this process, before it starts run, so everything the run starts has it
+            hard = resource.getrlimit(resource.RLIMIT_DATA)[1]
+            resource.setrlimit(resource.RLIMIT_DATA, (most if hard == resource.RLIM_INFINITY else min(most, hard), hard))
         try:
             proc = subprocess.Popen(cmd, cwd=work, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
         except OSError as e:
@@ -182,11 +191,10 @@ def _tool_tar(tool: Tool, lib_dirs, host: Host) -> bytes:
     return bundle(tool_files(tool), overlay_files(lib_dirs), host.off_limits, host.name)
 
 
-def wrapper_argv(python: str, timeout: float, host: str, tool: str, detail: bool,
-                 args: dict[str, str]) -> list[str]:
+def wrapper_argv(python: str, tool: Tool, host: str, detail: bool, args: dict[str, str]) -> list[str]:
     # -I: nothing beside it is imported, such as a stray json.py in the folder a login starts in
-    return [python, "-I", "-c", WRAPPER, str(timeout), host, tool, "1" if detail else "0"] + [
-        "%s=%s" % (k, v) for k, v in args.items()]
+    return [python, "-I", "-c", WRAPPER, str(tool.timeout), host, tool.name, "1" if detail else "0",
+            str(0 if tool.changes else READ_DATA_MAX)] + ["%s=%s" % (k, v) for k, v in args.items()]
 
 
 def ssh_argv(host: Host, user: str, remote: list[str], ssh: str = "ssh") -> list[str]:
@@ -297,11 +305,11 @@ def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_
     included (so the pieces join to `output`); a single line longer than 64 KiB arrives in 64 KiB pieces.
     Output past OUTPUT_CAP is neither kept nor passed on."""
     if host.local:
-        argv = wrapper_argv(local_python, tool.timeout, host.name, tool.name, detail, args)
+        argv = wrapper_argv(local_python, tool, host.name, detail, args)
         if tool.user and tool.user != "root":
             argv = ["runuser", "-u", tool.user, "--"] + argv
     else:
-        argv = ssh_argv(host, tool.user, wrapper_argv("python3", tool.timeout, host.name, tool.name, detail, args), ssh)
+        argv = ssh_argv(host, tool.user, wrapper_argv("python3", tool, host.name, detail, args), ssh)
     limit = tool.timeout + SSH_SETUP_S
     out, err = _Output(on_output), _Stderr()
     started = time.time()
@@ -344,6 +352,8 @@ def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_
         reason = "incomplete" + (": " + last if last else " (a source did not answer)")
     elif code != 0:
         reason = "exit %d" % code + (": " + last if last else "")
+        if last == "MemoryError" and not tool.changes:
+            reason += " (a tool that only reads may hold 1 GiB)"
     else:
         reason = None
     ru = err.rusage if isinstance(err.rusage, dict) else {}

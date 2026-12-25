@@ -1018,6 +1018,9 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
 - `group=(key, text)` on a `kind="security"` finding makes a tool's findings of that key one finding, one case and one
   push, each keeping its own key.
 - A param named `expected` is reserved: housekeepd fills it with the host's Expected keys on every run.
+- A tool without `changes = true` may map at most 1 GiB in each of its processes (`RLIMIT_DATA`; 8 MiB of it for each
+  thread's stack, unless `threading.stack_size` says less). One that needs more fails, and its card says
+  `exit 1: MemoryError (a tool that only reads may hold 1 GiB)`: read a source you don't control up to a bound.
 
 The tool's folder and the `_lib` files go to the host as a tar and run in a temporary folder there. Tools run as
 root from the installed copy, never from your working tree, so review a new tool before you install it. Its tests

@@ -2633,3 +2633,22 @@ entries go last, in the same commit as the change:
   carry the reason, show them as its reason fields would be shown. This is 2026-11-05 "A label from outside is data, not
   a name", for a label that is missing, and RULES' "An absence counts as evidence only when the source was asked and
   answered".
+
+## 2026-12-24 What a host says holds for that host alone
+- Changed: a button has no host of its own. The tool stream's `action` loses a `host` among its arguments (it named
+  another host to run on), and a button always runs on the host whose run printed it; `blocks.Action` has no `host`, and
+  each client is told the host an output came from. An event's host is the one its token's client stands for: the watched
+  host the client's name in `[tokens]` names, whole or before its last `-`, else the client's own name. The payload's
+  `host` is still accepted and decides nothing; the case's first line names the client and quotes a host sent that is
+  another, and the host `unknown` for a name that was no name is gone. A run's tar leaves out what the site wrote down
+  about other hosts: their `expected/<host>.txt` lists, and their lines of `hosts.txt`. A tool without `changes` runs
+  under 1 GiB of `RLIMIT_DATA`, so what it reads from one host or service costs that run alone.
+- Why we had to change: these formats let a message say more than its source knows, and nothing used it: no shipped or
+  site tool ever named another host in a button, no fix in the store did, and every real event came from the host its
+  client was named for. One host's events were filed under its long hostname, so its look, notes and fixes never saw them.
+- Original design was wrong because: it let the message say whom it is about, though the hub knows that better from
+  where the message came: which host it ran the tool on, which token the request carried.
+- Lesson: take the subject of a message from the channel it came by, never from its text. A field that names it anyway is
+  a second answer to a question already settled: remove it, or keep it as a quoted note that decides nothing. The same
+  holds the other way: send a host only what is about that host. This is 2026-11-05 "A label from outside is data, not a
+  name", for who a message is about.

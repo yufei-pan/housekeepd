@@ -122,6 +122,12 @@ The wrapper unpacks it in a temp folder, runs `run` in its own session with the 
 process group at the timeout, and reports the run's rusage on stderr. Output is capped at 1 MiB. `run` learns the host
 (`HK_HOST`) and its name (`HK_TOOL`).
 
+A tool without `changes` runs under `RLIMIT_DATA` of 1 GiB (`READ_DATA_MAX`), set by the wrapper on itself, so on every
+process of the run: a source that sends without end (a stream read whole, a container's answer) then fails that run alone,
+`exit 1: MemoryError (a tool that only reads may hold 1 GiB)`, and takes no memory from the host's other work. The limit
+counts what a process maps to write to, 8 MiB of stack for each thread by default; the host card, with a thread for each
+mount and drive, asks for 2 MiB. A `changes` tool has no limit: it may start something big.
+
 **The host card's disks** (`tools/host/run`, `collect_disks`). Each measured mount's fill is read by a child process
 of its own (`ask_fill`: the tool's own interpreter, `sys.executable`, `-I -S -c <ASK> <mount point> <major:minor>`,
 through `hktool.run_cmd` with `DISK_READ_S`, 20 s), never in the tool's own process, all mounts side by side. The child
