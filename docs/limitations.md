@@ -917,6 +917,17 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-16, decided on the user's behalf (not their words; they may reverse it):
   "Accept, write it down (Recommended)".
 
+### Two reports of one occurrence count as two
+- Kind: known limitation.
+- What the operator sees: the count on a problem that comes back ("came back 4 times since ...") can be higher than the
+  number of times it happened: when one occurrence makes two events and the model names the same case for both, each
+  counts. The case lists every one with its time, so two close together can be seen.
+- Why: nothing in an event says that it belongs to an earlier one. On the one real case seen the two events of one disk
+  stall came 78 minutes apart, and a waiting time long enough to join them would also join two real stalls.
+- Revisit when: a count is misleading in practice, or events begin to carry something that names their occurrence.
+- Approved: 2026-12-25, decided on the user's behalf (not their words; they may reverse it): "yes" to the entry as it
+  stands, over counting reports of one drive within two hours as one.
+
 ### A known item that goes and comes back stays silent
 - Kind: known limitation.
 - What the operator sees: a known-exploited CVE there at a host's first whole run is `known` and hidden. It goes, then a

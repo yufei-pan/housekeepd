@@ -289,8 +289,9 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   host as the same problem (a suggestion, what a daily look raised, or an event that pushed), that case opens again and
   waits under Needs you with its count, as in `(came back 4 times since 03-02, last 03-19 14:05)`; the push says it too
   and opens that case. An event's case that counts is named there by the first sentence of the model's why, not by the
-  log pattern that matched. It never closes by itself, a "watch only" you accepted included: Dismiss, Resolve or Done ends it,
-  and what comes back after that is a new case.
+  log pattern that matched. One occurrence that makes two events counts twice; the case lists each with its time. It never
+  closes by itself, a "watch only" you accepted included: Dismiss, Resolve or Done ends it, and what comes back after that
+  is a new case.
 - An **urgent note** (`hk tell --urgent`) pushes unless the model says no. A `--security` note always pushes.
 - With **triage off**: rule fails, security alerts and urgent notes push after the wait, without a why. An event
   pushes only with `always_notify`. A hog goes to the digest.
