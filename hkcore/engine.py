@@ -359,9 +359,9 @@ def fold_notes(findings, zone, now):
     `cases` lists every note's case, oldest first; its `since` is the newest note's, so a repeat a minute ago reads as now;
     and its text ends with FOLD_MARK, how many and the first one's local time ("yesterday" before it when that was
     the day before today, its date when that was any other day: a note lives 24 h, but a night the clocks go forward
-    holds two dates in 24 h), words that never go stale between polls. The verdict still counts each note. Every other
-    finding stays as it is, a tool's note too (its Dismiss is its own row's). One fold, at the source, for the page, hk
-    and the digest alike."""
+    holds two dates in 24 h), words that never go stale between polls. The verdict counts the rows, so a fold is one
+    note there. Every other finding stays as it is, a tool's note too (its Dismiss is its own row's). One fold, at the
+    source, for the page, hk and the digest alike."""
     out, at, first = [], {}, {}
     for f in findings:
         if f["dismiss"] is not True or not f["key"].startswith("event:"):
@@ -2018,7 +2018,6 @@ class Engine:
         closed_waiting = {p["case"] for p in agent["prompts"]} - {c["id"] for c in open_cases}
         need = (sum(r["level"] in ("warn", "fail") for r in rows) + sum(c["needs_you"] for c in open_cases)
                 + len(closed_waiting))
-        notes = sum(r["level"] == "note" for r in rows)
         actions = {}
         findings = [{"id": r["id"], "tool": r["tool"], "host": r["host"], "key": r["ident"], "level": r["level"],
                      "text": r["text"], "since": r["first_seen"], "actions": self._actions(r, latest, actions),
@@ -2037,6 +2036,7 @@ class Engine:
             if f["autofix"]:
                 f["text"] += " (auto-fix %s)" % f["autofix"]
         findings = fold_notes(findings, self.zone, now)
+        notes = sum(f["level"] == "note" for f in findings)    # rows, as the page, hk and the digest list them
         worst = {}
         for r in rows:
             k = (r["tool"], r["host"])

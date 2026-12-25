@@ -133,8 +133,9 @@ installed, joined by "or". How that reads in the shapes that are not plain:
   a newer kernel of kind "" is installed beside it, a generic one or another self-built kernel.
 - `.old` (where the hook's cleanup moves old kernels' folders) and the hook's `backup` (a copy of the running kernel's
   folder, one folder down) are not read: neither holds a `modules.order` itself.
-- A modules folder, a `modules.order` or a `pkgbase` that can't be read makes the card its one line, which names no
-  command there.
+- A modules folder, a `modules.order` or a `pkgbase` that can't be read leaves the reboot check with no answer: the
+  card shows everything else and `pending reboot not read: the host's kernel files gave no answer`, and an open reboot
+  note stays.
 
 Some tools read site data from their folder: `host/hosts.txt` (each host's purpose and core units) and
 `security/expected/<host>.txt` (the listeners you expect). Without them the tools still run: `security` notes
@@ -246,10 +247,10 @@ folders in `housekeepd.toml`:
 - Later folders win **file by file**. A file in a same-named tool folder replaces the public file of that name,
   and extra files are added. A site `security/expected/hub.txt` is added to the public `security` tool; a site
   `run` replaces the public `run`.
-- `tool.toml` merges **key by key**, top-level keys only. A site `gpus/tool.toml` holding only `host = "gpu1"`
-  points the public tool at that host and keeps everything else.
-- The merge is shallow, so a site `[params]` table replaces the public tool's whole `[params]` table. Copy every
-  param you want to keep.
+- `tool.toml` merges **key by key**. A site `gpus/tool.toml` holding only `host = "gpu1"` points the public tool at that
+  host and keeps everything else.
+- `[params]` merges **param by param**: a param the site writes replaces the public one of that name whole (its type,
+  default and description together), and the others stay. A site can't take a public param away.
 - `_lib` overlays the same way. Every file of it goes to every tool run.
 - `__pycache__` and names that start with `.` are never shipped.
 - Every listed folder must exist. If one is missing or unreadable, housekeepd refuses to start and names it.
@@ -432,19 +433,20 @@ auto-fix is running for this problem"). The home page marks a covered finding "(
 line to that host's notes, which the model reads in every triage. You can also edit the notes on the page or with
 `hk notes`.
 
-**Dismissing a note.** An event (a firewatcher capture) shows as a note for a day, beside its capture case, which
-closes by itself once the model has judged it. **Dismiss** on the note (or `hk case <id> dismiss`, with the case
-`hk status` names beside the note) takes it off the page and out of the count at once, with no push, whether its case
-is still open or has closed. Notes that read the same (one source, one host, the same text) are one row, ending in
-`×N since 14:05` (how many, and when the first came: `yesterday 14:05` when that was the day before, and its date,
-`2026-03-07 23:30`, for any day further back; its age is the newest one's), and one Dismiss takes them all: `hk status`
-prints the row's own command under it (`hk case 12-13,15-21 dismiss`; the tag after a row, `[case 41]` or
-`[cases 12-13, 15-21]`, pastes back as it is, quoted or not). A list you type must be one such fold, or nothing is
-dismissed and hk names the case that doesn't belong: a range typed across a fold's gaps would otherwise take another
-note, and the push it was waiting for. Dismiss on its case takes it away too, and so does
-Resolve, while its case is open. A Claude turn you started on a capture that has closed goes on, and so does an Ask still
-waiting there: only a Dismiss that closes an open case stops its turn. Dismiss can't be taken back, but the event, its
-case and its evidence stay under Closed. Noise and Should have pushed only teach the model, so the note stays.
+**Dismissing a note.** An event (a firewatcher capture) shows as a note for a day, beside its capture case, which closes
+by itself once the model has judged it. **Dismiss** on the note (or `hk case <id> dismiss`, with the case `hk status`
+names beside the note) takes it off the page and out of the count at once, with no push, whether its case is still open
+or has closed. Notes that read the same (one source, one host, the same text) are one row, ending in `×N since 14:05`
+(how many, and when the first came: `yesterday 14:05` when that was the day before, and its date, `2026-03-07 23:30`,
+for any day further back; its age is the newest one's), and one note in the count (the first line of the page and of
+`hk`, the digest's title). One Dismiss takes them all: `hk status` prints the row's own command under it
+(`hk case 12-13,15-21 dismiss`; the tag after a row, `[case 41]` or `[cases 12-13, 15-21]`, pastes back as it is, quoted
+or not). A list you type must be one such fold, or nothing is dismissed and hk names the case that doesn't belong: a
+range typed across a fold's gaps would otherwise take another note, and the push it was waiting for. Dismiss on its case
+takes it away too, and so does Resolve, while its case is open. A Claude turn you started on a capture that has closed
+goes on, and so does an Ask still waiting there: only a Dismiss that closes an open case stops its turn. Dismiss can't
+be taken back, but the event, its case and its evidence stay under Closed. Noise and Should have pushed only teach the
+model, so the note stays.
 
 A tool's note (a reboot pending, a stopped guest, an update run's note) has **Dismiss** too, on its row, on its case
 when that case takes it (a Look into it opened one), and with `hk dismiss --finding N` (hk status prints `[finding N]`
@@ -1005,9 +1007,10 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   keeps the findings it printed but closes none for being missing, so a silent source never sends a false
   "Resolved". A card whose read gives no answer on such a run may print one line naming that read instead, and no
   finding: an open case's fix buttons follow the run's, so a finding printed without its button voids the case's fix
-  code. The Updates card does this for every read but two: a unit's own `Result`, which exits 1 instead (the card
-  greys), and a read made only for a run's notes, which prints the rest of the card and exits 3 (see "The update run's
-  notes"). Its readers raise `hktool.NoAnswer`, which `main` catches once. Exit 2 is a refused
+  code. The Updates card does this for every read but three: a unit's own `Result`, which exits 1 instead (the card
+  greys), a read made only for a run's notes, which prints the rest of the card and exits 3 (see "The update run's
+  notes"), and the pending-reboot check, which decides one key: the card prints the rest and says so for that key
+  (`r.unknown`, below). Its readers raise `hktool.NoAnswer`, which `main` catches once. Exit 2 is a refused
   argument (`hk run --help`): it greys the card like any other exit, but a run someone asked for by hand isn't counted
   as a failure, since it was answered where it was typed. Any other exit greys the card and keeps its last good output.
 - `r.unknown(key, text)` says the run could not look at one key, `unknown [<key>] <text>` in the status block, where one
@@ -1054,13 +1057,12 @@ safe-list rule, and triage never proposes one.
   journalctl for <unit>'s log gave no answer`, with exit 3 and no finding or button: a journal not read is no list of
   steps, and an open case keeps the Retry it had. The card's other reads work the same way (systemctl for the unit's
   timer, for `update.service` beside apt or dnf, and for the failed run's id; journalctl for how the last run ended,
-  after a reboot; the pending-reboot check, whose line names the command that gave none, such as
-  `dnf -q needs-restarting -r` on a dnf host without that command, and none on an apt or pacman host, where it reads
-  files): no answer is never "never ran", no apps line or nothing pending. The reads made only for a run's notes are
-  the exception (see "The update run's notes"). On a dnf host, install dnf-plugins-core (the
-  `needs-restarting` command); without it the card stays that one line on every run (docs/limitations.md). Only a
-  unit whose own `Result` systemctl doesn't give fails the run (exit 1: the card greys, and warns after 10 minutes);
-  that is the first thing the card asks systemd.
+  after a reboot): no answer is never "never ran" or no apps line. The reads made only for a run's notes are an
+  exception (see "The update run's notes"), and so is the pending-reboot check: the card shows everything else and one
+  more line, such as `pending reboot not read: dnf -q needs-restarting -r gave no answer`, a reboot note that is open
+  stays open, and none opens. On a dnf host, install dnf-plugins-core (the `needs-restarting` command); without it that
+  line is on every run. Only a unit whose own `Result` systemctl doesn't give fails the run (exit 1: the card greys, and
+  warns after 10 minutes); that is the first thing the card asks systemd.
 - **The hand-off.** Just before `systemctl start <unit>`, `update-retry` writes `/run/housekeepd-update-only`,
   mode 0600, through a temp file and a rename. It removes the file after the run in any case. It writes no file
   when there are no steps, or for `apt-daily-upgrade.service` and `dnf-automatic.service`, which rerun whole.
@@ -1238,8 +1240,8 @@ between, each held to docker's name rule, two characters at least (anything else
 dockcheck as `-e`. It is empty here, since the core can't know them; a site sets its own value as the tool's default,
 from the place its update script keeps the same names, or pinned to it by a test (every run then fills it in, and
 `skip=names` on the command line replaces it; a blank `skip=` takes the default, and `skip=,` leaves none out). The
-site's `tool.toml` replaces the public tool's whole `[params]` table (see The site layer), so it holds the param itself,
-for example `skip = { type = "text", default = "app-aio,old-bridge" }` (made-up names).
+site's `tool.toml` holds the param whole (see The site layer), for example
+`skip = { type = "text", default = "app-aio,old-bridge" }` under `[params]` (made-up names).
 
 **What it runs, and why it changes nothing.** `dockcheck.sh -n -C`, with `-e` and the `skip` names when there are any:
 `-n` only checks: it updates nothing. `-C` leaves `dockcheck.config` unread, since options set there act on every run, a
@@ -1275,8 +1277,9 @@ button. Who holds:
   A person's `hk scout` begun shortly before `at` and still on at `at` is that day's look (none
   opens at `at`), and its holds take the day before's time, so they are refused or reach no run: that night goes
   unweighed. For its holds to reach the night's run, `[scout] at` comes before the hour that run starts.
-- **A person**, by hand: `hk run update-hold --host <host> container=<name> reason=<one line> weigh_start=<epoch
-  seconds>`, or the page's Tools list, with the weigh's start the person's own word.
+- **A person**, by hand: `hk run update-hold --host <host> container=<name> reason=<one line>`, or the page's Tools list.
+  The hold starts now and lasts 24 hours (`weigh_start=<epoch seconds>` starts it earlier: the person's own word). One
+  made while the night's run is going may come too late for that run.
 
 **The hold file** is `/var/lib/housekeepd-update-hold` on the host (root, 0600), written only by housekeepd's tools
 (`update-hold`, and `update-retry` releasing a container), whole each time through a temp file and a rename, never
@@ -1304,8 +1307,8 @@ empty (the last line's removal removes the file). One line per held container, f
 - Every run that gets as far as that place obeys every live line, a Retry's included (one that runs the container step
   leaves the container out of it); only Upgrade now removes a line first.
 
-**`update-hold`** (`container`, `reason`, `weigh_start`, `skip`; never `auto`, never a fix triage may propose) checks,
-in order, and refuses with one line `fail [hold:<code>] <why>`, writing nothing:
+**`update-hold`** (`container`, `reason`, `weigh_start` (`now` when left out), `skip`; never `auto`, never a fix triage
+may propose) checks, in order, and refuses with one line `fail [hold:<code>] <why>`, writing nothing:
 - `bad_start`: the weigh began after now (its line would end over 24 hours ahead, which the script ignores), or its
   hold would already have ended (its end, the start's whole second plus 24 hours, is not after now);
 - `left_out`: `skip` names the container: the host's own run leaves it out of its container step whatever a hold says
@@ -1438,7 +1441,6 @@ Each is explained in `docs/limitations.md`.
 - Once a program's UDP ports in the ephemeral range are Expected (`listen:udp/ephemeral:<program>`), a new UDP port it
   opens in that range doesn't push; before a tap, once that key has pushed, its later ports there come back amber with
   no push. An unlisted fixed UDP port inside the range is keyed with them.
-- A site `tool.toml` that sets `[params]` replaces the public tool's whole `[params]` table.
 - A direction control in saved text acts inside the page's box that edits it (the host notes box, a tool form's default
   values, a draft brought back after a reload), so the words around it may read reordered there; every other view shows
   it as an escape.
@@ -1640,7 +1642,8 @@ Each is explained in `docs/limitations.md`.
 - The public tests don't check a test fixture for real addresses. The maintainer's private leak gate does, before a push
   from the maintainer's machine while its hook is installed there; a checkout without that gate (another machine, an
   outside contributor) could commit a real capture with every test green.
-- A Reboot tapped while a daily update runs waits for the update with no limit: a hung update holds it (`systemctl stop
+- A Reboot tapped while a daily update runs waits for the update, with no limit unless the update's unit has a
+  `TimeoutStartSec` (the distributions' own units have none): a hung update holds it (`systemctl stop
   housekeepd-reboot.timer housekeepd-reboot.service` on the host drops it).
 - A package update started by hand (pacman, apt or dnf in a shell) is not waited for: a Reboot tap cuts it.
 - Only the compose containers of a host whose update script reads holds are weighed before the update run and can be
@@ -1659,8 +1662,9 @@ Each is explained in `docs/limitations.md`.
   if the scout reads it. It is a model's judgment: a change neither the notes nor the install file show passes, and a
   new version the scout can't place (no labels, no notes) is not held.
 - A night whose scout look could not run, or held only after the update run started, goes unweighed for the containers
-  it had not held, and only the look's case shows it; a night with no look at all (the agent off, the scout's notes
-  unreadable) has no case, and the page's scout line says why it isn't looking.
+  it had not held, one held the night before included (its hold ended when this look was due; a reason that lasts longer
+  needs a pin in the compose file), and only the look's case shows it; a night with no look at all (the agent off, the
+  scout's notes unreadable) has no case, and the page's scout line says why it isn't looking.
 - Two running compose containers on one image reference can't be held (`shared_image`).
 
 ## More

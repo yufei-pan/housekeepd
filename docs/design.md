@@ -991,13 +991,16 @@ logged, and the last 400 lines would be an older run's). When journalctl gives n
 exits 3, with no finding and no button, so the open finding, a case on it and the case's Retry code stay as they were
 ("Closing" below: a case's buttons follow what a run printed, so a finding printed without its button would void the
 code). The card's other reads raise it the same way: `show()` (the timer, the apps unit's `LoadState`, the failed
-run's id), `journal_last_run` (systemd's closing line, which answers rc 0 with no output when nothing matches) and a
-pending-reboot check that gives None. There are two exceptions. The unit's own `Result`: with none (no answer, or none
-in it) nothing more is read and the run exits 1, greying the card. It is the first thing systemd is asked, so a systemd
-that answers nothing greys the card rather than leaving it at one line, unless the pending-reboot check (which asks no
-systemd, and runs before it) gave no answer first: then the card is that check's one line. And the reads made only for a
-run's notes (below): no button follows them, so `card()` catches their `NoAnswer` itself, prints what it has read and
-exits 3.
+run's id) and `journal_last_run` (systemd's closing line, which answers rc 0 with no output when nothing matches). There
+are three exceptions. The unit's own `Result`: with none (no answer, or none in it) nothing more is read and the run
+exits 1, greying the card. It is the first thing systemd is asked, so a systemd that answers nothing greys the card
+rather than leaving it at one line. The reads made only for a run's notes (below): no button follows them, so `card()`
+catches their `NoAnswer` itself, prints what it has read and exits 3. And a pending-reboot check that gives None: it
+decides one finding, so the package row carries what gave no answer (`Row.unread`), and `card()` prints everything else,
+the line `pending reboot not read: <what> gave no answer` and `unknown [reboot]`, and exits 0. An open reboot note then
+stays as it is (without its button for that run), and every other finding opens and closes as on any whole run. Exit 3
+would keep them all from closing for as long as the check gives none, which on a dnf host without dnf-plugins-core is
+every run: a daily update that failed once would read as failed until the plugin is installed.
 After its start, `update-retry` gives a read with no answer (`systemctl show`, the new run's journal) one answer: the
 reading ends and the start's own exit decides (124 still running, 0 a note, anything else a fail with systemctl's
 words), with no step named.
@@ -1085,7 +1088,8 @@ reports it in its journal) and is no hold anywhere.
   next look. A look that began late but before the run holds as usual. A person's `hk scout` begun just before `at` and
   still on at `at` is that day's look (`maybe_scout` opens none), and its holds take the day before's time: refused, or
   reaching no run, so that night goes unweighed (not an issue: it fails to tonight's behaviour, every container updates). Or a
-  person, by hand (`hk run update-hold`, the Tools list), whose typed `weigh_start` is their own word. The script prints
+  person, by hand (`hk run update-hold`, the Tools list): `weigh_start` is `now` unless they type an epoch time, their
+  own word (from `now`, `run_started` can't refuse, so a hold made while the run is going may miss it). The script prints
   its `== held:` lines on every run that gets as far as its container step's place, a Retry of other steps included (its
   read of the file sits just before that step, which the card's read of a run's last lines still reaches), so the warn
   stays while the hold stands; a run that stops before that place prints none.
@@ -1113,8 +1117,9 @@ it is never shown.
   note names the newest of each kind installed, joined by " or ", since which one boots is the boot loader's.
 - No modules folder, or no kernel in it: "", an answer, as apt's missing `/boot`. That is a container on its host's
   kernel, but also a host whose last kernel package was removed.
-- The modules folder, a kernel folder's `modules.order` or its `pkgbase` there and unreadable: None, and the card's one
-  line names no command.
+- The modules folder, a kernel folder's `modules.order` or its `pkgbase` there and unreadable: None, and the card prints
+  the rest with `pending reboot not read: the host's kernel files gave no answer` (no command was asked, so none is
+  named).
 
 pacman is not asked: no package name to guess (Provides, a kernel by another name) and no package version to turn into a
 release (the tag a version leaves out, an x.y.0 release), each a rule per packager; the folder names are release strings
@@ -1407,7 +1412,8 @@ together pass 1 GiB, never one a card's latest output names. A run's folder is n
 
 - `toolspec.overlay_files()` maps each relative path to the last folder that has it. That is the file-by-file rule
   for `run`, data files and `_lib`. `__pycache__` and dot names are skipped at every level.
-- `tool.toml` merges top-level keys, later folders winning. A later `[params]` replaces the whole table.
+- `tool.toml` merges top-level keys, later folders winning; `[params]` merges one param at a time (`_load_one`): a later
+  param replaces the earlier one of that name whole, and the others stay, so a later folder can't take a param away.
 - Readers of a tool's data files (the host tool's `hosts.txt`, the scout's read of an expected list, `seeded_entries`,
   `unit-restart/no-fix.txt`) go through `overlay_file()`: the winning copy across the layers. The daemon alone reads
   `no-fix.txt`; it ships in the tool's tar and nothing on a host reads it.
@@ -3401,7 +3407,10 @@ A fold: `engine.fold_notes` makes the event notes that take Dismiss and read the
 holds what became of each push) one row at the first one's place, its text ending ` ×N since 14:05` (the first note's
 local time, `yesterday` before it when that was the day before today and its date (`2026-03-07 23:30`) for any other day,
 since a night the clocks go forward holds two dates in a note's 24 h: words that never go stale between polls), its `since` the
-newest note's (so a repeat a minute ago reads as now) and its `cases` listing every note's case; every finding carries `cases` (`[case]`, or `[]` with none). The verdict still counts each note. The page's
+newest note's (so a repeat a minute ago reads as now) and its `cases` listing every note's case; every finding carries
+`cases` (`[case]`, or `[]` with none). The verdict's `notes`, and so its words on the page, in `hk` and in the digest's
+title, counts the rows after the fold, a fold as one note: it is the count of what the reader finds listed, and a fold's
+own `×N` says how many it stands for (a terminal view of one host counts that host's rows the same way). The page's
 Dismiss posts `/api/cases/<id>,<id>,.../dismiss`, and `hk status` prints each fold's own `hk case 12-13,15-21
 dismiss` under its row (hk folds nothing itself: it shows the server's rows). hk expands the list it prints (joined
 from every piece when pasted unquoted, and a single note's tag, `[case 41]`, is the id as it is, for every command that takes one, and refused before anything is built when it names more ids than one request

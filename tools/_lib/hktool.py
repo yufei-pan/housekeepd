@@ -896,10 +896,10 @@ def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run", mod
     the reboot tool says it boots into. A source that did not answer gives None, never "": on a pacman host the modules
     folder, a kernel's `modules.order` or its `pkgbase` there and unreadable; dnf timing out, not found or without its
     needs-restarting command; the reboot-required flag unreadable, or /boot unreadable with no flag. A source that
-    answered "nothing here" gives "": no /boot folder, no modules folder or no kernel in it. The Updates card turns None
-    into its one line and exit 3 (it can't vouch for the reboot note), and the reboot tool's `if_pending` goes ahead on
-    it (tools/reboot/run). With no package manager nothing is asked: the Updates card never calls it (it shows "update
-    status unknown" and exits 0)."""
+    answered "nothing here" gives "": no /boot folder, no modules folder or no kernel in it. On None the Updates card says
+    so in a line of its own and leaves an open reboot note as it is (`unknown [reboot]`), and the reboot tool's
+    `if_pending` goes ahead (tools/reboot/run). With no package manager nothing is asked: the Updates card never calls it
+    (it shows "update status unknown" and exits 0)."""
     if has("pacman"):
         # The installed kernels by their folders (`kernel_kinds`), so a host with two kinds compares each with its own.
         # pacman is not asked: no package name to guess, no package version to turn into a release.

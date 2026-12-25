@@ -768,13 +768,12 @@ def _head(status, host, width, compact=False, room=None):
     findings = [f for f in status.get("findings") or [] if host is None or f.get("host") == host]
     need = [f for f in findings if f["level"] in ("warn", "fail")]
     notes = [f for f in findings if f["level"] == "note"]
-    noted = sum(len(_ids(f)) or 1 for f in notes)    # notes, not rows: a fold stands for each of its cases
     cases = own_cases(status, host)
     if host is None and isinstance(status.get("verdict"), dict) and status["verdict"].get("text"):
         verdict = status["verdict"]["text"]
     else:
         waiting = {p.get("case") for p in _open_prompts(status, host)} - {c.get("id") for c in cases}
-        verdict = verdict_text(len(need) + len(cases) + len(waiting), noted)    # a closed case's prompt still waits
+        verdict = verdict_text(len(need) + len(cases) + len(waiting), len(notes))    # a closed case's prompt still waits
     prompts = _open_prompts(status, host)
     asking = {p.get("case") for p in prompts}
     listed = [c for c in cases if c.get("id") not in asking]    # a case with a prompt is named by the prompt's lines
@@ -828,7 +827,8 @@ def _head(status, host, width, compact=False, room=None):
                 need_lines = bare    # first the buttons go
             if size() > room and len(note_lines) > 1:    # then the notes, when a count line is shorter than they are
                 note_lines = []
-                _emit(note_lines, "%d note%s: hk status" % (noted, "" if noted == 1 else "s"), "dim", width, "clip")
+                _emit(note_lines, "%d note%s: hk status" % (len(notes), "" if len(notes) == 1 else "s"), "dim", width,
+                      "clip")    # one: a fold whose cases wrap
             while shown and size() > room:
                 shown -= 1    # last the cases, down to the "+N more" line that takes the place of those cut
         lines.extend(need_lines + more_need + note_lines + ideas_line)

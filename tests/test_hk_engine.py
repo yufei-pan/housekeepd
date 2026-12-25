@@ -1258,7 +1258,9 @@ def test_notes_that_read_the_same_fold_into_one_row_and_one_dismiss_takes_them(e
     cases = [engine.store.case(c)["id"] for c in row["cases"]]
     assert row["text"] == "Call Trace ×3 since 08:00" and len(cases) == 3 and row["case"] == cases[0]
     assert row["key"] == "event:%d" % eids[0] and row["since"] == NOW + 2    # the newest note's age: a repeat reads as now
-    assert row["dismiss"] is True and engine.status(engine.clock.t)["verdict"]["notes"] == 4    # each note still counts
+    s = engine.status(engine.clock.t)    # the verdict counts the rows it stands over, a fold as one, not its 3 notes
+    assert row["dismiss"] is True and s["verdict"]["notes"] == 2 == len(s["findings"])
+    assert digest_text(s, {}, 0, "")[0] == "housekeepd: All good · 2 notes"
     assert [f["text"] for f in _fold(engine, "other")] == ["other"]    # one alone is no fold
     assert engine.dismiss_cases(cases, engine.clock.t) == cases
     assert _fold(engine, "Call Trace") == [] and engine.status(engine.clock.t)["verdict"]["notes"] == 1

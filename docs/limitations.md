@@ -94,16 +94,6 @@ change takes it. Reviewers read this first and don't raise these again.
   ports in the range: 2026-12-12, decided on the user's behalf, in the direction of the 2026-11-26 suggestion's own
   words ("A game session would then raise at most one case per program").
 
-### A site `[params]` replaces the public tool's whole table
-- Kind: known limitation.
-- What the operator sees: a site `tool.toml` merges over the public one key by key, top-level keys only. One that
-  sets any `[params]` key replaces the public tool's whole `[params]` table, so every param it leaves out is gone
-  from that tool. To change one param, copy the whole table.
-- Why: a shallow merge is one simple rule that is easy to predict. A deep merge would need rules for removing a
-  param and for merging each param's fields.
-- Revisit when: a site needs to change a single param of a public tool.
-- Approved: 2026-11-03, "Accept it (Recommended)".
-
 ### Every turn in auto is guarded against planted text only by the model and the classifier
 - Kind: known limitation.
 - What the operator sees: with `turn_mode = "auto"` no turn takes a tap for a read or for most changes, a typed one or
@@ -1601,12 +1591,13 @@ change takes it. Reviewers read this first and don't raise these again.
 
 ### A hung daily update holds a waiting reboot
 - Kind: known limitation.
-- What the operator sees: a Reboot tapped while a daily update runs waits for the update to end, with no limit. If the
-  update hangs, the reboot waits with it: it runs when the update ends, or never. The run said it waits for the update
-  ("reboot once update.service ends"); the page shows nothing more until the host answers. `systemctl stop
+- What the operator sees: a Reboot tapped while a daily update runs waits for the update to end, with no limit unless the
+  update's unit has a `TimeoutStartSec`; the distributions' own units have none. If the update hangs, the reboot waits
+  with it: it runs when the update ends or its unit times out, or never. The run said it waits for the update ("reboot
+  once update.service ends"); the page shows nothing more until the host answers. `systemctl stop
   housekeepd-reboot.timer housekeepd-reboot.service` on the host drops the reboot.
-- Why: systemd refuses `JobTimeoutSec` on a transient unit, and the update units have no start timeout of their own
-  (probed on systemd 257, 2026-11-13). A second timer to give up the wait would add parts to the tool for a rare hang.
+- Why: systemd refuses `JobTimeoutSec` on a transient unit (probed on systemd 257, 2026-11-13), so only the update's own
+  unit can end the wait. A second timer to give it up would add parts to the tool for a rare hang.
 - Revisit when: a hung update is seen holding a reboot.
 - Approved: 2026-11-13, "Accept it (Recommended)".
 
@@ -1645,20 +1636,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: such a close is seen, or such a host gets a journal that survives reboots.
 - Approved: 2026-11-16, decided on the user's behalf (not their words; they may reverse it):
   "Accept, write it down (Recommended)".
-
-### A dnf host without dnf-plugins-core shows its Updates card as one line
-- Kind: known limitation.
-- What the operator sees: on a dnf host without the `needs-restarting` command (it comes with dnf-plugins-core), the
-  Updates card is one line on every run, `update status not read: the pending-reboot check (dnf -q needs-restarting -r)
-  gave no answer`, with exit 3: no failure finding and no Retry, so a failed daily update there is not shown until the
-  plugin is installed.
-- Why: without the command dnf exits 1 with nothing on stdout, and exit 1 is also its "a reboot is needed"; reading it
-  as "no answer" is the honest reading (until 2026-11-17 it showed a false reboot note whose button rebooted the host).
-  Making the missing command a finding of its own would give the reboot check a third answer, for a state no watched
-  host was in on 2026-11-17.
-- Revisit when: a host is seen in that state.
-- Approved: 2026-11-17, decided on the user's behalf (not their words; they may reverse it): a known limitation with a
-  README line.
 
 ### A newer kernel of another kind gets no reboot note
 - Kind: known limitation.
@@ -1959,11 +1936,14 @@ change takes it. Reviewers read this first and don't raise these again.
 ### A night whose scout look could not run, or held too late, goes unweighed
 - Kind: known limitation.
 - What the operator sees: when the scout's look opened but could not run or failed (a usage limit, a failed turn, an
-  open prompt; 3 of 16 looks measured from 2026-11-07 failed or came late), or its holds came after that night's update
-  run had started (refused, `run_started`), the containers it had not held install as they did before the weigh, and
-  only the scout's case shows it. Holds it wrote before then still stand. A night with no look at all (the agent off,
-  or the scout's notes file unreadable, from `[scout] at` to the end of that day) opens no case: the page's scout
-  line says why it isn't looking, but nothing says that night went unweighed.
+  open prompt; 3 of 16 looks measured from 2026-11-07 failed or came late; of the 24 nights from 2026-12-01 to 12-24
+  none went unweighed, though one look there never finished, after it had weighed the updates), or its holds came after
+  that night's update run had started (refused, `run_started`), the containers it had not held install as they did
+  before the weigh, and only the scout's case shows it. Holds it wrote before then still stand. A container held the
+  night before is no longer held: its hold ended when this look was due, so that night's run
+  updates it. A reason that lasts longer than a night needs a pin in the compose file. A night with no look at all (the
+  agent off, or the scout's notes file unreadable, from `[scout] at` to the end of that day) opens no case: the page's
+  scout line says why it isn't looking, but nothing says that night went unweighed.
 - Why: the update run doesn't wait for the look, so a failed or late look delays nothing.
 - Revisit when: a night goes unweighed and its updates break something the weigh would have held.
 - Approved: 2026-12-01, the user: "Approve all eight (Recommended)", this entry, one of the eight; the night with no

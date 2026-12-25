@@ -2671,3 +2671,58 @@ entries go last, in the same commit as the change:
   tell" the last word.
 - Lesson: every state that holds a finding open needs a way to end it that approves nothing. Where no run can ever say
   the thing is gone, the person's word does, and a later run that sees it raises it again.
+
+## 2026-12-24 A site's `[params]` merges one param at a time
+- Changed: a site's `tool.toml` merges its `[params]` over the public tool's param by param: a param it writes replaces
+  the public one of that name whole, and the others stay. Before, a site that set any param replaced the whole table, so
+  it had to copy every param it wanted to keep. A site can no longer take a public param away by leaving it out.
+- Why we had to change: a site that wanted one other default copied the public tool's three other params to keep them.
+  Each change to the public descriptions then had to be made twice (three commits in one day did only that), and a test
+  held the copy equal to its source. The limitation's own "revisit when" (a site needs to change a single param) had come.
+- Original design was wrong because: the merge stopped at the top-level keys, since a deeper one "would need rules for
+  removing a param and for merging each param's fields". It needs neither: the thing a site changes is one param, which
+  it writes whole, and no site ever wanted one gone.
+- Lesson: merge a layered file at the level of the thing a layer changes, and replace that thing whole. A copy that a
+  test has to hold equal to its source says the merge is one level too coarse. A rule for taking something away waits
+  until someone needs it.
+
+## 2026-12-24 A param only a program can fill has a default for the person
+- Changed: `update-hold`'s `weigh_start` is `now` when it is left out or blank (its type is text for that; epoch seconds
+  still work, and anything else is still exit 2, from the tool and no longer from housekeepd's check of a number). The
+  scout's `hk hold` gives its own start, as before. A hold from `now` is never refused `run_started`, so one made while
+  the night's run is going may come too late for that run, as one with the present time typed did.
+- Why we had to change: the param was made for the scout, whose start the server fills in. A person who holds a
+  container by hand had to be given a command with a ten-digit time in it, and could not write one from memory.
+- Original design was wrong because: it asked every caller for a value that has a meaning only for one of them. A person
+  who decides now has no weigh that began earlier.
+- Lesson: when one tool serves a program and a person, each param is asked of the person as they would say it, and what
+  they would not know has the default that fits them. The program passes its own value.
+
+## 2026-12-24 A read that decides one finding holds that finding, not the card
+- Changed: when the Updates card's pending-reboot check gives no answer, the card prints everything else it read, one
+  line `pending reboot not read: <what> gave no answer`, and `unknown [reboot]`, with exit 0. Before, the whole card was
+  the one line `update status not read: the pending-reboot check (<command>) gave no answer`, with exit 3.
+- Why we had to change: on a dnf host without dnf-plugins-core the check never answers, so the card never said whether
+  the daily update worked, and a failed one was not shown. It was written down as a known limitation.
+- Original design was wrong because: it gave every read of the card the one answer that a failed run's journal needs
+  (2026-11-16, "A reader that can't answer raises, and a card prints no finding it can't back with its buttons"). The
+  reboot check backs one note and one button of its own, and nothing else on the card reads it. Exit 3 with the rest
+  printed, the notes' way, was the next idea and is wrong here too: a check that never answers would keep every finding
+  from closing, so an update that failed once would read as failed for good.
+- Lesson: ask of each read which findings it decides. One that decides findings whose keys are known says `unknown` for
+  those keys, and the rest of the run counts as whole; exit 3 is for a read that fails for a run or two, or whose keys
+  neither can be named nor share a `<prefix>:*/*` (a run's notes, keyed by their own text), and one line in place of the
+  card only for a read that everything on it needs.
+
+## 2026-12-24 A count over a list counts the list's rows
+- Changed: the verdict's notes (`verdict.notes` and the words of `verdict.text` in `GET /api/status`, so the page's first
+  line, `hk`'s and the digest's title) are counted after the fold of event notes that read the same: a fold is one note.
+  Before, each note under it counted. `hk`'s own counts of the rows it was sent (a view of one host, and `N notes: hk
+  status` in a short window) changed with it. `needs you` counts as before: nothing there is folded.
+- Why we had to change: a digest was titled `150 notes` when 136 of them were quiet repeats of one capture, which the page
+  shows as one row.
+- Original design was wrong because: when repeats were folded into one row (2026-11-11, "Repeats are folded at the source,
+  and one tap takes the fold"), the count above the list was left as it was, so the first number read stood for something
+  the reader could not see. The row's own `×136` already says how many there were.
+- Lesson: a count shown over a list is taken from the rows the list shows, after every fold and filter, at the one place
+  that builds both. How many things one row stands for is said on that row.
