@@ -242,10 +242,10 @@ folders in `housekeepd.toml`:
 - Later folders win **file by file**. A file in a same-named tool folder replaces the public file of that name,
   and extra files are added. A site `security/expected/hub.txt` is added to the public `security` tool; a site
   `run` replaces the public `run`.
-- `tool.toml` merges **key by key**, top-level keys only. A site `gpus/tool.toml` holding only `host = "gpu1"`
-  points the public tool at that host and keeps everything else.
-- The merge is shallow, so a site `[params]` table replaces the public tool's whole `[params]` table. Copy every
-  param you want to keep.
+- `tool.toml` merges **key by key**. A site `gpus/tool.toml` holding only `host = "gpu1"` points the public tool at that
+  host and keeps everything else.
+- `[params]` merges **param by param**: a param the site writes replaces the public one of that name whole (its type,
+  default and description together), and the others stay. A site can't take a public param away.
 - `_lib` overlays the same way. Every file of it goes to every tool run.
 - `__pycache__` and names that start with `.` are never shipped.
 - Every listed folder must exist. If one is missing or unreadable, housekeepd refuses to start and names it.
@@ -1225,8 +1225,8 @@ between, each held to docker's name rule, two characters at least (anything else
 dockcheck as `-e`. It is empty here, since the core can't know them; a site sets its own value as the tool's default,
 from the place its update script keeps the same names, or pinned to it by a test (every run then fills it in, and
 `skip=names` on the command line replaces it; a blank `skip=` takes the default, and `skip=,` leaves none out). The
-site's `tool.toml` replaces the public tool's whole `[params]` table (see The site layer), so it holds the param itself,
-for example `skip = { type = "text", default = "app-aio,old-bridge" }` (made-up names).
+site's `tool.toml` holds the param whole (see The site layer), for example
+`skip = { type = "text", default = "app-aio,old-bridge" }` under `[params]` (made-up names).
 
 **What it runs, and why it changes nothing.** `dockcheck.sh -n -C`, with `-e` and the `skip` names when there are any:
 `-n` only checks: it updates nothing. `-C` leaves `dockcheck.config` unread, since options set there act on every run, a
@@ -1426,7 +1426,6 @@ Each is explained in `docs/limitations.md`.
 - Once a program's UDP ports in the ephemeral range are Expected (`listen:udp/ephemeral:<program>`), a new UDP port it
   opens in that range doesn't push; before a tap, once that key has pushed, its later ports there come back amber with
   no push. An unlisted fixed UDP port inside the range is keyed with them.
-- A site `tool.toml` that sets `[params]` replaces the public tool's whole `[params]` table.
 - A direction control in saved text acts inside the page's box that edits it (the host notes box, a tool form's default
   values, a draft brought back after a reload), so the words around it may read reordered there; every other view shows
   it as an escape.

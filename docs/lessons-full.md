@@ -2633,3 +2633,17 @@ entries go last, in the same commit as the change:
   carry the reason, show them as its reason fields would be shown. This is 2026-11-05 "A label from outside is data, not
   a name", for a label that is missing, and RULES' "An absence counts as evidence only when the source was asked and
   answered".
+
+## 2026-12-24 A site's `[params]` merges one param at a time
+- Changed: a site's `tool.toml` merges its `[params]` over the public tool's param by param: a param it writes replaces
+  the public one of that name whole, and the others stay. Before, a site that set any param replaced the whole table, so
+  it had to copy every param it wanted to keep. A site can no longer take a public param away by leaving it out.
+- Why we had to change: a site that wanted one other default copied the public tool's three other params to keep them.
+  Each change to the public descriptions then had to be made twice (three commits in one day did only that), and a test
+  held the copy equal to its source. The limitation's own "revisit when" (a site needs to change a single param) had come.
+- Original design was wrong because: the merge stopped at the top-level keys, since a deeper one "would need rules for
+  removing a param and for merging each param's fields". It needs neither: the thing a site changes is one param, which
+  it writes whole, and no site ever wanted one gone.
+- Lesson: merge a layered file at the level of the thing a layer changes, and replace that thing whole. A copy that a
+  test has to hold equal to its source says the merge is one level too coarse. A rule for taking something away waits
+  until someone needs it.

@@ -104,16 +104,6 @@ change takes it. Reviewers read this first and don't raise these again.
   ports in the range: 2026-12-12, decided on the user's behalf, in the direction of the 2026-11-26 suggestion's own
   words ("A game session would then raise at most one case per program").
 
-### A site `[params]` replaces the public tool's whole table
-- Kind: known limitation.
-- What the operator sees: a site `tool.toml` merges over the public one key by key, top-level keys only. One that
-  sets any `[params]` key replaces the public tool's whole `[params]` table, so every param it leaves out is gone
-  from that tool. To change one param, copy the whole table.
-- Why: a shallow merge is one simple rule that is easy to predict. A deep merge would need rules for removing a
-  param and for merging each param's fields.
-- Revisit when: a site needs to change a single param of a public tool.
-- Approved: 2026-11-03, "Accept it (Recommended)".
-
 ### Every turn in auto is guarded against planted text only by the model and the classifier
 - Kind: known limitation.
 - What the operator sees: with `turn_mode = "auto"` no turn takes a tap for a read or for most changes, a typed one or

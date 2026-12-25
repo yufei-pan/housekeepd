@@ -1385,7 +1385,8 @@ together pass 1 GiB, never one a card's latest output names. A run's folder is n
 
 - `toolspec.overlay_files()` maps each relative path to the last folder that has it. That is the file-by-file rule
   for `run`, data files and `_lib`. `__pycache__` and dot names are skipped at every level.
-- `tool.toml` merges top-level keys, later folders winning. A later `[params]` replaces the whole table.
+- `tool.toml` merges top-level keys, later folders winning; `[params]` merges one param at a time (`_load_one`): a later
+  param replaces the earlier one of that name whole, and the others stay, so a later folder can't take a param away.
 - Readers of a tool's data files (the host tool's `hosts.txt`, the scout's read of an expected list, `seeded_entries`,
   `unit-restart/no-fix.txt`) go through `overlay_file()`: the winning copy across the layers. The daemon alone reads
   `no-fix.txt`; it ships in the tool's tar and nothing on a host reads it.

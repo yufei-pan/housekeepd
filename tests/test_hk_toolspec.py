@@ -172,11 +172,20 @@ def test_site_tool_toml_merges_key_by_key(tmp_path):
     assert t.params["n"].default == "3"
 
 
-def test_site_params_replace_the_public_table_whole(tmp_path):    # the shallow merge
+def test_a_site_param_replaces_the_public_param_of_that_name_and_the_others_stay(tmp_path):
     pub, site = two_layers(tmp_path)
+    make_tool(pub, "sec", 'title = "Security"\n[params]\nn = { type = "int", default = 3, description = "How many" }\n'
+                          'unit = { type = "text" }\n', RUN)
     (site / "sec").mkdir()
-    (site / "sec" / "tool.toml").write_text('[params]\nm = { type = "text", default = "x" }\n')
-    assert list(load_tools([pub, site], HOSTS)["sec"].params) == ["m"]
+    toml = site / "sec" / "tool.toml"
+    toml.write_text('[params]\nN = { type = "text", default = "x" }\nm = { type = "bool", default = true }\n')
+    t = load_tools([pub, site], HOSTS)["sec"]
+    assert t.error is None and list(t.params) == ["n", "unit", "m"]    # the public order, then the site's own
+    n = t.params["n"]    # whole, never field by field; its name in any case
+    assert (n.type, n.default, n.description) == ("text", "x", "")
+    assert t.params["unit"].default is None and t.params["m"].default == "true"
+    toml.write_text('params = "n"\n')
+    assert load_tools([pub, site], HOSTS)["sec"].error == "[params] must be a table"
 
 
 def test_site_only_tool_loads(tmp_path):
