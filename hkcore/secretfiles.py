@@ -77,10 +77,6 @@ _PUBLIC = re.compile(r"-----BEGIN ((?:[A-Z0-9]+ )*(?:CERTIFICATE|CERTIFICATE REQ
                      r"|(?<![\w@.-])(?:ssh-|ecdsa-|sk-)[\w@.-]+[ \t]+AAAA[A-Za-z0-9+/]+=*")
 
 
-class NotText(Exception):
-    pass
-
-
 def _password_name(name):
     """The password family: password, passwd, passphrase, passcode anywhere in the name (PGPASSWORD), or a whole part
     (split on `_ - .` and case) that is pass, pwd, pw or pin."""
@@ -121,8 +117,8 @@ def values_of(text):
 
 
 def _read(path):
-    """The file's text, or an OSError or NotText. O_NONBLOCK: a FIFO never hangs the reader. Decoded as UTF-8 without
-    a BOM, a byte that isn't UTF-8 becoming U+FFFD, so one odd line costs only itself; a NUL byte means not text."""
+    """The file's text, None when it is not text (it holds a NUL byte), or an OSError. O_NONBLOCK: a FIFO never hangs the
+    reader. Decoded as UTF-8 without a BOM, a byte that isn't UTF-8 becoming U+FFFD, so one odd line costs only itself."""
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -136,24 +132,22 @@ def _read(path):
     finally:
         os.close(fd)
     data = b"".join(chunks)
-    if b"\0" in data:
-        raise NotText()
-    return data.decode("utf-8-sig", errors="replace")
+    return None if b"\0" in data else data.decode("utf-8-sig", errors="replace")
 
 
 class SecretFiles:
-    """The values under `paths`, re-read whenever a file under them is added, removed or changed (checked at each
-    values() call: one walk and an lstat per file, the contents read only when that changed)."""
+    """The values under `paths`, checked at each values() call: one walk and an lstat per file, and a file is read only when
+    it is new or changed, or could not be read the last time (a call made while the daemon was out of file descriptors)."""
 
     def __init__(self, paths, log=None):
         self.paths = tuple(paths)
         self._log = log or (lambda line: sys.stderr.write("housekeepd: %s\n" % line))
         self._lock = threading.Lock()
-        self._seen = None    # the walk's (path, device, inode, mtime, ctime, size) of every file: ctime sees a chmod
-        self._values = ()
-        self._unread = []    # (path, reason) of the files the last read could not take values from
+        # what each file that could be read gave (values_of, None for no text), by its path, device, inode, mtime, ctime
+        # and size (ctime sees a chmod)
+        self._read = {}
         self._told = set()    # (path, reason) said, so each is said once until it goes away and comes back
-        self.files = 0    # how many files the last read took values from
+        self.files = 0    # how many files give values
         self.problems = []    # (path, reason) of every path the last values() call could not read, sorted
 
     def _walk(self, problems):
@@ -180,27 +174,29 @@ class SecretFiles:
 
     def values(self):
         with self._lock:
-            problems = []
-            files = self._walk(problems)
-            seen = tuple((p, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size) for p, st, _t in files)
-            if seen != self._seen:
-                found, self._unread, not_text = [], [], {}
-                for path, _st, top in files:
-                    try:
-                        found += values_of(_read(path))
-                    except NotText:
-                        not_text[top] = not_text.get(top, 0) + 1
-                    except OSError as e:
-                        self._unread.append((path, e.strerror or "cannot read"))
-                # one problem per named path, with a count: a pass store or .git under the folder holds hundreds
-                self._unread += [(top, "not text (%d file%s)" % (n, "" if n == 1 else "s")) for top, n in not_text.items()]
-                self._values, self._seen = tuple(dict.fromkeys(found)), seen
-                self.files = len(files) - len(self._unread) - sum(not_text.values()) + len(not_text)
-            now = set(problems + self._unread)
+            problems, read, not_text = [], {}, {}
+            for path, st, top in self._walk(problems):
+                file = (path, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+                try:
+                    if file in self._read:
+                        read[file] = self._read[file]
+                    else:
+                        text = _read(path)
+                        read[file] = None if text is None else values_of(text)
+                except OSError as e:
+                    problems.append((path, e.strerror or "cannot read"))
+                    continue
+                if read[file] is None:
+                    not_text[top] = not_text.get(top, 0) + 1
+            # one problem per named path, with a count: a pass store or .git under the folder holds hundreds
+            problems += [(top, "not text (%d file%s)" % (n, "" if n == 1 else "s")) for top, n in not_text.items()]
+            self._read = read
+            self.files = sum(values is not None for values in read.values())
+            now = set(problems)
             tell = ["secret_paths: %s: %s" % (path, reason) for path, reason in sorted(now - self._told)]
             self._told = now
             self.problems = sorted(now)
-            found = self._values
+            found = tuple(dict.fromkeys(v for values in read.values() for v in values or ()))
         # logged once the lock is let go: the log can be a door that asks for these values again (scrub.StderrDoor)
         for line in tell:
             self._log(line)

@@ -3029,9 +3029,9 @@ a transcript), as claude-scrub does.
   cost follows the limit, not the text.
   `test_a_cut_at_any_offset_of_any_rule_keeps_what_it_keeps_hidden` pins it for every rule, at every offset, both ways,
   plain, JSON-escaped, colour-coded and CRLF.
-- **Changes.** Each `secrets()` call walks the paths and stats each file (about 0.15 ms for 30 files); the contents are
-  read again only when a file's path, inode, mtime, ctime or size changed, so a key added later counts at once,
-  without a restart.
+- **Changes.** Each `secrets()` call walks the paths and stats each file (about 0.15 ms for 30 files). A file is read again
+  only when its path, inode, mtime, ctime or size changed, so a key added later counts at once, without a restart; and one
+  that could not be read is asked again at each call, so a moment out of file descriptors costs its key no longer.
 - **Nothing read is ever written anywhere.** A path that can't be read is one stderr line naming the path and the
   reason (the OS's words, or `not text (N files)` for the files with a NUL byte under that named path: one line and one
   note per named path, not per file, so a pass store or `.git` under the folder adds one), said once until it changes.

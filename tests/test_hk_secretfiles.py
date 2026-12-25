@@ -102,6 +102,30 @@ def test_a_key_file_added_or_changed_after_start_counts_without_a_restart(keys, 
     assert_none_in(capsys.readouterr().err, VALUES + [later])
 
 
+def test_a_key_file_that_could_not_be_read_once_is_read_at_the_next_call(keys, monkeypatch):
+    """A read that fails for a moment (the daemon out of file descriptors) is one stderr line, and the file is asked again
+    at the next call; the others are read once."""
+    real, asked, full = secretfiles._read, [], [str(keys / "token")]
+
+    def read(path):
+        asked.append(path)
+        if path in full:
+            raise OSError(24, "Too many open files")
+        return real(path)
+    monkeypatch.setattr(secretfiles, "_read", read)
+    said = []
+    files = SecretFiles([str(keys)], log=said.append)
+    first = files.values()
+    assert TOKEN not in first and KV_SECRET in first
+    assert (str(keys / "token"), "Too many open files") in files.problems and len(said) == 2    # and the binary file's
+    seen = files.files
+    full.clear()
+    del asked[:]
+    assert TOKEN in files.values() and asked == [str(keys / "token")] and files.files == seen + 1
+    del asked[:]
+    assert TOKEN in files.values() and asked == [] and len(said) == 2
+
+
 def test_a_short_common_word_is_left_alone(keys):
     known = config_for(keys).secrets()
     assert scrub.redact("label default for alice on port 8443", known) == "label default for alice on port 8443"
