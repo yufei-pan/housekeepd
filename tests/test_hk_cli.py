@@ -686,6 +686,10 @@ def test_run_arguments_are_read_tolerantly():
     assert cli.parse_run(["--dry", "--mode=fast", "unit-restart", "--unit", "smbd", "--flag"]) == (
         "unit-restart", None, {"dry": "true", "mode": "fast", "unit": "smbd", "flag": "true"}, False, False, False)
     assert cli.parse_run(["--host", "hub", "--dry", "unit-restart"])[:3] == ("unit-restart", "hub", {"dry": "true"})
+    # a word with an = is a parameter of its own, which is how `--dry unit=x` works: the help says how a value holds one
+    assert cli.parse_run(["t", "--grep", "code=exited"])[2] == {"grep": "true", "code": "exited"}
+    assert cli.parse_run(["t", "--grep=code=exited"])[2] == cli.parse_run(["t", "grep=code=exited"])[2] == {
+        "grep": "code=exited"}
     with pytest.raises(cli.UsageError) as e:
         cli.parse_run(["t", "--detail=maybe"])
     assert e.value.message.startswith("--detail: expected true or false")
@@ -1422,6 +1426,8 @@ def test_show_lists_and_shows_one_and_never_taps(srv, book):
     code, out, _ = run_hk(["show", "#%d" % cid, "--detail"], srv)
     assert code == 0 and out == run_hk(["case", str(cid), "--detail"], srv)[1] and out.startswith("case %d " % cid)
     assert json.loads(run_hk(["show", str(cid), "--json"], srv)[1])["id"] == cid
+    for tag in (["[case", "%d]" % cid], ["case", str(cid)], ["[case %d]" % cid]):    # hk's own tag pasted, as hk case takes it
+        assert run_hk(["show", *tag], srv)[:2] == run_hk(["case", *tag], srv)[:2] != (2, ""), tag
     for argv in (["show", str(cid), "dismiss"], ["show", "dismiss", str(cid)], ["show", "7", "expected"],
                  ["show", "--", str(cid), "dismiss"]):
         code, _, err = run_hk(argv, srv)
@@ -3001,6 +3007,23 @@ def test_ask_help_has_the_options_sentence_and_tell_help_does_not(srv):
     assert "Options go before the words" in helped
     assert '{"working"}' in helped and "Claude is working\u2026" in helped    # the silent-turn line and its --json object
     assert "Options go before the words" not in run_hk(["tell", "-h"], srv)[1]
+
+
+def test_the_help_of_run_and_read_says_how_a_value_holds_an_equals_sign(srv):
+    for verb in ("run", "read"):
+        code, out, _ = run_hk([verb, "-h"], srv)
+        assert code == 0 and "as grep=a=b or --grep=a=b: --grep a=b reads as two, grep=true and a=b.\nExit: " in out
+
+
+def test_hk_tell_names_the_cure_for_a_word_that_starts_with_a_dash(srv, book):
+    """Its options may stand among its words, so a word with a dash is refused as an option: the refusal names `--`."""
+    code, out, err = run_hk(["tell", "check", "why", "rsync", "--delete", "ran"], srv)
+    assert code == 2 and out == "" and not book.cases(limit=10)
+    assert err.splitlines()[0] == "hk: unknown option: --delete (put -- before words that start with a dash)"
+    assert run_hk(["tell", "--", "check", "why", "rsync", "--delete", "ran"], srv)[0] == 0
+    assert book.cases(limit=10)[0]["title"] == "check why rsync --delete ran"
+    assert run_hk(["cases", "--bogus"], srv)[2].splitlines()[0].endswith("(put -- before words that start with a dash)")
+    assert run_hk(["stop", "--bogus"], srv)[2].splitlines()[0] == "hk: unknown option: --bogus"    # a verb that takes no words
 
 
 def _a_finding(srv, level="warn"):

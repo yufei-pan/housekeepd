@@ -446,12 +446,13 @@ def take_color(argv, usage):
     return mode, rest
 
 
-def split_options(argv, usage, *, flags=(), valued=(), repeated=(), words_from=None):
+def split_options(argv, usage, *, flags=(), valued=(), repeated=(), words_from=None, words=False):
     """({'--name': True | value}, positionals). `--name=value` and `--name value` both work; names are not case
     sensitive; anything else starting with a dash is an unknown option. A `repeated` option keeps a list of its values.
     With `words_from` N, the first positional after N others starts the words: from there on everything is a
     positional, so free text keeps its dashes (`--` does the same earlier). A function in its place says, from the
-    positionals so far, whether they have started."""
+    positionals so far, whether they have started. `words`: the positionals are free text that options may stand among, so
+    only `--` keeps its dashes, and the refusal of an unknown option says so."""
     started = words_from if callable(words_from) else lambda words: words_from is not None and len(words) > words_from
     found, positional = {}, []
     args = list(argv)
@@ -493,7 +494,7 @@ def split_options(argv, usage, *, flags=(), valued=(), repeated=(), words_from=N
                 found[low] = value
         else:
             raise UsageError("unknown option: %s%s" % (a, " (put -- before words that start with a dash)"
-                                                       if words_from is not None else ""), usage)
+                                                       if words or words_from is not None else ""), usage)
     return found, positional
 
 
@@ -768,6 +769,7 @@ def parse_run(argv, usage=RUN_USAGE, host_word=False):
     return tool, host, args, detail, raw, fresh
 
 
+PARAM_HELP = "Write a value with an = in it as grep=a=b or --grep=a=b: --grep a=b reads as two, grep=true and a=b.\n"
 RUN_CUT = "housekeepd closed the connection before the run finished"    # a run's stream ended with no `done`
 # Why `hk run` won't run for Claude Code's own `hk` (HK_AGENT set) with no case in HK_CASE: the server takes a run that
 # names no case as the user's typed command, so it would reach the door as by hand
@@ -787,7 +789,7 @@ def cmd_run(client, argv):
         say(RUN_USAGE + "\n\nRuns the tool on housekeepd and streams its output (rendered on a terminal, raw markdown\n"
             "otherwise or with --raw). A tool that changes something or takes a confirm is run: typing the command is the confirmation,\n"
             "except for a tool only the page runs (hk list says \"page only\"): that one is refused here.\n"
-            "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument or a tool only the page runs.\n")
+            + PARAM_HELP + "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument or a tool only the page runs.\n")
         return 0
     tool, host, args, detail, raw, _ = parsed
     if "HK_AGENT" in os.environ and not _turn_case():
@@ -807,7 +809,7 @@ def cmd_read(client, argv):
             "with no confirmation, so a tool that takes a confirm is refused. The word after the tool is the host.\n"
             "--detail of a tool that keeps its detail (keep_detail in its tool.toml) prints the detail of its last\n"
             "run at once, and says first, on stderr, how old it is; --fresh, or any key=value, runs it now instead.\n"
-            "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument or such a tool.\n")
+            + PARAM_HELP + "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument or such a tool.\n")
         return 0
     tool, host, args, detail, raw, fresh = parsed
     if detail and not args and not fresh:
@@ -1237,6 +1239,7 @@ def cmd_show(client, argv):
         if positional:
             raise UsageError("--suggestions lists them all: it takes no case id", SHOW_USAGE)
         return _show_suggestions(client, "--json" in found)
+    positional = _joined(positional)
     if len(positional) > 1:
         raise UsageError("one case id at most: hk show only reads (hk case %s taps it)" % " ".join(positional),
                          SHOW_USAGE)
@@ -1767,7 +1770,7 @@ def cmd_hold(client, argv):
 
 def cmd_tell(client, argv):
     found, words = split_options(argv, TELL_USAGE, flags=("--urgent", "--security", "--json"),
-                                 valued=("--after", "--host", "--from", "--sender"))
+                                 valued=("--after", "--host", "--from", "--sender"), words=True)
     if found.get("--help"):
         say(TELL_HELP % TELL_USAGE + "\n")
         return 0
