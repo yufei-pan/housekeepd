@@ -7789,6 +7789,38 @@ def test_the_night_ends_at_the_digest_whenever_that_is(runner, fake, clock):
     assert [p[0] for p in pushes(runner)] == ["prompt"]
 
 
+@pytest.mark.parametrize("asked_at", ["00:50", "01:10"])
+def test_after_an_answer_the_turns_next_question_pushes(runner, fake, clock, asked_at):
+    """A question asked before the night is pushed, one asked in it waits for the digest until someone finds it on the
+    page. Either way they answer it at 01:30, and are there for the next one."""
+    runner.config.page_url = PAGE
+    play(fake, [{"ask": BASH}, {"ask": BASH}] + GOOD)
+    clock.t = on_day_12(runner, asked_at)
+    cid = stuck_note(runner, clock)
+    runner.tick(clock.t)
+    first = waiting_prompt(runner, clock, cid)
+    before = len(pushes(runner))
+    assert before == (1 if asked_at == "00:50" else 0)
+    clock.t = on_day_12(runner, "01:30")
+    runner.answer(prompt_id=first["id"], allow=True, who="push", now=clock.t)
+    wait_until(lambda: any(p["id"] != first["id"] for p in runner.store.open_prompts(cid)))
+    waiting_prompt(runner, clock, cid)
+    assert [p[0] for p in pushes(runner)][before:] == ["prompt"] and runner.digest_parts() == {"prompt_lines": []}
+
+
+def test_a_tap_that_comes_as_a_turn_closes_counts_for_the_turn_that_takes_it(runner, fake, clock, gate):
+    play(fake, closing_run(gate), [{"ask": BASH}] + GOOD)
+    clock.t = on_day_12(runner, "01:30")
+    cid = stuck_note(runner, clock)
+    runner.tick(clock.t)
+    in_closing(runner, clock, cid)
+    runner.tell(cid, "the tool was approved", clock.t, tapped=True)
+    gate.write_text("")
+    wait_until(lambda: len(fake.spawns()) == 2)
+    waiting_prompt(runner, clock, cid)
+    assert [p[0] for p in pushes(runner)] == ["prompt"]
+
+
 def test_ended_open_stays_labelled_claude_looked_and_doesnt_push(runner, fake, clock):
     play(fake, [{"text": "no idea yet"}] + GOOD)
     cid = stuck_note(runner, clock)

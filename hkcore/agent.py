@@ -589,6 +589,9 @@ class _Process:
         self.cancelled = None    # the uuids the answer listed as cancelled; None when it listed none
         self.kept = False    # its row holds its copy of what it was told (`_hold_words`), to change as the CLI takes it
         self.typed_at = None    # when the first typed word reached it (None: nobody typed any): `_claim` and `_flush`
+        # A person's tap reached it (an Approve or a Reject it was told of, an answer to its prompt): someone is there.
+        # Read by `_for_the_digest` alone
+        self.tapped = False
         self.long_typed = False    # a typed turn passed TYPED_PUSH_S, and its row says to push the result
 
 
@@ -882,11 +885,12 @@ class AgentRunner:
         self._deliver(cid, text, True, now)
         return cid
 
-    def tell(self, case_id, text, now):
+    def tell(self, case_id, text, now, *, tapped=False):
         """A message nobody typed, with its own text: delivered as `ask` is, but untyped, so a turn it starts goes through
-        the slots unless a typed reply held for the case goes along, and with no `you` line."""
+        the slots unless a typed reply held for the case goes along, and with no `you` line. `tapped`: a person's tap made
+        these words, so the turn that takes them pushes its questions at night too."""
         self._require_on()
-        self._deliver(self._case(case_id)["id"], str(text), False, now)
+        self._deliver(self._case(case_id)["id"], str(text), False, now, tapped)
 
     def look(self, case_id, now, *, push_result=False, pickup=False, words=""):
         """The no-words start: find out what happened. A live turn, or a case waiting for the limit to lift, makes it a
@@ -931,7 +935,7 @@ class AgentRunner:
         return case["kind"] == "scout" and case["closed"] is None and not case["agent_reply"] and (
             not typed or case["agent_state"] in HOLDING_STATES and not (_held_of(case) or {}).get("typed"))
 
-    def _deliver(self, case_id, text, typed, now):
+    def _deliver(self, case_id, text, typed, now, tapped=False):
         """By state: a live process's stdin; held while it closes, or for a queued or limited case (typed words don't
         wait there); otherwise a spawn, through the slots unless typed. A typed reply on a queued case starts now and
         takes what was queued along, so a verdict's words are never lost. The test is the process, not the row: a row
@@ -943,6 +947,8 @@ class AgentRunner:
         with self._lock:
             case = self._case(case_id)
             proc = self._procs.get(case_id)
+            if proc is not None and tapped:
+                proc.tapped = True    # a closing one too: `_finish` hands it on to its successor
             if proc is not None and case["agent_state"] != "closing":
                 if not self._stopping():    # else it waits unwritten, and `_hold_words` holds it for the restart
                     if proc.saw_init:    # the word starts a turn, whose result closes again; before an init it is written
@@ -956,6 +962,8 @@ class AgentRunner:
             else:
                 words, typed = _words_for(case, text, typed)    # what a failed spawn left waiting goes along
                 spawn = self._admit(case, words, typed, now)
+                if spawn is not None:
+                    spawn.tapped = tapped
         if send is not None:
             self._flush(send)
         if spawn is not None:
@@ -1250,13 +1258,13 @@ class AgentRunner:
 
     def _for_the_digest(self, asked):
         """Under the lock: the prompt goes into the digest and is never pushed: asked between NIGHT_FROM and `digest_at`,
-        by a turn that nobody typed or tapped, and whose result nobody waits for either (`_wants_result`: an urgent or a
+        by a turn that nobody typed or tapped (`no_words`, `typed_at`, `tapped`), and whose result nobody waits for either (`_wants_result`: an urgent or a
         security note's question pushes at any hour, as its result does). It is the hour it was asked at that counts, so
         it isn't pushed as well once the digest has gone."""
         proc = asked["proc"]
         at = datetime.datetime.fromtimestamp(asked["opened"], self.config.zone).time()
         return (NIGHT_FROM <= at < self.config.digest_at.replace(tzinfo=None) and proc.no_words
-                and proc.typed_at is None and not _wants_result(self._case(proc.case_id)))
+                and proc.typed_at is None and not proc.tapped and not _wants_result(self._case(proc.case_id)))
 
     def digest_parts(self):
         """What the digest adds (Notifier.maybe_digest's `extras`): `prompt_lines`, `<host>: <what its push would say>`
@@ -1434,6 +1442,7 @@ class AgentRunner:
         if allow and row["kind"] != "question" and (row["differs"] or scrub.redact(asked["raw"], self.config.secrets())
                                                     != asked["raw"]):
             raise AllowRefused(ALLOW_WHY)    # at the source: an old page, the API and a typed allow read redacted text too
+        asked["proc"].tapped = True    # a person is answering: they are there for what it asks next
         if not allow:
             typed = str(message) if message is not None and str(message).strip() else ""
             seen = self._seen(typed)
@@ -2423,6 +2432,7 @@ class AgentRunner:
         if outage:
             self._push_failing(proc.case_id)
         if spawn is not None:
+            spawn.tapped = proc.tapped    # the same conversation, going on
             self._launch(spawn, now)
 
     # -- what the page and hk read -------------------------------------------------------------------------------

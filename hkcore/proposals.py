@@ -583,7 +583,7 @@ class Proposals:
             loaded = engine.reload_tools()
             engine.due_now(name)    # a new version doesn't wait for the old one's time
         note = loaded["note"] if loaded["ok"] else "%s; %s is live from the next start" % (loaded["note"], name)
-        self._tell(row, True, "", now)
+        self._tell(row, True, "", now, tapped=True)
         return {"tool": name, "loaded": loaded["ok"], "note": note, "off": off}
 
     def _finish(self, row, who, now):
@@ -641,7 +641,7 @@ class Proposals:
             row = self._open(proposal_id)
             self.store.update_proposal(row["id"], state="rejected", decided=now, who=who, reason=reason)
             self.engine.cases.close_tool_case(row["case_id"], "rejected: %s" % reason if reason else "rejected", now)
-        self._tell(row, False, reason, now)
+        self._tell(row, False, reason, now, tapped=True)
         return {"proposal": row["id"], "tool": row["name"]}
 
     def reject_case(self, case_id, reason, now) -> bool:
@@ -655,7 +655,7 @@ class Proposals:
             pass
         return True
 
-    def _tell(self, row, approved, reason, now):
+    def _tell(self, row, approved, reason, now, *, tapped=False):
         """The parent conversation hears the verdict in a turn it starts or joins (`tell`: untyped, unless a typed reply
         held for the case goes along), if its case is still open: closing a case means it is done, so none is started for one the
         user closed. The decision stands whatever becomes of that."""
@@ -664,7 +664,7 @@ class Proposals:
             return
         text = agentrules.tool_verdict_message(row["name"], approved, reason)
         try:
-            self.engine.agent.tell(row["parent_case"], text, now)
+            self.engine.agent.tell(row["parent_case"], text, now, tapped=tapped)
         except Exception as e:    # Claude Code can't be run now, say
             sys.stderr.write("housekeepd: telling case %s about tool %s: %s\n" % (row["parent_case"], row["name"], e))
 

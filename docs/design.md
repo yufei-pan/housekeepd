@@ -2822,7 +2822,8 @@ it; the scout reviews it, through `listeners:<host>`.
   to ntfy's limits (see Secrets below). `notify.shown_body()` is the one transform of a body, for the send and for the check below.
 - **A prompt's push** (`agent.prompt_push`, kind `prompt`) is queued by the runner's tick once a prompt has been open
   `PROMPT_PUSH_S`, so someone at the page isn't pinged. One asked between 01:00 (`NIGHT_FROM`) and `digest_at`, by a turn
-  nobody typed or tapped and whose result nobody waits for (`agent_push_result`, below: an urgent or security note's
+  nobody typed or tapped (an Approve or a Reject that the turn is told of, and an answer to one of its prompts, are taps:
+  `_Process.tapped`; an Approve a restart finishes is none) and whose result nobody waits for (`agent_push_result`, below: an urgent or security note's
   prompt pushes at any hour), has no push: the digest carries it (`AgentRunner.digest_parts`), and the page has it at
   once. The hour it was asked at decides, so it isn't pushed as well after the digest. Its `push_id` goes on the prompt's row. It is `security` for the
   notifier's purposes: never held by the cap. It never waits for the window, so it is never in a summary. Allow and Deny (`POST api/prompt/<code>/allow|deny`) need all of: kind `tool`, tool `Bash`, no
