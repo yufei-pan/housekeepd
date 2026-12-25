@@ -158,7 +158,7 @@ def _core_ident(ident):
     return ident.startswith("hk:") or ident.startswith("event:")
 
 
-FIX_REASON_MAX = 200    # UTF-8 bytes of the reason in a fix result, cut by scrub.cut: never into a secret
+FIX_REASON_MAX = 200    # UTF-8 bytes of the reason in a fix result, cut by scrub.cut
 FIXING = "a fix is already running for this problem"    # a second tap while a tapped fix runs for it (409)
 BUSY = "an auto-fix is running for this problem"    # a tap on a fix while the safe list fixes its problem (409)
 # A run of a restart the site's list refuses that is not by hand (run_now's door), which says "unit-restart <unit>
@@ -230,7 +230,7 @@ def fix_result(r, known=()):
 
 
 def _reason_cut(text, known):
-    """One line of `text`, cut to FIX_REASON_MAX bytes outside any span the door hides (scrub.cut). A HoldRefused's
+    """One line of `text`, cut to FIX_REASON_MAX bytes as the door shows it (scrub.cut). A HoldRefused's
     words end ` [<code>]`, and the code is what a reader acts on: the words before it give way, never the code."""
     words = one_line(text)
     tail = " [%s]" % text.code if isinstance(text, HoldRefused) else ""
@@ -786,9 +786,8 @@ class Engine:
                                            detail=bool(detail))
 
     def _cut_line(self, line):
-        """What passes of an output line over LINE_MAX, and words saying it was cut. The door redacts what is left, so the
-        cut never falls inside what the door hides (scrub.cut_back)."""
-        return line[:scrub.cut_back(line, LINE_MAX, self.config.secrets())] + LINE_CUT
+        """What passes of an output line over LINE_MAX, cut as the door shows it, and words saying it was cut."""
+        return scrub.head(line, LINE_MAX, self.config.secrets()) + LINE_CUT
 
     def _button_note(self, action, host_name):
         """Why a card's button goes (buttons.ButtonFilter's `refuse`), or None: a restart that is no fix
@@ -1732,8 +1731,7 @@ class Engine:
         elif fields["host"] == client or EVENT_HOST.fullmatch(fields["host"]):
             host = fields["host"]    # the client's name (a key in the root-only config), or a plain name nobody configured
         else:    # free text is never a case's host: it is printed in headers. The words stay in the evidence.
-            sent = "Host as sent: %s" % json.dumps(fields["host"][:scrub.cut_back(fields["host"], 200,
-                                                                                    self.config.secrets())])
+            sent = "Host as sent: %s" % json.dumps(scrub.head(fields["host"], 200, self.config.secrets()))
             fields["body"] = "%s\n%s" % (fields["body"], sent) if fields["body"] else sent
             host, fields["host"] = "unknown", ""
         title = title.strip()

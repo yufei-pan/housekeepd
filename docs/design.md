@@ -1226,9 +1226,9 @@ a unit's journal) and ends it in `… (line cut: over 4096 characters)`, so the 
 see the same line. The cut is here and not in the runner, since only here is it known what the line
 is in: the lines of an `action`, an `image` or an `inventory` fence are the block's own, and the JSON of a `chart` is one
 line, so those pass whole (a chart inside a `detail` does not), and so does a line that starts as a fence does (three or
-more backticks or tildes), since a fence cut short would no longer close. What is left is redacted at each door later, so the cut
-moves back out of anything a door would hide (`Engine._cut_line`, `scrub.cut_back`): no half of a key is left that no rule
-knows. The words carry no count, since a finding without a key is known by its text. A block's fence inside another
+more backticks or tildes), since a fence cut short would no longer close. What is left is as the door shows it
+(`Engine._cut_line`, `scrub.head`): no half of a key is left that no rule knows. The words carry no count, since a finding
+without a key is known by its text. A block's fence inside another
 fence, a `log` or another block, is text, as `segments()` reads it. A stream that
 ends inside a fence (a killed or timed-out tool, or one cut off at the output cap) ends each block as it stands: an
 open inventory block keeps the rows read so far and is not whole, an open action fence passes less its refused
@@ -2194,7 +2194,7 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   | A question's `header` and an option's `description` | as it came, redacted | written out | as served (the header: the page only) |
   | The prompt's case title | the case's title, as it came | redacted, written out, one line | as served |
   | The `asked` line on the case | after the redaction: a command or a tool's value through `visible`, the rest (a question's words, the answers, a typed deny reason, the tool's name in it) written out | as stored | as served |
-  | A case title quoted into the notes (Noise, Should have pushed) | one line, no colour spans, no double quotes, each `blocks.BIDI` character a space; not redacted: the door redacts the notes | as stored | as served (it holds none) |
+  | A case title quoted into the notes (Noise, Should have pushed) | one line, no colour spans, no double quotes, each `blocks.BIDI` character a space; a long one cut as the door shows it | as stored | as served (it holds none) |
   | Everything else: a case's title and why, a finding's text, Claude's words, a tool's output and name, a suggestion, a session's name, a refusal's words, the host notes | as it came | as it came, `--json` and a piped `hk run` or `hk read` (with or without `--raw`) too | each client writes `blocks.BIDI` out where it draws it; an edit box, a button's data and a link's target keep the text |
 
 - *A prompt's other outside text, drawn alike.* Besides the reason line and the description (below), every text of a
@@ -2269,8 +2269,8 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   controls, line and paragraph separators and tag characters (`blocks.BIDI`, which `term.safe` writes out the same
   way) written out as escapes such as `\u202e`, as `visible` writes a command's, and only ever shown; nothing reads it
   for meaning but the push's check that its body shows whole (below), which reads it as text. The text read is cut to
-  at most `4 * PROMPT_WHY_MAX` bytes before the redaction (`scrub.cut`: never mid-character, and back to the start of a
-  secret it would split; a character is at most 4 bytes, so they hold the `PROMPT_WHY_MAX` characters the cut can
+  at most `4 * PROMPT_WHY_MAX` bytes before the redaction (`scrub.cut`: never mid-character, and a cut one as the door
+  shows it; a character is at most 4 bytes, so they hold the `PROMPT_WHY_MAX` characters the cut can
   keep), and a redaction changes a text's length either way (a secret longer than `[redacted]`, 10 characters, shortens
   it; a known value of 6 to 9 characters lengthens it): a reason longer than the bytes read, with secrets early in it
   that shrink the rest below `PROMPT_WHY_MAX` characters, shows a shorter line, its end gone, with no ellipsis (rare).
@@ -3024,27 +3024,17 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   in a URL, a path, a form or `encodeURIComponent`, the hex in either case; in HTML; and with a quote as a shell's single
   quotes need it. Each is a plain string search, so the cost follows the text's length whatever it holds. A value of
   letters and digits has one form.
-- **Cuts where text is stored.** A token only a pattern knows has no pieces: its cut half no longer matches its rule.
-  So text that is cut before the door (a capture's excerpt, a fix's or an auto-fix's output and its reason, a group's
-  evidence, a look's or a review's evidence, a note's title, a teach line's quoted title, a rule's words, a fix
-  label's value, an image's alt text, the triage's own short cuts) is cut by `scrub.cut`, `cap_output` or
-  `scrub.cut_back`, always with the config's known values: only key-shaped values have pieces, and a key
-  file can hold a human password. A cut that would split a span `redact` hides (`hidden_spans`, with the live
-  secrets) moves to that span's start (a head) or end (a kept tail). Then the kept part is read alone: many rules hide
-  only part of what they match and need the rest (a `password=` label or the gap after `curl`, the `@` after a URL's
-  password, a closing quote, a JSON escape or colour code at the edge), so any span the text hides that the kept part
-  alone shows moves the cut past it too, and the check runs again. The check is rule-free, so it holds for rules copied
-  in later, and it has no line-boundary shortcut (key blocks and the curl and mysql gaps cross lines).
+- **Cuts where text is stored.** A cut half of a token no longer matches its rule, and a value whose label was cut away has
+  none. So text that is cut before the door (a capture's excerpt, a fix's or an auto-fix's output and its reason, a group's
+  evidence, a look's or a review's evidence, a note's title, a teach line's quoted title, a rule's words, a fix label's
+  value, an image's alt text, a tool line over 4,096 characters, the triage's own short cuts) is cut as the door shows it,
+  with the config's known values: `scrub.part` reads the text with `CUT_REACH` characters on each side of the part that is
+  kept, and hides in it all that is hidden there, a secret the cut falls into too (`scrub.head`, `scrub.cut` and the
+  triage's `cap_output` are made of it). A text that fits is stored as it came. 16,384 characters are over an RSA-8192 key
+  printed in journal lines (11.2 KB, about 12.9 KB at the longest host name), so such a key is seen from its BEGIN line; the
+  cost follows the limit, not the text.
   `test_a_cut_at_any_offset_of_any_rule_keeps_what_it_keeps_hidden` pins it for every rule, at every offset, both ways,
-  plain, JSON-escaped, colour-coded and CRLF. The spans are looked for within `CUT_REACH` (16384 characters: over an RSA-8192 key printed in journal lines, 11.2
-  KB, about 12.9 KB at the longest host name; at 8192 a tail kept from 90% into such a key showed 10 body lines, and
-  16384 costs 5 to 11 ms more a cut) of the cut,
-  or the longest form of a known value when that is more, so an unlabelled known value longer than the reach is whole in it;
-  the cost follows the limit, not the input; a kept tail's window starts `CUT_REACH` before the run of non-space
-  characters holding its cut, since a value's match ends at a space and a value longer than the reach is one run with
-  its label (a single run with no space at all, a base64 blob, is read whole). Measured 2026-11-08 with the review's probe (made-up log text dense with
-  secrets, host load about 127 on 32 cores), before the check and with it: a 16 KiB cut of 64 KB 37 -> 61 ms, of 1 MiB
-  79 -> 101 ms; a 64 KiB `cap_output` 131 -> 220 ms. That runs at capture, digest and triage, never per page view.
+  plain, JSON-escaped, colour-coded and CRLF.
 - **Changes.** Each `secrets()` call walks the paths and stats each file (about 0.15 ms for 30 files); the contents are
   read again only when a file's path, inode, mtime, ctime or size changed, so a key added later counts at once,
   without a restart.

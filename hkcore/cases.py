@@ -198,13 +198,12 @@ def quoted_title(title, known=()):
     """A case title as it goes into the user's trusted notes: plain one-line text (no spans, no control characters, and
     each character of blocks.BIDI a space, as `one_line` makes a control character one: the notes are edited in a box,
     where a reversing mark or a separator would be drawn as it is), no double quotes (so it cannot close its quotes), at
-    most TITLE_IN_NOTE characters, cut outside any span the door hides with the `known` values (a title is outside
-    text). It is not redacted or escaped here: the door redacts the notes when it serves them, and nothing stored holds
-    an escape that could join a token."""
+    most TITLE_IN_NOTE characters, a longer one cut as the door shows it with the `known` values (a title is outside
+    text). It is not escaped here, so nothing stored holds an escape that could join a token."""
     text = strip_spans(one_line(_BIDI_CHARS.sub(" ", str(title)))).replace('"', "'")
     if len(text) <= TITLE_IN_NOTE:
         return text
-    return text[:scrub.cut_back(text, TITLE_IN_NOTE - 1, known)].rstrip() + "…"
+    return scrub.head(text, TITLE_IN_NOTE - 1, known).rstrip() + "…"
 
 
 class TooLong(ValueError):
@@ -514,9 +513,9 @@ class CaseBook:
         urgent = bool(urgent or security)
         known = self.config.secrets()
         title = one_line(body.splitlines()[0])
-        title = title[:scrub.cut_back(title, NOTE_TITLE, known)]    # the note is stored raw: the door redacts it
+        title = scrub.head(title, NOTE_TITLE, known)
         sender = one_line(clean_text(str(sender or "")))
-        sender = sender[:scrub.cut_back(sender, 60, known)]
+        sender = scrub.head(sender, 60, known)
         if urgent:
             fields = {"priority": P_URGENT, "deadline": now + WAIT_S, "triage": "queued" if self.triage_on else "off"}
             when = "security, urgent" if security else "urgent"

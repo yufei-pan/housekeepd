@@ -614,10 +614,10 @@ _LABEL_PART = re.compile(r"\{\{|\}\}|\{(\w+)\}")
 def _label_value(value, cut=True, known=()):
     from hkcore import scrub    # here, not at the top: scrub imports blocks, which imports this module
     v = " ".join(str(value).split())
-    # a value is a tool's output (a status line's text): its cut never keeps part of a span the door hides
+    # a value is a tool's output (a status line's text): cut as the door shows it
     if not cut or len(v) <= LABEL_VALUE_MAX:
         return v
-    return v[:scrub.cut_back(v, LABEL_VALUE_MAX - 1, known)] + "\u2026"
+    return scrub.head(v, LABEL_VALUE_MAX - 1, known) + "\u2026"
 
 
 def fix_label(tool: Tool | None, tool_name: str, args: dict, cut: bool = True, known=()) -> str:

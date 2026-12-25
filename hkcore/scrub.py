@@ -537,81 +537,40 @@ def clean_text(text):
     return "".join("\ufffd" if "\ud800" <= c <= "\udfff" else c for c in str(text))
 
 
-# How far past a cut cut() reads to find the hidden spans the cut would split, in characters: a cut text's spans are
-# looked for in the text up to this far beyond the cut (or before it, for the start of a kept tail), so the cost
-# follows the cut, not the input (a tool's output can be 1 MiB: a whole scan took 0.6 to 0.8 s there, measured 2026-11-08, under a lock). It
-# is over the largest private key block in common use printed with a prefix on every line (an RSA 8192 key: 6.4 KB as
-# plain PEM, 11.2 KB in journal short-iso lines, about 12.9 KB at the longest host name), so a key that straddles the
-# cut is seen with its head (at 8192 a tail kept from 90% into such a key showed 10 body lines; each cut costs 5 to
-# 11 ms more, measured 2026-11-08); every other rule's match that straddles it is found in far less (the longest
-# bounded match is a quoted `key-value` of at most 200 characters, and an unbounded one still matches when the window
-# ends inside it). Colour-heavy JSON-escaped shapes of that key reach 24 KB; housekeepd cuts none of those.
+# How far on each side of a cut the text is read, in characters, so the cost follows the cut and not the text (a tool's
+# output can be 1 MiB). 16,384 is over the largest private key in common use printed with a prefix on every line (an RSA
+# 8192 key in journal lines: 11.2 KB, about 12.9 KB at the longest host name), so a key the cut falls into is seen from its
+# BEGIN line.
 CUT_REACH = 16384
 
 
+def part(text, a, b, known=()):
+    """text[a:b] as redact(text) shows it, read with CUT_REACH characters on each side. Text that is cut before the door is
+    cut by this one: half of a token no longer matches its rule, and a value without its label none."""
+    low = max(0, a - CUT_REACH)
+    spans, _ = _spans(text[low:b + CUT_REACH], known)
+    out, at = [], a
+    for x, y in spans:
+        x, y = max(x + low, at), min(y + low, b)
+        if x < y:
+            out += [text[at:x], REDACTED]
+            at = y
+    return "".join(out) + text[at:b]
+
+
+def head(text, n, known=()):
+    """`text` when it has at most `n` characters, as it is; else its first `n` as redact() shows them."""
+    return text if len(text) <= n else part(text, 0, n, known)[:n]
+
+
 def cut(text, limit, known=()):
-    """`text` cut to at most `limit` UTF-8 bytes, never mid-character (a lone surrogate becomes U+FFFD, which the store
-    can hold) and never inside a span redact() would hide with these `known` values: a cut that would split one moves
-    back to that span's start. A cut half of a token only a pattern knows no longer matches its rule, so text cut
-    before the door must be cut here, or the half shows."""
+    """`text` when it fits in `limit` UTF-8 bytes, as it is; else its start as redact() shows it, in as many. Never cut
+    mid-character (a lone surrogate becomes U+FFFD, which the store can hold)."""
     s = clean_text(text)
     data = s.encode()
     if len(data) <= limit:
         return s
-    return s[:cut_back(s, len(data[:limit].decode(errors="ignore")), known)]
-
-
-def _reach(known):
-    """How far around a cut its spans are looked for: CUT_REACH, or the longest form of a known value when that is more
-    (an unlabelled passphrase line of 20 KB), so such a value is whole in the window."""
-    return max([CUT_REACH, *map(len, _known(tuple(known))[0])])
-
-
-def _covered(span, spans):
-    return any(x <= span[0] and span[1] <= y for x, y in spans)
-
-
-def cut_back(text, at, known=()):
-    """Where to end a head of `text` cut at character `at`: `at`, moved back so the head, read alone, still hides every
-    span the text hides inside it. Out of a span the cut would split, to its start; then past any span the head alone
-    shows, since many rules hide only part of what they match and need the rest (the `@` after a URL's password, a
-    closing quote) to see it. The cut only moves back, so it ends; the check holds for any rule."""
-    spans = hidden_spans(text[:at + _reach(known)], known)
-    end = at
-    while True:
-        end = next((x for x, y in spans if x < end < y), end)
-        inside = [sp for sp in spans if sp[1] <= end]
-        if not inside:
-            return end
-        mine = hidden_spans(text[:end], known)
-        shown = [sp for sp in inside if not _covered(sp, mine)]
-        if not shown:
-            return end
-        end = shown[-1][0]
-
-
-def cut_forward(text, at, known=()):
-    """Where to start a tail of `text` cut at character `at`: `at`, moved forward so the tail, read alone, still hides
-    every span the text hides inside it. Out of a span the cut would split, to its end; then past any span the tail
-    alone shows (its label, the gap before it, or the escape or colour code at its edge was cut away). It reads from
-    CUT_REACH before the run of non-space characters holding the cut (a value longer than the reach is seen with its
-    label) to the end of the text, so a span's end is its whole end: a kept tail is the bounded part of a cut."""
-    run = at    # the start of the run of non-space characters holding the cut: a value rule's match ends at a space,
-    while run > 0 and not text[run - 1].isspace():    # so a value longer than the reach is one run, label and all
-        run -= 1
-    low = max(0, run - _reach(known))
-    spans = [(x + low, y + low) for x, y in hidden_spans(text[low:], known)]
-    start = at
-    while True:
-        start = next((y for x, y in spans if x < start < y), start)
-        inside = [sp for sp in spans if sp[0] >= start]
-        if not inside:
-            return start
-        mine = [(x + start, y + start) for x, y in hidden_spans(text[start:], known)]
-        shown = [sp for sp in inside if not _covered(sp, mine)]
-        if not shown:
-            return start
-        start = shown[0][1]
+    return part(s, 0, len(data[:limit].decode(errors="ignore")), known).encode()[:limit].decode(errors="ignore")
 
 
 def hidden_spans(text, known=()):
