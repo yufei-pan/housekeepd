@@ -287,11 +287,6 @@ def parse_after(value, today):
 LOOK_SECURITY = "a security problem in the daily look: "    # a security case a look opens: its title's start
 
 
-def _idea_waiting(case):
-    """A suggestion still as it was filed: open and untouched, so what `max_waiting` counts. A security filing isn't."""
-    return case["kind"] == "suggestion" and case["closed"] is None and case["idea"] == "new"
-
-
 def _turned_down(case):
     """An idea a person closed with their own say: `dismissed`, or `done: <words>`. The scout is told of these whatever
     their age."""
@@ -776,12 +771,18 @@ class CaseBook:
 
     def suggestion_counts(self, now):
         """{"waiting": open and untouched, "today": filed this local day, however they ended, "tasks": kept for later}.
-        A --security filing is none of these."""
+        A --security filing is none of these, and one that waits under Needs you (_yours) is neither waiting nor a task:
+        it is counted where its row stands."""
         midnight = datetime.datetime.combine(self._day(now), datetime.time(0), tzinfo=self.zone).timestamp()
         rows = [c for c in self.store.suggestions(since=midnight) if c["kind"] == "suggestion"]
-        return {"waiting": sum(_idea_waiting(c) for c in rows),
+        return {"waiting": sum(self._idea_waiting(c) for c in rows),
                 "today": sum(c["opened"] >= midnight for c in rows),
-                "tasks": sum(c["closed"] is None and c["idea"] == "task" for c in rows)}
+                "tasks": sum(c["closed"] is None and c["idea"] == "task" and not self._yours(c) for c in rows)}
+
+    def _idea_waiting(self, case):
+        """A suggestion still as it was filed: open and untouched, so what every count of waiting suggestions takes,
+        `max_waiting` too. A security filing isn't, nor one that counts a problem that comes back (_yours)."""
+        return case["kind"] == "suggestion" and case["closed"] is None and case["idea"] == "new" and not self._yours(case)
 
     def _filing(self, scout_case, key, title, body, hosts, again, now):
         """The fields a filing shares, once what it says is checked and the key's memory allows it. SuggestRefused
@@ -856,7 +857,7 @@ class CaseBook:
             why = _reason(why, self.config.secrets())
             if not why:
                 raise SuggestRefused(400, "bad_why", "withdrawing needs its reason: what made it done, moot or replaced")
-            if not _idea_waiting(case) or case["agent_state"] or case["agent_session"] or self._yours(case):
+            if not self._idea_waiting(case) or case["agent_state"] or case["agent_session"]:
                 raise SuggestRefused(409, "not_waiting", "case %d is not a suggestion still waiting as it was filed: only "
                                                          "the user ends it" % case_id)
             self._close(case, WITHDRAWN + why, now)
@@ -1066,7 +1067,7 @@ class CaseBook:
                                         if c["closed"] is None and _claude_label(c) == "for Claude Code"),
                     "quiet": quiet, "agent_tools_line": self._agent_tools_line(now),
                     "suggestion_lines": [c["title"] for c in filed],
-                    "suggestions_more": counts["waiting"] - sum(_idea_waiting(c) for c in filed),
+                    "suggestions_more": counts["waiting"] - sum(self._idea_waiting(c) for c in filed),
                     "scout_line": self._scout_line(cases, since, counts["waiting"]),
                     "tasks_line": self._tasks_line(counts["tasks"], now), "host_lines": self._host_lines(since),
                     "look_pending": any(c["closed"] is None and c["triage"] in IN_QUEUE

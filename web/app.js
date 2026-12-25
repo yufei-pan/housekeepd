@@ -367,7 +367,7 @@ function renderSummary(s, now) {
   // One with a prompt waiting is that prompt's row, as any case is, and one that needs you is a row there: not in its
   // list as well.
   const listed = (c) => !asking.has(c.id) && !c.needs_you;
-  renderSuggestions(s, ideas.filter(listed), tasks.filter(listed), now, caseSeen, ideas.length);
+  renderSuggestions(s, ideas.filter(listed), tasks.filter(listed), now, caseSeen);
   // a fold's row stands for every case in its `cases`: none of them is listed again under Cases
   const rowCases = findings.flatMap((f) => (Array.isArray(f.cases) && f.cases.length ? f.cases : [f.case]));
   const shown = new Set([...rowCases, ...own.map((c) => c.id), ...ideas.map((c) => c.id), ...tasks.map((c) => c.id)]);
@@ -471,10 +471,11 @@ function scoutLine(sc, now) {
 
 // The Suggestions section under the notes: what waits, the folded tasks, the scout's line and Look now, which needs the
 // agent and the scout's own files (`hk scout` works with no `at`). With none of these there is nothing to show.
-function renderSuggestions(s, ideas, tasks, now, seen, waiting = ideas.length) {
+function renderSuggestions(s, ideas, tasks, now, seen) {
   const sc = s.scout;
-  // "None waiting" only when none is: one at a prompt is that prompt's row, and the verdict counts it.
-  $("suggestion-list").className = waiting ? "flist" : "flist none";
+  // "None waiting" only when the verdict counts none: one at a prompt is that prompt's row and is still counted, and one
+  // that needs you is a row there and is not.
+  $("suggestion-list").className = s.verdict && s.verdict.suggestions ? "flist" : "flist none";
   syncChildren($("suggestion-list"), ideas.map((c) => cachedCase("idea", c, now, seen)));
   syncChildren($("task-list"), tasks.map((c) => cachedCase("idea", c, now, seen)));
   $("tasks").hidden = !tasks.length;

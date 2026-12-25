@@ -2143,7 +2143,8 @@ class Engine:
                               "order": tool.order, "color": _color(rank, any(s["grey"] for s in sections)),
                               "sections": sections})
         off = [{"name": r["name"], "why": self._off_text(r), "since": r["at"]} for r in self.store.tool_states()]
-        waiting = self.cases.suggestion_counts(now)["waiting"]    # never in `need`: a suggestion is no problem
+        # never in `need` too: a waiting suggestion is no problem, and one that needs you is not counted as waiting
+        waiting = self.cases.suggestion_counts(now)["waiting"]
         # read after `agent`: a turn that starts in between is still left out of the user's sessions
         turns = self.agent.turn_sessions()
         titles = {c["id"]: c["title"] for c in open_cases}

@@ -1282,9 +1282,10 @@ def cmd_settle(client, argv):
 
 
 def _show_suggestions(client, as_json):
-    """The waiting suggestions, then the tasks, from the status's open cases: one list for the page and for this."""
+    """The waiting suggestions, then the tasks, from the status's open cases: one list for the page and for this. One
+    that only the user's word ends (`yours`) is a row under Needs you, in `hk status`, and not listed here too."""
     open_cases = client.get_json("/api/status").get("open_cases") or []
-    ideas = [c for c in open_cases if isinstance(c, dict) and c.get("kind") == "suggestion"]
+    ideas = [c for c in open_cases if isinstance(c, dict) and c.get("kind") == "suggestion" and not c.get("yours")]
     waiting, tasks = ([c for c in ideas if c.get("idea") == idea] for idea in ("new", "task"))
     if as_json:
         say(json.dumps({"waiting": waiting, "tasks": tasks}) + "\n")

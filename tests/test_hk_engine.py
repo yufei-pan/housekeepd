@@ -5626,6 +5626,27 @@ def test_status_counts_suggestions_and_all_good_stays_reachable(engine):
     assert engine.status(NOW)["verdict"]["suggestions"] == 0
 
 
+@pytest.mark.parametrize("kept", [False, True])
+def test_a_suggestion_that_counts_a_repeat_is_counted_as_needing_you_alone(engine, kept):
+    """Its row stands under Needs you, so no count of waiting suggestions or of tasks takes it as well: the verdict's,
+    the digest's and the scout's."""
+    from hkcore.triage import Verdict
+    scout = engine.cases.open_scout(NOW)
+    engine.store.update_case(scout, agent_state="running")
+    idea = engine.cases.suggest(scout, key="stall", title="A disk has stalled", body="Why", hosts=["vps"], now=NOW)
+    if kept:
+        engine.cases.make_task(idea, NOW)
+    eid = engine.store.add_event(NOW, "vps-firewatcher", "firewatcher", "vps", "*I/O error*", "the body", False, {})
+    capture = engine.cases.open_for_event(eid, "vps", "*I/O error*", "the body", "", False, NOW)
+    engine.cases.verdict(capture, Verdict(["A short stall"], push=True, repeats=idea), None, NOW + 60)
+    s = engine.status(NOW + 60)
+    assert s["verdict"] == {"text": "1 thing needs you", "need_you": 1, "notes": 0, "suggestions": 0}
+    assert [c["id"] for c in s["open_cases"] if c["needs_you"]] == [idea]
+    assert engine.cases.suggestion_counts(NOW + 60) == {"waiting": 0, "today": 1, "tasks": 0}
+    assert engine.cases.scout_brief(NOW + 60)["waiting"] == 0
+    assert engine.cases.digest_parts(NOW - 60, NOW + 60)["suggestions_more"] == 0
+
+
 # -- Resolve: "I fixed it" (docs/design.md, Cases) ----------------------------------------------------------------------
 
 def _finding_case(engine, host="vps", line=WARN_UNIT):

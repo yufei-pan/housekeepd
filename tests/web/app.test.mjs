@@ -3131,7 +3131,8 @@ const openDismiss = () => {
 
 async function pollIdeas(open, scout = {}, agent = {}, verdict = "All good") {
   statuses.length = 0;
-  statuses.push({ ...status(T, []), verdict: { text: verdict }, open_cases: open, scout: { ...SCOUT, ...scout },
+  const waiting = open.filter((c) => c.kind === "suggestion" && c.idea === "new" && !c.yours).length;    // as the server counts
+  statuses.push({ ...status(T, []), verdict: { text: verdict, suggestions: waiting }, open_cases: open, scout: { ...SCOUT, ...scout },
     run_code: "code-9", agent: { ...VIEW, running: [], ...agent } });
   await poll();
   await settle();
@@ -3170,6 +3171,13 @@ test("a suggestion that needs you is a row there, and in no list as well", async
   assert.deepEqual(idsIn("task-list"), []);
   assert.deepEqual(idsIn("cases-open"), []);
   assert.ok(document.getElementById("need").textContent.includes("came back 6 times since 11-26, last 12-22 07:41"));
+});
+
+test("None waiting is shown when the only idea is a row under Needs you", async () => {
+  await pollIdeas([row(41, { needs_you: true, yours: true })]);
+  assert.deepEqual(idsIn("need"), [41]);
+  assert.deepEqual(idsIn("suggestion-list"), []);
+  assert.ok(document.getElementById("suggestion-list").className.split(" ").includes("none"));
 });
 
 test("tasks are folded apart", async () => {

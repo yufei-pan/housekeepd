@@ -1772,7 +1772,8 @@ capture gets a `repeats` line with that case's id, title and count, so a wrong i
 counted. There is no column for the count: `CaseBook.came_back` reads the `again` lines (`Store.came_back`) and gives the one
 wording every client shows, which `brief` puts after the title (as `Engine.status` does with a finding's suffixes) and `_push`
 leads the capture's body with; the push's click opens the case that counts. Such a case is `yours` (`CaseBook._yours`): under
-Needs you at level `warn`, on the page there and not in the Suggestions list as well, and never closed by itself: not by
+Needs you at level `warn`, counted there alone (a suggestion that counts is in no list or count of waiting suggestions
+and tasks), and never closed by itself: not by
 idleness, nor with its event's note, nor by a daily look's `resolved` (a disk that is well this morning has still stalled).
 Dismiss, Resolve, or Done on an accepted suggestion ends it, and a repeat after that starts a case of its own. Two captures of
 one occurrence count as two when the model names the case for both.
@@ -1793,7 +1794,8 @@ memory: `Store.suggestion_by_key` looks by ident alone, so a key is global, and 
 dropping only their timelines. An open key is refused, naming its case; a closed one is refused with its date and reason,
 unless `again` says what changed, which goes on top of the body. A closed row's `close_reason` is `dismissed`, `dismissed:
 <reason>`, `expired`, `done`, `done: <reason>` (Dismiss on an accepted one), `done: idle for 7 days` or `withdrawn: <why>` (the scout's own). `[scout] max_new`, when set, counts what was filed on the local day, however it ended
-and `again` included; `max_waiting`, when set, counts the waiting ones: open, with `idea` `new`. Neither is set by
+and `again` included; `max_waiting`, when set, counts the waiting ones: open, with `idea` `new`, and counting no problem
+that comes back (below, `CaseBook._idea_waiting`). Neither is set by
 default, and nothing caps a filing (2026-11-07, the user: "no cap"): the push window folds a flood of pushes. A title is
 one line, and a body has no size of its own beyond the route's 64 KiB: a push cuts what is long.
 
@@ -1805,7 +1807,9 @@ itself and counts as needing them (`CaseBook._yours`, the brief's `yours`, level
 that counts a problem that comes back (above). Until
 2026-12-24 it closed `expired` after the 7 days, and four accepted fixes that a restart had cut off went that way, one of
 them built and tested. `verdict.suggestions` counts the waiting ones and joins `verdict.text`; `need_you` and `hk
-status`'s exit never see any other suggestion.
+status`'s exit never see any other suggestion. A suggestion is counted as one or the other: one that needs you is in
+`need_you` and out of every count of waiting suggestions and tasks (the verdict's, `hk show --suggestions`, the digest's
+lines, `max_waiting`).
 
 `CaseBook.withdraw` is the scout taking one back that is done, moot or replaced (`hk suggest --withdraw`): for a scout case
 with a turn at work, and only a suggestion as it was filed (`idea` `new`, nothing at work on it or ever said there, no repeat

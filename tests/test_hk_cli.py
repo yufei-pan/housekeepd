@@ -3692,6 +3692,18 @@ def test_hk_show_suggestions_says_when_there_are_none(real_inv):
     assert run_hk(["show", "--suggestions"], real_inv)[:2] == (0, "No suggestions waiting.\n")
 
 
+@pytest.mark.parametrize("kept", [False, True])
+def test_hk_show_suggestions_leaves_out_one_that_needs_you(real_inv, kept):
+    """One that counts a problem that came back is a row under Needs you in `hk status`, so it is not listed as
+    waiting too, as on the page and in the verdict."""
+    cases = real_inv.engine.cases
+    cid = cases.suggest(_scout(real_inv), key="stall", title="A disk has stalled", body="b", now=time.time())
+    if kept:
+        cases.make_task(cid, time.time())
+    real_inv.store.add_line(cid, time.time(), "again", "case 9: a short stall")    # what a counted repeat writes
+    assert run_hk(["show", "--suggestions"], real_inv)[:2] == (0, "No suggestions waiting.\n")
+
+
 # -- hk scout ---------------------------------------------------------------------------------------------------------
 
 
