@@ -1295,12 +1295,12 @@ case <case>` prints it whole; a swap's files too large to diff against the repla
 tool that is already off (not by this tool's own swap) says that removing the new tool turns it on all the same, and
 one of `housekeepd` says that broken and tampered tools then stop raising findings. What else an Approve sets off is named
 by `_follows`, from what already happens. First, for any version, each active safe-list entry whose fix is this tool: an
-entry names a tool, not a version of it, so the approved version runs there by itself, with no tap. Unless the safe list
-could not start it: the review asks the frozen copy what the safe list asks before a run (`SafeList._cant_start`: the
-tool off, broken or no longer `auto`, the host, the entry's arguments) and then says it hits "can't run", which pushes
-and pauses, and why; with the frozen copy gone it says only that the entry is active. Then, for a swap: findings are kept
-per tool, so the new tool's are new (a fix tool has none: its card buttons disappear instead); a tool with stored items
-takes a fresh baseline, and whatever the new tool sees on
+entry names a tool, not a version of it, so the approved version runs there by itself, with no tap, unless the safe list
+could not start it. The review asks the frozen copy what the safe list asks before a run (`SafeList._cant_start`: the
+tool off, broken or no longer `auto`, the host, the entry's arguments); where that fails it says the entry hits "can't
+run", which pushes and pauses, and why. With the frozen copy gone it says only that the entry is active. Then, for a
+swap: findings are kept per tool, so the new tool's are new (a fix tool has none: its card buttons disappear instead); a
+tool with stored items takes a fresh baseline, and whatever the new tool sees on
 its first run, new or not, goes into it; each open security finding of the old tool is named by its text, its case
 staying open under Needs you; a tool on triage's belt leaves it, and the new one joins only with a card and
 `changes = false`; a safe-list entry for the old tool's card pauses at the swap, and one that names it as its fix hits
