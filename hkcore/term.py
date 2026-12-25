@@ -584,9 +584,11 @@ def _tagged(f, width, compact):
 
 def own_cases(status, host):
     """The open cases that wait on the user but have no finding of their own: the ones the daemon flags
-    `needs_you` (cases.needs_you), which its verdict counts too."""
+    `needs_you` (cases.needs_you), which its verdict counts too. A host's own are those that name it (`hosts`: a
+    suggestion may name several)."""
     return [c for c in status.get("open_cases") or []
-            if isinstance(c, dict) and c.get("needs_you") is True and (host is None or c.get("host") == host)]
+            if isinstance(c, dict) and c.get("needs_you") is True
+            and (host is None or host in (c.get("hosts") or [c.get("host")]))]
 
 
 def _case_style(c):

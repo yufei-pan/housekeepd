@@ -718,6 +718,14 @@ def test_a_security_case_without_a_finding_turns_the_verdict_red():
     assert render_status(st, 80, True).splitlines()[0] == "\x1b[1;33m1 thing needs you\x1b[0m"
 
 
+def test_a_hosts_status_lists_a_case_that_names_it_among_several():
+    st = host_status()
+    st.update(findings=[], open_cases=[_case(5, "hub", "suggestion", "the same disk again", needs_you=True, level="warn",
+                                             hosts=["hub", "vps"])])
+    for host, listed in (("hub", True), ("vps", True), ("web1", False)):
+        assert ("the same disk again" in render_status(st, 80, False, host=host)) is listed, host
+
+
 def test_a_note_level_case_is_blue_as_on_the_page():
     st = host_status()
     st["open_cases"] = [_case(5, "hub", "tool", "Claude wrote a tool: x", needs_you=True, level="note"),
