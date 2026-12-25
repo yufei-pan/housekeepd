@@ -2633,3 +2633,24 @@ entries go last, in the same commit as the change:
   carry the reason, show them as its reason fields would be shown. This is 2026-11-05 "A label from outside is data, not
   a name", for a label that is missing, and RULES' "An absence counts as evidence only when the source was asked and
   answered".
+
+## 2026-12-24 A tool that can't name what it could not look at says it with a pattern
+- Changed: the key of a status block's `unknown [<key>] <why>` line is read as a shell pattern (`fnmatch`, in the engine's
+  `_could_not_tell_about`), where it was one finding's exact key. The Security card prints `unknown [tunnel:*/*]` while a
+  tunnel program's targets aren't known or the tunnel-programs list is missing, so an open `tunnel:<address>/<port>`
+  finding holds for as long as that lasts. The parsers are unchanged (`blocks.parse`, `md.js`): the key was text to them
+  already. The same day two tools that can name their keys learned to print the line: the host card for an SSD it finds
+  asleep (`smart:<disk>`), and the CVE watch for a kept container with no package list or no feed
+  (`cve:kev/container/<name>` and `cve:net/container/<name>`).
+- Why we had to change: an untapped tunnel finding closed as cleared about 10 minutes after its config stopped reading,
+  while frp could still be publishing the service. The tool keeps no state, so it can't name the targets it no longer
+  sees. All three were known limitations written before the `unknown` line existed (2026-11-23), and stayed for a month
+  after it did.
+- Original design was wrong because: the line took a key per thing on the view that a tool knows what it could not read. A
+  mount that hangs has a name; the targets in a config that doesn't parse have none.
+- Lesson: where a source says "I could not look" per key, let it say it for a set of keys too, by a pattern, since the
+  thing it could not read may be the very list of names. Shape the pattern so that it takes only what was not looked at:
+  `tunnel:*` would also have held `tunnel:unknown:<program>` and `tunnel:no-list`, the states' own findings, which every
+  run knows, so one program's lasting state would have kept another's open after it was fixed. A literal key that holds a
+  pattern's character (a mount's path) still matches itself, and can only hold a finding, never open or close one. And
+  when a new part ends a limitation, look for the entries that were written before it: their revisit lines named this one.

@@ -16,13 +16,14 @@ TOML and reads it by frp's own steps: frp's top-level names, each service's targ
 with no config, with other options, or in a root of its own), what it publishes isn't reviewed. That is one security
 finding of its own for each program, `tunnel:unknown:<program>`, naming why: one push for the state. An Expected tap on
 it covers that program's state for any reason, never a real target's key. The run stays whole (the user's pick,
-2026-11-11, "One finding, whole runs"), so a target's finding still open when the state starts closes after two runs
-(docs/limitations.md). The process list or the addresses not read is exit 3 with `note [tunnels]`. With no
-tunnel-programs list (hkinv.tunnel_programs None: missing or unreadable) no tunnel is looked for: a card line says so,
-and one security finding `tunnel:no-list`, in a whole run. When a file a tunnel program's reading took in changed after
-the program started, a card line says what runs may differ: words only, no finding (the user's pick, 2026-11-11, "Say so
-on the card"). A target at an address this host doesn't hold is named as a running container's when one holds it
-(docker and podman are asked only then, for those words alone), else only as an address this host doesn't hold. The
+2026-11-11, "One finding, whole runs") and says `unknown [tunnel:*/*]`: which targets it could not look at can't be
+named, so a target's finding still open when the state starts holds until the targets are known. The process list or the
+addresses not read is exit 3 with `note [tunnels]`. With no tunnel-programs list (hkinv.tunnel_programs None: missing or
+unreadable) no tunnel is looked for: a card line says so, and one security finding `tunnel:no-list`, in a whole run with
+the same `unknown` line. When a file a tunnel program's reading took in changed after the program started, a card line
+says what runs may differ: words only, no finding (the user's pick, 2026-11-11, "Say so on the card"). A target at an
+address this host doesn't hold is named as a running container's when one holds it (docker and podman are asked only
+then, for those words alone), else only as an address this host doesn't hold. The
 readers and the judge take text, so the tests feed them `ss -Hltnup` fixtures; process names are untrusted (they appear
 in the warn text and the detail log only). When a socket has no process, `ss` runs a second time, and the socket counts
 only if that read still holds it (hkinv.read_sockets, the reading the inventory and the CVE watch share). `ss` or
@@ -346,6 +347,11 @@ def target_key(ip, port):
     return "%s:%s/%d" % (TUNNEL, ip.replace("]", ")"), port)
 
 
+EVERY_TARGET = TUNNEL + ":*/*"    # every target's key as a pattern, for Report.unknown: while a tunnel's targets aren't
+#   known, the ones it published can't be named. The `/` leaves out the states' own keys, which have none (NO_LIST_KEY,
+#   `tunnel:unknown:<program>`): each of those is known on every run, so it closes when its state ends
+
+
 def target_entry(expected, ip, port):
     """The first `tunnel` line of the list that covers a target, or None."""
     return next((e for e in expected or [] if e.proto == TUNNEL and e.port == port and e.process in (None, ip)), None)
@@ -485,8 +491,10 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
             report.md(line)
     if tunnels.unknown:
         report.md("Tunnel targets not known, so what it publishes isn't reviewed: " + hkinv.unknown_text(tunnels.unknown))
+        report.unknown(EVERY_TARGET, "tunnel targets not known: " + hkinv.unknown_text(tunnels.unknown))
     if not tunnels.listed:
         report.md(hkinv.TUNNEL_NO_LIST)
+        report.unknown(EVERY_TARGET, hkinv.TUNNEL_NO_LIST)
     if silent:
         report.md("Tunnels not read: " + ", ".join(silent))
     for f in list_findings(list_errors) + no_list_findings(tunnels, tapped) + unknown_findings(tunnels.unknown, tapped) + \
