@@ -1616,8 +1616,8 @@ class Engine:
             return False
         self.store.close_finding(row["id"], now, off=off)
         try:
-            # an auto-fix being checked for it worked (or, `off`, was not checked): before its case closes
-            self.safe.finding_closed(row, now, off=bool(off))
+            # an auto-fix being checked for it worked (or, `off` or quietly, was not checked): before its case closes
+            self.safe.finding_closed(row, now, off=bool(off), unseen=not resolve)
         except Exception as e:
             self._log("the safe list on closing finding %d" % row["id"], e)
         try:

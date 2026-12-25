@@ -50,7 +50,7 @@ CHECK_RUNS, CHECK_MIN_S, CHECK_MAX_S = 3, 300, 1800    # the check deadline: CHE
 RAN = ("running", "checking", "worked", "failed", "unchecked")
 AFTER_RESTART = "judged by the finding after a restart"
 CARD_OFF = "its card was turned off"    # why a run ends unchecked
-NO_LOOK = "no run of its card saw the finding after it"    # and the other why: the host away, a source silent
+UNSEEN = "its finding was closed with no run seeing it clear"    # the other why: Expected, a person's word, a host gone
 PAUSED = ". Auto-fix paused."
 HOST_DOWN_TWICE = "the host stopped answering during the fix, twice"
 
@@ -487,15 +487,15 @@ class SafeList:
             self._note(run["case_id"], now, "auto-fix ran: %s%s; the finding decides" % (
                 entry["label"], not_confirmed(reason)), output)
 
-    def finding_closed(self, row, now, off=False):
-        """The finding closed: a run being checked for it worked (its digest line), unless `off`: its card was turned
-        off, so nothing says the fix worked and the run ends unchecked. Called under the engine's lock, before its
-        case closes."""
+    def finding_closed(self, row, now, off=False, unseen=False):
+        """The finding closed: a run being checked for it worked (its digest line), unless `off` (its card was turned
+        off) or `unseen` (closed quietly, with no run seeing it clear): then nothing says the fix worked and the run ends
+        unchecked. Called under the engine's lock, before its case closes."""
         with self._lock():
             for run in self.store.safe_runs(host=row["host"], key=row["ident"], open_only=True):
                 if run["finding_id"] == row["id"] and run["result"] == "checking":
-                    if off:
-                        self._unchecked(run, now)
+                    if off or unseen:
+                        self._unchecked(run, now, CARD_OFF if off else UNSEEN)
                     else:
                         self._worked(run, now)
                         self._note(run["case_id"], now, "auto-fix worked: the finding cleared"
@@ -518,9 +518,10 @@ class SafeList:
 
     def tick(self, now):
         """Runs past their deadline are judged by their finding: closed, it worked; seen again since the fix, it failed (a
-        push, and the entry pauses); gone altogether (thinned), it failed too; still open and not seen since, it ends
-        unchecked, and the finding's case decides as any does. Each run is judged in its own try: one bad row never
-        stops the others, and the first error is raised once all have been judged. Called under the engine's lock."""
+        push, and the entry pauses); gone altogether (thinned), it failed too. Still open and not seen since, nobody
+        knows yet: the run stays `checking` until a run of its card has looked, and holds nothing past its deadline, so
+        the finding's case decides as any does. Each run is judged in its own try: one bad row never stops the others,
+        and the first error is raised once all have been judged. Called under the engine's lock."""
         with self._lock():
             first = None
             for run in self.store.safe_runs(open_only=True):
@@ -546,9 +547,9 @@ class SafeList:
         if finding["closed"] is not None:
             self._worked(run, now)
             return
-        if finding["last_seen"] <= (run["ended"] or run["started"]):    # nobody looked, or no run could tell
-            self._unchecked(run, now, NO_LOOK, ended=run["ended"] or now)
-            return
+        # a tool that never reported was over by its timeout, or by the restart that cut it: the deadline counts from there
+        if finding["last_seen"] <= (run["ended"] or run["deadline"] - CHECK_MAX_S):
+            return    # nobody looked since the fix, or no run could tell: a later tick judges, once one has
         text = one_line(finding["text"] or "")
         if run["ended"] is None:    # the tool never reported (a restart, or a run that never came back)
             why = "auto-fix failed: %s ran, but %s is still there" % (entry["label"], text)
