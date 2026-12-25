@@ -347,9 +347,9 @@ The verdict, what needs you, then a box per thing housekeepd watches, fitted to 
 are one line each: the first 8 of what needs you, then "+N more (hk status)"; the same note on
 several cases is one entry naming them all, wrapped onto more lines when it is long.
 With --watch or -n the view also fits the terminal's height (LINES, or the tty, default 24), so
-the top shows. When it doesn't fit, the head gives way to the cards, but is not shortened below
-half the rows: the "→" button lines go first, then the notes become a count (only when they take
-more than one line), then the cases list is cut to "+N more cases". The verdict, the findings, the
+the top shows. When it doesn't fit, the notes become a count first (only when they take more than
+one line). Then the head gives way to the cards while it has more than half the rows: the "→"
+button lines go, then the cases list is cut to "+N more cases". The verdict, the findings, the
 prompts and the suggestions line are never cut that way, so the head can be longer. The tallest
 boxes are cut first, each keeping at least its header lines and one more, and ending "… N more
 lines: run without -n". A terminal too short for the verdict and the findings shows their top and

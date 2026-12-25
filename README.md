@@ -926,9 +926,9 @@ marked seeded and not reviewed.
 `hwstat` is the same program as `hk`. Run under that name, it is the dashboard with its own options. A finding's dot has
 its level's colour; where there is no colour (a pipe, `NO_COLOR`) its line says the level: `● warn: hub: ...`. The dashboard is
 fitted to the terminal's width; with `--watch` or `-n` it fits the height too, so the verdict and what needs you stay at
-the top. When it doesn't fit, the head gives way to the cards, but is not shortened below half the rows: the `→` button
-lines go first, then the notes become a count (only when they take more than one line), then the cases list is cut to
-`+N more cases`. The verdict, the Claude line (see Claude Code), the findings, the prompts and the suggestions line are
+the top. When it doesn't fit, the notes become a count first (only when they take more than one line), so that the rows go
+to the cards. Then the head gives way while it has more than half the rows: the `→` button lines go, then the cases list is
+cut to `+N more cases`. The verdict, the Claude line (see Claude Code), the findings, the prompts and the suggestions line are
 never cut that way, so the head can be longer. The tallest boxes are cut first, each keeping at least its header lines
 and one more, and ending `… N more lines: run without -n`. A terminal too short for the verdict and the findings shows their top and a last line saying how
 many lines are cut. The same note on several cases is one entry naming them all, wrapped onto more lines when it is

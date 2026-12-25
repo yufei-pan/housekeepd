@@ -1306,7 +1306,7 @@ def test_a_folded_note_wraps_so_no_case_number_is_lost():
     notes = [_fold("hub", quiet, (12, 13, 15, 16, 17, 18, 19, 20, 21, 25, 31)), _note("hub", "reboot pending")]
     shown = quiet + " ×11 since 08:00"
     st.update(findings=notes, verdict={"text": "2 notes", "need_you": 0, "notes": 2})
-    for rows in (None, 30):    # one-shot and watch alike
+    for rows in (None, 60):    # one-shot, and a watch view that cuts no card
         lines = render_dashboard(st, 80, False, rows=rows).splitlines()
         head = lines[:lines.index("")]
         assert "…" not in "".join(head) and all(vwidth(l) <= 80 for l in head)
@@ -1355,10 +1355,10 @@ def busy_status():
 @pytest.mark.parametrize("rows", [24, 40, 60])
 @pytest.mark.parametrize("width", [80, 120, 200])
 def test_a_busy_head_gives_way_to_the_cards_down_to_half_the_rows(rows, width):
-    """The cards are taller than the frame, so the head's room is half the rows. In order, the notes become a count,
-    then the cases are cut to "+N more cases". The verdict, the 8 findings with "+43 more" and the suggestions line
-    are never cut: 11 lines, 13 with the notes' count line and the cases' "+N more" line, which is where the head ends
-    if half the rows is less (rows 24)."""
+    """The cards are taller than the frame, so the notes are a count at any height. Over half the rows, the cases are cut
+    to "+N more cases" too. The verdict, the 8 findings with "+43 more" and the suggestions line are never cut: 11 lines,
+    13 with the notes' count line and the cases' "+N more" line, which is where the head ends if half the rows is less
+    (rows 24)."""
     st = busy_status()
     full = render_dashboard(st, width, False).splitlines()
     whole = full[:full.index("")]
@@ -1367,15 +1367,12 @@ def test_a_busy_head_gives_way_to_the_cards_down_to_half_the_rows(rows, width):
     head = out[:out.index("")]
     half = (rows - 1) // 2
     assert head[:10] == whole[:10] and head[9] == "+43 more (hk status)"
-    assert "6 suggestions: hk show --suggestions" in head
+    assert "6 suggestions: hk show --suggestions" in head and "26 notes: hk status" in head
     assert len(head) <= max(half, 13)
-    if len(whole) <= half:
-        assert head == whole    # it fits as it is: nothing given up
-    else:
-        shown = sum(l.startswith("case 4") for l in head)
-        more = int(re.match(r"\+(\d+) more cases \(hk cases --open\)$", head[-1]).group(1))
-        assert shown + more == 35    # every case is shown or counted
-        assert "26 notes: hk status" in head or more == 27    # a case is cut only once the notes are a count
+    shown = sum(l.startswith("case 4") for l in head)
+    more = int(re.match(r"\+(\d+) more cases \(hk cases --open\)$", head[-1]).group(1))
+    assert shown + more == 35    # every case is shown or counted
+    assert more == 27 or len(head) == max(half, 13)    # and one is cut only while the head is over half the rows
     assert any("╭" in l for l in out[len(head):])    # cards below it
 
 
@@ -1383,14 +1380,30 @@ def test_a_busy_head_shrinks_notes_first_then_cases():
     st = busy_status()
     full = render_dashboard(st, 200, False).splitlines()
     whole = full[:full.index("")]
+    head_ideas = "6 suggestions: hk show --suggestions"
     assert "+27 more cases (hk cases --open)" in whole and "26 notes: hk status" not in whole    # one-shot: whole
-    roomy = render_dashboard(st, 200, False, rows=60).splitlines()
-    assert roomy[:roomy.index("")] == whole    # 29 rows of room: it fits as it is
+    roomy = render_dashboard(st, 200, False, rows=60).splitlines()    # half the rows is 29: only the notes give way
+    assert roomy[:roomy.index("")] == whole[:10] + ["26 notes: hk status"] + whole[whole.index(head_ideas):]
     tight = render_dashboard(st, 200, False, rows=40).splitlines()    # 19 rows of room
     head = tight[:tight.index("")]
     assert head[10:12] == ["26 notes: hk status", "6 suggestions: hk show --suggestions"]
     assert len(head) == 19 and head[12] == "case 400 hub: something on hub 0"
     assert head[-1] == "+29 more cases (hk cases --open)"    # 6 shown, the rest counted
+
+
+def test_rows_go_to_the_cards_before_the_notes():
+    """While a card is cut the notes are their count, so each row a taller terminal has shows more of the cards: once the
+    notes fitted in half the rows they came back whole, and a terminal of 27 to 38 rows showed less than one of 26."""
+    st = tall_status()
+    st["findings"] += [_note("h%d" % i, "reboot pending (kernel 7.2.%d -> 7.2.%d)" % (i, i + 1)) for i in range(20)]
+    full = render_dashboard(st, 120, False).splitlines()
+    hidden = []
+    for rows in range(21, len(full) + 4):    # from 21 the finding's button fits in half the rows
+        out = render_dashboard(st, 120, False, rows=rows).splitlines()
+        hidden.append(sum(int(n) for n in re.findall(r"… (\d+) more lines: run without -n", "\n".join(out))))
+        assert not hidden[-1] or "21 notes: hk status" in out, rows
+        assert out == full or rows <= len(full), rows    # all of it once it fits
+    assert hidden[0] > 90 and hidden[-1] == 0 and all(a > b for a, b in zip(hidden, hidden[1:]) if a)
 
 
 def _need_with_buttons(n=8, per=2):

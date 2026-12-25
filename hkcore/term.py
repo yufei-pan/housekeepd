@@ -843,14 +843,15 @@ def _compact_prompt(p, width):
     return clip(clip(text, max(1, width - len(short))) + short, width)
 
 
-def _head(status, host, width, compact=False, room=None, color=True):
+def _head(status, host, width, compact=False, room=None, keep=0, color=True):
     """The verdict line, the need-you findings with their actions, then the notes, as (plain, style) lines. In full
     (hk status) every finding is wrapped whole, a blank line between the groups. `compact` (the dashboard): one line
     per finding cut to the width, at most NEED_SHOWN of them, then the notes packed into dim lines (the same note on
-    several cases folded into one). `room` (compact only, the watch view short of rows): while the head has more
-    lines, the findings' "→" button lines go, then the notes become one count line (when they take more than one),
-    then the cases list is cut, ending with its "+N more" line. The verdict, the Claude line (claude_line), the
-    findings, the prompts and the suggestions line are never cut, so the head can still have more."""
+    several cases folded into one). `room` (compact only, the watch view) is the rows that the cards leave when none of
+    them is cut, `keep` the rows the head has whatever they take. A head with more lines than `room` gives up its notes,
+    which become one count line (when they take more than one); one that also has more than `keep`, the findings' "→"
+    button lines, then the end of the cases list, down to its "+N more" line. The verdict, the Claude line (claude_line),
+    the findings, the prompts and the suggestions line are never cut, so the head can still have more."""
     findings = [f for f in status.get("findings") or [] if host is None or f.get("host") == host]
     need = [f for f in findings if f["level"] in ("warn", "fail")]
     notes = [f for f in findings if f["level"] == "note"]
@@ -912,12 +913,13 @@ def _head(status, host, width, compact=False, room=None, color=True):
             def size():
                 return (len(lines) + len(need_lines) + len(more_need) + len(note_lines) + len(ideas_line) + shown
                         + (len(listed) > shown))
-            if size() > room:
-                need_lines = bare    # first the buttons go
-            if size() > room and len(note_lines) > 1:    # then the notes, when a count line is shorter than they are
+            if size() > room and len(note_lines) > 1:    # a card would be cut: the notes go first, where a count is shorter
                 note_lines = []
                 _emit(note_lines, "%d note%s: hk status" % (len(notes), "" if len(notes) == 1 else "s"), "dim", width,
                       "clip")    # one: a fold whose cases wrap
+            room = max(room, keep)
+            if size() > room:
+                need_lines = bare    # then the buttons
             while shown and size() > room:
                 shown -= 1    # last the cases, down to the "+N more" line that takes the place of those cut
         lines.extend(need_lines + more_need + note_lines + ideas_line)
@@ -1070,7 +1072,7 @@ def render_dashboard(status, width, color, *, host=None, hide=frozenset(), histo
     takes) keeps only that host's findings and sections; `hide` drops cards by id or tool name. LookupError for a host
     the status does not know. `rows` (the watch view) fits the frame to that many terminal rows: at most rows - 1
     lines, as a frame of `rows` lines scrolls the screen by one through the newline after its last line. The head
-    gives way to the cards (see _head) but keeps half the rows; the tallest boxes are cut first, each keeping its
+    gives way to the cards (see _head) but keeps half the rows, less its notes; the tallest boxes are cut first, each keeping its
     header lines and ending with a line saying how many lines it hides; a frame still too tall (a tiny terminal)
     loses its bottom, its last line saying how many lines are cut."""
     width = max(MIN_WIDTH, width)
@@ -1096,13 +1098,13 @@ def render_dashboard(status, width, color, *, host=None, hide=frozenset(), histo
         boxes.append((card.get("title") or card.get("id") or "?", CARD_STYLE.get(color_name), edge, age, body))
     heights = [len(b[4]) + 2 for b in boxes]    # the body and the two borders
     limit = None if rows is None else max(1, rows - 1)
-    room = None
+    room = keep = None
     if limit is not None:
         cards = 1 + _packed_height(heights, columns) if boxes else 0    # the blank line, then the cards whole
-        # the head gives way to the cards by what they need, but keeps half the rows: the cards are the live part a
-        # watch view exists for, and the verdict and what needs you are the part it must not lose
-        room = max(limit // 2, limit - cards)
-    head = _head(status, name, width, compact=True, room=room, color=color)
+        # the head gives way to the cards by what they need, but keeps half the rows, less its notes: the cards are the
+        # live part a watch view exists for, and the verdict and what needs you are the part it must not lose
+        room, keep = limit - cards, limit // 2
+    head = _head(status, name, width, compact=True, room=room, keep=keep, color=color)
     out = [paint(t, s, color) for t, s in head]
     if boxes:
         out.append("")
