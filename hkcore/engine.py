@@ -2180,21 +2180,28 @@ class Engine:
         """The hosts that have history for `metric` (the API's host is optional when there is one)."""
         return self.store.metric_hosts(metric)
 
+    def _pushes_failing(self):
+        """notify.failing, or None with no `ntfy_url`: nothing is pushed then, and an old refusal is no news."""
+        return failing(self.store) if self.config.ntfy_url else None
+
     def health(self, now):
         """"" while housekeepd does its work, else what stops it, for /api/health: its scheduler stopped (which says it
-        all), no run has reached any host, or its pushes don't go out. Anyone who reaches the route may read the words,
-        so they are only these and a time: no host, no error's text. Takes no lock of the engine's."""
+        all), no run has reached any host, or its pushes have not gone out for GREY_WARN_S. Anyone who reaches the route
+        may read the words, so they are only these and a time: no host, no error's text. Takes no lock of the engine's."""
         if now - self.last_tick > HEALTH_STALE_S:
             return "no check started since %s" % self._at(self.last_tick)
         out = []
         reached = max([self.started, *list(self._last_ok.values())])
-        # judged only while some tool asks a host at least twice in that time: with every such card turned off, a gap
-        # this long is the schedule's own
-        if now - reached > GREY_WARN_S and any(t.run_on != "local" and t.every <= GREY_WARN_S / 2
-                                               for t, _ in self.instances()):
+        # Judged only while some tool asks a host that should be up at least twice in that time: with every such card
+        # turned off, or every such host one that may be off, a gap this long says nothing. Either way round: a clock
+        # set back leaves the schedule waiting for a time far ahead, with the scheduler still ticking
+        if abs(now - reached) > GREY_WARN_S and any(
+                t.run_on != "local" and t.every <= GREY_WARN_S / 2 and not h.may_be_off for t, h in self.instances()):
             out.append("no host reached since %s" % self._at(reached))
-        stuck = failing(self.store)
-        if stuck:
+        stuck = self._pushes_failing()
+        # not at the first failed try: an outage of a minute or two is over at a retry (at 1 and 3 minutes), and whoever
+        # watches this route speaks after a few checks
+        if stuck and now - stuck[0] >= GREY_WARN_S:
             out.append("pushes failing since %s" % self._at(stuck[0]))
         return "; ".join(out)
 
@@ -2225,7 +2232,7 @@ class Engine:
         boot = float(Path("/proc/uptime").read_text().split()[0])
         rss_pages = int(Path("/proc/self/statm").read_text().split()[1])
         counts = self.store.push_counts(now - 86400)
-        stuck = failing(self.store)
+        stuck = self._pushes_failing()
         day = datetime.datetime.fromtimestamp(now, self.zone).date()
         midnight = datetime.datetime.combine(day, datetime.time(0), tzinfo=self.zone).timestamp()
         tools = []
@@ -2244,7 +2251,7 @@ class Engine:
                 "threads": threads, "db_bytes": self.store.size_bytes(), "out_bytes": tree_bytes(self.config.out_dir),
                 "pushes": {"sent_24h": counts.get("sent", 0), "failed_24h": counts.get("failed", 0),
                            "refused_24h": counts.get("refused", 0), "held_24h": counts.get("held", 0),
-                           # health's words and, for the user's own card, the reason
+                           # health's words, at once, and for the user's own card the reason
                            "failing": "pushes failing since %s (%s)" % (self._at(stuck[0]), stuck[1]) if stuck else "",
                            "queued": self.store.push_counts(0).get("queued", 0),
                            "sent_today": self.store.sent_since(midnight), "daily_cap": DAILY_CAP,

@@ -1411,10 +1411,12 @@ markdown goes through `blocks.parse()`, and its findings are matched against the
 
 **Is it doing its work?** `Engine.health(now)` is the one answer, "" while it is: no check started for `HEALTH_STALE_S`
 (120 s; then it says only that), no scheduled run reached any host for `GREY_WARN_S` (10 minutes: a run that ended
-"cannot start", or on an unreachable host, reached none; judged only while some tool that asks a host is due at least
-twice in that time), or pushes fail (`notify.failing`, under Pushes). Each reads `<what> since <day> <time>` and names no
-host and no error, since anyone who reaches `/api/health` may read it. The housekeepd card, in `/api/self`'s
-`pushes.failing`, adds the last error to the same words.
+"cannot start", or on an unreachable host, reached none; judged only while some tool asks a host that is not
+`may_be_off` at least twice in that time, and either way round, so a clock set back is said too), or pushes have failed
+for `GREY_WARN_S` (`notify.failing`, under Pushes: a shorter outage is over at a retry). Each reads
+`<what> since <day> <time>` and names no host and no error, since anyone who reaches `/api/health` may read it. The
+housekeepd card, in `/api/self`'s `pushes.failing`, says that pushes fail from the first failed try, with the last
+error.
 
 - **The debounce.** A `fail` counts after two runs in a row. A security finding from a tool that runs an hour
   apart or slower counts at once.
@@ -2812,8 +2814,8 @@ it; the scout reviews it, through `listeners:<host>`.
   (`failed`), and the digest's `failed` counts those. A redirect is no sent push (`llm._NoRedirect`: it isn't followed),
   and a URL that no request can go to is a failed try whose words don't quote it, since its path is the topic.
 - **Pushes fail** (`notify.failing`) while some push's last try failed and none has gone out since: read from the rows,
-  so it holds across a restart, and a withdrawn push says nothing. It is part of `Engine.health`, and so of what the
-  watchdog on another host tells the phone.
+  so it holds across a restart, and a withdrawn push says nothing. With no `ntfy_url` nothing fails. Once it has lasted
+  `GREY_WARN_S` it is part of `Engine.health`, and so of what the watchdog on another host tells the phone.
 - A title, a why, a description or a body that is cut ends at a word with `…` (`cut_words`, `cut_marked`). A header value
   that holds `=?` is encoded like one that isn't ASCII, so ntfy decodes no word a text brought.
 - Every title and body goes through `scrub.redact()`, with the config's own secrets as known values, and is cut

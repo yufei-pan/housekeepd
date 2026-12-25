@@ -450,6 +450,16 @@ def test_a_refused_push_is_pushes_failing_until_one_goes_out(ntfy, store, status
     assert notify.failing(store) is None
 
 
+@pytest.mark.parametrize("status", [403, 503])
+def test_a_push_that_fails_in_the_pass_another_goes_out_in_is_failing(ntfy, store, status):
+    n = make(store, ntfy)
+    ntfy.statuses = [200, status]
+    store.queue_push("fail", "a", "b", 4, T)
+    store.queue_push("fail", "b", "b", 4, T)
+    n.pump(T)
+    assert notify.failing(store) == (T, "ntfy answered %d" % status)
+
+
 def test_a_push_the_window_holds_is_not_failing(ntfy, store):
     n = make(store, ntfy)
     ntfy.statuses = [200, 200, 200, 200, 500]

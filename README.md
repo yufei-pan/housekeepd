@@ -291,7 +291,8 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   `digest_at`, one from a turn you neither typed nor tapped waits for the digest instead (an urgent or security note's
   still pushes); the page has it at once.
 - A push that ntfy didn't take is tried again until it goes out or its problem clears, at the latest every 16 minutes.
-  While pushes fail, the housekeepd card says since when and why, and the watchdog (below) tells you from another host.
+  While pushes fail, the housekeepd card says since when and why, and once that has lasted 10 minutes the watchdog
+  (below) tells you from another host.
 
 Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns copied from claude-scrub). It also
 takes out the exact contents of the files under `secret_paths` (your key folder, say; not what is positively public: an

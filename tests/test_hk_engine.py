@@ -1758,6 +1758,37 @@ def test_health_says_that_no_run_reaches_a_host(engine):
     assert engine.health(engine.clock.t) == ""
 
 
+def test_an_old_refusal_is_no_failing_push_once_no_push_is_sent_at_all(engine):
+    engine.store.update_push(engine.store.queue_push("fail", "t", "b", 4, NOW), status="refused", next_try=NOW,
+                             error="ntfy answered 403")
+    engine.last_tick = NOW + GREY_WARN_S
+    assert engine.health(NOW + GREY_WARN_S) != "" and engine.self_stats(NOW)["pushes"]["failing"]
+    engine.config.ntfy_url = ""
+    assert engine.health(NOW + GREY_WARN_S) == "" and engine.self_stats(NOW)["pushes"]["failing"] == ""
+
+
+def test_health_says_that_no_run_reaches_a_host_when_the_clock_is_set_back(engine):
+    feed(engine, "host", "hub", [])
+    last = engine.clock.t
+    engine.last_tick = last - 3600    # the scheduler goes on ticking; what it schedules waits for the old time
+    assert engine.health(last - 3600) == "no host reached since " + at(last)
+
+
+@pytest.mark.parametrize("fleet", ["every host may be off", "every check runs on the hub"])
+def test_health_asks_for_no_host_where_none_has_to_answer(tmp_path, fleet):
+    if fleet == "every host may be off":    # and the hub is not one of its own hosts: all asleep, nothing is wrong
+        e = make_engine(tmp_path, hosts=[h for h in HOSTS if h.may_be_off])
+    else:
+        e = make_engine(tmp_path, tools=run_on_tools(tmp_path))
+    try:
+        assert e.instances()
+        e.last_tick = NOW + 5000
+        assert e.health(NOW + 5000) == ""
+    finally:
+        e.close()
+        e.store.close()
+
+
 def test_health_asks_no_more_of_a_slow_schedule_than_it_runs(engine):
     for name, tool in engine.tools.items():
         if tool.every is not None and tool.every <= GREY_WARN_S / 2:
@@ -1769,10 +1800,12 @@ def test_health_asks_no_more_of_a_slow_schedule_than_it_runs(engine):
 def test_health_and_the_card_say_that_pushes_fail(engine):
     pid = engine.store.queue_push("fail", "t", "b", 4, NOW)
     engine.store.update_push(pid, attempts=3, next_try=NOW + 420 + 240, error="ntfy unreachable: <urlopen error x>")
-    engine.last_tick = NOW + 500
-    assert engine.health(NOW + 500) == "pushes failing since " + at(NOW)    # no word of the error: anyone may read this
-    assert engine.self_stats(NOW + 500)["pushes"]["failing"] == (
+    assert engine.self_stats(NOW + 60)["pushes"]["failing"] == (    # the card at once
         "pushes failing since %s (ntfy unreachable: <urlopen error x>)" % at(NOW))
+    engine.last_tick = NOW + GREY_WARN_S - 1    # an outage of a minute or two is over at a retry
+    assert engine.health(NOW + GREY_WARN_S - 1) == ""
+    engine.last_tick = NOW + GREY_WARN_S
+    assert engine.health(NOW + GREY_WARN_S) == "pushes failing since " + at(NOW)    # no word of the error: anyone may read
     engine.last_tick = NOW + 700
     assert engine.health(NOW + 700) == "no host reached since %s; pushes failing since %s" % (at(NOW), at(NOW))
     engine.store.update_push(pid, status="sent", sent=NOW + 710)

@@ -310,13 +310,14 @@ def _retry_delay(tries):
 
 
 def failing(store):
-    """(since, reason) while pushes don't go out, or None: some push's last try failed and none has gone out after it.
+    """(since, reason) while pushes don't go out, or None: some push's last try failed and none has gone out after it (one
+    that went out in the same pump pass is not after it).
     `since` is when the oldest such push was made, or the last push that went out if that is later; `reason` is the
     newest one's error, which holds no secret. Read from the rows, so it outlives a restart; a push withdrawn since, or
     one that only waits for its turn in the window, says nothing."""
     sent = store.last_sent() or 0
     stuck = [p for p in store.unsent_pushes() if p["error"] != RATE_LIMITED
-             and p["next_try"] - (_retry_delay(p["attempts"]) if p["status"] == "queued" else 0) > sent]
+             and p["next_try"] - (_retry_delay(p["attempts"]) if p["status"] == "queued" else 0) >= sent]
     return (max(sent, min(p["created"] for p in stuck)), stuck[-1]["error"]) if stuck else None
 
 

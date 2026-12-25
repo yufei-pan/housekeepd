@@ -2636,7 +2636,7 @@ entries go last, in the same commit as the change:
 
 ## 2026-12-24 A health answer speaks for the work, and says what is wrong
 - Changed: `/api/health` answers 200 `{"ok": true}` only while housekeepd does its work: its scheduler ticks, a run has
-  reached some host within 10 minutes, and its pushes go out. Otherwise it is a 503 with `{"ok": false, "why": "<words>"}`,
+  reached some host within 10 minutes, and its pushes have not been failing for 10 minutes. Otherwise it is a 503 with `{"ok": false, "why": "<words>"}`,
   the words computed at the server (`Engine.health`), and `/api/self` gives the housekeepd card the same words and the
   last error (`pushes.failing`). hk-watchdog, on another host with its own way to ntfy, pushes that `why` once and the
   end once ("housekeepd works again"; it was "is back"). A failed push is tried again every 16 minutes until it goes out
