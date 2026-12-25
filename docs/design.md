@@ -116,7 +116,8 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 `hosts.toml`, written even when empty, and a tool fails closed without it), the `_lib` files, then the tool's own
 files. A tool file wins a name clash with a `_lib` file; neither can replace `off-limits.txt`. `tool.toml` itself is never in the tar, and
 what the site wrote down about another host isn't either: of the `expected/<host>.txt` lists only the run's own host's
-goes, and of `hosts.txt` only its own lines. The tar goes on stdin to `runner.WRAPPER`, a small Python 3.9
+goes (`<host>` is its name up to the first dot, in lower case, `toolspec.expected_list`), and of `hosts.txt` only its own
+lines. The tar goes on stdin to `runner.WRAPPER`, a small Python 3.9
 program passed with `python3 -I -c` (so nothing in the folder a login starts in is imported), locally or through ssh.
 The wrapper unpacks it in a temp folder, runs `run` in its own session with the arguments as `key=value`, kills the whole
 process group at the timeout, and reports the run's rusage on stderr. Output is capped at 1 MiB. `run` learns the host

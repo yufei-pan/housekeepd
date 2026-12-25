@@ -365,6 +365,12 @@ def overlay_file(folders: Sequence[Path], rel: str) -> Path | None:
     return None
 
 
+def expected_list(host: str) -> str:
+    """A host's expected list in a tool's folder, by the one name everything reads it under: the host's name up to its
+    first dot, in lower case (`security` opens that file for HK_HOST)."""
+    return "expected/%s.txt" % host.split(".")[0].lower()
+
+
 def tool_files(tool) -> dict[str, Path]:
     """The files a tool ships: its layers overlaid, without the top-level tool.toml (it is merged, not read at run
     time). A layer that was there at load time and is gone now raises."""

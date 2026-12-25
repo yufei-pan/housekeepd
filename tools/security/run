@@ -453,7 +453,7 @@ def tunnel_detail(tunnels, expected, tapped, socks, ctrs=()):
 
 def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktool.read_cmdline, root="/"):
     argv = list(sys.argv[1:] if argv is None else argv)
-    name = hktool.host().split(".")[0].lower()
+    name = hktool.host().split(".")[0].lower()    # its list's name, as the daemon reads it too (toolspec.expected_list)
     rc, socks, err = hkinv.read_sockets(run)    # a failed read is no answer (hkinv.read_sockets says why)
     if rc != 0:
         sys.stderr.write("ss -Hltnup failed (%s): %s\n" % (rc, err.strip()[:200]))

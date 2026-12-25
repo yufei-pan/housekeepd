@@ -17,7 +17,7 @@ import time
 from typing import Callable
 
 from hkcore.config import Host
-from hkcore.toolspec import Tool, overlay_files, tool_files
+from hkcore.toolspec import Tool, expected_list, overlay_files, tool_files
 
 OUTPUT_CAP = 1 << 20
 #   it counts a run's raw stdout, before rows and images leave the text: the largest raw output in the fleet is the
@@ -164,10 +164,10 @@ def bundle(files: dict[str, Path], lib_files: dict[str, Path], off_limits, host:
     """An in-memory tar for a run on `host`: off-limits.txt from `off_limits` (the host's globs, written even when there
     are none), the lib files, then the tool's files (relative path -> source file, as toolspec.overlay_files gives them).
     A tool file wins a name clash with a lib file; neither can replace off-limits.txt. What the site wrote down about
-    another host stays here: of the `expected/<host>.txt` lists only the host's own goes, and of hosts.txt only its own
-    lines. Modes are kept, the owner is root."""
+    another host stays here: of the `expected/<host>.txt` lists only the host's own goes (toolspec.expected_list), and of
+    hosts.txt only its own lines. Modes are kept, the owner is root."""
     def another(rel):
-        return rel.startswith("expected/") and rel.endswith(".txt") and rel != "expected/%s.txt" % host
+        return rel.startswith("expected/") and rel.endswith(".txt") and rel != expected_list(host)
 
     def own_lines(path):
         return b"".join(line + b"\n" for line in Path(path).read_bytes().splitlines()

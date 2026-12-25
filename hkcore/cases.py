@@ -24,7 +24,7 @@ from hkcore.blocks import _BIDI_CHARS, one_line, strip_spans
 from hkcore.config import find_host
 from hkcore.notify import ACTIONS_MAX, BODY_MAX, LINE_MAX, PRIORITY, clean_text, cut_marked
 from hkcore.store import IDEA_PREFIX, MODEL
-from hkcore.toolspec import canonical_args, fix_label, overlay_file
+from hkcore.toolspec import canonical_args, expected_list, fix_label, overlay_file
 from hkcore.triage import cap_output, decides_push, find_tool, refused_restart
 
 WAIT_S = 180    # from the case opening to its push, at the latest
@@ -864,7 +864,7 @@ class CaseBook:
 
     def _seeded_list(self, host):
         """The entries of the host's repo list still marked `seeded …, not reviewed`. OSError for a list it can't read."""
-        rel = "security/expected/%s.txt" % host
+        rel = "security/" + expected_list(host)
         path = overlay_file(self.config.tools_dirs, rel)    # the site's list wins, as it does in the tool's tar
         if path is None:
             raise FileNotFoundError(2, "no %s in any tools folder" % rel)

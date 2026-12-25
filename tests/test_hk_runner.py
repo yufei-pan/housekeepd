@@ -394,6 +394,7 @@ def test_a_host_gets_what_the_site_wrote_down_about_itself_alone(tmp_path):
     """The expected lists and hosts.txt say what each host runs and listens on: a run carries its own host's part."""
     pub, site, _ = two_layers(tmp_path)
     (site / "sec" / "expected" / "vps.txt").write_text("vps's\n")
+    (site / "sec" / "expected" / "nas.txt").write_text("nas's\n")
     (site / "sec" / "expected" / "notes.md").write_text("no host's list\n")
     (site / "sec" / "hosts.txt").write_text("# the vps is outside\nhub purpose  storage\nvps purpose web\n\n"
                                             "HUB core smbd.service\nvps core frps.service")
@@ -403,6 +404,8 @@ def test_a_host_gets_what_the_site_wrote_down_about_itself_alone(tmp_path):
         members = tar_members(runner._tool_tar(t, (pub / "_lib",), host))
         return sorted(n for n in members if n.startswith("expected/")), members["hosts.txt"][1]
     assert carried(HUB) == (["expected/hub.txt", "expected/notes.md"], b"hub purpose  storage\nHUB core smbd.service\n")
+    # a name with a capital and a dot: its list is named by its first label, in lower case, as `security` opens it
+    assert carried(Host("NAS.lan", False, "nas", [], False, []))[0] == ["expected/nas.txt", "expected/notes.md"]
     assert carried(VPS) == (["expected/notes.md", "expected/vps.txt"], b"vps purpose web\nvps core frps.service\n")
     assert carried(DOWN) == (["expected/notes.md"], b"")    # it has no list, and the tool says so
 
