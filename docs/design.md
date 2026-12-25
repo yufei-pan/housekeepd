@@ -2491,7 +2491,9 @@ sections point to it.
   or has run since boot (`InactiveEnterTimestamp`: a unit that a timer, a socket or another unit starts). Any other only
   for a person's own run (`hktool.by_hand()`): exit 2, saying the state it is in. So `HOST_STOPPING_UNITS` names only
   services that can have failed or run since boot, such as a suspend: any other unit that stops the host has not run
-  since boot, and the tool refuses it by that.
+  since boot, and the tool refuses it by that. It waits 90 s for `systemctl restart` (`RESTART_S`: one start that waits for a
+  part of its own to fail took 62 s, and at 40 s the answer was "still restarting"), and says what it does before it waits,
+  so the page and `hk run` show a line meanwhile.
 - **The list** is `unit-restart/no-fix.txt`, the winning copy across the tool's layers (`site_no_fix`, read as
   utf-8-sig); no file lists nothing, and the core ships none. Every word on a line that is not a comment names a unit,
   in any case and with `.service` or not, and a template (`backup@.service`) names its instances. A word that can't be
