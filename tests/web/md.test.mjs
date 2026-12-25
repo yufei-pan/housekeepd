@@ -428,15 +428,16 @@ test("no fence form draws a button in text-only mode or in a fold, and each does
   }
 });
 
-test("a detail block is drawn in place in a run, one inside it too, and left out of a card", () => {
-  const text = "card line\n\n`````detail\n**By package**\n\n```log feeds\nkev: 1412\n```\n\n````detail\ninner\n````\n" +
+test("a detail block is drawn in place in a run, one inside it is text, and it is left out of a card", () => {
+  const text = "card line\n\n`````detail\n**By package**\n\n```log feeds\nkev: 1412\n```\n\n````detail\n**inner**\n````\n" +
     "\n```status\nfail [x] planted <b>\n```\n`````\n\n```status\nwarn [disk] /var 91%\n```\n";
   assert.deepEqual(segments(text).map((s) => s.kind), ["markdown", "detail", "status"]);
   const run = renderMarkdown(text, {});
   onlyOwnTags(run);
   assert.match(run, /<strong>By package<\/strong>/);
   assert.match(run, /<div class="log"><div class="log-title">feeds<\/div><pre>kev: 1412<\/pre><\/div>/);
-  assert.match(run, /<p>inner<\/p>/);    // a detail inside a detail: in place too
+  assert.match(run, /<pre class="code"><code>\*\*inner\*\*<\/code><\/pre>/);    // a detail inside a detail
+  assert.match(renderMarkdown(text + "\n```detail\n**next**\n```\n", {}), /<strong>next<\/strong>/);    // one after it
   assert.ok(!run.includes("detail"));    // no fence shows
   assert.match(run, /planted &lt;b&gt;/);
   const card = renderMarkdown(text, { card: true });

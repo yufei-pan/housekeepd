@@ -519,7 +519,13 @@ export function renderMarkdown(text, ctx = {}) {
       case "log": out.push(logBlock(seg)); break;
       case "chart": out.push(chartBlock(seg, ctx)); break;
       case "action": out.push(actionBlock(seg.body, ctx)); break;
-      case "detail": if (!ctx.card) out.push(renderMarkdown(seg.body, ctx)); break;    // the detail view's alone
+      case "detail":    // the detail view's alone; one inside another is text
+        if (ctx.card) break;
+        if (ctx.inDetail) { out.push(codeBlock(seg.body)); break; }
+        ctx.inDetail = true;
+        out.push(renderMarkdown(seg.body, ctx));
+        ctx.inDetail = false;
+        break;
       default: out.push(codeBlock(seg.body));
     }
   }

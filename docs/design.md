@@ -1190,8 +1190,8 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   `Engine._card_text`; `md.js` drops it from a card too); a run, the stored detail, `hk read` and a timeline fold draw its
   body in place, as they draw the rest of the output. Findings, metrics and card buttons never come from it: to
   `parse()` it is one fence, as a `log` is. An `action` inside one draws as it does in a live detail view (a button on
-  the page, its `hk run` line in a terminal). Its fence is longer than any backtick run in it, so a `log` or a table
-  inside stays inside.
+  the page, its `hk run` line in a terminal). A `detail` inside one is text, as code is: no tool nests them. Its fence is
+  longer than any backtick run in it, so a `log` or a table inside stays inside.
 - `inventory`: what is on the host, one row a line, five tab-separated fields: `<kind>`, `<source>`, `<name>`,
   `<version>`, `<flags>` (`hktool`'s `Report.block`). `inventory.py` takes the rows out on the way through, on every
   run, so no row reaches `latest`, `parse`, a stream or `/api/status`. A row has a kind
@@ -3708,7 +3708,11 @@ no answer is "not answering".
 Its exit codes are part of its interface: 0 ok, 1 something needs you or an error answer, 2 a wrong command line,
 3 housekeepd not answering, and for `hk run` the tool's own exit. Started as `hwstat`, it is `hk dashboard` with
 that name's options. `term.py` draws the dashboard; it replaces every control character in tool output before
-drawing, so planted escape sequences never reach the terminal.
+drawing, so planted escape sequences never reach the terminal. A table costs the cells its rows have: no more of them are
+read than the terminal has columns (the last one read holds the rest of its row), and a column that would start past the
+terminal's width isn't lined up, so one wide cell widens no other row. A wrapped finding, case or fold continues four
+spaces in, deeper than a button's `  → ` line, so words from outside never read as one. A chart whose numbers can't be
+scaled says `(no data)`.
 
 Three verbs exist so a permission rule can let them through with no tap: two only read, and the third only answers the
 agent's own note. `hk show` prints what `hk cases` and `hk case <id>` print, and more than one positional is exit 2: `hk
