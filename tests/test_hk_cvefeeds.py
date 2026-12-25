@@ -37,7 +37,7 @@ def feeds(fake, pauses):
 
 def feeds_of(fake, pauses=None, **options):
     pauses = [] if pauses is None else pauses
-    return cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, ubuntu=fake.ubuntu, redhat=fake.redhat,
+    return cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, redhat=fake.redhat,
                           pause=pauses.append, **options)
 
 
@@ -973,131 +973,19 @@ def test_the_client_on_python_39(fake, tmp_path):
     assert lines[0].startswith("timed") and lines[1:] == ["1000", "[[]]"]
 
 
-# -- Ubuntu's own record -----------------------------------------------------------------------------------------------
-
-UBUNTU_CVE = "CVE-2024-6387"    # a captured record (tests/fixtures/cve/ubuntu-cve.json): two packages, prose and links cut
-
-
-def test_ubuntu_record_reads_the_captured_shape(fake, feeds):
-    fake.ubuntu_records[UBUNTU_CVE] = feed_fixture("ubuntu-cve.json")
-    record = feeds.ubuntu_record(UBUNTU_CVE)
-    assert cvefeeds.ubuntu_status(record, UBUNTU_CVE, "openssh", "noble") == ("released", "1:9.6p1-3ubuntu13.3")
-    assert cvefeeds.ubuntu_status(record, UBUNTU_CVE, "openssh", "focal") == ("not-affected", None)
-    assert cvefeeds.ubuntu_status(record, UBUNTU_CVE, "openssh-ssh1", "noble") == ("not-affected", None)
-    assert fake.requests[-1][1] == "/ubuntu/%s.json" % UBUNTU_CVE
-
-
-def test_ubuntu_record_absent_is_none_and_asked_once(fake, feeds, pauses):
-    assert feeds.ubuntu_record("CVE-2026-1001") is cvefeeds.NO_RECORD and not pauses
-
-
-@pytest.mark.parametrize("body", [[], None, "x", 5, {"id": "CVE-2026-1001"}])
-def test_ubuntu_record_of_any_shape_is_handed_on_once(fake, feeds, pauses, body):
-    fake.replies["/ubuntu"] = [("json", body)]
-    assert feeds.ubuntu_record("CVE-2026-1001") == body and not pauses    # its shape is ubuntu_status's to judge
-
-
-@pytest.mark.parametrize("reply, why", [
-    (("status", 404, '{"error": "gone"}'), "a 404 that isn't the feed's not found"),
-    (("status", 500), "HTTP 500"),
-    (("raw", b"<html>"), "an answer that isn't JSON"),
-])
-def test_ubuntu_record_not_answered(fake, feeds, pauses, reply, why):
-    fake.replies["/ubuntu"] = [reply] * 3
-    with pytest.raises(NotAnswered, match=why):
-        feeds.ubuntu_record("CVE-2026-1001")
-    assert len(pauses) == 2    # tried three times
-
-
-def test_ubuntu_record_takes_only_a_cve_id(feeds):
-    for bad in ("../x", "CVE-2026-1", "USN-1-1", None):
-        with pytest.raises(ValueError):
-            feeds.ubuntu_record(bad)
-    assert cvefeeds.is_cve("CVE-2026-1001") and not cvefeeds.is_cve("CVE-2026-1") and not cvefeeds.is_cve(None)
-
-
 @pytest.mark.parametrize("digits", ["\u0662\u0660\u0662\u0666", "\uff12\uff10\uff12\uff16", "\u06f2\u06f0\u06f2\u06f6"],
                          ids=["arabic-indic", "fullwidth", "extended arabic-indic"])
 def test_a_cve_id_is_ascii_digits_only(feeds, fake, digits):
-    """`\\d` takes other scripts' digits: such an ID passed is_cve, went into ubuntu.com's URL, could not be encoded, and
-    stopped every Ubuntu question of the run as "a failed read"."""
+    """`\\d` takes other scripts' digits: such an ID passed is_cve, went into a feed's URL, could not be encoded, and
+    stopped every question of the run to that feed as "a failed read"."""
     for bad in ("CVE-%s-1234" % digits, "CVE-2026-%s" % (digits + digits), "CVE-%s-%s" % (digits, digits)):
         assert not cvefeeds.is_cve(bad)
         assert cvefeeds.cve_of_id(bad) is None and cvefeeds.cve_of_id("UBUNTU-" + bad) is None
         assert cvefeeds.cves_of({"id": "USN-1-1", "aliases": [bad, "CVE-2026-1001"], "upstream": [bad]}) == ["CVE-2026-1001"]
         assert not cvefeeds._good_kev({"cveID": bad, "dateAdded": "2026-11-01", "vendorProject": "V", "product": "P"})
         with pytest.raises(ValueError):
-            feeds.ubuntu_record(bad)
-    assert fake.requests == []    # nothing went to ubuntu.com
-
-
-def status_record(*rows):
-    """Ubuntu's record with one row per (package, release, status, description)."""
-    packages = {}
-    for name, release, status, text in rows:
-        packages.setdefault(name, []).append({"release_codename": release, "status": status, "description": text,
-                                              "pocket": "security", "component": None})
-    return {"id": "CVE-2026-1001", "packages": [{"name": n, "statuses": s} for n, s in packages.items()]}
-
-
-def status_of(record, package="pkg", codename="noble"):
-    return cvefeeds.ubuntu_status(record, "CVE-2026-1001", package, codename)
-
-
-@pytest.mark.parametrize("word", ["not-affected", "DNE", "needs-triage", "needed", "pending", "deferred", "ignored"])
-def test_ubuntu_status_each_word(word):
-    assert status_of(status_record(("pkg", "noble", word, "see notes"))) == (word, None)
-
-
-@pytest.mark.parametrize("rows, why", [
-    ([("other", "noble", "DNE", "")], "no entry for the package"),
-    ([("pkg", "jammy", "DNE", "")], "no entry for the release"),
-    ([("pkg", "noble", "DNE", ""), ("pkg", "noble", "needed", "")], "entries that disagree"),
-    ([("pkg", "noble", "released", "1.0-1"), ("pkg", "noble", "released", "1.0-2")], "entries that disagree"),
-    ([("pkg", "noble", "Released", "1.0-1")], "a status we don't know"),
-    ([("pkg", "noble", "released", "")], "a fix with no version"),
-    ([("pkg", "noble", "released", None)], "a fix with no version"),
-    ([("pkg", "noble", "released", "-1.0")], "a fix with no version"),
-    ([("pkg", "noble", "released", "1.0 1")], "a fix with no version"),
-    ([("pkg", "noble", "released", ["1.0-1"])], "an unknown shape"),
-    ([("pkg", "noble", "released", {"v": "1.0-1"})], "an unknown shape"),
-    ([("pkg", "noble", None, "")], "an unknown shape"),
-    ([("pkg", None, "DNE", "")], "an unknown shape"),
-])
-def test_ubuntu_status_that_cannot_tell(rows, why):
-    with pytest.raises(NotAnswered, match=why):
-        status_of(status_record(*rows))
-
-
-@pytest.mark.parametrize("record", [
-    [], None, "x", 5, {"id": "CVE-2026-1001"}, {"id": "CVE-2026-1002", "packages": []},
-    {"id": "CVE-2026-1001", "packages": {"pkg": []}}, {"id": "CVE-2026-1001", "packages": ["pkg"]},
-    {"id": "CVE-2026-1001", "packages": [{"name": None, "statuses": []}]},
-    {"id": "CVE-2026-1001", "packages": [{"name": "pkg", "statuses": "noble"}]},
-    {"id": "CVE-2026-1001", "packages": [{"name": "pkg", "statuses": [None]}]},
-])
-def test_ubuntu_status_of_an_unknown_shape_is_not_answered_never_a_crash(record):
-    with pytest.raises(NotAnswered, match="an unknown shape"):
-        status_of(record)
-
-
-def test_ubuntu_status_reads_only_the_asked_packages_statuses():
-    record = status_record(("pkg", "noble", "not-affected", ""))
-    record["packages"].append({"name": "linux-other", "statuses": [{"release_codename": None, "status": 7}]})
-    assert status_of(record) == ("not-affected", None)
-
-
-def test_ubuntu_status_agreeing_rows_and_notes_beside_a_word_are_one():
-    record = status_record(("pkg", "noble", "needs-triage", ""), ("pkg", "noble", "needs-triage", "see notes"),
-                           ("pkg", "noble", "needs-triage", ""))
-    assert status_of(record) == ("needs-triage", None)
-    assert status_of(status_record(("pkg", "noble", "released", "1:2.0-1ubuntu0.1+esm1"))) == \
-        ("released", "1:2.0-1ubuntu0.1+esm1")
-
-
-def test_is_version_is_dpkgs_shape():
-    assert all(map(cvefeeds.is_version, ["1.0", "1:9.6p1-3ubuntu13.3", "2.42-4ubuntu2.10", "1.0~rc1+dfsg-1"]))
-    assert not any(map(cvefeeds.is_version, ["", "-1", "v1.0", "1.0 1", "a1", None, "1.0\n"]))
+            feeds.redhat_record(bad)
+    assert fake.requests == []
 
 
 # -- The running kernel by the known-exploited list (pacman), on the real records of 2026-11-28 ---------------------------
@@ -1335,7 +1223,7 @@ def test_redhat_record_reads_the_captured_shape_and_asks_only_the_id(fake, feeds
                                   {"message": "No such CVE"}, {"message": ""}])
 def test_redhat_record_absent_is_either_of_red_hats_404s_whatever_its_text(fake, feeds, pauses, body):
     """The JSON string (both 404s read on 2026-12-12: the list's CVE-2020-0041 and a CVE made up) and the object it
-    holds (not seen from Red Hat; Ubuntu's 404 is that shape) are both read as Red Hat's own no record, whatever the
+    holds (not seen from Red Hat) are both read as Red Hat's own no record, whatever the
     message says: its words are never read."""
     fake.replies["/redhat"] = [("status", 404, json.dumps(body))]
     assert feeds.redhat_record("CVE-2020-0041") is cvefeeds.NO_RECORD and not pauses

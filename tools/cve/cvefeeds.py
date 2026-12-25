@@ -1,5 +1,5 @@
 """The public vulnerability feeds, for the CVE tool (Python 3.9; standard library only): OSV.dev, CISA's KEV list,
-Ubuntu's and Red Hat's own records of a CVE, and the text dnf prints; and the rules that judge a running kernel
+Red Hat's own records of a CVE, and the text dnf prints; and the rules that judge a running kernel
 by the list's kernel entries: from OSV's record of each and the upstream version its release starts with, or from Red
 Hat's record of each for one release of Red Hat Enterprise Linux.
 
@@ -18,7 +18,6 @@ import urllib.request
 
 OSV_URL = "https://api.osv.dev"
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
-UBUNTU_URL = "https://ubuntu.com/security/cves"    # + /<CVE>.json
 REDHAT_URL = "https://access.redhat.com/hydra/rest/securitydata/cve"    # + /<CVE>.json: Red Hat's Security Data API.
 #   The list's 38 kernel entries were answered with 29 bytes (a 404) to 75 KB, the smallest record 0.7 KB, 415 KB in all,
 #   0.04 to 0.28 s each (2026-12-12): Feeds' own timeout, tries, BODY_MAX and RUN_MAX hold them many times over
@@ -61,8 +60,6 @@ CANARY_MIN = {"Ubuntu": 2}    # hits a canary needs, by family; 1 for the rest
 # treats a release silent while it is set as not answered.
 CONTROL = "Go"
 
-# Ubuntu's words for a source package in one release (docs/deps.md); any other is no answer
-UBUNTU_STATUSES = {"not-affected", "DNE", "needs-triage", "needed", "pending", "deferred", "released", "ignored"}
 # Red Hat's words for a package in the base product its record lists no fix for (docs/deps.md, "Red Hat's CVE records"):
 # `Not affected` is no hit, the rest say the flaw stands with no fix, and any other word is not judged. Of those, the
 # last two rule a fix out, so the finding says "no fix", not "no fix yet"
@@ -97,7 +94,6 @@ _DNF_LIST = re.compile(r"(%s)\s+(?:\w+/)?Sec\.\s+(\S+)" % _NOTICE.pattern)    # 
 _DNF_RULE = re.compile(r"={20,}")
 _DNF_LABEL = re.compile(r"\s*(Update ID|Type|Updated|Bugs|CVEs|Description|Severity|Rights|Files|Installed): ?(.*)")
 _DNF_MORE = re.compile(r"\s+: ?(.*)")    # a continuation line is dnf's colon, then its text
-_DEB_VERSION = re.compile(r"(?:[0-9]+:)?[0-9][A-Za-z0-9.+~-]*")    # dpkg's: [epoch:]upstream[-revision], a digit first
 _RPM_PART = r"[A-Za-z0-9._+~^]+"    # rpm's characters for a version or a release: neither holds a `-`, a quote or a `%`
 _RPM_VR = re.compile(r"(%s)-(%s)" % (_RPM_PART, _RPM_PART))
 _REDHAT_NAME = re.compile(r"(.+?)-[0-9]+:")    # a package's name, before `-<epoch>:`
@@ -121,7 +117,6 @@ _KERNEL_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){0,3}")    # a 2.4 or 2.6 stabl
 #   record of CVE-2026-46303 has a first range from a four-number `2.6.32` release to `2.6.33`, read 2026-11-28); a release since 3.0 has three
 _KERNEL_EVENTS = ("introduced", "fixed", "last_affected")
 
-UbuntuStatus = namedtuple("UbuntuStatus", "status fixed")    # fixed: the version of a `released`, else None
 KernelVerdict = namedtuple("KernelVerdict", "open fixed")    # fixed: the versions that end the spans holding it
 RedHatKernel = namedtuple("RedHatKernel", "fixes states")    # fixes: the base product's version-releases; states: its
 #   words (sorted, once each)
@@ -261,18 +256,12 @@ def _at_floor(count):
 
 
 _ABSENT = object()    # the feed's own "no such record"
-NO_RECORD = _ABSENT    # Feeds.ubuntu_record's and redhat_record's answer for the vendor's own 404: apart from any JSON,
-#   `null` included
+NO_RECORD = _ABSENT    # Feeds.redhat_record's answer for the vendor's own 404: apart from any JSON, `null` included
 
 
 def _osv_absent(answer):
     """OSV's not found: a JSON object with `code` 5 (gRPC's NOT_FOUND, beside the 3 of its 400s)."""
     return isinstance(answer, dict) and type(answer.get("code")) is int and answer["code"] == 5
-
-
-def _ubuntu_absent(answer):
-    """Ubuntu's no record of that CVE: an object of one key, `message` (its words are never shown)."""
-    return isinstance(answer, dict) and set(answer) == {"message"} and isinstance(answer["message"], str)
 
 
 def _redhat_absent(answer):
@@ -283,7 +272,7 @@ def _redhat_absent(answer):
             answer = json.loads(answer)
         except (ValueError, RecursionError):
             return False
-    return _ubuntu_absent(answer)
+    return isinstance(answer, dict) and set(answer) == {"message"} and isinstance(answer["message"], str)
 
 
 class Feeds:
@@ -294,12 +283,10 @@ class Feeds:
     def __init__(self, osv=OSV_URL, kev=KEV_URL,
                  timeout=30,    # seconds urllib waits on one socket step (connect, first byte, a read). `deadline` is only
                  #   checked between reads, so without it a stalled read hangs the run until the tool's 10-minute limit,
-                 #   which fails the whole run. 30 s covers every Ubuntu record measured on 2026-11-11: 22 real hits, 14
-                 #   under 2.5 s and the slowest 26.7 s (a second ask of the four slowest took 0.5 to 3.6 s); 45 more cold
-                 #   records, median 0.8 s, p95 3.4 s, max 4.6 s. The slow tail looks like a large record on a cold cache (an
-                 #   inference from the timings, not measured), and the next try is fast
-                 tries=3, pause=time.sleep, budget=None, deadline=ANSWER_S, ubuntu=UBUNTU_URL, redhat=REDHAT_URL):
-        self.osv_url, self.kev_url, self.ubuntu_url = osv.rstrip("/"), kev, ubuntu.rstrip("/")
+                 #   which fails the whole run. OSV's slowest kernel record took 4.7 s (2026-11-28), and the slowest record of
+                 #   any feed 26.7 s (one of 67 of ubuntu.com's, 2026-11-11, asked until 2026-12-24)
+                 tries=3, pause=time.sleep, budget=None, deadline=ANSWER_S, redhat=REDHAT_URL):
+        self.osv_url, self.kev_url = osv.rstrip("/"), kev
         self.redhat_url = redhat.rstrip("/")
         self.timeout, self.tries, self.pause, self.deadline = timeout, tries, pause, deadline
         self.left = RUN_MAX if budget is None else budget
@@ -472,18 +459,6 @@ class Feeds:
             if not _good_record(answer):
                 raise NotAnswered("a record of an unknown shape")
             return answer
-        return self._tried(once)
-
-    def ubuntu_record(self, cve):
-        """Ubuntu's own answer for one CVE, parsed JSON of any shape (ubuntu_status judges it, so a record of a shape we
-        don't know costs that CVE alone and is never asked again), or NO_RECORD when Ubuntu says it has none: its 404,
-        in its own shape. NotAnswered is ubuntu.com not answering: no reply, a timeout, any other status, text that isn't JSON."""
-        if not is_cve(cve):
-            raise ValueError("not a CVE ID: %r" % (cve,))
-        url = "%s/%s.json" % (self.ubuntu_url, cve)
-
-        def once():
-            return self._fetch(url, absent=_ubuntu_absent)
         return self._tried(once)
 
     def redhat_record(self, cve):
@@ -691,42 +666,6 @@ def parse_dnf_info(text):
     return notices
 
 
-def ubuntu_status(record, cve, package, codename):
-    """UbuntuStatus of source `package` in release `codename`, by Ubuntu's record of `cve` (Feeds.ubuntu_record, any
-    shape). NotAnswered, and nothing else, when the record can't tell: a shape we don't know (anything but an object of
-    its own `id` and a `packages` list of objects with a text `name`, and, for this package, `statuses` of objects with
-    a text `release_codename` and `status` and a text or null `description`), no entry for the package or for the
-    release, entries that disagree, a word not in UBUNTU_STATUSES, a `released` whose version isn't one. Ubuntu keeps a
-    `released`'s version in `description`."""
-    packages = record.get("packages") if isinstance(record, dict) else None
-    if not (isinstance(record, dict) and record.get("id") == cve and _dicts(packages)
-            and all(_is_text(p.get("name")) for p in packages)):
-        raise NotAnswered("an unknown shape")
-    entries = [p for p in packages if p["name"] == package]
-    if not entries:
-        raise NotAnswered("no entry for the package")
-    if not all(_dicts(p.get("statuses")) for p in entries):
-        raise NotAnswered("an unknown shape")
-    rows = [s for p in entries for s in p["statuses"]]
-    if not all(isinstance(s.get("release_codename"), str) and isinstance(s.get("status"), str)
-               and (s.get("description") is None or isinstance(s.get("description"), str)) for s in rows):
-        raise NotAnswered("an unknown shape")
-    found = {(s["status"], s.get("description") if s["status"] == "released" else None)    # elsewhere it's only a note
-             for s in rows if s["release_codename"] == codename}
-    if not found:
-        raise NotAnswered("no entry for the release")
-    if len(found) > 1:
-        raise NotAnswered("entries that disagree")
-    status, description = found.pop()
-    if status not in UBUNTU_STATUSES:
-        raise NotAnswered("a status we don't know")
-    if status != "released":
-        return UbuntuStatus(status, None)
-    if not is_version(description):
-        raise NotAnswered("a fix with no version")
-    return UbuntuStatus(status, description)
-
-
 def _redhat_name(package):
     """A package NEVR's name: before `-<epoch>:`, or with no epoch before the last two `-` parts, and a text with neither
     is the name alone (`kpatch-patch`, which names no version)."""
@@ -828,8 +767,3 @@ def rpm_vr(text):
 def is_cve(text):
     """True for a CVE ID, by its own pattern (an OSV ID can start `CVE-` and be none)."""
     return isinstance(text, str) and bool(_CVE.fullmatch(text))
-
-
-def is_version(text):
-    """True for text in the shape of a dpkg version, safe to hand to dpkg as one."""
-    return isinstance(text, str) and bool(_DEB_VERSION.fullmatch(text))

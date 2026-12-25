@@ -91,7 +91,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
 | `guests` | Proxmox VMs and containers on a host |
 | `inventory` | what is on each host, every 6 hours: packages, what runs from no package, hand-written units, named folders, containers, and what each exposes; housekeepd keeps the rows as the host's history |
-| `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record (no feed covers a pacman host's packages, so its card says they are not asked; the running kernel of a pacman host is judged by the known-exploited list's kernel entries, and that of a RHEL-family host by Red Hat's record of each for its main product, which Rocky and Alma follow, an entry Red Hat doesn't judge for its release counted as not judged; a RHEL host on extended support may see a kernel flaw it already fixed shown as open, naming the main release's newer build or, where the main product says the flaw stands, no build ("no fix yet" with Red Hat's word, or "no fix" for Will not fix and Out of support scope), until it runs the main release's fix, once Red Hat lists one there); pushes only what is known to be exploited and runs, and on Ubuntu not what Ubuntu's own record says this release doesn't have (a flaw nobody is known to exploit comes with the nightly update, and the scout reads for the rare one that can't wait); its card is one summary line (counting what it could not tell), the findings, and two lines where they apply (a source that didn't answer; a known-exploited push Debian rates unimportant), and its detail names the rest |
+| `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record (no feed covers a pacman host's packages, so its card says they are not asked; the running kernel of a pacman host is judged by the known-exploited list's kernel entries, and that of a RHEL-family host by Red Hat's record of each for its main product, which Rocky and Alma follow, an entry Red Hat doesn't judge for its release counted as not judged; a RHEL host on extended support may see a kernel flaw it already fixed shown as open, naming the main release's newer build or, where the main product says the flaw stands, no build ("no fix yet" with Red Hat's word, or "no fix" for Will not fix and Out of support scope), until it runs the main release's fix, once Red Hat lists one there); pushes only what is known to be exploited and runs (a flaw nobody is known to exploit comes with the nightly update, and the scout reads for the rare one that can't wait); its card is one summary line (counting what it could not tell), the findings, and two lines where they apply (a source that didn't answer; a known-exploited push Debian rates unimportant), and its detail names the rest |
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
 | `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files, new ssh login addresses, disks filling fast (from the host card's fill samples over 6 h; a filesystem whose trend it can't know, as one the host card could not read in the last 15 min, holds its finding) |
 | `journal`, `unit-status` | read-only evidence the triage model may ask for |
@@ -1552,8 +1552,8 @@ Each is explained in `docs/limitations.md`.
   CVE in that container push, marked "counted live, not read", until the container restarts.
 - A known-exploited CVE pushes even when Debian rates it `unimportant`; the card says so beside the push, and one
   Expected tap ends it.
-- A kept container on another release, or on a host that isn't Ubuntu, is judged by the feeds alone, so a CVE its
-  distribution says doesn't apply can still push; one Expected tap ends it.
+- A host's packages and a kept container's are judged by the feeds alone, so a CVE the distribution says doesn't apply to
+  its release can still push; one Expected tap ends it.
 - A CVE is matched by source package, so a container that runs only one part of a source (the `ssh` client) is flagged
   for a flaw in another (`sshd`); one Expected tap on the CVE ends it.
 - After a crash in a turn, words Claude Code had started on go with your next message behind a note to check first, so
@@ -1575,10 +1575,6 @@ Each is explained in `docs/limitations.md`.
 - The upgrade to per-thing CVE keys has one-time effects up to each host's first whole CVE run: a CVE showing then
   under a renamed key pushes once more, a thing first seen then takes its CVE's old state, and an Undo of a CVE Expected entry then may not
   hold. Deploy with no CVE finding open, and wait for that run before an Undo.
-- When ubuntu.com doesn't answer, an Ubuntu host's hits it was to be asked about print nothing that run (the card says
-  "Not answered: ubuntu.com did not answer", the run is exit 3, nothing closes), so a real new hit first seen during an
-  outage waits for the next run that gets an answer, 6 hours later. A host that never reaches ubuntu.com keeps its CVE
-  runs incomplete.
 - The CVE watch sends package names and versions to OSV, and a Go program's module path and a local Rust crate's name
   too; a module path can name a private code host.
 - The scout can't watch a video: it reads a video's title and description and what people wrote about it, never

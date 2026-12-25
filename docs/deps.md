@@ -176,37 +176,6 @@ rule, and a shape it doesn't know is "not answered", never "no vulnerabilities".
   added 2026-12-09) joined.
 - **Pitfall:** entries gain fields over time, so read only the keys above and ignore the rest.
 
-## Ubuntu's CVE tracker
-
-Facts in this section were measured on 2026-11-11.
-
-- **What we use:** `GET https://ubuntu.com/security/cves/<CVE>.json`, one record per CVE, only for the few hits a run
-  would push on an Ubuntu host. Only the CVE ID leaves, from the host's own address. We read `id`, and of each entry in
-  `packages` its `name` (the source package) and, for the asked package, `statuses`, each `{release_codename, status,
-  description, pocket, component}`; the other top-level keys (`priority`, `notes`, `notices`, `cvss3`, ...) are left
-  alone. Most records are 5 to 13 KB; a kernel CVE's lists every kernel flavour (CVE-2024-1086:
-  179 packages, 980 KB), well under `BODY_MAX`. Time to read one: 22 records of real hits, 14 under 2.5 s and the slowest
-  26.7 s (a second ask of the four slowest took 0.5 to 3.6 s); 45 more cold records by public ID, median 0.8 s, p95
-  3.4 s, max 4.6 s, none failed (67 reads, 2026-11-11). The slow tail looks like a large record on a cold cache (an
-  inference from the timings, not measured), and the next try is fast. That is why `Feeds` keeps `timeout=30` (urllib's
-  wait on one socket step; `ANSWER_S` is only checked between reads) with three
-  tries: one 30 s try covered all 67.
-- **Why not OSV's copy.** OSV's `UBUNTU-CVE-…` records list every release as affected (`introduced 0`, no fix) until
-  Ubuntu triages, and lag its tracker: a release Ubuntu had ruled `not-affected` was still listed in OSV's record a
-  day later.
-- **Statuses:** `not-affected`, `DNE` (the package isn't in that release), `needs-triage`, `needed`, `pending`,
-  `deferred`, `released`, `ignored` (Ubuntu's set); any other word is not answered. `upstream` is a pseudo-release
-  beside the real codenames. One status per package and release in every record read; more than one that disagree is
-  not answered.
-- **A fix's version is in `description`** for `released` (`1:9.6p1-3ubuntu13.3`), in dpkg's form; for other statuses
-  `description` is a note (`see notes`, `end of life`). A fix can name an ESM pocket (`esm-infra`, `+esm1`); the
-  installed version decides either way. Compare with the host's own `dpkg --compare-versions`.
-- **No record is a 404** whose body is `{"message": "CVE with id '…' does not exist"}`: an object with that one key is
-  read as "Ubuntu has no record", never as clear. Any other 404 is not answered.
-- **Pitfall:** a package Ubuntu never looked at has no entry at all, and a release older or newer than its list has none:
-  both are "can't tell", so the hit stays. A record whose shape we don't know is that CVE's alone: it is not fetched
-  again, and the run asks on.
-
 ## Red Hat's CVE records
 
 Facts in this section were measured on 2026-12-12 and 2026-12-13, from this project's build server.

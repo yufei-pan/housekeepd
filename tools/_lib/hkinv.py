@@ -28,8 +28,7 @@ import tomli    # tools/_lib/tomli: the parser Python ships as `tomllib` from 3.
 #   used on every host, so that each reads a file alike (docs/deps.md)
 
 Sock = namedtuple("Sock", "proto addr iface port names pids", defaults=((),))    # addr as ss prints it: *, 0.0.0.0, ...
-OsInfo = namedtuple("OsInfo", "id version_id like pretty codename", defaults=("",))    # codename: noble, trixie, or ""
-#   only ever compared with Ubuntu's release names in its CVE records, so it is kept as written
+OsInfo = namedtuple("OsInfo", "id version_id like pretty")
 # origin: the repository's name; "" in no repository; None when the host didn't say (always, for rpm)
 Pkg = namedtuple("Pkg", "name version source source_version origin")
 # ports: (proto, host address, host port) each, no repeats: "" is any address (the engine's 0.0.0.0, ::
@@ -188,9 +187,7 @@ def os_release(root="/"):
         m = _OS_LINE.fullmatch(line.strip())
         if m:
             values[m.group(1)] = m.group(2).strip().strip("\"'")
-    codename = values.get("VERSION_CODENAME") or values.get("UBUNTU_CODENAME", "")
-    return OsInfo(values.get("ID", ""), values.get("VERSION_ID", ""), values.get("ID_LIKE", ""), values.get("PRETTY_NAME", ""),
-                  codename)
+    return OsInfo(*(values.get(name, "") for name in ("ID", "VERSION_ID", "ID_LIKE", "PRETTY_NAME")))
 
 
 def ecosystem(info):

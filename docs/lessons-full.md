@@ -2680,7 +2680,10 @@ entries go last, in the same commit as the change:
   `hkinv.container_flags` lost its `socks`, and `Ctr.ports` its container port. The scout's prompt says that a new remote
   flaw in what is exposed is its to find. In a store from before, an open `cve:net` finding closes after two whole runs
   (about 12 hours) with no push and no "Resolved"; its `known` and `seen` items show nowhere, and an Expected one stays in
-  the list of Expected entries until its Undo.
+  the list of Expected entries until its Undo. The question to ubuntu.com about each hit that would push (2026-11-11) went
+  with the tier: it had held back exposed hits, and never cleared one on the known-exploited list. So no CVE's ID leaves an
+  Ubuntu host for it, `Feeds.ubuntu_record` and `hkinv.OsInfo.codename` are gone, and a run there no longer waits on a
+  third feed.
 - Why we had to change: in seven weeks the tier pushed eight times and none needed more than that night's update. The one
   push that led to an action was for a flaw the program could not reach. The code that told which program was exposed
   through which way in was the tool's largest part, with a third of its tests and three known limitations.

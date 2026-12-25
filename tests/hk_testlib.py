@@ -666,8 +666,7 @@ class FakeFeeds(ThreadingHTTPServer):
     `vulns` holds records by ID for GET /v1/vulns/<id> (replies key "/v1/vulns"), the kernel's canary's real one
     from the start (KERNEL_CANARY); an ID it lacks is a 404 whose body is the error shape OSV gives a 400: `code` and
     `message`. `endless` names packages /v1/query must never be asked for.
-    `ubuntu_records` holds Ubuntu's records by CVE for GET <ubuntu>/<CVE>.json (replies key "/ubuntu"); a CVE it lacks is
-    Ubuntu's 404, `{"message": ...}`. `redhat_records` holds Red Hat's by CVE for GET <redhat>/<CVE>.json (replies key
+    `redhat_records` holds Red Hat's by CVE for GET <redhat>/<CVE>.json (replies key
     "/redhat"), those of both kernel canaries (RHEL 8's and 9's, and the pacman host's, which is RHEL 10's) from the start;
     a CVE it lacks is Red Hat's 404, whose body is a JSON string holding `{"message":"Not Found"}`, and a record that is
     no object (the fixture's own 404 body) is a 404 with that body.
@@ -687,13 +686,11 @@ class FakeFeeds(ThreadingHTTPServer):
         self.hits = {}
         self.records = {}
         self.vulns = {KERNEL_CANARY: kernel_records()[KERNEL_CANARY]}
-        self.ubuntu_records = {}
         self.redhat_records = {c: redhat_records()[c] for c in REDHAT_CANARIES}
         self.endless = set()    # package names whose /v1/query fails: a real one for a kernel never ends
         self.page_size = 1000
         self.dead_pages = False
-        self.replies = {"/v1/querybatch": [], "/v1/query": [], "/v1/vulns": [], "/kev": [], "/ubuntu": [],
-                        "/redhat": []}
+        self.replies = {"/v1/querybatch": [], "/v1/query": [], "/v1/vulns": [], "/kev": [], "/redhat": []}
         self.kev_doc = padded_kev()
         self.requests = []
         self._released = threading.Event()
@@ -706,10 +703,6 @@ class FakeFeeds(ThreadingHTTPServer):
     @property
     def kev(self):
         return self.osv + "/kev"
-
-    @property
-    def ubuntu(self):
-        return self.osv + "/ubuntu"
 
     @property
     def redhat(self):
@@ -801,7 +794,7 @@ class _FeedsHandler(BaseHTTPRequestHandler):
         self._json(result)
 
     def _answer(self, body):
-        path = next((p for p in ("/v1/vulns", "/ubuntu", "/redhat") if self.path.startswith(p + "/")), self.path)
+        path = next((p for p in ("/v1/vulns", "/redhat") if self.path.startswith(p + "/")), self.path)
         replies = self.server.replies.get(path)
         if replies is None:
             return self._send(404)
@@ -834,10 +827,6 @@ class _FeedsHandler(BaseHTTPRequestHandler):
         if path == "/v1/vulns":
             record = self.server.vulns.get(self.path[len("/v1/vulns/"):])
             return self._json(record) if record else self._refuse("Bug not found.", 404)
-        if path == "/ubuntu":
-            cve = self.path[len("/ubuntu/"):].rsplit(".json", 1)[0]
-            record = self.server.ubuntu_records.get(cve)
-            return self._json(record) if record else self._json({"message": "CVE with id '%s' does not exist" % cve}, 404)
         if path == "/redhat":
             record = self.server.redhat_records.get(self.path[len("/redhat/"):].rsplit(".json", 1)[0])
             if isinstance(record, dict):

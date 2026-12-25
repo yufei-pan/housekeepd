@@ -223,7 +223,7 @@ def host(tmp_path):
 
 def go(tool, host, fake, argv=(), **feeds):
     out = io.StringIO()
-    made = cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, ubuntu=fake.ubuntu, redhat=fake.redhat,
+    made = cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, redhat=fake.redhat,
                           pause=lambda s: None, **feeds)
     rc = tool.main(list(argv), run=host, feeds=made, out=out, root=str(host.root))
     return Out(rc, out.getvalue())
@@ -1077,9 +1077,8 @@ def test_a_tapped_cve_leaves_the_group_as_it_was(tool, host, fake):
 
 # -- what's asked ----------------------------------------------------------------------------------------------------
 
-def ubuntu(host, running="linux-image-6.8.0-147-generic", version="6.8.0-147.147", release="6.8.0-147-generic", codename=""):
-    host.put("etc/os-release", 'ID=ubuntu\nVERSION_ID="24.04"\nPRETTY_NAME="Ubuntu 24.04.3 LTS"\n'
-             + ("VERSION_CODENAME=%s\n" % codename if codename else ""))
+def ubuntu(host, running="linux-image-6.8.0-147-generic", version="6.8.0-147.147", release="6.8.0-147-generic"):
+    host.put("etc/os-release", 'ID=ubuntu\nVERSION_ID="24.04"\nPRETTY_NAME="Ubuntu 24.04.3 LTS"\n')
     host.packages = [p for p in host.packages if not p[0].startswith("linux-image-")]
     host.setup_kernel(running, "linux-signed", version, release, "Ubuntu")
     host.packages = [(n, v, "Ubuntu" if o == "Debian" else o) for n, v, o in host.packages]
@@ -3089,7 +3088,7 @@ def test_runs_on_python_39(tmp_path, fake):
                 return 0, (POLICY if len(argv) == 2 else NAMES), ""
             key = " ".join(argv[:2])
             return (0, ANSWERS[key], "") if key in ANSWERS else (127, "", "not found")
-        feeds = cvefeeds.Feeds(osv=%(osv)r, kev=%(kev)r, ubuntu=%(osv)r + "/ubuntu", pause=lambda s: None)
+        feeds = cvefeeds.Feeds(osv=%(osv)r, kev=%(kev)r, pause=lambda s: None)
         sys.exit(tool.main(["--detail"], run=run, feeds=feeds, root=%(root)r))
     ''') % {"lib": str(lib), "run": str(lib / "run"), "answers": answers, "osv": fake.osv, "kev": fake.kev,
             "root": str(root), "release": RELEASE}
@@ -3235,257 +3234,20 @@ def test_one_detail_run_gives_the_card_and_the_detail(tool, host, fake):
     assert "By package" in detail.text and "By package" not in card
 
 
-# -- Ubuntu's own status ---------------------------------------------------------------------------------------------
+# -- a distribution's own word ---------------------------------------------------------------------------------------
 
-def ubuntu_says(fake, cve, status, package="webd", codename="noble", fixed="", more=()):
-    """Ubuntu's record of `cve` in its real shape (every top-level key, a package's statuses by release, `upstream`
-    beside the releases): `status` for `package` in `codename`, `fixed` in `description` as Ubuntu keeps a fix. `more` are
-    further (package, codename, status, description)."""
-    statuses = {}
-    for name, release, word, text in [(package, codename, status, fixed), (package, "upstream", "needs-triage", "")] + list(more):
-        statuses.setdefault(name, []).append({"component": None, "description": text, "pocket": "security",
-                                              "release_codename": release, "status": word})
-    fake.ubuntu_records[cve] = {
-        "id": cve, "bugs": [], "codename": None, "cvss3": None, "description": "A made-up flaw.", "impact": {},
-        "mitigation": None, "notes": [], "notices": [], "notices_ids": [], "patches": {}, "priority": "medium",
-        "published": "2026-11-01T00:00:00", "references": [], "status": "active", "tags": {}, "ubuntu_description": "",
-        "updated_at": "2026-11-02T00:00:00",
-        "packages": [{"name": name, "source": "https://ubuntu.example/" + name, "debian": "", "ubuntu": "", "statuses": rows}
-                     for name, rows in statuses.items()]}
-
-
-class UbuntuHost(Host):
-    """An Ubuntu 24.04 host whose dpkg compares versions by their numbers (enough for the made-up ones here)."""
-
-    def __call__(self, argv, timeout=10, errors="replace"):
-        if argv[:2] == ["dpkg", "--compare-versions"]:
-            self.calls.append(list(argv))
-            if getattr(self, "dpkg_fails", False):
-                return 2, "", "dpkg: error"
-            a, op, b = argv[2:]
-            def num(v):
-                return [int(x) for x in re.findall(r"\d+", v)]
-            assert op == "ge"
-            return (0 if num(a) >= num(b) else 1), "", ""
-        return super().__call__(argv, timeout, errors)
-
-
-@pytest.fixture
-def uhost(tmp_path):
-    h = UbuntuHost(tmp_path)
-    ubuntu(h, codename="noble")
-    return h
-
-
-def ubuntu_daemon(host, fake, *keys):
-    """webd 1.0-1 from Ubuntu, which a service runs, with a record of each CVE in `keys`, all on the list."""
+def test_an_ubuntu_hosts_hit_is_judged_by_osvs_record_alone(tool, host, fake):
+    """Ubuntu's own record was asked from 2026-11-11 to 2026-12-24, mostly for the exposed tier; it never cleared a hit on
+    the list, and an Expected tap ends a false one."""
+    ubuntu(host)
     host.package("webd", "1.0-1", "Ubuntu")
     host.files["webd"] = ["/usr/sbin/webd"]
     host.running(50, "/usr/sbin/webd", "webd")
-    hit(fake, *[record("UBUNTU-" + k, eco=UBUNTU, name="webd") for k in keys], name="webd", version="1.0-1", eco=UBUNTU)
-    for k in keys:
-        fake.add_kev(k)
-
-
-def ubuntu_asked(fake):
-    return [r[1] for r in fake.requests if r[1].startswith("/ubuntu/")]
-
-
-def test_ubuntu_not_affected_clears_the_hit(tool, uhost, fake):
-    ubuntu_daemon(uhost, fake, A)
-    ubuntu_says(fake, A, "not-affected")
-    r = go(tool, uhost, fake, ["--detail"])
-    assert not r.findings and r.metrics["kev"] == 0
-    assert "Ubuntu says not affected or fixed in this release: %s (webd)" % A in r
-    assert "%s (webd): not-affected" % A in r and ubuntu_asked(fake) == ["/ubuntu/%s.json" % A]
-
-
-def test_ubuntu_no_such_package_in_this_release_pushes_and_says_so(tool, uhost, fake):
-    ubuntu_daemon(uhost, fake, A)
-    ubuntu_says(fake, A, "DNE")
-    r = go(tool, uhost, fake, ["--detail"])
-    assert kev_key("webd") in r.findings
-    assert "Ubuntu's status didn't clear it (Ubuntu has no such package in this release): %s (webd)" % A in r
-    assert "%s (webd): DNE (Ubuntu has no such package in this release)" % A in r
-
-
-@pytest.mark.parametrize("word", ["needed", "pending", "deferred", "ignored"])
-def test_ubuntu_saying_affected_pushes_as_before(tool, uhost, fake, word):
-    ubuntu_daemon(uhost, fake, A)
-    ubuntu_says(fake, A, word)
-    r = go(tool, uhost, fake, ["--detail"])
-    assert kev_key("webd") in r.findings
-    assert "Ubuntu says not affected or fixed" not in r    # not on the cleared line
-    assert "%s (webd): %s\n" % (A, word) in r.text
-
-
-@pytest.mark.parametrize("word", ["needed", "pending", "deferred", "ignored"])
-def test_the_detail_says_first_what_ubuntu_said_when_it_leaves_the_hit_pushing(tool, uhost, fake, word):
-    """The reason when an Ubuntu answer doesn't settle a hit is in the detail's first section (since the user's pick of
-    2026-12-08), and Ubuntu's own status, further down, has the hit's row; Ubuntu answered, so the summary counts nothing
-    for it."""
-    ubuntu_daemon(uhost, fake, A)
-    ubuntu_says(fake, A, word)
-    r = go(tool, uhost, fake, ["--detail"])
-    assert kev_key("webd") in r.findings and "Ubuntu" not in r.card[0]
-    assert about(r.detail.splitlines()) == ["Ubuntu's status didn't clear it (Ubuntu says %s): %s (webd)" % (word, A)]
-    assert "- %s (webd): %s" % (A, word) in r.detail.splitlines()    # and Ubuntu's own status, its row
-
-
-def test_ubuntu_released_at_or_below_the_installed_version_clears(tool, uhost, fake):
-    ubuntu_daemon(uhost, fake, A, B)
-    ubuntu_says(fake, A, "released", fixed="1.0-1")
-    ubuntu_says(fake, B, "released", fixed="0.9-4")
-    r = go(tool, uhost, fake, ["--detail"])
-    assert not r.findings
-    assert "%s (webd): released in 1.0-1, at or below the installed 1.0-1" % A in r
-    assert ["dpkg", "--compare-versions", "1.0-1", "ge", "1.0-1"] in uhost.calls
-
-
-def test_ubuntu_released_above_the_installed_version_pushes(tool, uhost, fake):
-    ubuntu_daemon(uhost, fake, A)
-    ubuntu_says(fake, A, "released", fixed="1.0-2")
-    r = go(tool, uhost, fake, ["--detail"])
-    assert kev_key("webd") in r.findings
-    assert "%s (webd): released in 1.0-2, above the installed 1.0-1" % A in r
-
-
-def test_dpkg_that_cannot_compare_pushes_and_says_why(tool, uhost, fake):
-    ubuntu_daemon(uhost, fake, A)
-    ubuntu_says(fake, A, "released", fixed="1.0-1")
-    uhost.dpkg_fails = True
-    r = go(tool, uhost, fake, ["--detail"])
-    assert kev_key("webd") in r.findings
-    assert "Ubuntu's status didn't clear it (dpkg could not compare the versions): %s (webd)" % A in r
-
-
-def test_ubuntu_not_answering_holds_the_asked_hits_back_and_the_run_is_incomplete(tool, uhost, fake):
-    """Like OSV or KEV not answering (the user's pick, 2026-11-11, "Wait for the answer"): nothing prints for the hits
-    Ubuntu was to be asked about, so nothing pushes and nothing closes, and the run is exit 3."""
-    ubuntu_daemon(uhost, fake, A, B)
-    fake.replies["/ubuntu"] = [("status", 503)] * 3
-    r = go(tool, uhost, fake, ["--detail"])
-    assert r.rc == 3 and set(r.findings) == {"cve:not-asked"}
-    assert "Not answered: ubuntu.com did not answer (HTTP 503)" in r.text.splitlines()
-    assert "%s (webd): no status (waiting: ubuntu.com did not answer)" % A in r    # the detail names what waits
-    assert "; 2 Ubuntu statuses not read" in r.card[1]    # and the summary counts them, B never asked too
-    assert r.findings["cve:not-asked"].text == "ubuntu.com did not answer (HTTP 503)" and "didn't clear it" not in r
-    assert len(ubuntu_asked(fake)) == 3    # its tries for the first; the second isn't asked into the same silence
-
-
-def test_what_ubuntu_answered_before_it_fell_silent_stands(tool, uhost, fake):
-    ubuntu_daemon(uhost, fake, A, B, C)
-    ubuntu_says(fake, A, "not-affected")
-    fake.replies["/ubuntu"] = [("pass",)] + [("status", 503)] * 3    # A's answer, then B's three tries
-    r = go(tool, uhost, fake, ["--detail"])
-    assert r.rc == 3 and set(r.findings) == {"cve:not-asked"}
-    assert "Ubuntu says not affected or fixed in this release: %s (webd)" % A in r
-    assert ubuntu_asked(fake) == ["/ubuntu/%s.json" % k for k in (A, B, B, B)]    # C isn't asked into the silence
-
-
-def test_a_tapped_hit_is_never_asked_into_the_silence(tool, uhost, fake):
-    """A tapped hit is not asked about and prints nothing either way: only A's tries are spent."""
-    ubuntu_daemon(uhost, fake, A, B)
-    fake.replies["/ubuntu"] = [("status", 503)] * 3
-    r = go(tool, uhost, fake, ["expected=" + kev_key("webd", B)])
-    assert r.rc == 3 and set(r.findings) == {"cve:not-asked"} and ubuntu_asked(fake) == ["/ubuntu/%s.json" % A] * 3
-
-
-def test_a_record_of_an_unknown_shape_costs_that_cve_alone(tool, uhost, fake):
-    ubuntu_daemon(uhost, fake, A, B)
-    fake.replies["/ubuntu"] = [("json", [])]    # A's answer: a list
-    ubuntu_says(fake, B, "not-affected")
-    r = go(tool, uhost, fake, ["--detail"])
-    assert kev_key("webd") in r.findings and not r.of(B) and r.rc == 0
-    assert "Ubuntu's status didn't clear it (Ubuntu's record has an unknown shape): %s (webd)" % A in r
-    assert ubuntu_asked(fake) == ["/ubuntu/%s.json" % A, "/ubuntu/%s.json" % B]    # once each, no tries again
-
-
-@pytest.mark.parametrize("setup, why", [
-    (lambda fake: None, "Ubuntu has no record of it"),
-    (lambda fake: ubuntu_says(fake, A, "not-affected", package="other"), "Ubuntu's record has no entry for the package"),
-    (lambda fake: ubuntu_says(fake, A, "not-affected", codename="jammy"), "Ubuntu's record has no entry for the release"),
-    (lambda fake: ubuntu_says(fake, A, "maybe-later"), "Ubuntu's record has a status we don't know"),
-    (lambda fake: ubuntu_says(fake, A, "released", fixed="see notes"), "Ubuntu's record has a fix with no version"),
-    (lambda fake: ubuntu_says(fake, A, "released", fixed=["1.0-1"]), "Ubuntu's record has an unknown shape"),
-    (lambda fake: ubuntu_says(fake, A, "not-affected", more=[("webd", "noble", "needed", "")]),
-     "Ubuntu's record has entries that disagree"),
-])
-def test_ubuntu_record_that_cannot_tell_pushes_and_says_why(tool, uhost, fake, setup, why):
-    ubuntu_daemon(uhost, fake, A)
-    setup(fake)
-    r = go(tool, uhost, fake, ["--detail"])
-    assert kev_key("webd") in r.findings
-    assert "Ubuntu's status didn't clear it (%s): %s (webd)" % (why, A) in r
-
-
-@pytest.mark.parametrize("body", [[], None, "x"])
-def test_a_body_that_is_no_record_never_crashes_the_run(tool, uhost, fake, body):
-    ubuntu_daemon(uhost, fake, A)
-    fake.replies["/ubuntu"] = [("json", body)]
-    r = go(tool, uhost, fake, ["--detail"])
-    assert r.rc == 0 and kev_key("webd") in r.findings and "Ubuntu's record has an unknown shape" in r
-    assert r.card[0].endswith("; 1 Ubuntu status not read")
-
-
-def test_ubuntu_is_asked_only_for_what_would_push(tool, uhost, fake):
-    ubuntu_daemon(uhost, fake, A, B)
-    hit(fake, *[record("UBUNTU-" + k, eco=UBUNTU, name="webd") for k in (A, B, C)], name="webd", version="1.0-1", eco=UBUNTU)
-    r = go(tool, uhost, fake, ["--detail", "expected=" + kev_key("webd", B)])
-    assert ubuntu_asked(fake) == ["/ubuntu/%s.json" % A]    # B is tapped, C is not on the list
-    assert "Ubuntu's status didn't clear it (Ubuntu has no record of it): %s (webd)" % A in r
-
-
-def test_a_known_exploited_tap_skips_the_question(tool, uhost, fake):
-    ubuntu_daemon(uhost, fake, A)
-    r = go(tool, uhost, fake, ["expected=" + kev_key("webd")])
-    assert not r.findings and not ubuntu_asked(fake)
-
-
-def test_a_tap_in_the_old_form_is_not_asked_of_ubuntu(tool, uhost, fake):
-    """`cve:kev:<ID>`, as stored before the carriers, is a tap of every carrier's member of that CVE: Ubuntu isn't asked
-    about it, and its member prints, so the engine can copy the tap."""
-    ubuntu_daemon(uhost, fake, A)
-    ubuntu_says(fake, A, "not-affected")
-    r = go(tool, uhost, fake, ["expected=cve:kev:" + A])
-    assert r.of(A) == {kev_key("webd")} and not ubuntu_asked(fake)
-
-
-def test_a_kept_container_on_another_release_is_not_cleared_by_the_hosts(tool, uhost, fake):
-    """The host's libc6 and a kept Debian 12 container's: Ubuntu's answer for this release is the host's alone."""
-    uhost.package("libc6", "2.39-0ubuntu8", "Ubuntu")
-    uhost.files["libc6"] = ["/usr/lib/libc.so.6"]
-    uhost.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libc.so.6"])    # the host runs it: it would push too
-    docker(uhost, [ctr("webapp", pid=70)])
-    uhost.proc(70, "/usr/sbin/app", root=uhost.container_root("c70"))
-    hit(fake, record("UBUNTU-" + A, eco=UBUNTU, name="libc6"), name="libc6", version="2.39-0ubuntu8", eco=UBUNTU)
-    hit(fake, record("DEBIAN-" + A, eco="Debian:12", name="libc6"), name="libc6", version="2.36-9", eco="Debian:12")
-    fake.add_kev(A, "GNU", "glibc")
-    ubuntu_says(fake, A, "not-affected", package="libc6")
-    r = go(tool, uhost, fake, ["--detail"])
-    assert set(r.findings) == {kev_key("container/webapp")}    # the host's cleared, the container's not
-    assert r.findings[kev_key("container/webapp")].text == "%s known exploited (GNU glibc): libc6 2.36-9 in container webapp" % A
-    assert "Ubuntu says not affected or fixed in this release: %s (libc6)" % A in r
-    assert ubuntu_asked(fake) == ["/ubuntu/%s.json" % A]
-
-
-def test_ubuntu_with_no_release_name_is_not_asked_and_says_so(tool, host, fake):
-    ubuntu(host)
-    host.__class__ = UbuntuHost
-    ubuntu_daemon(host, fake, A)
-    r = go(tool, host, fake, ["--detail"])
-    assert kev_key("webd") in r.findings and not ubuntu_asked(fake)
-    assert "Ubuntu's status didn't clear it (this release's name not known): %s (webd)" % A in r
-
-
-def test_a_debian_host_never_asks_ubuntu(tool, host, fake):
-    host.put("etc/os-release", 'ID=debian\nVERSION_ID=13\nVERSION_CODENAME=trixie\nPRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n')
-    webd_runs(host, fake, record("DEBIAN-" + A, name="webd"))
+    hit(fake, record("UBUNTU-" + A, eco=UBUNTU, name="webd", fixed="1.0-2"), name="webd", version="1.0-1", eco=UBUNTU)
     fake.add_kev(A)
-    fake.ubuntu_records[A] = {"id": A, "packages": [{"name": "webd", "statuses": [
-        {"release_codename": "trixie", "status": "not-affected", "description": ""}]}]}
     r = go(tool, host, fake, ["--detail"])
-    assert kev_key("webd") in r.findings and not ubuntu_asked(fake) and "Ubuntu" not in r
+    assert r.rc == 0 and r.findings[kev_key("webd")].text.endswith(": webd 1.0-1; fixed in 1.0-2")
+    assert {q[1].rsplit("/", 1)[0] for q in fake.requests} == {"", "/v1", "/v1/vulns"} and "Ubuntu says" not in r
 
 
 def test_debian_unimportant_on_the_list_pushes_with_a_note(tool, host, fake):
@@ -3526,49 +3288,6 @@ def test_the_unimportant_note_names_a_containers_push_alone(tool, host, fake):
     assert "Known exploited, Debian rates it unimportant: %s (libc6)" % A in r.text.splitlines()
 
 
-# -- Ubuntu's status beside the known-exploited words and a container's loads -----------------------------------------
-
-def ubuntu_kept(host, name, pid, maps=(LIBC,)):
-    """A kept container on the host's own release (Ubuntu 24.04), holding libc6 2.36-9."""
-    root = kept(host, name, pid, maps=maps)
-    (root / "etc/os-release").write_text('ID=ubuntu\nVERSION_ID="24.04"\nPRETTY_NAME="Ubuntu 24.04.3 LTS"\n'
-                                         "VERSION_CODENAME=noble\n")
-    return root
-
-
-def libc_on_kev_ubuntu(fake, fixed=None):
-    hit(fake, record("UBUNTU-" + A, eco=UBUNTU, name="libc6", fixed=fixed), name="libc6", version="2.36-9", eco=UBUNTU)
-    fake.add_kev(A, "GNU", "glibc")
-
-
-def test_ubuntu_clears_a_kev_a_container_on_the_hosts_release_loads(tool, uhost, fake):
-    docker(uhost, [ctr("db", pid=70)])
-    ubuntu_kept(uhost, "c", 70)
-    libc_on_kev_ubuntu(fake)
-    ubuntu_says(fake, A, "not-affected", package="libc6")
-    r = go(tool, uhost, fake, ["--detail"])
-    assert not r.findings and "Ubuntu says not affected or fixed in this release: %s (libc6)" % A in r
-
-
-@pytest.mark.parametrize("osv_fix", [None, "2.36-11"])
-def test_a_kev_line_names_ubuntus_own_fix_for_this_release(tool, uhost, fake, osv_fix):
-    docker(uhost, [ctr("db", pid=70)])
-    ubuntu_kept(uhost, "c", 70)
-    libc_on_kev_ubuntu(fake, fixed=osv_fix)
-    ubuntu_says(fake, A, "released", package="libc6", fixed="2.36-10")
-    f = go(tool, uhost, fake).findings[kev_key("container/db")]
-    assert f.text == "%s known exploited (GNU glibc): libc6 2.36-9 in container db; fixed in 2.36-10, needs a rebuilt image" % A
-
-
-def test_a_kev_no_container_loads_is_not_asked_of_ubuntu(tool, uhost, fake):
-    docker(uhost, [ctr("db", pid=70)])
-    ubuntu_kept(uhost, "c", 70, maps=(LOCALE,))
-    libc_on_kev_ubuntu(fake)
-    r = go(tool, uhost, fake, ["--detail"])
-    assert not r.findings and not ubuntu_asked(fake)
-    assert "- %s (GNU glibc): libc6 (container db)" % A in r
-
-
 def test_a_debian_unimportant_kev_on_the_host_and_in_a_loading_container_pushes_both(tool, host, fake):
     """Debian's urgency is per subject, and pushes either way now: the note names only the host's copy."""
     openssl_on_kev(host, fake, urgency="unimportant")
@@ -3589,25 +3308,13 @@ def test_a_debian_unimportant_kev_on_the_host_and_in_a_loading_container_pushes_
 # The user's pick, 2026-12-08, "One line per finding (Recommended)": one summary line and one line per finding; the
 # info lines move to the detail; the summary keeps a count wherever the watch could not tell.
 
-def with_ubuntu(s, cve, ubuntu=None, unread=""):
-    v = s.vuln(cve)
-    v.read, v.ubuntu, v.ubuntu_unread = True, ubuntu, unread
-
-
 def told_facts(tool, n=2):
     """Facts holding every line the card printed beside its summary until the pick: each thing the watch could not
-    tell `n` times (1 or 2), an Ubuntu package with four kinds of answer from Ubuntu (one that clears the hit,
-    one in its triage, one not read, one that says the flaw stands), and a known-exploited package Debian rates
-    unimportant, which a service runs."""
+    tell `n` times (1 or 2), and a known-exploited package Debian rates unimportant, which a service runs."""
     k = tool.Kernel("7.3.6-arch1-1", "7.3.6", not_open=["CVE-2024-36971"],
                     not_judged={tool.OSV_NO_RANGES: ["CVE-2016-5195"], tool.OSV_NO_RECORD: ["CVE-2010-3904"][:n - 1]})
-    webd = tool.Subject("webd", UBUNTU, "1.0-1", packages={"webd"}, orphans={"webd"}, runs=True)
-    with_ubuntu(webd, A, "not-affected")
-    with_ubuntu(webd, B, "needs-triage")
-    with_ubuntu(webd, C, unread="Ubuntu has no record of it")
-    with_ubuntu(webd, D, "needed")
-    if n > 1:
-        with_ubuntu(webd, E, unread="Ubuntu's record has an unknown shape")
+    webd = tool.Subject("webd", DEBIAN, "1.0-1", packages={"webd"}, orphans={"webd"}, runs=True)
+    webd.vuln(B).read = webd.vuln(C).read = True
     ssl = tool.Subject("openssl", DEBIAN, "3.0-1", packages={"libssl3"}, runs=True)
     ssl.vuln(A).unimportant = True
     return tool.Facts(
@@ -3628,21 +3335,15 @@ ON_NOTHING = kev_of("CVE-2020-0001")    # a list read whole that names nothing h
 def test_the_card_is_the_summary_and_the_unimportant_line_and_every_other_line_is_first_in_the_detail(tool):
     judged = tool.judge(told_facts(tool), kev_of(A), set())
     assert judged.card == [
-        "Asked 8 of 9; 2 more not asked; 1 known exploited, 1 of them running; 5 known CVEs, "
-        "5 read, 0 with a fix; 2 kernel CVEs not judged; 2 advisories name no CVE; 2 Ubuntu statuses not read; "
-        "2 file lists not read whole",
+        "Asked 8 of 9; 2 more not asked; 1 known exploited, 1 of them running; 3 known CVEs, "
+        "2 read, 0 with a fix; 2 kernel CVEs not judged; 2 advisories name no CVE; 2 file lists not read whole",
         "Known exploited, Debian rates it unimportant: %s (openssl)" % A]
     assert about(judged.detail) == [    # the lines the card printed until the pick, in its words and order, but replaced
         #   files and Not asked (each whole in a section of its own) and Debian's unimportant line (still on the card)
         "Running kernel 7.3.6: none of the 1 known-exploited kernel CVE with version data is open; 2 more have none and "
         "are not judged",
-        "1 package no repository has, with 5 known CVEs",
+        "1 package no repository has, with 2 known CVEs",
         "2 advisories name no CVE",
-        "Ubuntu says not affected or fixed in this release: %s (webd)" % A,
-        "Ubuntu's status didn't clear it (Ubuntu has no record of it): %s (webd)" % C,
-        "Ubuntu's status didn't clear it (Ubuntu says needed): %s (webd)" % D,
-        "Ubuntu's status didn't clear it (Ubuntu says needs-triage): %s (webd)" % B,
-        "Ubuntu's status didn't clear it (Ubuntu's record has an unknown shape): %s (webd)" % E,
         "File lists not read whole, so all they hold counts as live: container db; host packages libssl3"]
     detail = "\n".join(judged.detail)
     assert "**2 programs run replaced files**\n\n- nginx\n- sshd\n" in detail    # whole in its section, its count its title
@@ -3653,22 +3354,19 @@ def test_the_card_is_the_summary_and_the_unimportant_line_and_every_other_line_i
 def test_each_count_says_one_in_the_singular(tool):
     judged = tool.judge(told_facts(tool, n=1), kev_of(A), set())
     assert judged.card[0].startswith("Asked 8 of 9; 1 more not asked; ") and judged.card[0].endswith(
-        "; 1 kernel CVE not judged; 1 advisory names no CVE; 1 Ubuntu status not read; 1 file list not read whole")
+        "; 1 kernel CVE not judged; 1 advisory names no CVE; 1 file list not read whole")
     assert "**1 program runs replaced files**\n\n- nginx\n" in "\n".join(judged.detail)
 
 
 def test_what_the_watch_did_tell_moves_with_no_count(tool):
-    """Packages no repository has, replaced files, Ubuntu clearing a hit, and Ubuntu's word that a flaw stands are facts:
-    the detail says them, and the summary has no clause for them."""
-    webd = tool.Subject("webd", UBUNTU, "1.0-1", packages={"webd"}, orphans={"webd"}, runs=True)
-    with_ubuntu(webd, A, "not-affected")
-    with_ubuntu(webd, C, "needed")
+    """Packages no repository has and replaced files are facts: the detail says them, and the summary has no clause for
+    them."""
+    webd = tool.Subject("webd", DEBIAN, "1.0-1", packages={"webd"}, orphans={"webd"}, runs=True)
+    webd.vuln(A).read = webd.vuln(C).read = True
     facts = tool.Facts(subjects=[webd], packages=4, asked=4, no_repository=1, replaced=["nginx"], now=1793520000.0)
     judged = tool.judge(facts, ON_NOTHING, set())
     assert judged.card == ["Asked 4 of 4; none known exploited; 2 known CVEs, 2 read, 0 with a fix"]
-    assert about(judged.detail) == ["1 package no repository has, with 2 known CVEs",
-                                    "Ubuntu says not affected or fixed in this release: %s (webd)" % A,
-                                    "Ubuntu's status didn't clear it (Ubuntu says needed): %s (webd)" % C]
+    assert about(judged.detail) == ["1 package no repository has, with 2 known CVEs"]
     assert "**1 program runs replaced files**" in judged.detail
 
 

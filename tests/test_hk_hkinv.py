@@ -1253,15 +1253,6 @@ def test_read_sockets_gives_the_failing_reads_exit_and_stderr_and_no_sockets():
     assert got == (124, [], "ss: second") and len(calls) == 2
 
 
-def test_os_release_codename(tmp_path):
-    put(tmp_path, "etc/os-release", 'ID=ubuntu\nVERSION_ID="24.04"\nVERSION_CODENAME=noble\nUBUNTU_CODENAME=noble\n')
-    assert hkinv.os_release(str(tmp_path)).codename == "noble"
-    put(tmp_path, "etc/os-release", 'ID=ubuntu\nUBUNTU_CODENAME=jammy\n')
-    assert hkinv.os_release(str(tmp_path)).codename == "jammy"
-    put(tmp_path, "etc/os-release", 'ID=ubuntu\n')
-    assert hkinv.os_release(str(tmp_path)).codename == ""
-
-
 # -- what a process has, and what a package is built for -------------------------------------------------------------
 
 def test_open_files_are_the_paths_a_process_holds_open(tmp_path):

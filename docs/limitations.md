@@ -294,66 +294,28 @@ change takes it. Reviewers read this first and don't raise these again.
 ### A CVE push can be off target, stale or repeated per host
 - Kind: known limitation.
 - What the operator sees: a push can be about a CVE whose list entry names another product, though the package does
-  run, one a vendor already patched without moving the version, or one whose record needs conditions this host doesn't
-  meet. On an Ubuntu host each hit that would push in a package of the host's own release (a kept container on that
-  release shares it) is first asked of Ubuntu's own record; a container on another release, or any container on a host
-  that isn't Ubuntu, is judged by the feeds alone. One Ubuntu says this release doesn't have (`not-affected`), or fixed
-  at or below the installed version, doesn't push. A fix above the installed version (`released`) pushes and names the
-  fixed version.
-  When ubuntu.com doesn't answer (after its tries), the hits it was to be asked about wait, as when OSV doesn't answer:
-  they print nothing that run, the card says "Not answered: ubuntu.com did not answer" and its summary counts them as
-  Ubuntu statuses not read, nothing pushes or closes, and
-  the run is exit 3. A real new hit first seen during an outage waits for the next run that gets an answer (runs are 6
-  hours apart). When Ubuntu answered but its record doesn't settle the hit, or the hit can't be
-  asked about at all, the hit pushes and the card's detail says why (its summary counts each as an Ubuntu status not
-  read; a status that says the flaw stands is an answer, and isn't counted): Ubuntu has no record of the CVE, its record has a shape not
-  read, Ubuntu has no such package in this release, its status says the flaw stands or isn't looked at yet (`needed`, `pending`, `deferred`,
-  `ignored` or `needs-triage`), dpkg couldn't compare the versions, or the release's name
-  isn't known (not sent to ubuntu.com). A hit Debian rates `unimportant` (OSV's record carries Debian's urgency) still
-  pushes, and the card says "Known exploited, Debian rates it unimportant". A
+  run, one a vendor already patched without moving the version, one the distribution says its release doesn't have (its
+  own verdict isn't asked: OSV lists every Ubuntu release as affected until Ubuntu triages, and a kept container is
+  judged by the feeds too), or one whose record needs conditions this host doesn't meet. A hit Debian rates `unimportant`
+  (OSV's record carries Debian's urgency) pushes too, and the card says "Known exploited, Debian rates it unimportant". A
   program run by hand with no terminal (what an agent's shell starts, `setsid`, `nohup` after its session closes) counts
-  as running, so it can push too. One CVE on three hosts is three pushes, and one CVE on N things to fix on a host (a
+  as running, so it can push. One CVE on three hosts is three pushes, and one CVE on N things to fix on a host (a
   host package, a program no package owns, a kept container) is N pushes, each its own case. One Expected tap per
   package, program or container per host ends each.
 - Why: telling whether a CVE truly reaches this use takes reading the code, and Ask Claude is one tap on the push.
-  This trades a rare false push for not missing a real one. The distribution's own triage is what the feeds lag, so it
-  is asked for the few hits that would push, not for every hit. One CVE on several things is a case each, so each case
-  closes only when its own thing is fixed and a new thing with an old CVE pushes (the pick of 2026-11-14 below). The
-  upgrade to these keys has one-time effects of its own: "Upgrading to per-thing CVE keys" below.
-- Revisit when: more than one false push a month. The first day had two, one of which the entry below stops. By
-  2026-11-11 the line was passed: several pushes in a week for CVEs the distribution had already ruled on or not yet
-  triaged, which asking the distribution's own status stops, and others for a listed library on an image's disk that no
-  process loaded, which "A known-exploited CVE in a container's library pushes only while it is live" stops. The count
-  starts again on 2026-11-11.
-- Approved: 2026-11-05, "Accept, write it down (Recommended)"; a record's conditions, 2026-11-06, the pick below, which
-  said such pushes stay possible; a program with no terminal, 2026-11-06, "Accept, write it down (Recommended)".
-  One CVE on N things is N pushes, 2026-11-14: asked how CVE cases should be cut, the user picked "Per thing to fix
-  (Recommended)".
-  That only a flaw known to be exploited pushes, 2026-12-24: asked "Besides exploited flaws, the CVE watch pushes for a
-  flaw in a program that can be reached from outside. (…) End that half?", the user picked "End it (Recommended)": "A flaw
-  known to be exploited still pushes at once; the others arrive with the nightly update or in the scout's nightly read.
-  What you lose: a new remote flaw, not yet known to be exploited, no longer pushes within 6 hours."
-  Ubuntu's own status, 2026-11-11: asked "Cause: OSV lists a CVE Ubuntu hasn't evaluated as hitting every version, and
-  lags Ubuntu's verdicts (…). Change the CVE watch?", the user picked "Ask Ubuntu's status (Recommended)": "For the few
-  hits that would push, read ubuntu.com's CVE record. 'not-affected' clears the hit. 'needs-triage' stays on the card
-  without a network-tier push until Ubuntu decides." Debian's `unimportant` on the known-exploited tier, 2026-11-11:
-  asked "Should I change the cve tool in the housekeepd core so that tier honours 'unimportant' too, keeping it as a
-  --detail line for the scout but with no finding or push?", picked "Yes, fix the tool (Recommended)"; superseded the
-  same day: asked "The reviewer read Debian's definition: 'unimportant' also covers packages outside Debian's security
-  support, which can be affected and never fixed, so a real exploited CVE could go quiet. (…) Keep it as you picked, or
-  push them anyway?", picked "Push, with a note (Recommended)": "A known-exploited CVE still pushes even when Debian
-  rates it unimportant. The card adds 'Debian rates it unimportant', so one Expected tap ends it." ubuntu.com silent,
-  2026-11-11: asked "The CVE watch now asks ubuntu.com before a hit pushes. When ubuntu.com doesn't answer for a run, the
-  branch pushes the hit 'as before'. The final review showed what that means: a hit Ubuntu was holding back
-  ('needs-triage', which lasts months) or had cleared pushes once, on the first run ubuntu.com fails. So those false
-  pushes come later instead of never. None would push today; it starts with the next new hit Ubuntu holds. I never asked
-  you about this case: 'no answer pushes' was my call in the first brief. What should a hit do when ubuntu.com doesn't
-  answer?", the user picked "Wait for the answer (Recommended)": "The hit prints nothing that run, the card says 'Not
-  answered: ubuntu.com did not answer', and nothing pushes or closes: the same as when OSV doesn't answer. The cost: a
-  real new hit first seen during an outage waits for the next run that gets an answer (runs are 6 hours apart), a
-  known-exploited one too." That pick replaced our own call that a hit pushes when ubuntu.com is silent. (Ours: the list
-  of other statuses that push and the reasons the card gives were not in any of the questions; they are how the picks
-  were built.)
+  This trades a rare false push for not missing a real one, on a list that names only flaws known to be exploited. One
+  CVE on several things is a case each, so each case closes only when its own thing is fixed and a new thing with an old
+  CVE pushes. The upgrade to these keys has one-time effects of its own: "Upgrading to per-thing CVE keys" below.
+- Revisit when: more than one false push a month.
+- Approved: 2026-11-05, "Accept, write it down (Recommended)"; a record's conditions and a program with no terminal,
+  2026-11-06, the same pick; Debian's `unimportant`, 2026-11-11, "Push, with a note (Recommended)": "A known-exploited CVE
+  still pushes even when Debian rates it unimportant. The card adds 'Debian rates it unimportant', so one Expected tap ends
+  it."; one CVE on N things, 2026-11-14, "Per thing to fix (Recommended)"; a container judged by the feeds alone,
+  2026-11-11, "Accept (Recommended)". That only a flaw known to be exploited pushes, and that Ubuntu's own status is no
+  longer asked, 2026-12-24, "End it (Recommended)": "A flaw known to be exploited still pushes at once; the others arrive
+  with the nightly update or in the scout's nightly read. What you lose: a new remote flaw, not yet known to be exploited,
+  no longer pushes within 6 hours." The question named what it drops, "Ask Ubuntu's status (Recommended)" (2026-11-11)
+  among them.
 
 ### Upgrading to per-thing CVE keys
 - Kind: known limitation.
@@ -389,20 +351,6 @@ change takes it. Reviewers read this first and don't raise these again.
   different versions.
 - Approved: 2026-11-14, asked what should happen when two things with the same name on one host share one CVE case,
   the user picked "Accept, write it down (Recommended)".
-
-### A container on another release is judged by the feeds alone
-- Kind: known limitation.
-- What the operator sees: a kept container on another release than the host's, or any container on a host that isn't
-  Ubuntu, is judged by the feeds (OSV) alone: its distribution's own verdict isn't asked, so one of its CVEs can push
-  even when that distribution says this release isn't affected or already fixed it. Containers on the host's own
-  Ubuntu release are asked, as the host is. One Expected tap on the CVE ends it.
-- Why: each image would need its own release asked (its codename read from the image) and, for Ubuntu's fixed
-  version, a version compare on hosts without dpkg.
-- Revisit when: a false push comes from a container's distribution package.
-- Approved: 2026-11-11: asked "CVE watch: a container on another release, or on a host that isn't Ubuntu, is judged by
-  the feeds alone. Its distro's own per-release verdict isn't asked, so its CVE can push even when that distro says
-  not-affected. (…) Accept as a known limitation, or build it?", the user picked "Accept (Recommended)": "Written down as
-  a known limitation. Revisit when a false push actually comes from a container's distro package."
 
 ### A CVE is matched by source package, not by the part that holds the flaw
 - Kind: known limitation.
@@ -489,22 +437,6 @@ change takes it. Reviewers read this first and don't raise these again.
   branch. On your (…) hosts no port on loopback or the tailnet has different programs on its tcp and udp. Fixing it means
   reading each service's type and carrying it through three tools. Accept as a known limitation? I'd revisit when a host
   has two different programs on one port's tcp and udp behind a tunnel."
-
-### An Ubuntu host that never reaches ubuntu.com keeps its CVE runs incomplete
-- Kind: known limitation.
-- What the operator sees: while an Ubuntu host has a hit to ask ubuntu.com about and can reach the other feeds but never
-  ubuntu.com (an egress rule that leaves it out), every CVE run there says "Not answered: ubuntu.com did not answer".
-  Nothing closes there, the metrics stop, and a brand-new host takes no baseline, so it pushes nothing. No host is in this
-  state.
-- Why: the tool holds no state, so it can't tell an outage from a block; the same already holds for OSV and the
-  known-exploited list.
-- Revisit when: a host is in that state for more than a day, or the engine learns to say a tool has been incomplete for
-  long.
-- Approved: 2026-11-11, "Accept (Recommended)": asked "If an Ubuntu host can reach the other feeds but never ubuntu.com (an
-  egress rule that leaves it out), then while that host has a hit to ask about, every CVE run there is incomplete: the
-  card says why each run, nothing closes, and a brand-new host takes no baseline and pushes nothing. The same is already
-  true for OSV, the known-exploited list and the Debian tracker. No host is in this state. Revisit if one is for more than
-  a day. Accept as a known limitation?", beside "Wait for the answer (Recommended)" for the silent case itself.
 
 ### After a hot reload of a tunnel's config, the card still says it changed since the tunnel started
 - Kind: known limitation.

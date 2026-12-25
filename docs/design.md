@@ -787,41 +787,11 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   of it, and a host package whose list doesn't read is counted live with the line (in `--detail`, counted in the
   summary) "File lists not read whole, so all
   they hold counts as live: host packages <names>", as a kept container's is.
-- **Ubuntu's own status** (`ask_ubuntu`, after `judge_running` and `judge_loaded`, which decide what would push). OSV's Ubuntu
-  records lag Ubuntu's tracker and list
-  every release as affected until it triages, so on an Ubuntu host each CVE that would print as a finding (and isn't in
-  `expected`, a tap of the old form `cve:kev:<ID>` included: its members print, so the engine can copy the tap), in a
-  package of the host's own release, is asked of `https://ubuntu.com/security/cves/<CVE>.json`
-  (`Feeds.ubuntu_record`), for the subject's source package and the release's codename (`VERSION_CODENAME`, else
-  `UBUNTU_CODENAME`, as written: it is only compared). The IDs of those CVEs leave the host for ubuntu.com, from the
-  host's own address. A kept container on the same release shares the subject, so the answer; one on another release or
-  distribution is never asked. A few a run on a fleet (measured 2026-11-11), so nothing is kept: every run
-  asks again. `not-affected` clears the hit; `released` does when the host's
-  `dpkg --compare-versions <installed> ge <fixed>` says so (Ubuntu keeps the fixed version in `description`, and that
-  version, for this release, is the fix a line names in place of OSV's);
-  `needed`, `pending`, `deferred`, `ignored` and `needs-triage` (a known-exploited CVE is rare and costly to miss) change
-  nothing, and `--detail` says the word (`Ubuntu's status didn't clear it (Ubuntu says ignored)`, by CVE and package); a
-  `released` above the installed version changes nothing either (the push names the fixed version). `DNE` (no such package in this
-  release) changes nothing either: a package left from an older release can still be vulnerable, and OSV hitting a package Ubuntu says the
-  release lacks is a mismatch to see. Those, and an answer that doesn't settle the hit, change nothing, the card's
-  summary counts the statuses not read (`N Ubuntu statuses not read`), and `--detail` says
-  `Ubuntu's status didn't clear it (<why>)`, by CVE and package: Ubuntu has no such package in this release,
-  Ubuntu's 404 (`no record of it`), a record of a shape we don't know (that CVE alone; not fetched
-  again), no entry for the package or the release, entries that disagree, a word we don't know, a `released` with no
-  version, dpkg failing, a release with no codename, and the five words above. These push:
-  Ubuntu answered, and what it said doesn't clear the hit. `ubuntu_status` takes the record in any shape and answers only
-  an UbuntuStatus or
-  NotAnswered. **ubuntu.com not answering** (no reply, a timeout, any status but 200 or its own 404, text that isn't
-  JSON, after its tries; it stops the asking for the run) is a source not answered, as OSV or KEV is: the hits it was to
-  be asked about wait (`Vuln.waits`), so they print nothing that run, the summary counts them as Ubuntu statuses not
-  read, `ubuntu.com did not answer (<why>)` goes on `not_answered` (the card's `Not answered:` line, `note
-  [cve:not-asked]`), and the run is exit 3, so nothing closes and no
-  baseline is taken. The user's pick, 2026-11-11, "Wait for the answer (Recommended)". The first design had the hit push
-  "as before" with the reason written on it, on the reasoning that Ubuntu only ever takes findings away, so its silence
-  can't close one; but its silence also adds a finding: a hit Ubuntu holds back (`needs-triage` lasts months) or has
-  cleared pushed once, on the first run ubuntu.com failed. A hit that was open stays open, one a run didn't print is
-  left as it is, and what the run did print still counts. A real hit first seen during an outage waits for the next run
-  that gets an answer (6 hours). `--detail` has a section of each answer.
+- **No distribution's own verdict is asked** but dnf's and Red Hat's on the kernel: a hit is judged by the feed that
+  names it. From 2026-11-11 to 2026-12-24 Ubuntu's own record was asked of each hit that would push on an Ubuntu host,
+  since OSV's Ubuntu records list every release as affected until Ubuntu triages; nearly all of what it held back was on
+  the exposed tier, it never cleared a hit on the known-exploited list, and it went with that tier (the user's pick,
+  2026-12-24, "End it (Recommended)", whose question named it). An Expected tap ends a false push.
 - **Groups: one per thing to fix** (the user's pick, 2026-11-14, "Per thing to fix (Recommended)"). Each CVE prints once
   per carrier, what you fix: a host package by its source name (`openssh`, which fixes sshd and its other programs at
   once; on a dnf host the source RPM's name, from `rpm -qa`'s SOURCERPM, since dnf lists a notice once per binary, kernel
@@ -838,8 +808,7 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   103 characters, the group key's own 121 (`GROUP_KEY`) less the longest head, `cve:kev/container/` (18). A member's words
   and its group's head come from its carrier's places alone (each subject cut down to that carrier), so another carrier
   changes neither. The card's counts, the metrics and `--detail` stay per CVE; `N expected` counts members.
-- A member in the `expected` param prints no finding and counts: one carrier's tap leaves the others. Ubuntu is asked,
-  per CVE, about the packages a member that prints names, so a package whose members are all tapped isn't asked.
+- A member in the `expected` param prints no finding and counts: one carrier's tap leaves the others.
 - Anything that didn't answer goes on `not_answered`: exit 3 and `note [cve:not-asked]`, so nothing closes and no baseline
   is taken. Only a source whose silence could hide something or wrongly close it: snap and flatpak failing is a label
   (`snaps not counted`), a container or host package whose file lists didn't read whole counts as live, counted in
@@ -872,16 +841,13 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   card line is gone). The summary counts each thing the watch could not tell, a clause each only where there is one,
   joined as its other words are: beside `Asked N of M`, `N more not asked` (what Not asked names beyond host packages,
   but the kinds of thing never asked);
-  then (`could_not_tell`) kernel CVEs not judged, advisories that name no CVE, Ubuntu statuses not read (ubuntu.com not
-  answering included), and file lists not read whole. What the watch did
-  tell (packages no repository has, replaced files, what Ubuntu cleared or says stands) has no count in the summary. Each count is made
-  from the fact its detail line reads. Ubuntu's answers are sorted once
-  (`ubuntu_said`) for the lines and the counts. The tool keeps its detail, so a tap on the card shows it at once, and
+  then (`could_not_tell`) kernel CVEs not judged, advisories that name no CVE, and file lists not read whole. What the
+  watch did tell (packages no repository has, replaced files) has no count in the summary. Each count is made
+  from the fact its detail line reads. The tool keeps its detail, so a tap on the card shows it at once, and
   `hk read cve` and the stored output keep the whole run.
 - `--detail` is About this run, the known-exploited CVEs (by how each runs, then those no service
-  runs), Expected, the running kernel by the list, Ubuntu's own status, the known-exploited hits Debian rates
-  unimportant, the list's last 14 days, what runs replaced files, Not asked, then a line per package with its count; `rows=all` prints the IDs there. Only names and versions leave for OSV: `cvefeeds._wire` builds every question. On
-  an Ubuntu host the IDs of the CVEs that would push go to ubuntu.com too.
+  runs), Expected, the running kernel by the list, the known-exploited hits Debian rates
+  unimportant, the list's last 14 days, what runs replaced files, Not asked, then a line per package with its count; `rows=all` prints the IDs there. Only names and versions leave for OSV: `cvefeeds._wire` builds every question.
 - Cards are per host; metrics are `kev` and `known`.
 
 **Retrying a failed update** (`update-retry`, README "Retrying a failed update"). The Updates card's `update:<unit>`
