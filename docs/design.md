@@ -2972,7 +2972,8 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   2026-11-07, every core tool): the belt is the read-only card tools whose `triage` isn't false (`gpus`, `guests`,
   `host`, `housekeepd`, `security`, `updates`) plus `journal` and `unit-status`. Their arguments (`journal`'s `unit`,
   `since`, `grep`, `lines`; `unit-status`'s `unit`; the host, a configured one) go on an ssh command line to a watched
-  host, never to the internet. `gpus` asks only the model server on the host's own loopback, with no argument. `cve`,
+  host, never to the internet. `gpus` asks only the model servers on the host's own loopback, with no argument, no key
+  (one that wants a key shows as `API key not found`) and no redirect followed. `cve`,
   the one core tool that goes online (OSV), is off the belt (`triage = false`) and takes no model argument; `inventory`
   is off it too. A fix the model proposes runs only on a person's tap, on the case's own host. The model's run arguments
   still go through `scrub.redact_tree` before the run (`Triage._run_tool`), so even a value the model wrote out can't

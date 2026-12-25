@@ -5,6 +5,8 @@ import json
 import os
 import subprocess
 import textwrap
+import threading
+import time
 
 import pytest
 
@@ -69,15 +71,15 @@ SLOTS = [{"id": i, "is_processing": i == 0, "n_prompt_tokens": 5000 if i == 0 el
 
 
 class Net:
-    """Stub localhost endpoints; records (url, key) of every request. A value is None (nothing answers), an int (that
+    """Stub localhost endpoints; records the url of every request. A value is None (nothing answers), an int (that
     HTTP status with no body), a str (200 with that text) or anything else (200 with it as JSON)."""
 
     def __init__(self, props=None, slots=None, metrics=None):
         self.values = {"/props": props, "/slots": slots, "/metrics": metrics}
         self.calls = []
 
-    def get(self, url, timeout=1.0, key=None):
-        self.calls.append((url, key))
+    def get(self, url, timeout=1.0):
+        self.calls.append(url)
         v = self.values["/" + url.rsplit("/", 1)[1]]
         if v is None:
             return None, ""
@@ -109,8 +111,7 @@ def test_vm1_card_and_model_lines_from_a_guest_fixture(tmp_path):
     m = dict(parsed.metrics)
     assert m["gpu_temp_c"] == 54 and m["gpu_power_w"] == 120 and m["gen_tps"] == 25 and m["prompt_tps"] == 800
     assert m["slots_busy"] == 1 and round(m["vram_used_pct"], 1) == 66.6 and "gtt_used_pct" not in m
-    assert {u for u, _ in net.calls} == {"http://127.0.0.1:8888/props", "http://127.0.0.1:8888/slots", "http://127.0.0.1:8888/metrics"}
-    assert {k for _, k in net.calls} == {"k-1"}    # the server's own bearer key, the first of a list
+    assert net.calls == ["http://127.0.0.1:8888/props", "http://127.0.0.1:8888/slots", "http://127.0.0.1:8888/metrics"]
 
 
 def test_gpu1_prefers_gtt_over_the_carved_vram(tmp_path):
@@ -183,13 +184,16 @@ def test_http_error_statuses_are_answers_not_silence(tmp_path):
 
 def test_http_get_treats_a_status_as_an_answer_and_a_refusal_as_silence():
     import http.server
-    import threading
 
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            code = {"/ok": 200, "/loading": 503, "/nokey": 401}[self.path]
+            asked.append(self.path)
+            code = {"/ok": 200, "/loading": 503, "/nokey": 401, "/long": 200, "/longest": 200, "/moved": 302}[self.path]
             body = b'{"error": "Loading model"}' if code == 503 else b"[]"
+            body += b" " * {"/longest": gpus.REPLY_MAX - 2, "/long": gpus.REPLY_MAX - 1}.get(self.path, 0)
             self.send_response(code)
+            if code == 302:
+                self.send_header("Location", "/ok")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -197,10 +201,14 @@ def test_http_get_treats_a_status_as_an_answer_and_a_refusal_as_silence():
         def log_message(self, *a):
             pass
 
+    asked = []
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         base = "http://127.0.0.1:%d" % srv.server_port
+        assert gpus.http_get(base + "/moved") == (302, "") and asked == ["/moved"]    # where it points is not asked
+        assert gpus.http_get(base + "/longest", timeout=10)[1].strip() == "[]"
+        assert gpus.http_get(base + "/long", timeout=10) == (200, "")    # a byte over: not read as one
         assert gpus.http_get(base + "/ok") == (200, "[]")
         assert gpus.http_get(base + "/loading") == (503, "") and gpus.http_get(base + "/nokey") == (401, "")    # bodies unread
         assert gpus.json_of(*gpus.http_get(base + "/loading")) is None and gpus.json_of(*gpus.http_get(base + "/ok")) == []
@@ -214,7 +222,7 @@ def test_a_process_that_merely_names_llama_server_is_not_a_server(tmp_path):
     proc = make_proc(tmp_path, (1, "journalctl", ("journalctl", "-fu", "llama-server")),
                      (2, "watch", ("watch", "pidof", "llama-server")), (3, "tail", ("/usr/bin/tail", "-f", "/var/log/llama-server")),
                      (4, "bash", ("/opt/bin/llama-server", "--port", "8082")))    # argv[0] is the server's name: counts
-    models = gpus.collect_models(proc, Net(props={}, slots=[], metrics="").get)
+    models = gpus.collect_models(gpus.find_servers(proc), Net(props={}, slots=[], metrics="").get)
     assert [m["port"] for m in models] == [8082]
     sub = tmp_path / "only"
     sub.mkdir()
@@ -248,14 +256,90 @@ def test_no_model_server_is_not_a_finding_and_no_gpu_is(tmp_path):
     assert "GPU none found" in text and finding_keys(text) == [("warn", "no-gpu")]
 
 
-def test_two_servers_on_one_port_are_one_and_the_key_file_is_read(tmp_path):
-    keyfile = tmp_path / "key"
-    keyfile.write_text("file-key\nsecond\n")
-    proc = make_proc(tmp_path, (1, "llama-server", ("llama-server", "--port=8081", "--api-key-file", str(keyfile))),
-                     (2, "llama-server", ("llama-server", "--port", "8081")))
+def test_two_servers_on_one_port_are_one(tmp_path):
+    proc = make_proc(tmp_path, (1, "llama-server", ("llama-server", "--port=8081")),
+                     (2, "llama-server", ("llama-server", "--port", "08081")))
     net = Net(props={"total_slots": 1}, slots=[], metrics="")
     text, _ = run_main(tmp_path, make_sys(tmp_path), proc, net)
-    assert text.count("LLM ") == 1 and {k for _, k in net.calls} == {"file-key"}
+    assert text.count("LLM ") == 1 and len(net.calls) == 3
+
+
+def test_no_file_a_command_line_names_is_opened(tmp_path, monkeypatch):
+    keyfile = tmp_path / "key"
+    keyfile.write_text("file-key\n")
+    argv = ("llama-server", "--api-key-file", str(keyfile), "-m", str(keyfile), "--api-key", "SECRET-KEY")
+    sys_root, proc = make_sys(tmp_path), make_proc(tmp_path, (1, "llama-server", argv))
+    opened, real = [], open
+    monkeypatch.setattr("builtins.open", lambda path, *a, **k: opened.append(str(path)) or real(path, *a, **k))
+    text, _ = run_main(tmp_path, sys_root, proc, Net(props=401, slots=401, metrics=401))
+    assert "API key not found" in text and finding_keys(text) == []
+    assert any("cmdline" in p for p in opened) and str(keyfile) not in opened
+    assert "file-key" not in text and "SECRET-KEY" not in text
+
+
+@pytest.mark.parametrize("port", ["", "80 [x] y", "0", "65536", "123456", "-1", "\u0668\u0660", "\u00b2", "8080@example.net"])
+def test_a_port_that_is_none_is_no_server(tmp_path, port):
+    proc = make_proc(tmp_path, (1, "llama-server", ("llama-server", "--port=" + port)))
+    net = Net()
+    text, _ = run_main(tmp_path, make_sys(tmp_path), proc, net)
+    assert net.calls == ([] if port else ["http://127.0.0.1:8080/" + p for p in ("props", "slots", "metrics")])    # none named
+    assert finding_keys(text) == ([] if port else [("warn", "model-server")]) and ("LLM no model server" in text) == bool(port)
+
+
+ODD = [None, True, -1, 0.5, "many", "9" * 5000, [], [1], {}, {"n_ctx": "x"}, "1e999", 1 << 70, "Infinity"]
+
+
+@pytest.mark.parametrize("odd", ODD, ids=[repr(o)[:12] for o in ODD])
+def test_a_reply_of_odd_values_shows_what_it_can(tmp_path, odd):
+    """Each field of each reply in turn is a value of another kind: the card stands, with what the rest says."""
+    keys = ("total_slots", "model_path", "model_alias", "model_ftype", "default_generation_settings")
+    nets = [Net(props={"model_path": "/m/x-Q4_K_M.gguf", key: odd}, slots=SLOTS, metrics=METRICS) for key in keys]
+    nets += [Net(props={"default_generation_settings": {"n_ctx": odd}}, slots=[
+        {"is_processing": odd, "n_prompt_tokens": odd, "next_token": odd}, {"next_token": [odd]}, {"next_token": {"n_decoded": odd}}, odd],
+        metrics="llamacpp:prompt_tokens_total %s\nllamacpp:prompt_seconds_total 1e-300\nx y\n" % json.dumps(odd))]
+    nets += [Net(props=odd if isinstance(odd, (list, dict)) else [odd], slots=odd if isinstance(odd, list) else {"a": odd}, metrics="")]
+    sys_root, proc = make_sys(tmp_path), make_proc(tmp_path, (1, "llama-server", ("llama-server", "-c", str(odd))))
+    for net in nets:
+        text, parsed = run_main(tmp_path, sys_root, proc, net)
+        assert "GPU R9600D" in text and text.count("LLM ") == 1 and parsed.bad_lines == [], net.values
+        assert finding_keys(text) == [], net.values
+
+
+@pytest.mark.parametrize("body", ["[" * 200000, "Infinity", '{"total_slots": 1e999}', '{"total_slots": %s}' % ("9" * 5000)],
+                         ids=["nested", "infinity", "too large", "too long"])
+def test_json_no_reader_takes_is_an_answer_not_read(tmp_path, body):
+    proc = make_proc(tmp_path, (1, "llama-server", ("llama-server",)))
+    text, _ = run_main(tmp_path, make_sys(tmp_path), proc, Net(props=body, slots=body, metrics=body))
+    assert "GPU R9600D" in text and text.count("LLM ") == 1 and finding_keys(text) == []
+
+
+def test_a_server_that_never_ends_its_reply_takes_no_other_servers_time(tmp_path, monkeypatch):
+    monkeypatch.setattr(gpus, "ASK_S", 0.5)
+    proc = make_proc(tmp_path, (1, "llama-server", ("llama-server", "--port", "9001")),
+                     (2, "llama-server", ("llama-server", "--port", "9002", "-m", "/m/x-Q4_K_M.gguf")))
+    net, held = Net(props={"total_slots": 2}, slots=[], metrics=METRICS), threading.Event()
+
+    def get(url, timeout=1.0):
+        if ":9001/" in url:
+            held.wait(30)
+        return net.get(url)
+    out, t0 = io.StringIO(), time.monotonic()
+    try:
+        assert gpus.main([], sys_root=make_sys(tmp_path), proc_root=proc, lspci=lambda bus: LSPCI, get=get, out=out) == 0
+        assert time.monotonic() - t0 < 20    # it left the held one behind (held for 30 s)
+    finally:
+        held.set()
+    assert "LLM x Q4_K_M · llama.cpp · 0/2 slots busy" in out.getvalue()
+    assert "the llama.cpp on port 9001 is running but its HTTP API does not answer" in out.getvalue()
+
+
+def test_only_so_many_servers_are_asked_the_oldest_first(tmp_path):
+    n = gpus.SERVERS_MAX
+    proc = make_proc(tmp_path, *((pid, "llama-server", ("llama-server", "--port", str(9000 + pid))) for pid in range(1, n + 4)))
+    net = Net(props={}, slots=[], metrics="")
+    text, _ = run_main(tmp_path, make_sys(tmp_path), proc, net)
+    assert {int(u.split(":")[2].split("/")[0]) for u in net.calls} == set(range(9001, 9001 + n))
+    assert "LLM 3 more not asked" in text and text.count("LLM ") == n + 1
 
 
 def test_model_names_are_one_line_of_text(tmp_path):
@@ -266,7 +350,7 @@ def test_model_names_are_one_line_of_text(tmp_path):
 
 
 def test_a_closed_or_unreadable_proc_is_an_empty_answer(tmp_path):
-    assert gpus.collect_models(tmp_path / "missing") == []
+    assert gpus.find_servers(tmp_path / "missing") == [] and gpus.collect_models([]) == []
     assert gpus.collect_cards(tmp_path / "missing") == []
 
 

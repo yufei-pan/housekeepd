@@ -2647,3 +2647,17 @@ entries go last, in the same commit as the change:
 - Lesson: where an output has a cap, print what a program acts on first and what grows with the input last, so that a cut
   takes the part nobody acts on; and a cut that a record knows of is said where a person reads the record. 2026-11-03
   "a cut read says so", for a run's own output, and 2026-11-06 "A claim is true on its own line".
+
+## 2026-12-24 A name anyone can take opens no file
+- Changed: a tunnel program that root doesn't run is "targets not known" (`not run by root`), and no file its command
+  line names is opened; all the tunnel files of a run share one limit of 1 MiB. The `gpus` card opens no file that a
+  model server's command line names and sends no key: a server that wants one shows as `API key not found`, without its
+  slots and speed. Its ports are digits, its replies have a size and a time, and a redirect is an answer, not followed.
+  An expected list takes `sctp` lines, and an SCTP listener is a finding as any other.
+- Why we had to change: both tools find a program by its name in the process table and read on from its command line. A
+  name says nothing of who runs the program, and which files a tool reads is the site's to decide.
+- Original design was wrong because: it took "a process called so" for "the program the site runs", though the same
+  tools already treat a process's name and arguments as outside text wherever they print them.
+- Lesson: a tool that finds a program by its name may show what the name and the arguments say, but opens a path from them
+  only when the process runs as the tool's own user or as root; otherwise it says that it did not look, which must fail
+  toward telling. 2026-11-05 "A label from outside is data, not a name", for a path.
