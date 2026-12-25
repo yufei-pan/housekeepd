@@ -535,19 +535,19 @@ def _resolved(given, known=()):
     """(a daily look's `resolved` items kept, a note or None). Each is {"id": a case id, "why": its lines as one line};
     one object stands for a list of one. Anything else is no item: the note counts it and quotes the first three, so the
     look's case says what was left out. Whether an id names an item the look may close is the CaseBook's to say."""
-    kept, wrong = [], []
+    kept, wrong = {}, []
     for item in given if isinstance(given, list) else [] if given is None else [given]:
         cid = _case_id(item.get("id")) if isinstance(item, dict) else None
         why = " ".join(_lines(item.get("why"), WHY_LINES)) if isinstance(item, dict) else ""
         if cid is None or not why:
             wrong.append(_cut(_line(json.dumps(item, ensure_ascii=False)), 60, known))    # the suggestions note's 60
-        elif all(k["id"] != cid for k in kept):    # one id named twice (8 and "8") is one item: the first why stands
-            kept.append({"id": cid, "why": why})
+        else:    # one id named twice (8 and "8") is one item: the first why stands
+            kept.setdefault(cid, {"id": cid, "why": why})
     note = None
     if wrong:
         note = "attention: not resolved: %d without a case id and a why: %s" % (
             len(wrong), ", ".join(wrong[:3]) + (", …" if len(wrong) > 3 else ""))
-    return kept, note
+    return list(kept.values()), note
 
 
 def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):

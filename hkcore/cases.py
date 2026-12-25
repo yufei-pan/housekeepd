@@ -1534,16 +1534,16 @@ class CaseBook:
         host closes `resolved by the daily look: <why>` where the user's Resolve would close it (resolve_refused), except
         three kinds. A security item closes by the user's own Resolve: an event that has passed is not a fix. One with
         a turn at work closes by it too, which stops the turn; and one holding the user's words for Claude Code, which
-        a close would lose. Each id, closed or not, gets a line on the look's case, and nothing pushes. A wrong close
-        can come back: the next look may raise the item again, as a new case."""
+        a close would lose. Each of them, closed or not, gets a line on the look's case; ids that are no such item share one
+        line, since the model may name any number of them. Nothing pushes. A wrong close can come back: the next look may
+        raise the item again, as a new case."""
         mine = {c["id"] for c in self.store.cases(open_only=True, limit=1000000)
                 if _attention(c) and c["host"] == look["host"]}
-        for item in items:
+        others = ["case %d" % item["id"] for item in items if item["id"] not in mine]
+        for item in [i for i in items if i["id"] in mine]:
             cid = item["id"]
-            case = self.store.case(cid) if cid in mine else None    # read now: an id named twice has closed by then
-            if case is None:
-                refused = "not an open item a daily look raised on %s" % look["host"]
-            elif case.get("security") or case["kind"] == "security":
+            case = self.store.case(cid)    # read now: an id named twice has closed by then
+            if case.get("security") or case["kind"] == "security":
                 refused = "a security item closes by your own Resolve"
             elif case["agent_state"] not in IDLE_STATES:
                 refused = "a turn is at work on it"
@@ -1558,6 +1558,10 @@ class CaseBook:
             self.store.add_line(cid, now, "resolved", "by the daily look, case %d: %s" % (look["id"], why))
             self._close(case, "%s: %s" % (RESOLVED_BY_LOOK, why), now)
             self.store.add_line(look["id"], now, "attention", "resolved case %d: %s" % (cid, case["title"]))
+        if others:
+            named = ", ".join(others[:3]) + (", … (%d in all)" % len(others) if len(others) > 3 else "")
+            self.store.add_line(look["id"], now, "attention",
+                                "not resolved: %s: not an open item a daily look raised on %s" % (named, look["host"]))
 
     def _open_from(self, parent, source, kind, title, ident, why, now):
         """A case a verdict opened (a look's attention item, a security problem in a note or a look). It gets no

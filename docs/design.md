@@ -1607,7 +1607,9 @@ words for Claude Code (`agent_held`: the turn ended before it took them): a look
 words unanswered. For the rest the look asks the user's own rule (`resolve_refused`). A closing item gets a `resolved` line (`by the daily look, case <look>: <why>`) and
 closes `resolved by the daily look: <why>` (`RESOLVED_BY_LOOK`; the why is kept as a Resolve's reason is, `_reason`),
 with no push. Each id gets a line on the look's case: `resolved case <id>: <title>`, or `not resolved: case <id>: <why
-not>`. A wrong close can come back: the next look's evidence says how the item closed, and the look may raise it again,
+not>`; the ids that are no open attention case there share one line, however many the model names (`not resolved: case 7,
+case 9, case 12, … (5 in all): not an open item a daily look raised on <host>`). A wrong close can come back: the next
+look's evidence says how the item closed, and the look may raise it again,
 as a new case, if its check finds the cause still there; nothing forces it. A verdict that closes an item and raises it
 again leaves it open, as a new case, since the closes come first. The digest names the closes in one line (Pushes and the digest).
 

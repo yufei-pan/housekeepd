@@ -1342,10 +1342,9 @@ def test_a_look_closes_only_what_the_users_resolve_would_close_on_its_host(store
     assert store.case(unpushed)["decided"] is None and notifier.calls == []
     theirs = "not an open item a daily look raised on vps"
     assert [ln["text"] for ln in store.lines(look2["id"]) if ln["kind"] == "attention"] == [
-        "not resolved: case %d: %s" % (named[0], theirs), "not resolved: case %d: %s" % (named[1], theirs),
-        "not resolved: case %d: %s" % (note, theirs),
         "not resolved: case %d: a security item closes by your own Resolve" % unpushed,
-        "not resolved: case 999999: " + theirs, "not resolved: case %d: %s" % (2 ** 70, theirs)]
+        # one line for all that are no open item of a look there, however many the model names
+        "not resolved: case %d, case %d, case %d, … (5 in all): %s" % (named[0], named[1], note, theirs)]
     look3 = look_of(store, book, "vps", day + DAY)    # an item named twice closes once
     disk = vps["vps: disk 91%"]["id"]
     book.verdict(look3["id"], Verdict(["x"], resolved=[{"id": disk, "why": "84% now"}, {"id": disk, "why": "again"}]),
