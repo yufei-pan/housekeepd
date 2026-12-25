@@ -2637,16 +2637,17 @@ entries go last, in the same commit as the change:
 ## 2026-12-24 A line of a tool's output is cut where the output is read once
 - Changed: a line of a tool's output over 4,096 characters is cut by the one reader every run passes (`blocks.Walker`),
   before the store, the stream or any later reader sees it, and ends in `… (line cut: over 4096 characters)`. The lines
-  of an `action`, `image` or `inventory` fence and a top-level `chart`'s JSON pass whole. A colour span's text holds no
-  `{{` (`hktool.color` never wrote one), a `detail` inside a `detail` is text, and every pattern that outside text meets
-  reads it in one pass (`tests/test_hk_one_pass.py`). In a terminal, a table's column that would start past the
-  terminal's width is no longer lined up, and a wrapped finding continues four spaces in, not two.
-- Why we had to change: only a run's whole output had a bound, so how long a text took to read and draw depended on what
-  it held, not only on its length.
-- Original design was wrong because: the cap was chosen for memory, one number for the whole output, while the readers
-  work a line at a time and took a line for something a person would read. Each pattern was tested for what it matches and
-  never for what it costs, and the same pattern was copied to the page, the terminal and the tools with its cost.
+  of an `action`, `image` or `inventory` fence, a top-level `chart`'s JSON and a line that starts as a fence does pass
+  whole. A colour span's text holds no `{{` (`hktool.color` never wrote one), a `detail` inside a `detail` is text, and
+  every pattern that outside text meets reads it in one pass (`tests/test_hk_one_pass.py`). What a run does once a finding
+  is asked by an index. In a terminal, a table's column that would start past the terminal's width is no longer lined up,
+  and a wrapped finding continues four spaces in, not two.
+- Why we had to change: outside text is stored, sent and drawn by many readers, and what each of them costs has to follow
+  from the length of the text and the number of its records.
+- Original design was wrong because: one number, for a run's whole output and chosen for memory, stood for every unit a
+  reader works in, while the readers work a line, a cell and a finding at a time.
 - Lesson: give what comes from outside a bound in the unit its readers work in (a line, a cell, a finding), at the one
   place all of it passes, and say in the text that it was cut; put the cut where it is known what may be long on purpose,
   and outside anything a later door hides. The bound is no excuse for a reader: each reads a text in one pass, and a test
-  sweeps its own marks to hold it to that. Work that every record of a run needs is done once a run, not once a record.
+  sweeps its own marks to hold it to that. Work that every record of a run needs is done once a run, not once a record,
+  and what has to be asked once a record is asked by an index.
