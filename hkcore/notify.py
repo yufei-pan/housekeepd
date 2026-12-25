@@ -28,22 +28,32 @@ PUMP_S = 1    # how often the pump looks for a due push. At 15 s every push wait
 # for the pump alone; a pump with nothing due is one indexed SELECT, so a queued push now leaves within a second
 DAILY_CAP = 100    # ntfy.sh allows 250 messages a day per IP, shared with the site's other pingers: 100 keeps well
 # inside it. The busiest measured day sent under half of the cap (nearly all security, which the cap never holds)
-RETRY_DELAYS = (60, 120, 240, 480, 960)    # 31 minutes in all, to ride out an ntfy.sh outage of that order. Not
-# measured: 2 of 293 sent pushes (2026-11-02 to 11-14) failed once and went at the first retry; no longer outage seen.
-# Look again at the first push that needs a second retry
+RETRY_DELAYS = (60, 120, 240, 480, 960)    # then every 16 minutes until the push goes out or is withdrawn: the last
+# delay is how late a push can be once ntfy is back. A short failure is over at the first retry (2 of 293 pushes,
+# 2026-11-02 to 11-14); a long one lasted three hours (2026-12-13), and what it holds up is still news after it
 BODY_MAX = 4000    # bytes: ntfy's message limit is 4096 bytes (its server's "message limit"), less room for its framing
 TITLE_MAX = 250    # characters: display only; the longest real title is 186
 # ntfy priority per push kind. Every kind the CaseBook pushes is here: a case pushes with its own kind.
 PRIORITY = {"fail": 4, "resolved": 3, "digest": 3, "security": 4, "capture": 4, "note": 4, "hog": 4, "fixresult": 3,
-            "proposal": 4, "prompt": 4, "agent": 3}
+            "proposal": 4, "prompt": 4, "agent": 3, "held": 4}
 LINE_MAX = 160     # characters per title line in a summary push
 LABEL_MAX = 40     # characters per action button label
 ACTIONS_MAX = 3    # ntfy refuses a push with more than three actions
 REFUSED = (401, 403)    # never retried; a 429 (ntfy's burst limit, which refills in seconds) is retried
+BAD_URL = "ntfy_url is not a URL a push can go to"    # the whole reason: what urllib says quotes the URL, and so the topic
 RATE_LIMITED = "rate limited"    # a waiting push's `error` while it is held back by the window
 LOOK_WAIT_S = 900    # the digest waits at most this long past digest_at for the daily look (here, not in cases.py):
 # the look starts 30 min before the digest; every measured look closed within 5 min and review within 16
 LOOK_LINES_MAX = 8    # Daily look lines in the digest, then "… N more on the page"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)    # a redirect is no sent push: the 3xx is an HTTPError, and neither
+# the title nor a button's one-time code goes to another address
 
 
 class PushError(Exception):
@@ -80,9 +90,10 @@ def _oneline(text):
 
 
 def _header(text):
-    """A header-safe value: one line, and RFC 2047 encoded when it is not plain ASCII (ntfy decodes it)."""
+    """A header-safe value: one line, and RFC 2047 encoded when it is not plain ASCII (ntfy decodes it), or when it holds
+    `=?`, the start of such an encoded word, so the phone shows the text as it was written."""
     text = _oneline(text)
-    if text.isascii():
+    if text.isascii() and "=?" not in text:
         return text
     return "=?UTF-8?B?%s?=" % base64.b64encode(text.encode()).decode()
 
@@ -93,11 +104,26 @@ def cut_bytes(text, limit):
 
 
 def cut_marked(text, limit):
-    """`text` cut to at most `limit` UTF-8 bytes, the cut marked with a closing `…` (3 bytes) inside the limit."""
+    """`text` cut to at most `limit` UTF-8 bytes, at a word when one ends in the second half, the cut marked with a
+    closing `…` (3 bytes) inside the limit."""
     text = clean_text(text)
     if len(text.encode()) <= limit:
         return text
-    return cut_bytes(text, limit - 3).rstrip() + "…" if limit >= 3 else ""
+    if limit < 3:
+        return ""
+    cut = cut_bytes(text, limit - 3)
+    word = max(cut.rfind(" "), cut.rfind("\n"))
+    return (cut[:word] if word >= max(1, len(cut) // 2) else cut).rstrip() + "…"
+
+
+def cut_words(text, limit):
+    """`text` as one line of at most `limit` characters, cut at a word and marked with an ellipsis."""
+    text = one_line(text)
+    if len(text) <= limit:
+        return text
+    cut = text[:limit - 1]
+    space = cut.rfind(" ")
+    return (cut[:space] if space >= limit // 2 else cut).rstrip(" ,;:.") + "…"
 
 
 def _label(text):
@@ -124,8 +150,9 @@ def actions_header(actions):
 
 
 def send_ntfy(url, title, body, priority, click, timeout=10, actions=None):
-    """One push. `click` is the link the notification opens; `actions` a list of {"label", "url", "method"}."""
-    headers = {"Title": _header(_oneline(title)[:TITLE_MAX]), "Priority": str(int(priority)),
+    """One push. `click` is the link the notification opens; `actions` a list of {"label", "url", "method"}. PushError
+    when ntfy didn't take it, whatever the reason; its words never quote the URL, whose path is the topic."""
+    headers = {"Title": _header(cut_words(_oneline(title), TITLE_MAX)), "Priority": str(int(priority)),
                "Content-Type": "text/plain; charset=utf-8"}
     if click:
         headers["Click"] = _header(click)
@@ -133,22 +160,26 @@ def send_ntfy(url, title, body, priority, click, timeout=10, actions=None):
     if buttons:
         headers["Actions"] = _header(buttons)
     # the last bound of every push, marked: only a digest whose never-dropped lines pass BODY_MAX alone gets here
-    request = urllib.request.Request(url, data=cut_marked(body, BODY_MAX).encode(), headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as r:
+    data = cut_marked(body, BODY_MAX).encode()
+    try:    # the request too: a URL with no scheme raises here
+        with _OPENER.open(urllib.request.Request(url, data=data, headers=headers, method="POST"), timeout=timeout) as r:
             r.read()
     except urllib.error.HTTPError as e:
         raise PushError("ntfy answered %d" % e.code, e.code)
-    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
-        raise PushError("ntfy unreachable: %s" % e, None)
+    except http.client.InvalidURL:
+        raise PushError(BAD_URL) from None
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+        raise PushError("ntfy unreachable: %s" % e)
+    except ValueError:    # last: a certificate's error is an OSError and a ValueError
+        raise PushError(BAD_URL) from None
 
 
 def summary_text(pushes, known=()):
     """The body of a summary push: one line per push title (cut at LINE_MAX characters), security ones first.
     Over BODY_MAX bytes, plain lines go first and become "… N more on the page"; when even the security lines do
     not fit, the last line is "… N more security alerts on the page"."""
-    sec = [scrub_push(_oneline(p["title"]), known)[:LINE_MAX] for p in pushes if p.get("security")]    # scrub, then cut
-    plain = [scrub_push(_oneline(p["title"]), known)[:LINE_MAX] for p in pushes if not p.get("security")]
+    titles = [(p.get("security"), cut_words(scrub_push(_oneline(p["title"]), known), LINE_MAX)) for p in pushes]    # scrub, then cut
+    sec, plain = [t for s, t in titles if s], [t for s, t in titles if not s]
 
     def build(ns, np):
         lines = sec[:ns] + plain[:np]
@@ -158,7 +189,8 @@ def summary_text(pushes, known=()):
             lines.append("… %d more security alerts on the page" % (len(sec) - ns))
         return "\n".join(lines)
 
-    ns, np = len(sec), len(plain)
+    # no more lines than BODY_MAX can fit (each costs a byte or more and its line end), so no more are tried
+    ns, np = min(len(sec), BODY_MAX), min(len(plain), BODY_MAX)
     while (ns > 0 or np > 0) and len(build(ns, np).encode()) > BODY_MAX:
         if np > 0:
             np -= 1
@@ -194,14 +226,17 @@ def quiet_line(quiet, page_url, name):
 
 
 def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None, known=(), extras=None):
-    """(title, body) of the daily digest from engine.status(): open warn/fail lines, then notes; then, from
+    """(title, body) of the daily digest from engine.status(): first what Claude waits on that no push told
+    (`extras`' `prompt_lines`, AgentRunner.digest_parts); then open warn/fail lines, then notes; then, from
     `extras` (CaseBook.digest_parts and SafeList.digest_parts), the Daily look (at most LOOK_LINES_MAX lines), the
     Inbox answers, the Suggestions filed and how many more wait, what is New on hosts, what was Fixed automatically,
     every Auto-fix paused, the notes needing Claude Code, what triage kept quiet, and the scout's and Monday's tasks
     lines; then the warn and fail findings `cleared` since the last digest (closed store rows: host,
     text, first seen, how long it lasted), the 24 h numbers and the page link. Over BODY_MAX bytes, cleared lines go
-    first, then the look lines, the fixed ones, the host lines, the suggestions, the inbox lines, then open ones; a
-    paused line never goes (a pause is never forgotten), and nor do the scout's line, the tasks line and the `Off:` line of each tool that's off. A finding in `extras["autofixed_findings"]` (the ids of the fixed lines, in order)
+    first, then the look lines, the fixed ones, the host lines, the suggestions, the inbox lines, then open ones; what
+    Claude waits on never goes (it had no push), nor a paused line (a pause is never forgotten), the scout's line, the
+    tasks line and the `Off:` line of each tool that's off. A finding in `extras["autofixed_findings"]` (the ids of the
+    fixed lines, in order)
     is not also listed as cleared while its fixed line is shown; one whose line was cut stays in the cleared lines."""
     rank = {"fail": 0, "warn": 1, "note": 2}
     zone = zone or datetime.timezone.utc
@@ -210,6 +245,8 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
     lines = [scrub_push(_oneline("%s %s: %s" % (f["level"], f["host"], f["text"])), known) for f in rows]
     # No line is cut by a count of its own (a tool's, the model's, the scout's): the body's BODY_MAX bound below drops
     # whole lines and says "… N more on the page".
+    waits = [scrub_push(_oneline(x), known) for x in extras.get("prompt_lines") or ()]
+    waits = ["Claude waits for your answer:"] + waits if waits else []
     looks = [scrub_push(_oneline(x), known) for x in extras.get("look_lines") or ()]
     inbox = [scrub_push(_oneline(x), known) for x in extras.get("inbox_lines") or ()]
     fixed = [scrub_push(_oneline(x), known) for x in extras.get("autofix_lines") or ()]
@@ -256,22 +293,44 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
             return []
         return ["New on hosts:"] + fresh[:n] + (["… more in hk inventory --changes 1d"] if n < len(fresh) else [])
 
+    shown_beside = {}    # the cleared lines beside `fk` fixed lines, read through `gone` once each, not once a try
+
     def build(n, lk, ik, fk, k, hk, sk):
         more = ["... and %d more on the page" % (len(lines) - n)] if n < len(lines) else []
-        hidden = set(ids[:fk])
-        shown = [text for cid, text in gone if cid is None or cid not in hidden]
+        if fk not in shown_beside:
+            hidden = set(ids[:fk])
+            shown_beside[fk] = [text for cid, text in gone if cid is None or cid not in hidden]
+        shown = shown_beside[fk]
         part = (["Cleared since the last digest:"] + shown[:k] + (["… %d more" % (len(shown) - k)]
                                                                   if k < len(shown) else []) if shown else [])
-        return "\n".join(lines[:n] + more + section("Daily look:", looks, lk) + section("Inbox:", inbox, ik)
+        return "\n".join(waits + lines[:n] + more + section("Daily look:", looks, lk) + section("Inbox:", inbox, ik)
                          + suggestions(sk) + new_on_hosts(hk)
                          + section("Fixed automatically:", fixed, fk) + tail + part + footer)
 
-    counts = [len(lines), min(len(looks), LOOK_LINES_MAX), len(inbox), len(fixed), min(len(gone), CLEARED_MAX),
-              len(fresh), len(ideas)]
+    # no section tries more lines than BODY_MAX can fit (each costs a byte or more and its line end)
+    counts = [min(n, BODY_MAX) for n in (len(lines), min(len(looks), LOOK_LINES_MAX), len(inbox), len(fixed),
+                                         min(len(gone), CLEARED_MAX), len(fresh), len(ideas))]
     for i in (4, 1, 3, 5, 6, 2, 0):    # what goes first: cleared, look, fixed, host lines, suggestions, inbox, open findings
         while counts[i] > 0 and len(build(*counts).encode()) > BODY_MAX:
             counts[i] -= 1
     return "housekeepd: " + status["verdict"]["text"], build(*counts)
+
+
+def _retry_delay(tries):
+    """How long a push waits after its `tries`th failed try."""
+    return RETRY_DELAYS[min(tries, len(RETRY_DELAYS)) - 1]
+
+
+def failing(store):
+    """(since, reason) while pushes don't go out, or None: some push's last try failed and none has gone out after it (one
+    that went out in the same pump pass is not after it).
+    `since` is when the oldest such push was made, or the last push that went out if that is later; `reason` is the
+    newest one's error, which holds no secret. Read from the rows, so it outlives a restart; a push withdrawn since, or
+    one that only waits for its turn in the window, says nothing."""
+    sent = store.last_sent() or 0
+    stuck = [p for p in store.unsent_pushes() if p["error"] != RATE_LIMITED
+             and p["next_try"] - (_retry_delay(p["attempts"]) if p["status"] == "queued" else 0) >= sent]
+    return (max(sent, min(p["created"] for p in stuck)), stuck[-1]["error"]) if stuck else None
 
 
 class Notifier:
@@ -290,7 +349,8 @@ class Notifier:
     def withdraw(self, push_id):
         """What became of a push whose finding has cleared. One still queued (waiting for its turn or a retry) is
         cancelled, so the phone never gets a fail that is already over: "cancelled". Otherwise its status (sent,
-        merged, failed, refused, held, disabled), or None when there is no such push. Only writes a row, like queue."""
+        merged, held, disabled, or `refused` or `failed`: ntfy wouldn't take it), or None when there is no such push.
+        Only writes a row, like queue."""
         if self.store.cancel_push(push_id):
             return "cancelled"
         return self.store.push_status(push_id)
@@ -319,16 +379,38 @@ class Notifier:
             self.send(self.config.ntfy_url, title, body, p["priority"], p.get("click") or self.config.page_url,
                       actions=actions if isinstance(actions, list) else None)
         except PushError as e:
+            # a push that is over keeps in `next_try` when it was last tried (`failing` reads it)
+            tries = p["attempts"] + 1
             if e.status in REFUSED:
-                self.store.update_push(p["id"], status="refused", error=str(e))
-            elif p["attempts"] < len(RETRY_DELAYS):
-                self.store.update_push(p["id"], attempts=p["attempts"] + 1, error=str(e),
-                                       next_try=now + RETRY_DELAYS[p["attempts"]])
+                self.store.update_push(p["id"], status="refused", error=str(e), next_try=now)
+            elif tries > len(RETRY_DELAYS) and 400 <= (e.status or 0) < 500 and e.status != 429:
+                # ntfy answers, and won't take this one: only then is a push given up
+                self.store.update_push(p["id"], status="failed", error=str(e), next_try=now)
             else:
-                self.store.update_push(p["id"], status="failed", error=str(e))
+                self.store.update_push(p["id"], attempts=tries, error=str(e), next_try=now + _retry_delay(tries))
             return None if e.status is None else False
         self.store.update_push(p["id"], status="sent", sent=now, error=None)
         return True
+
+    def _hold(self, p, now):
+        """The day's cap holds push `p` back. The first one of a local day queues one line that says alerts now wait on
+        the page, as `security`, which the cap never holds: a unit that keeps failing and coming back can use the day's
+        pushes up by itself, and another host's fail would then wait unseen."""
+        self.store.update_push(p["id"], status="held")
+        last = self.store.last_created("held")
+        if last is None or last < self._midnight(now):
+            self.store.queue_push("held", "housekeepd: %d pushes today, so alerts now wait on the page" % DAILY_CAP,
+                                  "Until midnight only security alerts, Claude's questions and the digest still push.\n"
+                                  "The first one that waits: %s" % p["title"], PRIORITY["held"], now, security=True)
+
+    def _stale(self, p, now):
+        """A waiting push that would now tell the phone something untrue."""
+        if p["kind"] == "resolved":
+            # The same thing failed again and that push got out first (each push retries on a clock of its own): this
+            # one would read as that fail's end. Judged here, not when the fail is queued: a fail that clears before it
+            # gets out is cancelled itself, and then this is still the phone's news
+            return self.store.overtaken(p["id"], p["title"])
+        return p["kind"] == "held" and p["created"] < self._midnight(now)    # its "until midnight" is over
 
     def pump(self, now):
         with self._lock:
@@ -353,12 +435,17 @@ class Notifier:
                 summary = self.store.queue_push("summary", title, body, top, now, security=security)
                 for p in waiting:
                     self.store.update_push(p["id"], status="merged")
+                merged = {p["id"] for p in waiting}
                 due = [_row(summary, "summary", title, body, top, security=security)] \
-                    + [p for p in due if p not in waiting]
+                    + [p for p in due if p["id"] not in merged]
             for p in due:
-                # A security push is never held by the daily cap (a maintainer's call); it still counts toward it.
-                if sent_today >= DAILY_CAP and not p.get("security"):
-                    self.store.update_push(p["id"], status="held")
+                if self._stale(p, now):
+                    self.store.cancel_push(p["id"])
+                    continue
+                # A security push is never held by the daily cap (a maintainer's call), nor is the digest, which says how
+                # many were; both still count toward it.
+                if sent_today >= DAILY_CAP and not p.get("security") and p["kind"] != "digest":
+                    self._hold(p, now)
                     continue
                 if p["kind"] not in WINDOW_FREE and in_window >= WINDOW_MAX:
                     if p["error"] != RATE_LIMITED:
@@ -376,7 +463,7 @@ class Notifier:
 
     def maybe_digest(self, now, status, extras=None):
         """Sends today's digest when it is past `digest_at` local time and none went out today. True when
-        one was made (sent, or recorded as held/disabled). `extras` is CaseBook.digest_parts() merged with
+        one was made (sent, or recorded as disabled). `extras` is CaseBook.digest_parts() merged with
         SafeList.digest_parts(); digest_text leaves a finding in its `autofixed_findings` out of the cleared lines
         only while that finding's fixed line is shown in the digest. While `extras`' `look_pending` says the daily
         look is still running, the digest waits, at most LOOK_WAIT_S past `digest_at`, then goes without the rest."""
@@ -405,8 +492,6 @@ class Notifier:
             pid = self.store.queue_push("digest", title, body, PRIORITY["digest"], now)
             if not self.config.ntfy_url:
                 self.store.update_push(pid, status="disabled")
-            elif self.store.sent_since(self._midnight(now)) >= DAILY_CAP:
-                self.store.update_push(pid, status="held")
             else:
                 self._attempt(_row(pid, "digest", title, body, PRIORITY["digest"]), now)
             return True

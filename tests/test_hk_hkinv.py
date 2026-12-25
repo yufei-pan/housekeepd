@@ -4,11 +4,14 @@ Go build info from small blobs built here."""
 import json
 import os
 from pathlib import Path
+import random
 import stat
 import subprocess
 import sys
 import textwrap
 import threading
+import time
+import timeit
 
 import pytest
 
@@ -1101,6 +1104,23 @@ def test_go_info_never_follows_a_link_into_an_off_limits_path(tmp_path, monkeypa
     assert hkinv.go_info(str(tmp_path / "opt" / "tool")) is None
 
 
+@pytest.mark.parametrize("tree", ["proc", "sys"])
+def test_a_walk_of_the_host_never_enters_the_kernels_own_trees(tmp_path, tree):
+    """By name or through a link someone made; a container's root is another walk (`has_vpn` reads its /sys)."""
+    put(tmp_path, tree + "/kernel/x.json", "{}")
+    put(tmp_path, "home/kim/x.json", "{}")
+    link(tmp_path, "home/kim/linked", "/%s/kernel/x.json" % tree)
+    link(tmp_path, "home/kim/folder", "../../%s" % tree)
+    root = str(tmp_path)
+    assert hkinv._read(root, "/home/kim/x.json", 100, []) == b"{}"
+    for path in ("/%s/kernel/x.json" % tree, "/home/kim/linked", "/home/kim/folder/kernel/x.json"):
+        assert hkinv._read(root, path, 100, []) is None, path
+        assert hkinv.file_hash(path, root) == "" and hkinv.go_info(path, root=root) is None
+    assert hkinv.folder_names("/home/kim/folder", root) is None and hkinv.folder_names("/home/kim", root) == [
+        "folder", "linked", "x.json"]
+    assert hkinv._read(root, tree + "/kernel/x.json", 100) == b"{}"    # no off-limits list: not the host's own walk
+
+
 def test_a_missing_off_limits_list_fails_the_run(tmp_path, monkeypatch):
     """As everywhere: a tool stops rather than read without the list."""
     def gone(path=None):
@@ -1225,6 +1245,72 @@ def test_real_ss_lines_still_read_with_several_users():
     assert got[0].names == ["nginx"] and got[0].pids == [10, 11]
 
 
+def test_a_name_of_line_breaks_is_put_together_whatever_it_is_made_of():
+    """Against the plain reading (each piece added to the line before it), over names and lines of every shape."""
+    def plain(text):
+        lines = []
+        for line in text.splitlines():
+            unfinished = bool(lines) and "users:(" in lines[-1] and not lines[-1].rstrip().endswith(")")
+            fields = line.split()
+            if lines and (len(fields) < 6 or fields[0].lower() not in hkinv.PROTOS or unfinished):
+                lines[-1] += " " + line
+            else:
+                lines.append(line)
+        return lines
+    rng = random.Random(1)
+    bits = ["\n", "\r", "\x85", " ", ")", "),(", "users:(", "tcp a b c :1 e", "x", '"', ",pid=7,fd=1)"]
+    for _ in range(3000):
+        text = "".join(LINE % ('"%s",pid=%d,fd=3' % ("".join(rng.choice(bits) for _ in range(rng.randrange(6))), 90 + n))
+                       for n in range(rng.randrange(4))) + rng.choice(("", "\n \n", KERNELS, "udp"))
+        assert [l for l in hkinv._ss_lines(text) if l] == [l for l in plain(text) if l], repr(text)
+
+
+def test_a_socket_held_many_times_is_read_in_one_pass():
+    """32,000 descriptors of one listener whose process's name is line breaks: the steps go with the text's length."""
+    def text(n):
+        return "tcp LISTEN 0 5 0.0.0.0:80 0.0.0.0:* users:(%s)\n" % ",".join('("x\n\n\n",pid=77,fd=%d)' % i for i in range(n))
+
+    def cpu(n):
+        return min(timeit.repeat(lambda: hkinv.parse_ss(text(n)), number=1, repeat=3, timer=time.process_time))
+    got = hkinv.parse_ss(text(100))
+    assert [(s.port, s.pids) for s in got] == [(80, [77])]
+    assert cpu(16000) < 8 * cpu(4000) + 0.002    # four times the text: 4 when it goes with the length, 16 with its square
+
+
+def test_an_sctp_socket_is_read_as_the_others():
+    got = hkinv.parse_ss('sctp LISTEN 0 5 0.0.0.0:41100 0.0.0.0:* users:(("relay",pid=9,fd=3))\n'
+                         'dccp LISTEN 0 5 0.0.0.0:41101 0.0.0.0:*\n')
+    assert [(s.proto, s.port, s.names) for s in got] == [("sctp", 41100, ["relay"])]
+    assert hkinv.sock_flags(got[0], set(), set()) == ["exposed:sctp/41100"]
+
+
+def test_an_sctp_sockets_printed_address_is_not_taken_for_its_address():
+    """`ss` prints one of the addresses it holds, so it reads as `*`; the device it is bound to is the socket's own."""
+    line = 'sctp LISTEN 0 5 %s:41100 0.0.0.0:* users:(("relay",pid=9,fd=3))\n'
+    for printed in ("127.0.0.1", "0.0.0.0", "198.51.100.7", "*", "[::1]", "100.64.0.9"):
+        [s] = hkinv.parse_ss(line % printed)
+        assert (s.addr, hkinv.beyond(s)) == ("*", True), printed
+    [s] = hkinv.parse_ss(line % "0.0.0.0%lo")
+    assert (s.addr, s.iface, hkinv.beyond(s)) == ("*", "lo", False)
+
+
+def test_no_tunnel_target_reaches_an_sctp_listener():
+    """frp carries TCP and UDP, so a target on its port is not this listener; while the targets aren't known, every
+    listener counts."""
+    [sctp] = hkinv.parse_ss('sctp LISTEN 0 5 *:41100 *:*\n')
+    [tcp] = hkinv.parse_ss('tcp LISTEN 0 5 *:41100 *:*\n')
+    target = {("127.0.0.1", 41100)}
+    assert hkinv.sock_flags(tcp, target, set())[1:] == ["exposed:tunnel/41100"]
+    assert hkinv.sock_flags(sctp, target, set()) == ["exposed:sctp/41100"]
+    assert hkinv.sock_flags(sctp, {hkinv.EVERY_LISTENER}, set()) == ["exposed:sctp/41100", "exposed:tunnel/41100"]
+
+
+def test_an_sctp_socket_of_the_kernel_is_found_again_at_another_printed_address():
+    line = 'sctp LISTEN 0 5 %s:41100 0.0.0.0:*\n'
+    (rc, socks, _), calls = read_sockets_with((0, line % "127.0.0.1", ""), (0, line % "198.51.100.7", ""))
+    assert rc == 0 and len(calls) == 2 and [(s.addr, s.port, s.names) for s in socks] == [("*", 41100, ["kernel"])]
+
+
 def read_sockets_with(*replies):
     """hkinv.read_sockets over `replies` ((rc, text, stderr) each, one per `ss` call): its result, and the calls."""
     calls, replies = [], list(replies)
@@ -1241,9 +1327,9 @@ NAMED = 'tcp LISTEN 0 128 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=10,fd=6))\n'
 
 def test_read_sockets_reads_once_when_every_socket_has_a_process_and_twice_when_one_has_none():
     (rc, socks, _), calls = read_sockets_with((0, NAMED, ""))
-    assert rc == 0 and [s.port for s in socks] == [80] and calls == [(["ss", "-Hltnup"], hkinv.SS_TIMEOUT_S)]
+    assert rc == 0 and [s.port for s in socks] == [80] and calls == [(["ss", "-HltnupS"], hkinv.SS_TIMEOUT_S)]
     (rc, socks, _), calls = read_sockets_with((0, NAMED + KERNELS, ""), (0, NAMED, ""))
-    assert rc == 0 and [s.port for s in socks] == [80] and calls == [(["ss", "-Hltnup"], hkinv.SS_TIMEOUT_S)] * 2
+    assert rc == 0 and [s.port for s in socks] == [80] and calls == [(["ss", "-HltnupS"], hkinv.SS_TIMEOUT_S)] * 2
 
 
 def test_read_sockets_gives_the_failing_reads_exit_and_stderr_and_no_sockets():

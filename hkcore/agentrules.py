@@ -21,16 +21,33 @@ SCOUT_ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(
                "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)", "Bash(hk suggest:*)",
                "Bash(hk hold:*)")
 # What a turn has. Rules aren't a turn's reach: some tools never ask, so no mode or rule stops them. `--tools` is,
-# for the built-in ones. It names no MCP tool: the scout's spawn adds `--strict-mcp-config` for those. A list of
-# what's wanted, not of what isn't: new tools are left out until someone wants them. The scout reads the web with
-# Claude Code's own WebSearch and WebFetch, as every other turn can.
+# for the built-in ones. It names no MCP tool: DECLARED drops those. A list of what's wanted, not of what isn't: new
+# tools are left out until someone wants them. The scout reads the web with Claude Code's own WebSearch and WebFetch,
+# as every other turn can.
 SCOUT_TOOLS = ("Bash", "Read", "WebSearch", "WebFetch")
 AGENT_TOOLS = ("Bash", "Read", "Edit", "Write", "NotebookEdit", "Task", "AskUserQuestion", "EnterPlanMode", "ExitPlanMode",
                "WebFetch", "WebSearch", "Skill", "ToolSearch", "Monitor", "TaskStop", "SendMessage", "ListAgents")
+# On every spawn: a turn starts from what housekeepd hands it and the user's own `~/.claude`, and from nothing else
+# (flags as code.claude.com's CLI reference had them on 2026-12-24).
+# - no MCP server: `--tools` doesn't touch their tools, and they come from the user's files, a plugin or the account that
+#   is signed in, none of them chosen for these turns (10 calls in about 10,000 when it was decided);
+# - no settings, CLAUDE.md, skill or hook of the working folder, which all turns share: what a cloned repository brings
+#   there is no instruction of the user's. Their own files stay. (The reference doesn't say whether an AGENTS.md there
+#   follows the flag.)
+# - the system prompt of this spawn: Claude Code records a conversation's first one and answers a `--resume` with that
+#   until it compacts, so a rule added since would not reach a conversation already open.
+# And no auto memory, which no flag governs: `settings_for` turns it off.
+DECLARED = ("--strict-mcp-config", "--setting-sources", "user", "--system-prompt-snapshot", "off")
 RULE_LISTS = ("allow", "ask", "deny")
 SYSTEM_FILE = Path(__file__).with_name("agent-system.md")
 SCOUT_FILE = Path(__file__).with_name("agent-scout.md")
 NO_WORDS = "Find out what happened, why and what would fix it, and change nothing without asking."
+# What the scout's message ends with. Its bounds are said here too, not only in agent-scout.md: the documentation of
+# Claude Code's classifier names messages among what it reads, and no appended system prompt (permission-modes page, read
+# 2026-12-25). This message is marked as not the user's, and what the classifier makes of a limit in one is not known.
+SCOUT_TASK = ("Do today's look. Change nothing but by `hk suggest` and `hk hold`. Never put into a search or an address a "
+              "host's name or address, a path, an account, a secret or log text from this fleet. Public names of software "
+              "and hardware, versions, CVE ids and a public image's source and revision labels may go, to look them up.")
 
 
 class RulesError(Exception):
@@ -219,13 +236,16 @@ def settings_for(config, hosts, kind=""):
     first, and `autoMode` joined as `_auto_mode` joins it; the site's other keys stay. The core has no ask rule (a run of
     any tool is the mode's to judge, the classifier in `auto`), so `ask` is the site's list alone. For kind `scout`, its
     allow list is SCOUT_ALLOW and its reads, not the site's or the general one; its ask and deny lists are every turn's.
-    Any other kind is a general turn."""
+    Any other kind is a general turn. Auto memory is off unless the site's file sets `autoMemoryEnabled` true: Claude Code
+    loads it whatever `--setting-sources` says, from one folder for the working folder all turns share (its SDK's page on
+    Claude Code features, read 2026-12-25), so what one turn saved every later one would start from."""
     site = _site_settings(config.agent.settings)
     rules = site.get("permissions", {})
     allow = list(SCOUT_ALLOW) + _scout_reads(config.scout.reads) if kind == "scout" \
         else list(ALLOW) + rules.get("allow", [])
     core = {"allow": allow, "ask": list(rules.get("ask", [])), "deny": deny_rules(hosts) + rules.get("deny", [])}
-    return {**site, "permissions": {**rules, **core}, "autoMode": _auto_mode(site.get("autoMode", {}))}
+    return {"autoMemoryEnabled": False, **site, "permissions": {**rules, **core},
+            "autoMode": _auto_mode(site.get("autoMode", {}))}
 
 
 def system_prompt(config, hosts, kind=""):
@@ -252,12 +272,13 @@ def _data_rule(marker):
             "exact code ends a quote." % marker)
 
 
-def first_message(case, evidence, lines, words, *, now, zone, known):
-    """A new session's first message. It carries its own quoting rule because a session resumed in a terminal has no
-    system prompt from us. Only the header is ours; everything anyone else could have written is quoted, with one
-    marker nobody could have guessed. The user's words, or NO_WORDS, come after the last quote. This message goes to
-    Anthropic, so the quoted text is redacted of `known` and the token patterns first, before one_line and the cap:
-    a cut must not remove the BEGIN line of a private key and leave its body."""
+def first_message(case, evidence, lines, *, now, zone, known):
+    """The quoted case that opens a new session. It carries its own quoting rule because a session resumed in a terminal
+    has no system prompt from us. Only the header is ours; everything anyone else could have written is quoted, with one
+    marker nobody could have guessed. What to do comes after it (`AgentRunner._first_texts`): NO_WORDS at its end, or a
+    person's words, in a message of their own. This text goes to Anthropic, so what it quotes is redacted of `known` and
+    the token patterns first, before one_line and the cap: a cut must not remove the BEGIN line of a private key and
+    leave its body."""
     marker = triage.new_marker()
     clean = lambda text: scrub.redact(text or "", known)
     return "\n".join([
@@ -266,7 +287,7 @@ def first_message(case, evidence, lines, words, *, now, zone, known):
                                                 triage._local(case.get("opened"), zone)),
         "",
         "Its title:",
-        triage.quote(one_line(clean(case.get("title"))), marker),
+        triage.quote(triage.cap_output(one_line(clean(case.get("title")))), marker),    # a finding's text is a host's
         "",
         "Its evidence:",
         triage.quote(triage.cap_output(clean(evidence)), marker),
@@ -278,8 +299,6 @@ def first_message(case, evidence, lines, words, *, now, zone, known):
         triage.quote(triage.cap_output(clean(_timeline(lines, zone))), marker),
         "",
         _data_rule(marker),
-        "",
-        clean(words).strip() or NO_WORDS,    # the person's words go through the door too: Claude is online
     ])
 
 
@@ -312,14 +331,20 @@ def _change_line(change, zone):
 
 def scout_message(brief, *, now, zone, known):
     """A scout's first message, from `CaseBook.scout_brief`. The header is ours; the rest is quoted, under one marker,
-    since people, hosts and models wrote it. It goes to Anthropic, so each line is redacted first. Nothing is cut:
-    what the scout may not repeat is only any use whole."""
+    since people, hosts and models wrote it. It goes to Anthropic, so each line is redacted first. What the scout may
+    not repeat is only any use whole, so it is never cut. What changed is, host by host: each host's rows are capped as
+    evidence is (`triage.cap_output`, which writes how much it left out), so the message stays short enough for a look at
+    every host however much one of them changed. TOOL_OUTPUT_CAP's 16 KB held a day's rows whole on 146 of a real fleet's
+    156 host-days (to 2026-12-24)."""
     marker = triage.new_marker()
     line = lambda text: one_line(scrub.redact(text, known))
 
     def quoted(lines):
         return triage.quote("\n".join(lines) or "(none)", marker)
 
+    changed = {}
+    for change in brief["changes"]:
+        changed.setdefault(change["host"], []).append(line(_change_line(change, zone)))
     head = ["Now: %s." % triage._local(now, zone), "Hosts: %s." % ", ".join(brief["hosts"]), _may_file(brief)]
     if brief["first_run"]:
         head.append("This is your first run. The CVE watch took its baseline silently: what its first pass found was "
@@ -340,12 +365,13 @@ def scout_message(brief, *, now, zone, known):
         parts.append("... and %d older, left out." % brief["closed_older"])
     parts += ["", "What your last runs ended with, newest first:",
               triage.quote("\n\n".join(scrub.redact(text, known) for text in brief["summaries"]) or "(none)", marker), "",
-              "What changed since your last run: every row but the packages, which are counted per host:",
-              quoted([line(_change_line(change, zone)) for change in brief["changes"]]
+              "What changed since your last run, by host: every row but the packages, which are counted. Where it says bytes "
+              "were cut, `hk inventory <host> --changes 7d` lists that host's rows:",
+              quoted([triage.cap_output("\n".join(rows)) for rows in changed.values()]
                      + ["%s: %d package changes" % item for item in brief["package_changes"].items()])]
     for host, entries in listeners.items():
         parts += ["", "Entries of the expected listeners on %s:" % host, quoted([scrub.redact(entry, known) for entry in entries])]
-    return "\n".join(parts + ["", _data_rule(marker), "", "Do today's look."])
+    return "\n".join(parts + ["", _data_rule(marker), "", SCOUT_TASK])
 
 
 RESTART_NOTE = ("housekeepd restarted, which ended your last turn. Carry on from where you were. A command you had "

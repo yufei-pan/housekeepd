@@ -13,5 +13,5 @@ label = "Hold {container} back from tonight's update"
 [params]
 container = { type = "text", description = "the compose container's exact name" }
 reason = { type = "text", description = "one line: what would go wrong if it updated tonight, and what to do first" }
-weigh_start = { type = "number", description = "when the weigh that decided began, in epoch seconds: the hold ends 24 hours after it" }
+weigh_start = { type = "text", default = "now", description = "when the weigh that decided began: now, or epoch seconds; the hold ends 24 hours after it" }
 skip = { type = "text", default = "", description = "Containers the host's own update run leaves out of its container step (its dockcheck -e): a hold of one is refused, since it would change nothing. Container names, with commas or spaces between; empty leaves none out." }

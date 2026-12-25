@@ -55,7 +55,7 @@ class World:
         path.write_text(text)
         return path
 
-    def proc(self, pid, exe, comm=None, argv=None, cgroup=USER_SCOPE, root=None, cwd="/", start=None):
+    def proc(self, pid, exe, comm=None, argv=None, cgroup=USER_SCOPE, root=None, cwd="/", start=None, uid=0):
         base = self.root / "proc" / str(pid)
         base.mkdir(parents=True)
         os.symlink(exe, str(base / "exe"))
@@ -64,6 +64,7 @@ class World:
         (base / "comm").write_text((comm or os.path.basename(exe))[:15] + "\n")
         (base / "cmdline").write_bytes(b"\0".join(a.encode() for a in (argv or [exe])) + b"\0")
         (base / "cgroup").write_text(cgroup)
+        (base / "status").write_text("Name:\tx\nUmask:\t0022\nUid:\t%d\t%d\t%d\t%d\nGid:\t0\t0\t0\t0\n" % ((uid,) * 4))
         if start is not None:    # field 22, after a comm that may hold anything, a ")" included
             name = (comm or os.path.basename(exe))[:15]
             (base / "stat").write_text("%d (%s) S %s %d\n" % (pid, name, " ".join(["1"] * 18), start))
@@ -280,6 +281,17 @@ def test_a_container_shaped_root_or_one_whose_link_names_nothing_here_is_not_the
     assert {91, 92} & {p.pid for p in host_procs} == set()
     assert hkinv.chrooted(procs, key, str(world.root / "proc"), str(world.root)) == []
     assert hkinv.chrooted(procs, None, str(world.root / "proc"), str(world.root)) == []    # pid 1's root not read
+
+
+def test_a_root_link_at_an_off_limits_path_is_not_looked_at(world, monkeypatch):
+    world.chrooted(90, "/usr/sbin/avahi-daemon", "etc/avahi")
+    procs, _, key = hkinv.read_procs(str(world.root / "proc"), [])
+    folder = os.readlink(str(world.root / "proc/90/root"))
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: [os.path.dirname(folder) + "/av*"])
+    real, looked = os.stat, []
+    monkeypatch.setattr(os, "stat", lambda p, *a, **k: looked.append(str(p)) or real(p, *a, **k))
+    assert hkinv.chrooted(procs, key, str(world.root / "proc"), str(world.root)) == []
+    assert not [p for p in looked if "avahi" in p]
 
 
 @contextlib.contextmanager
@@ -543,6 +555,20 @@ def test_owners_reads_dpkg_s_real_lines():
 
     assert hkinv.owners(["/usr/bin/ldd", "/usr/bin/a: b"], DEBIAN, run) == \
         ({"/usr/bin/ldd": "libc-bin", "/usr/bin/a: b": "coreutils"}, True)
+
+
+@pytest.mark.parametrize("path", ["/usr/share/doc/bas*", "/opt/a?", "/usr/bin/[", "/opt/a\\b"])
+def test_a_path_that_dpkg_would_read_as_a_pattern_is_not_asked(path):
+    asked = []
+
+    def run(argv, timeout=10, errors="replace"):
+        asked.append(argv[-1])
+        return 0, "coreutils: %s\n" % argv[-1], ""
+
+    assert hkinv.owners([path, "/usr/bin/ls"], DEBIAN, run) == ({"/usr/bin/ls": "coreutils"}, True)    # and the answer is whole
+    assert hkinv.owners([path], DEBIAN, run) == ({}, True) and not [a for a in asked if a == path]
+    assert hkinv.owners([path], ROLLING, lambda argv, *a, **k: (0, "%s is owned by coreutils 9.5-1\n" % path, "")) == (
+        {path: "coreutils"}, True)    # pacman takes a path as it is
 
 
 @pytest.mark.parametrize("reply", [(126, "", "cannot start"), (124, "", ""), (127, "", "not found"),
@@ -928,6 +954,13 @@ def test_a_loopback_published_port_alone_is_not_exposed(tool, world):
     assert not any(f.startswith("exposed:") for f in world.go(tool).flags("container", "docker", "c"))
 
 
+@pytest.mark.parametrize("address, exposed", [("127.0.0.1", []), ("0.0.0.0", ["exposed:sctp/5000"])])
+def test_a_published_sctp_port_keeps_the_address_docker_names(tool, world, address, exposed):
+    world.proc(204, "/app/server", root=world.container_root("s"))
+    docker(world, [ctr("s", pid=204, ports={"5000/sctp": [{"HostIp": address, "HostPort": "5000"}]})])
+    assert [f for f in world.go(tool).flags("container", "docker", "s") if f.startswith("exposed:")] == exposed
+
+
 def test_a_host_network_container_takes_its_processes_listeners(tool, world):
     root = world.container_root("hostnet")
     world.proc(210, "/app/server", root=root)
@@ -1155,6 +1188,47 @@ def test_a_large_or_off_limits_tunnel_config_is_not_read_and_exposure_is_not_kno
     r = world.go(tool)
     assert_exposure_not_known(r)
 
+
+def test_the_config_of_a_tunnel_another_user_runs_is_never_opened(tool, world, monkeypatch):
+    world.put("srv/theirs.toml", "[[proxies]]\nlocalPort = 41003\n")
+    world.put("srv/roots.toml", "[[proxies]]\nlocalPort = 41013\n")
+    world.proc(307, "/home/kim/tunnelc", argv=["tunnelc", "-c", "/srv/theirs.toml"], uid=1000)
+    world.proc(308, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/srv/roots.toml"])
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    opened, real = [], os.open
+    monkeypatch.setattr(os, "open", lambda path, *a, **k: opened.append(str(path)) or real(path, *a, **k))
+    proc = str(world.root / "proc")
+    got = hkinv.read_tunnels(hkinv.processes(proc), [], world, str(world.root), [], {"tunnelc"})
+    assert got.unknown == [("tunnelc", "not run by root")] and got.targets == {("127.0.0.1", 41013)}
+    assert "roots.toml" in opened and "theirs.toml" not in opened
+    assert_exposure_not_known(world.go(tool))
+    assert "theirs.toml" not in opened
+
+
+@pytest.mark.parametrize("uids, by_root", [((0, 0, 0, 0), True), ((1000, 0, 0, 0), False), ((0, 1000, 0, 1000), False),
+                                           ((1000,) * 4, False), (None, False)],
+                         ids=["root", "setuid", "dropped", "a user", "unread"])
+def test_root_runs_a_process_only_with_every_user_id_root(world, uids, by_root):
+    world.proc(309, "/opt/tun/tunnelc")
+    status = world.root / "proc/309/status"
+    # a name holding a line break: the kernel writes it as an escape, so the line it forges is none
+    status.unlink() if uids is None else status.write_text(
+        "Name:\ta\\nUid:\t0\t0\t0\t0\nUmask:\t0022\nUid:\t%d\t%d\t%d\t%d\n" % uids)
+    assert [p.by_root for p in hkinv.processes(str(world.root / "proc")) if p.pid == 309] == [by_root]
+
+
+def test_all_the_tunnel_files_of_a_run_share_one_limit(world):
+    half = "[[proxies]]\nlocalPort = %d\n" + "#" * (hkinv.TUNNEL_CONFIG_LIMIT // 2 - 80) + "\n"
+    argv = ["tunnelc", "-c", "/srv/main.toml"]
+    world.put("srv/main.toml", 'includes = ["/srv/d/*.toml"]\n')
+    for n in range(3):
+        world.put("srv/d/%d.toml" % n, half % (41000 + n))
+    world.proc(307, "/opt/tun/tunnelc", argv=argv)
+    world.proc(308, "/opt/tun/tunnelc", argv=argv)    # the same files again: each was read once, and is counted once
+    procs = [p for p in hkinv.processes(str(world.root / "proc")) if p.pid in (307, 308)]
+    unknown = []
+    got = hkinv.tunnel_targets(procs, {"tunnelc"}, root=str(world.root), unknown=unknown)
+    assert len(got) == 2 and unknown == [("tunnelc", hkinv.TUNNEL_INCLUDE)] * 2
 
 
 def test_an_off_limits_tunnel_config_is_never_looked_at(world, monkeypatch):

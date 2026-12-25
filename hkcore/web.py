@@ -1,7 +1,8 @@
 """The HTTP API (docs/design.md, The page and the API): HTTP/1.1 on a root-only unix socket, which
 `tailscale serve` proxies to, plus an optional loopback TCP listener that serves only /api/health and /api/events.
 
-Who may act as the user: a request carrying the CLI token (a file only root can read), or one whose
+Who may act as the user: a request made on the socket itself with the CLI token (a file only root can read; one that
+carries `Tailscale-User-Login` or `X-Forwarded-For` came through the proxy, where the token counts for nothing), or one whose
 `Tailscale-User-Login` (set by tailscale serve) is the configured login AND whose last X-Forwarded-For entry
 (the one serve adds: the device the request came from) is listed in `page_devices`. serve stamps an untagged
 device with its owner's login, so on a tailnet whose servers are untagged and owned by the user, any process
@@ -14,7 +15,8 @@ Event clients (firewatcher) send their own token from `[tokens]`; the client nam
 Every POST must say `Content-Type: application/json` and must not come from another web origin (`Origin`
 other than page_url's, or `Sec-Fetch-Site` cross-site/same-site): a web page the user opens elsewhere cannot
 send that without a CORS preflight, which is never answered. A request body is always read in full or the
-connection closes, so its bytes are never taken for a next request.
+connection closes, so its bytes are never taken for a next request; after a chunked one it closes in any case. A
+caller who isn't let in is answered before its body is read: only one we know may have us wait for the rest of it.
 
 Those header checks only stop browsers: another client (the ntfy app's HTTP action button) sends no `Origin`
 or `Sec-Fetch-Site`. So a page run of a tool that takes a confirm (`changes` or `needs_confirm`) must also carry
@@ -39,6 +41,7 @@ import socket
 import socketserver
 import stat
 import sys
+import threading
 import time
 import traceback
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -47,7 +50,7 @@ from hkcore import scrub
 from hkcore.agent import PROMPT_GONE, AgentOff, AllowRefused, PromptGone, ScoutBusy
 from hkcore.cases import TEXT_MAX, NotesMarkers, SuggestRefused, TooLong, parse_after, resolve_verb, teach_verb
 from hkcore.config import find_host, parse_bool, tailnet_address
-from hkcore.engine import BUSY, FIXING, HOLD_RUN_FAILED, HoldRefused, Stopping
+from hkcore.engine import BUSY, FIXING, HOLD_RUN_FAILED, HoldRefused, Stopping, TooManyEvents
 from hkcore.inventory import KINDS, OVERVIEW_KINDS, READ_LATE_S, WORDS_MAX
 from hkcore.proposals import ProposalRefused
 from hkcore.safelist import OFFER_GONE, SAFE_VERBS
@@ -59,8 +62,17 @@ PROPOSE_BODY_MAX = 512 * 1024    # POST /api/tools/propose: a whole tool's text,
 RUN_CODE_REFUSED = "this run needs the page's run code: reload the page"
 DISCARD_MAX = 1 << 20    # an oversized body up to this size is read and dropped, so the client sees the 413 and not
 # a reset. 16 times the route's limit: no real client has sent an oversized body, so the figure is a call
-HEALTH_STALE_S = 120    # the engine's tick is "stale" past this: its longest ordinary gap in a week was 70.4 s
 LISTEN_BACKLOG = 128    # socketserver's 5 overflows on a burst of hk or page calls: a client with a timeout gets EAGAIN
+CONNECTIONS_MAX = 128    # held at once by each listener, a thread and a file each; past it a new one is answered 503 at
+# once. What the page and `hk` need: at most 3 seen at a time on a real hub. A proxy opens one connection here for each
+# request in flight (over HTTP/2 a browser is not held to six of them), and the page has at most 4 history fetches
+# (web/app.js) and a few other requests in flight, so six devices at once, with a few turns and terminals running `hk`,
+# would need about 60. Twice that, and one listener's callers can use up neither the daemon's files (LimitNOFILE in its
+# unit) nor the other listener's room
+LINGER_S = 1    # how long a refused caller's connection lasts after its answer, at most: a body follows its head at once
+FULL = b'{"error": "housekeepd has too many connections open: try again"}'
+LOG_LINE_MAX = 200    # characters of a refused request's line in the journal, which says which route it asked for: the
+# longest one the page and `hk` send with its arguments is under it, and http.server reads lines of up to 64 KiB
 POLLED = ("/api/status", "/api/self")    # answers a client polls: their door keeps the last answer's strings (scrub.Door)
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 IDLE_S = 120    # a connection that sends nothing for this long is closed. Longer than `tailscale serve`'s 90 s idle
@@ -70,6 +82,7 @@ CSP = ("default-src 'self'; img-src 'self'; script-src 'self'; style-src 'self';
        "frame-ancestors 'none'; base-uri 'none'")
 TYPES = {"html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf-8", "css": "text/css; charset=utf-8",
          "svg": "image/svg+xml", "png": "image/png", "ico": "image/x-icon", "jpg": "image/jpeg"}
+_LAST_PIECE = re.compile(r"[^/?&= ]*\Z")    # what follows a request line's last separator
 _STATIC = re.compile(r"[A-Za-z0-9_.-]+\.(js|css|svg|png|ico)")
 _OUT = re.compile(r"/out/(\d+)/([^/]+)")
 _OUT_NAME = re.compile(r"[A-Za-z0-9_.-]+\.(png|jpg)")    # what images.ImageFilter writes, by magic bytes: nothing else is served
@@ -375,19 +388,26 @@ class _Handler(BaseHTTPRequestHandler):
         """Only a refusal or a failure (status 400 and up) is logged. An answered request is a read, or a tap whose
         effect the store keeps (a case's timeline, a run's record), so it writes no line: when every answer was logged,
         the polls (the page's, a case page's, `hk`'s dashboard's) were most of the host's journal, and a list of the
-        polled paths kept missing the next poll."""
+        polled paths kept missing the next poll. The request line is cut to LOG_LINE_MAX."""
         try:
             status = int(code)
         except (TypeError, ValueError):
             status = 0
         if not 0 < status < 400:
-            super().log_request(code, size)
+            self.log_message('"%s" %s %s', self._line(), str(status or code), str(size))
+
+    def _line(self):
+        """The request line as the journal gets it. A cut one ends after its last whole piece, since the redaction reads
+        it after the cut and half a secret is one no rule matches."""
+        if len(self.requestline) <= LOG_LINE_MAX:
+            return self.requestline
+        return _LAST_PIECE.sub("", self.requestline[:LOG_LINE_MAX]) + " ..."
 
     def send_error(self, code, message=None, explain=None):
-        """http.server's own errors (bad request line, unsupported method, ...) as JSON through the door, logged once
-        (by send_response) like every answer."""
+        """http.server's own errors (bad request line, unsupported method, ...) as JSON, logged once (by send_response)
+        like every answer. Only the status's own phrase: `message` quotes the request."""
         self.close_connection = True
-        self._json(code, {"error": message or HTTPStatus(code).phrase})    # through the door: it can quote the request
+        self._json(code, {"error": HTTPStatus(code).phrase})
 
     def _send(self, status, content_type, body, cache="no-store"):
         self.send_response(status)
@@ -423,7 +443,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._handle("POST")
 
     def _handle(self, method):
-        self._started = self._body_read = False
+        self._started = self._body_read = self._let_in = False
         self._chunked, self._length = False, 0
         try:
             self._framing()
@@ -439,13 +459,16 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _Reply(503, str(e), code="stopping")
         except _Reply as r:
             self.close_connection = True
-            self._drain()    # so the client gets to read the answer instead of a broken pipe
+            if self._let_in:    # a caller we know: its body is read first, so it gets the answer and no broken pipe
+                self._drain()
             self._json(r.status, {"error": r.error, **({"code": r.code} if r.code else {})})
+            if not self._let_in and (self._chunked or self._length):
+                self._linger()
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             raise    # the client went away: handle_one_request logs one line
         except Exception as e:
             self.close_connection = True
-            sys.stderr.write("housekeepd: web %s: %s\n%s" % (self.requestline.translate(self._control_char_table), e,
+            sys.stderr.write("housekeepd: web %s: %s\n%s" % (self._line().translate(self._control_char_table), e,
                                                               "".join(traceback.format_exception(e))))
             if not self._started:
                 try:
@@ -464,8 +487,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _user(self):
         """Who the user is acting through: "page" (the configured login's Tailscale identity from a device in
-        page_devices) or "cli" (the CLI token). A refused identity is answered with what was refused (its
-        device, or its login)."""
+        page_devices) or "cli" (the CLI token, on the socket itself: never a request the proxy forwarded, which carries
+        `Tailscale-User-Login` or `X-Forwarded-For`; `hk` sends neither). A refused identity is answered with what was
+        refused (its device, or its login)."""
         config = self.server.config
         login = self.headers.get("Tailscale-User-Login", "").strip()
         refused = None
@@ -476,13 +500,17 @@ class _Handler(BaseHTTPRequestHandler):
             elif not _same(login.lower(), config.user_login.strip().lower()):
                 refused = "this login (%s) is not user_login" % login[:100]
             else:
+                self._let_in = True
                 return "page"
+        if "Tailscale-User-Login" in self.headers or "X-Forwarded-For" in self.headers:
+            raise _Reply(403, refused or "forbidden")
         try:
             token = Path(config.cli_token).read_text().strip()
         except (OSError, UnicodeDecodeError):
             token = ""
         if not _same(self._bearer(), token):
-            raise _Reply(403, refused or "forbidden")
+            raise _Reply(403, "forbidden")
+        self._let_in = True
         return "cli"
 
     def _device(self):
@@ -511,12 +539,14 @@ class _Handler(BaseHTTPRequestHandler):
         token = self._bearer()
         for client, expected in self.server.config.tokens.items():
             if _same(token, expected.strip()):
+                self._let_in = True
                 return client
         raise _Reply(401, "unauthorized")
 
     def _framing(self):
         """How the request body is framed (RFC 9112 section 6): chunked, a Content-Length, or none. Anything
-        two parties could read differently (both headers, two lengths, another coding) is 400 and closes."""
+        two parties could read differently (both headers, two lengths, another coding) is 400 and closes. After a
+        chunked body the connection closes whatever the answer: only its own parser says where the body ends."""
         if any(isinstance(d, _LINE_DEFECTS) for d in self.headers.defects):
             raise _Reply(400, "malformed header line")    # http.client drops every header after it, lengths too
         te = self.headers.get_all("Transfer-Encoding") or []
@@ -526,7 +556,7 @@ class _Handler(BaseHTTPRequestHandler):
         if te:
             if ",".join(te).strip().lower() != "chunked":
                 raise _Reply(400, "unsupported Transfer-Encoding")
-            self._chunked = True
+            self._chunked = self.close_connection = True
         elif cl:
             value = cl[0].strip(" \t")    # str.strip() would also take \x1c-\x1f, which int() refuses
             if not (value.isascii() and value.isdigit()):
@@ -544,6 +574,19 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             while n > 0 and (piece := self.rfile.read(min(n, 1 << 16))):
                 n -= len(piece)
+        except OSError:
+            pass
+
+    def _linger(self):
+        """After a stranger's answer: what is left of its body may still come for LINGER_S, and is dropped, so a caller that
+        sends its head and then its body reads the answer instead of a broken pipe."""
+        end = time.monotonic() + LINGER_S
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+            while (left := end - time.monotonic()) > 0:
+                self.connection.settimeout(left)
+                if not self.connection.recv(1 << 16):
+                    return
         except OSError:
             pass
 
@@ -591,8 +634,8 @@ class _Handler(BaseHTTPRequestHandler):
         srv = self.server
         if path == "/api/health":
             self._method(method, "GET")
-            ok = srv.clock() - srv.engine.last_tick <= HEALTH_STALE_S
-            return self._json(200 if ok else 503, {"ok": ok})
+            why = srv.engine.health(srv.clock())
+            return self._json(503 if why else 200, {"ok": False, "why": why} if why else {"ok": True})
         if path == "/api/events":
             self._method(method, "POST")
             self._post_guard()
@@ -602,6 +645,8 @@ class _Handler(BaseHTTPRequestHandler):
                 eid = srv.engine.on_event(client, payload, srv.clock())
             except ValueError as e:
                 raise _Reply(400, str(e))
+            except TooManyEvents as e:
+                raise _Reply(429, str(e))
             return self._json(202, {"id": eid})
         if not srv.full:
             raise _Reply(404, "not found")
@@ -652,7 +697,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _case_routes(self, method, path, query, who):
         """The cases, a note's Dismiss by its finding, the one-tap fix, host notes, Expected by item, and what a turn says
-        through hk (tell, settle, the scout's suggest and hold); None when `path` is none of them."""
+        through hk (tell, settle, the scout's suggest, its withdrawal and hold); None when `path` is none of them."""
         srv, now = self.server, self.server.clock()
         if m := _FIX.fullmatch(path):
             self._method(method, "POST")
@@ -782,6 +827,13 @@ class _Handler(BaseHTTPRequestHandler):
             if who == "page":    # the scout's filing: nothing on the page says this
                 raise _Reply(403, "only hk suggest files a suggestion", code="cli_only")
             self._json(201, {"case": self._suggest(req, now)})
+            return True
+        if path == "/api/suggest/withdraw":
+            self._method(method, "POST")
+            req = self._object()
+            if who == "page":    # a person has Dismiss: nothing on the page says this
+                raise _Reply(403, "only hk suggest --withdraw withdraws a suggestion", code="cli_only")
+            self._json(200, {"case": self._withdraw(req, now)})
             return True
         if path == "/api/hold":
             self._method(method, "POST")
@@ -1264,6 +1316,28 @@ class _Handler(BaseHTTPRequestHandler):
         except SuggestRefused as e:
             raise _Reply(e.status, str(e), code=e.code)
 
+    def _withdraw(self, req, now):
+        """{case, withdraw, why}: the running scout turn on `case` takes back the suggestion `withdraw`; returns its case.
+        The book decides, as for `_suggest`."""
+        if not isinstance(req.get("why"), str):
+            raise _Reply(400, "why: required text", code="bad_why")
+        try:
+            named = self._case_of(req.get("withdraw"))
+        except _Reply as e:    # not a number, or one no row can have: the route's codes for those too
+            said, code = ("no such case", "no_case") if e.status == 404 else ("expected a case's number", "bad_case")
+            raise _Reply(e.status, "withdraw: " + said, code=code)
+        if named is None:
+            raise _Reply(400, "withdraw: the suggestion's case is required", code="bad_case")
+        try:
+            scout = self._case_of(req.get("case"))
+        except _Reply:    # no case at all can be a scout's: the book says so, with its code
+            scout = None
+        try:
+            self.server.engine.cases.withdraw(scout, named, req["why"], now)
+        except SuggestRefused as e:
+            raise _Reply(e.status, str(e), code=e.code)
+        return named
+
     def _hold(self, req):
         """{case, host, container, reason}: the scout's hold of one container for tonight (Engine.hold), run on an engine
         worker so a stop finishes its run's row; returns {held, host, words}, the tool's words. Every refusal has its
@@ -1510,9 +1584,10 @@ class _Handler(BaseHTTPRequestHandler):
                     # `by_hand` as sent, and `case`, which names a Claude turn's run (hk sends HK_CASE): the door reads
                     # the two (`Engine.run_now`: a person_only tool runs for either; a restart that is no fix, only
                     # by hand with no case)
-                    r = self.server.engine.run_now(tool.strip(), (host or "").strip() or None, args, flags["detail"],
-                                                   out, by_hand=flags["by_hand"], confirm=flags["confirm"], case=case,
-                                                   page=page)
+                    asked = (tool.strip(), (host or "").strip() or None, args, flags["detail"], out)
+                    how = {"by_hand": flags["by_hand"], "confirm": flags["confirm"], "page": page}
+                    r = (self.server.engine.run_now(*asked, **how) if case is None
+                         else self.server.engine.run_in_turn(case, *asked, **how))
                     offer = None
                 else:
                     r, offer = self.server.engine.run_from_finding(tool.strip(), (host or "").strip() or None, args,
@@ -1542,6 +1617,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/x-ndjson")
         self.send_header("Transfer-Encoding", "chunked")
         self.send_header("Cache-Control", "no-store")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self._started = True
         door = _LineDoor(self.server.config.secrets)
@@ -1570,9 +1647,39 @@ class _Handler(BaseHTTPRequestHandler):
             kind, value = items.get()
 
 
-class _UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+class _Threaded(socketserver.ThreadingMixIn):
+    """A thread for each connection, at most CONNECTIONS_MAX at once: one more is answered at once, by the accepting
+    thread, which never waits for a slot."""
     daemon_threads = True
     request_queue_size = LISTEN_BACKLOG
+
+    def __init__(self, *args):
+        self._slots = threading.BoundedSemaphore(CONNECTIONS_MAX)
+        super().__init__(*args)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            try:    # a new connection's send buffer is empty, so this never blocks
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n"
+                                b"Content-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(FULL), FULL))
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:    # no thread started, so none gives the slot back
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
+class _UnixServer(_Threaded, socketserver.UnixStreamServer):
     full = True
 
     def __init__(self, path, engine, config, clock):
@@ -1619,14 +1726,11 @@ class _UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             pass
 
 
-class _TCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
-    daemon_threads = True
-    request_queue_size = LISTEN_BACKLOG
+class _TCPServer(_Threaded, socketserver.TCPServer):
     allow_reuse_address = True
     full = False
 
     def __init__(self, address, engine, config, clock):
-        # No cap on connections at once: its one client sends about ten events a day, and IDLE_S frees a stuck one
         self.engine, self.config, self.clock = engine, config, clock
         self.doors = {}
         host = address[0].strip("[]")
@@ -1648,13 +1752,23 @@ def socket_in_use(path):
 
 
 def make_servers(engine, config, *, clock=time.time):
-    """The unix-socket server on config.socket and, when config.events_listen is set, the loopback
-    listener (health and events only). Not started: the caller runs serve_forever on each."""
+    """The unix-socket server on config.socket and, when there is one, the loopback listener (make_events_server). Not
+    started: the caller runs serve_forever on each."""
     servers = [_UnixServer(config.socket, engine, config, clock)]
-    if config.events_listen:
-        try:
-            servers.append(_TCPServer(tuple(config.events_listen), engine, config, clock))
-        except BaseException:
-            servers[0].server_close()
-            raise
-    return servers
+    events = make_events_server(engine, config, clock=clock)
+    return [*servers, events] if events else servers
+
+
+def make_events_server(engine, config, *, clock=time.time):
+    """The loopback listener on config.events_listen (health and events only), or None with none asked for, or when its
+    address can't be had now (another program holds the port): `engine.events_error` then says so on the housekeepd
+    card. The page, the pushes and every check work without it, so it never keeps the daemon from starting."""
+    if not config.events_listen:
+        return None
+    try:
+        server = _TCPServer(tuple(config.events_listen), engine, config, clock)
+    except OSError as e:
+        engine.events_error = "%s:%d: %s" % (*config.events_listen, e.strerror or e)
+        return None
+    engine.events_error = ""
+    return server

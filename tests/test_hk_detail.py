@@ -54,7 +54,7 @@ class Runner:
     def __init__(self, clock):
         self.clock, self.calls, self.exit, self.extra, self.down, self.during = clock, [], 0, "", set(), None
 
-    def __call__(self, tool, host, args, detail, *, lib_dirs, env, on_output=None):
+    def __call__(self, tool, host, args, detail, *, lib_dirs, env, on_output=None, **kw):
         self.calls.append((tool.name, host.name, dict(args), detail))
         during, self.during = self.during, None
         if during:
@@ -131,9 +131,29 @@ def test_report_detail_fences_what_it_is_given_and_drops_nothing_else():
     out = io.StringIO()
     r.emit(out)
     text = out.getvalue()
-    assert text.startswith("2 files\n\n```detail\n| a | b |\n|---|---|\n| 1 | 2 |\n```\n\n````detail\nhas ``` a fence:")
-    assert [s.kind for s in blocks.segments(text)] == ["markdown", "detail", "detail", "status"]
+    assert text.startswith("2 files\n\n```status\nwarn [k] x\n```\n\n"
+                           "```detail\n| a | b |\n|---|---|\n| 1 | 2 |\n```\n\n````detail\nhas ``` a fence:")
+    assert [s.kind for s in blocks.segments(text)] == ["markdown", "status", "detail", "detail"]
     assert blocks.drop_detail(text).split() == ["2", "files", "```status", "warn", "[k]", "x", "```"]
+
+
+def test_a_cut_takes_the_detail_and_leaves_what_housekeepd_acts_on():
+    r = hktool.Report()
+    r.md("2 files")
+    r.detail("x" * 100 + "\n")
+    r.status("warn", "x", key="k", kind="security")
+    r.metric("known", 2)
+    r.action("Look", "t", {}, for_key="k")
+    r.detail("y" * 100)
+    out = io.StringIO()
+    r.emit(out)
+    text = out.getvalue()
+    p = blocks.parse(text[:text.index("x" * 100) + 50])    # cut inside the first detail block
+    assert [f.key for f in p.findings] == ["k"] and p.metrics == {"known": 2.0} and [a.label for a in p.actions] == ["Look"]
+    r.md("more")
+    more = io.StringIO()
+    r.emit(more)
+    assert more.getvalue() == "more\n"    # printed once
 
 
 def test_the_terminal_draws_a_detail_block_in_place():
@@ -144,9 +164,10 @@ def test_the_terminal_draws_a_detail_block_in_place():
     assert blocks.parse(text).findings == [] and blocks.parse(text).actions == []    # none of it is the card's
     lines = [t for t, _ in term.stream_lines(text, 80)]
     assert lines[:2] == ["card", "By package"] and "kev: 1412 entries" in lines
-    # drawn as a live detail run shows them: status lines, the action's hk line, one inside another in place too
-    assert "● a finding inside the detail" in lines and "● inner one" in lines and "[Look again] hk run cve" in lines
-    assert not any("detail" in t for t in lines if t != "● a finding inside the detail")    # no fence line shows
+    # drawn as a live detail run shows them: status lines, the action's hk line; one inside another is text
+    assert "● a finding inside the detail" in lines and "[Look again] hk run cve" in lines
+    assert "warn [in] inner one" in lines and "● inner one" not in lines
+    assert not any("detail" in t for t in lines if t != "● a finding inside the detail")    # no detail's fence line shows
 
 
 # -- the engine -------------------------------------------------------------------------------------------------------

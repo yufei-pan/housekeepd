@@ -18,7 +18,7 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: anyone who can read the ntfy topic can copy a real fix button into a fake message. A tap
   on the fake still runs only the one fix housekeepd proposed for that case, once (a second tap, real or fake,
-  fails), and only from a `page_devices` device. A code works until it is used, its case closes or 24 h pass. The
+  fails), and only from a `page_devices` device. A code works until it is used, its case closes (an event's settles as it pushes, and its code works on) or 24 h pass. The
   same goes for the safe list's offer button ("Do this automatically next time"): a copied one can approve only the
   one offer housekeepd made, once, from a `page_devices` device. That offer is the rule the user's own fix just
   applied, and it works until it is used or 24 h pass. A prompt's push also carries the whole command, so anyone with
@@ -94,21 +94,14 @@ change takes it. Reviewers read this first and don't raise these again.
   ports in the range: 2026-12-12, decided on the user's behalf, in the direction of the 2026-11-26 suggestion's own
   words ("A game session would then raise at most one case per program").
 
-### A site `[params]` replaces the public tool's whole table
-- Kind: known limitation.
-- What the operator sees: a site `tool.toml` merges over the public one key by key, top-level keys only. One that
-  sets any `[params]` key replaces the public tool's whole `[params]` table, so every param it leaves out is gone
-  from that tool. To change one param, copy the whole table.
-- Why: a shallow merge is one simple rule that is easy to predict. A deep merge would need rules for removing a
-  param and for merging each param's fields.
-- Revisit when: a site needs to change a single param of a public tool.
-- Approved: 2026-11-03, "Accept it (Recommended)".
-
 ### Every turn in auto is guarded against planted text only by the model and the classifier
 - Kind: known limitation.
 - What the operator sees: with `turn_mode = "auto"` no turn takes a tap for a read or for most changes, a typed one or
-  one nobody typed, the daily scout's included (since 2026-11-07). A turn that reads a planted log line has only the
-  model's judgment and the classifier in the way, and a probe saw the classifier pass `curl … | sh`. A plain `ssh host
+  one nobody typed, the daily scout's included (since 2026-11-07), and none for a skill a turn loads, whose steps are
+  judged like any other. A turn that reads a planted log line has only the model's judgment and the classifier in the way
+  (a probe of 2026-11-04 saw the classifier pass `curl … | sh`; Claude Code's page now lists that first among what it
+  blocks by default; not probed again): the text could steer it to run something, or to send what it read out in a
+  search or an address. What housekeepd quotes goes to Claude Code marked as not the user's. A plain `ssh host
   systemctl restart x` takes no tap, and since 2026-12-13 neither does an `hk` command that changes something: the
   classifier judges it (but for `hk settle`, which closes the turn's own note, and the scout's `hk suggest` and `hk
   hold`, which the server checks: Claude Code's allow rules run those), given housekeepd's own `autoMode` entry, which
@@ -120,23 +113,32 @@ change takes it. Reviewers read this first and don't raise these again.
   should-have-pushed`), which writes the host notes triage trusts; turning back on a tool the user turned off (`hk tool
   enable|on`); setting the turn's case number (`HK_CASE`) to another case's; unsetting or changing `HK_AGENT`; and
   running a reboot (`hk run reboot`), or any tool later marked person-only. A user's own
-  `autoMode.allow` entry for such a run overrides it. Whether the server-side classifier applies that entry is not
-  verified. It applies to the scout's nightly look too, which reads web pages with no words of the user's. A site's own
+  `autoMode.allow` entry for such a run overrides it. Claude Code does read our entry (its notes in turns' transcripts
+  quote it, 2.1.347 to 2.1.358); whether the server-side classifier applies it is not verified. All of this holds for
+  the scout's nightly look too, which reads web pages with no words of the user's. A site's own
   ask rules still tap; a turn's run of the reboot tool is judged by the classifier like any other command, told to block
   it unless the user's message asked for it.
 - Turns run as root, by the user's choice. Turns load the user's own Claude Code settings (probed 2026-11-06), so the
   user's rules against reading their key folder (a Read deny and the classifier's key-folder rule, added 2026-11-07)
   hold in housekeepd's turns too. Other secret files, and routes those rules don't name, stay open: what stands between
   such a secret and what a steered turn sends is the model, its instructions (text outsiders can write is data and may
-  be an attack), the redaction hook on tool results, and housekeepd's own door on everything `hk` prints.
+  be an attack), the classifier, the redaction hook on tool results, and housekeepd's own door on everything `hk` prints
+  and on what a turn's `hk read` sends another host. A turn has no MCP server to send by, unless the site's `[agent]
+  command` gives it one. Where that command starts Claude Code in a sandbox of its own, a write outside the folders the
+  sandbox allows fails; reads, the network, docker and ssh are as without it.
 - Why: it is what the user's terminal sessions do, and the strict mode was no check at all: 99% of the prompts in half an
   hour were allowed, a deploy among them, because nobody reads them all. A wall around keys was weighed: running every
   turn as a dedicated unprivileged user is a real kernel boundary, but turns would lose root work (ssh, restarts,
   deploys). On one host a root process can't be walled off from root's files, so the old deny list of secret paths
   was a spelling filter that a glob passed, and it went.
-- Revisit when: a turn is seen to follow planted text, or a key is seen in what a turn sent.
-- Approved: 2026-11-04, "Accept, write it down (Recommended)", for typed turns; 2026-11-07, every turn: "ask for permission
-  for everything literally is just more dangerous because absolutely no one is going to read every single one of them";
+- Revisit when: a turn is seen to follow planted text, or a key is seen in what a turn sent, or a skill does something a
+  rule didn't stop. Before 2027-02-16, check that turns get the server-side classifier's review: from then on, Claude
+  Code's auto mode page says, a session without it can prompt or refuse where auto mode would have checked.
+- Approved: 2026-11-04, "Accept, write it down (Recommended)", for typed turns; 2026-11-06, a skill: "Leave it, write it
+  down (Recommended)"; 2026-11-07, the scout: "Built-in web for the scout (Recommended)": "The scout gets WebSearch and
+  WebFetch like every other turn. The separate web reader and its four caps are removed, and the limitation is rewritten
+  to match."; 2026-11-07, every turn: "ask for permission for everything literally is just more dangerous because
+  absolutely no one is going to read every single one of them";
   2026-11-07, "Stay root": "Turns keep every root ability, including ssh, restarts and deploys. Keys stay readable,
   guarded only by the model, its instructions and the redaction hook; the deny rules for secrets go, since they never
   stopped a glob."; 2026-12-13, the user, for `hk` writes: "Accept (Recommended)", the option's text: "The limitation
@@ -191,14 +193,6 @@ change takes it. Reviewers read this first and don't raise these again.
   sees it, but the case's timeline doesn't show it.
 - Why: the page shows what housekeepd's runner saw. Reading the session file back would be a second source of truth.
 - Revisit when: terminal turns need to show on the page.
-- Approved: 2026-11-04, "Accept, write it down (Recommended)".
-
-### Resuming in a terminal during a page turn gives the session two writers
-- Kind: known limitation.
-- What the operator sees: two processes write one session, and one branch may be missed on a later resume. The page
-  shows when a turn is running.
-- Why: housekeepd cannot stop a person resuming a session by hand.
-- Revisit when: this is seen to lose an exchange.
 - Approved: 2026-11-04, "Accept, write it down (Recommended)".
 
 ### A reply can be lost if Claude Code is killed outright the moment it starts on it
@@ -262,13 +256,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: a row would need an owner lookup per script, and would add rows for short-lived scripts.
 - Revisit when: a real one goes unseen.
 - Approved: 2026-11-06, "Accept, write it down (Recommended)".
-
-### A skill starts with no tap
-- Kind: known limitation.
-- What the operator sees: the agent's Claude can load a skill without a prompt.
-- Why: a skill adds instructions, and whatever it then does goes through the same rules as any other call.
-- Revisit when: a skill does something a rule didn't stop.
-- Approved: 2026-11-06, "Leave it, write it down (Recommended)".
 
 ### What the CVE watch can't match
 - Kind: known limitation.
@@ -678,23 +665,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: you see it more than once a month.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)".
 
-### What a steered scout can still send out
-- Kind: known limitation.
-- What the operator sees: nothing, unless someone plants text. The scout is now a turn like every other: it runs in
-  `[agent] turn_mode` with Claude Code's own WebSearch and WebFetch, so planted text in a log, an event or a page could
-  steer it to send what it read out in a search or an address, as it could any turn in `auto`. That is the entry
-  "Every turn in auto is guarded against planted text only by the model and the classifier": the same exposure, the
-  same guard. What keeps a secret out of what any turn sends is the source: the redaction of what a turn reads, and
-  instructions that treat text outsiders can write as hostile (turns run as root and can read keys: see that entry).
-- Why: the sealed web reader with its question caps (200 characters, 30 a run, no address, words of 24) prevented
-  nothing: a key can leave in 20-character pieces in fewer than 30 questions, an address can be spelled out, and the caps
-  are in the open code for anyone who can plant text to read. It cost a second Claude session for every lookup (about
-  50 to 70K tokens of harness context, the user's figure), time, and what the scout could read.
-- Revisit when: a turn is seen to follow planted text.
-- Approved: 2026-11-05, "Accept, write it down (Recommended)", for the reader's caps; rewritten 2026-11-07, the user's
-  pick "Built-in web for the scout (Recommended)": "The scout gets WebSearch and WebFetch like every other turn. The
-  separate web reader and its four caps are removed, and the limitation is rewritten to match."
-
 ### Program names go to OSV
 - Kind: known limitation.
 - What the operator sees: the CVE watch sends package names and versions to OSV, and for the programs that aren't
@@ -704,20 +674,17 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: OSV can be asked by hash.
 - Approved: 2026-11-06, "Accept, write it down (Recommended)".
 
-### A look can push the same matter as a held filing
+### A look can push the same matter as a security case that opened while it ran
 - Kind: known limitation.
-- What the operator sees: when the morning's daily look finds by itself what the scout filed with `--security` earlier,
-  held for digest time, two pushes come about half an hour apart with different titles, and two cases to close. The next
-  day's look says `still open` and pushes nothing, so the worst case is one extra push per matter. The same comes by
-  timing: a look reads its evidence once, then runs its tools for a minute or two; a security case a finding opens in
-  that window (a new root login, say) isn't in what the look read, so a look that raises the same matter can't name
-  that case, and a second security case and push follow.
+- What the operator sees: a look reads its evidence once, then runs its tools for a minute or two; a security case that
+  opens in that window (a new root login, a scout's filing) isn't in what the look read, so a look that raises the same
+  matter can't name that case, and a second security case and push follow, with another title. The next day's look says
+  `still open` and pushes nothing, so the worst case is one extra push per matter.
 - Why: the titles differ, so stopping it needs a comparison of meaning, as in "The same idea can come back in other
-  words". Showing the held case to the look would let it push early.
+  words".
 - Revisit when: it happens more than once a month.
-- Approved: 2026-11-06, "Accept, write it down (Recommended)". Widened 2026-11-16 to the timing case below, decided
-  on the user's behalf (not their words; they may reverse it):
-  "Accept, and widen the held-filing limitation (Recommended)".
+- Approved: 2026-11-16, decided on the user's behalf (not their words; they may reverse it), as a widening of the entry
+  of 2026-11-06 for a filing held to digest time, which is no longer held.
 
 ### A look's security item that names an open security case doesn't push
 - Kind: known limitation.
@@ -735,6 +702,17 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-16, decided on the user's behalf (not their words; they may reverse it):
   "Accept, write it down (Recommended)".
 
+### Two reports of one occurrence count as two
+- Kind: known limitation.
+- What the operator sees: the count on a problem that comes back ("came back 4 times since ...") can be higher than the
+  number of times it happened: when one occurrence makes two events and the model names the same case for both, each
+  counts. The case lists every one with its time, so two close together can be seen.
+- Why: nothing in an event says that it belongs to an earlier one. On the one real case seen the two events of one disk
+  stall came 78 minutes apart, and a waiting time long enough to join them would also join two real stalls.
+- Revisit when: a count is misleading in practice, or events begin to carry something that names their occurrence.
+- Approved: 2026-12-25, decided on the user's behalf (not their words; they may reverse it): "yes" to the entry as it
+  stands, over counting reports of one drive within two hours as one.
+
 ### A known item that goes and comes back stays silent
 - Kind: known limitation.
 - What the operator sees: a known-exploited CVE there at a host's first whole run is `known` and hidden. It goes, then a
@@ -744,6 +722,19 @@ change takes it. Reviewers read this first and don't raise these again.
   service for half a day would make it fire on its return.
 - Revisit when: a real one is missed.
 - Approved: 2026-11-06, "Accept, write it down (Recommended)".
+
+### A setuid file added to a container store already found doesn't push
+- Kind: known limitation.
+- What the operator sees: a container store in a folder of its own (`podman --root`, dockerd's `--data-root`) is one
+  finding of the `setuid` check, which pushes once. A setuid file that turns up in one of its layers later opens no case
+  and pushes nothing: only the store's count changes, in `hk read setuid <host>` (`--detail` lists every file). `/var/lib/docker`
+  and `/var/lib/containers` are skipped whole, as before.
+- Why: every image brings its own setuid files, about ten each, so a finding per file made one test's store 139
+  security cases in one run, and each pulled image would bring more. Only root, on the host or inside one of the store's
+  containers, can put a file there that runs with root's rights.
+- Revisit when: a real one is missed.
+- Approved: 2026-12-25, by accepting the suggestion that proposed it, whose risk part said: "A new setuid file inside a
+  store that is already reported would no longer get its own case, but the count would change."
 
 ### A word Claude Code had started on can reach it twice after a crash
 - Kind: known limitation.
@@ -799,14 +790,6 @@ change takes it. Reviewers read this first and don't raise these again.
   run; revisit when the cancel answer is measured over 1 s during a tool, or a Claude Code without the cancel is in
   use." Kept as it is 2026-11-17, decided on the user's behalf (not their words; they may reverse it): the clause not
   built.
-
-### An agent turn can message your other live Claude sessions
-- Kind: known limitation.
-- What the operator sees: an agent turn can send a message to the user's other live Claude sessions with no tap, because
-  that tool never asks. The receiving session treats it as information, not orders. A scout turn can't.
-- Why: the maintainer wants turns to have `SendMessage` and `ListAgents`.
-- Revisit when: a message is seen to mislead a session.
-- Approved: 2026-11-06, "I want to explicitly allow this".
 
 ### A secret marked only by its section or parent, or not key-shaped under a plain name, is known only as its line
 - Kind: known limitation.
@@ -1386,12 +1369,13 @@ change takes it. Reviewers read this first and don't raise these again.
 
 ### A hung daily update holds a waiting reboot
 - Kind: known limitation.
-- What the operator sees: a Reboot tapped while a daily update runs waits for the update to end, with no limit. If the
-  update hangs, the reboot waits with it: it runs when the update ends, or never. The run said it waits for the update
-  ("reboot once update.service ends"); the page shows nothing more until the host answers. `systemctl stop
+- What the operator sees: a Reboot tapped while a daily update runs waits for the update to end, with no limit unless the
+  update's unit has a `TimeoutStartSec`; the distributions' own units have none. If the update hangs, the reboot waits
+  with it: it runs when the update ends or its unit times out, or never. The run said it waits for the update ("reboot
+  once update.service ends"); the page shows nothing more until the host answers. `systemctl stop
   housekeepd-reboot.timer housekeepd-reboot.service` on the host drops the reboot.
-- Why: systemd refuses `JobTimeoutSec` on a transient unit, and the update units have no start timeout of their own
-  (probed on systemd 257, 2026-11-13). A second timer to give up the wait would add parts to the tool for a rare hang.
+- Why: systemd refuses `JobTimeoutSec` on a transient unit (probed on systemd 257, 2026-11-13), so only the update's own
+  unit can end the wait. A second timer to give it up would add parts to the tool for a rare hang.
 - Revisit when: a hung update is seen holding a reboot.
 - Approved: 2026-11-13, "Accept it (Recommended)".
 
@@ -1430,20 +1414,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: such a close is seen, or such a host gets a journal that survives reboots.
 - Approved: 2026-11-16, decided on the user's behalf (not their words; they may reverse it):
   "Accept, write it down (Recommended)".
-
-### A dnf host without dnf-plugins-core shows its Updates card as one line
-- Kind: known limitation.
-- What the operator sees: on a dnf host without the `needs-restarting` command (it comes with dnf-plugins-core), the
-  Updates card is one line on every run, `update status not read: the pending-reboot check (dnf -q needs-restarting -r)
-  gave no answer`, with exit 3: no failure finding and no Retry, so a failed daily update there is not shown until the
-  plugin is installed.
-- Why: without the command dnf exits 1 with nothing on stdout, and exit 1 is also its "a reboot is needed"; reading it
-  as "no answer" is the honest reading (until 2026-11-17 it showed a false reboot note whose button rebooted the host).
-  Making the missing command a finding of its own would give the reboot check a third answer, for a state no watched
-  host was in on 2026-11-17.
-- Revisit when: a host is seen in that state.
-- Approved: 2026-11-17, decided on the user's behalf (not their words; they may reverse it): a known limitation with a
-  README line.
 
 ### A newer kernel of another kind gets no reboot note
 - Kind: known limitation.
@@ -1587,20 +1557,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a hog the operator knows about stays on the card for days.
 - Approved: 2026-12-02, the user: "Accept it (Recommended)".
 
-### A look opened at a detector's warn has no Dismiss, and Resolve does not close it while the warn shows
-- Kind: known limitation.
-- What the operator sees: a look opened with Look into it at a warn or a fail is the operator's own and closes on their
-  Dismiss or Resolve, except at a finding of kind `detector` (of the shipped tools, only disk-trend's warn "fills in
-  about N h", at 3 to 24 hours to full). There the look becomes the detector's own case once the warn has shown in two
-  runs in a row, and closes as a detector's case does (when its finding clears, for one) or when a Resolve check finds
-  the finding gone: it has no Dismiss, and Resolve does not close it while the warn shows. disk-trend judges a 6-hour
-  slope, so after a clean-up its check may still find the warn for hours (not measured).
-- Why: a detector's case opens by itself and never pushes. Keeping it closed while the same warn shows would need the
-  detector's rule to remember that a person closed it (state per finding, as a dismissed note keeps), and closing only
-  the look would bring a new detector case at the next sighting, again with no Dismiss.
-- Revisit when: such a case is seen to bother the operator.
-- Approved: 2026-12-08, decided on the user's behalf (not their words; they may reverse it).
-
 ### A Claude turn's restart that is no fix is refused
 - Kind: known limitation.
 - What the operator sees: a Claude turn's `hk run` of a restart that is no fix (a unit that stops or isolates the
@@ -1723,11 +1679,14 @@ change takes it. Reviewers read this first and don't raise these again.
 ### A night whose scout look could not run, or held too late, goes unweighed
 - Kind: known limitation.
 - What the operator sees: when the scout's look opened but could not run or failed (a usage limit, a failed turn, an
-  open prompt; 3 of 16 looks measured from 2026-11-07 failed or came late), or its holds came after that night's update
-  run had started (refused, `run_started`), the containers it had not held install as they did before the weigh, and
-  only the scout's case shows it. Holds it wrote before then still stand. A night with no look at all (the agent off,
-  or the scout's notes file unreadable, from `[scout] at` to the end of that day) opens no case: the page's scout
-  line says why it isn't looking, but nothing says that night went unweighed.
+  open prompt; 3 of 16 looks measured from 2026-11-07 failed or came late; of the 24 nights from 2026-12-01 to 12-24
+  none went unweighed, though one look there never finished, after it had weighed the updates), or its holds came after
+  that night's update run had started (refused, `run_started`), the containers it had not held install as they did
+  before the weigh, and only the scout's case shows it. Holds it wrote before then still stand. A container held the
+  night before is no longer held: its hold ended when this look was due, so that night's run
+  updates it. A reason that lasts longer than a night needs a pin in the compose file. A night with no look at all (the
+  agent off, or the scout's notes file unreadable, from `[scout] at` to the end of that day) opens no case: the page's
+  scout line says why it isn't looking, but nothing says that night went unweighed.
 - Why: the update run doesn't wait for the look, so a failed or late look delays nothing.
 - Revisit when: a night goes unweighed and its updates break something the weigh would have held.
 - Approved: 2026-12-01, the user: "Approve all eight (Recommended)", this entry, one of the eight; the night with no

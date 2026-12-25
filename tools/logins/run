@@ -6,7 +6,8 @@ can log a line tagged sshd, so without it `logger -t sshd "Accepted ..."` would 
 Each (user, address) is a security finding; housekeepd's baseline makes the pairs of the first complete run known
 (hidden: known=hide) and pushes a pair it has not seen before. The text names the newest login of the pair.
 
-Exit 3 (incomplete) when journalctl times out; any other journalctl failure fails the run."""
+The journal is read newest first, so where journalctl runs out of its time the oldest lines are the ones missing. Exit 3
+(incomplete) then; any other journalctl failure fails the run."""
 import datetime
 import re
 import sys
@@ -48,7 +49,7 @@ def logins(text):
 def main(argv=None, run=run_cmd, out=None, now=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     now = time.time() if now is None else now
-    cmd = ["journalctl", "--no-pager", "-o", "short-unix", "--since", "@%d" % int(now - WINDOW_S),
+    cmd = ["journalctl", "--no-pager", "-r", "-o", "short-unix", "--since", "@%d" % int(now - WINDOW_S),
            "SYSLOG_IDENTIFIER=sshd", "SYSLOG_IDENTIFIER=sshd-session", "_UID=0"]
     rc, text, err = run(cmd, timeout=TIMEOUT_S)
     timed_out = rc == 124

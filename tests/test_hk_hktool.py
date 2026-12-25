@@ -4,6 +4,7 @@ import fcntl
 import io
 import json
 import os
+import random
 import signal
 import subprocess
 import sys
@@ -32,7 +33,7 @@ def test_report_emits_blocks_in_order():
     r.status("ok", "inverter fine")
     r.chart({"metric": "power.pack_v", "since": "24h"})
     r.metric("cell_v", 3.5)
-    r.action("Restart smbd", "unit-restart", {"host": "hub", "unit": "smbd"}, for_key="pack")
+    r.action("Restart smbd", "unit-restart", {"unit": "smbd"}, for_key="pack")
     r.action("Other", "t", {})
     text = emit(r)
     assert [s.kind for s in segments(text)] == ["markdown", "log", "chart", "status", "metrics", "action", "action"]
@@ -40,7 +41,7 @@ def test_report_emits_blocks_in_order():
     assert [(f.level, f.key, f.text) for f in p.findings] == [("warn", "pack", "pack low"), ("ok", None, "inverter fine")]
     assert p.metrics == {"pack_v": 52.1, "cell_v": 3.5}
     assert p.charts == [{"metric": "power.pack_v", "since": "24h"}]
-    assert p.actions == [Action("Restart smbd", "unit-restart", "hub", {"unit": "smbd"}, "pack"), Action("Other", "t", None, {}, None)]
+    assert p.actions == [Action("Restart smbd", "unit-restart", {"unit": "smbd"}, "pack"), Action("Other", "t", {}, None)]
     assert p.bad_lines == []
 
 
@@ -312,6 +313,13 @@ def test_cell_neutralises_braces_so_a_name_cannot_forge_a_span():
     assert strip_spans(hktool.color("warn", cell("{{ok:x}}"))) == "{ {ok:x} } "    # hkcore's own reading
 
 
+def test_cell_leaves_no_link_or_image():
+    assert cell("[Log in](https://example.net/)") == "[Log in] (https://example.net/)"
+    assert cell("![x](a.png) [y](//example.net)") == "![x] (a.png) [y] (//example.net)"
+    assert cell("a[0]\x00(b) c](d](e") == "a[0] (b) c] (d] (e"
+    assert cell("a[0] = f(x)") == "a[0] = f(x)"
+
+
 def test_only_color_is_public_and_status_reads_spans_as_hkcore_does():
     assert not hasattr(hktool, "strip_spans") and not hasattr(hktool, "SPAN_LEVELS")
     text = "a {{warn:b c}} {{OK:d}} {{ warning :w}} {{Error:e}} {{pink:e}} {{warn:}} {{warn:f"
@@ -416,6 +424,8 @@ def test_mask_cmdline_user_password_and_nested_assignments():
     assert mask_cmdline(["curl", "--data=password=pw", "-e", "SECRET=s"]) == "curl --data=password=*** -e SECRET=***"
     assert mask_cmdline(["app", "--password", "--api-key", "sk-1"]) == "app --password --api-key ***"
     assert mask_cmdline(["curl", "https://u:p@ss@h/x", "ftp://a:b@c"]) == "curl https://u:***@h/x ftp://a:***@c"
+    assert mask_cmdline(["x", "--db=postgresql+psycopg2://u:p@h/d", "coap+tcp://a:b@c/d://e:f@g", "a://b", "://a:b@c"]) == \
+        "x --db=postgresql+psycopg2://u:***@h/d coap+tcp://a:***@c/d://e:***@g a://b ://a:b@c"
 
 
 def test_mask_cmdline_sees_through_quotes_and_keeps_them():
@@ -452,6 +462,42 @@ def test_mask_cmdline_is_one_cell_and_cut():
     long = mask_cmdline(["x" * 200])
     assert len(long) == 120 and long.endswith("…")
     assert len(mask_cmdline(["x" * 200], limit=40)) == 40
+
+
+def cpu(f):
+    """The least CPU time of three runs of f: this process's own, so a busy host doesn't count, only a slower clock."""
+    best = []
+    for _ in range(3):
+        t0 = time.process_time()
+        f()
+        best.append(time.process_time() - t0)
+    return min(best)
+
+
+@pytest.mark.parametrize("piece", ["a.", "a://", "a://b:", "a ", ":", "'", "--a=", "{", "](", "\x01 "], ids=repr)
+def test_masking_a_long_argument_costs_no_more_than_its_length(piece):
+    # four times the text: linear is 4 times the time, and a pattern that costs the square 16; 8 is halfway
+    n = 16384 // len(piece)    # 64 KiB at the larger size, the most read_cmdline gives
+    assert cpu(lambda: mask_cmdline(["x", piece * n * 4])) < 8 * cpu(lambda: mask_cmdline(["x", piece * n])) + 0.002
+    # the 2 ms: a clock's own steps on the shortest ones, which take well under one
+
+
+def test_mask_cmdline_reads_no_word_past_its_cut(monkeypatch):
+    seen, real = [], hktool._mask_word
+    monkeypatch.setattr(hktool, "_mask_word", lambda raw, pending: seen.append(raw) or real(raw, pending))
+    assert mask_cmdline(["x"] + ["-a"] * 20000, 60) == ("x" + " -a" * 20000)[:59] + "…"
+    assert len(seen) <= 61    # a word shows a character at least
+    seen.clear()
+    assert mask_cmdline(["x", "\x01 " * 20000, "y"], 60) == "x" and len(seen) <= 61    # one that shows none counts too
+
+
+def test_mask_cmdline_cuts_as_the_whole_line_would_be_cut():
+    rng = random.Random(1)
+    words = ["--password", "Bearer", "a", "x" * 30, "TOKEN=t", "https://u:p@h/", "-u", "a:b", "'q r'", "|", "{{", "\ta\nb", "é"]
+    for _ in range(2000):
+        argv = [rng.choice(words) for _ in range(rng.randrange(40))]
+        limit = rng.choice((5, 40, 160))
+        assert mask_cmdline(argv, limit) == cell(" ".join(hktool._masked_words(argv)), limit)
 
 
 def test_block_cleans_control_characters(capsys):    # a newline or a tab in a field: one row, five fields

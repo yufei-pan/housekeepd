@@ -3156,7 +3156,7 @@ def test_runs_on_python_39(tmp_path, fake):
         "dpkg-query -L": "/usr/lib/systemd/systemd\n",
         "apt-cache policy": "",
         "uname -r": RELEASE + "\n",
-        "ss -Hltnup": "",
+        "ss -HltnupS": "",
     }
     shim = textwrap.dedent('''
         import importlib.machinery, importlib.util, sys

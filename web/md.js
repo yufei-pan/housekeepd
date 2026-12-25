@@ -54,7 +54,9 @@ export function esc(s) {
 // or a finding uses these instead -- the page must read tool output exactly as the core does.
 const WS = "\\t-\\r\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
 const WS_RUN = new RegExp(`[${WS}]+`);
-const WS_EDGES = new RegExp(`^[${WS}]+|[${WS}]+$`, "g");
+// Here and below, a run of blanks (or of line ends) that must end the text is looked for from its first character only,
+// so a text is read in one pass.
+const WS_EDGES = new RegExp(`^[${WS}]+|(?<![${WS}])[${WS}]+$`, "g");
 
 export function pyStrip(s) {
   return String(s).replace(WS_EDGES, "");
@@ -82,7 +84,7 @@ export function segments(text) {
   const md = [];
   const flush = () => {
     const body = md.join("\n");
-    if (pyStrip(body)) out.push({ kind: "markdown", info: "", body: body.replace(/^\n+|\n+$/g, "") });
+    if (pyStrip(body)) out.push({ kind: "markdown", info: "", body: body.replace(/^\n+|(?<!\n)\n+$/g, "") });
     md.length = 0;
   };
   const lines = String(text).split(LINES);
@@ -121,35 +123,38 @@ export function segments(text) {
 export class Settler {
   constructor() {
     this.held = "";
-    this.pos = 0;    // where the next unscanned line starts in held
+    this.tail = "";    // its unfinished last line: with the piece that comes, all of it that is read again
     this.fence = null;
   }
 
   feed(piece) {
-    this.held += piece;
-    const stop = this.held.endsWith("\r") ? this.held.length - 1 : this.held.length;    // "\r" may be half of "\r\n"
+    const data = this.tail + piece;
+    const base = this.held.length - this.tail.length;    // where data starts in held
+    this.held += piece;    // added unread: reading held at each piece would cost its whole length each time
+    const stop = data.endsWith("\r") ? data.length - 1 : data.length;    // "\r" may be half of "\r\n"
     const re = /\r\n|\r|\n/g;
-    re.lastIndex = this.pos;
+    let start = 0;
     let settled = 0;
     let m;
-    while ((m = re.exec(this.held)) && m.index < stop) {
-      const line = this.held.slice(this.pos, m.index);
-      this.pos = m.index + m[0].length;
+    while ((m = re.exec(data)) && m.index < stop) {
+      const line = data.slice(start, m.index);
+      start = m.index + m[0].length;
       if (this.fence === null) {
         const o = OPEN.exec(line);
         if (o && !(o[1][0] === "`" && o[2].includes("`"))) this.fence = o[1];
-        else settled = this.pos;
+        else settled = base + start;
       } else {
         const c = CLOSE.exec(line);
         if (c && c[1][0] === this.fence[0] && c[1].length >= this.fence.length) {
           this.fence = null;
-          settled = this.pos;
+          settled = base + start;
         }
       }
     }
+    this.tail = data.slice(start);
+    if (!settled) return "";
     const out = this.held.slice(0, settled);
     this.held = this.held.slice(settled);
-    this.pos -= settled;
     return out;
   }
 
@@ -157,7 +162,7 @@ export class Settler {
   rest() {
     const h = this.held;
     this.held = "";
-    this.pos = 0;
+    this.tail = "";
     this.fence = null;
     return h;
   }
@@ -183,10 +188,10 @@ function imageSrc(src, ctx) {
   return `/out/${ctx.runId}/${m[1]}`;
 }
 
-// A colour span, {{level:text}} (hkcore/blocks.py SPAN): one line, no "}}" inside. The level is read as a status
+// A colour span, {{level:text}} (hkcore/blocks.py SPAN): one line, no "{{" or "}}" inside. The level is read as a status
 // level (any case, the synonyms, spaces around it) or dim. Another level, or a marker that does not close on its
 // line, stays as it is written.
-const SPAN = /\{\{([ \tA-Za-z]+):([^\n\r]+?)\}\}/g;
+const SPAN = /\{\{([ \tA-Za-z]+):((?:(?!\{\{)[^\n\r])+?)\}\}/g;
 
 export function spanLevel(word) {
   return pyStrip(word).toLowerCase() === "dim" ? "dim" : parseLevel(word);
@@ -200,17 +205,24 @@ export function spans(h) {
 }
 
 // Colour spans and emphasis on text that is already markup-escaped: the only tags added are these, around escaped text.
-// Text-only leaves a span's marker as it is written: colour is the page's own voice, not a conversation's.
+// Text-only draws ** alone. A span's marker stays as it is written (colour is the page's own voice, not a
+// conversation's), and so do a single * or _ and __, which a glob or a name holds. A ** or __ that nothing closes takes
+// the rest of its line, as no later one on it can close either (hkcore/term.py _STRONG).
+function strong(h) {
+  return h.replace(/\*\*(?=\S)(?:(.+?)(?<=\S)\*\*|.*)/g, (m, t) => t === undefined ? m : `<strong>${t}</strong>`);
+}
+
 function emphasis(h, ctx) {
-  return (ctx.textOnly ? h : spans(h))
-    .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "<strong>$1</strong>")
-    .replace(/(^|[^\w])__(?=\S)(.+?)(?<=\S)__(?!\w)/g, "$1<strong>$2</strong>")
+  if (ctx.textOnly) return strong(h);
+  return strong(spans(h))
+    .replace(/(^|[^\w])__(?=\S)(?:(.+?)(?<=\S)__(?!\w)|.*)/g, (m, a, t) => t === undefined ? m : `${a}<strong>${t}</strong>`)
     .replace(/(^|[^\w*])\*(?=[^\s*])([^*]*?[^\s*])?\*(?![\w*])/g, (m, a, b) => b === undefined ? m : `${a}<em>${b}</em>`)
     .replace(/(^|[^\w])_(?=[^\s_])([^_]*?[^\s_])?_(?!\w)/g, (m, a, b) => b === undefined ? m : `${a}<em>${b}</em>`);
 }
 
-// The target may hold one level of balanced parentheses, as in CommonMark: [x](javascript:alert(1)) is one link.
-const LINK = /(!?)\[([^\]]*)\]\(\s*((?:[^\s()]|\([^\s()]*\))*)(?:\s+"[^"]*")?\s*\)/g;
+// The target may hold one level of balanced parentheses, as in CommonMark: [x](javascript:alert(1)) is one link. A label
+// holds no bracket: in "[a [b](c)" the link is "b", as in CommonMark.
+const LINK = /(!?)\[([^[\]]*)\]\(\s*(?!\s)((?:[^\s()]|\([^\s()]*\))*)(?:\s+"[^"]*")?\s*\)/g;
 
 // A text between code spans and links, drawn: the emphasis and the spans read it with its BIDI characters as they
 // came (none is a word character, as the U+FFFD that some of them were before), since an escape written first would
@@ -220,6 +232,13 @@ function inlineText(s, ctx) {
   return bidiEscaped(emphasis(markupText(s), ctx));
 }
 
+// A link text-only may draw as one: words to press, no title, and an http(s) target, which stays behind the words (a
+// hover shows it, and on a phone a long press).
+function showsWhole(written, bang, label, target) {
+  return !bang && pyStrip(label) !== "" && /^https?:/i.test(target) && safeHref(target) !== null &&
+    written.slice(written.indexOf("](") + 2).replace(/\s+/g, "") === `${target})`;
+}
+
 function linksAndText(s, ctx) {
   let out = "";
   let last = 0;
@@ -227,6 +246,10 @@ function linksAndText(s, ctx) {
     out += inlineText(s.slice(last, m.index), ctx);
     last = m.index + m[0].length;
     const [, bang, label, target] = m;
+    if (ctx.textOnly && !showsWhole(m[0], bang, label, target)) {    // Claude gets all of it, so the person reads all of it
+      out += esc(m[0]);
+      continue;
+    }
     if (bang) {
       const src = imageSrc(target, ctx);
       out += src ? `<img src="${escMarkup(src)}" alt="${esc(label)}" loading="lazy">` : inlineText(label, ctx);
@@ -239,47 +262,48 @@ function linksAndText(s, ctx) {
   return out + inlineText(s.slice(last), ctx);
 }
 
+// Where the code spans of `s` are, as [start, text start, text end, end]: a run of backticks closes on the next run as
+// long as it, and one that has none stays text (hkcore/term.py _code_spans).
+function codeSpans(s) {
+  const runs = [...s.matchAll(/`+/g)].map((m) => ({ at: m.index, end: m.index + m[0].length }));
+  const later = new Map();    // from the end: the next run of each length
+  for (const run of [...runs].reverse()) {
+    run.close = later.get(run.end - run.at);
+    later.set(run.end - run.at, run);
+  }
+  const out = [];
+  let past = 0;
+  for (const { at, end, close } of runs) {
+    if (at < past || !close) continue;
+    out.push([at, end, close.at, close.end]);
+    past = close.end;
+  }
+  return out;
+}
+
 // Code spans first (their text is never parsed further), then links, images and emphasis around them.
 export function inline(s, ctx = {}) {
   let out = "";
-  let i = 0;
-  let text = "";
-  while (i < s.length) {
-    if (s[i] === "`") {
-      let n = 1;
-      while (s[i + n] === "`") n += 1;
-      const fence = "`".repeat(n);
-      let j = s.indexOf(fence, i + n);
-      while (j !== -1 && s[j + n] === "`") {    // a longer run is not the closer
-        let k = j;
-        while (s[k] === "`") k += 1;
-        j = s.indexOf(fence, k);
-      }
-      if (j !== -1) {
-        out += linksAndText(text, ctx);
-        text = "";
-        let code = s.slice(i + n, j);
-        if (/^ .*[^ ].* $/.test(code)) code = code.slice(1, -1);
-        out += `<code>${esc(code)}</code>`;
-        i = j + n;
-        continue;
-      }
-      text += fence;
-      i += n;
-      continue;
-    }
-    text += s[i];
-    i += 1;
+  let last = 0;
+  for (const [start, from, to, end] of codeSpans(s)) {
+    let code = s.slice(from, to);
+    if (code.startsWith(" ") && code.endsWith(" ") && /[^ ]/.test(code)) code = code.slice(1, -1);
+    out += linksAndText(s.slice(last, start), ctx) + `<code>${esc(code)}</code>`;
+    last = end;
   }
-  return out + linksAndText(text, ctx);
+  return out + linksAndText(s.slice(last), ctx);
 }
 
 // -- block markdown ---------------------------------------------------------------------------------------
 
-const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
-const BULLET = /^\s*([-*+]|\d+[.)])\s+(.*)$/;
+const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/s;    // s: "." takes every character, as in OPEN
+const HEADING_END = /(?<![ \t])[ \t]+(?:#+[ \t]*)?$/;    // the closing #s, and blanks
+// A list item's marker. A number is one a browser draws whole and as it is written: at most two digits, the most that
+// surely fit beside a list (style.css, `.md ol`; a fourth was cut off, on a phone and on a desktop), and no leading
+// zero. Any other stays text.
+const BULLET = /^\s*([-*+]|(?:0|[1-9]\d?)[.)])\s+(.*)$/s;
 const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
-const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+const TABLE_SEP = /^\s*(?:\|\s*)?:?-+:?(?:\s*\|\s*:?-+:?)*\s*(?:\|\s*)?$/;    // hkcore/term.py _TABLE_SEP
 
 function cells(line) {
   let s = line.trim();
@@ -313,7 +337,8 @@ function markdown(body, ctx) {
     para = [];
   };
   const flushList = () => {
-    if (list) out.push(`<${list.tag}>` + list.items.map((x) => `<li>${inline(x, ctx)}</li>`).join("") + `</${list.tag}>`);
+    if (list) out.push(`<${list.tag}>` + list.items.map(([n, x]) => `<li${n}>${inline(x, ctx)}</li>`).join("") +
+      `</${list.tag}>`);
     list = null;
   };
   const flushRows = () => {
@@ -327,7 +352,7 @@ function markdown(body, ctx) {
     if (h) {
       flushAll();
       const level = Math.min(6, h[1].length + 2);    // the page's own h1/h2 come first
-      out.push(`<h${level}>${inline(h[2] || "", ctx)}</h${level}>`);
+      out.push(`<h${level}>${inline((h[2] || "").replace(HEADING_END, ""), ctx)}</h${level}>`);
       continue;
     }
     if (line.trimStart().startsWith("|")) { flushPara(); flushList(); rows.push(line); continue; }
@@ -338,11 +363,11 @@ function markdown(body, ctx) {
       flushPara();
       const tag = /\d/.test(b[1]) ? "ol" : "ul";
       if (list && list.tag !== tag) flushList();
-      if (!list) list = { tag, items: [] };
-      list.items.push(b[2]);
+      if (!list) list = { tag, items: [] };    // items: [the li's attribute, its text]
+      list.items.push([tag === "ol" ? ` value="${b[1].slice(0, -1)}"` : "", b[2]]);    // the number as written
       continue;
     }
-    if (list && /^\s+\S/.test(line)) { list.items[list.items.length - 1] += " " + line.trim(); continue; }
+    if (list && /^\s+\S/.test(line)) { list.items[list.items.length - 1][1] += " " + line.trim(); continue; }
     flushList();
     para.push(line);
   }
@@ -407,7 +432,8 @@ const ERROR = /error|fail|fatal|panic/i;
 
 function logBlock(seg) {
   const title = pySplit(seg.info).slice(1).join(" ");
-  const lines = seg.body.replace(/\n+$/, "").trim() ? seg.body.replace(/\n+$/, "").split("\n") : [];
+  const body = seg.body.replace(/(?<!\n)\n+$/, "");
+  const lines = body.trim() ? body.split("\n") : [];
   const show = (ls) => ls.map((l) => (ERROR.test(l) ? `<span class="err">${esc(l)}</span>` : esc(l))).join("\n");
   let h = `<div class="log">` + (title ? `<div class="log-title">${esc(title)}</div>` : "");
   if (lines.length > LOG_FOLD) {
@@ -446,7 +472,8 @@ function argText(v) {
   return null;
 }
 
-// hkcore/blocks.py _make_action: label and tool required, args flat text, host taken out of args.
+// hkcore/blocks.py _make_action: label and tool required, args flat text. A `host` in args is dropped, in every spelling
+// that hk reads as one: a button runs on the host whose run printed it (actionBlock, ctx.host).
 export function makeAction(item) {
   if (!item || typeof item !== "object" || Array.isArray(item)) return null;
   const { label, tool } = item;
@@ -458,11 +485,9 @@ export function makeAction(item) {
   for (const [k, v] of Object.entries(args)) {
     const s = argText(v);
     if (s === null) return null;
-    clean[k] = s;
+    if (pyStrip(k.split("=")[0]).replace(/^-+/, "").toLowerCase() !== "host") clean[k] = s;
   }
-  const host = clean.host === undefined ? null : clean.host;
-  delete clean.host;
-  return { label: pyStrip(label), tool: pyStrip(tool), host, args: clean };
+  return { label: pyStrip(label), tool: pyStrip(tool), args: clean };
 }
 
 export function actionButton(a) {
@@ -476,7 +501,7 @@ function actionBlock(body, ctx) {
   const items = [];
   const bad = [];
   if (whole !== undefined) {
-    items.push(...(Array.isArray(whole) ? whole : [whole]));
+    for (const item of Array.isArray(whole) ? whole : [whole]) items.push(item);    // no spread: 100k+ arguments throw
   } else {
     for (const line of body.split(LINES)) {
       if (!pyStrip(line)) continue;
@@ -488,8 +513,7 @@ function actionBlock(body, ctx) {
   const buttons = [];
   for (const item of items) {
     const a = makeAction(item);
-    if (a && !a.host && ctx.host) a.host = ctx.host;    // as the core does: the host the output came from
-    if (a) buttons.push(actionButton(a));
+    if (a) buttons.push(actionButton({ ...a, host: ctx.host || null }));    // the host the output came from
     else bad.push(JSON.stringify(item));
   }
   return (buttons.length ? `<div class="actions">${buttons.join("")}</div>` : "") +
@@ -499,14 +523,16 @@ function actionBlock(body, ctx) {
 // -- the whole stream -------------------------------------------------------------------------------------
 
 // ctx: {runId, card, host, textOnly, noButtons}. ctx.worst is set to the worst status level seen ("ok" when there is
-// none). textOnly is for a conversation's words: every fence is plain code, spans stay as written, and with no runId
-// there are no images. noButtons is for output kept in a timeline fold: an action fence is plain code.
+// none). textOnly is for a conversation's words, which a person answers, allows or accepts: nothing in them goes unseen.
+// Every fence is plain code, under its first line's words when it has any; spans, a single * or _ and __ stay as written,
+// and so does an image, or a link with a title, no label or a target that isn't http(s). noButtons is for output kept
+// in a timeline fold: an action fence is plain code.
 export function renderMarkdown(text, ctx = {}) {
   if (!ctx.worst) ctx.worst = "ok";
   const out = [];
   for (const seg of segments(text || "")) {
     if (ctx.textOnly && seg.kind !== "markdown") {
-      out.push(codeBlock(seg.body));
+      out.push((seg.info ? `<div class="log-title">${esc(seg.info)}</div>` : "") + codeBlock(seg.body));
       continue;
     }
     switch (seg.kind) {
@@ -516,7 +542,13 @@ export function renderMarkdown(text, ctx = {}) {
       case "log": out.push(logBlock(seg)); break;
       case "chart": out.push(chartBlock(seg, ctx)); break;
       case "action": out.push(actionBlock(seg.body, ctx)); break;
-      case "detail": if (!ctx.card) out.push(renderMarkdown(seg.body, ctx)); break;    // the detail view's alone
+      case "detail":    // the detail view's alone; one inside another is text
+        if (ctx.card) break;
+        if (ctx.inDetail) { out.push(codeBlock(seg.body)); break; }
+        ctx.inDetail = true;
+        out.push(renderMarkdown(seg.body, ctx));
+        ctx.inDetail = false;
+        break;
       default: out.push(codeBlock(seg.body));
     }
   }
