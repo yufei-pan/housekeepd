@@ -1,5 +1,6 @@
 """The CVE tool (tools/cve/run): what it asks, how it judges, what it prints. A made-up host under a temp root, its
 programs' answers faked, the feeds on loopback (FakeFeeds). No test reaches a real feed, /proc or program."""
+import http.client
 import io
 import json
 import os
@@ -2283,6 +2284,8 @@ def test_a_containers_question_that_fails_costs_that_container_alone(tool, host,
         fake.replies["/v1/querybatch"] = [("pass",)] + [("status", 500)] * 3    # the host's, then the three tries for `a`
     elif how == "too big an answer":
         monkeypatch.setattr(cvefeeds, "BODY_MAX", 1 << 20)
+        monkeypatch.setattr(http.client.HTTPResponse, "read1", http.client.HTTPResponse.read)    # whole reads: the
+        #   count lands on BODY_MAX exactly before it passes it, as a real answer's reads may
         fake.replies["/v1/querybatch"] = [("pass",), ("raw", b" " * ((1 << 20) + 1))]
     else:
         monkeypatch.setattr(tool, "CONTAINERS_S", -1)
@@ -2351,6 +2354,27 @@ def test_a_container_that_cannot_be_asked_about_keeps_its_open_findings(tool, ho
     fake.hits[("Debian:12", "libc6", "2.36-9")] = []    # fixed
     assert runs(1) == {} and open_idents(watch) == {key}    # one run without them: the debounce, as ever
     assert runs(1) == {} and open_idents(watch) == set()
+def test_a_host_record_that_does_not_read_leaves_the_containers_asked(tool, host, fake, watch):
+    """Through the real Engine: a record of the host's that fails must not keep a flaw known to be exploited in a
+    container from opening and pushing. Only the host's batch failing leaves them unasked."""
+    def run():
+        r = go(tool, host, fake)
+        feed(watch, "cve", "hub", [], extra=r.text, step=SIX_H)
+        return r
+
+    docker(host, [])
+    assert run().rc == 0    # the baseline
+    host.package("webd", "1.0-1")
+    fake.hits[(DEBIAN, "webd", "1.0-1")] = ["DSA-5460-1"]    # named by the batch, and there is no record to read
+    docker(host, [ctr("svc", pid=70)])
+    kept(host, "c", 70)
+    libc_on_kev(fake)
+    r = run()
+    assert r.rc == 3 and "a record the batch named is missing" in r.findings["cve:not-asked"].text and r.parsed.unknown == {}
+    wait(watch)
+    assert "cve:kev/container/svc" in open_idents(watch) and kinds(watch) == ["security"]
+
+
 def test_expected_while_a_container_is_not_asked_about_marks_its_whole_finding(tool, host, fake, watch):
     """Through the real Engine: `db`'s own question fails, and the CVE it shares with `a` still prints for it. The open
     finding keeps the one that was not asked about, so an Expected tap then marks both and neither comes back."""
@@ -2382,6 +2406,29 @@ def test_expected_while_a_container_is_not_asked_about_marks_its_whole_finding(t
     assert {i["key"] for i in watch.store.items(state="expected")} == {kev_key("container/db"), kev_key("container/db", B)}
 
 
+def test_the_container_with_the_fewest_packages_is_asked_first(tool, host, fake):
+    """So one with an endless list comes last, with the others already answered."""
+    docker(host, [ctr("a", pid=70), ctr("b", pid=71)])
+    kept(host, "c70", 70)    # libc6 and app
+    kept(host, "c71", 71)
+    (host.root / "containers/c71/var/lib/dpkg/status").write_text(
+        "Package: zlib1g\nStatus: install ok installed\nVersion: 1.0\n")
+    go(tool, host, fake)
+    named = [{q["package"]["name"] for q in batch[:-2]} for batch in fake.batches()[1:]]    # less the two canaries
+    assert named == [{"zlib1g"}, {"libc6", "app"}]
+
+
+def test_each_containers_bytes_are_its_own(tool, host, fake, monkeypatch):
+    """`a`'s two records are each within one answer's size and together over it: that costs `a`, and `db`, asked after it,
+    still has all of its own."""
+    two_containers(host, fake)
+    monkeypatch.setattr(cvefeeds, "BODY_MAX", 1 << 20)
+    big = [dict(record("DSA-%d-1" % n, eco="Debian:12", name="libc6"), details="x" * 600_000) for n in (1, 2)]
+    hit(fake, *big, name="libc6", version="2.36-8", eco="Debian:12")
+    r = go(tool, host, fake)
+    assert r.rc == 0 and set(r.findings) == {kev_key("openssl", B), kev_key("container/db")}
+    assert r.parsed.unknown == {"cve:kev/container/a":
+                                "container a was not asked about: OSV did not answer (the byte budget is spent)"}
 
 
 def test_a_silent_control_with_the_hosts_release_answering_is_exit_0(tool, host, fake):

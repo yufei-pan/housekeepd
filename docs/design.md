@@ -654,15 +654,16 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
 - **A container costs only itself** (`ask_osv`, `ask_containers`). What an image's package list holds is outside text, so
   it shares no request with the host: the host's packages, programs and tools are asked first; then each kept container's
   packages, less those the host or another container holds at the same version, go in a question of their own, with their
-  own bytes (`Feeds.part`: `BODY_MAX`, as much as one answer may be) and 4 minutes for all of them together
+  own bytes (`Feeds.part`: `BODY_MAX`, as much as one answer may be, and one more, so that an answer over it is said as
+  that) and 4 minutes for all of them together
   (`CONTAINERS_S`), the shortest list first. Its release silent beside a control that answers is `no feed for the OS of:
   <name>`; anything else that fails there (its answer too big, the time up, OSV not answering, both canaries silent) is
   `OSV did not answer about <name> (<why>)`, unless other containers' questions told all of it. Both are Not asked, and so
   is a container whose package list isn't there or can't be read (`no package list: <name>`): the run goes on and stays
   whole, with an `unknown` line for the container's group key (**Groups**, below) on every run, so an open finding on it
-  holds: a CVE that was not asked about is not one that went. When OSV didn't answer the host's own question no container
-  is asked: the run is incomplete already. An os-release's version goes into every question, so `hkinv.ecosystem` takes a
-  short one alone.
+  holds: a CVE that was not asked about is not one that went. When the batch of the host's own question wasn't answered
+  no container is asked: the run is incomplete already. A record of the host's that didn't read costs the containers
+  nothing. An os-release's version goes into every question, so `hkinv.ecosystem` takes a short one alone.
 - Not asked is `--detail`'s section, labels first, with every
   label and name, none cut; the card's capped line went with the card's info lines (2026-12-08). The summary counts
   it: `Asked N of M` the packages it leaves out, and `N more not asked` beside it every other thing it names (a label

@@ -777,22 +777,22 @@ def ask_osv(r, kev, kernel):
 
 
 def ask_containers(r, kev):
-    """Each kept container's packages, in a question of its own with its own bytes (BODY_MAX, as much as one answer may be:
-    a hit is an ID and a date, some 80 bytes, and all 2,736 CVEs of the largest host measured, its 20 kept containers'
+    """Each kept container's packages, in a question of its own with its own bytes (BODY_MAX, as much as one answer may be,
+    and one more, so that an answer over it is said as that and not as the bytes spent; a hit is an ID and a date, some 80 bytes, and all 2,736 CVEs of the largest host measured, its 20 kept containers'
     included, are 0.2 MB) and in CONTAINERS_S for them all; those with the fewest packages first, so that one with an
     endless list comes last. A package that the host or another container holds at the same version is asked once. Whatever
     fails there, by the container's own list or OSV's silence, costs that container alone: it was not asked about
-    (`Run.unanswered`), said as for one with no package list, and its `unknown` line holds its open finding. So the run
-    stays whole. When OSV didn't answer the host's own question nothing is asked: that run is incomplete already."""
-    if r.facts.missed("OSV"):
-        return
+    (`Run.unanswered`), said as for one with no package list, and its `unknown` line holds its open finding, every CVE of
+    it, also when another's question put some of them on the card. So the run stays whole. A failed batch of the host's
+    leaves them all unasked (`ask_osv`): that run is incomplete already. A record of the host's that didn't read does
+    not."""
     held = {}
     for s in r.subjects.values():
         for name in s.containers:
             held.setdefault(name, []).append(s)
     ends = time.monotonic() + CONTAINERS_S
     for name, subjects in sorted(held.items(), key=lambda item: (len(item[1]), item[0])):
-        feeds = r.feeds.part(cvefeeds.BODY_MAX, ends)
+        feeds = r.feeds.part(cvefeeds.BODY_MAX + 1, ends)
         try:
             silent = ask_ids(feeds, [s for s in subjects if s.ids is None])
             ask_hits(r, feeds, subjects, kev)
