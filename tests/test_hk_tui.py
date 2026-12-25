@@ -891,11 +891,28 @@ def test_a_sixty_line_confirm_scrolls_and_its_typed_line_shows():
     assert texts(view.frame(app, 80, 24))[-2] == "> y_"
 
 
-def test_the_dashboard_view_is_what_hk_dashboard_draws():
+def test_the_dashboard_view_is_what_hk_dashboard_draws_and_scrolls():
+    """Whole, as `hk dashboard` prints it: fitted to the window it cut its boxes and said "run without -n", where there is
+    no -n, and no key showed the rest."""
     st = status()
-    lines = texts(tui.DashView().frame(_app(st), 120, 30))
-    drawn = term.render_dashboard(st, 120, False, rows=30).rstrip("\n").split("\n")
-    assert lines[:len(drawn)] == drawn and lines[-1] == "Esc back · q quit" and len(lines) == 30
+    st["cards"][0]["sections"][0]["markdown"] = "\n".join("- reading %d" % i for i in range(60))
+    drawn = term.render_dashboard(st, 120, False).rstrip("\n").split("\n")
+    assert len(drawn) > 60
+    view, app = tui.DashView(), _app(st)
+    lines = texts(view.frame(app, 120, 30))
+    assert lines == drawn[:28] + ["… %d more lines" % (len(drawn) - 28), "↑↓ scroll · Esc back · q quit"]
+    seen = set(lines)
+    for _ in range(len(drawn) // 28 + 1):
+        view.key(app, "pgdn")
+        seen |= set(texts(view.frame(app, 120, 30)))
+    assert set(drawn) <= seen and texts(view.frame(app, 120, 30))[-2] == drawn[-1]
+    top = view.top
+    app.status = json.loads(json.dumps(st))    # a refresh keeps the place
+    view.frame(app, 120, 30)
+    view.key(app, "k")
+    assert view.top == top - 1 and "run without -n" not in "".join(seen)
+    view.key(app, "home")
+    assert texts(view.frame(app, 120, 30)) == lines
 
 
 # -- the loop, driven with scripted keys ---------------------------------------------------------------
@@ -1336,8 +1353,8 @@ def _frames():
     return [
         ("list", lambda: lst(st, 0), st, 1, verdict, tui.LIST_KEYS, "> 1 "),
         ("list long", lambda: lst(many, 40), many, 2, verdict, tui.LIST_KEYS, "> 41 "),
-        ("dashboard", tui.DashView, st, 0, None, "Esc back · q quit", None),
-        ("dashboard long", tui.DashView, many, 0, None, "Esc back · q quit", None),
+        ("dashboard", tui.DashView, st, 0, None, "↑↓ scroll · Esc back · q quit", None),
+        ("dashboard long", tui.DashView, many, 0, None, "↑↓ scroll · Esc back · q quit", None),
         ("finding", lambda: item(tui.FindingView(st["findings"][1]), st), st, 1, clipped("finding · gpu1 · updates"),
          tui.ITEM_KEYS, None),
         ("finding long", lambda: item(tui.FindingView(long_f), with_long, mark="2"), with_long, 1,

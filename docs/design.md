@@ -4060,7 +4060,7 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   the notes, housekeepd's agent turns (`claude.agent.turns`), then the other open cases (the page's Cases), each case
   at most once among the case rows (a case shown by its prompt, its turn or its finding has no case row of its own,
   unless it needs you with no prompt waiting: then it is a Needs you row), numbered in that order. The
-  dashboard view is `term.render_dashboard` fitted to the window; a finding's view is its line and the why of its case,
+  dashboard view is `term.render_dashboard` whole, as `hk dashboard` prints it, in the window that scrolls; a finding's view is its line and the why of its case,
   its taps, then its card's section (`term.stream_lines`); a case's is its title and its conversation's state with the
   prompts that wait, whole (`term.prompt_block`, from the detail, never the status's cut copy), its taps, then the rest
   of `cli.case_text`, what `hk show <id>` prints (`f` unfolds its tool outputs). A case is read whole when its view opens

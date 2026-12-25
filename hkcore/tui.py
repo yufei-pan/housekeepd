@@ -49,7 +49,7 @@ HELP = """%s
 A full-screen view of housekeepd for a terminal, kept up to date every 2 s:
   the list      what needs you (prompts, warn and fail findings, cases), the notes, housekeepd's agent turns and the
                 other open cases, each under its own heading (Needs you, Notes, housekeepd's agent, Other open
-                cases). Up/Down or j/k move, Enter opens, d the dashboard, t the tools, q quits.
+                cases). Up/Down or j/k move, Enter opens, d the dashboard (whole, and it scrolls), t the tools, q quits.
   an item       a finding: its line, its taps, then its card. A case: its conversation with the prompts that wait on
                 it, its taps, then what hk show prints. A number (1-9) or Tab marks a tap and Enter sends it: no other
                 key sends anything. A fix button, Expected and a tool that changes something ask once: type y, Enter.
@@ -77,12 +77,13 @@ PASTE_DROPPED = "Pasted text is dropped here: paste into a field."
 ALT_ON, ALT_OFF = "\x1b[?1049h", "\x1b[?1049l"
 PASTE_ON, PASTE_OFF = "\x1b[?2004h", "\x1b[?2004l"    # the terminal marks pasted text, so a paste is never taken for keys
 PASTE_START, PASTE_END = "\x1b[200~", "\x1b[201~"    # the marks, which come around the pasted text
-RAW = "raw"    # a line's style when it is drawn and fitted already (the dashboard's)
+RAW = "raw"    # a line's style when it is painted and as wide as the screen already (the dashboard's)
 NEED, NOTES, TURNS, OTHER = "Needs you", "Notes", "housekeepd's agent", "Other open cases"
 CASE_TAPS = {"resolve": "Resolve", "noise": "Noise", "should-push": "Should have pushed", "expected": "Expected",
              "accept": "Accept", "task": "Make it a task", "dismiss": "Dismiss"}    # the page's words for each verb
 OPEN_TAP = "Open the conversation"
 LIST_KEYS = "↑↓ move · Enter open · d dashboard · t tools · q quit"
+DASH_KEYS = "↑↓ scroll · Esc back · q quit"
 TOOLS_KEYS = "↑↓ move · Enter open its form · Esc back · q quit"    # the form's own keys row says Enter there runs
 FORM_KEYS = "↑↓ field · type to edit · Enter run · Esc back"
 NO_FIELDS_KEYS = "↑↓ scroll · Enter run · Esc back · q quit"    # no typed line: q quits, the arrows scroll
@@ -755,23 +756,24 @@ class ListView(View):
 
 
 class DashView(View):
+    """What `hk dashboard` prints, whole: the window scrolls, so nothing in it is cut to fit."""
+
     def __init__(self):
         super().__init__()
         self._cache = (None, None)
 
     def frame(self, app, width, height):
-        window = max(0, height - 1)
-        rows = window - len(note_rows(self.shown_note(app), width, window))
-        at = (id(app.status), width, rows)
-        if self._cache[0] != at:    # drawn once per status and size: its charts each ask for their history
-            # rows + 1: render_dashboard keeps a line free below the frame it fits
-            text = term.render_dashboard(app.status, width, app.color, history=app.history, rows=rows + 1)
+        at = (id(app.status), width)
+        if self._cache[0] != at:    # drawn once per status and width: its charts each ask for their history
+            text = term.render_dashboard(app.status, width, app.color, history=app.history)
             self._cache = (at, [(line, RAW) for line in text.rstrip("\n").split("\n")])
-        return self.layout(app, [], self._cache[1], None, "Esc back · q quit", width, height)
+        return self.layout(app, [], self._cache[1], None, DASH_KEYS, width, height)
 
     def key(self, app, k):
         if k == "esc":
             app.pop()
+        else:
+            self.scroll_key(k)
 
 
 class ItemView(View):
