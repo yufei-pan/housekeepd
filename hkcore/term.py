@@ -1072,9 +1072,9 @@ def render_dashboard(status, width, color, *, host=None, hide=frozenset(), histo
     takes) keeps only that host's findings and sections; `hide` drops cards by id or tool name. LookupError for a host
     the status does not know. `rows` (the watch view) fits the frame to that many terminal rows: at most rows - 1
     lines, as a frame of `rows` lines scrolls the screen by one through the newline after its last line. The head
-    gives way to the cards (see _head) but keeps half the rows, less its notes; the tallest boxes are cut first, each keeping its
-    header lines and ending with a line saying how many lines it hides; a frame still too tall (a tiny terminal)
-    loses its bottom, its last line saying how many lines are cut."""
+    gives way to the cards (see _head) but keeps half the rows, less its notes; the tallest boxes are cut first, each
+    keeping its header lines and ending with a line saying how many lines it hides; a frame still too tall (a tiny
+    terminal) loses its bottom, its last line saying how many lines are cut."""
     width = max(MIN_WIDTH, width)
     name = None
     if host is not None:

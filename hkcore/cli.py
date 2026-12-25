@@ -599,8 +599,8 @@ def _stop_with_the_terminal_back(signum, frame):
 
 
 def kept_frame(text, why, rows, color):
-    """The last frame drawn, `text`, and under it why the read after it failed: a restart of housekeepd leaves the last answer
-    on screen. A frame that fills the terminal's `rows` gives its last line up for it."""
+    """The last frame drawn, `text`, and under it why the read after it failed: a restart of housekeepd leaves the last
+    answer on screen. A frame that fills the terminal's `rows` gives its last line up for it."""
     lines = text.rstrip("\n").split("\n")[:max(0, rows - 2)]
     why = term.clip(term.safe("hk: %s (trying again)" % why), term_width())
     return "\n".join(lines + [term.paint(why, "yellow", color)]) + "\n"
@@ -789,7 +789,8 @@ def cmd_run(client, argv):
         say(RUN_USAGE + "\n\nRuns the tool on housekeepd and streams its output (rendered on a terminal, raw markdown\n"
             "otherwise or with --raw). A tool that changes something or takes a confirm is run: typing the command is the confirmation,\n"
             "except for a tool only the page runs (hk list says \"page only\"): that one is refused here.\n"
-            + PARAM_HELP + "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument or a tool only the page runs.\n")
+            + PARAM_HELP
+            + "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument or a tool only the page runs.\n")
         return 0
     tool, host, args, detail, raw, _ = parsed
     if "HK_AGENT" in os.environ and not _turn_case():
@@ -809,7 +810,8 @@ def cmd_read(client, argv):
             "with no confirmation, so a tool that takes a confirm is refused. The word after the tool is the host.\n"
             "--detail of a tool that keeps its detail (keep_detail in its tool.toml) prints the detail of its last\n"
             "run at once, and says first, on stderr, how old it is; --fresh, or any key=value, runs it now instead.\n"
-            + PARAM_HELP + "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument or such a tool.\n")
+            + PARAM_HELP
+            + "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument or such a tool.\n")
         return 0
     tool, host, args, detail, raw, fresh = parsed
     if detail and not args and not fresh:

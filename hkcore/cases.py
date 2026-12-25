@@ -82,7 +82,7 @@ KEPT_QUIET = "kept quiet by " + MODEL
 OPEN_CASE = "Open the case to review it."    # a push body when the case has nothing to say: ntfy shows "triggered" for none
 SETTLED_BY = "Claude"    # who a settled note's verdict names: the answer is Claude's, not the triage model's
 SHOWN_KINDS = ("kept quiet", "closed", "needs Claude Code", "triage", "no verdict")    # lines that may hold MODEL
-OUTPUT_KINDS = ("tool", "claude-tool")    # lines that keep what a tool printed, "" for nothing: none is NULL until it is dropped
+OUTPUT_KINDS = ("tool", "claude-tool")    # lines that keep what a tool printed ("" for nothing): NULL once it is dropped
 OUTPUT_GONE = "output no longer kept (%d days)" % (KEEP_30D // 86400)    # Store.thin drops it then; the line stays
 
 NOTE_MAX = 4096    # bytes (UTF-8) of one inbox note
