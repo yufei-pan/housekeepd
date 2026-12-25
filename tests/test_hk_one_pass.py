@@ -381,8 +381,9 @@ def _work_of_a_life(tmp_path, n):
     return work
 
 
-def test_many_findings_of_one_host_cost_their_number(tmp_path):
+def test_many_findings_of_one_host_cost_their_number(tmp_path, monkeypatch):
     """Counted, not timed. Four times the findings may cost six times the work: one lookup each costs 4, and a read of
     every case or item for each costs about 16. 100 (10,000 instructions) is under any step's work at 1,000."""
+    monkeypatch.setattr(engine_module, "FINDINGS_MAX", 10000)    # so that all of the 4,000 open
     small, large = _work_of_a_life(tmp_path / "small", 1000), _work_of_a_life(tmp_path / "large", 4000)
     assert {step: (small[step], n) for step, n in large.items() if n > 6 * max(100, small[step])} == {}
