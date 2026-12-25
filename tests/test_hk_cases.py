@@ -2338,11 +2338,11 @@ def test_agent_tools_line_is_only_on_a_local_monday(store, book):
 STALL = "the disk in bay 2 stalled 30 s"
 
 
-def capture_at(store, book, at, host="vps", title="*I/O error*"):
-    eid = store.add_event(at, "vps-firewatcher", "firewatcher", host, title, "the body", False, {})
+def capture_at(store, book, at, host="vps", title="*I/O error*", always=False):
+    eid = store.add_event(at, "vps-firewatcher", "firewatcher", host, title, "the body", always, {})
     fid = store.upsert_finding("firewatcher", host, "event:%d" % eid, key="event:%d" % eid, level="note", text=title,
                                now=at, seen_streak=1, missing_streak=0, expires=at + DAY)
-    return book.open_for_event(eid, host, title, "the body", "", False, at, finding_id=fid)
+    return book.open_for_event(eid, host, title, "the body", "", always, at, finding_id=fid)
 
 
 def again_at(store, book, at, repeats, push=True, why=STALL, host="vps"):
@@ -2405,6 +2405,21 @@ def test_a_capture_counts_its_own_repeats_and_outlives_its_events_note(store, bo
     assert "resolve" in book.taps(store.case(first)) and "dismiss" in book.taps(store.case(first))
     book.resolve(first, NOW + DAY)
     assert store.case(first)["close_reason"] == "resolved by the user"
+
+
+@pytest.mark.parametrize("end", ["its verdict", "no verdict coming"])
+def test_a_capture_that_counts_a_repeat_is_not_closed_by_its_own_triage(store, book, end):
+    """One that always pushes goes out before its verdict, and a later event may be judged first and name it."""
+    first = capture_at(store, book, NOW, always=True)
+    book.tick(NOW + WAIT_S)    # pushed with no verdict, its triage still queued
+    again_at(store, book, NOW + 3600, first)
+    assert store.case(first)["closed"] is None and yours(book, store, first)
+    if end == "its verdict":
+        book.verdict(first, Verdict([STALL], push=True), None, NOW + 3700)
+    else:
+        book.triage_failed(first, "unreachable", NOW + 3700)
+        book.triage_failed(first, "unreachable", NOW + 3800)    # the retry: given up
+    assert store.case(first)["closed"] is None and yours(book, store, first)
 
 
 def test_an_item_a_look_raised_counts_repeats_and_no_look_closes_it_then(store, book):

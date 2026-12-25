@@ -1453,8 +1453,9 @@ class CaseBook:
 
     def _settle(self, case, now):
         """Closes what is done: a capture with its decision and its verdict (or with none coming: triage off or
-        given up), and a hog the triage model kept quiet (its finding stays, as a note)."""
-        if case["closed"] is not None or case["decided"] is None:
+        given up), and a hog the triage model kept quiet (its finding stays, as a note). Never one that is the user's to
+        end (_yours): a capture can count a repeat before its own triage ends."""
+        if case["closed"] is not None or case["decided"] is None or self._yours(case):
             return
         if case["kind"] == "capture" and (case["verdict"] or case["triage"] not in ("queued", "running", "retry")):
             self._close(case, "settled" if case["verdict"] else "no verdict coming", now, keep_fix=True)
