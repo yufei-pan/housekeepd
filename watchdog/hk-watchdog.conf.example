@@ -10,7 +10,7 @@ internet = router.example.net:443   ; an address:port that answers only while th
 name = hub                       ; the watched host's name, in every push title
 ntfy_url = https://ntfy.example.net/your-topic   ; the ntfy topic URL; keep it in /etc/hk-watchdog.conf
 page_url = https://hub.example.ts.net:8443/   ; opened when the push is tapped; empty = none
-console_url = https://kvm.example.ts.net/   ; the watched host's console (a KVM over IP): every push but "back" gets an Open console button; empty = none
+console_url = https://kvm.example.ts.net/   ; the watched host's console (a KVM over IP): every push but "works again" gets an Open console button; empty = none
 state = /var/lib/hk-watchdog/state.json
 fail_after = 3                   ; consecutive failed checks (one a minute) before the push: the restarts measured took 0 to 8 s, so a restart never pushes
 timeout = 10                     ; seconds for one health check: the page answers in milliseconds, and the tick is stale only past 120 s

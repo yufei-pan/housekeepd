@@ -276,11 +276,12 @@ def test_the_sweeps_character_cuts_keep_no_piece(engine, secret, hidden):
                                  host="vps", sender=line)
     case = engine.store.case(cid)
     no_piece(case["title"], hidden)
-    engine.on_event("vps-firewatcher", {"host": straddle(secret, 200, into(secret, hidden)).split("\n")[0],
+    from hkcore.cases import SENT_HOST_MAX
+    engine.on_event("vps-firewatcher", {"host": straddle(secret, SENT_HOST_MAX, into(secret, hidden)).split("\n")[0],
                                         "title": "odd host"}, engine.clock.t)
     [event_case] = [c for c in engine.store.cases(limit=10) if c["kind"] == "capture"]
-    sent = event_case["evidence"].split("Host as sent: ", 1)[1]
-    no_piece(json.loads(sent), hidden)
+    sent = engine.store.lines(event_case["id"])[0]["text"].split("(host as sent: ", 1)[1]
+    no_piece(json.loads(sent.removesuffix("): odd host (always notify)")), hidden)
 
 
 @pytest.mark.parametrize("form", ["plain", "json"])

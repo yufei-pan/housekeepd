@@ -1690,6 +1690,19 @@ def test_grp_is_added_to_an_old_database(tmp_path):
     s.close()
 
 
+def test_an_older_database_gains_the_indexes_the_per_finding_lookups_use(tmp_path):
+    names = {"cases_by_ident", "cases_by_finding", "fix_codes_by_case", "items_by_group"}
+    db = tmp_path / "history.sqlite"
+    s = Store(db)
+    for name in names:
+        s._db.execute("DROP INDEX %s" % name)    # what the schema before them left on disk
+    s._db.commit()
+    s.close()
+    s = Store(db)
+    assert names <= {r[0] for r in s._query("SELECT name FROM sqlite_master WHERE type='index'")}
+    s.close()
+
+
 def test_set_item_keeps_grp(store):
     store.set_item("cve", "hub", "a", "seen", "text", NOW)
     store.set_group("cve", "hub", "g", ["a"], True)

@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import struct
 import sys
+import threading
 import time
 
 import hktool
@@ -105,7 +106,7 @@ Finding = namedtuple("Finding", "level key text")
 State = namedtuple("State", "load active sub enabled id", defaults=("", "", ""))    # one unit, from systemctl show
 TUNNEL = re.compile(r"^(tailscale\d+|tun\d+|wg\d+)$")    # ride on a NIC that is already counted
 Action = namedtuple("Action", "label tool args for_key")
-NOT_RESTARTABLE = (".scope", ".slice", ".device")    # systemctl restart refuses these unit types
+NOT_RESTARTABLE = (".scope", ".slice", ".device", ".target")    # systemctl restart refuses the first three, unit-restart a target
 
 
 class Judged:
@@ -118,11 +119,11 @@ class Judged:
     def add(self, level, key, text):
         self.findings.append(Finding(level, key, text))
 
-    def restart_button(self, host_name, unit, key):
-        # A transient scope, a slice or a device cannot be restarted: the finding stays, with no button.
+    def restart_button(self, unit, key):
+        # A transient scope, a slice, a device or a target is not restarted: the finding stays, with no button.
         if unit.endswith(NOT_RESTARTABLE):
             return
-        self.actions.append(Action("Restart %s" % unit, "unit-restart", {"host": host_name, "unit": unit}, key))
+        self.actions.append(Action("Restart %s" % unit, "unit-restart", {"unit": unit}, key))
 
     def extend(self, other):
         self.findings += other.findings
@@ -1139,13 +1140,20 @@ def list_sd_disks(root):
     return ssds, hdds
 
 
+SSD_ASLEEP = 3    # the exit status `-n standby,3` asks for a disk that sleeps (it isn't woken): "a unique exit
+#   status", its man page (1 is a refused option and 2 a device it can't open, and each ends the run). By default it is 2,
+#   the status of a disk it can't open, and only the message tells the two apart. smartctl also gives 3 when its question
+#   about the power mode fails with an error, which it takes for SLEEP (7.5's ataprint.cpp): either way the health was
+#   not read. The parameter is from 6.6, older than `-j` (7.0), so every smartctl that prints JSON takes it
+
+
 def ssd_health(run, dev):
     """"ok", "fail", "standby", "timeout" (the read timed out: the run is incomplete) or None (cannot tell: no
     smartctl, no SMART). Only for non-rotational disks."""
-    rc, out, err = run(["smartctl", "-n", "standby", "-H", "-j", "/dev/" + dev], timeout=DISK_READ_S)
+    rc, out, _ = run(["smartctl", "-n", "standby,%d" % SSD_ASLEEP, "-H", "-j", "/dev/" + dev], timeout=DISK_READ_S)
     if rc == 127:
         return None
-    if "STANDBY" in (out + err).upper() and not out.lstrip().startswith("{"):
+    if rc == SSD_ASLEEP:
         return "standby"
     try:
         data = json.loads(out)
@@ -1213,19 +1221,24 @@ def collect_units(core, run):
     return failed, (parse_show(out, units) if rc == 0 else None)
 
 
+NO_CONTAINER = re.compile(r'no such (?:container|object):? *"?([^"\s]+)', re.IGNORECASE)    # docker's words for a name
+
+
 def collect_containers(names, run):
-    """{name: True/False, or None when docker did not answer}. Only a successful inspect, or "No such object", is an
-    answer; a dead daemon (exit 1), a missing CLI (127) or a timeout (124) is not."""
-    out = {}
-    for name in names:
-        rc, text, err = run(["docker", "inspect", "-f", "{{.State.Running}}", name], timeout=10)
-        if rc == 0:
-            out[name] = text.strip() == "true"
-        elif "no such object" in (text + err).lower():
-            out[name] = False
-        else:
-            out[name] = None
-    return out
+    """{name: True where its `.State.Status` is `running`, False where it is anything else (one in a restart loop reads
+    `restarting`) or docker has no container of that name, None when docker did not answer}. One inspect for all the
+    names, so a docker that hangs costs the card one timeout, not one a name. Only a printed status, or "No such
+    container" for that name, is an answer; a dead daemon (exit 1), a missing CLI (127) or a timeout (124) is not."""
+    if not names:
+        return {}
+    _, out, err = run(["docker", "inspect", "--type", "container", "-f", "{{.Name}} {{.State.Status}}"] + list(names),
+                      timeout=10)
+    status = {}
+    for line in out.splitlines():    # `/name status`, a line a container found
+        name, _, word = line.partition(" ")
+        status[name.lstrip("/")] = word.strip()
+    missing = set(NO_CONTAINER.findall(err))    # an error line a name with no container
+    return {n: status[n] == "running" if n in status else False if n in missing else None for n in names}
 
 
 # -- judges -------------------------------------------------------------------------------------------
@@ -1384,7 +1397,13 @@ def judge_ssds(health):
     return j
 
 
-def judge_units(host_name, failed, states, core, containers=None):
+def update_running(states):
+    """The host's update run is at work (`states`: {unit: State}): a container that isn't up is not judged then."""
+    upd = states.get("update.service")
+    return bool(upd and upd.active in ("activating", "active"))
+
+
+def judge_units(failed, states, core, containers=None):
     """Failed units, core units that are stopped, missing or crash-looping, tailscaled and core containers.
     failed: {unit: its LOAD column (parse_failed)}; states: {unit: State (a plain (LoadState, ActiveState) tuple works
     too)}; containers: {name: True/False/None}."""
@@ -1410,7 +1429,7 @@ def judge_units(host_name, failed, states, core, containers=None):
             continue
         j.add("fail" if unit in core_ids else "warn", key, "%s failed" % cell(unit, 80))
         if re.fullmatch(r"[A-Za-z0-9@._:\-]+", unit) and not unit.startswith("-"):
-            j.restart_button(host_name, unit, key)
+            j.restart_button(unit, key)
     for unit in sorted(core):
         st = states.get(unit)
         if not st:
@@ -1427,9 +1446,8 @@ def judge_units(host_name, failed, states, core, containers=None):
             j.add("fail", "core:" + unit, "%s cannot start (%s)" % (cell(unit, 80), cell(st.load, 20)))
     if ts_bad:
         j.add("fail", "tailscaled", "tailscaled is %s" % cell(ts.active, 20))
-        j.restart_button(host_name, "tailscaled.service", "tailscaled")
-    upd = states.get("update.service")
-    updating = bool(upd and upd.active in ("activating", "active"))
+        j.restart_button("tailscaled.service", "tailscaled")
+    updating = update_running(states)
     for name, running in sorted((containers or {}).items()):
         if running is False and not updating:
             j.add("fail", "container:" + name, "%s is not running" % cell(name, 80))
@@ -1749,14 +1767,23 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     judged = Judged()
     for j in (judge_stopped(d["stopped"]), judge_unread(unread), judge_fserrors(fserrors), judge_disks(usage),
               judge_inodes(inodes), judge_nvme(nvme_devs), judge_ssds(ssd),
-              judge_units(name, failed or {}, states or {}, core, cont)):
+              judge_units(failed or {}, states or {}, core, cont)):
         judged.extend(j)
     apply(report, judged)
     for mount, u in sorted(unread.items()):    # its fill, inodes (and an XFS's stop) are not known: not gone
         for key in u.keys:
             report.unknown(key, u.words.unknown)
+    if update_running(states or {}):    # not judged then: a fail from before the update holds, and none opens
+        for cname, up in sorted(cont.items()):
+            if up is False:
+                report.unknown("container:" + cname,
+                               "%s is not up, and is not judged while the update runs" % cell(cname, 80))
     for mount in errors_unknown:    # its count is not known: an open `fserrors:` finding holds, and none opens
         report.unknown("fserrors:" + mount, "%s: its error count (errors_count) could not be read" % cell(mount, 80))
+    for dev, state in sorted(ssd.items()):    # no health read, asleep or no answer: an open fail holds
+        if state not in ("ok", "fail"):
+            report.unknown("smart:" + dev, "%s is asleep, so its SMART health was not read" % dev if state == "standby"
+                           else "%s: its SMART health could not be read" % dev)
     for level, key, text, hold in judge_hogs(by_cpu, by_mem, mem_total, lambda pid: hktool.read_cmdline(pid, root),
                                              lambda pid: is_vm(pid, root)):
         report.status(level, text, key, kind="hog", hold=hold)
@@ -1793,4 +1820,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
 
 
 if __name__ == "__main__":
+    # a thread each for the mounts, the NVMe drives and the SSDs, which only wait for a child: at glibc's 8 MiB of stack
+    # each, 125 fill the 1 GiB a tool that only reads may map (the core's runner.READ_DATA_MAX), and a pool may hold more
+    threading.stack_size(2 << 20)
     sys.exit(main())

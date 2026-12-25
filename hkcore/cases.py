@@ -24,7 +24,7 @@ from hkcore.blocks import _BIDI_CHARS, one_line, strip_spans
 from hkcore.config import find_host
 from hkcore.notify import ACTIONS_MAX, BODY_MAX, LINE_MAX, PRIORITY, clean_text, cut_marked
 from hkcore.store import IDEA_PREFIX, MODEL
-from hkcore.toolspec import canonical_args, fix_label, overlay_file
+from hkcore.toolspec import canonical_args, expected_list, fix_label, overlay_file
 from hkcore.triage import cap_output, decides_push, find_tool, refused_restart
 
 WAIT_S = 180    # from the case opening to its push, at the latest
@@ -60,6 +60,7 @@ DETAIL_MAX = 16384    # bytes of a conversation line's detail kept, head and tai
 #   95% of measured tool lines fit whole; it is display only (Claude sees the real output)
 EXCERPT_MAX = 16384    # bytes of a capture's excerpt kept on its case
 #   the sender's own cap is 16 KiB too, so the whole event stays under the route's 64 KiB
+SENT_HOST_MAX = 253    # characters of the host name an event's sender gave: the longest a DNS name can be (RFC 1035)
 HOST_NOTES_MAX = 8192    # bytes (UTF-8) of one host's notes for the triage model
 #   not measured: one host has notes, 361 bytes (2026-11-14); look again about 2026-12-14
 TITLE_IN_NOTE = 80    # characters of a case title quoted in a Noise or Should-have-pushed line
@@ -385,6 +386,16 @@ def _dismiss_refused(case, orphan=False, zone=None, verb="dismissed", note=False
     return None
 
 
+# The end of a line, or of a sentence before a capital: "e.g. a disk" or "No. 5" ends none. An abbreviation before a
+# capital does ("cf. SMART"), and the title is then half a sentence; the push's body holds the why whole
+_SENTENCE_END = re.compile(r"\n+|(?<=[.!?]) +(?=[A-Z])")
+
+
+def _first_sentence(why):
+    """The first sentence of `why`, without its full stop."""
+    return _SENTENCE_END.split(why, maxsplit=1)[0].rstrip(". ")
+
+
 def _reason(text, secrets):
     """A person's reason for a Dismiss or a Resolve as it is kept: one line, redacted before the cut, so no part of a
     secret survives it."""
@@ -557,9 +568,11 @@ class CaseBook:
                 self._ensure_fix(self.store.case(cid), None, now)
             return cid
 
-    def open_for_event(self, event_id, host, title, body, excerpt, always_notify, now, *, finding_id=None):
+    def open_for_event(self, event_id, host, title, body, excerpt, always_notify, now, *, finding_id=None, client="",
+                       sent_host=""):
         """A capture case for event `event_id`; `finding_id` is the event's note finding (its text says what
-        became of the push, and its expiry closes the case)."""
+        became of the push, and its expiry closes the case). Its first line names the `client` whose token sent it, before
+        any word of the sender's, and quotes `sent_host`, the host the sender named when that is not the case's own."""
         with self._locked():
             cid = self.store.add_case(
                 host=host, source="event", kind="capture", title=title, ident="event:%d" % event_id,
@@ -568,8 +581,12 @@ class CaseBook:
                 always_notify=int(bool(always_notify)))
             if finding_id is not None:
                 self.store.set_finding_case(finding_id, cid)
-            self.store.add_line(cid, now, "opened", "capture: %s%s" % (title, " (always notify)" if always_notify
-                                                                        else ""),
+            by = " from " + client if client else ""
+            if sent_host:    # the sender's own text: in quotes, on one line, cut
+                known = self.config.secrets()
+                by += " (host as sent: %s)" % json.dumps(sent_host[:scrub.cut_back(sent_host, SENT_HOST_MAX, known)])
+            self.store.add_line(cid, now, "opened", "capture%s: %s%s" % (by, title, " (always notify)" if always_notify
+                                                                           else ""),
                                 detail=scrub.cut(excerpt, EXCERPT_MAX, self.config.secrets()) if excerpt else None)
             return cid
 
@@ -971,7 +988,7 @@ class CaseBook:
 
     def _seeded_list(self, host):
         """The entries of the host's repo list still marked `seeded …, not reviewed`. OSError for a list it can't read."""
-        rel = "security/expected/%s.txt" % host
+        rel = "security/" + expected_list(host)
         path = overlay_file(self.config.tools_dirs, rel)    # the site's list wins, as it does in the tool's tar
         if path is None:
             raise FileNotFoundError(2, "no %s in any tools folder" % rel)
@@ -1243,6 +1260,10 @@ class CaseBook:
             lines.append("%s · since %s" % (case.get("card") or (f or {}).get("tool") or "", since))
         else:
             text = case["title"]
+            first = _first_sentence(lines[why_at]) if case["kind"] == "capture" and why_at is not None else ""
+            if first:    # titled by what the verdict says, and the body keeps the whole why, since a phone cuts a title
+                lines.append("Matched: %s" % text)    # short; the log pattern that matched goes under it
+                text = first
             event = self.store.event(case["event_id"]) if case.get("event_id") is not None else None
             lines.append(_first_paragraph(case["evidence"]) if case["source"] == "scout" else
                          (event or {}).get("body") or "")
@@ -1658,16 +1679,16 @@ class CaseBook:
         four kinds. One that counts a problem that comes back waits for the user's word (_yours).
         A security item closes by the user's own Resolve: an event that has passed is not a fix. One with
         a turn at work closes by it too, which stops the turn; and one holding the user's words for Claude Code, which
-        a close would lose. Each id, closed or not, gets a line on the look's case, and nothing pushes. A wrong close
-        can come back: the next look may raise the item again, as a new case."""
+        a close would lose. Each of them, closed or not, gets a line on the look's case; ids that are no such item share one
+        line, since the model may name any number of them. Nothing pushes. A wrong close can come back: the next look may
+        raise the item again, as a new case."""
         mine = {c["id"] for c in self.store.cases(open_only=True, limit=1000000)
                 if _attention(c) and c["host"] == look["host"]}
-        for item in items:
+        others = ["case %d" % item["id"] for item in items if item["id"] not in mine]
+        for item in [i for i in items if i["id"] in mine]:
             cid = item["id"]
-            case = self.store.case(cid) if cid in mine else None    # read now: an id named twice has closed by then
-            if case is None:
-                refused = "not an open item a daily look raised on %s" % look["host"]
-            elif case.get("security") or case["kind"] == "security":
+            case = self.store.case(cid)    # read now: an id named twice has closed by then
+            if case.get("security") or case["kind"] == "security":
                 refused = "a security item closes by your own Resolve"
             elif case["agent_state"] not in IDLE_STATES:
                 refused = "a turn is at work on it"
@@ -1684,6 +1705,10 @@ class CaseBook:
             self.store.add_line(cid, now, "resolved", "by the daily look, case %d: %s" % (look["id"], why))
             self._close(case, "%s: %s" % (RESOLVED_BY_LOOK, why), now)
             self.store.add_line(look["id"], now, "attention", "resolved case %d: %s" % (cid, case["title"]))
+        if others:
+            named = ", ".join(others[:3]) + (", … (%d in all)" % len(others) if len(others) > 3 else "")
+            self.store.add_line(look["id"], now, "attention",
+                                "not resolved: %s: not an open item a daily look raised on %s" % (named, look["host"]))
 
     def _open_from(self, parent, source, kind, title, ident, why, now):
         """A case a verdict opened (a look's attention item, a security problem in a note or a look). It gets no
@@ -1706,6 +1731,7 @@ class CaseBook:
         if case is not None and not case["needs_claude"]:
             self.store.update_case(case_id, needs_claude=1)
             self.store.add_line(case_id, now, "needs Claude Code",
+                                "it waits for you or Claude Code" if case["security"] else    # never the model's to settle
                                 MODEL + " could not settle it: it waits for Claude Code")
 
     # -- closing --------------------------------------------------------------------------------------
@@ -1769,8 +1795,8 @@ class CaseBook:
         nothing: its case closes with those words, never as resolved, except a security case, which stays open
         (`_left_open`)."""
         with self._locked():
-            for other in self.store.cases(open_only=True, limit=1000000):    # an auto-fix's case about it
-                if other["source"] == "safe" and other["finding_id"] == finding_id and other["decided"] is not None:
+            for other in self.store.safe_cases(finding_id):    # an auto-fix's case about it
+                if other["decided"] is not None:
                     # a failure still unpushed stays: the auto-fix failed whatever became of the finding, so it
                     # pushes (and settles, see _settle)
                     self._close(self.store.case(other["id"]), "its tool is off: %s" % off if off else "resolved", now)
@@ -1993,9 +2019,10 @@ class CaseBook:
         return "a %s case closes when its finding clears, and the finding can't be checked again now" % case["kind"]
 
     def resolve(self, case_id, now, reason=""):
-        """Resolve by the user's word, for a case Resolve takes with no check, or a person's own look its check left
-        open (Engine.resolve_case decides which, under its lock): a `resolved` line, and the case closes `resolved by
-        the user` (or `...: <reason>`), never `dismissed`, with no push; an own look lets go of its finding (_let_go).
+        """Resolve by the user's word, for a case Resolve takes with no check, a person's own look its check left
+        open, or a case whose check could not look at its finding's key (Engine.resolve_case decides which, under its
+        lock): a `resolved` line, and the case closes `resolved by the user` (or `...: <reason>`), never `dismissed`,
+        with no push; an own look lets go of its finding (_let_go).
         True when it closed, False when it had closed already. ValueError, with resolve_refused's reason, for a case
         that takes no Resolve."""
         why = _reason(reason, self.config.secrets())

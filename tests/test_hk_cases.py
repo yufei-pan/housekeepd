@@ -162,14 +162,30 @@ def test_capture_push_follows_the_verdict_and_always_notify(store, book, notifie
     assert case["decided"] == decided and [c[0] for c in notifier.calls] == (["capture"] if decided == "push" else [])
     assert store.finding(fid)["text"] == "coturn crashed" + suffix
     if decided == "push":
-        assert notifier.calls[0][1:] == ("vps: coturn crashed", ("a loop test\n" if push is not None else "") +
-                                         "the body", 4)
+        assert notifier.calls[0][1:] == (("vps: a loop test", "a loop test\nMatched: coturn crashed\nthe body", 4)
+                                         if push is not None else ("vps: coturn crashed", "the body", 4))
     # closed once it has a verdict and a decision; with no verdict it waits for the triage still queued
     assert (case["closed"] is not None) == (push is not None)
     if push is None:
         book.verdict(cid, Verdict(["late"], push=True), None, NOW + 400)    # a late push still pushes
         assert store.case(cid)["closed"] == NOW + 400 and store.case(cid)["decided"] == "push"
         assert len(notifier.calls) == 1
+
+
+@pytest.mark.parametrize("why, title", [
+    (["The disk sdb had no errors. It is web1's own cache. Nothing to do."], "The disk sdb had no errors"),
+    (["A short stall, over in 2 s.", "Plan a new disk."], "A short stall, over in 2 s"),
+    (["Is it the cable? Look at port 3 e.g. with a tester"], "Is it the cable?"),
+    (["web1.example.com lost its link, e.g. for a minute, v2.1 on no. 5"],
+     "web1.example.com lost its link, e.g. for a minute, v2.1 on no. 5"),
+    (["The disk " + "stalled " * 40 + "again. Replace it."], "The disk " + "stalled " * 40 + "again")])
+def test_a_captures_push_is_titled_by_its_verdicts_first_sentence(store, book, notifier, why, title):
+    """The body keeps the why whole: a phone shows some forty characters of a title."""
+    cid, fid = capture(store, book, title="*I/O error*")
+    book.verdict(cid, Verdict(why, push=True), None, NOW + 30)
+    [(_, said, body, _)] = notifier.calls
+    assert said == "vps: " + title and body == "\n".join(why) + "\nMatched: *I/O error*\nthe body"
+    assert store.case(cid)["title"] == "*I/O error*" and store.finding(fid)["text"] == "*I/O error* (pushed)"    # the page's
 
 
 def test_capture_with_triage_off_or_given_up_closes_at_its_decision(store, notifier):
@@ -363,7 +379,7 @@ def test_a_verdict_whose_push_failed_pushes_at_the_next_tick(store, book, notifi
     assert notifier.calls == [] and store.case(cid)["decided"] is None
     book.tick(NOW + 35)    # long before the deadline
     case = store.case(cid)
-    assert [c[2] for c in notifier.calls] == ["a real stall on sdw\nthe body"] and case["decided"] == "push"
+    assert [c[1] for c in notifier.calls] == ["vps: a real stall on sdw"] and case["decided"] == "push"
     assert "no verdict" not in [ln["kind"] for ln in store.lines(cid)] and case["closed"] == NOW + 35
     book.tick(NOW + WAIT_S)
     assert len(notifier.calls) == 1
@@ -379,7 +395,7 @@ def test_a_late_push_verdict_pushes_once_after_the_digest(store, book, notifier,
     book.tick(NOW + WAIT_S)
     assert store.case(cid)["decided"] == "digest" and notifier.calls == []
     book.verdict(cid, Verdict(["a real problem"], push=True), None, NOW + 400)
-    assert len(notifier.calls) == 1 and notifier.calls[0][2].startswith("a real problem")
+    assert len(notifier.calls) == 1 and "a real problem" in notifier.calls[0][1 if kind == "capture" else 2]
     assert store.case(cid)["decided"] == "push"
     if kind == "capture":
         assert store.finding(fid)["text"] == "coturn crashed (pushed)" and store.case(cid)["closed"] == NOW + 400
@@ -723,9 +739,9 @@ def test_no_token_or_known_value_in_a_taught_title_shows_through_the_door_whatev
 
 
 def test_a_title_without_a_bidi_character_is_quoted_as_it_always_was():
-    """A title with no bidi character is quoted as one line, its colour spans replaced by their text in one pass (an inner
-    marker stays), no double quotes, and nothing else: it is neither escaped nor redacted there."""
-    assert quoted_title("{{warn:a {{fail:b}} c}}") == "a {{fail:b c}}"
+    """A title with no bidi character is quoted as one line, its colour spans replaced by their text in one pass (a marker
+    round another stays), no double quotes, and nothing else: it is neither escaped nor redacted there."""
+    assert quoted_title("{{warn:a {{fail:b}} c}}") == "{{warn:a b c}}"
     assert quoted_title("{{ok:a  b}}   c") == "a b c"
     assert quoted_title("{{ok:a\nb}} \"c\"") == "a b 'c'"
     assert quoted_title("{{bogus:a}} {{ok:b}}") == "{{bogus:a}} b"
@@ -966,6 +982,21 @@ def test_security_note_always_pushes(store, book, notifier):
     off.open_note("odd sudoers entry", security=True, now=NOW)
     off.tick(NOW + WAIT_S)
     assert len(notifier.calls) == 2 and notifier.extras[1]["security"] is True
+
+
+def test_a_security_notes_line_does_not_say_the_model_could_not_settle_it(store, book, notifier):
+    def said(cid):
+        return [ln["text"] for ln in store.lines(cid) if ln["kind"] == "needs Claude Code"]
+    sec = book.open_note("a key was added by hand", host="vps", security=True, now=NOW)
+    book.verdict(sec, Verdict(["it is an old one"]), None, NOW + 10)
+    other = book.open_note("check the prune", host="vps", urgent=True, now=NOW)
+    book.verdict(other, Verdict(["no tool for that"], settled=False), None, NOW + 10)
+    assert said(sec) == ["it waits for you or Claude Code"]    # the model is never asked to settle it
+    assert said(other) == ["{model} could not settle it: it waits for Claude Code"]
+    off = book_for(store, notifier, key="")
+    third = off.open_note("odd sudoers entry", security=True, host="vps", now=NOW)
+    off.tick(NOW + WAIT_S)
+    assert said(third) == ["it waits for you or Claude Code"]
 
 
 def test_note_over_4kb_is_refused_with_its_size(store, book):
@@ -1362,10 +1393,9 @@ def test_a_look_closes_only_what_the_users_resolve_would_close_on_its_host(store
     assert store.case(unpushed)["decided"] is None and notifier.calls == []
     theirs = "not an open item a daily look raised on vps"
     assert [ln["text"] for ln in store.lines(look2["id"]) if ln["kind"] == "attention"] == [
-        "not resolved: case %d: %s" % (named[0], theirs), "not resolved: case %d: %s" % (named[1], theirs),
-        "not resolved: case %d: %s" % (note, theirs),
         "not resolved: case %d: a security item closes by your own Resolve" % unpushed,
-        "not resolved: case 999999: " + theirs, "not resolved: case %d: %s" % (2 ** 70, theirs)]
+        # one line for all that are no open item of a look there, however many the model names
+        "not resolved: case %d, case %d, case %d, … (5 in all): %s" % (named[0], named[1], note, theirs)]
     look3 = look_of(store, book, "vps", day + DAY)    # an item named twice closes once
     disk = vps["vps: disk 91%"]["id"]
     book.verdict(look3["id"], Verdict(["x"], resolved=[{"id": disk, "why": "84% now"}, {"id": disk, "why": "again"}]),
@@ -2350,7 +2380,7 @@ def test_a_problem_that_comes_back_is_counted_on_the_case_it_repeats(store, book
     assert book.brief(store.case(watch))["title"] == "A disk on vps has frozen three times (%s)" % count
     assert [ln["text"] for ln in store.lines(watch) if ln["kind"] == "again"][0] == "case %d: %s" % (first, STALL)
     assert [c[2] for c in notifier.calls][-1].splitlines() == ["A disk on vps has frozen three times: " + count, STALL,
-                                                                "the body"]
+                                                                "Matched: *I/O error*", "the body"]
     assert notifier.extras[-1]["click"] == PAGE + "#case/%d" % watch    # the tap opens the case that counts
     assert store.case(last)["close_reason"] == "settled"    # the capture itself is done, as ever
     assert [ln["text"] for ln in store.lines(last) if ln["kind"] == "repeats"] == [
@@ -2459,7 +2489,7 @@ def test_the_models_word_alone_counts_nothing(store, book, notifier, make):
     assert store.case(other) == before and "again" not in kinds_of(store, other)
     [line] = [ln["text"] for ln in store.lines(cid) if ln["kind"] == "repeats"]
     assert line == "not counted on case %d: no suggestion, item or pushed capture on vps that may count it" % other
-    assert [c[2] for c in notifier.calls[sent:]] == [STALL + "\nthe body"]    # it pushes as ever, with no count
+    assert [c[2] for c in notifier.calls[sent:]] == [STALL + "\nMatched: *I/O error*\nthe body"]    # as ever, no count
     assert notifier.extras[-1]["click"] == PAGE + "#case/%d" % cid
     assert "id %d," % other not in book.earlier_cases(store.case(cid), NOW + 60)
 
@@ -2633,6 +2663,7 @@ def test_seeded_entries_reads_the_list_through_the_overlay(store, notifier, tmp_
     (site / "security" / "expected" / "vps.txt").rmdir()
     (site / "security" / "expected" / "vps.txt").write_text("# nothing seeded\ntcp 9 reviewed\n")
     assert book.seeded_entries("vps") == []
+    assert book.seeded_entries("HUB.lan") == book.seeded_entries("hub") != []    # one file name for every reader
 
 
 def test_scout_brief_holds_a_host_with_an_unreadable_list_and_drops_ones_with_no_list_or_nothing_left(store, notifier, tmp_path):

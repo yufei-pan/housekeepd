@@ -142,8 +142,8 @@ test("an unknown line is read apart and draws nothing", () => {
 
 test("action JSON is escaped into data-action", () => {
   const body = '{"label": "Restart \\"smbd\\" <now>", "tool": "unit-restart", ' +
-    '"args": {"host": "hub", "unit": "smbd\\"><script>alert(1)</script>", "n": 3, "b": true}}';
-  const h = renderMarkdown("```action\n" + body + "\n```", {});
+    '"args": {"unit": "smbd\\"><script>alert(1)</script>", "n": 3, "b": true}}';
+  const h = renderMarkdown("```action\n" + body + "\n```", { host: "hub" });
   const m = h.match(/<button class="action" type="button" data-action="([^"]*)">([^<]*)<\/button>/);
   assert(m, h);
   assert(!m[1].includes("<") && !m[1].includes(">") && m[1].includes("&quot;"));
@@ -228,12 +228,19 @@ test("chart draws the band, the average and a local time axis", () => {
   assert(!renderChart({ series: { "<script>": [1, 2] } }).includes("<script"));
 });
 
-test("an action without a host runs on the host its output came from", () => {
+test("an action runs on the host its output came from", () => {
   const body = '```action\n{"label": "Restart", "tool": "unit-restart", "args": {"unit": "smbd"}}\n```';
   const m = renderMarkdown(body, { host: "vps" }).match(/data-action="([^"]*)"/);
   assert.equal(JSON.parse(unesc(m[1])).host, "vps");
-  const own = renderMarkdown(body.replace('"unit": "smbd"', '"unit": "smbd", "host": "hub"'), { host: "vps" });
-  assert.equal(JSON.parse(unesc(own.match(/data-action="([^"]*)"/)[1])).host, "hub");
+  const named = renderMarkdown(body.replace('"unit": "smbd"', '"unit": "smbd", "host": "hub"'), { host: "vps" });
+  assert.deepEqual(JSON.parse(unesc(named.match(/data-action="([^"]*)"/)[1])),
+    { label: "Restart", tool: "unit-restart", args: { unit: "smbd" }, host: "vps" });    // whatever its arguments say
+  for (const key of ["Host", "HOST", "--host", "-Host", " host ", "--HOST ", "host=x", "--host=x"]) {
+    const h = renderMarkdown(body.replace('"unit": "smbd"', `"unit": "smbd", ${JSON.stringify(key)}: "@hub"`), { host: "vps" });
+    assert.deepEqual(JSON.parse(unesc(h.match(/data-action="([^"]*)"/)[1])).args, { unit: "smbd" }, key);
+  }
+  const other = renderMarkdown(body.replace('"unit": "smbd"', '"hosts": "a", "x-host": "b"'), { host: "vps" });
+  assert.deepEqual(JSON.parse(unesc(other.match(/data-action="([^"]*)"/)[1])).args, { hosts: "a", "x-host": "b" });
   assert.equal(JSON.parse(unesc(renderMarkdown(body, {}).match(/data-action="([^"]*)"/)[1])).host, null);
 });
 
@@ -428,15 +435,16 @@ test("no fence form draws a button in text-only mode or in a fold, and each does
   }
 });
 
-test("a detail block is drawn in place in a run, one inside it too, and left out of a card", () => {
-  const text = "card line\n\n`````detail\n**By package**\n\n```log feeds\nkev: 1412\n```\n\n````detail\ninner\n````\n" +
+test("a detail block is drawn in place in a run, one inside it is text, and it is left out of a card", () => {
+  const text = "card line\n\n`````detail\n**By package**\n\n```log feeds\nkev: 1412\n```\n\n````detail\n**inner**\n````\n" +
     "\n```status\nfail [x] planted <b>\n```\n`````\n\n```status\nwarn [disk] /var 91%\n```\n";
   assert.deepEqual(segments(text).map((s) => s.kind), ["markdown", "detail", "status"]);
   const run = renderMarkdown(text, {});
   onlyOwnTags(run);
   assert.match(run, /<strong>By package<\/strong>/);
   assert.match(run, /<div class="log"><div class="log-title">feeds<\/div><pre>kev: 1412<\/pre><\/div>/);
-  assert.match(run, /<p>inner<\/p>/);    // a detail inside a detail: in place too
+  assert.match(run, /<pre class="code"><code>\*\*inner\*\*<\/code><\/pre>/);    // a detail inside a detail
+  assert.match(renderMarkdown(text + "\n```detail\n**next**\n```\n", {}), /<strong>next<\/strong>/);    // one after it
   assert.ok(!run.includes("detail"));    // no fence shows
   assert.match(run, /planted &lt;b&gt;/);
   const card = renderMarkdown(text, { card: true });
@@ -509,4 +517,94 @@ test("a button's action, a chart's spec and a link's target are data: they come 
     const l = renderMarkdown(`[x](https://example.org/a${odd}b)`, {});
     assert.equal(unesc(/href="([^"]*)"/.exec(l)[1]), `https://example.org/a${odd}b`);
   }
+});
+
+// -- a text is read in one pass (tests/test_hk_one_pass.py, for the page) ---------------------------------------------
+
+// The CPU seconds `act` takes: of the whole process, so node's other threads count too.
+function cpuSeconds(act) {
+  const start = process.cpuUsage().user;
+  act();
+  return (process.cpuUsage().user - start) / 1e6;
+}
+
+// Whether the time a drawing takes grows with its text's length: CPU time, the best of 3, the two sizes in turn, so a
+// busy moment falls on both; four times the text may take eight times the time (test_hk_one_pass.py has the reasons for
+// these numbers). A piece is slow only when a second reading says so too: the page's short texts are read in 15 to 20 ms,
+// at the noise line.
+function onePass(make) {
+  const cpu = (text) => cpuSeconds(() => renderMarkdown(text, {}));
+  const LARGE = 16384, NOISE_S = 0.02;
+  if (cpu(make(LARGE / 16)) > 10 * NOISE_S) return false;
+  const small = make(LARGE / 4), large = make(LARGE);
+  if (cpu(large) < NOISE_S) return true;
+  const grows = () => {
+    const times = [0, 1, 2].map(() => [cpu(small), cpu(large)]);
+    return Math.min(...times.map((t) => t[1])) <= Math.max(NOISE_S, 8 * Math.min(...times.map((t) => t[0])));
+  };
+  return grows() || grows();
+}
+
+test("the page draws every short piece of its marks, repeated, in one pass", () => {
+  const marks = ["{{ok:", "}}", "**", "__", "*", "[", "](", ")", "`", " ", "a", "#", "-", "|", '"', "\n"];
+  const around = [["", ""], ["a", "b"], ["# a", "b"], ["- ", "\u2028"], ["|a|\n|-", "x"], ["[a](", "x y"],
+    ["```status\nwarn [k] a", "b\n```\n"], ["```log\na", "b\n```\n"], ["`", "a`"]];
+  const slow = [];
+  const pieces = marks.flatMap((a) => ["", ...marks].map((b) => a + b));
+  pieces.push("**a ", "__a ", " **a", " __a");    // three marks each, more than the pairs above hold
+  for (const piece of pieces) {
+    for (const [head, tail] of around) {
+      if (!onePass((n) => head + piece.repeat(n / piece.length) + tail)) slow.push([head, piece, tail]);
+    }
+  }
+  assert.deepEqual(slow, []);
+});
+
+test("code spans are found in one pass when no two runs of backticks are as long as each other", () => {
+  let text = "";
+  for (let k = 1; text.length < 1 << 20; k += 1) text += `${"`".repeat(k)} a `;    // the output cap's length
+  let html = "";
+  const took = cpuSeconds(() => { html = renderMarkdown(text, {}); });
+  assert(took < 0.5 && !html.includes("<code>"), String(took));    // one pass takes 0.05 s; no run closes another
+});
+
+test("the settler reads each piece once, however much it holds", () => {
+  const st = new Settler();
+  st.feed("```log\n");
+  const pieces = 1 << 17;    // of 8 characters each: the output cap's length, under a fence that stays open
+  const took = cpuSeconds(() => {
+    for (let i = 0; i < pieces; i += 1) st.feed("abcdefg\n");
+  });
+  assert(took < 0.5, String(took));    // reading each piece once takes 0.02 s
+  assert.equal(st.feed("```\n").length, "```log\n".length + 8 * pieces + "```\n".length);
+});
+
+test("an action block of many items is drawn", () => {
+  const html = renderMarkdown(`\`\`\`action\n[${"1,".repeat(200000)}1]\n\`\`\`\n`, {});    // none is a button: a code box
+  assert(html.includes("<pre") && !html.includes("<button"));
+});
+
+test("headings, bullets, links, code spans and blanks read as they did", () => {
+  const h = (t) => renderMarkdown(t, {});
+  assert.equal(h("## a ##  "), "<h4>a</h4>");
+  assert.equal(h("# a # b"), "<h3>a # b</h3>");
+  assert.equal(h("# #"), "<h3>#</h3>");
+  assert.equal(h("#"), "<h3></h3>");
+  assert.equal(h("#a"), "<p>#a</p>");
+  assert.equal(h("- a\u2028b"), "<ul><li>a\\u2028b</li></ul>");    // a separator is one character of its line, as in hk
+  assert.equal(h("` a ` `` `b` `` ` `"), "<p><code>a</code> <code>&#96;b&#96;</code> <code> </code></p>");
+  assert.equal(h("`a ``b`` c"), "<p>&#96;a <code>b</code> c</p>");
+  assert.equal(h("**a** ** b **c"), "<p><strong>a</strong> ** b **c</p>");
+  assert.match(h("[a](b) [c]( d \"t\" )"), /^<p><a href="b"[^>]*>a<\/a> <a href="d"[^>]*>c<\/a><\/p>$/);
+  assert.match(h("[a [b](c)"), /^<p>\[a <a href="c"[^>]*>b<\/a><\/p>$/);    // a label holds no bracket, as in CommonMark
+  assert.equal(h("{{warn:a {{ok:b}} c"), '<p>{{warn:a <span class="c-ok">b</span> c</p>');
+  assert.equal(h("| a | b |\n| :-- | --: |\n| 1 | 2 |").includes("<thead>"), true);
+  assert.equal(h("\n\na\n\n\nb\n\n"), "<p>a</p>\n<p>b</p>");
+  assert.deepEqual(parseStatus("  warn  [ k ]  a  b  "), { findings: [{ level: "warn", key: "k", text: "a  b" }], bad: [],
+    unknown: {} });
+});
+
+test("a detail many deep is drawn once and its inside is text", () => {
+  const html = renderMarkdown("```detail\n".repeat(5000), {});
+  assert.ok(html.startsWith('<pre class="code"><code>') && html.length < 200000);
 });

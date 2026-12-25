@@ -395,7 +395,11 @@ TOKEN_RULES = [  # (name, pattern); the whole match is the secret
     # It holds dots and tildes, so without a rule 15% of stored ones had no pieces (no 12-run, or a name's end).
     ('azure-client-secret', r'(?:(?<![A-Za-z0-9_~.\-])|(?<=\\[nrt]))[A-Za-z0-9_~.]{3}[0-9]Q~[A-Za-z0-9_~.\-]{31,34}'),
     ('sendgrid-key', r'SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}'),
-    ('jwt', r'eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}'),
+    # A header that holds a second `eyJ` with 8 characters or more after it is read from that one, so a text is read in
+    # one pass: what shows of such a header is its public start, never the payload or the signature. The `+` after the
+    # header's count is possessive (Python 3.11 on; this runs on the hub alone): the `\.` after it is no character of the
+    # header's, so there is nothing to go back to, and nothing is kept for it.
+    ('jwt', r'eyJ(?:(?!eyJ[A-Za-z0-9_\-]{8})[A-Za-z0-9_\-]){8,}+\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}'),
     # One rule for a private key in any shape (P1, K19): a block, plain or with a prefix, a quote mark or a colour code on
     # every line (a journal, `> `, a repr, git diff, bat, grep -n), in journalctl's JSON, verbose and export forms, wrapped
     # at 48 or more, cut short, or with no head (PRIVATE_KEY says how). _hits_once adds its mirror's hits, a key with no

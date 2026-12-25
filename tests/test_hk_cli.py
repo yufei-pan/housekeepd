@@ -585,6 +585,28 @@ def test_a_tty_run_draws_a_page_only_button_without_a_command(srv):
     assert "[Answer B] (only on the page)" in out and "hk run answer" not in out
 
 
+RESTART_BUTTON = '```action\n{"label": "Restart x", "tool": "unit-restart", "args": {"unit": "x"}}\n```\n'
+
+
+@pytest.mark.parametrize("argv, drawn", [(["pack", "--host", "vps"], "--host vps"),
+                                         (["pack"], "--host '<host>'")])    # the stream names no host
+def test_a_tty_run_draws_a_buttons_command_with_the_host_typed(srv, argv, drawn):
+    srv.engine.runs["pack"] = FakeRun(lines=RESTART_BUTTON.splitlines(keepends=True), exit=0)
+    base = ["--socket", srv.sock, "--token-file", srv.token_file]
+    out = ESCAPES.sub("", tty_run(base + ["run", *argv], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n"))
+    assert "[Restart x] hk run unit-restart %s unit=x" % drawn in out
+
+
+def test_a_tty_kept_detail_draws_a_buttons_command_with_the_host_of_its_run(srv):
+    kept = {"tool": "pack", "host": "vps", "kept": True, "said": "ran at 04:00", "at": time.time() - 60,
+            "output": RESTART_BUTTON, "exit": 0, "why": None}
+    srv.engine.kept[("pack", None)] = kept
+    base = ["--socket", srv.sock, "--token-file", srv.token_file]
+    out = ESCAPES.sub("", tty_run(base + ["read", "pack", "--detail"], {"COLUMNS": "80", "TERM": "xterm"})
+                      .replace("\r\n", "\n"))
+    assert "[Restart x] hk run unit-restart --host vps unit=x" in out
+
+
 def test_a_tty_kept_detail_draws_a_page_only_button_without_a_command(srv):
     """The same for a kept detail (`hk read <tool> --detail`, `_show_kept`)."""
     srv.engine.inventory_result = [{"name": "Answer", "needs_confirm": True, "page_only": True}]

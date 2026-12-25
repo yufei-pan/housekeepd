@@ -129,7 +129,8 @@ Commands:
                 hk resolve <id> [--json] [reason...]
               a case about a finding runs the finding's check now and closes only if it is gone (exit 1 when it is
               still there or the check could not tell), but a look you opened at a warn or a fail, or a detector's
-              case, closes all the same; another case closes as resolved by you, never as dismissed
+              case, closes all the same, and so does a finding the check says it could not look at, on your word;
+              another case closes as resolved by you, never as dismissed
   dismiss     a note with no case to name, by its finding (N from hk status, [finding N]); the reason is kept:
                 hk dismiss --finding N [--json] [reason...]
               it leaves the page, the counts and the digest until its tool reports it in other words, at another
@@ -839,7 +840,7 @@ def _show_kept(client, kept, raw):
     tty = sys.stdout.isatty()
     if tty and not raw:
         know_page_only(client)
-        say(term.render_stream(output, term_width(), want_color("auto"), history_values(client)))
+        say(term.render_stream(output, term_width(), want_color("auto"), history_values(client), kept["host"]))
     else:
         say(term.defuse(output) if tty else output)
     return _run_exit({"exit": kept["exit"]})
@@ -858,7 +859,8 @@ def _stream_tool(client, payload, host, raw):
     live = None
     if tty and not raw:
         know_page_only(client)
-        live = term.LiveStream(term_width(), want_color("auto"), history_values(client))
+        # the stream does not say which host a run with no host typed went to: a button's line then says where to put it
+        live = term.LiveStream(term_width(), want_color("auto"), history_values(client), host=host or "<host>")
     done = None
     try:
         for event in client.stream_run(payload):
@@ -1479,8 +1481,8 @@ def finding_dismiss_text(answer, fid, reason=""):
 def _resolve(client, cid, reason, as_json):
     """Resolve, for hk resolve and hk case <id> resolve: exit 0 when the case closed with no check or after a check that
     found the finding gone, or had closed before; 1 when its check found the finding still there or could not tell,
-    also when a person's own look closed all the same (the line says so). A check runs the finding's tool, so the wait
-    is the tool's: the server ends it at the tool's timeout, and hk waits for that answer as hk run does."""
+    also when the case closed on the person's word all the same (the line says so). A check runs the finding's tool, so
+    the wait is the tool's: the server ends it at the tool's timeout, and hk waits for that answer as hk run does."""
     answer = client.post_json("/api/cases/%d/resolve" % cid, {"reason": reason} if reason else {}, timeout=None)
     say(json.dumps(answer) + "\n" if as_json else resolve_text(answer, cid, reason) + "\n")
     return 0 if answer.get("already") or answer.get("check") in (None, "fixed") else 1
@@ -1507,12 +1509,13 @@ def cmd_resolve(client, argv):
             "a hog),\nit runs that finding's tool on its host now, as its scheduled run would, and closes the case only if "
             "the\nfinding is gone; otherwise the case stays open and hk says what is still there. A case you opened "
             "with Look\ninto it on a warn or a fail, or a detector's, closes all the same, as resolved by you, and "
-            "the finding stays\non its card. On a case with no finding (a note, a capture, an ask, a security note "
-            "once it has pushed), it\ncloses it as resolved by you: never as dismissed, which means it was not a "
-            "problem. Every word after the id\nis the reason, kept with the case.\nExit: 0 closed (with no check, or "
-            "after one that found the finding gone) or closed before, 1 still there\nor the check could not tell, "
-            "also when a look you opened closed all the same, 2 the case takes no Resolve\nor a wrong command line, "
-            "3 housekeepd not answering.\n")
+            "the finding stays\non its card. Where the check ran but says it could not look at this one finding, "
+            "your word ends it: the case\nand the finding close (a security case not before it has pushed). On a case "
+            "with no finding (a note, a\ncapture, an ask, a security note once it has pushed), it closes it as "
+            "resolved by you: never as dismissed,\nwhich means it was not a problem. Every word after the id is the "
+            "reason, kept with the case.\nExit: 0 closed (with no check, or after one that found the finding gone) or "
+            "closed before, 1 still there\nor the check could not tell, also when the case closed on your word all the "
+            "same, 2 the case takes no\nResolve or a wrong command line, 3 housekeepd not answering.\n")
         return 0
     if not positional:
         raise UsageError("a case id is needed", RESOLVE_USAGE)

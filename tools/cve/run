@@ -46,6 +46,10 @@ release entry, a word or shape we don't know, or a word that says the flaw stand
 changes nothing, and --detail says why (the summary counts a status not read). ubuntu.com not answering is a source
 not answered: the hits it was to be asked about print nothing that run.
 
+A kept container whose packages can't be asked about (its package list isn't there or can't be read, or no feed covers
+its OS) is Not asked, and prints `unknown` for its key on each tier: its CVEs are not known, not gone, so an open finding
+on it holds.
+
 Exit 3, with the note `cve:not-asked`, when anything didn't answer, ubuntu.com included: an absence counts only when it
 was asked and answered, so nothing closes and no baseline is taken. Only names and versions leave the host for OSV (a Go program's
 module path and a local Rust crate's name go too: docs/limitations.md), the IDs of the list's kernel entries (a public
@@ -226,6 +230,7 @@ class Facts:
     #   (hkinv.changed_line)
     tunnels_changed_count: int = 0    # the tunnel programs that line names, for the summary
     kernel: Optional[Kernel] = None    # set on a pacman or RHEL-family host whose kernel's records were all read
+    unasked: dict = dataclasses.field(default_factory=dict)    # {kept container whose packages weren't asked about: why}
     lists_unread: list = dataclasses.field(default_factory=list)    # kept containers counted as having all they hold live
     packages_unread: list = dataclasses.field(default_factory=list)    # host packages counted live: their file lists not read
     now: float = 0.0
@@ -251,6 +256,7 @@ class Run:
         self.others = Counter()    # the same, of what isn't a host package (Go builds, tools, snaps, flatpaks)
         self.named = {}    # things not asked, by label: how many things beyond host packages the label names
         self.paths = []    # programs not asked, by path
+        self.no_list = []    # kept containers whose package list isn't there or can't be read
         self.no_feed = []    # kept containers on an OS OSV had nothing for
         self.members = {}    # a kept container's name: (its pid, its processes), or None when they can't be told
         self.lists_unread = []    # kept containers whose file lists didn't read whole: all they hold counts as live
@@ -803,14 +809,14 @@ def container_subjects(r, ctrs, procs, host_key, by_pid, targets, ips, taken):
     known = {p.pid: p for p in procs}
     throwaway = sum(c.throwaway for c in ctrs)
     stopped = sum(not c.throwaway and not c.pid for c in ctrs)
-    unknown, no_list, no_feed = [], [], []
+    unknown = []
     quiet, heard = [], set()    # reached with no listener found; the networks (engine, owner) one was found on
     for c in ctrs:
         if not c.pid or c.throwaway:
             continue
         read = hkinv.container_packages(at(r.root, "/proc/%d/root" % c.pid))
         if read is None or not read[0]:
-            (no_list if read is None else no_feed).append(c.name)
+            (r.no_list if read is None else r.no_feed).append(c.name)
             continue
         ecosystem, packages = read
         if "language packages inside containers" not in r.tails:
@@ -840,9 +846,8 @@ def container_subjects(r, ctrs, procs, host_key, by_pid, targets, ips, taken):
         r.named[plural(throwaway, "throwaway container")] = throwaway
     if stopped:
         r.named[plural(stopped, "stopped container")] = stopped
-    if no_list:
-        r.named["no package list: " + ", ".join(sorted(no_list))] = len(no_list)
-    r.no_feed += no_feed
+    if r.no_list:
+        r.named["no package list: " + ", ".join(sorted(r.no_list))] = len(r.no_list)
     return unknown
 
 
@@ -1255,6 +1260,7 @@ def gather(os_info, feeds, run, root="/", expected=()):
     facts.replaced = replaced_programs(host_procs, maps)
     facts.exposure_unknown = sorted(set(unknown) | hkinv.unclaimed(socks, procs, taken, targets, ips))
     facts.subjects = list(r.subjects.values())
+    facts.unasked = {**dict.fromkeys(r.no_feed, "no feed for its OS"), **dict.fromkeys(r.no_list, "no package list")}
     facts.lists_unread = sorted(set(r.lists_unread))
     facts.packages_unread = sorted(r.packages_unread)
     facts.not_asked, facts.not_asked_more = not_asked_lines(r)
@@ -1355,9 +1361,14 @@ def carrier(name, head=""):
     return head + _GROUP_NAME.sub("_", name)[:GROUP_NAME_MAX]
 
 
+def group_key(tier, part):
+    """`cve:<tier>/<carrier>`: a carrier's finding on a tier."""
+    return "cve:%s/%s" % (tier, part)
+
+
 def member_key(tier, part, cve):
     """`cve:<tier>/<carrier>:<ID>`: an item's key, which starts with its group's (group_of)."""
-    return "cve:%s/%s:%s" % (tier, part, cve)
+    return "%s:%s" % (group_key(tier, part), cve)
 
 
 def group_of(key):
@@ -1781,6 +1792,10 @@ def main(argv=None, run=run_cmd, feeds=None, out=None, root="/"):
             report.status(f.level, f.text, key=f.key, kind=f.kind, known="hide", again="warn", group=f.group)
         else:
             report.status(f.level, f.text, key=f.key)
+    for name, why in sorted(facts.unasked.items()):
+        for tier in ("kev", "net"):
+            report.unknown(group_key(tier, carrier(name, CONTAINER)), "container %s was not asked about: %s"
+                           % (cell(name, NAME_MAX), why))
     for name, value in judged.metrics.items():
         report.metric(name, value)
     report.emit(out)
