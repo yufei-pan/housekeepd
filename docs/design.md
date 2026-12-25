@@ -1203,7 +1203,9 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
 
 Fences follow CommonMark, so a block inside a `log` fence is text. Inline `{{level:text}}` spans colour card text
 on the page and in the terminal; pushes and the digest get the bare text. A span's text holds no `{{` and no `}}`
-(`hktool.color` breaks both up).
+(`hktool.color` breaks both up), so of a marker inside another every reader takes the inner one and leaves the outer
+one's characters as written: `{{warn:a {{fail:b}} c}}` reads `{{warn:a b c}}`, its `b` red on the page and in the terminal,
+plain in a push, the digest and a title quoted into the notes.
 
 Text from outside is read in one pass, so that reading it costs its length: every pattern that a tool's output, a
 finding's words or the model's reply meets (`blocks.py`, `term.py`, `triage.py`, `engine.py`, `web/md.js`) has one way to
