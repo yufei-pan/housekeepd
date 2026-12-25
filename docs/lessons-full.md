@@ -2635,8 +2635,8 @@ entries go last, in the same commit as the change:
   answered".
 
 ## 2026-12-24 What a host says holds for that host alone
-- Changed: a button has no host of its own. The tool stream's `action` loses a `host` among its arguments (it named
-  another host to run on), and a button always runs on the host whose run printed it; `blocks.Action` has no `host`, and
+- Changed: a button has no host of its own. The tool stream's `action` loses a `host` among its arguments, however hk
+  would spell it (it named another host to run on), and a button always runs on the host whose run printed it; `blocks.Action` has no `host`, and
   each client is told the host an output came from. An event's host is the one its token's client stands for: the watched
   host the client's name in `[tokens]` names, whole or before its last `-`, else the client's own name. The payload's
   `host` is still accepted and decides nothing; the case's first line names the client and quotes a host sent that is

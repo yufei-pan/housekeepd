@@ -84,6 +84,14 @@ def test_render_stream_action_and_chart():
     assert "load: " in inline and "(no data)" not in inline
 
 
+def test_a_dashboard_cards_button_line_names_the_host_of_its_section():
+    st = host_status()
+    next(c for c in st["cards"] if c["id"] == "host@gpu1")["sections"][0]["markdown"] = (
+        '```action\n{"label": "Restart x", "tool": "unit-restart", "args": {"unit": "x"}}\n```\n')
+    out = render_dashboard(st, 120, False, host=None, hide=set())
+    assert "[Restart x] hk run unit-restart --host gpu1 unit=x" in out
+
+
 def test_a_button_of_a_tool_only_the_page_runs_is_drawn_without_a_command(monkeypatch):
     """`hk run` of such a tool is refused (exit 2), so no line shows one: the stream, `hk status` and the dashboard say
     "(only on the page)" in its place, any spelling of the name, and still print the other buttons' commands."""

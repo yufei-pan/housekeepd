@@ -1207,8 +1207,9 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
 - `log`: lines shown as they are, in a box.
 - `action`: a button, `{"label", "tool", "args", "for"}`. `for` ties it to a finding's key, which makes it that
   finding's fix. It runs on the host whose run printed it: it has no host of its own, and a `host` among its arguments is
-  dropped (`blocks._make_action`, `md.js` `makeAction`), so a finding's words and its button are always about one host.
-  Each client is told that host and names it (the page's confirm, the terminal's `hk run ... --host` line). A `unit-restart` button for a unit whose restart is no fix never leaves the run's text: `buttons.py`
+  dropped, in every spelling `hk run` reads as the host (`blocks._make_action`, `md.js` `makeAction`), so a finding's words
+  and its button are always about one host. Each client is told that host and names it (the page's confirm, the terminal's
+  `hk run ... --host` line; `--host '<host>'` for a run typed with none, whose stream names no host). A `unit-restart` button for a unit whose restart is no fix never leaves the run's text: `buttons.py`
   takes it out on the way through and leaves one dim line, `button dropped: unit-restart <unit> <why>`, where it stood
   (see Units whose restart is no fix, under Cases).
 - `image`: a PNG or JPEG in base64. `images.py` decodes it into the run's output folder and puts a markdown image
